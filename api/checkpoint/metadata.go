@@ -247,6 +247,10 @@ type WriteOptions struct {
 	// Model is the LLM model used during the session (e.g., "claude-sonnet-4-20250514")
 	Model string
 
+	// Client is the allow-listed app the session ran inside (e.g. "t3code").
+	// Empty when unknown.
+	Client string
+
 	// TurnID correlates checkpoints from the same agent turn.
 	TurnID string
 
@@ -490,6 +494,11 @@ type Metadata struct {
 	// Model is the LLM model used during the session (e.g., "claude-sonnet-4-20250514").
 	// Always written to metadata (empty string when unknown) so consumers can rely on the field's presence.
 	Model string `json:"model"`
+
+	// Client is the allow-listed app the session ran inside (e.g. "t3code"),
+	// alongside Agent rather than instead of it. Omitted when unknown; a CLI
+	// that predates the field drops it if it rewrites this metadata.
+	Client string `json:"client,omitempty"`
 
 	// TurnID correlates checkpoints from the same agent turn.
 	// When a turn's work spans multiple commits, each gets its own checkpoint

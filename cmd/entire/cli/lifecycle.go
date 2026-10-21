@@ -1239,9 +1239,13 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 			)
 		}
 		appendedSkillEvents = appendEventSkillEventsToState(&skillEventSource, state)
+		if state.AgentType == "" || state.AgentType == ag.Type() {
+			adoptEventClient(event, state, os.Getenv)
+		}
 		refusalChanged := applyTranscriptRefusal(ag, event, state)
 		if !refusalChanged &&
 			state.Kind == before.Kind &&
+			state.Client == before.Client &&
 			state.ReviewPrompt == before.ReviewPrompt &&
 			slices.Equal(state.ReviewSkills, before.ReviewSkills) &&
 			state.InvestigateRunID == before.InvestigateRunID &&
@@ -3841,6 +3845,7 @@ func persistEventMetadataToState(event *agent.Event, state *strategy.SessionStat
 	if event.Model != "" {
 		state.ModelName = event.Model
 	}
+	adoptEventClient(event, state, os.Getenv)
 	appendedSkillEvents := appendEventSkillEventsToState(event, state)
 
 	// Persist hook-provided session metrics (e.g., from Cursor hooks)
@@ -3875,6 +3880,25 @@ func persistEventMetadataToState(event *agent.Event, state *strategy.SessionStat
 		state.ContextWindowSize = event.ContextWindowSize
 	}
 	return appendedSkillEvents
+}
+
+// adoptEventClient records the app the session runs inside the first time one
+// is known, and reports whether it changed state. The agent's own session data
+// (event.Client) outranks the environment: environment variables are inherited
+// by everything a client spawns, including nested agents and terminals.
+func adoptEventClient(event *agent.Event, state *strategy.SessionState, getenv func(string) string) bool {
+	if state.Client != "" {
+		return false
+	}
+	client := event.Client
+	if client == "" {
+		client = agent.ClientFromEnv(getenv)
+	}
+	if client == "" {
+		return false
+	}
+	state.Client = client
+	return true
 }
 
 // appendEventSkillEventsToState appends the event's hook-provided skill events

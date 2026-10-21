@@ -532,6 +532,8 @@ A `ToolUse` event whose `SessionIntent` is set records the session intent the ag
 
 A launch-time `SubagentEnd` needs `ToolUseID`, and should carry `SubagentID` whenever the agent reports one: a `Final` event that has only `SubagentID` (Claude Code's `SubagentStop` has no `tool_use_id`) is matched to the launch record by it. A subagent launched without a tool call of its own (a Claude Code Workflow agent: the Workflow's tool result names a run, not its agents) uses its agent ID as `ToolUseID`, so its task record lands under `tasks/<agent_id>/`.
 
+`Client` is optional on any event: set it when the agent's own session data names the app the session runs inside, mapped to an allow-listed slug from `agent/client.go` (Codex maps `session_meta.originator` `"T3 Code"` to `t3code`). Never pass raw strings through; unknown names record no client.
+
 `Metadata` (`map[string]string`) holds agent-specific state that the framework stores and makes available on subsequent events. Use it for agent-internal tracking (e.g., cursor positions, background agent flags) that doesn't map to a dedicated Event field.
 
 ## Optional Interface Decision Tree

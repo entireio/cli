@@ -110,6 +110,11 @@ type Event struct {
 	// and TurnStart/TurnEnd events when the agent provides model info.
 	Model string
 
+	// Client is the allow-listed app the session runs inside (see client.go),
+	// when the agent's own session data names one — e.g. Codex's
+	// session_meta.originator. Empty when unknown.
+	Client string
+
 	// Timestamp is when the event occurred.
 	Timestamp time.Time
 

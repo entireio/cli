@@ -408,6 +408,11 @@ type State struct {
 	// Set from hook data when the agent provides it.
 	ModelName string `json:"model_name,omitempty"`
 
+	// Client is the allow-listed app the session ran inside (e.g. "t3code"),
+	// alongside the agent rather than instead of it. The first non-empty value
+	// wins for the session's lifetime.
+	Client string `json:"client,omitempty"`
+
 	// Token usage tracking (accumulated across all checkpoints in this session).
 	//
 	// DECISION: SubagentTokens is "latest snapshot wins", not summed. Subagent

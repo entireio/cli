@@ -88,7 +88,9 @@ func TestMain(m *testing.M) {
 	// rather than registry-derived precisely so a harness whose binary does
 	// not link every agent still clears every variable — see
 	// agent.callerSessionEnvVars.
-	for _, name := range agent.CallerSessionEnvVars() {
+	// A developer running tests inside a client app (e.g. T3 Code) must not
+	// tag the sessions under test with that client either.
+	for _, name := range append(agent.CallerSessionEnvVars(), agent.ClientEnvVars()...) {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to unset %s: %v\n", name, err)
 			os.RemoveAll(tmpDir)

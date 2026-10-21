@@ -62,6 +62,11 @@ func TestMain(m *testing.M) {
 	for _, name := range agent.CallerSessionEnvVars() {
 		os.Unsetenv(name)
 	}
+	// Nor may a client app the developer runs in (e.g. T3 Code) tag the
+	// sessions under test.
+	for _, name := range agent.ClientEnvVars() {
+		os.Unsetenv(name)
+	}
 	// Same for the developer's shell-scoped login selection: the spawned
 	// binary's ENTIRE_CONFIG_DIR is empty, so an inherited ENTIRE_CONTEXT names
 	// a login that is not saved there and fails every child up front.

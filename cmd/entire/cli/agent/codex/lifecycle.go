@@ -215,7 +215,8 @@ func (c *CodexAgent) parseTurnStart(ctx context.Context, stdin io.Reader) (*agen
 	if err != nil {
 		return nil, err
 	}
-	if !c.isRootTurnRollout(ctx, derefString(raw.TranscriptPath)) {
+	root, client := c.classifyTurnRollout(ctx, derefString(raw.TranscriptPath))
+	if !root {
 		return nil, nil //nolint:nilnil // only confirmed child rollouts are skipped
 	}
 	return &agent.Event{
@@ -224,6 +225,7 @@ func (c *CodexAgent) parseTurnStart(ctx context.Context, stdin io.Reader) (*agen
 		SessionRef: derefString(raw.TranscriptPath),
 		Prompt:     raw.Prompt,
 		Model:      raw.Model,
+		Client:     client,
 		Timestamp:  time.Now(),
 	}, nil
 }
@@ -322,7 +324,8 @@ func (c *CodexAgent) parseTurnEnd(ctx context.Context, stdin io.Reader) (*agent.
 	if err != nil {
 		return nil, err
 	}
-	if !c.isRootTurnRollout(ctx, derefString(raw.TranscriptPath)) {
+	root, client := c.classifyTurnRollout(ctx, derefString(raw.TranscriptPath))
+	if !root {
 		return nil, nil //nolint:nilnil // only confirmed child rollouts are skipped
 	}
 	return &agent.Event{
@@ -330,24 +333,27 @@ func (c *CodexAgent) parseTurnEnd(ctx context.Context, stdin io.Reader) (*agent.
 		SessionID:  raw.SessionID,
 		SessionRef: derefString(raw.TranscriptPath),
 		Model:      raw.Model,
+		Client:     client,
 		Timestamp:  time.Now(),
 	}, nil
 }
 
-func (c *CodexAgent) isRootTurnRollout(ctx context.Context, path string) bool {
+// classifyTurnRollout reports whether a turn hook belongs to a root rollout
+// and which client, if any, the rollout's session_meta names.
+func (c *CodexAgent) classifyTurnRollout(ctx context.Context, path string) (bool, string) {
 	classification := classifyRolloutDetailed(path, c.rolloutRoots())
 	switch classification.Classification {
 	case rolloutRoot:
-		return true
+		return true, classification.Client
 	case rolloutChild:
 		logging.Debug(ctx, "codex: skipped root lifecycle mutation for child rollout", slog.String("path", path))
-		return false
+		return false, ""
 	case rolloutUnknown:
 		logging.Debug(ctx, "codex: preserved root lifecycle event because rollout ownership is unverified",
 			slog.String("category", string(classification.Issue)),
 			slog.String("detail", classification.Detail),
 			slog.String("path", path))
-		return true
+		return true, classification.Client
 	}
-	return false
+	return false, ""
 }
