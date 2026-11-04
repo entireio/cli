@@ -2704,11 +2704,34 @@ func TestEnableCmd_ForceOnConfiguredRepo_UsesConfigureFlow(t *testing.T) {
 	}
 
 	output := stdout.String()
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected enable --force to route to configure flow, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents without a TTY, got: %s", output)
 	}
 	if strings.Contains(output, "Entire is already enabled.") {
 		t.Fatalf("expected enable --force to avoid the lightweight re-enable path, got: %s", output)
+	}
+}
+
+func TestEnableCmd_ForceWithoutInstalledAgents_ShowsSelectionGuidance(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	cmd := newEnableCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--force"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("enable --force error = %v", err)
+	}
+
+	output := stdout.String()
+	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
+		t.Fatalf("expected selection guidance when no agents are installed, got: %s", output)
+	}
+	if strings.Contains(output, "Reinstalled agents") {
+		t.Fatalf("expected nothing to be reinstalled, got: %s", output)
 	}
 }
 
@@ -2729,8 +2752,8 @@ func TestEnableCmd_ForceOnConfiguredDisabledRepo_Reenables(t *testing.T) {
 	}
 
 	output := stdout.String()
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected enable --force to route through manage agents before enabling, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents before enabling, got: %s", output)
 	}
 	if !strings.Contains(output, "Entire is now enabled.") {
 		t.Fatalf("expected enable --force to still enable the repo, got: %s", output)
@@ -2765,8 +2788,8 @@ func TestEnableCmd_ForceAndStrategyFlagsOnConfiguredDisabledRepo_ReenablesAndUpd
 	if !strings.Contains(output, "Settings updated") {
 		t.Fatalf("expected strategy flags to be applied, got: %s", output)
 	}
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected force handling to still reach manage agents, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents, got: %s", output)
 	}
 	if !strings.Contains(output, "Entire is now enabled.") {
 		t.Fatalf("expected repo to be enabled after updating settings, got: %s", output)

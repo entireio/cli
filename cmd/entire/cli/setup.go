@@ -607,7 +607,7 @@ func runManageAgentsWithPreflight(
 	// When no selectFn is provided, check if we can prompt interactively.
 	// A selectFn (e.g. from --yes) bypasses the interactive prompt entirely.
 	if selectFn == nil && !interactive.CanPromptInteractively() {
-		if opts.SearchSkill || opts.AgentHelpSkill {
+		if opts.SearchSkill || opts.AgentHelpSkill || opts.ForceHooks {
 			if len(installedNames) > 0 {
 				// Named lookups over the agents already installed here, not a
 				// full sweep: this branch is non-interactive, so there is no
@@ -631,7 +631,9 @@ func runManageAgentsWithPreflight(
 			if opts.AgentHelpSkill {
 				printSkillNonInteractiveNoAgentsGuidance(w, "agent-help skill", flagAgentHelpSkill)
 			}
-			return NewSilentError(errors.New("skill install requires an agent in non-interactive mode"))
+			if opts.SearchSkill || opts.AgentHelpSkill {
+				return NewSilentError(errors.New("skill install requires an agent in non-interactive mode"))
+			}
 		}
 		fmt.Fprintln(w, "Cannot show agent selection in non-interactive mode.")
 		fmt.Fprintln(w, "Use: entire agent add <name>")
