@@ -42,7 +42,9 @@ func TestAgentStamps_KeepLinkedSessionsOfTheSameTrailer(t *testing.T) {
 	recordAgentStamp(context.Background(), cpID, "sess-1")
 
 	linked, stamps := takeStampRecords(context.Background())
-	assert.Equal(t, map[id.CheckpointID][]string{cpID: {"sess-1", "sess-2"}}, linked)
+	assert.Equal(t, map[id.CheckpointID]stampedSessions{
+		cpID: {CheckpointID: cpID, SessionIDs: []string{"sess-1", "sess-2"}, AgentStamp: "sess-1"},
+	}, linked)
 	assert.Equal(t, map[id.CheckpointID]string{cpID: "sess-1"}, stamps)
 }
 
