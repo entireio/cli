@@ -152,7 +152,7 @@ func EnsureSetupReport(ctx context.Context, mayInstallHooks bool) (installedGitH
 	}
 
 	// Install generic hooks (they delegate to strategy at runtime)
-	if mayInstallHooks && !IsGitHookInstalled(ctx) {
+	if mayInstallHooks && gitHooksNeedReinstall(ctx) {
 		if _, err := ReinstallGitHooks(ctx); err != nil {
 			return false, fmt.Errorf("failed to install git hooks: %w", err)
 		}
