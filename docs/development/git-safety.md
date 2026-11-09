@@ -468,7 +468,7 @@ to be side-effect-free or network-free.
 
 Bound Git-config and SSH discovery together; shorter caller deadlines win.
 Cancellation uses `execx.TerminateOnCancel` with bounded pipe cleanup. Unix
-kills the process group; Windows currently kills only the direct child.
+kills the process group; Windows kills the tree, as the next section explains.
 Escaped descendants and helpers surviving a successful parent exit may remain.
 Keep the full resolver budget for checkpoint push matching to avoid silently
 suppressing synchronization. Wizard discovery logs when its total scan budget
@@ -495,3 +495,25 @@ Git configuration. HOME isolation alone is insufficient for real OpenSSH,
 which may use the passwd entry's home. Explicit `ssh -F <temporary-config>`
 probes are component measurements, not end-to-end benchmarks; do not weaken
 the production custom-command guard to inject `-F`.
+
+#### Cancelling Subprocesses on Windows - Kill the Tree, Not Just the Child
+
+`execx.TerminateOnCancel` and `procutil.TerminateOnCancel` (which shares
+execx's Cancel through `execx.KillTreeOnCancel`) must kill a cancelled
+command's descendants too, or one that inherited stdout keeps `Wait` blocked
+until `WaitDelay`. Unix kills the process group. Windows has no group to signal
+and never kills a process's children when it dies, so Cancel terminates the
+direct child, then walks the process table and terminates each descendant, as
+`taskkill /T` does (`execx/treekill_windows.go`).
+
+A table entry's parent PID survives the parent and can be reused, so a process
+counts as a descendant only if, opened by PID, it reports a tree member as its
+parent and was created no earlier than that member. Every member stays open
+until the walk ends, which keeps its PID from being reused, and Go's own handle
+keeps the direct child's PID even after it exits. The walk repeats (up to three
+passes) for processes started while it ran. It cannot reach a process whose
+parent, other than the direct child, had already exited, and `WaitDelay` still
+bounds that case. A Job Object would cover it, but joining one without a race
+needs a step between creating the process and running it, which `exec.Cmd` does
+not have. Once `Wait` has reaped the direct child, Cancel walks nothing and
+returns `os.ErrProcessDone`, since that PID may already name another process.
