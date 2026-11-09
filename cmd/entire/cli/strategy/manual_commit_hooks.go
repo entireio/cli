@@ -1725,12 +1725,12 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	}
 
 	// Condense into the trailer prepare stamped, never into an inherited one.
-	// The sessions prepare linked are taken before its stamps: prepare records
-	// them after the stamp, so a later commit's prepare racing this hook can
-	// lose its stamp here, as before, but never keep its stamp without them.
-	linkedByStamp, agentStamps := takeStampRecords(ctx)
-	ids, stamped, redone, moved, foldsIn := linkedTrailersOf(ctx, commit)
-	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
+	// The records are taken in one step under their lock, so a later commit's
+	// prepare or post-commit racing this hook cannot split them, and this hook
+	// leaves that commit's own records in place.
+	records := takeStampRecords(ctx, commit)
+	ids, moved, foldsIn := linkedTrailersOf(ctx, commit, records)
+	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, records.stamped)
 	openRepoSpan.End()
 
 	if !found {
@@ -1738,7 +1738,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 		// Still update BaseCommit for active sessions so future commits can match.
 		// A redo that stamped nothing (pure, or partial with no session's
 		// other work) settles the held files the inherited checkpoints have.
-		s.reconcileRedoneFiles(ctx, repo, commit, redone)
+		s.reconcileRedoneFiles(ctx, repo, commit, records.redone)
 		s.postCommitUpdateBaseCommitOnly(ctx, head)
 		return nil
 	}
@@ -1748,7 +1748,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	if slices.Contains(moved, checkpointID) {
 		ctx = withRecordedCommitLink(ctx, head.Hash().String())
 	}
-	ctx = withAgentStampOf(ctx, checkpointID, stamped, agentStamps)
+	ctx = withAgentStampOf(ctx, checkpointID, records.stamped, records.agentStamps)
 
 	_, findSessionsSpan := perf.Start(ctx, "find_sessions_for_worktree")
 	worktreePath, err := paths.WorktreeRoot(ctx)
@@ -1764,7 +1764,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// for this trailer, however long the prompt or editor took in between,
 	// its trust in the ones it stamped on their shape alone, and for an
 	// existing target the session that owns it (ownsPreexistingTarget).
-	stamp := linkedByStamp[checkpointID]
+	stamp := records.sessions[checkpointID]
 	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, stamp.SessionIDs) {
 		findSessionsSpan.End()
 		// B's own active sessions did not make this commit, but HEAD moved
