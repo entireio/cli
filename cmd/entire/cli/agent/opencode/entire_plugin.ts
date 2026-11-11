@@ -13,18 +13,87 @@
 // and gets the plugin function; anything else gets {id, server, setup}
 // (OpenCode 1.3+ also accepts that object, through `server`).
 import { spawn, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
+import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode-ai/plugin"
 
+// On Windows, Bun and Node look for a program started by bare name in the
+// child's working directory before PATH, so an sh.exe at a repository root
+// would run in place of the shell the hooks start. On Windows the hooks
+// therefore start the first sh on PATH by its full path, and give it
+// NoDefaultCurrentDirectoryInExePath=1 so cmd.exe, and other Windows programs
+// that honour the variable, started further down also resolve from PATH only.
+// This process's own environment is left as it is.
+let shPath: string | null | undefined
+
+// hookShell returns the program the hooks start as `sh`: the bare name off
+// Windows, where lookup already uses PATH only; on Windows the full path of
+// the first sh on PATH, or null when there is none, in which case the hook is
+// skipped as a missing sh always was. Looked up once per process.
+function hookShell(): string | null {
+  if (process.platform !== "win32") return "sh"
+  if (shPath === undefined) shPath = findOnPath("sh")
+  return shPath
+}
+
+// findOnPath returns the first name+extension file in a PATH directory,
+// trying the extensions the runtime itself would try, in its order. libuv in
+// Node tries .com then .exe in each directory (search_path in
+// src/win/process.c). Bun tries .exe, .cmd and .bat in every directory, then
+// .com in a second pass (src/which/lib.rs). Empty and relative entries are
+// skipped: they name the working directory or a directory below it.
+function findOnPath(name: string): string | null {
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH")
+  const dirs = (key ? process.env[key] ?? "" : "").split(path.delimiter).map((e) => e.replace(/^"(.*)"$/, "$1")).filter(isFixedDir)
+  const passes = process.versions.bun ? [[".exe", ".cmd", ".bat"], [".com"]] : [[".com", ".exe"]]
+  for (const exts of passes) {
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, name + ext)
+        try {
+          if (statSync(candidate).isFile()) return candidate
+        } catch {
+          // not here
+        }
+      }
+    }
+  }
+  return null
+}
+
+// isFixedDir reports whether a PATH entry names a directory independent of
+// the working directory. A Windows entry rooted without a drive ("\bin")
+// follows the current drive, so only drive-letter and UNC roots count there.
+function isFixedDir(dir: string): boolean {
+  if (!path.isAbsolute(dir)) return false
+  return path.sep !== "\\" || /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(dir)
+}
+
+// withPathOnlyLookup returns env unchanged off Windows; on Windows a copy with
+// NoDefaultCurrentDirectoryInExePath=1 (any differently cased copy replaced,
+// since Windows variable names ignore case).
+function withPathOnlyLookup(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  if (process.platform !== "win32") return env
+  const out: Record<string, string | undefined> = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() !== "NODEFAULTCURRENTDIRECTORYINEXEPATH") out[k] = v
+  }
+  out.NoDefaultCurrentDirectoryInExePath = "1"
+  return out
+}
+
 /**
- * Build the shell command for a hook invocation.
+ * Build the shell command for a hook invocation, or null when there is no sh
+ * to start (the hook is then skipped).
  * Uses sh -c so the command is guarded by a `command -v` probe: when the
  * entire binary is not on PATH the hook exits 0 rather than failing the
  * surrounding OpenCode operation.
  */
-function hookCmd(hookName: string): string[] {
-  return ["sh", "-c", `if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks opencode ${hookName}`]
+function hookCmd(hookName: string): string[] | null {
+  const sh = hookShell()
+  if (!sh) return null
+  return [sh, "-c", `if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks opencode ${hookName}`]
 }
 
 // parseInjectedContext scans a hook's stdout for Entire's injection envelope
@@ -145,10 +214,13 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   async function callHook(hookName: string, payload: Record<string, unknown>) {
     try {
       const json = JSON.stringify(payload)
-      const [cmd, ...args] = hookCmd(hookName)
+      const hook = hookCmd(hookName)
+      if (!hook) return
+      const [cmd, ...args] = hook
       await new Promise<void>((resolve) => {
         const proc = spawn(cmd, args, {
           cwd: directory,
+          env: withPathOnlyLookup(process.env),
           stdio: ["pipe", "ignore", "ignore"],
         })
         proc.on("error", () => resolve())
@@ -169,9 +241,12 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   function callHookSync(hookName: string, payload: Record<string, unknown>) {
     try {
       const json = JSON.stringify(payload)
-      const [cmd, ...args] = hookCmd(hookName)
+      const hook = hookCmd(hookName)
+      if (!hook) return
+      const [cmd, ...args] = hook
       spawnSync(cmd, args, {
         cwd: directory,
+        env: withPathOnlyLookup(process.env),
         input: json + "\n",
         stdio: ["pipe", "ignore", "ignore"],
       })
@@ -187,9 +262,12 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   function fireTurnStart(payload: Record<string, unknown>) {
     try {
       const json = JSON.stringify(payload)
-      const [cmd, ...args] = hookCmd("turn-start")
+      const hook = hookCmd("turn-start")
+      if (!hook) return
+      const [cmd, ...args] = hook
       const proc = spawnSync(cmd, args, {
         cwd: directory,
+        env: withPathOnlyLookup(process.env),
         input: json + "\n",
         encoding: "utf8",
         stdio: ["pipe", "pipe", "ignore"],
@@ -650,7 +728,7 @@ const v2RepoSelectorEnv = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IN
 async function entireSetup(ctx: any) {
   if (!(ctx?.session?.hook && ctx?.tool?.hook && ctx?.event?.subscribe && ctx?.location?.directory)) return
   const directory: string = ctx.location.directory
-  const hookEnv: Record<string, string | undefined> = { ...process.env }
+  const hookEnv = withPathOnlyLookup({ ...process.env })
   for (const key of v2RepoSelectorEnv) delete hookEnv[key]
 
   // Top-level sessions seen in this instance's prompt hook.
@@ -738,7 +816,12 @@ async function entireSetup(ctx: any) {
   function runHook(hookName: string, payload: Record<string, unknown>): Promise<string> {
     return new Promise<string>((resolve) => {
       try {
-        const [cmd, ...args] = hookCmd(hookName)
+        const hook = hookCmd(hookName)
+        if (!hook) {
+          resolve("")
+          return
+        }
+        const [cmd, ...args] = hook
         const proc = spawn(cmd, args, { cwd: directory, env: hookEnv, stdio: ["pipe", "pipe", "ignore"] })
         let out = ""
         const timer = setTimeout(() => {
@@ -768,7 +851,12 @@ async function entireSetup(ctx: any) {
     const entry: { done: Promise<void>; pid?: number } = { done: Promise.resolve() }
     entry.done = new Promise<void>((resolve) => {
       try {
-        let [cmd, ...args] = hookCmd(hookName)
+        const hook = hookCmd(hookName)
+        if (!hook) {
+          resolve()
+          return
+        }
+        let [cmd, ...args] = hook
         if (pids.length > 0) {
           const wait = `for p in ${pids.join(" ")}; do i=0; while kill -0 $p 2>/dev/null && [ $i -lt ${v2DetachedWaitPolls} ]; do sleep 0.1; i=$((i+1)); done; done`
           args = ["-c", `${wait}; ${args[1]}`]

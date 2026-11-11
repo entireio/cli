@@ -9,6 +9,73 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import * as path from "node:path";
+
+// On Windows, Node and Bun look for a program started by bare name in the
+// child's working directory before PATH, so an sh.exe at a repository root
+// would run in place of the shell the hooks start. On Windows the hooks
+// therefore start the first sh on PATH by its full path, and give it
+// NoDefaultCurrentDirectoryInExePath=1 so cmd.exe, and other Windows programs
+// that honour the variable, started further down also resolve from PATH only.
+// This process's own environment is left as it is.
+let shPath: string | null | undefined;
+
+// hookShell returns the program the hooks start as `sh`: the bare name off
+// Windows, where lookup already uses PATH only; on Windows the full path of
+// the first sh on PATH, or null when there is none, in which case the hook is
+// skipped as a missing sh always was. Looked up once per process.
+function hookShell(): string | null {
+  if (process.platform !== "win32") return "sh";
+  if (shPath === undefined) shPath = findOnPath("sh");
+  return shPath;
+}
+
+// findOnPath returns the first name+extension file in a PATH directory,
+// trying the extensions the runtime itself would try, in its order. libuv in
+// Node tries .com then .exe in each directory (search_path in
+// src/win/process.c). Bun tries .exe, .cmd and .bat in every directory, then
+// .com in a second pass (src/which/lib.rs). Empty and relative entries are
+// skipped: they name the working directory or a directory below it.
+function findOnPath(name: string): string | null {
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH");
+  const dirs = (key ? process.env[key] ?? "" : "").split(path.delimiter).map((e) => e.replace(/^"(.*)"$/, "$1")).filter(isFixedDir);
+  const passes = process.versions.bun ? [[".exe", ".cmd", ".bat"], [".com"]] : [[".com", ".exe"]];
+  for (const exts of passes) {
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, name + ext);
+        try {
+          if (statSync(candidate).isFile()) return candidate;
+        } catch {
+          // not here
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// isFixedDir reports whether a PATH entry names a directory independent of
+// the working directory. A Windows entry rooted without a drive ("\bin")
+// follows the current drive, so only drive-letter and UNC roots count there.
+function isFixedDir(dir: string): boolean {
+  if (!path.isAbsolute(dir)) return false;
+  return path.sep !== "\\" || /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(dir);
+}
+
+// hookEnv is the environment hooks run with: this process's own off Windows;
+// on Windows a copy with NoDefaultCurrentDirectoryInExePath=1 (any differently
+// cased copy replaced, since Windows variable names ignore case).
+function hookEnv(): Record<string, string | undefined> {
+  if (process.platform !== "win32") return process.env;
+  const env: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toUpperCase() !== "NODEFAULTCURRENTDIRECTORYINEXEPATH") env[k] = v;
+  }
+  env.NoDefaultCurrentDirectoryInExePath = "1";
+  return env;
+}
 
 export default function (pi: ExtensionAPI) {
   // A Pi subagent is a nested `pi` process (subagent extensions spawn one per task
@@ -43,10 +110,15 @@ export default function (pi: ExtensionAPI) {
   function fireHook(hookName: string, data: Record<string, unknown>): Promise<string> {
     return new Promise((resolve) => {
       try {
+        const sh = hookShell();
+        if (!sh) {
+          resolve("");
+          return;
+        }
         const child = execFile(
-          "sh",
+          sh,
           ["-c", `${ENTIRE_CMD} hooks pi ${hookName}`],
-          { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+          { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: hookEnv() },
           (_err, stdout) => resolve(typeof stdout === "string" ? stdout : ""),
         );
         // A hook that exits without reading its payload (or a missing `entire`)
