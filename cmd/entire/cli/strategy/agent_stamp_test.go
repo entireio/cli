@@ -24,7 +24,10 @@ func TestAgentStamps_RecordAndTake(t *testing.T) {
 	ctx := context.Background()
 	first, second := id.MustCheckpointID("a1b2c3d4e5f6"), id.MustCheckpointID("b2c3d4e5f6a1")
 
+	// Prepare records the agent stamp after the stamp itself.
+	require.True(t, recordStampedTrailer(ctx, first))
 	recordAgentStamp(ctx, first, "sess-1")
+	require.True(t, recordStampedTrailer(ctx, second))
 	recordAgentStamp(ctx, second, "sess-2")
 
 	commit := commitOn("", addCheckpointTrailer(addCheckpointTrailer("both\n", first), second))
