@@ -716,6 +716,14 @@ func (s *gitRefsStore) ReadSessionMetadata(ctx context.Context, checkpointID id.
 	return readSessionMetadataFromTree(sessionTree, sessionIndex)
 }
 
+func (s *gitRefsStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	ct, err := s.checkpointTree(ctx, checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	return readSessionsMetadataFromTree(ctx, ct)
+}
+
 func (s *gitRefsStore) ReadSessionMetadataAndPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*Metadata, string, error) {
 	sessionTree, err := s.sessionTree(ctx, checkpointID, sessionIndex)
 	if err != nil {
@@ -888,7 +896,7 @@ func listedCheckpointNeedsHydration(info CheckpointInfo) bool {
 // a committedByID cache and still look "done").
 func HydrateListedCheckpointInfo(ctx context.Context, store interface {
 	Read(ctx context.Context, checkpointID id.CheckpointID) (*CheckpointSummary, error)
-	ReadSessionMetadata(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*Metadata, error)
+	SessionsMetadataReader
 }, info CheckpointInfo) CheckpointInfo {
 	if !listedCheckpointNeedsHydration(info) {
 		return info
@@ -911,8 +919,15 @@ func HydrateListedCheckpointInfo(ctx context.Context, store interface {
 	out.LinkedCommits = summary.LinkedCommits
 	out.SessionIDs = nil
 	lastMetaOK := len(summary.Sessions) == 0
-	for i := range summary.Sessions {
-		meta, metaErr := store.ReadSessionMetadata(ctx, info.CheckpointID, i)
+	sessions, err := store.ReadSessionsMetadata(ctx, info.CheckpointID)
+	if err != nil {
+		sessions = make([]SessionMetadataResult, len(summary.Sessions))
+		for i := range sessions {
+			sessions[i].Err = err
+		}
+	}
+	for i, session := range sessions {
+		meta, metaErr := session.Metadata, session.Err
 		if metaErr != nil || meta == nil {
 			logging.Warn(ctx, "git-refs: failed to read session metadata while hydrating remote-discovered checkpoint",
 				slog.String("checkpoint_id", info.CheckpointID.String()),
@@ -923,7 +938,7 @@ func HydrateListedCheckpointInfo(ctx context.Context, store interface {
 		if meta.SessionID != "" {
 			out.SessionIDs = append(out.SessionIDs, meta.SessionID)
 		}
-		if i == len(summary.Sessions)-1 {
+		if i == len(sessions)-1 {
 			out.Agent = meta.Agent
 			out.SessionID = meta.SessionID
 			if !meta.CreatedAt.IsZero() {

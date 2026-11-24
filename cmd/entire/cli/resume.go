@@ -363,6 +363,7 @@ func resolveLatestCheckpoint(ctx context.Context, store checkpointInfoReader, ch
 
 type checkpointInfoReader interface {
 	checkpoint.CheckpointReader
+	checkpoint.SessionsMetadataReader
 	ReadSessionMetadata(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*checkpoint.Metadata, error)
 }
 
@@ -377,8 +378,12 @@ func readCheckpointInfoFromStore(ctx context.Context, store checkpointInfoReader
 		FilesTouched:     summary.FilesTouched,
 		SessionCount:     len(summary.Sessions),
 	}
-	for i := range summary.Sessions {
-		metadata, metaErr := store.ReadSessionMetadata(ctx, checkpointID, i)
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		return nil, fmt.Errorf("read session metadata: %w", err)
+	}
+	for i, session := range sessions {
+		metadata, metaErr := session.Metadata, session.Err
 		if metaErr != nil {
 			logging.Debug(ctx, "read checkpoint metadata: session metadata read failed",
 				slog.String("checkpoint_id", checkpointID.String()),

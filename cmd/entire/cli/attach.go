@@ -1227,12 +1227,15 @@ func checkpointHasSessionMetadata(ctx context.Context, repo *git.Repository, ref
 	if summary == nil {
 		return false, nil
 	}
-	for i := range summary.Sessions {
-		metadata, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			return false, fmt.Errorf("read session %d metadata: %w", i, err)
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		return false, fmt.Errorf("read session metadata: %w", err)
+	}
+	for i, session := range sessions {
+		if session.Err != nil {
+			return false, fmt.Errorf("read session %d metadata: %w", i, session.Err)
 		}
-		if metadata != nil && metadata.SessionID == sessionID {
+		if metadata := session.Metadata; metadata != nil && metadata.SessionID == sessionID {
 			return true, nil
 		}
 	}

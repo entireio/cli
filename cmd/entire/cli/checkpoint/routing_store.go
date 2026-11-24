@@ -185,6 +185,15 @@ func (s *kindRoutingStore) ReadSessionMetadata(ctx context.Context, checkpointID
 	)
 }
 
+func (s *kindRoutingStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	return firstResolved(s.readOrder(checkpointID),
+		func(st PersistentStore) ([]SessionMetadataResult, error) {
+			return st.ReadSessionsMetadata(ctx, checkpointID)
+		},
+		sessionNotFound[[]SessionMetadataResult],
+	)
+}
+
 func (s *kindRoutingStore) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	return firstResolved(s.readOrder(checkpointID),
 		func(st PersistentStore) (string, error) {

@@ -1424,6 +1424,11 @@ func sessionTreeAt(checkpointTree *FetchingTree, sessionIndex int) (*FetchingTre
 	if err != nil {
 		return nil, err
 	}
+	return sessionTreeIn(checkpointTree, summary, sessionIndex)
+}
+
+// sessionTreeIn is sessionTreeAt for a caller that already parsed the summary.
+func sessionTreeIn(checkpointTree *FetchingTree, summary *CheckpointSummary, sessionIndex int) (*FetchingTree, error) {
 	folder, err := sessionFolder(summary, sessionIndex)
 	if err != nil {
 		return nil, err
@@ -1456,6 +1461,72 @@ func sessionFolder(summary *CheckpointSummary, sessionIndex int) (string, error)
 		return "", fmt.Errorf("%w: session %d has an invalid metadata path %q", ErrCheckpointNotFound, sessionIndex, metadataPath)
 	}
 	return folder, nil
+}
+
+// SessionFolders names the folder of each session in a committed checkpoint
+// tree, in sessions[] order. An entry whose metadata path is invalid gets "".
+// It returns (nil, nil) when the tree has no metadata.json, and an error when
+// metadata.json exists but cannot be read, so callers never guess folders from
+// positions on a checkpoint that may have gaps.
+func SessionFolders(checkpointTree *object.Tree) ([]string, error) {
+	metadataFile, err := checkpointTree.File(paths.MetadataFileName)
+	if errors.Is(err, object.ErrFileNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", paths.MetadataFileName, err)
+	}
+	summary, err := parseSummaryFile(metadataFile)
+	if err != nil {
+		return nil, err
+	}
+	folders := make([]string, len(summary.Sessions))
+	for i := range summary.Sessions {
+		if folder, folderErr := sessionFolder(summary, i); folderErr == nil {
+			folders[i] = folder
+		}
+	}
+	return folders, nil
+}
+
+// ReadSessionsMetadata reads the metadata of every session in a checkpoint, in
+// sessions[] order. It parses the checkpoint summary once, where calling
+// ReadSessionMetadata per session parses it again for each.
+func (s *GitStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err //nolint:wrapcheck // Propagating context cancellation
+	}
+	checkpointTree, err := s.getCheckpointFetchingTree(ctx, checkpointID)
+	if err != nil {
+		return nil, ErrCheckpointNotFound
+	}
+	return readSessionsMetadataFromTree(ctx, checkpointTree)
+}
+
+// readSessionsMetadataFromTree is ReadSessionsMetadata for both persistent
+// backends. A session that cannot be read carries its error in its result so
+// the others are still returned.
+func readSessionsMetadataFromTree(ctx context.Context, checkpointTree *FetchingTree) ([]SessionMetadataResult, error) {
+	summary, err := readSummaryForSessionLookup(checkpointTree)
+	if err != nil {
+		return nil, err
+	}
+	if summary == nil {
+		return nil, ErrCheckpointNotFound
+	}
+	results := make([]SessionMetadataResult, len(summary.Sessions))
+	for i := range summary.Sessions {
+		if err := ctx.Err(); err != nil {
+			return nil, err //nolint:wrapcheck // Propagating context cancellation
+		}
+		sessionTree, err := sessionTreeIn(checkpointTree, summary, i)
+		if err != nil {
+			results[i].Err = err
+			continue
+		}
+		results[i].Metadata, results[i].Err = readSessionMetadataFromTree(sessionTree, i)
+	}
+	return results, nil
 }
 
 // ReadSessionMetadata reads only the metadata.json for a specific session within a checkpoint.
