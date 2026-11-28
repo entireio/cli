@@ -80,11 +80,39 @@ type statusAgents struct {
 	project, userLevel, shadowed []string
 }
 
-// resolveStatusAgents finds status's agents. In a repository at the home
-// directory an agent's user-level hook file can be the very file its project
-// hooks would be in; that install is the user-level one, not the
-// repository's.
+// resolveStatusAgents finds status's agents, as display names.
 func resolveStatusAgents(ctx context.Context) statusAgents {
+	scopes := resolveAgentHookScopes(ctx)
+	return statusAgents{
+		project:   agentDisplayNames(scopes.project),
+		userLevel: agentDisplayNames(scopes.userLevel),
+		shadowed:  agentDisplayNames(scopes.shadowed()),
+	}
+}
+
+// agentHookScopes is which agents have this repository's own Entire hooks
+// (project) and which have user-level ones that global enable installed.
+type agentHookScopes struct {
+	project, userLevel []types.AgentName
+}
+
+// shadowed lists the agents with user-level hooks whose project hooks here
+// take over from them.
+func (s agentHookScopes) shadowed() []types.AgentName {
+	var shadowed []types.AgentName
+	for _, name := range s.userLevel {
+		if slices.Contains(s.project, name) {
+			shadowed = append(shadowed, name)
+		}
+	}
+	return shadowed
+}
+
+// resolveAgentHookScopes finds both scopes. User-level hooks are inspected
+// only with global enable on. In a repository at the home directory an
+// agent's user-level hook file can be the very file its project hooks would
+// be in; that install is the user-level one, not the repository's.
+func resolveAgentHookScopes(ctx context.Context) agentHookScopes {
 	installed := GetAgentsWithHooksInstalled(ctx)
 	var userLevel []types.AgentName
 	if settings.UserTierEnablesEverywhere(ctx) {
@@ -101,17 +129,7 @@ func resolveStatusAgents(ctx context.Context) statusAgents {
 			}
 		}
 	}
-	var shadowed []types.AgentName
-	for _, name := range userLevel {
-		if slices.Contains(installed, name) {
-			shadowed = append(shadowed, name)
-		}
-	}
-	return statusAgents{
-		project:   agentDisplayNames(installed),
-		userLevel: agentDisplayNames(userLevel),
-		shadowed:  agentDisplayNames(shadowed),
-	}
+	return agentHookScopes{project: installed, userLevel: userLevel}
 }
 
 // sameFile reports whether a and b name one existing file, however spelled

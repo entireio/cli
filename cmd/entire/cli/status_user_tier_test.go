@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -267,4 +268,64 @@ func TestStatus_NamesProjectHooksShadowingUserLevel(t *testing.T) {
 	var got statusJSON
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	assert.Equal(t, []string{"Claude Code"}, got.UserHooksShadowed)
+}
+
+// `entire agent list` reports user-level hooks from global enable, so it does
+// not tell a developer whose agents already record here to install hooks.
+func TestAgentList_ShowsGlobalHookScope(t *testing.T) {
+	newGlobalOnlyRepo(t, true)
+	require.NoError(t, os.MkdirAll(os.Getenv("CLAUDE_CONFIG_DIR"), 0o700))
+	isolateAgentUserHomes(t)
+	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+
+	var out bytes.Buffer
+	require.NoError(t, runAgentList(t.Context(), &out))
+	assert.Contains(t, out.String(), "✓ "+string(agent.AgentNameClaudeCode)+" (global)")
+	assert.NotContains(t, out.String(), "No agents installed")
+	assert.Contains(t, out.String(), "entire enable --global")
+}
+
+// Project hooks over user-level ones read as project, shadowing global.
+func TestAgentList_ShowsProjectShadowingGlobal(t *testing.T) {
+	newGlobalOnlyRepo(t, true)
+	require.NoError(t, os.MkdirAll(os.Getenv("CLAUDE_CONFIG_DIR"), 0o700))
+	isolateAgentUserHomes(t)
+	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	require.NoError(t, err)
+	_, err = setupAgentHooks(t.Context(), ag, false)
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	require.NoError(t, runAgentList(t.Context(), &out))
+	assert.Contains(t, out.String(), "✓ "+string(agent.AgentNameClaudeCode)+" (project, shadowing global)")
+}
+
+// Without global enable, user-level hook files are not inspected and an
+// agent with project hooks reads as project.
+func TestAgentList_ProjectScopeWithoutGlobalEnable(t *testing.T) {
+	newGlobalOnlyRepo(t, false)
+	isolateAgentUserHomes(t)
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	require.NoError(t, err)
+	_, err = setupAgentHooks(t.Context(), ag, false)
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	require.NoError(t, runAgentList(t.Context(), &out))
+	assert.Contains(t, out.String(), "✓ "+string(agent.AgentNameClaudeCode)+" (project)")
+	assert.NotContains(t, out.String(), "global")
+}
+
+func TestAgentHookScopeLabel(t *testing.T) {
+	t.Parallel()
+	scopes := agentHookScopes{
+		project:   []types.AgentName{"a", "b"},
+		userLevel: []types.AgentName{"b", "c"},
+	}
+	for name, want := range map[types.AgentName]string{
+		"a": "project", "b": "project, shadowing global", "c": "global", "d": "",
+	} {
+		assert.Equal(t, want, agentHookScopeLabel(scopes, name), name)
+	}
 }
