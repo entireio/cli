@@ -3347,8 +3347,26 @@ func explicitlyIncomplete(complete *bool) bool {
 	return complete != nil && !*complete
 }
 
+// StartedTurn is what InitializeSessionTurn recorded for the turn that is
+// starting. A zero TurnID means this call recorded no turn: the state could not
+// be written, or the session was adopted away from this source.
+type StartedTurn struct {
+	// TurnID is the ID generated for this turn and saved as SessionState.TurnID.
+	TurnID string
+	// AgentType is the session's owner after this turn start's corrections;
+	// empty when no owner is known.
+	AgentType types.AgentType
+}
+
 // InitializeSession creates session state for a new session or updates an existing one.
-// This implements the optional SessionInitializer interface.
+// See InitializeSessionTurn, which also reports the turn it started.
+func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) error {
+	_, err := s.InitializeSessionTurn(ctx, sessionID, agentType, transcriptPath, userPrompt, model)
+	return err
+}
+
+// InitializeSessionTurn creates session state for a new session or updates an
+// existing one, starting a new turn, and reports that turn.
 // Called during UserPromptSubmit to allow git hooks to detect active sessions.
 //
 // If the session already exists and HEAD has moved (e.g., user committed), updates
@@ -3358,12 +3376,16 @@ func explicitlyIncomplete(complete *bool) bool {
 // transcriptPath is the path to the live transcript file (for mid-session commit detection).
 // userPrompt is the user's prompt text (stored truncated as LastPrompt for display).
 // model is the LLM model identifier (e.g., "claude-sonnet-4-20250514"); empty if unknown.
-func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) error {
+//
+// The returned StartedTurn is read from the state as saved, never from an
+// earlier turn: a caller that tags the turn (the context-injection anchor)
+// must not carry the previous turn's ID when this one failed to save.
+func (s *ManualCommitStrategy) InitializeSessionTurn(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) (StartedTurn, error) {
 	// Concurrent calls for the same session_id are accepted; convergence on
 	// AgentType is via correctSessionAgentType on the next turn.
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to open git repository: %w", err)
+		return StartedTurn{}, fmt.Errorf("failed to open git repository: %w", err)
 	}
 	defer repo.Close()
 
@@ -3381,7 +3403,9 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 	// the initialize-new-session branch.
 	var remember string
 	var homeAgentType types.AgentType
+	var started StartedTurn
 	turnStartErr := MutateSessionStateOnSaved(ctx, sessionID, func(state *SessionState) error {
+		started = StartedTurn{}
 		if state.BaseCommit == "" {
 			return errPartialState
 		}
@@ -3452,23 +3476,28 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 
 		state.LastCheckpointID = ""
 		state.TurnCheckpointIDs = nil
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 		return nil
 	}, func() { rememberAgentHome(ctx, homeAgentType, remember) })
 	if turnStartErr == nil {
-		return nil
+		return started, nil
 	}
 	if !errors.Is(turnStartErr, ErrStateNotFound) && !errors.Is(turnStartErr, errPartialState) {
-		return fmt.Errorf("failed to update session state: %w", turnStartErr)
+		return StartedTurn{}, fmt.Errorf("failed to update session state: %w", turnStartErr)
 	}
 
 	// Initialize new session (or repair a partial state). The MutateSessionState
 	// call below reloads the freshly-persisted state under lock and runs the
 	// turn-start mutations on top of it.
 	if err := s.initializeSession(ctx, repo, sessionID, resolvedAgentType, transcriptPath, userPrompt, model); err != nil {
-		return fmt.Errorf("failed to initialize session: %w", err)
+		return StartedTurn{}, fmt.Errorf("failed to initialize session: %w", err)
 	}
 
+	// initializeSession generated this turn's ID, unless a concurrent turn
+	// start won the race and saved its own; either way the saved one is the
+	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
+		started = StartedTurn{}
 		if transErr := TransitionAndLog(ctx, state, session.EventTurnStart, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "hooks"), "turn start transition failed",
 				slog.String("session_id", sessionID),
@@ -3476,15 +3505,16 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 		}
 		captureSessionBranch(repo, state)
 		captureSessionOwner(state)
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 		return nil
 	})
 	if mutErr != nil && !errors.Is(mutErr, ErrStateNotFound) {
-		return fmt.Errorf("failed to save session state: %w", mutErr)
+		return StartedTurn{}, fmt.Errorf("failed to save session state: %w", mutErr)
 	}
 
 	logging.Info(logging.WithComponent(ctx, "hooks"), "initialized session",
 		slog.String("session_id", sessionID))
-	return nil
+	return started, nil
 }
 
 // captureSessionBranch records the branch HEAD currently points at into the
