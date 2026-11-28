@@ -170,6 +170,38 @@ func TestResolveTurnAnchor_WindowPrefersChildInSameSecond(t *testing.T) {
 	}
 }
 
+// TestResolveTurnAnchor_WindowHandlesClockSkewedAncestor proves buildAncestors
+// sorts byTime newest-first rather than relying on the walk order: when an
+// ancestor has a clock-skewed timestamp later than its descendants, the walk
+// emits it after the in-window commit, which would make newestCommittedIn's
+// binary search skip past the match without the sort.
+func TestResolveTurnAnchor_WindowHandlesClockSkewedAncestor(t *testing.T) {
+	t.Parallel()
+	repo, repoDir := initRepoWithCommit(t)
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	// Walk order (newest-first through parents) without sorting:
+	// [tip(+50s), c1(+40s), c2(+30s), target(+10s), skewed(+2h), old1(-10s), old2(-20s), init]
+	// Index 4 is skewed (+2h > w.End), so an unsorted binary search jumps to
+	// index 5 and misses target at index 3.
+	writeAndCommitAt(t, wt, repoDir, "old2", "old2", base.Add(-20*time.Second))
+	writeAndCommitAt(t, wt, repoDir, "old1", "old1", base.Add(-10*time.Second))
+	writeAndCommitAt(t, wt, repoDir, "skewed", "skewed", base.Add(2*time.Hour))
+	target := writeAndCommitAt(t, wt, repoDir, "target", "target", base.Add(10*time.Second))
+	writeAndCommitAt(t, wt, repoDir, "c2", "c2", base.Add(30*time.Second))
+	writeAndCommitAt(t, wt, repoDir, "c1", "c1", base.Add(40*time.Second))
+	tip := writeAndCommitAt(t, wt, repoDir, "tip", "tip", base.Add(50*time.Second))
+
+	r := newTurnAnchorResolver(repo, tip, testCommitterEmail, time.Now())
+	got, ok := r.resolve(context.Background(), nil, []TimeWindow{{Start: base, End: base.Add(20 * time.Second)}})
+	if got != target || !ok {
+		t.Fatalf("resolve = (%q, %v), want target (%q, true)", got, ok, target)
+	}
+}
+
 // TestResolveTurnAnchor_ReportsFallback proves the fromCandidate return is
 // false when the anchor genuinely came from the fallback (unreachable
 // candidate), so the caller's debug log fires only for real fallbacks.

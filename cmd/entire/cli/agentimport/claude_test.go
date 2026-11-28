@@ -133,7 +133,7 @@ func TestClaudeSplitTurns_ExtractsCommitSHAs(t *testing.T) {
 	}
 }
 
-func TestCommitCommandPattern(t *testing.T) {
+func TestMatchesCommitCommand(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		command string
@@ -145,14 +145,62 @@ func TestCommitCommandPattern(t *testing.T) {
 		{"git -c a=b commit", true},
 		{"git cherry-pick abc", true},
 		{"git --no-pager rebase main", true},
+		{"sudo git commit -q -m msg", true},
+		{"timeout 60 git commit -q -m msg", true},
+		{"bash -c 'git commit -q -m msg'", true},
+		{"git rebase --abort && git commit -q -m msg", true},
 		{"git commit-tree HEAD^{tree}", false},
 		{"git merge-base main HEAD", false},
 		{"git log --grep commit", false},
+		{"git commit --dry-run -m msg", false},
+		{"git commit -h", false},
+		{"git commit --help", false},
+		{"git rebase --abort", false},
+		{"git rebase --quit", false},
+		{"git merge --abort", false},
+		{"git merge --quit", false},
+		{"git cherry-pick --abort", false},
+		{"git cherry-pick --quit", false},
+		{"git revert --abort", false},
+		{"git revert --quit", false},
 	}
 	for _, tt := range tests {
-		if got := commitCommandPattern.MatchString(tt.command); got != tt.want {
-			t.Errorf("match %q = %v, want %v", tt.command, got, tt.want)
+		if got := matchesCommitCommand(tt.command); got != tt.want {
+			t.Errorf("matchesCommitCommand(%q) = %v, want %v", tt.command, got, tt.want)
 		}
+	}
+}
+
+// TestClaudeSplitTurns_SkipsFailedLoneCommitWindow proves a lone git commit
+// whose tool_result reports is_error does not open a commit window, while a
+// chained command like "git commit && npm test" that fails still keeps its
+// window because the commit may have succeeded before the later step failed.
+func TestClaudeSplitTurns_SkipsFailedLoneCommitWindow(t *testing.T) {
+	t.Parallel()
+	full := []byte(strings.Join([]string{
+		`{"type":"user","uuid":"u1","timestamp":"2026-06-20T00:00:00Z","message":{"role":"user","content":"commit it"}}`,
+		`{"type":"assistant","uuid":"a1","timestamp":"2026-06-20T00:00:10.400Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t_fail","name":"Bash","input":{"command":"git commit -q -m 'nothing to commit'"}}],"usage":{"output_tokens":3}}}`,
+		`{"type":"user","uuid":"r1","timestamp":"2026-06-20T00:00:11Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_fail","is_error":true,"content":"nothing to commit"}]}}`,
+		`{"type":"assistant","uuid":"a2","timestamp":"2026-06-20T00:00:15.400Z","message":{"id":"m2","content":[{"type":"tool_use","id":"t_heredoc_fail","name":"Bash","input":{"command":"git commit -q -F - <<'EOF'\nfix: hook fails\nEOF"}}],"usage":{"output_tokens":3}}}`,
+		`{"type":"user","uuid":"r2","timestamp":"2026-06-20T00:00:16Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_heredoc_fail","is_error":true,"content":"pre-commit hook failed"}]}}`,
+		`{"type":"assistant","uuid":"a3","timestamp":"2026-06-20T00:00:20.600Z","message":{"id":"m3","content":[{"type":"tool_use","id":"t_chain_fail","name":"Bash","input":{"command":"git commit -q -m 'committed' && npm test"}}],"usage":{"output_tokens":3}}}`,
+		`{"type":"user","uuid":"r3","timestamp":"2026-06-20T00:00:22.250Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_chain_fail","is_error":true,"content":"npm test failed"}]}}`,
+	}, "\n") + "\n")
+
+	turns, err := claudeImporter{}.SplitTurns(SessionFile{Path: filepath.Join(t.TempDir(), "s.jsonl"), SessionID: "s"}, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 1 {
+		t.Fatalf("want 1 turn, got %d", len(turns))
+	}
+	want := TimeWindow{
+		Start: time.Date(2026, 6, 20, 0, 0, 20, 0, time.UTC),
+		End:   time.Date(2026, 6, 20, 0, 0, 22, 250_000_000, time.UTC),
+	}
+	got := turns[0].CommitWindows
+	if len(got) != 1 || !got[0].Start.Equal(want.Start) || !got[0].End.Equal(want.End) {
+		t.Fatalf("turn0 CommitWindows = %v, want [%v]", got, want)
 	}
 }
 
