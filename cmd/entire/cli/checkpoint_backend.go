@@ -135,3 +135,42 @@ func updateCheckpointBackend(ctx context.Context, w io.Writer, opts EnableOption
 	fmt.Fprintf(w, "✓ Checkpoint backend set to %s (%s)\n", typ, configDisplay)
 	return nil
 }
+
+// checkpointBackendInEffect is the primary backend checkpoints are written to
+// and where that choice came from, for `entire status`. ok is false when the
+// checkpoints config is invalid; that error surfaces through checkpoint.Open.
+func checkpointBackendInEffect(ctx context.Context) (backend string, source settings.CheckpointsSource, ok bool) {
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	backend = checkpoint.BackendTypeGitBranch
+	if cfg != nil && cfg.Primary.Type != "" {
+		backend = cfg.Primary.Type
+	}
+	return backend, source, true
+}
+
+// checkpointBackendSourceText describes a CheckpointsSource for status text.
+func checkpointBackendSourceText(source settings.CheckpointsSource) string {
+	switch source {
+	case settings.CheckpointsSourceEnv:
+		return settings.EnvCheckpointsPrimary
+	case settings.CheckpointsSourceLocal:
+		return settings.EntireSettingsLocalFile
+	case settings.CheckpointsSourceProject:
+		return settings.EntireSettingsFile
+	case settings.CheckpointsSourceUser:
+		return "your user settings"
+	case settings.CheckpointsSourceAuto:
+		return "decided for this clone"
+	case settings.CheckpointsSourceAutoV1Branch:
+		return "this clone has the legacy branch"
+	case settings.CheckpointsSourceAutoUndecided:
+		return "no legacy branch found; the remote is checked before the first checkpoint"
+	case settings.CheckpointsSourceDefault:
+		return "default"
+	default:
+		return string(source)
+	}
+}

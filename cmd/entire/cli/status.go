@@ -365,6 +365,14 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 	}
 
+	if s.Enabled {
+		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
+			b.WriteString("\n")
+			b.WriteString(sty.render(sty.dim, "  Checkpoint backend · "))
+			b.WriteString(backend + " (" + checkpointBackendSourceText(source) + ")")
+		}
+	}
+
 	// Where checkpoint data syncs (the single elected remote), and how many
 	// checkpoints have not reached it yet. Local-only computation.
 	if s.Enabled {
@@ -1289,6 +1297,12 @@ type statusJSON struct {
 	// global enable does not record: no user-level hooks, and no project hooks
 	// here. `entire enable --agent <name>` records one.
 	UncoveredAgents []string `json:"uncovered_agents,omitempty"`
+	// CheckpointBackend is the primary backend new checkpoints are written to
+	// (git-refs or git-branch), and CheckpointBackendSource where that came
+	// from: env, local, project, user, auto (recorded for this clone),
+	// auto-v1-branch, auto-undecided, or default.
+	CheckpointBackend       string `json:"checkpoint_backend,omitempty"`
+	CheckpointBackendSource string `json:"checkpoint_backend_source,omitempty"`
 	// CodexHooks reports effective discovery/trust warnings separately from
 	// current-checkout installation and freshness semantics.
 	CodexHooks *codexHooksStatusJSON `json:"codex_hooks,omitempty"`
@@ -1432,6 +1446,10 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 	if s.Enabled {
 		fillStatusAgentsJSON(ctx, s, &result)
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
+		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
+			result.CheckpointBackend = backend
+			result.CheckpointBackendSource = string(source)
+		}
 
 		result.SecretScanners = nonDefaultSecretScanners(s)
 

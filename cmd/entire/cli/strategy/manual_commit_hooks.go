@@ -3165,7 +3165,7 @@ func checkpointIDForSessions(ctx context.Context, states []*SessionState) (id.Ch
 			return checkpointID, nil
 		}
 	}
-	checkpointID, err := checkpoint.GenerateCheckpointID(ctx)
+	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
 		return id.EmptyCheckpointID, fmt.Errorf("generate checkpoint ID: %w", err)
 	}

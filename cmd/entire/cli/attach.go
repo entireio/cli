@@ -1504,7 +1504,7 @@ func resolveCheckpointID(ctx context.Context, plan attachLinkPlan) (id.Checkpoin
 		return plan.linked, true
 	}
 
-	cpID, err := cpkg.GenerateCheckpointID(ctx)
+	cpID, err := strategy.GenerateCheckpointID(ctx)
 	if err != nil {
 		// Generation only fails if crypto/rand fails — extremely unlikely.
 		// Fall back to empty which will cause WriteCommitted to fail with a clear error.

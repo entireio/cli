@@ -555,6 +555,25 @@ agent session start says so in the session banner (on stderr for agents
 without one), and `entire status` (`user_settings_error`
 in `--json`) and `entire doctor` name it.
 
+**Checkpoint backend.** A repository on only through global enable has no
+settings file to choose a backend, so the first time Entire prepares a
+checkpoint there (the first prompt's setup, or the first checkpoint ID) it
+decides once for the clone: the legacy `entire/checkpoints/v1` branch if the
+clone has it locally or as a remote-tracking ref, or if `git ls-remote` on the
+checkpoint remote (3-second limit, no prompts) shows it; `git-refs` otherwise.
+The answer is recorded in the git common directory
+(`entire-checkpoint-backend.json`) and reused by every worktree. A failed
+remote check records nothing: that checkpoint uses `git-refs` and the next one
+checks again. `entire enable --global --checkpoint-backend refs|branch` sets
+`preferences.checkpoints` in the user settings file, which outranks the
+per-clone decision; without the flag an existing preference is kept and none
+is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
+`.entire/settings.local.json`, `.entire/settings.json` (a file pinning the v1
+branch keeps it), `preferences.checkpoints`, the per-clone decision, and the
+legacy branch for a repository with a settings file but no `checkpoints`
+block. `entire status` shows the backend in effect and its source
+(`checkpoint_backend`, `checkpoint_backend_source` in `--json`).
+
 **Consent.** The command explains this and asks you to confirm. `--yes` accepts
 without asking and prints what was accepted; without a terminal and without
 `--yes` it refuses and writes nothing. It refuses outright from a detected agent

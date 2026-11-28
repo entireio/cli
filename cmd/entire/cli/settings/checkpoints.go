@@ -64,29 +64,47 @@ type checkpointsEnvelope struct {
 // a deep-merged document). Clone preferences carry no checkpoint config and are
 // not consulted.
 func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
+	cfg, _, err := LoadCheckpointsConfigWithSource(ctx)
+	return cfg, err
+}
+
+// LoadCheckpointsConfigWithSource is LoadCheckpointsConfig plus where the
+// selection came from. Precedence, highest first:
+//
+//	ENTIRE_CHECKPOINTS_PRIMARY → settings.local.json → settings.json →
+//	preferences.checkpoints in the user settings file → the per-repository
+//	auto decision → the legacy git-branch default
+//
+// The auto decision applies only to a repository with neither settings file
+// that the user settings file sets up (global enable, or a repos entry setting
+// enabled), which is what global enable leaves: it is git-branch where the clone already
+// has the legacy branch (or the write-time remote check found it) and git-refs
+// otherwise (see autoCheckpointBackend). A repository with a settings file but
+// no checkpoints block keeps the legacy default it was set up with.
+func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, CheckpointsSource, error) {
 	// Env override wins over any settings file (precedence like ENTIRE_LOG_LEVEL).
 	if cfg, ok := checkpointsConfigFromEnv(); ok {
 		if err := cfg.validate(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return cfg, nil
+		return cfg, CheckpointsSourceEnv, nil
 	}
 
 	base, local, err := checkpointsSettingsPaths(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	// "local replaces base wholesale": prefer a checkpoints block from local
 	// settings; fall back to base only when local has none. We extract the raw
 	// blocks fail-soft, then decode/validate just the one that wins — so a
 	// malformed block in the overridden file never blocks the file that wins.
-	raw, src := rawCheckpointsBlock(ctx, local), local
+	raw, src, source := rawCheckpointsBlock(ctx, local), local, CheckpointsSourceLocal
 	if raw == nil {
-		raw, src = rawCheckpointsBlock(ctx, base), base
+		raw, src, source = rawCheckpointsBlock(ctx, base), base, CheckpointsSourceProject
 	}
 	if raw == nil {
-		return nil, nil //nolint:nilnil // no checkpoints block present => default git backend
+		return checkpointsConfigBelowFiles(ctx, base, local)
 	}
 
 	var cfg CheckpointsConfig
@@ -98,12 +116,38 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 	// any writer emits the field. The error below points users at that cause.
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("%w in %s: %w; an unrecognized field can also mean this file was written by a newer CLI — confirm you are on the latest version", ErrInvalidCheckpointsConfig, src, err)
+		return nil, "", fmt.Errorf("%w in %s: %w; an unrecognized field can also mean this file was written by a newer CLI — confirm you are on the latest version", ErrInvalidCheckpointsConfig, src, err)
 	}
 	if err := cfg.validate(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &cfg, nil
+	return &cfg, source, nil
+}
+
+// checkpointsConfigBelowFiles resolves the layers under the two settings
+// files: the user preference, then the auto decision. Both fail soft to the
+// legacy default, like the file layers: backend selection must never block
+// checkpoint construction.
+func checkpointsConfigBelowFiles(ctx context.Context, base, local string) (*CheckpointsConfig, CheckpointsSource, error) {
+	if prefs := loadUserOverlay(ctx).preferences; prefs != nil && prefs.Checkpoints != nil {
+		if err := prefs.Checkpoints.validate(); err != nil {
+			logging.Debug(ctx, "user checkpoints preference invalid; ignoring",
+				slog.String("error", err.Error()))
+		} else {
+			return prefs.Checkpoints, CheckpointsSourceUser, nil
+		}
+	}
+	root := worktreeRootOfSettingsFile(base)
+	if !settingsFilesAbsent(base, local) || !UserTierConfiguresRepo(ctx, root) {
+		return nil, CheckpointsSourceDefault, nil
+	}
+	answer, err := autoCheckpointBackend(ctx, root)
+	if err != nil {
+		logging.Debug(ctx, "auto checkpoint backend unresolved; using the default",
+			slog.String("error", err.Error()))
+		return nil, CheckpointsSourceDefault, nil
+	}
+	return &CheckpointsConfig{Primary: BackendConfig{Type: answer.primary}}, answer.source, nil
 }
 
 // rawCheckpointsBlock returns the raw "checkpoints" JSON block from filePath, or

@@ -2257,7 +2257,7 @@ func ensureCondensationAttemptID(ctx context.Context, state *SessionState) (id.C
 	if checkpointID := state.PendingCondensationID(); checkpointID != id.EmptyCheckpointID {
 		return checkpointID, false, nil
 	}
-	checkpointID, err := cpkg.GenerateCheckpointID(ctx)
+	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
 		return id.EmptyCheckpointID, false, fmt.Errorf("generate checkpoint ID: %w", err)
 	}

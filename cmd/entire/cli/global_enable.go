@@ -31,9 +31,19 @@ const flagGlobal = "global"
 // agent's user-level hooks now rather than on the next command. It does not
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
-func runEnableGlobal(cmd *cobra.Command, yes bool) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes"); err != nil {
+func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) error {
+	if err := rejectFlagsWithGlobal(cmd, "yes", flagCheckpointBackend); err != nil {
 		return err
+	}
+	// Resolved before the disclosure so a bad value agrees to nothing.
+	backendType := ""
+	if cmd.Flags().Changed(flagCheckpointBackend) {
+		typ, err := resolveCheckpointBackendType(checkpointBackend)
+		if err != nil {
+			cmd.SilenceUsage = true
+			return err
+		}
+		backendType = typ
 	}
 	// Before the already-on short-circuit: an agent re-running it is answering
 	// for the user just the same. Without a terminal --yes still works, for a
@@ -67,10 +77,38 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
 	}
 
+	if err := writeGlobalCheckpointBackend(ctx, w, backendType); err != nil {
+		return err
+	}
+
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
 	writeGlobalEnableCoverage(ctx, w)
+	return nil
+}
+
+// writeGlobalCheckpointBackend records --checkpoint-backend, when given, as the
+// user's default backend, and says which backend repositories without a
+// setting of their own get. Without the flag it writes nothing: an existing
+// preference stays as the user wrote it, and with none each repository
+// decides for itself (the legacy branch where it already has one, refs
+// otherwise), which a machine-wide refs default would override for every
+// repository whose team is still on the legacy branch.
+func writeGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType string) error {
+	if backendType != "" {
+		path, err := settings.SetUserCheckpointBackend(ctx, backendType)
+		if err != nil {
+			return err //nolint:wrapcheck // settings names the file and the reason
+		}
+		fmt.Fprintf(w, "Checkpoint backend for repositories whose settings choose none: %s (preferences.checkpoints in %s).\n", backendType, path)
+		return nil
+	}
+	if existing := settings.UserCheckpointBackend(ctx); existing != "" {
+		fmt.Fprintf(w, "Checkpoint backend for repositories whose settings choose none: %s (your existing preference).\n", existing)
+		return nil
+	}
+	fmt.Fprintln(w, "Repositories whose settings choose no checkpoint backend keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
 	return nil
 }
 
@@ -135,10 +173,10 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 // runEnableGlobalOr is the enable command's RunE: with --global it runs
 // runEnableGlobal instead of run, so none of run's defers fire. They report
 // the current repository as enabled, and --global does not enable it.
-func runEnableGlobalOr(global, yes *bool, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+func runEnableGlobalOr(global, yes *bool, checkpointBackend *string, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		if *global {
-			return runEnableGlobal(cmd, *yes)
+			return runEnableGlobal(cmd, *yes, *checkpointBackend)
 		}
 		return run(cmd, args)
 	}
