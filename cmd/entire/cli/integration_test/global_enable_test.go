@@ -314,3 +314,28 @@ func TestGlobalEnable_SaysWhenItInstallsGitHooks(t *testing.T) {
 		})
 	}
 }
+
+// A Stop can be the first hook Entire sees in a repository set up only through
+// global enable: the session started in a parent directory, outside any repo,
+// and the agent moved into this one mid-turn. That hook writes logs and session
+// metadata under .entire without TurnStart's setup ever running, and must not
+// leave any of it untracked.
+func TestGlobalEnable_StopWithoutPriorTurnStartLeavesNothingUntracked(t *testing.T) {
+	t.Parallel()
+	env := newNeverEnabledRepo(t)
+	extra, _ := userTierEnv(t, `{"global_enable": true}`)
+	env.ExtraEnv = extra
+
+	session := env.NewSession()
+	session.CreateTranscript("write notes", []FileChange{})
+	if err := env.SimulateStop(session.ID, session.TranscriptPath); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	if !env.FileExists(".entire/.gitignore") {
+		t.Fatal(".entire/.gitignore not written by a Stop with no prior setup")
+	}
+	if status := gitOutput(t, env.RepoDir, "status", "--porcelain", "--untracked-files=all", "--", ".entire"); strings.TrimSpace(status) != "" {
+		t.Errorf("Stop left .entire files visible to git:\n%s", status)
+	}
+}
