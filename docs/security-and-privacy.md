@@ -486,6 +486,16 @@ Codex runs user-level hooks only after you approve them in `/hooks`; `entire
 enable --global`, the Codex session-start notice and `entire doctor` say so.
 Outside any git repository the hooks do nothing.
 
+**Agents global enable does not cover.** Only those four agents have
+user-level hooks. Antigravity, Copilot CLI, Cursor, Factory AI Droid and
+external agents are recorded only in repositories where `entire enable --agent
+<name>` installed their project hooks. `entire enable --global` says so, and in
+a repository on only through global enable, `entire status` (`uncovered_agents`
+in `--json`) names such agents it detects there without project hooks. Detection
+is per repository: Cursor and Factory AI Droid by a `.cursor` or `.factory`
+directory; Copilot CLI and Antigravity are detected only by their project hooks,
+so they are never named; external agents only where `external_agents` is on.
+
 **Project overrides global.** Where a repository has its own Entire install for
 an agent, that install and the repository's settings decide; the user-level
 copy does nothing there. Claude Code runs a hook present in both its user and

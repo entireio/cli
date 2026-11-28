@@ -111,6 +111,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	writeUserSettingsRejections(w, s)
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
+	writeUncoveredAgents(ctx, w, s)
 	if s.Enabled {
 		writeActiveSessions(ctx, w, sty)
 	}
@@ -140,6 +141,24 @@ func writeUserSettingsRejections(w io.Writer, s *settings.EntireSettings) {
 	for _, reason := range s.UserLayerRejections() {
 		fmt.Fprintf(w, "  ignoring user setting: %s\n", reason)
 	}
+}
+
+// writeUncoveredAgents names, in a repository on only through global enable,
+// the detected agents global enable does not record.
+func writeUncoveredAgents(ctx context.Context, w io.Writer, s *EntireSettings) {
+	if uncovered := statusUncoveredAgents(ctx, s); len(uncovered) > 0 {
+		fmt.Fprintln(w, "  ! "+uncoveredAgentsAdvice(uncovered))
+	}
+}
+
+// statusUncoveredAgents is uncoveredDetectedAgents for a repository on only
+// through global enable, and nil anywhere else: a repository the developer
+// enabled has the agents they chose.
+func statusUncoveredAgents(ctx context.Context, s *EntireSettings) []string {
+	if !s.Enabled || !s.EnabledOnlyByGlobal() {
+		return nil
+	}
+	return uncoveredDetectedAgents(ctx)
 }
 
 // writeRepoEnabledConflict warns when an origin-keyed and a path-keyed `repos`
@@ -204,6 +223,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	writeUserSettingsRejections(w, effectiveSettings)
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
+	writeUncoveredAgents(ctx, w, effectiveSettings)
 	fmt.Fprintln(w) // blank line
 
 	// Show project settings if it exists
@@ -1263,6 +1283,11 @@ type statusJSON struct {
 	// UserHooksShadowed lists the agents among UserHooks whose project hooks
 	// in this repository take over from the user-level ones.
 	UserHooksShadowed []string `json:"user_hooks_shadowed,omitempty"`
+	// UncoveredAgents lists, sorted, by agent name (the --agent value), the
+	// agents detected in a repository on only through global enable that
+	// global enable does not record: no user-level hooks, and no project hooks
+	// here. `entire enable --agent <name>` records one.
+	UncoveredAgents []string `json:"uncovered_agents,omitempty"`
 	// CodexHooks reports effective discovery/trust warnings separately from
 	// current-checkout installation and freshness semantics.
 	CodexHooks *codexHooksStatusJSON `json:"codex_hooks,omitempty"`
@@ -1405,6 +1430,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 
 	if s.Enabled {
 		fillStatusAgentsJSON(ctx, s, &result)
+		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 
 		result.SecretScanners = nonDefaultSecretScanners(s)
 

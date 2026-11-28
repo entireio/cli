@@ -70,6 +70,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
+	writeGlobalEnableCoverage(ctx, w)
 	return nil
 }
 
