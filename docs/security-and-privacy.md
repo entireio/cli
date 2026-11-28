@@ -566,6 +566,14 @@ and pointing at `entire disable`; it does not hold or prompt.
 - A `repos` entry for the repository in the user settings file applies to every
   worktree of the clone, and one that sets `enabled` is the clone-wide way to
   turn one repository on or off.
+- When several `repos` entries name one repository, they apply field by field
+  from least to most specific: origin keys (`gh/owner/repo`) first, then the
+  path of another worktree of the same clone, then this worktree's own path;
+  `.entire/settings.local.json` still applies last. Within each group keys
+  apply in sorted order. Neither the order of keys in the file nor how a path
+  is spelled (`~/src/x` or `/home/me/src/x`) changes the result. `entire
+  status` warns, naming both keys, when an origin entry and a path entry
+  disagree on `enabled`.
 - In a repository enabled only through global enable (no `repos` entry that
   sets `enabled`, and no `enabled` key in an untracked
   `.entire/settings.local.json`), the committed `strategy_options.summarize`,

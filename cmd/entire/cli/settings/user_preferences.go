@@ -26,7 +26,8 @@ import (
 //
 // Precedence, lowest to highest:
 //
-//	.entire/settings.json → clone preferences → preferences → repos[<this repo>] → .entire/settings.local.json
+//	.entire/settings.json → clone preferences → preferences → repos[<origin>] →
+//	repos[<sibling worktree path>] → repos[<this worktree path>] → .entire/settings.local.json
 //
 // A failure in one of these blocks drops just that block, with the reason
 // recorded for the consumer to report — a review preference must never be able
@@ -171,18 +172,57 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 	return &prefs, nil
 }
 
-// repoPreferences returns the `repos` entries that name this worktree, in key
-// order, each decoded like `preferences`. An entry is keyed either by a
-// normalized origin (forge/owner/repo for recognized Entire forges, otherwise
-// host/owner/repo, derived from every fetch and push URL of `origin`) or, for a
-// repository with no usable origin, by its absolute worktree path. Nothing is
-// resolved unless the block has entries, so a user file without `repos` costs
-// no git reads at all.
+// repoKeyGroup orders the kinds of `repos` key that can name one repository.
+// Groups apply in ascending order, so a later group overrides an earlier one
+// field by field.
+type repoKeyGroup int
+
+const (
+	// repoKeyOrigin is a normalized origin: it names every clone of the
+	// repository, so it is the least specific and applies first.
+	repoKeyOrigin repoKeyGroup = iota
+	// repoKeySiblingPath is the path of another worktree of this clone,
+	// which names every worktree sharing its git common directory.
+	repoKeySiblingPath
+	// repoKeyExactPath is this worktree's own path, the most specific key.
+	repoKeyExactPath
+)
+
+// repoMatch is one `repos` entry that names this worktree.
+type repoMatch struct {
+	key   string
+	group repoKeyGroup
+	prefs *UserPreferences
+}
+
+// repoPreferences returns the decoded preferences of the `repos` entries that
+// name this worktree, in the order they apply. See repoMatches.
+func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) []*UserPreferences {
+	matches := o.repoMatches(ctx, worktreeRoot)
+	if len(matches) == 0 {
+		return nil
+	}
+	prefs := make([]*UserPreferences, 0, len(matches))
+	for _, m := range matches {
+		prefs = append(prefs, m.prefs)
+	}
+	return prefs
+}
+
+// repoMatches returns the `repos` entries that name this worktree, each decoded
+// like `preferences`. An entry is keyed either by a normalized origin
+// (forge/owner/repo for recognized Entire forges, otherwise host/owner/repo,
+// derived from every fetch and push URL of `origin`) or by an absolute
+// worktree path. Nothing is resolved unless the block has entries, so a user
+// file without `repos` costs no git reads at all.
 //
 // Several entries can match one repository (an origin with two URLs, or a path
-// and an origin); they apply in sorted key order so the result is
-// deterministic. Entries that fail to decode are dropped individually.
-func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) []*UserPreferences {
+// and an origin). They apply from least to most specific: origin keys first,
+// then paths of sibling worktrees of this clone, then this worktree's exact
+// path; within a group, in sorted key order. The order of keys in the file
+// never matters, and neither does how a path is spelled (`~/x` and `/home/u/x`
+// are the same group). Entries that fail to decode are dropped individually.
+func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []repoMatch {
 	if len(o.repos) == 0 || worktreeRoot == "" {
 		return nil
 	}
@@ -196,27 +236,58 @@ func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) 
 		originKeys = nil
 	}
 
-	names := make([]string, 0, len(o.repos))
-	for name := range o.repos {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	var matched []*UserPreferences
-	for _, name := range names {
-		if !repoKeyMatches(ctx, name, originKeys, worktreeRoot) {
+	var matched []repoMatch
+	var rejected []string
+	for name, raw := range o.repos {
+		group, ok := repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
+		if !ok {
 			continue
 		}
-		prefs, err := decodeUserPreferences(o.repos[name])
+		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
-			o.reject(ctx, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
+			rejected = append(rejected, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
 			continue
 		}
 		if prefs != nil {
-			matched = append(matched, prefs)
+			matched = append(matched, repoMatch{key: name, group: group, prefs: prefs})
 		}
 	}
+	slices.SortFunc(matched, func(a, b repoMatch) int {
+		if a.group != b.group {
+			return int(a.group) - int(b.group)
+		}
+		return strings.Compare(a.key, b.key)
+	})
+	// Sorted so the reported reasons do not follow map order.
+	slices.Sort(rejected)
+	for _, reason := range rejected {
+		o.reject(ctx, reason)
+	}
 	return matched
+}
+
+// RepoEnabledConflict reports an origin-keyed and a path-keyed `repos` entry
+// that both name this repository and disagree on `enabled`, or ok=false when
+// there is none. The path entry wins (see repoMatches), but a developer who
+// wrote both probably expects one of them to be in force, so `entire status`
+// names them.
+func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, pathKey string, ok bool) {
+	overlay := loadUserOverlay(ctx)
+	var origin, path *repoMatch
+	for _, m := range overlay.repoMatches(ctx, worktreeRoot) {
+		if m.prefs.Enabled == nil {
+			continue
+		}
+		if m.group == repoKeyOrigin {
+			origin = &m
+		} else {
+			path = &m
+		}
+	}
+	if origin == nil || path == nil || *origin.prefs.Enabled == *path.prefs.Enabled {
+		return "", "", false
+	}
+	return origin.key, path.key, true
 }
 
 // originKeysByRoot memoizes usersettings.OriginKeys for the process lifetime.
@@ -276,10 +347,19 @@ func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, bool,
 // that reads as a filesystem path is compared as a path; anything else is an
 // origin key, compared case-folded because normalization lower-cases.
 func repoKeyMatches(ctx context.Context, key string, originKeys []string, worktreeRoot string) bool {
+	_, ok := repoKeyMatchGroup(ctx, key, originKeys, worktreeRoot)
+	return ok
+}
+
+// repoKeyMatchGroup is repoKeyMatches plus which group a matching key is in.
+func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, worktreeRoot string) (repoKeyGroup, bool) {
 	if isPathKey(key) {
-		return usersettings.PathNamesThisClone(ctx, key, worktreeRoot)
+		if usersettings.PathIsRoot(key, worktreeRoot) {
+			return repoKeyExactPath, true
+		}
+		return repoKeySiblingPath, usersettings.PathNamesThisClone(ctx, key, worktreeRoot)
 	}
-	return slices.Contains(originKeys, strings.ToLower(strings.TrimSpace(key)))
+	return repoKeyOrigin, slices.Contains(originKeys, strings.ToLower(strings.TrimSpace(key)))
 }
 
 func isPathKey(key string) bool {

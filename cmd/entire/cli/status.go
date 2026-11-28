@@ -109,6 +109,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, s)
+	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
 	if s.Enabled {
 		writeActiveSessions(ctx, w, sty)
@@ -139,6 +140,22 @@ func writeUserSettingsRejections(w io.Writer, s *settings.EntireSettings) {
 	for _, reason := range s.UserLayerRejections() {
 		fmt.Fprintf(w, "  ignoring user setting: %s\n", reason)
 	}
+}
+
+// writeRepoEnabledConflict warns when an origin-keyed and a path-keyed `repos`
+// entry both name this repository and disagree on `enabled`. The path entry
+// wins, which a developer who wrote both may not expect.
+func writeRepoEnabledConflict(ctx context.Context, w io.Writer) {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	originKey, pathKey, ok := settings.RepoEnabledConflict(ctx, root)
+	if !ok {
+		return
+	}
+	fmt.Fprintf(w, "  ! user settings: repos[%q] and repos[%q] disagree on enabled; the path entry %q applies\n",
+		originKey, pathKey, pathKey)
 }
 
 // writeRefusedAgentHomes names every agent relocation variable Entire refuses.
@@ -185,6 +202,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, effectiveSettings)
+	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
 	fmt.Fprintln(w) // blank line
 
