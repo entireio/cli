@@ -3,9 +3,11 @@ package claudecode
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 var _ agent.TranscriptSanitizer = (*ClaudeCodeAgent)(nil)
@@ -21,6 +23,7 @@ const (
 	recordTypeAttachment      = "attachment"
 	attachmentPromptSnapshot  = "prompt_snapshot"
 	attachmentInstructions    = "instructions"
+	attachmentHookContext     = "hook_additional_context"
 
 	// attachmentBlankedPromptSnapshot replaces a blanked snapshot's kind. Claude
 	// Code reuses a recorded prompt_snapshot verbatim on resume, even an empty
@@ -178,6 +181,25 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 		}
 		rendered := blankContentOfEach(record, "rendered")
 		return files || rendered
+	case attachmentHookContext:
+		// Hook output is blanked like any other kind, except the turn anchor
+		// Entire puts on the first line of the context it injects: that line
+		// is what ties the turn in the stored transcript to session state
+		// (transcriptlib.ParseTurnAnchor), and it carries only IDs.
+		anchors := turnAnchorLines(attachment["content"])
+		blanked := blankAllText(attachment)
+		if anchors != nil {
+			attachment["content"] = anchors
+		}
+		if blanked {
+			encoded, err := jsonutil.MarshalWithNoHTMLEscape(attachment)
+			if err != nil {
+				return false
+			}
+			record["attachment"] = encoded
+		}
+		rendered := blankContentOfEach(record, "rendered")
+		return blanked || rendered
 	default:
 		blanked := blankAllText(attachment)
 		if blanked {
@@ -190,6 +212,35 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 		rendered := blankContentOfEach(record, "rendered")
 		return blanked || rendered
 	}
+}
+
+// turnAnchorLines returns a hook context's content cut down to its turn
+// anchors: the first line of each content string that starts with one, as a
+// JSON array of strings. nil when no string starts with an anchor.
+func turnAnchorLines(content json.RawMessage) json.RawMessage {
+	var texts []string
+	if err := json.Unmarshal(content, &texts); err != nil {
+		var text string
+		if err := json.Unmarshal(content, &text); err != nil {
+			return nil
+		}
+		texts = []string{text}
+	}
+	var anchors []string
+	for _, text := range texts {
+		if _, ok := transcriptlib.ParseTurnAnchor(text); ok {
+			first, _, _ := strings.Cut(text, "\n")
+			anchors = append(anchors, strings.TrimSuffix(first, "\r"))
+		}
+	}
+	if anchors == nil {
+		return nil
+	}
+	encoded, err := jsonutil.MarshalWithNoHTMLEscape(anchors)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }
 
 // blankAllText empties every string and array in object, at any depth, except

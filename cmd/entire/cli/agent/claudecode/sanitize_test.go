@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -293,4 +294,68 @@ func TestClaudeCodeAgent_SanitizesTranscriptForStorage(t *testing.T) {
 
 	assert.NotContains(t, string(got), memoryNote)
 	assert.Contains(t, string(got), "added feature.txt")
+}
+
+// hookContextLine is the attachment in which Claude Code stores the context
+// hooks returned for a prompt, one content string per hook.
+func hookContextLine(t *testing.T, texts ...string) string {
+	t.Helper()
+	content, err := json.Marshal(texts)
+	require.NoError(t, err)
+	return `{"parentUuid":"u1","type":"attachment","uuid":"h1","timestamp":"2026-11-29T10:00:00Z","attachment":{"type":"hook_additional_context","content":` + string(content) + `,"hookName":"UserPromptSubmit","toolUseID":"hook-1","hookEvent":"UserPromptSubmit"},"sessionId":"s1"}`
+}
+
+func TestSanitizeStoredTranscript_KeepsOnlyTheTurnAnchorOfHookContext(t *testing.T) {
+	t.Parallel()
+
+	anchor, err := transcriptlib.FormatTurnAnchor("claude-code", "s1", "a1b2c3d4e5f6")
+	require.NoError(t, err)
+	const otherHook = "context from the developer's own hook: " + memoryNote
+	line := hookContextLine(t, anchor+"\n\nEntire is enabled. "+globalRule, otherHook)
+	input := []byte(userLine + "\n" + line + "\n" + assistantLine + "\n")
+
+	got := SanitizeStoredTranscript(input)
+
+	for _, private := range []string{memoryNote, globalRule, "Entire is enabled"} {
+		assert.NotContains(t, string(got), private)
+	}
+	gotLines := bytes.Split(got, []byte("\n"))
+	require.Len(t, gotLines, 4, "line count changed: offsets into the stored transcript would drift")
+	if string(gotLines[2]) != assistantLine {
+		t.Errorf("an untouched line must keep its exact bytes, got %s", gotLines[2])
+	}
+	var record struct {
+		Attachment struct {
+			Type    string   `json:"type"`
+			Content []string `json:"content"`
+		} `json:"attachment"`
+	}
+	require.NoError(t, json.Unmarshal(gotLines[1], &record))
+	assert.Equal(t, "hook_additional_context", record.Attachment.Type)
+	assert.Equal(t, []string{anchor}, record.Attachment.Content, "only the anchor line of the context stays")
+	assert.Equal(t, string(got), string(SanitizeStoredTranscript(got)), "a second pass must change nothing")
+
+	// The stored copy converts to the same transcript, anchor line included.
+	opts := transcriptlib.Options{Agent: string(agent.AgentNameClaudeCode), CLIVersion: "test"}
+	rawCompact, err := transcriptlib.Convert(input, opts)
+	require.NoError(t, err)
+	gotCompact, err := transcriptlib.Convert(got, opts)
+	require.NoError(t, err)
+	assert.Equal(t, string(rawCompact), string(gotCompact))
+	assert.Contains(t, string(gotCompact), `"type":"anchor"`)
+}
+
+func TestSanitizeStoredTranscript_BlanksHookContextWithoutAnAnchor(t *testing.T) {
+	t.Parallel()
+
+	quoted, err := transcriptlib.FormatTurnAnchor("claude-code", "s1", "a1b2c3d4e5f6")
+	require.NoError(t, err)
+	// An anchor that does not start the context is not Entire's: it may be
+	// quoted text, so it is blanked with the rest.
+	line := hookContextLine(t, memoryNote+"\n"+quoted)
+	got := SanitizeStoredTranscript([]byte(userLine + "\n" + line + "\n" + assistantLine))
+
+	assert.NotContains(t, string(got), memoryNote)
+	assert.NotContains(t, string(got), "entire-anchor")
+	assert.Contains(t, string(got), `"content":[]`)
 }

@@ -153,7 +153,7 @@ func (f *Folder) validate(records []Record) error {
 		if err := validateRecord(r); err != nil {
 			return fmt.Errorf("record %d: %w", i, err)
 		}
-		if r.Op == OpMessage {
+		if r.Op == OpMessage || r.Op == OpAnchor {
 			created[r.ID] = true
 			continue
 		}
@@ -183,6 +183,10 @@ func validateRecord(r Record) error {
 		if r.Result == nil {
 			return errors.New("result record without result")
 		}
+	case OpAnchor:
+		if !validTurnAnchor(TurnAnchor{Session: r.Session, Turn: r.Turn}) {
+			return errors.New("anchor record without a valid session and turn")
+		}
 	case OpAppend, OpUsage, OpDrop:
 	default:
 		return fmt.Errorf("unknown op %q", r.Op)
@@ -195,7 +199,22 @@ func validateRecord(r Record) error {
 // of a stream into the same variable.
 func (f *Folder) apply(r Record) {
 	m := f.byID[r.ID]
+	if m != nil && m.role == TypeAnchor && (r.Op == OpAppend || r.Op == OpResult || r.Op == OpUsage) {
+		return // an anchor has no blocks to extend and no usage
+	}
 	switch r.Op {
+	case OpAnchor:
+		if m == nil {
+			m = &message{id: r.ID}
+			f.byID[r.ID] = m
+			f.msgs = append(f.msgs, m)
+		}
+		m.sourceID = r.SourceID
+		m.role = TypeAnchor
+		m.ts = cloneRaw(r.TS)
+		m.setContent(anchorContent(TurnAnchor{Session: r.Session, Turn: r.Turn}))
+		m.dropped = false
+		m.inputTokens, m.outputTokens, m.usage = 0, 0, nil
 	case OpMessage:
 		if m == nil {
 			m = &message{id: r.ID}

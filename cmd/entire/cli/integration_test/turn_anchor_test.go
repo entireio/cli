@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,4 +160,75 @@ func TestTurnAnchor_ReviewSession(t *testing.T) {
 	require.Equal(t, session.KindAgentReview, state.Kind)
 	require.Equal(t, wantTurnAnchor(t, env, agentClaudeCode, sessionID), text,
 		"review sessions get the anchor but not the pointer text")
+}
+
+// insertAfterFirstLine puts line after the first line of the transcript at
+// path: where Claude Code stores a hook's context, right after the prompt.
+func insertAfterFirstLine(t *testing.T, path, line string) {
+	t.Helper()
+	content := readTranscriptFile(t, path)
+	first, rest, ok := strings.Cut(content, "\n")
+	require.True(t, ok, "transcript has no complete line")
+	require.NoError(t, os.WriteFile(path, []byte(first+"\n"+line+"\n"+rest), 0o644))
+}
+
+// TestTurnAnchor_ClaudeCheckpointCarriesAnchorLine follows the anchor from the
+// hook that injects it to the committed checkpoint: the stored transcript
+// keeps the anchor (and only the anchor) of the context Claude Code recorded,
+// and the converted transcript has an anchor line naming the session and the
+// checkpoint's turn.
+func TestTurnAnchor_ClaudeCheckpointCarriesAnchorLine(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	session := env.NewSession()
+
+	// No transcript path, as SimulateUserPromptSubmit sends: one outside
+	// Claude Code's project directory reads as a hook forwarded by another agent.
+	input := map[string]any{"session_id": session.ID, "transcript_path": "", "prompt": "add feature.txt"}
+	injected := additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input))
+	anchor := wantTurnAnchor(t, env, agentClaudeCode, session.ID)
+	state, err := env.GetSessionState(session.ID)
+	require.NoError(t, err)
+	turnID := state.TurnID
+
+	env.WriteFile("feature.txt", "hi\n")
+	session.CreateTranscript("add feature.txt", []FileChange{{Path: "feature.txt", Content: "hi\n"}})
+	// Claude Code records the hook's context, here with private text from
+	// another hook after it, as an attachment after the prompt.
+	content, err := json.Marshal([]string{injected, claudeMemoryNote})
+	require.NoError(t, err)
+	insertAfterFirstLine(t, session.TranscriptPath, `{"type":"attachment","uuid":"hook-ctx-1","timestamp":"2026-11-29T10:00:00Z","attachment":{"type":"hook_additional_context","content":`+string(content)+`,"hookName":"UserPromptSubmit","hookEvent":"UserPromptSubmit"}}`)
+
+	require.NoError(t, env.SimulateStop(session.ID, session.TranscriptPath))
+	env.GitCommitWithHooks("add feature.txt", "feature.txt")
+	checkpointID := env.GetLatestCheckpointIDFromHistory()
+	require.NotEmpty(t, checkpointID, "commit produced no checkpoint")
+
+	stored, found := checkpointBlob(env, checkpointID, "0/"+paths.TranscriptFileName)
+	require.True(t, found, "checkpoint has no stored transcript")
+	require.NotContains(t, stored, claudeMemoryNote)
+	require.NotContains(t, stored, "entire agent-help", "the pointer text after the anchor is blanked")
+	require.Contains(t, stored, turnID)
+
+	compact, found := checkpointBlob(env, checkpointID, "0/"+paths.CompactTranscriptFileName)
+	require.True(t, found, "checkpoint has no converted transcript")
+	lines, err := transcriptlib.Decode([]byte(compact))
+	require.NoError(t, err)
+	var anchors []transcriptlib.TurnAnchor
+	for i, line := range lines {
+		if a, ok := line.Anchor(); ok {
+			anchors = append(anchors, a)
+			require.Positive(t, i, "the anchor line follows the turn's user line")
+			require.Equal(t, transcriptlib.TypeUser, lines[i-1].Type)
+		}
+	}
+	require.Equal(t, []transcriptlib.TurnAnchor{{Session: agentClaudeCode + ":" + session.ID, Turn: turnID}}, anchors, "anchor %s", anchor)
+
+	metadata, found := checkpointBlob(env, checkpointID, "0/"+paths.MetadataFileName)
+	require.True(t, found, "checkpoint has no session metadata")
+	var meta struct {
+		TurnID string `json:"turn_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(metadata), &meta))
+	require.Equal(t, turnID, meta.TurnID, "the anchor's turn is the checkpoint's turn_id")
 }

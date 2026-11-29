@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,8 +49,8 @@ func TestFormatTurnAnchor_RefusesValuesThatNeedEscaping(t *testing.T) {
 		{"non-ASCII in session ID", "pi", "sessión", "t"},
 		{"empty turn ID", "pi", "s", ""},
 		{"slash in turn ID", "pi", "s", "a/b"},
-		{"session ID over the cap", "pi", strings.Repeat("s", MaxTurnAnchorTokenLen+1), "t"},
-		{"turn ID over the cap", "pi", "s", strings.Repeat("t", MaxTurnAnchorTokenLen+1)},
+		{"session ID over the cap", "pi", strings.Repeat("s", transcriptlib.MaxTurnAnchorTokenLen+1), "t"},
+		{"turn ID over the cap", "pi", "s", strings.Repeat("t", transcriptlib.MaxTurnAnchorTokenLen+1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,10 +62,10 @@ func TestFormatTurnAnchor_RefusesValuesThatNeedEscaping(t *testing.T) {
 	}
 }
 
-// Each value may be exactly MaxTurnAnchorTokenLen characters long.
+// Each value may be exactly transcriptlib.MaxTurnAnchorTokenLen characters long.
 func TestFormatTurnAnchor_AcceptsValuesAtTheCap(t *testing.T) {
 	t.Parallel()
-	atCap := strings.Repeat("a", MaxTurnAnchorTokenLen)
+	atCap := strings.Repeat("a", transcriptlib.MaxTurnAnchorTokenLen)
 	got, err := FormatTurnAnchor(types.AgentName(atCap), atCap, atCap)
 	require.NoError(t, err)
 	require.Contains(t, got, `turn="`+atCap+`"`)
