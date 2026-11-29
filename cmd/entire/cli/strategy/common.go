@@ -440,6 +440,13 @@ var (
 	// missing. Hooks keep the warn-and-default behavior; callers whose output
 	// leaves the machine check it through RedactionRulesUnloaded.
 	errRedactionRulesUnloaded error
+	// errRedactionRulesInactive is the inert subset of
+	// errRedactionRulesUnloaded: the user configured custom redaction and not
+	// one of those rules scans. It is kept apart because the two need
+	// different responses — a rule that failed among working rules still
+	// leaves the user protected, while an entirely inert configuration is a
+	// protection the user asked for that is not operating at all.
+	errRedactionRulesInactive error
 )
 
 // resetRedactionConfiguredForTest reinitializes the Once so tests can
@@ -448,6 +455,7 @@ func resetRedactionConfiguredForTest() {
 	initRedactionOnce = sync.Once{}
 	errRedactionScanner = nil
 	errRedactionRulesUnloaded = nil
+	errRedactionRulesInactive = nil
 }
 
 // RedactionRulesUnloaded reports why a user-defined redaction rule may not be
@@ -457,6 +465,160 @@ func resetRedactionConfiguredForTest() {
 // active. Only meaningful after EnsureRedactionConfigured.
 func RedactionRulesUnloaded() error {
 	return errRedactionRulesUnloaded
+}
+
+// RedactionRulesInactive reports that the user configured custom redaction and
+// not one of those rules scans: the patterns they wrote for the secrets the
+// built-in layers miss are not being applied.
+//
+// This is not an absence of redaction — the built-in secret layers are always
+// on — but it is an absence of the protection the user asked for, so callers
+// whose output leaves the machine can refuse to ship it. Nil when custom
+// redaction is not configured, or when at least one configured rule is
+// active. Only meaningful after EnsureRedactionConfigured.
+func RedactionRulesInactive() error {
+	return errRedactionRulesInactive
+}
+
+// InactiveCustomRulesError reports that custom redaction is configured and
+// none of the configured rules scan.
+//
+// It is the one redaction condition that stops checkpoint delivery: the
+// protection the user asked for cannot operate, so what it was meant to
+// filter must not leave the machine. A partially-applied configuration is not
+// this error — the rules that did compile still protect the user.
+type InactiveCustomRulesError struct {
+	// Configured is how many custom rules the configuration declared, whether
+	// or not they compiled.
+	Configured int
+	// SkippedPackFiles is how many rule-pack files could not be loaded.
+	SkippedPackFiles int
+}
+
+// Error names the condition without claiming the built-in layers stopped.
+// They did not: this is the user's own rules that are inert.
+func (e *InactiveCustomRulesError) Error() string {
+	return fmt.Sprintf(
+		"custom redaction is configured but inactive (%d rule(s) configured, %d pack file(s) skipped)",
+		e.Configured, e.SkippedPackFiles)
+}
+
+// inactiveCustomRulesRemediation is the shared tail of the inert-custom-rules
+// message: what the user is still protected by, and what to do about it.
+const inactiveCustomRulesRemediation = "Built-in secret detection still applies, but your own rules are not running: " +
+	"the patterns you wrote for the secrets the built-ins miss are not being applied. " +
+	"Fix them in .entire/settings.json (redaction.custom_redactions) or .entire/redactors/."
+
+// inactiveCustomRulesCause names why no custom rule is scanning. It is the
+// half of the message that differs between the ways a configuration can end
+// up inert.
+func inactiveCustomRulesCause(configuredRules, skippedPackFiles int) string {
+	switch {
+	case configuredRules > 0:
+		return fmt.Sprintf("%d custom redaction rule(s) were configured and none are active", configuredRules)
+	case skippedPackFiles > 0:
+		return fmt.Sprintf("%d redactor pack file(s) could not be loaded", skippedPackFiles)
+	default:
+		return "no custom redaction rule is active"
+	}
+}
+
+// inactiveCustomRulesMessage is the user-facing wording for custom redaction
+// that is configured but has no active rules.
+//
+// The distinction it draws matters: zero active *custom* rules is not zero
+// secret protection, because the built-in layers — entropy, provider token
+// prefixes, credentialed URIs, connection strings, the scanner engines —
+// always run. Saying "no redaction" would be as wrong as saying nothing, and
+// it would send the user looking for a problem in the wrong place. What is
+// missing is the user's own patterns, the ones written for the secret classes
+// the built-ins miss, so that is what the message names.
+func inactiveCustomRulesMessage(configuredRules, skippedPackFiles int) string {
+	return fmt.Sprintf("custom redaction is configured but inactive: %s. %s",
+		inactiveCustomRulesCause(configuredRules, skippedPackFiles), inactiveCustomRulesRemediation)
+}
+
+// inactiveCustomRulesGate reports the error that stops checkpoint delivery
+// while the user's custom redaction is configured and none of its rules scan.
+//
+// The boundary is the point. Writing a checkpoint keeps the content on the
+// user's own machine, where the built-in layers still apply, so the write path
+// warns and proceeds. Pushing is where the content leaves the machine, and
+// there the user asked for protection their configuration cannot deliver: the
+// patterns they wrote for the secret classes the built-ins miss are not being
+// applied to what ships.
+//
+// Only the fully inert case gates. A configuration where some rules compiled
+// still protects the user, and refusing every push over one bad pattern would
+// be a worse failure than the one it prevents.
+func inactiveCustomRulesGate() error {
+	err := RedactionRulesInactive()
+	if err == nil {
+		return nil
+	}
+	var inactive *InactiveCustomRulesError
+	if errors.As(err, &inactive) {
+		return fmt.Errorf("%w: %s", err, inactiveCustomRulesRemediation)
+	}
+	return err
+}
+
+// customRuleStatus is what the user's custom redaction configuration
+// declared and what survived compilation.
+type customRuleStatus struct {
+	// Declared is whether the user configured custom redaction at all:
+	// inline patterns, rule packs, or pack files that could not be loaded.
+	Declared bool
+	// Configured is how many rules the configuration declared.
+	Configured int
+	// Active is how many of them compile and scan.
+	Active int
+	// SkippedPackFiles is how many rule-pack files could not be loaded.
+	SkippedPackFiles int
+}
+
+// reportCustomRuleStatus tells the user what their custom redaction
+// configuration actually does.
+//
+// Custom redaction the user asked for and never got is the case that matters
+// most. The rules were configured — inline, in a pack, or in a pack file that
+// would not load — and not one of them scans. The built-in layers still run,
+// so this is not "no redaction", but the user's own patterns, written for the
+// secrets the built-ins miss, are not applied.
+//
+// Say so where the user is. A summary line that reports the configuration and
+// a count of zero reads as an all-clear, and the per-rule compile warnings
+// live in .entire/logs/entire.log, which most users never open.
+//
+// A partially-applied configuration gets the same treatment: a rule that failed
+// among working rules still leaves the user protected, but the pattern they
+// wrote for one secret class is not being applied, and that is not something
+// the log should be the only place they can learn about.
+func reportCustomRuleStatus(ctx context.Context, st customRuleStatus) {
+	switch {
+	case st.Declared && st.Active == 0:
+		errRedactionRulesInactive = &InactiveCustomRulesError{
+			Configured:       st.Configured,
+			SkippedPackFiles: st.SkippedPackFiles,
+		}
+		warnUser(ctx, "redaction",
+			"custom redaction configured with zero active rules",
+			inactiveCustomRulesMessage(st.Configured, st.SkippedPackFiles),
+			slog.Int("configured_rules", st.Configured),
+			slog.Int("active_rules", st.Active),
+			slog.Int("skipped_pack_files", st.SkippedPackFiles),
+		)
+	case st.Active < st.Configured:
+		warnUser(ctx, "redaction",
+			"custom redaction rules failed to compile",
+			fmt.Sprintf(
+				"%d of %d custom redaction rule(s) failed to compile and are not applied; built-in secret detection is unaffected. Fix the patterns in .entire/settings.json (redaction.custom_redactions) or .entire/redactors/.",
+				st.Configured-st.Active, st.Configured),
+			slog.Int("configured_rules", st.Configured),
+			slog.Int("active_rules", st.Active),
+			slog.Int("failed_rules", st.Configured-st.Active),
+		)
+	}
 }
 
 // EnsureRedactionConfigured loads redaction settings and configures the
@@ -543,12 +705,12 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			inline = s.Redaction.CustomRedactions
 		}
 		var packs []*redact.Pack
+		var skippedPacks int
 		var lerr error
 		if root, rerr := entiredir.OpenForRead(ctx); rerr == nil {
-			var skipped int
-			packs, skipped, lerr = redact.LoadPacksCountingSkipped(root.FS(), redact.RedactorsDirName, logger)
-			if skipped > 0 && errRedactionRulesUnloaded == nil {
-				errRedactionRulesUnloaded = fmt.Errorf("%d redactor pack file(s) skipped as unreadable or invalid", skipped)
+			packs, skippedPacks, lerr = redact.LoadPacksCountingSkipped(root.FS(), redact.RedactorsDirName, logger)
+			if skippedPacks > 0 && errRedactionRulesUnloaded == nil {
+				errRedactionRulesUnloaded = fmt.Errorf("%d redactor pack file(s) skipped as unreadable or invalid", skippedPacks)
 			}
 		} else if !errors.Is(rerr, fs.ErrNotExist) {
 			errRedactionRulesUnloaded = fmt.Errorf("open .entire for redactor packs: %w", rerr)
@@ -563,20 +725,27 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 				slog.String("error", lerr.Error()),
 			)
 		}
+		// The counts are read back from the redact package rather than
+		// recomputed here: the package is what decides which rules survive
+		// compilation, so it is the only place that knows.
+		configuredRules, activeRules := 0, 0
 		if len(inline) > 0 || len(packs) > 0 {
 			redact.ConfigureCustomRules(redact.CustomRulesConfig{
 				Inline: inline,
 				Packs:  packs,
 				Logger: logger,
 			})
-			configured := len(inline)
-			for _, p := range packs {
-				configured += len(p.Rules)
-			}
-			if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
-				errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
-			}
+			configuredRules, activeRules = redact.CustomRulesStatus()
 		}
+		if activeRules < configuredRules && errRedactionRulesUnloaded == nil {
+			errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configuredRules-activeRules, configuredRules)
+		}
+		reportCustomRuleStatus(ctx, customRuleStatus{
+			Declared:         len(inline) > 0 || len(packs) > 0 || skippedPacks > 0,
+			Configured:       configuredRules,
+			Active:           activeRules,
+			SkippedPackFiles: skippedPacks,
+		})
 
 		// OpenAI Privacy Filter (opt-in 9th layer).
 		if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
@@ -622,8 +791,12 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 				slog.Int("inline_patterns", len(inline)),
 				// Configured counts above, compiled below: a gap between
 				// them means a rule was rejected: it failed to compile or can
-				// match the empty string (warned separately).
-				slog.Int("active_rules", redact.ActiveCustomRules()),
+				// match the empty string (warned separately). Both counts are
+				// reported so the log alone answers "are my rules running?";
+				// a summary that reports only the compiled count reads as an
+				// all-clear when the user's own rules are inert.
+				slog.Int("configured_rules", configuredRules),
+				slog.Int("active_rules", activeRules),
 				slog.Bool("pii", piiEnabled),
 				slog.Bool("opf", redact.OPFEnabled()),
 			)

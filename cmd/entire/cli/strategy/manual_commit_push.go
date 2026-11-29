@@ -139,6 +139,22 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	// default. Defer publication until the user's own branch exists there.
 	deferAutomaticCheckpointPush := protectFirstUserBranch && deferCheckpointPushOnEmptyRemote(ctx, ps)
 
+	// Custom redaction that cannot run stops the delivery of the checkpoint
+	// content: nothing ships, and the branch stays queued locally.
+	//
+	// The user's own push is not aborted — deliberately, unlike the OPF gate
+	// below, which aborts it. A rule that does not compile is a local
+	// configuration mistake, and aborting the user's work over it is a worse
+	// failure than delaying checkpoint delivery: the checkpoints are not
+	// lost, they wait for a configuration that can protect them.
+	//
+	// Checked before the OPF gate because it is free, while that gate can
+	// spend a network-backed rewrite on content that will not be delivered.
+	if customErr := inactiveCustomRulesGate(); customErr != nil {
+		warnInactiveCustomRulesWithheld(ctx, customErr)
+		return nil
+	}
+
 	// OPF pre-push rewrite: if OPF is configured, resolve the user's
 	// decision (env > settings > prompt > non-TTY auto-run), then
 	// re-redact unpushed v1 commits with OPF (producing the OPF-applied,
@@ -333,6 +349,25 @@ func warnOPFCheckpointRefsWithheld(ctx context.Context, err error) {
 		"[entire] Your checkpoint refs were not pushed and stay queued for the next push: %v\n", err)
 }
 
+// warnInactiveCustomRulesWithheld reports a flush withheld because the user's
+// own redaction rules cannot run.
+//
+// It goes to stderr unconditionally, like the OPF withhold above: this runs
+// inside the pre-push hook, whose stderr git hands to the user's terminal,
+// and the withholding is otherwise invisible — the push succeeds and the
+// checkpoints are simply not there.
+//
+// The wrapped error carries the cause and the fix; this line only says what
+// happened to the checkpoints.
+func warnInactiveCustomRulesWithheld(ctx context.Context, err error) {
+	logging.Warn(logging.WithComponent(ctx, "redaction"),
+		"checkpoint push withheld; custom redaction is inactive",
+		slog.String("error", err.Error()),
+	)
+	fmt.Fprintf(stderrWriter,
+		"[entire] Your checkpoints were not pushed and stay queued for the next push: %v\n", err)
+}
+
 // deferCheckpointPushOnEmptyRemote reports whether publication of the git-branch
 // v1 metadata should be held back because the push remote may be brand new.
 //
@@ -470,6 +505,16 @@ func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pus
 		return nil
 	}
 
+	// Custom redaction that cannot run stops the delivery of the content, on
+	// the same terms as the OPF gate below: nothing ships, the refs stay
+	// queued, and the user's own push proceeds. Checked first because it is
+	// free, while the OPF gate can spend a network-backed rewrite on content
+	// that will not be delivered.
+	if customErr := inactiveCustomRulesGate(); customErr != nil {
+		warnInactiveCustomRulesWithheld(ctx, customErr)
+		return nil
+	}
+
 	// OPF backend divergence: both paths fail closed, but this one does it
 	// without blocking the user. The v1 path aborts the user's git push; here a
 	// checkpoint-ref failure must never do that (see this function's doc), so
@@ -550,6 +595,12 @@ func PushQueuedCheckpointRefs(ctx context.Context, repo *git.Repository, remote 
 	}
 	if ps.withheld != nil {
 		return 0, false, fmt.Errorf("checkpoint refs stay queued: %w", ps.withheld)
+	}
+	if customErr := inactiveCustomRulesGate(); customErr != nil {
+		// The content about to leave the machine was not filtered by the
+		// user's own rules. The refs stay queued until the configuration can
+		// protect them.
+		return 0, false, fmt.Errorf("checkpoint refs stay queued: %w", customErr)
 	}
 	if opfErr := opfGateForCheckpointRefs(ctx, repo); opfErr != nil {
 		// Names no cause, matching flushCheckpointRefsQueue's retry message

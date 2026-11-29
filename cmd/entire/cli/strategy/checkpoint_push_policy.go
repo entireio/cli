@@ -441,6 +441,14 @@ func PushCheckpoints(ctx context.Context, targets []CheckpointPushRequest) (Chec
 	if err := EnsureRedactionConfigured(ctx); err != nil {
 		return CheckpointPushReport{}, fmt.Errorf("configure redaction before pushing: %w", err)
 	}
+	// Custom redaction that cannot run means the content about to be pushed
+	// was not filtered by the user's own rules — the patterns they wrote for
+	// the secret classes the built-ins miss. This command exists to push on
+	// the user's request, and the request cannot be fulfilled as specified,
+	// so the refs stay queued until the configuration can protect them.
+	if customErr := inactiveCustomRulesGate(); customErr != nil {
+		return CheckpointPushReport{}, fmt.Errorf("checkpoint refs stay queued: %w", customErr)
+	}
 
 	repo, err := OpenRepository(ctx)
 	if err != nil {

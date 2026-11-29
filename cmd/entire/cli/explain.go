@@ -2188,6 +2188,12 @@ func formatCheckpointHeader(
 // the matches of each layer that found any, in detection order. Custom rules
 // that ran are always shown, so rules that matched nothing read differently
 // from rules that never loaded.
+//
+// Custom rules that were configured but never ran are shown too. Without
+// that, an inert configuration renders exactly like "no custom rules were
+// configured" — the custom layer is absent from Layers either way — and the
+// reader concludes their patterns were never set up, when in fact they are
+// set up and not being applied.
 func formatRedactionCounts(c *redact.Counts, scope string) string {
 	out := pluralCount(c.Replacements, "replacement", "replacements") + " " + scope
 	var matches []string
@@ -2196,6 +2202,13 @@ func formatRedactionCounts(c *redact.Counts, scope string) string {
 		switch {
 		case layer == "custom" && c.CustomRulesActive > 0:
 			matches = append(matches, fmt.Sprintf("custom %d (%s)", n, pluralCount(c.CustomRulesActive, "rule", "rules")))
+		case layer == "custom" && c.CustomRulesConfigured > 0:
+			// Configured but inert: the custom layer is absent from
+			// Counts.Layers exactly as it is when no rule was configured,
+			// so this row is the only place the difference can show.
+			matches = append(matches, fmt.Sprintf(
+				"custom %d (%s configured, none active)",
+				n, pluralCount(c.CustomRulesConfigured, "rule", "rules")))
 		case n > 0:
 			matches = append(matches, fmt.Sprintf("%s %d", layer, n))
 		}

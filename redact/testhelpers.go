@@ -20,6 +20,17 @@ func SetScannerDegradedForTest(v bool) {
 	scannerDegraded.Store(v)
 }
 
+// ResetCustomRulesForTest clears the configured custom rules, restoring the
+// state a process starts in: no custom redaction configured. Exported for
+// dependent packages' tests, whose redaction configuration is process-global
+// and would otherwise leak into the next test.
+// Test-only.
+func ResetCustomRulesForTest() {
+	customConfigMu.Lock()
+	defer customConfigMu.Unlock()
+	customConfig = nil
+}
+
 // testingTB is the subset of testing.TB these helpers need, declared
 // locally so package redact does not pull testing (and flag, runtime/pprof,
 // runtime/trace) into every binary that imports it. *testing.T satisfies it.

@@ -1755,6 +1755,110 @@ func TestEnsureRedactionConfigured_NarrowedScanners(t *testing.T) {
 	}
 }
 
+// A configuration whose custom rules cannot run must be visible to the user
+// and to the callers whose output leaves the machine.
+//
+// The built-in layers still apply, so this is not "no redaction" — but the
+// patterns the user wrote for the secrets the built-ins miss are not being
+// applied, which is a protection they asked for that does not operate.
+func TestEnsureRedactionConfigured_CustomRulesInactive(t *testing.T) {
+	// Cannot t.Parallel(): uses t.Chdir and resets a package-level sync.Once.
+	tmp := t.TempDir()
+	testutil.InitRepo(t, tmp)
+	// An unclosed group: the rule is rejected, so nothing scans.
+	writeSettingsJSON(t, tmp, `{"enabled":true,"strategy":"manual-commit","redaction":{"custom_redactions":{"broken":"("}}}`)
+	t.Chdir(tmp)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	resetRedactionConfiguredForTest()
+	t.Cleanup(resetRedactionConfiguredForTest)
+	t.Cleanup(redact.ResetCustomRulesForTest)
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatalf("EnsureRedactionConfigured() = %v, want nil (a broken rule is not a scanner error)", err)
+	}
+
+	inactive := RedactionRulesInactive()
+	if inactive == nil {
+		t.Fatal("RedactionRulesInactive() = nil, want an error: no configured rule scans")
+	}
+	var typed *InactiveCustomRulesError
+	if !errors.As(inactive, &typed) {
+		t.Fatalf("RedactionRulesInactive() = %v, want an *InactiveCustomRulesError", inactive)
+	}
+	if typed.Configured != 1 {
+		t.Errorf("Configured = %d, want 1", typed.Configured)
+	}
+
+	if RedactionRulesUnloaded() == nil {
+		t.Error("RedactionRulesUnloaded() = nil, want an error: the rule never compiled")
+	}
+
+	gateErr := inactiveCustomRulesGate()
+	if gateErr == nil {
+		t.Fatal("inactiveCustomRulesGate() = nil, want an error: the push boundary must refuse this")
+	}
+	// The message must not read as "nothing is redacted": the built-in
+	// layers are still running.
+	if !strings.Contains(gateErr.Error(), "Built-in secret detection still applies") {
+		t.Errorf("gate error does not say what still protects the user: %v", gateErr)
+	}
+}
+
+// One broken rule among working ones leaves the user protected, so it warns
+// but must not stop checkpoint delivery.
+func TestEnsureRedactionConfigured_CustomRulesPartiallyApplied(t *testing.T) {
+	// Cannot t.Parallel(): uses t.Chdir and resets a package-level sync.Once.
+	tmp := t.TempDir()
+	testutil.InitRepo(t, tmp)
+	writeSettingsJSON(t, tmp, `{"enabled":true,"strategy":"manual-commit","redaction":{"custom_redactions":{"good":"ACME_[0-9]{4}","broken":"("}}}`)
+	t.Chdir(tmp)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	resetRedactionConfiguredForTest()
+	t.Cleanup(resetRedactionConfiguredForTest)
+	t.Cleanup(redact.ResetCustomRulesForTest)
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatalf("EnsureRedactionConfigured() = %v, want nil", err)
+	}
+
+	if err := RedactionRulesUnloaded(); err == nil {
+		t.Error("RedactionRulesUnloaded() = nil, want an error: one rule failed to compile")
+	}
+	if err := RedactionRulesInactive(); err != nil {
+		t.Errorf("RedactionRulesInactive() = %v, want nil: a working rule still protects the user", err)
+	}
+	if err := inactiveCustomRulesGate(); err != nil {
+		t.Errorf("inactiveCustomRulesGate() = %v, want nil: a partially applied configuration must not block pushes", err)
+	}
+}
+
+// The gate is the push boundary's refusal, and it says what the user is still
+// protected by.
+func TestInactiveCustomRulesGate(t *testing.T) {
+	// Cannot t.Parallel(): the gate reads package-level state.
+	resetRedactionConfiguredForTest()
+	t.Cleanup(resetRedactionConfiguredForTest)
+
+	if err := inactiveCustomRulesGate(); err != nil {
+		t.Fatalf("inactiveCustomRulesGate() = %v, want nil when no custom rule is configured", err)
+	}
+
+	errRedactionRulesInactive = &InactiveCustomRulesError{Configured: 3, SkippedPackFiles: 1}
+	gateErr := inactiveCustomRulesGate()
+	if gateErr == nil {
+		t.Fatal("inactiveCustomRulesGate() = nil, want an error")
+	}
+	var typed *InactiveCustomRulesError
+	if !errors.As(gateErr, &typed) {
+		t.Fatalf("inactiveCustomRulesGate() = %v, want it to wrap the typed error", gateErr)
+	}
+	if typed.Configured != 3 || typed.SkippedPackFiles != 1 {
+		t.Errorf("wrapped error = %+v, want the configured/skipped counts preserved", typed)
+	}
+}
+
 func TestPIIConfigFromSettings_CategoryDefaults(t *testing.T) {
 	t.Parallel()
 	off := false

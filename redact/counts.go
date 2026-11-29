@@ -21,23 +21,33 @@ type Counts struct {
 	// CustomRulesActive is how many custom rules compiled and ran. Rule names
 	// are left out: they can name things a team keeps out of shared metadata.
 	CustomRulesActive int `json:"custom_rules_active,omitempty"`
+	// CustomRulesConfigured is how many custom rules the configuration
+	// declared, whether or not they compiled. It is the counterpart of
+	// CustomRulesActive: a configured count above zero with no active rules
+	// means the user's own patterns are not running, which a reader cannot
+	// otherwise tell from "no custom rules configured" — in both cases the
+	// custom layer is absent from Layers. Absent when no custom rule was
+	// configured, so it never claims a configuration that did not exist.
+	CustomRulesConfigured int `json:"custom_rules_configured,omitempty"`
 	// PII maps each PII label that ran to its matches. Custom PII patterns
 	// share the "custom" bucket, for the same reason as rule names.
 	PII map[string]int `json:"pii,omitempty"`
 }
 
 // Add returns the sum of c and o without changing either. Unknown counts
-// (nil) make the sum unknown. CustomRulesActive takes the larger value: it
-// describes the configuration, which both operands share.
+// (nil) make the sum unknown. CustomRulesActive and CustomRulesConfigured take
+// the larger value: they describe the configuration, which both operands
+// share.
 func (c *Counts) Add(o *Counts) *Counts {
 	if c == nil || o == nil {
 		return nil
 	}
 	sum := &Counts{
-		Replacements:      c.Replacements + o.Replacements,
-		Layers:            addCountMaps(c.Layers, o.Layers),
-		CustomRulesActive: max(c.CustomRulesActive, o.CustomRulesActive),
-		PII:               addCountMaps(c.PII, o.PII),
+		Replacements:          c.Replacements + o.Replacements,
+		Layers:                addCountMaps(c.Layers, o.Layers),
+		CustomRulesActive:     max(c.CustomRulesActive, o.CustomRulesActive),
+		CustomRulesConfigured: max(c.CustomRulesConfigured, o.CustomRulesConfigured),
+		PII:                   addCountMaps(c.PII, o.PII),
 	}
 	if sum.Layers == nil {
 		sum.Layers = map[string]int{}
@@ -209,10 +219,12 @@ func (t *tally) add(o tally) {
 // counts reports t over every layer that runs under the current
 // configuration, so a layer that ran and found nothing reads as 0.
 func (t *tally) counts() *Counts {
+	configured, active := CustomRulesStatus()
 	c := &Counts{
-		Replacements:      t.replacements,
-		Layers:            make(map[string]int, layerCount),
-		CustomRulesActive: ActiveCustomRules(),
+		Replacements:          t.replacements,
+		Layers:                make(map[string]int, layerCount),
+		CustomRulesActive:     active,
+		CustomRulesConfigured: configured,
 	}
 	piiActive := activePIIBuckets()
 	scanners := getScanners()
