@@ -20,6 +20,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/palette"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/spf13/cobra"
 )
 
@@ -367,6 +368,9 @@ func runExperts(ctx context.Context, out, errOut io.Writer, args []string, f *ex
 		return runExpertsTUI(decoded, shouldUseColor(out))
 	}
 
+	// Text output renders stored provenance fields; renderExperts sanitizes
+	// its own input, so every caller is covered. --json above keeps raw
+	// values by contract (the encoder escapes controls itself).
 	renderExperts(out, decoded)
 	return nil
 }
@@ -614,7 +618,65 @@ func parseGitStagedScopeLines(raw string) []string {
 }
 
 func renderExperts(w io.Writer, resp expertsResponse) {
-	renderExpertsWithStyles(w, resp, newExpertsStyles(w))
+	// Stored provenance fields are attacker-craftable via the checkpoints ref
+	// (GHSA-ccf9-h2wr-2rj3 threat model): sanitize at the render boundary so a
+	// renderer called directly with stored metadata cannot print escape
+	// sequences either.
+	renderExpertsWithStyles(w, sanitizeExpertsForTerminal(resp), newExpertsStyles(w))
+}
+
+// sanitizeExpertsForTerminal returns a copy of resp with terminal control
+// sequences and bidi controls stripped from every field rendered to the
+// terminal. The fields aggregate agent-provenance data derived from
+// checkpoint metadata and session state, which the Entire security advisory
+// GHSA-ccf9-h2wr-2rj3 establishes as attacker-craftable via push access to
+// the checkpoints ref (same threat model as the tokens renderers).
+func sanitizeExpertsForTerminal(resp expertsResponse) expertsResponse {
+	clean := tuiutil.SanitizeDisplayLine
+	resp.RepoFullName = clean(resp.RepoFullName)
+	resp.Branch = clean(resp.Branch)
+	for i := range resp.Scopes {
+		resp.Scopes[i] = clean(resp.Scopes[i])
+	}
+	if resp.Query != nil {
+		q := clean(*resp.Query)
+		resp.Query = &q
+	}
+	for i := range resp.Profiles {
+		p := &resp.Profiles[i]
+		p.AgentID = clean(p.AgentID)
+		p.AgentLabel = clean(p.AgentLabel)
+		for j := range p.RawAgents {
+			p.RawAgents[j] = clean(p.RawAgents[j])
+		}
+		for j := range p.Models {
+			p.Models[j] = clean(p.Models[j])
+		}
+		for _, facets := range []*[]expertsFacetCount{&p.Labels, &p.Skills, &p.ToolMix, &p.MCPServers} {
+			for j := range *facets {
+				(*facets)[j].Name = clean((*facets)[j].Name)
+			}
+		}
+		for j := range p.MatchedFiles {
+			p.MatchedFiles[j] = clean(p.MatchedFiles[j])
+		}
+		for j := range p.Sessions {
+			p.Sessions[j].SessionID = clean(p.Sessions[j].SessionID)
+			p.Sessions[j].DisplayName = clean(p.Sessions[j].DisplayName)
+			if p.Sessions[j].Agent != nil {
+				a := clean(*p.Sessions[j].Agent)
+				p.Sessions[j].Agent = &a
+			}
+			if p.Sessions[j].Model != nil {
+				m := clean(*p.Sessions[j].Model)
+				p.Sessions[j].Model = &m
+			}
+			for k := range p.Sessions[j].MatchedFiles {
+				p.Sessions[j].MatchedFiles[k] = clean(p.Sessions[j].MatchedFiles[k])
+			}
+		}
+	}
+	return resp
 }
 
 func renderExpertsWithStyles(w io.Writer, resp expertsResponse, styles expertsStyles) {

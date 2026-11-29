@@ -75,8 +75,10 @@ type expertsTUIModel struct {
 }
 
 func newExpertsTUIModel(resp expertsResponse, useColor bool) expertsTUIModel {
+	// Stored provenance fields are attacker-craftable via the checkpoints ref
+	// (GHSA-ccf9-h2wr-2rj3 threat model): sanitize at the render boundary.
 	return expertsTUIModel{
-		resp:   resp,
+		resp:   sanitizeExpertsForTerminal(resp),
 		styles: newExpertsTUIStyles(useColor),
 	}
 }
