@@ -88,6 +88,18 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
 - Image: passed through from the source verbatim. The image source is either
   inline base64 or an `entire-asset:assets/…` placeholder left by image
   externalization.
+- Session intent: `{"type": "session_intent", "text": string}`, on assistant
+  lines only, right after the `tool_use` block that published it. An agent
+  publishes its session's goal by running a shell command that is a single
+  `echo "Entire-Session-Intent: <goal>"` and nothing else; every converter and
+  the fold recognize that call, whatever the agent names its shell tool, from
+  the tool input's `command` or `cmd` (a string, or an argument vector such as
+  `["bash", "-lc", "<script>"]`). The `tool_use` block itself is kept as it
+  is. `text` has control characters and runs of whitespace collapsed to single
+  spaces and is cut to 200 characters. An echo chained with other commands,
+  redirected, or with an argument the shell would expand (`$`, a backtick) is
+  not an intent. The latest block in a transcript is the session's current
+  intent; `SessionIntents` lists them in order.
 - Any other block type is passed through verbatim. Thinking blocks are dropped
   by the converters.
 

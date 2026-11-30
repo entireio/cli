@@ -193,6 +193,12 @@ Teams can add their own regex patterns via `custom_patterns`. Each key is a labe
 
 If a custom pattern itself reveals sensitive structure (e.g. an internal ID format), put it in `.entire/settings.local.json` (gitignored) instead of `.entire/settings.json`.
 
+### Session intent (opt-in)
+
+With `"session_intent": true` in `.entire/settings.json` or `.entire/settings.local.json` (off by default), Entire adds a short instruction to every prompt of a normal agent session, through the same context injection that carries the `entire agent-help` pointer. It asks the agent, whenever the session has no intent yet or the prompt changes the session's goal, to run `echo "Entire-Session-Intent: <goal>"`: one line, at most 200 characters, no secrets. Review and investigate sessions are not asked. Only agents with context injection (Claude Code, Codex, OpenCode, Pi) receive the instruction.
+
+The echo is an ordinary tool call, so the intent is stored in the transcript and redacted like the rest of it. When Entire converts a transcript, it adds a `session_intent` block after that call (see the [transcript format](../transcript/README.md)), so the intent reaches checkpoints and live session streams without a separate upload. The instruction text is fixed by the CLI; settings cannot change it.
+
 ### Local copies of transcript content
 
 Two local copies of transcript content are never redacted and never reach the remote:

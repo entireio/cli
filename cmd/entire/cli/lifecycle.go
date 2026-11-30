@@ -33,9 +33,11 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/perf"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // eventBypassesAgentOwnershipCheck reports whether an event must run
@@ -526,6 +528,29 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 	return strings.TrimSpace(b.String())
 }
 
+// sessionIntentInjection asks the agent to publish its session intent. With
+// session_intent on it goes out on every prompt of a normal session, because
+// the goal can change on any prompt and compaction can drop an earlier copy.
+// The agent decides whether this prompt needs a new intent, so most turns cost
+// these tokens and no tool call. The echo shape must stay what the transcript
+// converters recognize (transcriptlib.SessionIntentFromCommand): one echo of the
+// marked line, run by itself.
+const sessionIntentInjection = "Entire session intent: if this session has no recorded intent yet, or this request changes the session's goal, " +
+	"first run `echo \"" + transcriptlib.SessionIntentMarker + " <goal>\"` as a command on its own. " +
+	"State the goal, not progress: one line, at most 200 characters, no secrets. Do not mention it in your reply. Otherwise skip it."
+
+// contextInjectionText joins the parts of one turn's injection.
+func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
+	text := entireContextInjection(scope, base, trails)
+	if !intent {
+		return text
+	}
+	if text == "" {
+		return sessionIntentInjection
+	}
+	return text + " " + sessionIntentInjection
+}
+
 // contextInjectionEnabledLine opens the base text and names the auto-detected
 // repo, or omits it when the scope is missing or unsafe to embed.
 func contextInjectionEnabledLine(scope trailEnablementScope) string {
@@ -548,8 +573,9 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 // when ag injects at event.Type. The base text goes out on the first normal
 // turn of every session; the trails paragraph joins it once the clone-local
 // cache says trails are enabled for the repo, which may be a later turn (the
-// SessionStart refresh is detached). Best-effort: an injection failure never
-// fails the hook.
+// SessionStart refresh is detached). With session_intent on, the session
+// intent request joins every turn of a normal session. Best-effort: an
+// injection failure never fails the hook.
 func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event) {
 	injector, ok := agent.AsContextInjector(ag)
 	if !ok || injector.InjectionEvent() != event.Type || event.SessionID == "" {
@@ -565,7 +591,7 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 			slog.String("error", scopeErr.Error()))
 		return
 	}
-	var injectBase, injectTrails bool
+	var injectBase, injectTrails, normalSession bool
 	mutErr := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
 		// Review/investigate sessions are task-specific and don't need the
 		// pointer; skip without marking anything so normal sessions keep the
@@ -573,6 +599,7 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 		if state.Kind != "" {
 			return strategy.ErrMutationSkip
 		}
+		normalSession = true
 		// A session that decided trails before the base text existed already
 		// got its one injection.
 		injectBase = !state.ContextInjectionBaseDone && !state.ContextInjectionDecided
@@ -596,11 +623,16 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 	}
 	// Only inject after the state mutation was persisted. A skipped mutation
 	// leaves both flags false; a failed save leaves a later turn free to retry.
-	if mutErr != nil || (!injectBase && !injectTrails) {
+	// The intent request needs no state, only a normal session.
+	if mutErr != nil {
+		return
+	}
+	injectIntent := normalSession && settings.IsSessionIntentEnabled(ctx)
+	if !injectBase && !injectTrails && !injectIntent {
 		return
 	}
 
-	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: entireContextInjection(scope, injectBase, injectTrails)})
+	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: contextInjectionText(scope, injectBase, injectTrails, injectIntent)})
 	if err != nil {
 		logging.Warn(logCtx, "failed to render context injection",
 			slog.String("error", err.Error()))
