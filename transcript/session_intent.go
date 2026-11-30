@@ -19,10 +19,6 @@ import (
 // the tool_use block, so readers find the intent without knowing each agent's
 // tool names and input shapes. The tool_use block itself is kept unchanged.
 const (
-	// BlockSessionIntent is the type of a block carrying a session intent:
-	// {"type":"session_intent","text":"<goal>"}.
-	BlockSessionIntent = "session_intent"
-
 	// SessionIntentMarker prefixes the intent in the echoed line.
 	SessionIntentMarker = "Entire-Session-Intent:"
 
@@ -67,9 +63,13 @@ func SessionIntentFromCommand(command string) (string, bool) {
 }
 
 // sessionIntentFromEchoArgs reads the intent from echo's arguments, skipping
-// echo's own flags.
+// echo's own flags. An echo that interprets backslash escapes (-e) prints
+// something other than its argument, so it is not read.
 func sessionIntentFromEchoArgs(args []string) (string, bool) {
 	for len(args) > 0 && isEchoFlag(args[0]) {
+		if strings.ContainsRune(args[0], 'e') {
+			return "", false
+		}
 		args = args[1:]
 	}
 	text, ok := strings.CutPrefix(strings.Join(args, " "), SessionIntentMarker)

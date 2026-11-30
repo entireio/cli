@@ -22,6 +22,9 @@ func TestSessionIntentFromCommand(t *testing.T) {
 		{"escaped quote", `echo "Entire-Session-Intent: Say \"hi\""`, `Say "hi"`, true},
 		{"apostrophe inside double quotes", `echo "Entire-Session-Intent: Fix the user's login"`, "Fix the user's login", true},
 		{"echo flags", `echo -n "Entire-Session-Intent: Ship it"`, "Ship it", true},
+		{"escapes off", `echo -E "Entire-Session-Intent: Ship it"`, "Ship it", true},
+		{"escapes interpreted", `echo -e "Entire-Session-Intent: a\tb"`, "", false},
+		{"escapes interpreted, combined flags", `echo -ne "Entire-Session-Intent: a"`, "", false},
 		{"surrounding whitespace", "  echo \"Entire-Session-Intent:   Ship   it  \"  ", "Ship it", true},
 		{"marker in its own quotes", `echo "Entire-Session-Intent:" "Ship it"`, "Ship it", true},
 		{"truncated", `echo "Entire-Session-Intent: ` + long + `"`, strings.Repeat("x", MaxSessionIntentRunes), true},
@@ -61,6 +64,7 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"cmd string", `{"cmd":"echo \"Entire-Session-Intent: B\""}`, "B"},
 		{"shell argv", `{"command":["bash","-lc","echo \"Entire-Session-Intent: C\""]}`, "C"},
 		{"direct echo argv", `{"command":["echo","Entire-Session-Intent: D"]}`, "D"},
+		{"direct echo -e argv", `{"command":["echo","-e","Entire-Session-Intent: D"]}`, ""},
 		{"other tool", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, ""},
 	}
 	for _, tt := range tests {
@@ -98,6 +102,38 @@ func TestConvert_EmitsSessionIntentBlocks(t *testing.T) {
 			input: `{"timestamp":"t1","type":"session_meta","payload":{"id":"s1"}}
 {"timestamp":"t2","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"echo \\\"Entire-Session-Intent: Add retries to checkpoint push\\\"\"]}","call_id":"call_1"}}
 {"timestamp":"t3","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"ok"}}
+`,
+		},
+		{
+			name: "codex exec_command (direct lines)",
+			opts: agentOpts("codex"),
+			input: `{"timestamp":"t1","type":"session_meta","payload":{"id":"s1"}}
+{"timestamp":"t2","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"echo \\\"Entire-Session-Intent: Add retries to checkpoint push\\\"\"}","call_id":"call_1"}}
+{"timestamp":"t3","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"ok"}}
+`,
+		},
+		{
+			name: "opencode (fold)",
+			opts: agentOpts("opencode"),
+			input: `{"info":{"id":"ses-1","title":"t","version":"1.0"},"messages":[
+{"info":{"id":"msg-u1","role":"user","time":{"created":1700000000000}},"parts":[{"type":"text","text":"add retries"}]},
+{"info":{"id":"msg-a1","role":"assistant","time":{"created":1700000001000,"completed":1700000002000}},"parts":[{"type":"tool","tool":"bash","callID":"call-1","state":{"status":"completed","input":{"command":"echo \"Entire-Session-Intent: Add retries to checkpoint push\"","description":"Record intent"},"output":"ok"}}]}
+]}`,
+		},
+		{
+			name: "copilot (direct lines)",
+			opts: agentOpts("copilot-cli"),
+			input: `{"type":"session.start","data":{"sessionId":"s1"},"id":"e1","timestamp":"2026-04-07T21:07:18.764Z"}
+{"type":"user.message","data":{"content":"add retries"},"id":"e2","timestamp":"2026-04-07T21:07:19.000Z"}
+{"type":"assistant.message","data":{"messageId":"m1","content":"","toolRequests":[{"toolCallId":"tc1","name":"bash","arguments":{"command":"echo \"Entire-Session-Intent: Add retries to checkpoint push\""},"type":"function"}]},"id":"e3","timestamp":"2026-04-07T21:07:20.000Z"}
+`,
+		},
+		{
+			name: "factory droid (fold)",
+			opts: agentOpts("factoryai-droid"),
+			input: `{"type":"session_start","id":"s1","title":"t","version":2,"cwd":"/repo"}
+{"type":"message","id":"m1","timestamp":"t1","message":{"role":"user","content":[{"type":"text","text":"add retries"}]}}
+{"type":"message","id":"m2","timestamp":"t2","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-1","name":"Execute","input":{"command":"echo \"Entire-Session-Intent: Add retries to checkpoint push\""}}]}}
 `,
 		},
 		{
