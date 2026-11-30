@@ -218,6 +218,8 @@ type TrailMergeRequest struct {
 	// native trail; nil leaves it to the setting. A pointer, because an
 	// explicit false must reach the server.
 	DeleteBranch *bool `json:"deleteBranch,omitempty"`
+	// MergeStack also merges every trail beneath this one in its native stack.
+	MergeStack bool `json:"mergeStack,omitempty"`
 }
 
 type TrailMergeResponse struct {
@@ -231,4 +233,10 @@ type TrailMergeResponse struct {
 	// BranchKeptReason says why a native trail's branch was kept; empty when
 	// it was deleted and for a GitHub-backed trail.
 	BranchKeptReason string `json:"branchKeptReason,omitempty"`
+	// MergedTrails are the numbers a stack merge landed, bottom first and
+	// ending with this trail; empty when this trail merged alone.
+	MergedTrails []int `json:"mergedTrails,omitempty"`
+	// MergedBase is the branch the merge landed on: the stack's base for a
+	// stack merge.
+	MergedBase string `json:"mergedBase,omitempty"`
 }

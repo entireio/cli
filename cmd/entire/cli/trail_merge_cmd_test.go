@@ -910,3 +910,48 @@ func TestConfirmTrailMergeBypassCancelledContextIsAnError(t *testing.T) {
 	require.False(t, ok)
 	require.NotContains(t, out.String(), "Trail merge cancelled.", "an interruption is not reported as a decline")
 }
+
+func TestTrailMerge_StackMergesTheTrailsBeneath(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeBody: `{"ok":true,"mergeCommitSha":"merge-example","mergedTrails":[5,6,7],"mergedBase":"main"}`,
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
+
+	require.NoError(t, err)
+	posts := stub.mergePosts()
+	require.Len(t, posts, 1)
+	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, posts[0])
+	require.Contains(t, out, "Merged trail #7 and the 2 beneath it in the stack (#5, #6) into main (merge-example)")
+}
+
+func TestTrailMerge_StackWithNothingBeneathReadsAsAPlainMerge(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeBody: `{"ok":true,"mergeCommitSha":"merge-example","mergedBase":"trunk"}`,
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
+
+	require.NoError(t, err)
+	require.Contains(t, out, "Merged trail #7 into trunk (merge-example)")
+}
+
+func TestTrailMerge_StackRefusalNamesTheTrailBeneath(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeStatus: http.StatusUnprocessableEntity,
+		mergeBody:   `{"error":"The Trail's merge gates are failing; resolve them before merging","code":"merge_gates_failed","detail":"trail #5 below this one in the stack blocks the merge; merge it first or resolve its gates"}`,
+	}
+	_, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
+
+	require.ErrorContains(t, err, "cannot merge trail #7 with its stack: trail #5 below this one in the stack blocks the merge")
+	require.NotContains(t, err.Error(), "--dry-run", "a dry run reads this trail's gates, not the one beneath")
+}
+
+func TestTrailMerge_GitHubTrailRefusesStack(t *testing.T) {
+	stub := &trailMergeStub{t: t, lookupBase: "/api/v1/repos/repo_example/changes", mergeability: trailMergeability(t), mergeBody: `{"ok":true}`}
+	_, err := runTrailMergeTest(t, stub, "gh/acme/widget", "--stack")
+
+	require.ErrorContains(t, err, "--stack applies to native trails only")
+	require.Empty(t, stub.mergePosts())
+}

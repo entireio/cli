@@ -157,7 +157,7 @@ func TestProjectTrailMergeRefusalHintsKeepTheProject(t *testing.T) {
 		{http.StatusUnprocessableEntity, "merge_gates_failed", "run 'entire trail merge widget/7 --project gh/acme --dry-run' to see why, or rerun 'entire trail merge widget/7 --project gh/acme --force' to bypass"},
 		{http.StatusConflict, "merge_head_mismatch", "rerun 'entire trail merge widget/7 --project gh/acme' to merge the new head"},
 	} {
-		err := trailMergeRefusal(&api.HTTPError{StatusCode: tc.status, Code: tc.code}, ref, trailBypassVerdict{allowed: true}, "admins")
+		err := trailMergeRefusal(&api.HTTPError{StatusCode: tc.status, Code: tc.code}, ref, trailBypassVerdict{allowed: true}, "admins", false)
 		require.ErrorContains(t, err, tc.want)
 	}
 }

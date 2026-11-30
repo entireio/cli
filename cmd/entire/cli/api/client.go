@@ -401,6 +401,8 @@ type HTTPError struct {
 	Code string
 	// RequestID is the RFC 9457 request_id extension when the server sent one.
 	RequestID string
+	// Detail is the server's specific reason when it sent one besides Message.
+	Detail string
 }
 
 func (e *HTTPError) Error() string {
@@ -443,6 +445,9 @@ func CheckResponse(resp *http.Response) error {
 		apiError.Code = parsed.ErrorCode()
 		if message := parsed.Message(); message != "" {
 			apiError.Message = message
+			if detail := strings.TrimSpace(parsed.Detail); detail != message {
+				apiError.Detail = detail
+			}
 			return apiError
 		}
 	}
