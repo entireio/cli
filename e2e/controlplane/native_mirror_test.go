@@ -128,8 +128,9 @@ func TestControlPlane_NativeMirrorLifecycle(t *testing.T) {
 	phase("the forge filter decides which directory the repo is in", func(t *testing.T) {
 		waitForRepoListed(t, dir, ref, "--forge", "et", "--all", "--json")
 
-		// Only meaningful once the native view lists the repo: before that, an
-		// absence here would prove nothing about the forge filter.
+		// Asked after the native view lists the repo, so the absence is unlikely
+		// to be lag: this is a separate stale read, and nothing guarantees it
+		// sees what the earlier one did, so treat the check as best-effort.
 		gh, _ := mustRunEntire(t, dir, "repo", "mirror", "list", "--all", "--json")
 		require.NotContains(t, gh, ref, "the default view is GitHub and must not change") //TODO: this should be addressed in a follow up PR.  this command should print both forges
 	})
