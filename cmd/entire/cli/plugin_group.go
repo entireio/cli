@@ -183,7 +183,7 @@ are listed and installed after a single confirmation (or with --yes);
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Installed plugin %q → %s\n", p.Name, p.Path)
 				warnIfShadowsBuiltin(cmd, p.Name)
-				maybeTrackPluginInstalls(ctx, telemetry.PluginInstall{Name: p.Name, Method: pluginInstallMethodPath})
+				recordPluginInstalls(ctx, telemetry.PluginInstall{Name: p.Name, Method: pluginInstallMethodPath})
 				return nil
 			}
 			return silencePluginCancel(ctx, runRemoteInstall(ctx, cmd, src, remoteInstallFlags{
@@ -319,7 +319,7 @@ func runRemoteInstall(ctx context.Context, cmd *cobra.Command, src installSource
 		fmt.Fprintf(errOut, "Warning: %s published no %s; the download was not authenticated.\n", res.Manifest.Tag, checksumsFileName)
 	}
 	warnIfShadowsBuiltin(cmd, res.Manifest.Name)
-	maybeTrackPluginInstalls(ctx, telemetry.PluginInstall{
+	recordPluginInstalls(ctx, telemetry.PluginInstall{
 		Name: res.Manifest.Name, Version: res.Manifest.Tag, Method: flags.telemetryMethod(src),
 	})
 
@@ -393,14 +393,19 @@ func installPlannedDeps(ctx context.Context, cmd *cobra.Command, reqs []PluginRe
 		return nil
 	}
 	results, err := ExecuteDepPlan(ctx, plan, flags.allowUnverified)
-	if err != nil {
-		return err
-	}
+	// Record what landed before looking at the error: a failure partway
+	// through still returns the dependencies installed before it.
 	installs := make([]telemetry.PluginInstall, 0, len(results))
 	for _, res := range results {
 		installs = append(installs, telemetry.PluginInstall{
 			Name: res.Manifest.Name, Version: res.Manifest.Tag, Method: pluginInstallMethodDependency,
 		})
+	}
+	recordPluginInstalls(ctx, installs...)
+	if err != nil {
+		return err
+	}
+	for _, res := range results {
 		fmt.Fprintf(out, "Installed dependency %q\n", res.Manifest.Name)
 		if res.ReplacedFrom != "" {
 			// The top-level install names what it replaced; this path must too,
@@ -412,7 +417,6 @@ func installPlannedDeps(ctx context.Context, cmd *cobra.Command, reqs []PluginRe
 				res.Manifest.Name, redactURL(res.ReplacedFrom))
 		}
 	}
-	maybeTrackPluginInstalls(ctx, installs...)
 	return nil
 }
 
@@ -633,7 +637,7 @@ installed with --pin are skipped until reinstalled without the pin.`,
 					})
 				}
 			}
-			maybeTrackPluginInstalls(ctx, upgraded...)
+			recordPluginInstalls(ctx, upgraded...)
 			return silencePluginCancel(ctx, firstErr)
 		},
 	}

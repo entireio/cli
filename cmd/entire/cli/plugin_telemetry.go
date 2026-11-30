@@ -87,6 +87,12 @@ func officialPluginInstalls(installs []telemetry.PluginInstall) []telemetry.Plug
 	return out
 }
 
+// recordPluginInstalls is where install call sites report completed installs.
+// Tests replace it to assert what each call site reports.
+//
+//nolint:gochecknoglobals // test seam, set and restored by in-package tests.
+var recordPluginInstalls = maybeTrackPluginInstalls
+
 // maybeTrackPluginInstalls records completed installs of allowlisted plugins
 // when the user has opted in to telemetry.
 func maybeTrackPluginInstalls(ctx context.Context, installs ...telemetry.PluginInstall) {
