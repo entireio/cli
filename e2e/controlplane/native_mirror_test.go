@@ -126,9 +126,10 @@ func TestControlPlane_NativeMirrorLifecycle(t *testing.T) {
 	})
 
 	phase("the forge filter decides which directory the repo is in", func(t *testing.T) {
-		native, _ := mustRunEntire(t, dir, "repo", "mirror", "list", "--forge", "et", "--all", "--json")
-		require.Contains(t, native, ref, "--forge et lists native repos by their forge-qualified ref")
+		waitForRepoListed(t, dir, ref, "--forge", "et", "--all", "--json")
 
+		// Only meaningful once the native view lists the repo: before that, an
+		// absence here would prove nothing about the forge filter.
 		gh, _ := mustRunEntire(t, dir, "repo", "mirror", "list", "--all", "--json")
 		require.NotContains(t, gh, ref, "the default view is GitHub and must not change") //TODO: this should be addressed in a follow up PR.  this command should print both forges
 	})
@@ -237,6 +238,32 @@ func TestControlPlane_NativeMirrorLifecycle(t *testing.T) {
 		assertDeleted(t, dir, "project", project.ID)
 		assertDeleted(t, dir, "org", org.ID)
 	})
+}
+
+// repoListedTimeout bounds how long the repo directory may trail a create.
+// GET /repos reads stale on purpose: its SpiceDB lookup trails writes by ~10s
+// in prod and its rows are follower reads ~4.8s behind, and it honours a
+// create's commit token only for an exact-name filter, which the directory
+// listing is not. repo view reads fresh, so a repo it reports ready can still
+// be missing here. The bound is triple that lag, so a repo that never appears
+// still fails.
+const repoListedTimeout = 30 * time.Second
+
+// waitForRepoListed polls `entire repo mirror list` with args until its output
+// names ref, failing once repoListedTimeout passes without it.
+func waitForRepoListed(t *testing.T, dir, ref string, args ...string) {
+	t.Helper()
+	listArgs := append([]string{"repo", "mirror", "list"}, args...)
+	deadline := time.Now().Add(repoListedTimeout)
+	for {
+		stdout, _ := mustRunEntire(t, dir, listArgs...)
+		if strings.Contains(stdout, ref) {
+			return
+		}
+		require.True(t, time.Now().Before(deadline), "entire %s never listed %s within %s; last output:\n%s",
+			strings.Join(listArgs, " "), ref, repoListedTimeout, stdout)
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // pickClusters returns the repo's own cluster and one outside its region — the
