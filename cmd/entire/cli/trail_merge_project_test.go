@@ -30,7 +30,10 @@ type projectMergeRepos struct {
 
 	mu      sync.Mutex
 	posts   []string
+	bodies  []string
 	details []string
+	// stack is the /stack read's "stack" value; empty means no stack.
+	stack string
 }
 
 var projectMergeDetailPath = regexp.MustCompile(`^/api/v1/repos/([^/]+)/changes/([0-9]+)(/merge)?$`)
@@ -64,12 +67,20 @@ func (s *projectMergeRepos) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			projectTrailTestChange, m[2], s.mergeability)
 		assert.NoError(s.t, err)
 	case m != nil && m[3] != "" && r.Method == http.MethodPost:
-		_, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		assert.NoError(s.t, err)
 		s.mu.Lock()
 		s.posts = append(s.posts, r.URL.Path)
+		s.bodies = append(s.bodies, string(body))
 		s.mu.Unlock()
 		_, err = fmt.Fprint(w, `{"ok":true,"mergeCommitSha":"merge-example"}`)
+		assert.NoError(s.t, err)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/repos/") && strings.HasSuffix(r.URL.Path, "/stack"):
+		stack := s.stack
+		if stack == "" {
+			stack = "null"
+		}
+		_, err := fmt.Fprint(w, `{"stack":`+stack+`}`)
 		assert.NoError(s.t, err)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/repos/") &&
 		(strings.HasSuffix(r.URL.Path, "/changes") || strings.HasSuffix(r.URL.Path, "/approvals")):
@@ -262,6 +273,34 @@ func TestProjectTrailMergeRefusesDeleteBranchFlagsOnGitHub(t *testing.T) {
 			require.ErrorIs(t, err, errTrailMergeDeleteBranchGitHub)
 			require.Empty(t, repos.mergePosts())
 			require.Empty(t, repos.details)
+		})
+	}
+}
+
+// The project path asks for the stack beneath a native change and never for a
+// GitHub-backed one. Not parallel: replaces client constructors.
+func TestProjectTrailMergeAsksForTheStackOnNativeOnly(t *testing.T) {
+	for _, tc := range []struct{ project, origin, want string }{
+		{"et/acme", "entire://cell.example.test/et/acme/widget", `{"expectedHeadSha":"` + trailMergeTestHead + `","mergeStack":true}`},
+		{"gh/acme", "git@github.com:acme/widget.git", `{"expectedHeadSha":"` + trailMergeTestHead + `"}`},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			cloneWithOrigin(t, tc.origin)
+			// The fixture's project reads are addressed as gh/acme.
+			setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+				r.URL.Path = strings.Replace(r.URL.Path, "/api/v1/"+tc.project+"/", "/api/v1/gh/acme/", 1)
+				if !serveWorkingProjectRead(t, w, r) {
+					t.Errorf("unexpected project request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+			repos.stack = `{"position":2,"size":2,"base":"main","pull_requests":[{"trail_number":6},{"trail_number":7,"current":true}]}`
+
+			_, _, err := executeProjectTrailTest(t, "merge", "42", "--project", tc.project)
+			require.NoError(t, err)
+			require.Len(t, repos.bodies, 1)
+			require.JSONEq(t, tc.want, repos.bodies[0])
 		})
 	}
 }
