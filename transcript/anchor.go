@@ -27,7 +27,7 @@ const (
 	BlockAnchor = "anchor"
 )
 
-// TurnAnchor is a parsed turn anchor. Session is the Entire session ID,
+// TurnAnchor is a parsed turn anchor. Session is
 // "<agent name>:<agent session ID>", and Turn is the TurnID the CLI generated
 // for the turn that the anchor starts (checkpoint metadata's turn_id).
 type TurnAnchor struct {

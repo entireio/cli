@@ -218,16 +218,8 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 // anchors: the first line of each content string that starts with one, as a
 // JSON array of strings. nil when no string starts with an anchor.
 func turnAnchorLines(content json.RawMessage) json.RawMessage {
-	var texts []string
-	if err := json.Unmarshal(content, &texts); err != nil {
-		var text string
-		if err := json.Unmarshal(content, &text); err != nil {
-			return nil
-		}
-		texts = []string{text}
-	}
 	var anchors []string
-	for _, text := range texts {
+	for _, text := range transcriptlib.ClaudeHookContextTexts(content) {
 		if _, ok := transcriptlib.ParseTurnAnchor(text); ok {
 			first, _, _ := strings.Cut(text, "\n")
 			anchors = append(anchors, strings.TrimSuffix(first, "\r"))

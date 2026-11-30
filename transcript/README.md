@@ -139,7 +139,7 @@ An anchor line marks where a turn starts in the agent's own session log and name
 {"v":1,"agent":"claude-code","cli_version":"0.13.6","type":"anchor","ts":"2026-11-29T10:00:00Z","id":"<native id>","content":[{"type":"anchor","session":"claude-code:<agent session id>","turn":"a1b2c3d4e5f6"}]}
 ```
 
-`session` is the Entire session ID, `<agent name>:<agent session ID>`, and `turn` is the turn ID the CLI generated for the turn, the value checkpoint metadata records as `turn_id`. Both are made only of ASCII letters, digits, `.`, `_` and `-` (with the one `:` in `session`). An anchor line has no model or token fields. `id` is the ID the agent gave the entry that held the anchor, when it has one; `ts` is that entry's timestamp.
+`session` is `<agent name>:<agent session ID>` (the CLI keys session state by the agent session ID alone), and `turn` is the turn ID the CLI generated for the turn, the value checkpoint metadata records as `turn_id`. Both are made only of ASCII letters, digits, `.`, `_` and `-` (with the one `:` in `session`). An anchor line has no model or token fields. `id` is the ID the agent gave the entry that held the anchor, when it has one; `ts` is that entry's timestamp.
 
 At the start of every turn the CLI injects the anchor text into the agent's context as the first line of the text it injects (`FormatTurnAnchor` writes it, `ParseTurnAnchor` reads it):
 

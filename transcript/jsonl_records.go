@@ -307,20 +307,28 @@ func claudeTurnAnchor(line []byte) (claudeAnchor, bool) {
 	if json.Unmarshal(line, &entry) != nil || entry.Type != "attachment" || entry.Attachment.Type != claudeAttachmentHookContext {
 		return claudeAnchor{}, false
 	}
-	var texts []string
-	if json.Unmarshal(entry.Attachment.Content, &texts) != nil {
-		var text string
-		if json.Unmarshal(entry.Attachment.Content, &text) != nil {
-			return claudeAnchor{}, false
-		}
-		texts = []string{text}
-	}
-	for _, text := range texts {
+	for _, text := range ClaudeHookContextTexts(entry.Attachment.Content) {
 		if a, ok := ParseTurnAnchor(text); ok {
 			return claudeAnchor{TurnAnchor: a, uuid: entry.UUID, ts: entry.Timestamp}, true
 		}
 	}
 	return claudeAnchor{}, false
+}
+
+// ClaudeHookContextTexts returns the strings in the content of a Claude Code
+// hook_additional_context attachment, which holds an array of strings or a
+// single string; nil when it holds neither. The stored-copy sanitizer and the
+// converter both read anchors through it, so they agree on which exist.
+func ClaudeHookContextTexts(content json.RawMessage) []string {
+	var texts []string
+	if json.Unmarshal(content, &texts) == nil {
+		return texts
+	}
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return []string{text}
+	}
+	return nil
 }
 
 // newKey returns an unused fold key for a message starting on the current
