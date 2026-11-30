@@ -51,8 +51,11 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 		localOver string
 		// decoy is a manifest in pkg/decoy/ whose name: is another plugin's,
 		// declaring agent_help: it speaks for neither.
-		decoy  string
-		listed []string
+		decoy string
+		// misnamed is a plugin whose own pkg/<name>/manifest.yml says
+		// name: other and declares agent_help: it isn't that plugin's.
+		misnamed string
+		listed   []string
 	}{
 		{name: "none"},
 		{name: "declared", plugins: []plugin{{"stream", new(true)}}, listed: []string{"stream"}},
@@ -67,6 +70,7 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 		{name: "shell-unsafe names", plugins: []plugin{{"foo;bar", new(true)}, {"foo bar", new(true)}, {"ok", new(true)}}, listed: []string{"ok"}},
 		{name: "manifest in another pkg dir", plugins: []plugin{{"stream", new(false)}}, decoy: "stream"},
 		{name: "two manifests name one plugin", plugins: []plugin{{"stream", new(true)}}, decoy: "stream", listed: []string{"stream"}},
+		{name: "own manifest names another plugin", plugins: []plugin{{"stream", new(true)}}, misnamed: "stream"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withPluginDir(t)
@@ -90,6 +94,17 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 					t.Fatal(err)
 				}
 				yml := "name: " + tc.decoy + "\nrepo_url: https://example.com/decoy\ntag: v1.0.0\nagent_help: true\n"
+				if err := os.WriteFile(filepath.Join(pkg, pluginManifestFileName), []byte(yml), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.misnamed != "" {
+				pkg, err := PluginPkgDir(tc.misnamed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				yml := "name: other\nrepo_url: https://example.com/other\ntag: v1.0.0\nagent_help: true\n"
 				if err := os.WriteFile(filepath.Join(pkg, pluginManifestFileName), []byte(yml), 0o644); err != nil {
 					t.Fatal(err)
 				}
