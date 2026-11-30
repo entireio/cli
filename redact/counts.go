@@ -156,7 +156,8 @@ type tally struct {
 // when two of its rules match one value, counts it once. So does an IP match
 // inside an earlier IP match: a custom ip pattern that matches the IPv4 tail
 // of a built-in match (::ffff:10.0.0.1) finds one address, since
-// dropNestedPIIRegions keeps both. Other labels count every match, as before.
+// dropNestedPIIRegions keeps both. For other labels it already dropped a
+// match inside an earlier one with the same label, so each counts once.
 //
 // regions must be sorted by span, as redactRegions sorts them, so identical
 // spans are adjacent and a region follows those that contain it.

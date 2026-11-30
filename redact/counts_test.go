@@ -144,8 +144,8 @@ func TestJSONLBytesCounts_IP(t *testing.T) {
 
 // A custom pattern named ip that matches inside a built-in IP match keeps its
 // own region, so the version-key rule can't expose it, but the address still
-// counts once. Other labels count every match, as they did before: a custom
-// email pattern inside a built-in email match counts as its own match.
+// counts once. A custom email pattern inside a built-in email match counts
+// once too: dropNestedPIIRegions drops it before the tally.
 func TestJSONLBytesCounts_CustomPatternInsideBuiltInMatch(t *testing.T) {
 	tests := []struct {
 		name                 string
@@ -155,7 +155,7 @@ func TestJSONLBytesCounts_CustomPatternInsideBuiltInMatch(t *testing.T) {
 		wantBuckets          map[string]int
 	}{
 		{"ip counts once", PIIIP, "ip", `10\.0\.0\.1`, "peer ::ffff:10.0.0.1", 1, map[string]int{"IP": 1}},
-		{"email counts each match", PIIEmail, "email", `alice`, "mail alice@corp-mail.org", 2, map[string]int{"EMAIL": 2}},
+		{"email counts once", PIIEmail, "email", `alice`, "mail alice@corp-mail.org", 1, map[string]int{"EMAIL": 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
