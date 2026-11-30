@@ -1035,3 +1035,12 @@ func TestTrailMergeDownstackRefusal(t *testing.T) {
 		})
 	}
 }
+
+// Not parallel: runTrailMergeTest replaces client constructors and prompt seams.
+func TestTrailMerge_StackBlockedHintKeepsTheStack(t *testing.T) {
+	stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, baseChecksRed)}
+	_, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
+
+	require.ErrorContains(t, err, "entire trail merge 7 --stack --force")
+	require.Empty(t, stub.mergePosts())
+}

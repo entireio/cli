@@ -317,6 +317,10 @@ func (r trailMergeRef) Title() string {
 // mergeResolvedTrail reads mergeability and merges, once the trail (or the
 // project trail change) and its repository are known.
 func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Client, repoID string, found *api.TrailResource, ref trailMergeRef, opts trailMergeOptions) error {
+	// Every hint built from here on must repeat the stack merge it replaces.
+	if opts.Stack {
+		ref.Args += " --stack"
+	}
 	// repo_id-addressed for every forge: the name-addressed routes were retired.
 	mergePath, err := trailRepoIDNumberPath(repoID, found.Number)
 	if err != nil {
@@ -749,9 +753,6 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 	// permission and selected-head errors still need their usual recovery advice.
 	if detail := tuiutil.SanitizeDisplayText(e.Detail); stack && trailMergeDownstackRefusal(e.StatusCode, code, detail) {
 		return fmt.Errorf("cannot merge %s with its stack: %s (%s)", ref.Label, detail, tuiutil.SanitizeDisplayText(e.Message))
-	}
-	if stack {
-		ref.Args += " --stack"
 	}
 	forceHint := ""
 	if v.allowed {
