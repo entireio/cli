@@ -88,24 +88,26 @@ var (
 	italianStreetTypes = []string{"Via", "Viale", "Piazza", "Piazzale", "Corso", "Largo", "Vicolo", "Strada"}
 	// spanishStreetTypes leaves out C/, which has a pattern of its own.
 	spanishStreetTypes = []string{"Calle", "Avenida", "Avda.", "Plaza", "Paseo", "Camino", "Ronda", "Rambla"}
-	// frenchStreetTypes are written in lowercase and also match capitalized
-	// (12 Rue de la Paix).
-	frenchStreetTypes = []string{"rue", "avenue", "boulevard", "place", "chemin", "allée", "impasse", "quai"}
 	// germanStreetTypes end a longer word in lowercase (Hauptstraße), and
 	// stand capitalized after a hyphen or on their own (Karl-Marx-Straße,
 	// Berliner Straße).
 	germanStreetTypes = []string{"straße", "strasse", "str.", "weg", "platz", "allee", "gasse"}
 )
 
-// euAlternation matches any one of words. An é in a word also matches its
-// decomposed form (e followed by U+0301).
+// euAlternation matches any one of words. An é or É in a word also matches
+// its decomposed form (e or E followed by U+0301).
 func euAlternation(words []string) string {
 	alts := make([]string, len(words))
 	for i, w := range words {
-		alts[i] = strings.ReplaceAll(regexp.QuoteMeta(w), "é", `(?:é|e\x{301})`)
+		alts[i] = euComposedOrNot.Replace(regexp.QuoteMeta(w))
 	}
 	return `(?:` + strings.Join(alts, "|") + `)`
 }
+
+var (
+	euComposedOrNot = strings.NewReplacer("é", `(?:é|e\x{301})`, "É", `(?:É|E\x{301})`)
+	euDecomposed    = strings.NewReplacer("é", "e\u0301", "É", "E\u0301")
+)
 
 // capitalized lets one lowercase list serve the French and German types
 // that are also written capitalized (Rue de la Paix, Karl-Marx-Straße), so
@@ -172,14 +174,6 @@ var (
 
 	spanishNameAndNumber = euStreetName(`de|del|la|las|los|el|y`) + `,?` + euSpace + euHouseNumber
 
-	// frenchAddressRegex: 12 rue de la Paix, 8 bis boulevard Saint-Germain,
-	// 12 B rue de la Paix. The street type may be capitalized (12 Rue de la
-	// Paix), and is group 2 so isHeadingCounter can tell.
-	frenchAddressRegex = euStreetLine(
-		`\d{1,4}` + euNumberRange + `(?:` + euSpaceChar + `?(?:bis|ter)\b|` + euSpaceChar + `?[A-D]\b|[a-d]\b)?,?` + euSpace +
-			`(` + euAlternation(slices.Concat(frenchStreetTypes, capitalized(frenchStreetTypes))) + `)` + euSpace +
-			euStreetName(`de|du|des|la|le|les|aux|au|sur`))
-
 	// germanAddressRegex: Hauptstraße 12, Karl-Marx-Straße 5, Berliner Str. 5,
 	// Lindenallee 4a. The type is a suffix of the street's last word
 	// (Johann-Sebastian-Bachstraße), the last part of a hyphenated name, or
@@ -210,7 +204,7 @@ type streetKeyword struct {
 }
 
 // streetTypes returns words as keywords with base's flags. A word with an é
-// is also listed in decomposed form, as euAlternation matches it.
+// or É is also listed in decomposed form, as euAlternation matches it.
 func streetTypes(base streetKeyword, words ...string) []streetKeyword {
 	var keywords []streetKeyword
 	add := func(word string) {
@@ -220,7 +214,7 @@ func streetTypes(base streetKeyword, words ...string) []streetKeyword {
 	}
 	for _, w := range words {
 		add(w)
-		if d := strings.ReplaceAll(w, "é", "e\u0301"); d != w {
+		if d := euDecomposed.Replace(w); d != w {
 			add(d)
 		}
 	}
@@ -235,8 +229,7 @@ var europeanAddressKeywords = map[*regexp.Regexp][]streetKeyword{
 	italianAddressRegex:      streetTypes(streetKeyword{}, italianStreetTypes...),
 	spanishAddressRegex:      streetTypes(streetKeyword{}, spanishStreetTypes...),
 	spanishSlashAddressRegex: {{word: "C/", nameFollows: true}},
-	frenchAddressRegex: streetTypes(streetKeyword{numberBefore: true},
-		slices.Concat(frenchStreetTypes, capitalized(frenchStreetTypes))...),
+	frenchAddressRegex:       streetTypes(streetKeyword{numberBefore: true}, frenchTypeForms...),
 	germanAddressRegex: slices.Concat(
 		streetTypes(streetKeyword{}, capitalized(germanStreetTypes)...),
 		streetTypes(streetKeyword{inWord: true}, germanStreetTypes...)),
@@ -296,8 +289,8 @@ func keywordFits(s string, start, end int, k streetKeyword) bool {
 
 // followsHouseNumber reports whether s[:start] ends in what frenchAddressRegex
 // needs before a street type: a house number, then optionally a suffix (bis,
-// ter, B) and a comma, then a space. It accepts any one to three letters as
-// the suffix, so it may pass more than the pattern does, never less.
+// ter, quater, B) and a comma, then a space. It accepts any one to six letters
+// as the suffix, so it may pass more than the pattern does, never less.
 func followsHouseNumber(s string, start int) bool {
 	i := trimEuSpaceLeft(s, start)
 	if i == start {
@@ -307,7 +300,7 @@ func followsHouseNumber(s string, start int) bool {
 		i--
 	}
 	j := i
-	for j > 0 && i-j < 3 && isASCIILetter(s[j-1]) {
+	for j > 0 && i-j < 6 && isASCIILetter(s[j-1]) {
 		j--
 	}
 	if j < i {
@@ -316,12 +309,12 @@ func followsHouseNumber(s string, start int) bool {
 	return i > 0 && isDigit(s[i-1])
 }
 
-// followsTitleCaseWord reports whether s[:start] ends in a title-case word
-// and a space on the same line.
-func followsTitleCaseWord(s string, start int) bool {
+// wordBefore returns the word that s[:start] ends in, before a space on the
+// same line, or "" when there is none.
+func wordBefore(s string, start int) string {
 	i := trimEuSpaceLeft(s, start)
 	if i == start {
-		return false
+		return ""
 	}
 	j := i
 	for j > 0 {
@@ -334,11 +327,7 @@ func followsTitleCaseWord(s string, start int) bool {
 	if followsJSONEscape(s, j+1) {
 		j++ // the n of \n is not part of the word
 	}
-	if j == i {
-		return false
-	}
-	r, _ := utf8.DecodeRuneInString(s[j:i])
-	return unicode.IsUpper(r)
+	return s[j:i]
 }
 
 // trimEuSpaceLeft returns i moved back over the euSpaceChar characters that
@@ -368,21 +357,11 @@ func isASCIILetter(c byte) bool {
 func europeanAddressMatches(re *regexp.Regexp, s string) [][]int {
 	var locs [][]int
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-		if endsStreetLine(s, m[3]) && !isHeadingCounter(re, s, m) {
+		if endsStreetLine(s, m[3]) && (re != frenchAddressRegex || !isEnglishTitleLine(s, m)) {
 			locs = append(locs, m[2:4])
 		}
 	}
 	return locs
-}
-
-// isHeadingCounter reports whether m, a match of re, is a French street line
-// with a capitalized type (group 2) whose number follows a title-case word,
-// as a counter in an English Title Case heading does: Step 1 Place Your
-// Order, Top 10 Avenue Capital. A French address puts the number after a
-// comma, a line break or a lowercase word instead (Jean Dupont, 12 Rue
-// Lecourbe; au 12 Rue Lecourbe).
-func isHeadingCounter(re *regexp.Regexp, s string, m []int) bool {
-	return re == frenchAddressRegex && unicode.IsUpper(rune(s[m[4]])) && followsTitleCaseWord(s, m[2])
 }
 
 // endsStreetLine reports whether a European street line ending at s[end] ends

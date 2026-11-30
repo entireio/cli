@@ -133,10 +133,49 @@ func TestDetectPII_EuropeanAddresses(t *testing.T) {
 		{"Berliner Str.5", "[REDACTED_ADDRESS]"},
 		{"Hauptstr.5, 10115 Berlin", "[REDACTED_ADDRESS], 10115 Berlin"},
 
-		// A capitalized French type still counts after a comma or a
-		// lowercase word.
+		// French in capitals, the form La Poste asks for on mail.
+		{"M. Jean Dupont\n12 RUE DE LA PAIX\n75002 PARIS", "M. Jean Dupont\n[REDACTED_ADDRESS]\n75002 PARIS"},
+		{"8 BIS BOULEVARD SAINT-GERMAIN", "[REDACTED_ADDRESS]"},
+		{"12 RUE DU 8 MAI 1945, 75000 PARIS", "[REDACTED_ADDRESS], 75000 PARIS"},
+		{"3 ALLEE DES ROSES", "[REDACTED_ADDRESS]"},
+		{"3 ALLÉE DES ROSES", "[REDACTED_ADDRESS]"},
+		{"1 RUE D'ALÉSIA 75014 PARIS", "[REDACTED_ADDRESS] 75014 PARIS"},
+		{"12 BD HAUSSMANN", "[REDACTED_ADDRESS]"},
+		// A name in capitals ends where a title-case word starts.
+		{"12 RUE DE LA PAIX Paris", "[REDACTED_ADDRESS] Paris"},
+
+		// French abbreviations.
+		{"12 bd Haussmann, 75009 Paris", "[REDACTED_ADDRESS], 75009 Paris"},
+		{"5 av. Foch, 75116 Paris", "[REDACTED_ADDRESS], 75116 Paris"},
+		{"5 Av Foch", "[REDACTED_ADDRESS]"},
+		{"3 pl. Vendôme", "[REDACTED_ADDRESS]"},
+		{"7 ch. des Vignes", "[REDACTED_ADDRESS]"},
+		{"15 fg Saint-Antoine", "[REDACTED_ADDRESS]"},
+
+		// More French types, and a type without its accent.
+		{"25 route de Lyon", "[REDACTED_ADDRESS]"},
+		{"3 cours Mirabeau, 13100 Aix-en-Provence", "[REDACTED_ADDRESS], 13100 Aix-en-Provence"},
+		{"14 passage Brady", "[REDACTED_ADDRESS]"},
+		{"40 faubourg Saint-Honoré", "[REDACTED_ADDRESS]"},
+		{"7 promenade des Anglais", "[REDACTED_ADDRESS]"},
+		{"5 chaussée d'Antin", "[REDACTED_ADDRESS]"},
+		{"18 rond-point des Champs-Élysées", "[REDACTED_ADDRESS]"},
+		{"2 allee des Roses", "[REDACTED_ADDRESS]"},
+		{"2 cite Falguière", "[REDACTED_ADDRESS]"},
+
+		// French names joined by et, and a quater house number.
+		{"5 rue Pierre et Marie Curie", "[REDACTED_ADDRESS]"},
+		{"12 quater rue de la Paix", "[REDACTED_ADDRESS]"},
+
+		// A capitalized French type after a word is still an address when
+		// the type is French only, the name is French, or the word is.
 		{"Jean Dupont, 12 Rue Lecourbe", "Jean Dupont, [REDACTED_ADDRESS]"},
 		{"habite au 12 Rue Lecourbe", "habite au [REDACTED_ADDRESS]"},
+		{"Jean Dupont 12 Rue Lecourbe", "Jean Dupont [REDACTED_ADDRESS]"},
+		{"Mairie 2 Place de l'Hôtel de Ville", "Mairie [REDACTED_ADDRESS]"},
+		{"Hotel 15 Place Vendôme", "Hotel [REDACTED_ADDRESS]"},
+		{"Société Générale 29 Boulevard Haussmann", "Société Générale [REDACTED_ADDRESS]"},
+		{"Contact 25 ROUTE DE LYON", "Contact [REDACTED_ADDRESS]"},
 	}
 	for _, tt := range tests {
 		if got := redactPIIOnly(cfg, tt.input); got != tt.want {
@@ -182,10 +221,19 @@ func TestDetectPII_EuropeanAddressLookalikes(t *testing.T) {
 		// A day or roman numeral only starts a name before a month.
 		"Via XX Docker 3",
 		"Via 2 Factor 3",
-		// A capitalized French type after a counter in a Title Case heading.
+		// A capitalized French type that is also an English word, with an
+		// English name, after a word: a Title Case or all-caps line.
 		"## Step 1 Place Your Order Now",
 		"Top 10 Avenue Capital Partners Fund",
 		"Phase\t2 Place Order",
+		"Version 2 Route Handlers",
+		"ERROR 404 ROUTE NOT FOUND",
+		"STEP 1 PLACE YOUR ORDER",
+		// Abbreviations that are English count only with their period.
+		"see 4 ch Introduction",
+		"select 2 all Items",
+		// A word in capitals is not a French type on its own.
+		"3 ROUTES",
 	}
 	for _, input := range tests {
 		if got := redactPIIOnly(cfg, input); got != input {
@@ -237,6 +285,7 @@ func TestHasStreetKeyword(t *testing.T) {
 		{"8bis boulevard Saint-Germain", streetKeyword{word: "boulevard", numberBefore: true}, true},
 		{"12 B rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
 		{"12-14 rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
+		{"12 quater rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
 	}
 	for _, tt := range tests {
 		if got := hasStreetKeyword(tt.s, tt.k); got != tt.want {
@@ -258,7 +307,7 @@ func TestEuropeanStreetTypes(t *testing.T) {
 	add := func(re *regexp.Regexp, format string, types []string) {
 		for _, ty := range types {
 			lines = append(lines, line{re, fmt.Sprintf(format, ty)})
-			if d := strings.ReplaceAll(ty, "é", "e\u0301"); d != ty {
+			if d := euDecomposed.Replace(ty); d != ty {
 				lines = append(lines, line{re, fmt.Sprintf(format, d)})
 			}
 		}
@@ -266,8 +315,8 @@ func TestEuropeanStreetTypes(t *testing.T) {
 	add(italianAddressRegex, "%s Roma 12", italianStreetTypes)
 	add(spanishAddressRegex, "%s Mayor 5", spanishStreetTypes)
 	add(spanishSlashAddressRegex, "%s Mayor 5", []string{"C/"})
-	add(frenchAddressRegex, "12 %s de la Paix", frenchStreetTypes)
-	add(frenchAddressRegex, "12 %s de la Paix", capitalized(frenchStreetTypes))
+	add(frenchAddressRegex, "12 %s de la Paix", frenchMixedTypes)
+	add(frenchAddressRegex, "12 %s DE LA PAIX", frenchUpperTypes)
 	add(germanAddressRegex, "Haupt%s 12", germanStreetTypes)
 	add(germanAddressRegex, "Karl-Marx-%s 5", capitalized(germanStreetTypes))
 	add(germanAddressRegex, "Berliner %s 5", capitalized(germanStreetTypes))
