@@ -286,12 +286,15 @@ func TestProjectTrailMergeRefusesDeleteBranchFlagsOnGitHub(t *testing.T) {
 	}
 }
 
-// The project path asks for the stack beneath a native change and never for a
-// GitHub-backed one. Not parallel: replaces client constructors.
-func TestProjectTrailMergeAsksForTheStackOnNativeOnly(t *testing.T) {
-	for _, tc := range []struct{ project, origin, want string }{
-		{"et/acme", "entire://cell.example.test/et/acme/widget", `{"expectedHeadSha":"` + trailMergeTestHead + `","mergeStack":true}`},
-		{"gh/acme", "git@github.com:acme/widget.git", `{"expectedHeadSha":"` + trailMergeTestHead + `"}`},
+// The project path names the changes beneath a native change before merging,
+// and reads no stack for a GitHub-backed one. Not parallel: replaces client constructors.
+func TestProjectTrailMergeListsTheChangesBeneathOnNativeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		project, origin string
+		listed          bool
+	}{
+		{"et/acme", "entire://cell.example.test/et/acme/widget", true},
+		{"gh/acme", "git@github.com:acme/widget.git", false},
 	} {
 		t.Run(tc.project, func(t *testing.T) {
 			cloneWithOrigin(t, tc.origin)
@@ -306,10 +309,11 @@ func TestProjectTrailMergeAsksForTheStackOnNativeOnly(t *testing.T) {
 			repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
 			repos.stack = `{"position":2,"size":2,"base":"main","pull_requests":[{"trail_number":6},{"trail_number":7,"current":true}]}`
 
-			_, _, err := executeProjectTrailTest(t, "merge", "42", "--project", tc.project)
+			out, _, err := executeProjectTrailTest(t, "merge", "42", "--project", tc.project)
 			require.NoError(t, err)
 			require.Len(t, repos.bodies, 1)
-			require.JSONEq(t, tc.want, repos.bodies[0])
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, repos.bodies[0])
+			require.Equal(t, tc.listed, strings.Contains(out, "Stack:     also merges widget/6 beneath it, all into main"), out)
 		})
 	}
 }

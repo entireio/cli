@@ -55,8 +55,8 @@ type trailMergeOptions struct {
 	// DeleteBranch is --delete-branch (true) or --no-delete-branch (false);
 	// nil leaves it to the repo's delete-branch-on-merge setting.
 	DeleteBranch *bool
-	// Stack asks the server to also merge the trails beneath a native trail,
-	// which a GitHub-backed merge does without being asked.
+	// Stack is set for a native trail, whose stack the readiness report reads
+	// so it can name the trails beneath that the server merges too.
 	Stack bool
 }
 
@@ -325,9 +325,6 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 	stackPlan := ""
 	if opts.Stack {
 		beneath, known := fetchTrailMergeBeneath(ctx, client, mergePath)
-		// With nothing beneath there is no stack to ask for, which also keeps a
-		// plain merge working against a server that predates mergeStack.
-		opts.Stack = !known || len(beneath.numbers) > 0
 		// An interrupt during the read is not an unreadable stack.
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read trail stack: %w", err)
@@ -350,7 +347,7 @@ type trailMergeBeneath struct {
 }
 
 // fetchTrailMergeBeneath reads the trails beneath the one at trailPath. known is
-// false when the stack could not be read; the merge then leaves it to the server.
+// false when the stack could not be read; the server still merges any beneath.
 func fetchTrailMergeBeneath(ctx context.Context, client *api.Client, trailPath string) (beneath trailMergeBeneath, known bool) {
 	resp, err := client.Get(ctx, trailPath+"/stack")
 	if err != nil {
@@ -503,7 +500,7 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	// failing in between is refused rather than bypassed unseen. A bypass is
 	// pinned to the head only: the server takes no gate set, so a gate that
 	// changes on the same head after the recheck is bypassed too.
-	req := api.TrailMergeRequest{Bypass: bypass, ExpectedHeadSha: trailMergeHead(m), DeleteBranch: opts.DeleteBranch, MergeStack: opts.Stack}
+	req := api.TrailMergeRequest{Bypass: bypass, ExpectedHeadSha: trailMergeHead(m), DeleteBranch: opts.DeleteBranch}
 	res, err := postTrailMerge(ctx, client, mergePath, ref, req, v, m.BypassPolicy)
 	if err != nil {
 		return err

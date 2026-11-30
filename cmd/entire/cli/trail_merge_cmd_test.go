@@ -85,7 +85,8 @@ type trailMergeStub struct {
 	// stack is the /stack read's "stack" value; empty means no stack.
 	stack string
 	// onStack runs while the server handles the /stack read.
-	onStack func()
+	onStack    func()
+	stackReads int
 
 	canPrompt bool     // what the TTY probe reports
 	confirm   bool     // the answer to the bypass prompt
@@ -124,6 +125,9 @@ func (s *trailMergeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET " + s.lookupBase:
 		_, _ = fmt.Fprint(w, `{"items":[{"id":"trail-example","number":7,"status":"open","branch":"feature/example","base":"trunk","title":"Example"}]}`)
 	case "GET " + trailMergeRepoPath + "/stack":
+		s.mu.Lock()
+		s.stackReads++
+		s.mu.Unlock()
 		if s.onStack != nil {
 			s.onStack()
 		}
@@ -937,7 +941,7 @@ func TestTrailMerge_StackMergesTheTrailsBeneath(t *testing.T) {
 	require.NoError(t, err)
 	posts := stub.mergePosts()
 	require.Len(t, posts, 1)
-	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, posts[0])
+	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, posts[0])
 	require.Contains(t, out, "Stack:     also merges #5, #6 beneath it, all into main")
 	require.Contains(t, out, "Merged trail #7 and the 2 beneath it in the stack (#5, #6) into main (merge-example)")
 }
@@ -965,15 +969,14 @@ func TestTrailMerge_StackRefusalNamesTheTrailBeneath(t *testing.T) {
 	require.NotContains(t, err.Error(), "--dry-run", "a dry run reads this trail's gates, not the one beneath")
 }
 
-// A GitHub-backed merge takes the pull requests beneath without being asked,
-// and an older server would reject the field.
-func TestTrailMerge_GitHubTrailDoesNotAskForTheStack(t *testing.T) {
+// GitHub decides what a stacked merge takes, so the CLI reads no stack there.
+func TestTrailMerge_GitHubTrailReadsNoStack(t *testing.T) {
 	stub := &trailMergeStub{t: t, lookupBase: "/api/v1/repos/repo_example/changes", mergeability: trailMergeability(t), mergeBody: `{"ok":true}`}
 	_, err := runTrailMergeTest(t, stub, "gh/acme/widget")
 
 	require.NoError(t, err)
 	require.Len(t, stub.mergePosts(), 1)
-	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
+	require.Zero(t, stub.stackReads)
 }
 
 // Not parallel: runTrailMergeTest replaces client constructors and prompt seams.
@@ -992,7 +995,7 @@ func TestTrailMerge_StackJSONReportsMergedMembersAndDestination(t *testing.T) {
 			require.Equal(t, "release", result.MergedBase)
 			require.True(t, result.Merged)
 			require.Len(t, stub.mergePosts(), 1)
-			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, stub.mergePosts()[0])
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
 		})
 	}
 }
@@ -1038,9 +1041,9 @@ func TestTrailMerge_StackRefusalIgnoresDetailWording(t *testing.T) {
 	require.NotContains(t, err.Error(), "with its stack")
 }
 
-// A trail at the bottom of its stack has nothing to sweep, so the merge is the
-// one every server accepts. Not parallel: replaces client constructors.
-func TestTrailMerge_BottomOfStackSendsNoStack(t *testing.T) {
+// A trail at the bottom of its stack takes nothing with it, so the report has
+// no Stack line. Not parallel: replaces client constructors.
+func TestTrailMerge_BottomOfStackPrintsNoStackLine(t *testing.T) {
 	stub := &trailMergeStub{
 		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`,
 		stack: `{"position":1,"size":2,"base":"main","pull_requests":[{"trail_number":7,"current":true},{"trail_number":8}]}`,
@@ -1052,9 +1055,9 @@ func TestTrailMerge_BottomOfStackSendsNoStack(t *testing.T) {
 	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
 }
 
-// An unreadable stack must not turn a stack merge into a merge of one trail
-// into its parent branch. Not parallel: replaces client constructors.
-func TestTrailMerge_UnreadableStackLeavesItToTheServer(t *testing.T) {
+// The server merges the trails beneath whatever the CLI could read, so an
+// unreadable stack is said, not hidden. Not parallel: replaces client constructors.
+func TestTrailMerge_UnreadableStackIsReported(t *testing.T) {
 	for name, stack := range map[string]string{
 		"no current member":         `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`,
 		"a failed lookup":           "null,\"unavailable\":true",
@@ -1067,7 +1070,7 @@ func TestTrailMerge_UnreadableStackLeavesItToTheServer(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Contains(t, out, "Stack:     could not be read; any trails beneath this one merge too")
-			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, stub.mergePosts()[0])
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
 		})
 	}
 }

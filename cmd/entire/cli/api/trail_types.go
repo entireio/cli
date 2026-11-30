@@ -218,8 +218,6 @@ type TrailMergeRequest struct {
 	// native trail; nil leaves it to the setting. A pointer, because an
 	// explicit false must reach the server.
 	DeleteBranch *bool `json:"deleteBranch,omitempty"`
-	// MergeStack also merges every trail beneath this one in its native stack.
-	MergeStack bool `json:"mergeStack,omitempty"`
 }
 
 type TrailMergeResponse struct {
