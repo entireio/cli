@@ -55,7 +55,9 @@ type trailMergeOptions struct {
 	// DeleteBranch is --delete-branch (true) or --no-delete-branch (false);
 	// nil leaves it to the repo's delete-branch-on-merge setting.
 	DeleteBranch *bool
-	Stack        bool
+	// Stack asks the server to also merge the trails beneath a native trail,
+	// which a GitHub-backed merge does without being asked.
+	Stack bool
 }
 
 func newTrailMergeCmd(mode *trailMode) *cobra.Command {
@@ -89,10 +91,10 @@ with --json), --force requires --yes.
 Pass --dry-run to only report whether the trail can be merged; it exits
 non-zero when the merge would be refused, so it can gate CI.
 
-Pass --stack to also merge every trail beneath this one in its stack (native
-trails only). One merge of this trail's branch into the stack's base lands them
-all, or none of them. Each trail beneath must be open and pass its own gates;
---force bypasses the gates of this trail only. --dry-run checks this trail only.
+Merging a trail in a stack also merges every trail beneath it, into the stack's
+base: all of them land, or none. Each trail beneath must be open and pass its
+own gates; --force bypasses the gates of this trail only, and --dry-run checks
+this trail only.
 
 After merging a native trail, the server deletes the trail's branch when the
 repo's delete-branch-on-merge setting is on; your local branch is not touched.
@@ -132,7 +134,6 @@ there.`,
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Output as JSON")
 	cmd.Flags().BoolVar(&deleteBranch, "delete-branch", false, "Delete the trail's branch after merging, overriding the repo setting (native trails only)")
 	cmd.Flags().BoolVar(&noDeleteBranch, "no-delete-branch", false, "Keep the trail's branch after merging, overriding the repo setting (native trails only)")
-	cmd.Flags().BoolVar(&opts.Stack, "stack", false, "Also merge every trail beneath this one in its stack (native trails only)")
 	cmd.MarkFlagsMutuallyExclusive("delete-branch", "no-delete-branch")
 
 	return cmd
@@ -174,7 +175,7 @@ type trailMergeResultJSON struct {
 	DeleteBranchOnMerge *bool  `json:"deleteBranchOnMerge,omitempty"`
 	BranchDeleted       *bool  `json:"branchDeleted,omitempty"`
 	BranchKeptReason    string `json:"branchKeptReason,omitempty"`
-	// MergedTrails and MergedBase report a --stack merge: the numbers merged,
+	// MergedTrails and MergedBase report a stack merge: the numbers merged,
 	// bottom first, and the branch they landed on.
 	MergedTrails []int  `json:"mergedTrails,omitempty"`
 	MergedBase   string `json:"mergedBase,omitempty"`
@@ -228,9 +229,7 @@ func runTrailMerge(ctx context.Context, out, errW io.Writer, insecureHTTP bool, 
 		if opts.DeleteBranch != nil && forge == gitremote.ForgeGitHub {
 			return errTrailMergeDeleteBranchGitHub
 		}
-		if opts.Stack && forge == gitremote.ForgeGitHub {
-			return errTrailMergeStackGitHub
-		}
+		opts.Stack = forge != gitremote.ForgeGitHub
 		basePath, err := trailRepoBasePath(repoID)
 		if err != nil {
 			return err
@@ -259,17 +258,13 @@ func runProjectTrailMerge(cmd *cobra.Command, mode *trailMode, opts trailMergeOp
 	if opts.DeleteBranch != nil && selected.Host == gitremote.ForgeGitHub {
 		return errTrailMergeDeleteBranchGitHub
 	}
-	if opts.Stack && selected.Host == gitremote.ForgeGitHub {
-		return errTrailMergeStackGitHub
-	}
+	opts.Stack = selected.Host != gitremote.ForgeGitHub
 	if selected.Work.Number <= 0 {
 		return errors.New("the selected change has no number yet")
 	}
 	ref := projectTrailMergeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
 	return mergeResolvedTrail(ctx, cmd.OutOrStdout(), w, selected.Client, selected.RepoID, &selected.Work, ref, opts)
 }
-
-var errTrailMergeStackGitHub = errors.New("--stack applies to native trails only; merging a GitHub-backed trail in a stack always merges the pull requests beneath it")
 
 var errTrailMergeDeleteBranchGitHub = errors.New("--delete-branch and --no-delete-branch apply to native trails only; GitHub's own auto-delete setting decides for a GitHub-backed trail")
 
@@ -317,10 +312,6 @@ func (r trailMergeRef) Title() string {
 // mergeResolvedTrail reads mergeability and merges, once the trail (or the
 // project trail change) and its repository are known.
 func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Client, repoID string, found *api.TrailResource, ref trailMergeRef, opts trailMergeOptions) error {
-	// Every hint built from here on must repeat the stack merge it replaces.
-	if opts.Stack {
-		ref.Args += " --stack"
-	}
 	// repo_id-addressed for every forge: the name-addressed routes were retired.
 	mergePath, err := trailRepoIDNumberPath(repoID, found.Number)
 	if err != nil {

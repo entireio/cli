@@ -265,14 +265,3 @@ func TestProjectTrailMergeRefusesDeleteBranchFlagsOnGitHub(t *testing.T) {
 		})
 	}
 }
-
-// Not parallel: replaces client constructors.
-func TestProjectTrailMergeRefusesStackOnGitHub(t *testing.T) {
-	cloneWithOrigin(t, "git@github.com:acme/widget.git")
-	serveProjectMergeTrail(t)
-	repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
-	_, _, err := executeProjectTrailTest(t, "merge", "42", "--project", "gh/acme", "--stack")
-	require.ErrorIs(t, err, errTrailMergeStackGitHub)
-	require.Empty(t, repos.mergePosts())
-	require.Empty(t, repos.details)
-}
