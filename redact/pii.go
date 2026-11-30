@@ -55,9 +55,15 @@ type PIIConfig struct {
 
 // piiPattern is a compiled regex with its replacement token label.
 type piiPattern struct {
-	regex *regexp.Regexp
-	label string // e.g., "EMAIL", "PHONE", "ADDRESS", "IP"
+	regex    *regexp.Regexp
+	label    string // e.g., "EMAIL", "PHONE", "ADDRESS", "IP"
+	validate candidateValidator
 }
+
+// candidateValidator decides whether the match s[start:end] of a built-in
+// pattern whose regex only finds a shape is PII, and returns its bounds,
+// which it may move.
+type candidateValidator func(s string, start, end int) (int, int, bool)
 
 var (
 	piiConfig   *PIIConfig
@@ -186,16 +192,17 @@ type builtinPIIPattern struct {
 	category PIICategory
 	label    string
 	regex    *regexp.Regexp
+	validate candidateValidator // nil when every match is PII
 }
 
 // builtinPIIPatterns is the set of default PII detection patterns.
 var builtinPIIPatterns = []builtinPIIPattern{
-	{PIIEmail, labelEmail, emailRegex},
-	{PIIPhone, labelPhone, phoneRegex},
-	{PIIPhone, labelPhone, intlPhoneRegex},
-	{PIIAddress, labelAddress, addressRegex},
-	{PIIIP, labelIP, ipv4CandidateRegex},
-	{PIIIP, labelIP, ipv6CandidateRegex},
+	{PIIEmail, labelEmail, emailRegex, nil},
+	{PIIPhone, labelPhone, phoneRegex, nil},
+	{PIIPhone, labelPhone, intlPhoneRegex, redactableIntlPhone},
+	{PIIAddress, labelAddress, addressRegex, nil},
+	{PIIIP, labelIP, ipv4CandidateRegex, redactableIP},
+	{PIIIP, labelIP, ipv6CandidateRegex, redactableIP},
 }
 
 // detectPII returns tagged regions for PII matches in s.
@@ -229,11 +236,11 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 				continue
 			}
 			// The built-in IP and international phone candidates are only
-			// shapes; validateCandidate checks them and may move the match's
-			// bounds. Matched by regex, not label, so a custom pattern named
-			// "ip" or "phone" is left as written.
-			if builtinIP || p.regex == intlPhoneRegex {
-				start, end, ok := validateCandidate(p.regex, s, loc[0], loc[1])
+			// shapes; the pattern's validator checks them and may move the
+			// match's bounds. Custom patterns have none, so one named "ip"
+			// or "phone" is left as written.
+			if p.validate != nil {
+				start, end, ok := p.validate(s, loc[0], loc[1])
 				if !ok {
 					continue
 				}
@@ -308,7 +315,7 @@ func compilePIIPatterns(cfg *PIIConfig) []piiPattern {
 	patterns := []piiPattern{}
 	for _, bp := range builtinPIIPatterns {
 		if enabled, ok := cfg.Categories[bp.category]; ok && enabled {
-			patterns = append(patterns, piiPattern{regex: bp.regex, label: bp.label})
+			patterns = append(patterns, piiPattern{regex: bp.regex, label: bp.label, validate: bp.validate})
 		}
 	}
 	logger := loggerOrDefault(cfg.Logger)
@@ -324,16 +331,6 @@ func compilePIIPatterns(cfg *PIIConfig) []piiPattern {
 		patterns = append(patterns, piiPattern{regex: compiled, label: strings.ToUpper(label)})
 	}
 	return patterns
-}
-
-// validateCandidate runs the validator of a built-in pattern whose regex only
-// finds a shape: redactableIntlPhone for international phone numbers,
-// redactableIP for the IP candidates.
-func validateCandidate(re *regexp.Regexp, s string, start, end int) (int, int, bool) {
-	if re == intlPhoneRegex {
-		return redactableIntlPhone(s, start, end)
-	}
-	return redactableIP(s, start, end)
 }
 
 // replacementToken returns the redaction placeholder for a given label.

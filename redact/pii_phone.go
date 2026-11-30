@@ -14,8 +14,9 @@ import (
 // then the national number with the usual separators (+44 20 7946 0958,
 // +54 9 11 0000-0001, +33.1.99.00.12.34, +44 (0)20 7946 0958,
 // (+39) 347 000 0001, +49 30/23125678). Tabs and no-break spaces work as
-// spaces, and groups may be separated by several (+44  20 7946 0958). A national number without the + (020 7946 0958) is left alone: in
-// code it has the shape of counts, IDs and dates.
+// spaces, and groups may be separated by several (+44  20 7946 0958). A
+// national number without the + (020 7946 0958) is left alone: in code it
+// has the shape of counts, IDs and dates.
 //
 // A + followed by digits also opens lines of diff output, signed numbers,
 // timezone offsets and semver build metadata, so the regex only finds the
@@ -192,9 +193,9 @@ func intlPhoneStandsAlone(s string, start int) bool {
 // endIntlPhone returns where the number ending the candidate at end stops,
 // and false when it runs on into a word. An extension attached with x or ext
 // stays visible, as with North American numbers (+44 20 7946 0958x123,
-// +33 1 99 00 12 34ext123). A last
-// group that starts a word after a space belongs to the text after the
-// number (+44 20 7946 0958 9am), so the number ends before that space.
+// +33 1 99 00 12 34ext123). A last group that starts a word after a space
+// belongs to the text after the number (+44 20 7946 0958 9am), so the number
+// ends before that space.
 func endIntlPhone(s string, ccEnd, end int) (int, bool) {
 	if end == len(s) || !isIPWordByte(s[end]) || isPhoneExtension(s, end) {
 		return end, true
