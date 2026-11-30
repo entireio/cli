@@ -59,7 +59,7 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
 
 - User text: `{"id"?: string, "text": string}`. There is no `type` field (a v1 quirk).
 - Assistant text: `{"type": "text", "text": string}`.
-- Tool use: `{"type": "tool_use", "id"?: string, "name": string, "input": any, "result"?: {"output": string, "status": "success"|"error", "file"?: {"filePath": string, "numLines"?: int}, "matchCount"?: int, "agent"?: {"id": string}}}`.
+- Tool use: `{"type": "tool_use", "id"?: string, "name": string, "input": any, "result"?: {"output": string, "status": "success"|"error", "exitCode"?: int, "declined"?: bool, "cwd"?: string, "file"?: {"filePath": string, "numLines"?: int}, "matchCount"?: int, "agent"?: {"id": string}}}`.
   Tool results are inlined into the `tool_use` block that requested them,
   matched by tool call ID where the agent records one, including the results
   of parallel calls that the agent writes separately.
@@ -69,6 +69,22 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   forked Skill calls), Codex's `SubAgentActivity` thread for a `spawn_agent`
   call, OpenCode's `task` session (`state.metadata.sessionId`), and Copilot's
   `subagent.started` agent for a task call.
+  `exitCode` is the exit code of the command the call ran, when the agent
+  records one: `0` is a recorded success, and absence means unknown, never
+  success. `declined` is `true` for a call the user declined, which never
+  ran; its `status` is `error`, as it was before the field existed, so a
+  reader that only checks `status` counts it as failed. `cwd` is the
+  working directory of the call as the agent records it. The Codex item
+  path writes all three: a command's exit code and own `cwd`, and
+  for a file change (whose paths are absolute) the `cwd` of its turn, from
+  the rollout's latest `turn_context`. The Codex `response_item` path also
+  writes `exitCode` when a `function_call_output` is the JSON envelope older
+  shell tools write, `{"output":…,"metadata":{"exit_code":N}}`: the
+  envelope's `output` becomes the result's output, and a non-zero code sets
+  `status` to `error`. Only an object with exactly those two keys,
+  matched case-sensitively, is read this way, and never the output of an MCP
+  or other namespaced tool (a name containing `__`, or a `namespace` field),
+  whose schema is its own. Other agents' lines have none of these fields.
 - Image: passed through from the source verbatim. The image source is either
   inline base64 or an `entire-asset:assets/…` placeholder left by image
   externalization.
@@ -79,8 +95,10 @@ Codex: rollouts from Codex versions that record items (the first turn has a
 user message `item_completed` event) convert item by item: each
 `item_completed` item becomes its own line or lines.
 Commands are `Bash` tool uses whose input is the script inside `<shell> -lc`
-or `<shell> -c` (other commands are shown whole), with the command's output;
-file changes are `FileChange` with each file's diff; MCP calls are named
+or `<shell> -c` (other commands are shown whole), with the command's output,
+exit code and working directory; file changes are `FileChange` with each
+file's diff, and their turn's working directory on the result; a command or
+file change the user declined has an `error` result marked `declined`; MCP calls are named
 `server.tool`; web searches are `WebSearch` and image views
 `ImageView`; a sub-agent spawn is `spawn_agent`, an interrupt
 `interrupt_agent` and any other interaction (a message or a follow-up task,
@@ -95,12 +113,20 @@ rollouts whose first turn has its prompt only as a `response_item` (a
 guardian sub-session, whose agent message is an item) and thread_spawn
 sub-agent rollouts (no items in the first turn, the task prompt as a
 `response_item`).
+A rollout takes the item path when its first turn (to its `task_complete`
+or `turn_aborted`, or the next `task_started`) has a user message item.
+`NewCodexRolloutAdapter` streams an item-path rollout with the same
+mapping, and `CodexItemRolloutDecider`, fed the rollout as it grows, tells a
+live reader when it can: a rollout still undecided once final takes the
+`response_item` path.
 `CodexNotificationRecords` maps a Codex app-server `item/started` or
 `item/completed` notification to records with the same mapping, so a live
 stream of a Codex session shows a completed item exactly as it is stored.
 Its `CodexLive` argument carries what the stream knows beyond the item: the
 agent text and command output so far, whether the turn ended while the item
-was running (shown failed), and a fallback time. Usage is not part of it:
+was running (shown failed), a fallback time, and the turn's working
+directory (`TurnCWD`, shown on a file change's result as the stored line
+shows its `turn_context` cwd). Usage is not part of it:
 a stream attaches each call's usage itself, as an `OpUsage` record.
 
 ### Evolution rules
@@ -162,6 +188,27 @@ the options are ignored. Anything else is converted first.
 
 ```go
 lines, err := transcript.Parse(native, transcript.Options{Agent: "claude-code", CLIVersion: "0.5.1"})
+```
+
+Converting detects the native format from the content. `Options.Format`
+names it instead, as one of the `Format` constants (`KnownFormat` checks a
+value); an unknown value is an error. A named format converts exactly as
+detection does for that format, with two differences:
+
+- `FormatClaudeCode` selects Claude Code's per-call usage whatever `Agent` is.
+- `FormatPi` converts a Pi session whose header is not its first line (Oh My
+  Pi writes a title slot first), which detection does not recognize.
+
+The format is not checked against the content: content in another format
+mostly converts to nothing, without an error.
+
+An external agent whose transcript is a built-in agent's format, such as a
+Codex fork, can import this package and call it from its own
+`compact-transcript` with the format named, pinning the CLI version it was
+tested against:
+
+```go
+lines, err := transcript.Parse(native, transcript.Options{Agent: "sarvam", CLIVersion: "0.5.1", Format: transcript.FormatCodex})
 ```
 
 To get one checkpoint's portion of a session, convert with the boundary and
