@@ -650,3 +650,21 @@ func TestCheckResponse_SeparateDetail(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckResponse_BlockingTrail(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]int{
+		`{"error":"gates failing","code":"merge_gates_failed","detail":"a trail beneath blocks","blocking_trail":5}`: 5,
+		`{"error":"gates failing","code":"merge_gates_failed","detail":"trail #5 blocks"}`:                           0,
+	} {
+		resp := &http.Response{
+			StatusCode: http.StatusUnprocessableEntity,
+			Header:     http.Header{"Content-Type": {jsonContentType}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		var httpErr *HTTPError
+		if err := CheckResponse(resp); !errors.As(err, &httpErr) || httpErr.BlockingTrail != want {
+			t.Fatalf("%s: BlockingTrail = %+v, want %d", body, httpErr, want)
+		}
+	}
+}

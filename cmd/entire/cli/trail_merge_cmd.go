@@ -749,10 +749,14 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 	if code == "" {
 		code = strings.TrimSpace(e.Message)
 	}
-	// Only downstack refusals replace the selected trail's hints. Authentication,
-	// permission and selected-head errors still need their usual recovery advice.
-	if detail := tuiutil.SanitizeDisplayText(e.Detail); stack && trailMergeDownstackRefusal(e.StatusCode, code, detail) {
-		return fmt.Errorf("cannot merge %s with its stack: %s (%s)", ref.Label, detail, tuiutil.SanitizeDisplayText(e.Message))
+	// The server names a trail beneath that caused the refusal. Only then do its
+	// words replace this trail's own hints, which could not explain it.
+	if stack && e.BlockingTrail > 0 {
+		reason := tuiutil.SanitizeDisplayText(e.Message)
+		if detail := tuiutil.SanitizeDisplayText(e.Detail); detail != "" {
+			reason = fmt.Sprintf("%s (%s)", detail, reason)
+		}
+		return fmt.Errorf("cannot merge %s with its stack: trail #%d beneath it blocks the merge: %s", ref.Label, e.BlockingTrail, reason)
 	}
 	forceHint := ""
 	if v.allowed {
@@ -771,27 +775,6 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 		return fmt.Errorf("%s is already being merged; try again shortly", ref.Label)
 	}
 	return nil
-}
-
-// The API currently identifies a lower trail in detail rather than a structured field.
-func trailMergeDownstackRefusal(status int, code, detail string) bool {
-	if detail == "" {
-		return false
-	}
-	if status == http.StatusUnprocessableEntity && code == "merge_stack_diverged" {
-		return true
-	}
-	if !strings.Contains(detail, "below this one in the stack") {
-		return false
-	}
-	switch status {
-	case http.StatusUnprocessableEntity:
-		return code == "merge_gates_failed" || code == "merge_gates_pending" || code == "trail_not_open"
-	case http.StatusConflict:
-		return code == "merge_in_progress" || code == "merge_head_mismatch" || code == "merge_stack_changed"
-	default:
-		return false
-	}
 }
 
 // trailMergeBlockedError explains why the merge stopped. It says "pending"

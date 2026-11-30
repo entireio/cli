@@ -346,11 +346,13 @@ func DecodeJSON(resp *http.Response, dest any) error {
 // extension entire-api sets on every error; it is what support needs to find
 // the server-side trace, so it is carried through to HTTPError.
 type ErrorResponse struct {
-	Error     any    `json:"error"`
-	Detail    string `json:"detail"`
-	Title     string `json:"title"`
-	Code      string `json:"code"`
-	RequestID string `json:"request_id"`
+	Error  any    `json:"error"`
+	Detail string `json:"detail"`
+	// BlockingTrail is the number of another trail that caused the refusal.
+	BlockingTrail int    `json:"blocking_trail"`
+	Title         string `json:"title"`
+	Code          string `json:"code"`
+	RequestID     string `json:"request_id"`
 }
 
 // ErrorCode extracts the stable machine-readable code, if the server sent one.
@@ -403,6 +405,9 @@ type HTTPError struct {
 	RequestID string
 	// Detail is the server's specific reason when it sent one besides Message.
 	Detail string
+	// BlockingTrail is the number of another trail the server named as the
+	// cause, such as one beneath the trail in a stack merge; 0 when none.
+	BlockingTrail int
 }
 
 func (e *HTTPError) Error() string {
@@ -443,6 +448,7 @@ func CheckResponse(resp *http.Response) error {
 	if err := json.Unmarshal(body, &parsed); err == nil {
 		apiError.RequestID = strings.TrimSpace(parsed.RequestID)
 		apiError.Code = parsed.ErrorCode()
+		apiError.BlockingTrail = parsed.BlockingTrail
 		if message := parsed.Message(); message != "" {
 			apiError.Message = message
 			if detail := strings.TrimSpace(parsed.Detail); detail != message {

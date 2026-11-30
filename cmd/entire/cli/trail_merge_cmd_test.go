@@ -940,11 +940,11 @@ func TestTrailMerge_StackRefusalNamesTheTrailBeneath(t *testing.T) {
 	stub := &trailMergeStub{
 		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
 		mergeStatus: http.StatusUnprocessableEntity,
-		mergeBody:   `{"error":"The Trail's merge gates are failing; resolve them before merging","code":"merge_gates_failed","detail":"trail #5 below this one in the stack blocks the merge; merge it first or resolve its gates"}`,
+		mergeBody:   `{"error":"The Trail's merge gates are failing; resolve them before merging","code":"merge_gates_failed","detail":"a gate of the trail under this one is red","blocking_trail":5}`,
 	}
 	_, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
 
-	require.ErrorContains(t, err, "cannot merge trail #7 with its stack: trail #5 below this one in the stack blocks the merge")
+	require.ErrorContains(t, err, "cannot merge trail #7 with its stack: trail #5 beneath it blocks the merge: a gate of the trail under this one is red")
 	require.NotContains(t, err.Error(), "--dry-run", "a dry run reads this trail's gates, not the one beneath")
 }
 
@@ -1004,38 +1004,6 @@ func TestTrailMerge_StackRefusalPreservesRecoveryHints(t *testing.T) {
 	}
 }
 
-// The server names a trail beneath only in the detail's wording, so each code
-// and that wording are pinned here against a server-side rewording.
-func TestTrailMergeDownstackRefusal(t *testing.T) {
-	t.Parallel()
-	const beneath = "trail #5 below this one in the stack blocks the merge"
-	for _, tc := range []struct {
-		name   string
-		status int
-		code   string
-		detail string
-		want   bool
-	}{
-		{"failed gates beneath", http.StatusUnprocessableEntity, "merge_gates_failed", beneath, true},
-		{"pending gates beneath", http.StatusUnprocessableEntity, "merge_gates_pending", beneath, true},
-		{"draft beneath", http.StatusUnprocessableEntity, "trail_not_open", beneath, true},
-		{"beneath being merged", http.StatusConflict, "merge_in_progress", beneath, true},
-		{"beneath moved", http.StatusConflict, "merge_head_mismatch", beneath, true},
-		{"stack changed", http.StatusConflict, "merge_stack_changed", beneath, true},
-		{"diverged needs no phrase", http.StatusUnprocessableEntity, "merge_stack_diverged", "trail #5 has commits that trail #6 above it lacks", true},
-		{"no detail", http.StatusUnprocessableEntity, "merge_stack_diverged", "", false},
-		{"detail about this trail", http.StatusUnprocessableEntity, "merge_gates_failed", "the selected trail cannot be merged", false},
-		{"code under the wrong status", http.StatusConflict, "merge_gates_failed", beneath, false},
-		{"unlisted code", http.StatusUnprocessableEntity, "branch_not_found", beneath, false},
-		{"server error", http.StatusServiceUnavailable, "service_unavailable", beneath, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, tc.want, trailMergeDownstackRefusal(tc.status, tc.code, tc.detail))
-		})
-	}
-}
-
 // Not parallel: runTrailMergeTest replaces client constructors and prompt seams.
 func TestTrailMerge_StackBlockedHintKeepsTheStack(t *testing.T) {
 	stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, baseChecksRed)}
@@ -1043,4 +1011,18 @@ func TestTrailMerge_StackBlockedHintKeepsTheStack(t *testing.T) {
 
 	require.ErrorContains(t, err, "entire trail merge 7 --stack --force")
 	require.Empty(t, stub.mergePosts())
+}
+
+// The CLI reads the blocking trail from its field, never from the detail's
+// wording. Not parallel: runTrailMergeTest replaces client constructors.
+func TestTrailMerge_StackRefusalIgnoresDetailWording(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeStatus: http.StatusUnprocessableEntity,
+		mergeBody:   `{"error":"gates failing","code":"merge_gates_failed","detail":"trail #5 below this one in the stack blocks the merge"}`,
+	}
+	_, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
+
+	require.ErrorContains(t, err, "entire trail merge 7 --stack --dry-run")
+	require.NotContains(t, err.Error(), "with its stack")
 }
