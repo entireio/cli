@@ -567,7 +567,8 @@ func UpgradeInstalledPlugin(ctx context.Context, name string) (*UpgradeOutcome, 
 // failures are logged and dropped, to be retried on the next upgrade.
 // agent_help is recorded true or false, so an install fetches for it at most
 // once; a plugin whose metadata has no description still pays one fetch per
-// upgrade for that, as before.
+// upgrade for that, as before. Metadata naming another plugin is not this
+// plugin's: nothing is taken from it, and agent_help is recorded false.
 // The caller holds the plugin's lock.
 func backfillManifestMetadata(ctx context.Context, m *PluginManifest) {
 	if m.Description != "" && m.AgentHelp != nil {
@@ -579,7 +580,7 @@ func backfillManifestMetadata(ctx context.Context, m *PluginManifest) {
 		return
 	}
 	if meta != nil && meta.Name != "" && meta.Name != m.Name {
-		return
+		meta = nil
 	}
 	changed := false
 	if m.Description == "" && meta != nil && meta.Description != "" {
