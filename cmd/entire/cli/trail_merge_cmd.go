@@ -362,7 +362,7 @@ func fetchTrailMergeBeneath(ctx context.Context, client *api.Client, trailPath s
 		return trailMergeBeneath{}, false
 	}
 	if out.Stack == nil {
-		return trailMergeBeneath{}, true
+		return trailMergeBeneath{}, !out.Unavailable
 	}
 	beneath.base = looseJSONLabel(out.Stack.Base)
 	for _, raw := range out.Stack.PullRequests {
@@ -791,7 +791,7 @@ func postTrailMerge(ctx context.Context, client *api.Client, trailPath string, r
 		checkErr := api.CheckResponse(resp)
 		var httpErr *api.HTTPError
 		if errors.As(checkErr, &httpErr) {
-			if mapped := trailMergeRefusal(httpErr, ref, v, bypassPolicy, req.MergeStack); mapped != nil {
+			if mapped := trailMergeRefusal(httpErr, ref, v, bypassPolicy); mapped != nil {
 				return nil, mapped
 			}
 			switch resp.StatusCode {
@@ -814,14 +814,14 @@ func postTrailMerge(ctx context.Context, client *api.Client, trailPath string, r
 	return &res, nil
 }
 
-func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict, bypassPolicy string, stack bool) error {
+func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict, bypassPolicy string) error {
 	code := strings.TrimSpace(e.Code)
 	if code == "" {
 		code = strings.TrimSpace(e.Message)
 	}
 	// The server names a trail beneath that caused the refusal. Only then do its
 	// words replace this trail's own hints, which could not explain it.
-	if stack && e.BlockingTrail > 0 {
+	if e.BlockingTrail > 0 {
 		reason := tuiutil.SanitizeDisplayText(e.Message)
 		if detail := tuiutil.SanitizeDisplayText(e.Detail); detail != "" {
 			reason = fmt.Sprintf("%s (%s)", detail, reason)

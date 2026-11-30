@@ -1057,6 +1057,7 @@ func TestTrailMerge_BottomOfStackSendsNoStack(t *testing.T) {
 func TestTrailMerge_UnreadableStackLeavesItToTheServer(t *testing.T) {
 	for name, stack := range map[string]string{
 		"no current member":         `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`,
+		"a failed lookup":           "null,\"unavailable\":true",
 		"a member with no trail":    `{"position":2,"size":2,"pull_requests":[{"pr_number":41},{"trail_number":7,"current":true}]}`,
 		"a member that cannot read": `{"position":2,"size":2,"pull_requests":["?",{"trail_number":7,"current":true}]}`,
 	} {
@@ -1092,4 +1093,19 @@ func TestMergeResolvedTrail_InterruptDuringStackReadStops(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, stub.mergePosts())
+}
+
+// A GitHub-backed merge sweeps the pull requests beneath without being asked,
+// so a refusal one of them caused names it too. Not parallel: replaces client
+// constructors.
+func TestTrailMerge_GitHubRefusalNamesTheTrailBeneath(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: "/api/v1/repos/repo_example/changes", mergeability: trailMergeability(t),
+		mergeStatus: http.StatusUnprocessableEntity,
+		mergeBody:   `{"error":"gates failing","code":"merge_gates_failed","detail":"its checks are red","blocking_trail":5}`,
+	}
+	_, err := runTrailMergeTest(t, stub, "gh/acme/widget")
+
+	require.ErrorContains(t, err, "trail #5 beneath it blocks the merge: its checks are red")
+	require.NotContains(t, err.Error(), "--force", "bypassing this trail's gates cannot clear the one beneath")
 }
