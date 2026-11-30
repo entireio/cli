@@ -328,7 +328,11 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 		// With nothing beneath there is no stack to ask for, which also keeps a
 		// plain merge working against a server that predates mergeStack.
 		opts.Stack = !known || len(beneath.numbers) > 0
-		stackPlan = beneath.plan()
+		// An interrupt during the read is not an unreadable stack.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("read trail stack: %w", err)
+		}
+		stackPlan = beneath.plan(ref, known)
 	}
 	printTrailMergeReadiness(w, found, ref, m, trailMergeBranchPlan(m.DeleteBranchOnMerge, opts.DeleteBranch, found.Base), stackPlan)
 
@@ -377,16 +381,31 @@ func fetchTrailMergeBeneath(ctx context.Context, client *api.Client, trailPath s
 	return trailMergeBeneath{}, false
 }
 
-// plan is the readiness line saying what else the merge lands, or "".
-func (b trailMergeBeneath) plan() string {
+// members names stack members in this ref's own terms: "#5" beside a
+// repository trail, "widget/5" beside a project change, whose "#" numbers
+// are project trails.
+func (r trailMergeRef) members(numbers []int) string {
+	repo, _, isChange := strings.Cut(r.Change, "/")
+	labels := make([]string, len(numbers))
+	for i, n := range numbers {
+		labels[i] = "#" + strconv.Itoa(n)
+		if isChange {
+			labels[i] = tuiutil.SanitizeDisplayText(repo) + "/" + strconv.Itoa(n)
+		}
+	}
+	return strings.Join(labels, ", ")
+}
+
+// plan is the readiness line saying what else the merge lands, or "" when
+// nothing does.
+func (b trailMergeBeneath) plan(ref trailMergeRef, known bool) string {
+	if !known {
+		return "could not be read; any trails beneath this one merge too"
+	}
 	if len(b.numbers) == 0 {
 		return ""
 	}
-	numbers := make([]string, len(b.numbers))
-	for i, n := range b.numbers {
-		numbers[i] = "#" + strconv.Itoa(n)
-	}
-	plan := "also merges " + strings.Join(numbers, ", ") + " beneath it"
+	plan := "also merges " + ref.members(b.numbers) + " beneath it"
 	if base := tuiutil.SanitizeDisplayText(b.base); base != "" {
 		plan += ", all into " + base
 	}
@@ -505,11 +524,7 @@ func recordTrailMergeResult(w io.Writer, found *api.TrailResource, ref trailMerg
 	}
 	merged := ref.Label
 	if beneath := len(res.MergedTrails) - 1; beneath > 0 {
-		numbers := make([]string, beneath)
-		for i, n := range res.MergedTrails[:beneath] {
-			numbers[i] = "#" + strconv.Itoa(n)
-		}
-		merged = fmt.Sprintf("%s and the %d beneath it in the stack (%s)", ref.Label, beneath, strings.Join(numbers, ", "))
+		merged = fmt.Sprintf("%s and the %d beneath it in the stack (%s)", ref.Label, beneath, ref.members(res.MergedTrails[:beneath]))
 	}
 	if base == "" {
 		base = "its base"

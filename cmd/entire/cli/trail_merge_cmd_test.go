@@ -84,6 +84,8 @@ type trailMergeStub struct {
 	mergeBody    string
 	// stack is the /stack read's "stack" value; empty means no stack.
 	stack string
+	// onStack runs while the server handles the /stack read.
+	onStack func()
 
 	canPrompt bool     // what the TTY probe reports
 	confirm   bool     // the answer to the bypass prompt
@@ -122,6 +124,9 @@ func (s *trailMergeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET " + s.lookupBase:
 		_, _ = fmt.Fprint(w, `{"items":[{"id":"trail-example","number":7,"status":"open","branch":"feature/example","base":"trunk","title":"Example"}]}`)
 	case "GET " + trailMergeRepoPath + "/stack":
+		if s.onStack != nil {
+			s.onStack()
+		}
 		stack := s.stack
 		if stack == "" {
 			stack = "null"
@@ -254,9 +259,9 @@ func TestTrailMerge_FallbackBlockersReportCI(t *testing.T) {
 }
 
 func TestTrailMerge_ForceSendsBypass(t *testing.T) {
-	for _, target := range []struct{ repo, lookupBase, wantBody string }{
-		{"gh/acme/widget", "/api/v1/repos/repo_example/changes", `{"expectedHeadSha":"` + trailMergeTestHead + `","bypass":true}`},
-		{"et/acme/widget", trailMergeLookupBase, `{"expectedHeadSha":"` + trailMergeTestHead + `","bypass":true}`},
+	for _, target := range []struct{ repo, lookupBase string }{
+		{"gh/acme/widget", "/api/v1/repos/repo_example/changes"},
+		{"et/acme/widget", trailMergeLookupBase},
 	} {
 		t.Run(target.repo, func(t *testing.T) {
 			stub := &trailMergeStub{
@@ -268,7 +273,7 @@ func TestTrailMerge_ForceSendsBypass(t *testing.T) {
 			require.NoError(t, err)
 			posts := stub.mergePosts()
 			require.Len(t, posts, 1)
-			require.JSONEq(t, target.wantBody, posts[0])
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","bypass":true}`, posts[0])
 			require.Contains(t, out, "trunk is red: acme/entire-api build #1234 failed")
 			require.Contains(t, out, "Merged trail #7 into trunk (merge-example), bypassing 1 blocking gate")
 		})
@@ -1057,10 +1062,34 @@ func TestTrailMerge_UnreadableStackLeavesItToTheServer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`, stack: stack}
-			_, err := runTrailMergeTest(t, stub, "et/acme/widget")
+			out, err := runTrailMergeTest(t, stub, "et/acme/widget")
 
 			require.NoError(t, err)
+			require.Contains(t, out, "Stack:     could not be read; any trails beneath this one merge too")
 			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, stub.mergePosts()[0])
 		})
 	}
+}
+
+func TestTrailMergeRef_MembersUseTheRefsNumbering(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "#5, #6", legacyTrailMergeRef(7).members([]int{5, 6}))
+	require.Equal(t, "widget/5, widget/6", projectTrailMergeRef("widget", 7, 42, "et/acme").members([]int{5, 6}))
+}
+
+// An interrupt during the stack read stops the command; it is not an
+// unreadable stack, which would let a dry run report success.
+func TestMergeResolvedTrail_InterruptDuringStackReadStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), onStack: cancel}
+	srv := httptest.NewServer(stub)
+	t.Cleanup(srv.Close)
+	found := &api.TrailResource{Number: 7, Branch: "feature/example", Base: "trunk"}
+
+	err := mergeResolvedTrail(ctx, io.Discard, io.Discard, api.NewClientWithBaseURL("token", srv.URL), trailMergeTestRepoID,
+		found, legacyTrailMergeRef(7), trailMergeOptions{DryRun: true, Stack: true})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, stub.mergePosts())
 }
