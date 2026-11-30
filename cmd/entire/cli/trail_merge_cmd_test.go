@@ -1050,12 +1050,17 @@ func TestTrailMerge_BottomOfStackSendsNoStack(t *testing.T) {
 // An unreadable stack must not turn a stack merge into a merge of one trail
 // into its parent branch. Not parallel: replaces client constructors.
 func TestTrailMerge_UnreadableStackLeavesItToTheServer(t *testing.T) {
-	stub := &trailMergeStub{
-		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`,
-		stack: `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`,
-	}
-	_, err := runTrailMergeTest(t, stub, "et/acme/widget")
+	for name, stack := range map[string]string{
+		"no current member":         `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`,
+		"a member with no trail":    `{"position":2,"size":2,"pull_requests":[{"pr_number":41},{"trail_number":7,"current":true}]}`,
+		"a member that cannot read": `{"position":2,"size":2,"pull_requests":["?",{"trail_number":7,"current":true}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`, stack: stack}
+			_, err := runTrailMergeTest(t, stub, "et/acme/widget")
 
-	require.NoError(t, err)
-	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, stub.mergePosts()[0])
+			require.NoError(t, err)
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, stub.mergePosts()[0])
+		})
+	}
 }

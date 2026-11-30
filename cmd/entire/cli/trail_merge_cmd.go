@@ -369,9 +369,10 @@ func fetchTrailMergeBeneath(ctx context.Context, client *api.Client, trailPath s
 		if member.Current {
 			return beneath, true
 		}
-		if member.TrailNumber != nil {
-			beneath.numbers = append(beneath.numbers, *member.TrailNumber)
+		if member.TrailNumber == nil {
+			return trailMergeBeneath{}, false
 		}
+		beneath.numbers = append(beneath.numbers, *member.TrailNumber)
 	}
 	return trailMergeBeneath{}, false
 }
