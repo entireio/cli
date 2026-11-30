@@ -2089,6 +2089,21 @@ func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T)
 	require.Empty(t, *ag.injected)
 }
 
+// The intent is session-wide: the request must say so, and must tell the agent
+// that follow-up steps do not need a new intent, or models restate every prompt.
+func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []string{
+		"whole session",
+		"not what this prompt asks",
+		"fold the new direction into the earlier goal",
+		"need no new intent",
+	} {
+		require.Contains(t, sessionIntentInjection, want)
+	}
+}
+
 // The injected command must be one the transcript converters recognize, or
 // the intents agents publish are never parsed.
 func TestSessionIntentInjection_CommandIsRecognized(t *testing.T) {
@@ -2098,7 +2113,7 @@ func TestSessionIntentInjection_CommandIsRecognized(t *testing.T) {
 	require.GreaterOrEqual(t, start, 0)
 	end := strings.Index(sessionIntentInjection[start+1:], "`")
 	require.Positive(t, end)
-	command := strings.Replace(sessionIntentInjection[start+1:start+1+end], "<goal>", "Add retries to checkpoint push", 1)
+	command := strings.Replace(sessionIntentInjection[start+1:start+1+end], "<session goal>", "Add retries to checkpoint push", 1)
 
 	got, ok := transcriptlib.SessionIntentFromCommand(command)
 	require.True(t, ok, "command %q is not recognized", command)

@@ -528,16 +528,23 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 	return strings.TrimSpace(b.String())
 }
 
-// sessionIntentInjection asks the agent to publish its session intent. With
-// session_intent on it goes out on every prompt of a normal session, because
-// the goal can change on any prompt and compaction can drop an earlier copy.
-// The agent decides whether this prompt needs a new intent, so most turns cost
+// sessionIntentInjection asks the agent to keep its session intent current.
+// The intent describes the whole session, the topic its prompts add up to, not
+// the latest prompt's task: models otherwise restate each prompt ("Explain git
+// rebase", "Commit the script"), which says nothing about what the session is
+// for. With session_intent on it goes out on every prompt of a normal session,
+// because the topic can shift on any prompt and compaction can drop an earlier
+// copy. Most prompts are steps toward the existing topic, so most turns cost
 // these tokens and no tool call. The echo shape must stay what the transcript
-// converters recognize (transcriptlib.SessionIntentFromCommand): one echo of the
-// marked line, run by itself.
-const sessionIntentInjection = "Entire session intent: if this session has no recorded intent yet, or this request changes the session's goal, " +
-	"first run `echo \"" + transcriptlib.SessionIntentMarker + " <goal>\"` as a command on its own. " +
-	"State the goal, not progress: one line, at most 200 characters, no secrets. Do not mention it in your reply. Otherwise skip it."
+// converters recognize (transcriptlib.SessionIntentFromCommand): one echo of
+// the marked line, run by itself.
+const sessionIntentInjection = "Entire session intent: keep a one-line statement of what this whole session is working toward, " +
+	"across all of its prompts, not what this prompt asks. " +
+	"If none is recorded yet, or the session's overall direction has changed or widened, first run `echo \"" +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as a command on its own, " +
+	"describing the session as a whole: fold the new direction into the earlier goal rather than replacing it with this prompt's task. " +
+	"Follow-up steps, side questions, fixes, tests, reviews and commits belong to the current goal and need no new intent. " +
+	"One line, at most 200 characters, the goal rather than progress, no secrets. Do not mention it in your reply."
 
 // contextInjectionText joins the parts of one turn's injection.
 func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {

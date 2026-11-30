@@ -217,10 +217,11 @@ type EntireSettings struct {
 	// should include a vercel.json that disables deployments for Entire branches.
 	Vercel bool `json:"vercel,omitempty"`
 
-	// SessionIntent asks every agent session to publish its goal as a
-	// one-line session intent. When true, each prompt's model-context
-	// injection tells the agent to run `echo "Entire-Session-Intent: <goal>"`
-	// whenever the session has none yet or the prompt changes its goal; the
+	// SessionIntent asks every agent session to keep a one-line session intent:
+	// what the whole session is working toward, not the latest prompt. When
+	// true, each prompt's model-context injection tells the agent to run
+	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
+	// yet or its overall direction changes or widens; the
 	// transcript converters turn that call into a session_intent block.
 	// Defaults to false. Either settings layer may turn it on: the injected
 	// text is fixed by the CLI, never taken from settings.
