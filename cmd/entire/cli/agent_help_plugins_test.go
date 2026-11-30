@@ -57,6 +57,9 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 		{name: "field absent", plugins: []plugin{{"stream", nil}}},
 		{name: "local install over release", plugins: []plugin{{"stream", new(true)}}, localOver: "stream"},
 		{name: "built-in shadows", plugins: []plugin{{"status", new(true)}, {"stream", new(true)}}, listed: []string{"stream"}},
+		// Cobra adds help and completion only inside Execute; the root here
+		// is a bare NewRootCmd, so they still have to count as built-ins.
+		{name: "help and completion shadow", plugins: []plugin{{"completion", new(true)}, {"help", new(true)}, {"stream", new(true)}}, listed: []string{"stream"}},
 		// validatePluginName accepts these, but a shell would split them.
 		{name: "shell-unsafe names", plugins: []plugin{{"foo;bar", new(true)}, {"foo bar", new(true)}, {"ok", new(true)}}, listed: []string{"ok"}},
 	} {

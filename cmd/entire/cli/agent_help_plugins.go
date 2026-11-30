@@ -1,8 +1,8 @@
 package cli
 
 import (
+	"context"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,28 +20,37 @@ const agentHelpGuidedPluginsHeading = "Plugins with agent guidance — run the o
 var agentHelpPluginNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // agentHelpGuidedPlugins is the installed plugins whose release declared
-// agent_help: from the managed tree only (bin entries and install
-// manifests), never running a plugin or touching the network. The manifest
-// describes the release binary, so it counts only while the bin entry is
-// that binary: a local install over a release may not answer agent-help.
-// A name a built-in shadows is left out (the built-in answers it).
+// agent_help: from the managed tree only (install manifests and bin entries),
+// never running a plugin or touching the network. Each is resolved the way
+// `entire agent-help <name>` resolves it (resolvePlugin, with the managed bin
+// dir first on PATH, as maybeDelegateAgentHelpToPlugin does), so a name is
+// listed only when that delegation would reach the managed entry: not when a
+// built-in shadows it, and not when another entire-<name> wins the lookup
+// (on Windows, one in the working directory makes LookPath refuse with
+// ErrDot). The manifest describes the release binary, so it counts only while
+// the bin entry is that binary: a local install over a release may not answer
+// agent-help.
 func agentHelpGuidedPlugins(rootCmd *cobra.Command) []string {
-	installed, err := ListInstalledPlugins()
-	if err != nil {
+	manifests, err := ListPluginManifests() // sorted by name
+	if err != nil || len(manifests) == 0 {
 		return nil
 	}
+	ctx := rootCmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	restorePATH := PrependPluginBinDirToPATH(ctx)
+	defer restorePATH()
 	var names []string
-	for _, p := range installed {
-		if !agentHelpPluginNameRE.MatchString(p.Name) || validatePluginName(p.Name) != nil || slices.Contains(names, p.Name) {
+	for _, m := range manifests {
+		if m.AgentHelp == nil || !*m.AgentHelp || !agentHelpPluginNameRE.MatchString(m.Name) {
 			continue
 		}
-		if c, _, err := rootCmd.Find([]string{p.Name}); err == nil && c != rootCmd {
+		binPath, _, ok := resolvePlugin(rootCmd, []string{m.Name})
+		if !ok || binPath == "" || !isManagedBinEntry(binPath) || !managedEntryIsPkgBinary(binPath, m.Name) {
 			continue
 		}
-		if m, err := LoadPluginManifest(p.Name); err != nil || m == nil || m.AgentHelp == nil || !*m.AgentHelp || !managedEntryIsPkgBinary(p.Path, p.Name) {
-			continue
-		}
-		names = append(names, p.Name)
+		names = append(names, m.Name)
 	}
 	return names
 }
