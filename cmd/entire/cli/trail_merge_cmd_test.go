@@ -928,12 +928,12 @@ func TestTrailMerge_StackMergesTheTrailsBeneath(t *testing.T) {
 func TestTrailMerge_StackWithNothingBeneathReadsAsAPlainMerge(t *testing.T) {
 	stub := &trailMergeStub{
 		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
-		mergeBody: `{"ok":true,"mergeCommitSha":"merge-example","mergedBase":"trunk"}`,
+		mergeBody: `{"ok":true,"mergeCommitSha":"merge-example","mergedBase":"release"}`,
 	}
 	out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
 
 	require.NoError(t, err)
-	require.Contains(t, out, "Merged trail #7 into trunk (merge-example)")
+	require.Contains(t, out, "Merged trail #7 into release (merge-example)")
 }
 
 func TestTrailMerge_StackRefusalNamesTheTrailBeneath(t *testing.T) {
@@ -954,4 +954,52 @@ func TestTrailMerge_GitHubTrailRefusesStack(t *testing.T) {
 
 	require.ErrorContains(t, err, "--stack applies to native trails only")
 	require.Empty(t, stub.mergePosts())
+}
+
+// Not parallel: runTrailMergeTest replaces client constructors and prompt seams.
+func TestTrailMerge_StackJSONReportsMergedMembersAndDestination(t *testing.T) {
+	for _, members := range []string{`[5,6,7]`, `[]`} {
+		t.Run(members, func(t *testing.T) {
+			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+				mergeBody: `{"ok":true,"mergedTrails":` + members + `,"mergedBase":"release"}`}
+			out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--stack", "--json")
+			require.NoError(t, err)
+			var result trailMergeResultJSON
+			require.NoError(t, json.Unmarshal([]byte(out), &result))
+			var want []int
+			require.NoError(t, json.Unmarshal([]byte(members), &want))
+			require.Equal(t, want, append([]int{}, result.MergedTrails...))
+			require.Equal(t, "release", result.MergedBase)
+			require.True(t, result.Merged)
+			require.Len(t, stub.mergePosts(), 1)
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`","mergeStack":true}`, stub.mergePosts()[0])
+		})
+	}
+}
+
+// Not parallel: runTrailMergeTest replaces process-global client constructors.
+func TestTrailMerge_StackRefusalPreservesRecoveryHints(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   string
+	}{
+		{"login", http.StatusUnauthorized, "unauthenticated", "entire login"},
+		{"permission", http.StatusForbidden, "merge_forbidden", "permission to merge"},
+		{"bypass", http.StatusForbidden, trailMergeOverrideDenied, "does not allow you to bypass"},
+		{"head", http.StatusConflict, "merge_head_mismatch", "merge 7 --stack' to merge the new head"},
+		{"reserved", http.StatusConflict, "merge_in_progress", "already being merged"},
+		{"failed gates", http.StatusUnprocessableEntity, "merge_gates_failed", "merge 7 --stack --force"},
+		{"pending gates", http.StatusUnprocessableEntity, "merge_gates_pending", "wait for it to finish"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"error": "Merge refused", "code": tc.code, "detail": "The selected trail cannot be merged"})
+			require.NoError(t, err)
+			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeStatus: tc.status, mergeBody: string(body)}
+			_, err = runTrailMergeTest(t, stub, "et/acme/widget", "--stack")
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "with its stack")
+		})
+	}
 }

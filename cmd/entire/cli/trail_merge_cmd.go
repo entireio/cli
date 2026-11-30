@@ -421,6 +421,11 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	if err != nil {
 		return err
 	}
+	recordTrailMergeResult(w, found, ref, res, result, bypass, bypassable)
+	return nil
+}
+
+func recordTrailMergeResult(w io.Writer, found *api.TrailResource, ref trailMergeRef, res *api.TrailMergeResponse, result *trailMergeResultJSON, bypass bool, bypassable int) {
 	result.Merged, result.Bypassed, result.MergeCommitSha = true, bypass, res.MergeCommitSha
 	// The server reports an outcome only for a native trail: deleted, or kept
 	// with a reason.
@@ -434,11 +439,13 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	if sha := tuiutil.SanitizeDisplayText(strings.TrimSpace(res.MergeCommitSha)); sha != "" {
 		commit = sha
 	}
-	base := tuiutil.SanitizeDisplayText(strings.TrimSpace(found.Base))
+	result.MergedTrails, result.MergedBase = res.MergedTrails, res.MergedBase
+	base := tuiutil.SanitizeDisplayText(strings.TrimSpace(res.MergedBase))
+	if base == "" {
+		base = tuiutil.SanitizeDisplayText(strings.TrimSpace(found.Base))
+	}
 	merged := ref.Label
 	if beneath := len(res.MergedTrails) - 1; beneath > 0 {
-		result.MergedTrails, result.MergedBase = res.MergedTrails, res.MergedBase
-		base = tuiutil.SanitizeDisplayText(strings.TrimSpace(res.MergedBase))
 		numbers := make([]string, beneath)
 		for i, n := range res.MergedTrails[:beneath] {
 			numbers[i] = "#" + strconv.Itoa(n)
@@ -457,7 +464,6 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	if line := trailMergeBranchOutcome(found.Branch, res); line != "" {
 		fmt.Fprintln(w, line)
 	}
-	return nil
 }
 
 // trailMergeBranchPlan returns what the merge will do with the trail's branch,
@@ -739,10 +745,13 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 	if code == "" {
 		code = strings.TrimSpace(e.Message)
 	}
-	// A stack merge's refusal names the trail that caused it in its detail,
-	// which no hint about this trail's own gates would.
-	if detail := tuiutil.SanitizeDisplayText(e.Detail); stack && detail != "" {
+	// Only downstack refusals replace the selected trail's hints. Authentication,
+	// permission and selected-head errors still need their usual recovery advice.
+	if detail := tuiutil.SanitizeDisplayText(e.Detail); stack && trailMergeDownstackRefusal(e.StatusCode, code, detail) {
 		return fmt.Errorf("cannot merge %s with its stack: %s (%s)", ref.Label, detail, tuiutil.SanitizeDisplayText(e.Message))
+	}
+	if stack {
+		ref.Args += " --stack"
 	}
 	forceHint := ""
 	if v.allowed {
@@ -761,6 +770,27 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 		return fmt.Errorf("%s is already being merged; try again shortly", ref.Label)
 	}
 	return nil
+}
+
+// The API currently identifies a lower trail in detail rather than a structured field.
+func trailMergeDownstackRefusal(status int, code, detail string) bool {
+	if detail == "" {
+		return false
+	}
+	if status == http.StatusUnprocessableEntity && code == "merge_stack_diverged" {
+		return true
+	}
+	if !strings.Contains(detail, "below this one in the stack") {
+		return false
+	}
+	switch status {
+	case http.StatusUnprocessableEntity:
+		return code == "merge_gates_failed" || code == "merge_gates_pending" || code == "trail_not_open"
+	case http.StatusConflict:
+		return code == "merge_in_progress" || code == "merge_head_mismatch"
+	default:
+		return false
+	}
 }
 
 // trailMergeBlockedError explains why the merge stopped. It says "pending"
