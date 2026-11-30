@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/telemetry"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
@@ -41,7 +43,19 @@ func installedPluginVersion(ctx context.Context, name string) string {
 	if m == nil {
 		return ""
 	}
-	return m.Tag
+	return telemetryPluginVersion(m.Tag)
+}
+
+// telemetryPluginVersion returns tag only when it is a semver version, and ""
+// otherwise. The name allowlist does not vouch for the tag: a fork installed
+// by URL under an official name can be pinned to any tag (--pin accepts
+// non-semver ones), and a free-form tag can carry the same identifiers the
+// allowlist exists to keep out.
+func telemetryPluginVersion(tag string) string {
+	if !semver.IsValid(canonicalSemver(tag)) {
+		return ""
+	}
+	return tag
 }
 
 // maybeTrackPluginInvocation fires telemetry only for plugins on the
@@ -65,6 +79,8 @@ func officialPluginInstalls(installs []telemetry.PluginInstall) []telemetry.Plug
 	var out []telemetry.PluginInstall
 	for _, inst := range installs {
 		if IsOfficialPlugin(inst.Name) {
+			inst.Version = telemetryPluginVersion(inst.Version)
+			inst.PreviousVersion = telemetryPluginVersion(inst.PreviousVersion)
 			out = append(out, inst)
 		}
 	}

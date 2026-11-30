@@ -611,6 +611,7 @@ installed with --pin are skipped until reinstalled without the pin.`,
 				return errors.New("specify a plugin name or --all")
 			}
 			var firstErr error
+			var upgraded []telemetry.PluginInstall
 			for _, name := range names {
 				o, err := UpgradeInstalledPlugin(ctx, name)
 				if err != nil {
@@ -627,11 +628,12 @@ installed with --pin are skipped until reinstalled without the pin.`,
 					fmt.Fprintf(out, "%-20s up to date\n", name)
 				default:
 					fmt.Fprintf(out, "%-20s %s → %s\n", name, o.FromTag, o.ToTag)
-					maybeTrackPluginInstalls(ctx, telemetry.PluginInstall{
+					upgraded = append(upgraded, telemetry.PluginInstall{
 						Name: name, Version: o.ToTag, PreviousVersion: o.FromTag, Method: pluginInstallMethodUpgrade,
 					})
 				}
 			}
+			maybeTrackPluginInstalls(ctx, upgraded...)
 			return silencePluginCancel(ctx, firstErr)
 		},
 	}

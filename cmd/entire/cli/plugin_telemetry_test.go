@@ -25,6 +25,44 @@ func TestOfficialPluginInstalls_DropsThirdPartyNames(t *testing.T) {
 	}
 }
 
+func TestOfficialPluginInstalls_DropsNonSemverVersions(t *testing.T) {
+	// Cannot t.Parallel — mutates package-level state.
+	saved := officialPlugins
+	t.Cleanup(func() { officialPlugins = saved })
+	officialPlugins = []string{"graph"}
+
+	// A fork installed by URL under an official name can be pinned to any tag.
+	got := officialPluginInstalls([]telemetry.PluginInstall{
+		{Name: "graph", Version: "acme-internal-build", PreviousVersion: "v0.2.0", Method: pluginInstallMethodUpgrade},
+	})
+	if len(got) != 1 {
+		t.Fatalf("officialPluginInstalls = %+v, want one install", got)
+	}
+	if got[0].Version != "" {
+		t.Errorf("Version = %q, want a non-semver tag dropped", got[0].Version)
+	}
+	if got[0].PreviousVersion != "v0.2.0" {
+		t.Errorf("PreviousVersion = %q, want %q", got[0].PreviousVersion, "v0.2.0")
+	}
+}
+
+func TestTelemetryPluginVersion(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"v0.3.0":         "v0.3.0",
+		"0.3.0":          "0.3.0",
+		"v1.2.3-rc.1":    "v1.2.3-rc.1",
+		"":               "",
+		"customer-acme":  "",
+		"release/2026-1": "",
+	}
+	for in, want := range cases {
+		if got := telemetryPluginVersion(in); got != want {
+			t.Errorf("telemetryPluginVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRemoteInstallFlags_TelemetryMethod(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -51,6 +89,16 @@ func TestInstalledPluginVersion_NoManifestIsEmpty(t *testing.T) { //nolint:paral
 	withPluginDir(t)
 	if got := installedPluginVersion(t.Context(), "graph"); got != "" {
 		t.Errorf("installedPluginVersion = %q, want empty for a plugin with no manifest", got)
+	}
+}
+
+func TestInstalledPluginVersion_DropsNonSemverTag(t *testing.T) { //nolint:paralleltest // mutates env
+	withPluginDir(t)
+	if err := SavePluginManifest(&PluginManifest{Name: "graph", RepoURL: "https://example.invalid/graph", Tag: "acme-internal"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := installedPluginVersion(t.Context(), "graph"); got != "" {
+		t.Errorf("installedPluginVersion = %q, want empty for a non-semver tag", got)
 	}
 }
 
