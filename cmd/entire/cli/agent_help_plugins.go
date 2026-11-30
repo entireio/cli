@@ -31,7 +31,9 @@ var agentHelpPluginNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}
 // the bin entry is that binary: a local install over a release may not answer
 // agent-help.
 func agentHelpGuidedPlugins(rootCmd *cobra.Command) []string {
-	installed, err := ListInstalledPlugins() // sorted by name, one entry each
+	// Sorted by name, but not one entry per name: on Windows entire-foo.exe
+	// and entire-foo.cmd are both foo.
+	installed, err := ListInstalledPlugins()
 	if err != nil || len(installed) == 0 {
 		return nil
 	}
@@ -43,7 +45,7 @@ func agentHelpGuidedPlugins(rootCmd *cobra.Command) []string {
 	defer restorePATH()
 	var names []string
 	for _, p := range installed {
-		if !agentHelpPluginNameRE.MatchString(p.Name) {
+		if !agentHelpPluginNameRE.MatchString(p.Name) || (len(names) > 0 && names[len(names)-1] == p.Name) {
 			continue
 		}
 		// Only the manifest in the plugin's own pkg dir speaks for it, and

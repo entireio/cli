@@ -603,8 +603,8 @@ func agentHelpRepoContextWithRefresh(
 // (bin entries and install manifests, os.Stat) to name the plugins with agent
 // guidance, and resolves each as delegation would: exec.LookPath with the
 // managed bin dir briefly prepended to the process PATH, after priming
-// Cobra's help and completion commands on rootCmd. That PATH change is why
-// the MCP tool, which serves requests concurrently, only takes the JSON path.
+// Cobra's help and completion commands on rootCmd. The MCP tool always takes
+// the JSON path, so it never reaches the listing or its PATH change.
 func runAgentHelp(rootCmd *cobra.Command, args []string, repoLine string, asJSON, trailsEnabled bool) (string, error) {
 	target := rootCmd
 	for _, name := range args {

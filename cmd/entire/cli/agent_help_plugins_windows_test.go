@@ -71,3 +71,22 @@ func TestAgentHelpGuidedPlugins_WindowsWorkingDirectoryCollision(t *testing.T) {
 		})
 	}
 }
+
+// entire-foo.exe and entire-foo.cmd in the bin dir are both foo to
+// ListInstalledPlugins; the listing still names foo once.
+func TestAgentHelpGuidedPlugins_WindowsOneLinePerName(t *testing.T) { //nolint:paralleltest // mutates env
+	withPluginDir(t)
+	installWindowsReleaseStub(t, "foo")
+	binDir, err := EnsurePluginBinDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, pluginBinaryPrefix+"foo.cmd"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got := agentHelpGuidedPlugins(NewRootCmd())
+	if want := []string{"foo"}; !slices.Equal(got, want) {
+		t.Errorf("agentHelpGuidedPlugins() = %q, want %q", got, want)
+	}
+}
