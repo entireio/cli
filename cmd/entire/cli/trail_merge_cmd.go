@@ -787,7 +787,7 @@ func trailMergeDownstackRefusal(status int, code, detail string) bool {
 	case http.StatusUnprocessableEntity:
 		return code == "merge_gates_failed" || code == "merge_gates_pending" || code == "trail_not_open"
 	case http.StatusConflict:
-		return code == "merge_in_progress" || code == "merge_head_mismatch"
+		return code == "merge_in_progress" || code == "merge_head_mismatch" || code == "merge_stack_changed"
 	default:
 		return false
 	}
