@@ -115,6 +115,28 @@ func TestDetectPII_EuropeanAddresses(t *testing.T) {
 
 		// Both shapes in one string.
 		{"from Via Roma 12 to 123 Main Street", "from [REDACTED_ADDRESS] to [REDACTED_ADDRESS]"},
+
+		// A no-break space separates the parts like a space does; French
+		// typography puts one between the number and the street type.
+		{"12\u00a0rue de la Paix, 75002 Paris", "[REDACTED_ADDRESS], 75002 Paris"},
+		{"12\u202frue de la Paix", "[REDACTED_ADDRESS]"},
+		{"Via\u00a0Roma\u00a012", "[REDACTED_ADDRESS]"},
+		{"Hauptstraße\u00a012", "[REDACTED_ADDRESS]"},
+
+		// A house number range is one house number.
+		{"Via Roma 12-14, 20121 Milano", "[REDACTED_ADDRESS], 20121 Milano"},
+		{"Calle Mayor 5\u201311", "[REDACTED_ADDRESS]"},
+		{"12-14 rue de la Paix", "[REDACTED_ADDRESS]"},
+		{"Hauptstraße 12-14a", "[REDACTED_ADDRESS]"},
+
+		// An abbreviated German type may run straight into the number.
+		{"Berliner Str.5", "[REDACTED_ADDRESS]"},
+		{"Hauptstr.5, 10115 Berlin", "[REDACTED_ADDRESS], 10115 Berlin"},
+
+		// A capitalized French type still counts after a comma or a
+		// lowercase word.
+		{"Jean Dupont, 12 Rue Lecourbe", "Jean Dupont, [REDACTED_ADDRESS]"},
+		{"habite au 12 Rue Lecourbe", "habite au [REDACTED_ADDRESS]"},
 	}
 	for _, tt := range tests {
 		if got := redactPIIOnly(cfg, tt.input); got != tt.want {
@@ -160,6 +182,10 @@ func TestDetectPII_EuropeanAddressLookalikes(t *testing.T) {
 		// A day or roman numeral only starts a name before a month.
 		"Via XX Docker 3",
 		"Via 2 Factor 3",
+		// A capitalized French type after a counter in a Title Case heading.
+		"## Step 1 Place Your Order Now",
+		"Top 10 Avenue Capital Partners Fund",
+		"Phase\t2 Place Order",
 	}
 	for _, input := range tests {
 		if got := redactPIIOnly(cfg, input); got != input {
@@ -199,6 +225,18 @@ func TestHasStreetKeyword(t *testing.T) {
 		{"str.join(parts)", streetKeyword{word: "str.", inWord: true}, false},
 		// A later occurrence counts when an earlier one does not.
 		{"true, then 3 rue Royale", streetKeyword{word: "rue"}, true},
+		{"12\u00a0rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
+		{"Via\u00a0Roma 12", streetKeyword{word: "Via"}, true},
+		{"Goethestr.10", streetKeyword{word: "str.", inWord: true}, true},
+		// A French type needs a house number before it.
+		{"in place of it", streetKeyword{word: "place", numberBefore: true}, false},
+		{"a new avenue for growth", streetKeyword{word: "avenue", numberBefore: true}, false},
+		{"12 rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
+		{"12, rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
+		{"8 bis boulevard Saint-Germain", streetKeyword{word: "boulevard", numberBefore: true}, true},
+		{"8bis boulevard Saint-Germain", streetKeyword{word: "boulevard", numberBefore: true}, true},
+		{"12 B rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
+		{"12-14 rue de la Paix", streetKeyword{word: "rue", numberBefore: true}, true},
 	}
 	for _, tt := range tests {
 		if got := hasStreetKeyword(tt.s, tt.k); got != tt.want {
