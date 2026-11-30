@@ -18,7 +18,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/telemetry"
 	"github.com/entireio/cli/cmd/entire/cli/versioncheck"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/procsignal"
@@ -186,23 +185,6 @@ func MaybeRunPlugin(ctx context.Context, rootCmd *cobra.Command, args []string) 
 		postPluginUpdateCheck(ctx, os.Stderr, pluginName)
 	}
 	return true, exitCode, killedBy
-}
-
-// maybeTrackPluginInvocation fires telemetry only for plugins on the
-// official allowlist. Third-party plugin names are never sent — see
-// IsOfficialPlugin for the rationale.
-func maybeTrackPluginInvocation(ctx context.Context, pluginName string) {
-	if !IsOfficialPlugin(pluginName) {
-		return
-	}
-	s, err := LoadEntireSettings(ctx)
-	if err != nil {
-		return
-	}
-	if !s.IsTelemetryEnabled() {
-		return
-	}
-	telemetry.TrackPluginDetached(pluginName, s.Enabled, versioninfo.Version)
 }
 
 // resolvePlugin returns an empty binary path for a missing plugin named by
