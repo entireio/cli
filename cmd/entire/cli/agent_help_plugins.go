@@ -20,7 +20,7 @@ const agentHelpGuidedPluginsHeading = "Plugins with agent guidance — run the o
 var agentHelpPluginNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // agentHelpGuidedPlugins is the installed plugins whose release declared
-// agent_help: from the managed tree only (install manifests and bin entries),
+// agent_help: from the managed tree only (bin entries and install manifests),
 // never running a plugin or touching the network. Each is resolved the way
 // `entire agent-help <name>` resolves it (resolvePlugin, with the managed bin
 // dir first on PATH, as maybeDelegateAgentHelpToPlugin does), so a name is
@@ -31,8 +31,8 @@ var agentHelpPluginNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}
 // the bin entry is that binary: a local install over a release may not answer
 // agent-help.
 func agentHelpGuidedPlugins(rootCmd *cobra.Command) []string {
-	manifests, err := ListPluginManifests() // sorted by name
-	if err != nil || len(manifests) == 0 {
+	installed, err := ListInstalledPlugins() // sorted by name, one entry each
+	if err != nil || len(installed) == 0 {
 		return nil
 	}
 	ctx := rootCmd.Context()
@@ -42,15 +42,21 @@ func agentHelpGuidedPlugins(rootCmd *cobra.Command) []string {
 	restorePATH := PrependPluginBinDirToPATH(ctx)
 	defer restorePATH()
 	var names []string
-	for _, m := range manifests {
-		if m.AgentHelp == nil || !*m.AgentHelp || !agentHelpPluginNameRE.MatchString(m.Name) {
+	for _, p := range installed {
+		if !agentHelpPluginNameRE.MatchString(p.Name) {
 			continue
 		}
-		binPath, _, ok := resolvePlugin(rootCmd, []string{m.Name})
-		if !ok || binPath == "" || !isManagedBinEntry(binPath) || !managedEntryIsPkgBinary(binPath, m.Name) {
+		// Only the manifest in the plugin's own pkg dir speaks for it, and
+		// only when it names that plugin: one copied into another dir can't.
+		m, err := LoadPluginManifest(p.Name)
+		if err != nil || m == nil || m.Name != p.Name || m.AgentHelp == nil || !*m.AgentHelp {
 			continue
 		}
-		names = append(names, m.Name)
+		binPath, _, ok := resolvePlugin(rootCmd, []string{p.Name})
+		if !ok || !isManagedBinEntry(binPath) || !managedEntryIsPkgBinary(binPath, p.Name) {
+			continue
+		}
+		names = append(names, p.Name)
 	}
 	return names
 }
