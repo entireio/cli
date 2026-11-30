@@ -381,16 +381,26 @@ type RedactionSettings struct {
 	// new behavior on it.
 	OpenAIPrivacyFilter *OPFSettings `json:"openai_privacy_filter,omitempty"`
 
-	// ExternalizeImages opts into lifting inline base64 images out of transcripts
-	// into the checkpoint's assets/ store (off by default). Restore re-injects
-	// them regardless of this flag.
+	// Images selects how stored transcripts handle images: inline (the
+	// default), externalize into the checkpoint's assets/ store, or drop
+	// (replace each image with a 1x1 placeholder). A pointer so that an
+	// explicit "" is rejected rather than read as unset. Use ImageMode for the
+	// effective value.
+	Images *ImageMode `json:"images,omitempty"`
+
+	// ExternalizeImages is the older form of Images: "externalize". Still read,
+	// since committed settings use it.
 	ExternalizeImages bool `json:"externalize_images,omitempty"`
 
-	// DropImages opts into replacing every image in a stored transcript with a
-	// 1x1 placeholder image, so no image reaches the repository (off by
-	// default). On when either settings file enables it, and it takes
-	// precedence over ExternalizeImages.
+	// DropImages is the older form of Images: "drop". Still read, since
+	// committed settings use it.
 	DropImages bool `json:"drop_images,omitempty"`
+
+	// mergedImages is the image mode after merging the local file, set only
+	// when that file chooses one. Unexported so it never serializes: older
+	// CLIs reject a settings file containing "images", so the merged value
+	// must not leak into a file through a save.
+	mergedImages ImageMode
 
 	// Betterleaks toggles the betterleaks scanner engine (layer 2 of the
 	// redaction stack). Omitted, or present with `enabled` omitted, means
@@ -976,6 +986,9 @@ func LoadFromBytes(data []byte) (*EntireSettings, error) {
 		if err := validateOPFSettings(s.Redaction.OpenAIPrivacyFilter); err != nil {
 			return nil, err
 		}
+		if err := validateImageMode(s.Redaction.Images); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -1177,6 +1190,9 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 
 	if settings.Redaction != nil {
 		if err := validateOPFSettings(settings.Redaction.OpenAIPrivacyFilter); err != nil {
+			return nil, err
+		}
+		if err := validateImageMode(settings.Redaction.Images); err != nil {
 			return nil, err
 		}
 	}
@@ -1717,21 +1733,12 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 			return err
 		}
 	}
-	if extRaw, ok := raw["externalize_images"]; ok {
-		var v bool
-		if err := json.Unmarshal(extRaw, &v); err != nil {
-			return fmt.Errorf("parsing redaction.externalize_images: %w", err)
-		}
-		dst.ExternalizeImages = v
+	localImages, declared, err := imageModeFromRaw(raw)
+	if err != nil {
+		return err
 	}
-	if dropRaw, ok := raw["drop_images"]; ok {
-		var v bool
-		if err := json.Unmarshal(dropRaw, &v); err != nil {
-			return fmt.Errorf("parsing redaction.drop_images: %w", err)
-		}
-		// An override can turn the drop on but never off: a local file must
-		// not store images the committed settings keep out of the repository.
-		dst.DropImages = dst.DropImages || v
+	if declared {
+		dst.mergedImages = mergeImageModes(dst.ImageMode(), localImages)
 	}
 
 	// Scanner engine selection affects everyone who reads the repo's
@@ -2001,33 +2008,143 @@ func IsSummarizeEnabled(ctx context.Context) bool {
 	return settings.IsSummarizeEnabled()
 }
 
+// ImageMode is how stored transcripts handle images (redaction.images).
+type ImageMode string
+
+const (
+	// ImagesInline keeps images in the transcript. The default.
+	ImagesInline ImageMode = "inline"
+	// ImagesExternalize lifts inline base64 images into the checkpoint's
+	// assets/ store. Restore re-injects them.
+	ImagesExternalize ImageMode = "externalize"
+	// ImagesDrop replaces every image with a 1x1 placeholder, so no image
+	// reaches the repository.
+	ImagesDrop ImageMode = "drop"
+)
+
+// imageModeStrictness orders modes so that a file setting both the new key and
+// an old one resolves to the stricter.
+var imageModeStrictness = map[ImageMode]int{ImagesInline: 0, ImagesExternalize: 1, ImagesDrop: 2}
+
+func stricterImageMode(a, b ImageMode) ImageMode {
+	if imageModeStrictness[b] > imageModeStrictness[a] {
+		return b
+	}
+	return a
+}
+
+func validateImageMode(m *ImageMode) error {
+	if m == nil {
+		return nil
+	}
+	if _, ok := imageModeStrictness[*m]; !ok {
+		return fmt.Errorf("invalid redaction.images value %q: must be %q, %q or %q", string(*m), ImagesInline, ImagesExternalize, ImagesDrop)
+	}
+	return nil
+}
+
+// ImageMode returns the effective image mode: the merged value when the local
+// file chose one, otherwise the strictest of this file's images,
+// externalize_images and drop_images.
+func (r *RedactionSettings) ImageMode() ImageMode {
+	if r == nil {
+		return ImagesInline
+	}
+	if r.mergedImages != "" {
+		return r.mergedImages
+	}
+	mode := ImagesInline
+	if r.Images != nil {
+		mode = *r.Images
+	}
+	if r.ExternalizeImages {
+		mode = stricterImageMode(mode, ImagesExternalize)
+	}
+	if r.DropImages {
+		mode = ImagesDrop
+	}
+	return mode
+}
+
+// imageModeFromRaw resolves the image mode a local redaction block chooses.
+// declared is false when it chooses none, so the project mode stands.
+// "externalize_images": false chooses inline, as it always overrode the
+// project value; "drop_images": false chooses nothing, since it never could.
+func imageModeFromRaw(raw map[string]json.RawMessage) (mode ImageMode, declared bool, err error) {
+	mode = ImagesInline
+	if imagesRaw, ok := raw["images"]; ok {
+		var v ImageMode
+		if err := json.Unmarshal(imagesRaw, &v); err != nil {
+			return "", false, fmt.Errorf("parsing redaction.images: must be %q, %q or %q: %w", ImagesInline, ImagesExternalize, ImagesDrop, err)
+		}
+		if err := validateImageMode(&v); err != nil {
+			return "", false, err
+		}
+		mode, declared = v, true
+	}
+	if extRaw, ok := raw["externalize_images"]; ok {
+		var v bool
+		if err := json.Unmarshal(extRaw, &v); err != nil {
+			return "", false, fmt.Errorf("parsing redaction.externalize_images: %w", err)
+		}
+		declared = true
+		if v {
+			mode = stricterImageMode(mode, ImagesExternalize)
+		}
+	}
+	if dropRaw, ok := raw["drop_images"]; ok {
+		var v bool
+		if err := json.Unmarshal(dropRaw, &v); err != nil {
+			return "", false, fmt.Errorf("parsing redaction.drop_images: %w", err)
+		}
+		if v {
+			mode, declared = ImagesDrop, true
+		}
+	}
+	return mode, declared, nil
+}
+
+// mergeImageModes combines the project and local modes. Drop in either file
+// wins: a local file must not store images the committed settings keep out of
+// the repository. Otherwise the local file overrides.
+func mergeImageModes(project, local ImageMode) ImageMode {
+	if project == ImagesDrop {
+		return ImagesDrop
+	}
+	return local
+}
+
 // IsImageExternalizationEnabled reports whether inline base64 images should be
-// lifted out of transcripts into the checkpoint asset store. Opt-in via
-// redaction.externalize_images, or the ENTIRE_EXTERNALIZE_IMAGES=1 env override
-// (handy for testing/rollout). Off by default.
+// lifted out of transcripts into the checkpoint asset store: redaction.images
+// is "externalize", or the ENTIRE_EXTERNALIZE_IMAGES=1 env override (handy for
+// testing/rollout). Off by default.
 //
 // Always off while image dropping is on: a dropped image must not be stored as
 // an asset either.
 func IsImageExternalizationEnabled(ctx context.Context) bool {
-	requested := false
+	envRequested := false
 	if v := os.Getenv("ENTIRE_EXTERNALIZE_IMAGES"); v == "1" || v == "true" {
-		requested = true
-	} else if s, err := Load(ctx); err == nil {
-		requested = s.Redaction != nil && s.Redaction.ExternalizeImages
+		envRequested = true
 	}
-	if requested && IsImageDropEnabled(ctx) {
-		warnExternalizeIgnoredOnce.Do(func() {
-			logging.Warn(ctx, "redaction.externalize_images is ignored while redaction.drop_images is on")
-		})
+	if IsImageDropEnabled(ctx) {
+		if envRequested {
+			warnExternalizeIgnoredOnce.Do(func() {
+				logging.Warn(ctx, "ENTIRE_EXTERNALIZE_IMAGES is ignored while redaction.images is drop")
+			})
+		}
 		return false
 	}
-	return requested
+	if envRequested {
+		return true
+	}
+	s, err := Load(ctx)
+	return err == nil && s.Redaction.ImageMode() == ImagesExternalize
 }
 
 var warnExternalizeIgnoredOnce sync.Once
 
 // IsImageDropEnabled reports whether images are replaced with a placeholder in
-// stored transcripts (redaction.drop_images, off by default). Settings that
+// stored transcripts (redaction.images "drop", off by default). Settings that
 // fail to load count as enabled when either file declares a redaction block,
 // since that block could hold the setting.
 func IsImageDropEnabled(ctx context.Context) bool {
@@ -2035,7 +2152,7 @@ func IsImageDropEnabled(ctx context.Context) bool {
 	if err != nil {
 		return DeclaresRedaction(ctx)
 	}
-	return s.Redaction != nil && s.Redaction.DropImages
+	return s.Redaction.ImageMode() == ImagesDrop
 }
 
 // DeclaresRedaction reports whether either settings file has a top-level

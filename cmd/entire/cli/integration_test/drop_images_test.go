@@ -261,6 +261,27 @@ func TestDropImages_WinsOverExternalize(t *testing.T) {
 	requireStoredTranscriptHasOnePixelImage(t, env, SessionFilePath(env.GetLatestCheckpointIDFromHistory(), paths.TranscriptFileName))
 }
 
+// redaction.images reaches the pipeline. Externalize comes first because an
+// unreadable key would fail closed to drop, which a drop-only check can't tell
+// apart from a working one.
+func TestDropImages_ImagesKey(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	writeLocalSettings(t, env, `{"redaction":{"images":"externalize"}}`)
+	b64 := testImage("images-key")
+
+	session := startClaudeSessionWithImage(t, env, b64)
+	cpID := env.GetLatestCheckpointIDFromHistory()
+	require.NotEmpty(t, cpID)
+	_, ok := env.ReadFileFromBranch(paths.MetadataBranchName, SessionFilePath(cpID, paths.AssetsManifestFile))
+	require.True(t, ok, `images: "externalize" should store the image as an asset`)
+
+	writeLocalSettings(t, env, `{"redaction":{"images":"drop"}}`)
+	require.NoError(t, env.SimulateStop(session.ID, session.TranscriptPath))
+	requireNoImageStored(t, env, b64)
+	requireStoredTranscriptHasOnePixelImage(t, env, SessionFilePath(cpID, paths.TranscriptFileName))
+}
+
 // The warning that externalize_images is ignored goes to the log, not to the
 // terminal: git shows hook output to whoever runs `git commit`.
 func TestDropImages_IgnoredExternalizeWarningStaysOutOfHookOutput(t *testing.T) {
