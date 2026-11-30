@@ -13,15 +13,16 @@ import (
 // but only in international format: a + and a country code other than 1,
 // then the national number with the usual separators (+44 20 7946 0958,
 // +54 9 11 0000-0001, +33.1.99.00.12.34, +44 (0)20 7946 0958,
-// (+39) 347 000 0001, +49 30/23125678). Tabs and no-break spaces work as
-// spaces, and groups may be separated by several (+44  20 7946 0958). A
-// national number without the + (020 7946 0958) is left alone: in code it
-// has the shape of counts, IDs and dates.
+// (+39) 347 000 0001, +49 30/23125678, +49 (0) 30 / 2312 5678). Spaces may
+// stand on either side of a slash or dash (+49 89 / 1234 - 5678). Tabs and
+// no-break spaces work as spaces, and groups may be separated by several
+// (+44  20 7946 0958). A national number without the + (020 7946 0958) is
+// left alone: in code it has the shape of counts, IDs and dates.
 //
 // A + followed by digits also opens lines of diff output, signed numbers,
 // timezone offsets and semver build metadata, so the regex only finds the
 // shape and redactableIntlPhone decides.
-var intlPhoneRegex = regexp.MustCompile(`\+[2-9]\d*\)?(?:(?:[-./]|[ \t\x{a0}]+)?\(\d{1,4}\))?(?:(?:[-./]|[ \t\x{a0}]+)?\d+)*`)
+var intlPhoneRegex = regexp.MustCompile(`\+[2-9]\d*\)?(?:(?:[-./]|[ \t\x{a0}]+)?\(\d{1,4}\))?(?:(?:[ \t\x{a0}]*[-/][ \t\x{a0}]*|\.|[ \t\x{a0}]+)?\d+)*`)
 
 // Digit counts for an international number, country code included. E.164
 // allows at most 15; a country code and the 7 digits of the shortest common
@@ -223,9 +224,20 @@ func phoneSpaceAt(s string, i int) int {
 
 // lastPhoneSpace returns the index where the last run of spaces, tabs and
 // no-break spaces in s starts, or -1 when there is none, so that a number
-// cut there keeps none of them.
+// cut there keeps none of them. A slash or dash the run follows goes with
+// the cut, with the spaces before it (+49 30 / 2312), so the number does not
+// end on its separator.
 func lastPhoneSpace(s string) int {
-	i := strings.LastIndexFunc(s, isPhoneSpace)
+	i := trimPhoneSpaceLeft(s, strings.LastIndexFunc(s, isPhoneSpace))
+	if i > 0 && (s[i-1] == '/' || s[i-1] == '-') {
+		i = trimPhoneSpaceLeft(s, i-1)
+	}
+	return i
+}
+
+// trimPhoneSpaceLeft moves i back over the spaces, tabs and no-break spaces
+// that end s[:i].
+func trimPhoneSpaceLeft(s string, i int) int {
 	for i > 0 {
 		r, n := utf8.DecodeLastRuneInString(s[:i])
 		if !isPhoneSpace(r) {
