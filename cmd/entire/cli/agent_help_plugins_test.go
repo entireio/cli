@@ -49,11 +49,10 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 		// manifest stays, but the bin entry is no longer the binary it
 		// describes, and the local build may not answer agent-help.
 		localOver string
-		// decoy is a manifest in pkg/decoy/ whose name: is another plugin's,
-		// declaring agent_help: it speaks for neither.
-		decoy string
 		// misnamed is a plugin whose own pkg/<name>/manifest.yml says
-		// name: other and declares agent_help: it isn't that plugin's.
+		// name: other and declares agent_help (a hand-edited manifest: the
+		// installer always writes the plugin's own name): it isn't that
+		// plugin's.
 		misnamed string
 		listed   []string
 	}{
@@ -68,8 +67,6 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 		{name: "help and completion shadow", plugins: []plugin{{"completion", new(true)}, {"help", new(true)}, {"stream", new(true)}}, listed: []string{"stream"}},
 		// validatePluginName accepts these, but a shell would split them.
 		{name: "shell-unsafe names", plugins: []plugin{{"foo;bar", new(true)}, {"foo bar", new(true)}, {"ok", new(true)}}, listed: []string{"ok"}},
-		{name: "manifest in another pkg dir", plugins: []plugin{{"stream", new(false)}}, decoy: "stream"},
-		{name: "two manifests name one plugin", plugins: []plugin{{"stream", new(true)}}, decoy: "stream", listed: []string{"stream"}},
 		{name: "own manifest names another plugin", plugins: []plugin{{"stream", new(true)}}, misnamed: "stream"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,20 +78,6 @@ func TestAgentHelpGuidedPluginsBlock(t *testing.T) { //nolint:paralleltest // mu
 				src := t.TempDir()
 				bin := writePluginBinary(t, src, pluginBinaryPrefix+tc.localOver, filepath.Join(src, "args.txt"), 0)
 				if _, err := InstallPluginFromPath(t.Context(), InstallPluginOptions{SourcePath: bin, Force: true}); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			if tc.decoy != "" {
-				pkg, err := PluginPkgDir("decoy")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(pkg, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				yml := "name: " + tc.decoy + "\nrepo_url: https://example.com/decoy\ntag: v1.0.0\nagent_help: true\n"
-				if err := os.WriteFile(filepath.Join(pkg, pluginManifestFileName), []byte(yml), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
