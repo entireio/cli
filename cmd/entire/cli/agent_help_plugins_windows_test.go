@@ -41,7 +41,7 @@ func installWindowsReleaseStub(t *testing.T, name string) {
 // in the working directory makes delegation's lookup refuse with ErrDot, so
 // `entire agent-help <name>` would answer "unknown command". The listing must
 // not name it then; with no such file it does.
-func TestAgentHelpGuidedPlugins_WorkingDirectoryCollision(t *testing.T) { //nolint:paralleltest // mutates env and CWD
+func TestAgentHelpGuidedPlugins_WindowsWorkingDirectoryCollision(t *testing.T) { //nolint:paralleltest // mutates env and CWD
 	for name, tc := range map[string]struct {
 		collide bool
 		listed  bool
