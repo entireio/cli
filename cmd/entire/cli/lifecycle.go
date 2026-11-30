@@ -767,7 +767,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	startedTurn, err := strat.InitializeSessionTurn(ctx, sessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model)
+	startedTurn, err := strat.InitializeSession(ctx, sessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model)
 	if err != nil {
 		logging.Warn(logCtx, "failed to initialize session state",
 			slog.String("error", err.Error()))

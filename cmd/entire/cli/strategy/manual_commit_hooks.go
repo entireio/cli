@@ -3347,7 +3347,7 @@ func explicitlyIncomplete(complete *bool) bool {
 	return complete != nil && !*complete
 }
 
-// StartedTurn is what InitializeSessionTurn recorded for the turn that is
+// StartedTurn is what InitializeSession recorded for the turn that is
 // starting. A zero TurnID means this call recorded no turn: the state could not
 // be written, or the session was adopted away from this source.
 type StartedTurn struct {
@@ -3358,14 +3358,7 @@ type StartedTurn struct {
 	AgentType types.AgentType
 }
 
-// InitializeSession creates session state for a new session or updates an existing one.
-// See InitializeSessionTurn, which also reports the turn it started.
-func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) error {
-	_, err := s.InitializeSessionTurn(ctx, sessionID, agentType, transcriptPath, userPrompt, model)
-	return err
-}
-
-// InitializeSessionTurn creates session state for a new session or updates an
+// InitializeSession creates session state for a new session or updates an
 // existing one, starting a new turn, and reports that turn.
 // Called during UserPromptSubmit to allow git hooks to detect active sessions.
 //
@@ -3380,7 +3373,7 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 // The returned StartedTurn is read from the state as saved, never from an
 // earlier turn: a caller that tags the turn (the context-injection anchor)
 // must not carry the previous turn's ID when this one failed to save.
-func (s *ManualCommitStrategy) InitializeSessionTurn(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) (StartedTurn, error) {
+func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) (StartedTurn, error) {
 	// Concurrent calls for the same session_id are accepted; convergence on
 	// AgentType is via correctSessionAgentType on the next turn.
 	repo, err := OpenRepository(ctx)

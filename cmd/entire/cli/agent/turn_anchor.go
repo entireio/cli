@@ -41,7 +41,8 @@ func AsTurnAnchorInjector(ag Agent) (TurnAnchorInjector, bool) {
 //
 //	<entire-anchor v="1" session="claude-code:6f1d0c2e-…" turn="a1b2c3d4e5f6"/>
 //
-// session is the Entire session ID, `<agent name>:<agent session ID>`, and turn
+// session is `<agent name>:<agent session ID>` (session state is keyed by the
+// agent session ID alone; the name keeps agents apart for readers), and turn
 // is the TurnID that session state generated for the turn that is starting
 // (the same value checkpoint metadata records as turn_id). The anchor is a
 // single line with a fixed attribute order and no escaping, so a parser can
