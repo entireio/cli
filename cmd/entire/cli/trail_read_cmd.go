@@ -329,8 +329,7 @@ func newTrailStackCmd(mode *trailMode) *cobra.Command {
 			}
 			w := cmd.OutOrStdout()
 			if out.Stack == nil && out.Unavailable {
-				fmt.Fprintf(w, "The stack of %s could not be read; try again shortly\n", selected.description())
-				return nil
+				return fmt.Errorf("the stack of %s could not be read; try again shortly", selected.description())
 			}
 			if out.Stack == nil {
 				fmt.Fprintf(w, "%s is not in a stack\n", selected.description())

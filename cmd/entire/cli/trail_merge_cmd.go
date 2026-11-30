@@ -396,6 +396,15 @@ func (r trailMergeRef) members(numbers []int) string {
 	return strings.Join(labels, ", ")
 }
 
+// member names one stack member as a noun: "trail #5", or "change widget/5"
+// beside a project change.
+func (r trailMergeRef) member(number int) string {
+	if r.Change != "" {
+		return "change " + r.members([]int{number})
+	}
+	return "trail " + r.members([]int{number})
+}
+
 // plan is the readiness line saying what else the merge lands, or "" when
 // nothing does.
 func (b trailMergeBeneath) plan(ref trailMergeRef, known bool) string {
@@ -826,7 +835,7 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 		if detail := tuiutil.SanitizeDisplayText(e.Detail); detail != "" {
 			reason = fmt.Sprintf("%s (%s)", detail, reason)
 		}
-		return fmt.Errorf("cannot merge %s with its stack: trail #%d beneath it blocks the merge: %s", ref.Label, e.BlockingTrail, reason)
+		return fmt.Errorf("cannot merge %s with its stack: %s beneath it blocks the merge: %s", ref.Label, ref.member(e.BlockingTrail), reason)
 	}
 	forceHint := ""
 	if v.allowed {

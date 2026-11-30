@@ -34,6 +34,9 @@ type projectMergeRepos struct {
 	details []string
 	// stack is the /stack read's "stack" value; empty means no stack.
 	stack string
+	// mergeStatus and mergeBody answer the merge POST; zero merges it.
+	mergeStatus int
+	mergeBody   string
 }
 
 var projectMergeDetailPath = regexp.MustCompile(`^/api/v1/repos/([^/]+)/changes/([0-9]+)(/merge)?$`)
@@ -73,6 +76,12 @@ func (s *projectMergeRepos) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.posts = append(s.posts, r.URL.Path)
 		s.bodies = append(s.bodies, string(body))
 		s.mu.Unlock()
+		if s.mergeStatus != 0 {
+			w.WriteHeader(s.mergeStatus)
+			_, err = fmt.Fprint(w, s.mergeBody)
+			assert.NoError(s.t, err)
+			return
+		}
 		_, err = fmt.Fprint(w, `{"ok":true,"mergeCommitSha":"merge-example"}`)
 		assert.NoError(s.t, err)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/repos/") && strings.HasSuffix(r.URL.Path, "/stack"):
@@ -303,4 +312,19 @@ func TestProjectTrailMergeAsksForTheStackOnNativeOnly(t *testing.T) {
 			require.JSONEq(t, tc.want, repos.bodies[0])
 		})
 	}
+}
+
+// Beside a project change "#N" is a project trail, so the change beneath that
+// blocked the merge is named <repo>/<n>. Not parallel: replaces client constructors.
+func TestProjectTrailMergeRefusalNamesTheChangeBeneath(t *testing.T) {
+	cloneWithOrigin(t, "git@github.com:acme/widget.git")
+	serveProjectMergeTrail(t)
+	repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+	repos.mergeStatus = http.StatusUnprocessableEntity
+	repos.mergeBody = `{"error":"gates failing","code":"merge_gates_failed","detail":"its checks are red","blocking_trail":5}`
+
+	_, _, err := executeProjectTrailTest(t, "merge", "42", "--project", "gh/acme")
+
+	require.ErrorContains(t, err, "change widget/5 beneath it blocks the merge: its checks are red")
+	require.NotContains(t, err.Error(), "#5")
 }
