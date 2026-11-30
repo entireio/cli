@@ -207,6 +207,28 @@ var (
 	toolResultToken = []byte(`"tool_result"`)
 )
 
+type pendingCommitCall struct {
+	at         time.Time
+	loneCommit bool
+}
+
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
+}
+
+type claudeToolLine struct {
+	Type      string `json:"type"`
+	Timestamp string `json:"timestamp"`
+	Message   struct {
+		Content []claudeContentBlock `json:"content"`
+	} `json:"message"`
+}
+
 // commitWindowsInRange returns the spans of the Bash calls within [start, end)
 // whose command matches matchesCommitCommand, in result order. Each runs from
 // the line holding the tool_use to the line holding its tool_result, so a
@@ -217,12 +239,8 @@ var (
 // arrives before its command finishes, so its commit lands after the span and
 // the turn falls back.
 func commitWindowsInRange(rawLines [][]byte, start, end int) []TimeWindow {
-	type pendingCall struct {
-		at         time.Time
-		loneCommit bool
-	}
 	var windows []TimeWindow
-	calls := make(map[string]pendingCall) // tool_use id -> pending Bash call
+	calls := make(map[string]pendingCommitCall) // tool_use id -> pending Bash call
 	for i := start; i < end && i < len(rawLines); i++ {
 		raw := rawLines[i]
 		// Byte probes skip the JSON decode on the many lines that can't
@@ -232,20 +250,7 @@ func commitWindowsInRange(rawLines [][]byte, start, end int) []TimeWindow {
 		if !mayCall && !mayResult {
 			continue
 		}
-		var rec struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Message   struct {
-				Content []struct {
-					Type      string          `json:"type"`
-					ID        string          `json:"id"`
-					Name      string          `json:"name"`
-					Input     json.RawMessage `json:"input"`
-					ToolUseID string          `json:"tool_use_id"`
-					IsError   bool            `json:"is_error"`
-				} `json:"content"`
-			} `json:"message"`
-		}
+		var rec claudeToolLine
 		if err := json.Unmarshal(raw, &rec); err != nil {
 			continue
 		}
@@ -253,26 +258,45 @@ func commitWindowsInRange(rawLines [][]byte, start, end int) []TimeWindow {
 		if at.IsZero() {
 			continue
 		}
-		for _, block := range rec.Message.Content {
-			switch {
-			case rec.Type == transcriptlib.TypeAssistant && block.Type == transcriptlib.ContentTypeToolUse &&
-				block.Name == "Bash" && block.ID != "":
-				var input transcript.ToolInput
-				if json.Unmarshal(block.Input, &input) == nil && matchesCommitCommand(input.Command) {
-					calls[block.ID] = pendingCall{
-						at:         at.Truncate(time.Second),
-						loneCommit: isLoneGitCommit(input.Command),
-					}
-				}
-			case rec.Type == transcriptlib.TypeUser && block.Type == "tool_result":
-				if call, ok := calls[block.ToolUseID]; ok {
-					if !block.IsError || !call.loneCommit {
-						windows = append(windows, TimeWindow{Start: call.at, End: at})
-					}
-					delete(calls, block.ToolUseID)
-				}
-			}
+		switch rec.Type {
+		case transcriptlib.TypeAssistant:
+			recordPendingCommitCalls(rec.Message.Content, at, calls)
+		case transcriptlib.TypeUser:
+			windows = closePendingCommitCalls(rec.Message.Content, at, calls, windows)
 		}
+	}
+	return windows
+}
+
+func recordPendingCommitCalls(blocks []claudeContentBlock, at time.Time, calls map[string]pendingCommitCall) {
+	for _, block := range blocks {
+		if block.Type != transcriptlib.ContentTypeToolUse || block.Name != "Bash" || block.ID == "" {
+			continue
+		}
+		var input transcript.ToolInput
+		if json.Unmarshal(block.Input, &input) != nil || !matchesCommitCommand(input.Command) {
+			continue
+		}
+		calls[block.ID] = pendingCommitCall{
+			at:         at.Truncate(time.Second),
+			loneCommit: isLoneGitCommit(input.Command),
+		}
+	}
+}
+
+func closePendingCommitCalls(blocks []claudeContentBlock, at time.Time, calls map[string]pendingCommitCall, windows []TimeWindow) []TimeWindow {
+	for _, block := range blocks {
+		if block.Type != "tool_result" {
+			continue
+		}
+		call, ok := calls[block.ToolUseID]
+		if !ok {
+			continue
+		}
+		if !block.IsError || !call.loneCommit {
+			windows = append(windows, TimeWindow{Start: call.at, End: at})
+		}
+		delete(calls, block.ToolUseID)
 	}
 	return windows
 }
