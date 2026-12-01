@@ -1,6 +1,9 @@
 package redact
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestUnemphasize(t *testing.T) {
 	t.Parallel()
@@ -28,6 +31,8 @@ func TestUnemphasize(t *testing.T) {
 		{"space before the closing run", "_a _", "_a _"},
 		{"across a line break", "_a\nb_", "_a\nb_"},
 		{"lone underscores", "_ _", "_ _"},
+		{"opening run past the limit", "__x " + strings.Repeat("_a ", maxOpenRuns) + "y__", "__x " + strings.Repeat("_a ", maxOpenRuns) + "y__"},
+		{"opening run within the limit", "__x " + strings.Repeat("_a ", maxOpenRuns-1) + "y__", "  x " + strings.Repeat("_a ", maxOpenRuns-1) + "y  "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

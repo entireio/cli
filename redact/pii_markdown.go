@@ -14,6 +14,12 @@ import (
 // detectPII runs the built-in rules over unemphasize(s) instead, where those
 // underscores are spaces.
 
+// maxOpenRuns bounds the open runs unemphasize keeps on a line, so a closing
+// run is checked against at most this many and a line full of unclosed runs
+// (one JSONL entry can be megabytes) stays linear. Emphasis is never nested
+// this deep; when the limit is reached the oldest run is dropped.
+const maxOpenRuns = 16
+
 // unemphasize returns s with the underscore runs that delimit markdown
 // emphasis replaced by spaces, byte for byte, so an offset into the result is
 // the same offset into s and the underscores stay in the redacted output
@@ -23,7 +29,7 @@ import (
 // opening mark and comes before a non-space; it closes emphasis when it
 // follows a non-space and comes before the end, a space or closing
 // punctuation. A closing run pairs with the nearest open run of the same
-// length on the same line. Runs inside a word (snake_case) are neither, and
+// length on the same line, among the latest maxOpenRuns. Runs inside a word (snake_case) are neither, and
 // an @ does not close one, so __init__@example.com stays one address.
 func unemphasize(s string) string {
 	if strings.IndexByte(s, '_') < 0 {
@@ -57,6 +63,9 @@ func unemphasize(s string) string {
 			}
 			open = open[:k]
 		} else if opensEmphasis(s, i, j) {
+			if len(open) == maxOpenRuns {
+				open = append(open[:0], open[1:]...)
+			}
 			open = append(open, region{i, j})
 		}
 		i = j
