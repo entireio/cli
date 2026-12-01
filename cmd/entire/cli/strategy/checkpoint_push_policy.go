@@ -1,17 +1,21 @@
 package strategy
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -165,9 +169,10 @@ func outerPushHeldError(name, why string) error {
 // checkOuterPushOfHeldCommits refuses the push when any line sends the
 // current version of a waiting checkpoint under another name: a commit or an
 // expression (`git push origin <commit>:refs/heads/copy`), or a branch or tag,
-// annotated or not, created at that commit. A commit built on top of it is not
-// caught: that would need an ancestry check per pushed line. When the repository or the queue cannot be read
-// there is nothing to compare against, and the push is not blocked over it.
+// annotated or not, created at that commit; or a commit built on it, unless the
+// remote already has that version under the ref being updated. When the
+// repository, the queue or the pushed history cannot be read there is nothing
+// to compare against, and the push is not blocked over it.
 func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why string) error {
 	repo, err := OpenRepository(ctx)
 	if err != nil {
@@ -205,7 +210,87 @@ func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why st
 				ErrOuterPushCarriesHeldCheckpoints, line.LocalRef, ref, why, outerPushHowTo)
 		}
 	}
+	if ref, held := heldTipInPushedHistory(ctx, repo, lines, tips); held {
+		return fmt.Errorf("%w: this push sends commits built on the current version of %s, and %s. %s",
+			ErrOuterPushCarriesHeldCheckpoints, ref, why, outerPushHowTo)
+	}
 	return nil
+}
+
+// heldTipInPushedHistory walks the commits this push sends, as one rev-list
+// over every pushed line, and reports the first waiting checkpoint version
+// among them. The walk stops at each line's remote commit, which git read from
+// the remote for this push, so it never skips a commit the remote lacks; other
+// refs the remote has only make the walk longer. Remote-tracking refs are not
+// used because a stale one could hide a commit the remote no longer has.
+func heldTipInPushedHistory(
+	ctx context.Context,
+	repo *git.Repository,
+	lines []PrePushRef,
+	tips map[plumbing.Hash]plumbing.ReferenceName,
+) (plumbing.ReferenceName, bool) {
+	var revs strings.Builder
+	for _, line := range lines {
+		// rev-list fails outright on anything but a commit, which would
+		// leave every other line unchecked.
+		if commit, ok := peelToExistingCommit(repo, plumbing.NewHash(line.LocalSHA)); ok {
+			revs.WriteString(commit.String() + "\n")
+		}
+	}
+	if revs.Len() == 0 {
+		return "", false
+	}
+	for _, line := range lines {
+		if commit, ok := peelToExistingCommit(repo, plumbing.NewHash(line.RemoteSHA)); ok {
+			revs.WriteString("^" + commit.String() + "\n")
+		}
+	}
+
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		logging.Warn(ctx, "pre-push: cannot resolve the worktree to check pushed history", slog.String("error", err.Error()))
+		return "", false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "rev-list", "--stdin")
+	cmd.Dir = root
+	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
+	cmd.Stdin = strings.NewReader(revs.String())
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		logging.Warn(ctx, "pre-push: cannot walk pushed history", slog.String("error", err.Error()))
+		return "", false
+	}
+	if err := cmd.Start(); err != nil {
+		logging.Warn(ctx, "pre-push: cannot walk pushed history", slog.String("error", err.Error()))
+		return "", false
+	}
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		if ref, held := tips[plumbing.NewHash(scanner.Text())]; held {
+			cancel()
+			_ = cmd.Wait() //nolint:errcheck // killed on purpose once a held version is found
+			return ref, true
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		logging.Warn(ctx, "pre-push: cannot walk pushed history", slog.String("error", err.Error()))
+	}
+	return "", false
+}
+
+// peelToExistingCommit peels hash through annotated tags and reports the
+// commit it names, if that commit is in this repository.
+func peelToExistingCommit(repo *git.Repository, hash plumbing.Hash) (plumbing.Hash, bool) {
+	if hash.IsZero() {
+		return hash, false
+	}
+	hash = peelToCommit(repo, hash)
+	if _, err := repo.CommitObject(hash); err != nil {
+		return hash, false
+	}
+	return hash, true
 }
 
 // listWaitingSpellings lists both spellings of each waiting checkpoint when

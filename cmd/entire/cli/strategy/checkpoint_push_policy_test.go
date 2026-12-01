@@ -137,6 +137,74 @@ func TestCheckOuterPushOfHeldCommits_RefusesCurrentVersionOnly(t *testing.T) {
 		"an older version is not matched")
 }
 
+// holdOrphanCheckpoint points ref at a new root commit, the shape a checkpoint
+// version has, queues it, and returns that commit.
+func holdOrphanCheckpoint(t *testing.T, workDir string, ref plumbing.ReferenceName) string {
+	t.Helper()
+	tip := rootCommit(t, workDir, "held checkpoint")
+	testutil.RunGit(t, workDir, "update-ref", ref.String(), tip)
+	enqueueInRepoAt(t, workDir, ref)
+	return tip
+}
+
+// rootCommit writes a parentless commit, so its history shares nothing with
+// the working branch, as a checkpoint version's does not.
+func rootCommit(t *testing.T, workDir, message string) string {
+	t.Helper()
+	emptyTree := strings.TrimSpace(testutil.RunGit(t, workDir, "hash-object", "-t", "tree", "-w", "--stdin"))
+	return strings.TrimSpace(testutil.RunGit(t, workDir, "commit-tree", emptyTree, "-m", message))
+}
+
+func commitOnto(t *testing.T, workDir string, parents ...string) string {
+	t.Helper()
+	args := []string{"commit-tree", "HEAD^{tree}", "-m", "built on top"}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	return strings.TrimSpace(testutil.RunGit(t, workDir, args...))
+}
+
+func pushOfBranch(local, remote string) PrePushRef {
+	return PrePushRef{LocalRef: "refs/heads/feature", LocalSHA: local, RemoteRef: "refs/heads/feature", RemoteSHA: remote}
+}
+
+// A commit whose history holds a waiting checkpoint's current version sends
+// that version too, whether it was built on it or merged it in, unless the
+// remote already has it under the ref being updated.
+func TestCheckOuterPushOfHeldCommits_HistoryContainingHeldVersion(t *testing.T) {
+	workDir, _, refs := setupRepoWithCheckpointRefs(t)
+	t.Chdir(workDir)
+	held := holdOrphanCheckpoint(t, workDir, refs[0])
+	head := revParse(t, workDir, "HEAD")
+	unknown := strings.Repeat("e", len(head))
+	builtOn := commitOnto(t, workDir, held)
+	merged := commitOnto(t, workDir, head, held)
+
+	tagOnTree := PrePushRef{LocalRef: "refs/tags/tree", LocalSHA: revParse(t, workDir, "HEAD^{tree}"), RemoteRef: "refs/tags/tree", RemoteSHA: plumbing.ZeroHash.String()}
+
+	for _, tc := range []struct {
+		name    string
+		lines   []PrePushRef
+		refused bool
+	}{
+		{"built on it", pushOfCommit(builtOn), true},
+		{"merged in", []PrePushRef{pushOfBranch(merged, head)}, true},
+		{"remote commit not here", []PrePushRef{pushOfBranch(builtOn, unknown)}, true},
+		{"beside a tag on a tree", []PrePushRef{tagOnTree, pushOfBranch(builtOn, plumbing.ZeroHash.String())}, true},
+		{"remote already has it", []PrePushRef{pushOfBranch(commitOnto(t, workDir, builtOn), builtOn)}, false},
+		{"unrelated history", []PrePushRef{pushOfBranch(commitOnto(t, workDir, head), head)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkOuterPushOfHeldCommits(t.Context(), tc.lines, "test holds it")
+			if tc.refused {
+				require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestCheckOuterPushOfHeldCommits_PackedRefs(t *testing.T) {
 	workDir, _, refs := setupRepoWithCheckpointRefs(t)
 	t.Chdir(workDir)
@@ -243,8 +311,7 @@ func TestCheckOuterPushOfHeldCommits_DivergedShardSpellings(t *testing.T) {
 				err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
 				require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "push of %s (canonical %s, stored %s)", tip, canonicalTip, storedTip)
 			}
-			testutil.RunGit(t, workDir, "commit", "--allow-empty", "-m", "unrelated")
-			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, "HEAD")), "test holds it"),
+			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(rootCommit(t, workDir, "unrelated")), "test holds it"),
 				"a commit no spelling points at is not matched")
 		})
 	}
@@ -350,11 +417,11 @@ var listedQueueShapes = []struct { //nolint:gochecknoglobals // shared test tabl
 }
 
 // setupListedQueue queues enough refs to list the namespace. The last queued
-// ref moves from older to current; every other ref stays at the root commit.
+// ref moves from older to current; every other ref stays at a root commit of
+// its own, off the history older and current are on.
 func setupListedQueue(t *testing.T, workDir string, packBefore, packAfter bool) (queued []plumbing.ReferenceName, older, current string) {
 	t.Helper()
-	root := revParse(t, workDir, "HEAD")
-	queued = createCheckpointRefs(t, workDir, checkpointRefListingMinQueue, root)
+	queued = createCheckpointRefs(t, workDir, checkpointRefListingMinQueue, rootCommit(t, workDir, "other checkpoints"))
 	moved := queued[len(queued)-1]
 	testutil.RunGit(t, workDir, "commit", "--allow-empty", "-m", "older checkpoint version")
 	older = revParse(t, workDir, "HEAD")
