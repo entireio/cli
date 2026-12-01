@@ -333,21 +333,34 @@ func lookupRefTip(repo *git.Repository, listed map[plumbing.ReferenceName]plumbi
 // StoredRef reads them. StoredRef picks one; a checkpoint whose two refs
 // diverged holds a version under each, so a caller that must account for every
 // version uses this instead. Unlike StoredRef it reads both names whatever
-// core.ignorecase says. A name that does not resolve contributes nothing, and
-// a tip both names resolve to is reported under ref.
+// core.ignorecase says. A name that does not resolve contributes nothing. A
+// tip both names resolve to is reported under the listed name when only one
+// is listed, since on a case-insensitive filesystem a lookup of the unlisted
+// name opens the listed one's loose file; otherwise under ref.
 func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) map[plumbing.Hash]plumbing.ReferenceName {
 	names := []plumbing.ReferenceName{ref}
 	if other, ok := OtherShardSpelling(ref); ok {
 		names = append(names, other)
 	}
+	if len(names) == 2 && !isListed(listed, names[0]) && isListed(listed, names[1]) {
+		names[0], names[1] = names[1], names[0]
+	}
 	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(names))
 	for _, name := range names {
 		tip, err := lookupRefTip(repo, listed, name)
-		if _, seen := tips[tip]; err == nil && !seen {
+		if err != nil {
+			continue
+		}
+		if _, seen := tips[tip]; !seen {
 			tips[tip] = name
 		}
 	}
 	return tips
+}
+
+func isListed(listed map[plumbing.ReferenceName]plumbing.Hash, name plumbing.ReferenceName) bool {
+	_, ok := listed[name]
+	return ok
 }
 
 // ListShardSpellings lists, with git, the ref under each spelling of the shard

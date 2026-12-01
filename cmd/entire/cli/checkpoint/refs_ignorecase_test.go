@@ -54,8 +54,8 @@ func openCountingRepo(t *testing.T, dir string) (*git.Repository, *countingRefSt
 	return repo, counting
 }
 
-// SpellingTips reports each distinct tip under the spellings that hold a ref,
-// with the spelling that holds it, asked by either name. It reads both even where git recorded a case-sensitive
+// SpellingTips maps each distinct tip to the spelling that holds it, asked by
+// either name. It reads both even where git recorded a case-sensitive
 // filesystem: a caller that must not miss a version of the checkpoint cannot
 // rely on that setting.
 func TestSpellingTips(t *testing.T) {
@@ -100,6 +100,23 @@ func TestSpellingTips(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, map[plumbing.Hash]plumbing.ReferenceName{plumbing.NewHash(earlier): canonical}, SpellingTips(repo, nil, canonical))
+	})
+
+	// On a case-insensitive filesystem a lookup of the unlisted spelling opens
+	// the listed spelling's loose file. Both names resolving to one tip stands
+	// in for that on any filesystem.
+	t.Run("listed spelling holds a shared tip", func(t *testing.T) {
+		t.Parallel()
+		dir, earlier, _ := shardSpellingRepo(t, "true")
+		testutil.RunGit(t, dir, "update-ref", folded.String(), earlier)
+		testutil.RunGit(t, dir, "update-ref", canonical.String(), earlier)
+		repo, err := git.PlainOpen(dir)
+		require.NoError(t, err)
+		tip := plumbing.NewHash(earlier)
+
+		got := SpellingTips(repo, map[plumbing.ReferenceName]plumbing.Hash{folded: tip}, canonical)
+
+		assert.Equal(t, map[plumbing.Hash]plumbing.ReferenceName{tip: folded}, got, "the listing names the spelling git shows")
 	})
 
 	t.Run("neither spelling", func(t *testing.T) {
