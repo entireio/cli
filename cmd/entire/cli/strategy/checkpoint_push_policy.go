@@ -185,8 +185,8 @@ func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why st
 	}
 	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(waiting))
 	for ref := range waiting {
-		for _, hash := range checkpoint.SpellingTips(repo, listed, ref) {
-			tips[hash] = ref
+		for hash, holder := range checkpoint.SpellingTips(repo, listed, ref) {
+			tips[hash] = holder
 		}
 	}
 	if len(tips) == 0 {
