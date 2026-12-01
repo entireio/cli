@@ -200,18 +200,21 @@ func tokensProfileCheckpointUsage(ctx context.Context, store checkpoint.Persiste
 		return nil, false, nil
 	}
 
-	metas := make([]*checkpoint.Metadata, 0, len(summary.Sessions))
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr //nolint:wrapcheck // Propagating context cancellation.
+		}
+		return checkpointTokenUsage(summary, nil, true), true, nil
+	}
+	metas := make([]*checkpoint.Metadata, 0, len(sessions))
 	metadataReadWarning := false
-	for i := range len(summary.Sessions) {
-		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, false, ctxErr //nolint:wrapcheck // Propagating context cancellation.
-			}
+	for _, session := range sessions {
+		if session.Err != nil {
 			metadataReadWarning = true
 			continue
 		}
-		metas = append(metas, meta)
+		metas = append(metas, session.Metadata)
 	}
 	return checkpointTokenUsage(summary, metas, metadataReadWarning), metadataReadWarning, nil
 }
