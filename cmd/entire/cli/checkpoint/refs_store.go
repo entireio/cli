@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -223,7 +222,7 @@ func StoredRef(
 	ref plumbing.ReferenceName,
 ) (name plumbing.ReferenceName, tip plumbing.Hash, err error) {
 	other, hasOther := OtherShardSpelling(ref)
-	if hasOther && listsBoth(listed, ref, other) && foldsCase(repo) {
+	if hasOther && isListed(listed, ref) && isListed(listed, other) && foldsCase(repo) {
 		// A listing names a loose ref and a packed entry under the other
 		// spelling separately, but git resolves both names to the loose ref
 		// and checks updates against it. Lookups by name read it the same way.
@@ -335,31 +334,41 @@ func lookupRefTip(repo *git.Repository, listed map[plumbing.ReferenceName]plumbi
 	return r.Hash(), nil
 }
 
-func listsBoth(listed map[plumbing.ReferenceName]plumbing.Hash, ref, other plumbing.ReferenceName) bool {
-	_, hasRef := listed[ref]
-	_, hasOther := listed[other]
-	return hasRef && hasOther
-}
-
-// SpellingTips is each distinct tip of the refs ref's checkpoint holds, under
-// either spelling of its shard. StoredRef picks one; a checkpoint whose two
-// refs diverged holds a version under each, so a caller that must account for
-// every version uses this instead. Unlike StoredRef it reads both names whatever
-// core.ignorecase says, and it keeps a listing that holds both spellings: a
-// packed entry hidden behind a loose ref is still a version, even though git
-// resolves the loose ref. A name that does not resolve contributes nothing.
-func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) []plumbing.Hash {
+// SpellingTips maps each distinct tip of the refs ref's checkpoint holds, under
+// either spelling of its shard, to the spelling that holds it. StoredRef picks
+// one; a checkpoint whose two refs diverged holds a version under each, so a
+// caller that must account for every version uses this instead. Unlike
+// StoredRef it reads both names whatever core.ignorecase says, and it keeps a
+// listing that holds both spellings: a packed entry hidden behind a loose ref
+// is still a version, even though git resolves the loose ref. A name that does
+// not resolve contributes nothing. A tip both names resolve to is reported
+// under the listed name when only one is listed, since on a case-insensitive
+// filesystem a lookup of the unlisted name opens the listed one's loose file;
+// otherwise under ref.
+func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) map[plumbing.Hash]plumbing.ReferenceName {
 	names := []plumbing.ReferenceName{ref}
 	if other, ok := OtherShardSpelling(ref); ok {
 		names = append(names, other)
 	}
-	tips := make([]plumbing.Hash, 0, len(names))
+	if len(names) == 2 && !isListed(listed, names[0]) && isListed(listed, names[1]) {
+		names[0], names[1] = names[1], names[0]
+	}
+	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(names))
 	for _, name := range names {
-		if tip, err := lookupRefTip(repo, listed, name); err == nil && !slices.Contains(tips, tip) {
-			tips = append(tips, tip)
+		tip, err := lookupRefTip(repo, listed, name)
+		if err != nil {
+			continue
+		}
+		if _, seen := tips[tip]; !seen {
+			tips[tip] = name
 		}
 	}
 	return tips
+}
+
+func isListed(listed map[plumbing.ReferenceName]plumbing.Hash, name plumbing.ReferenceName) bool {
+	_, ok := listed[name]
+	return ok
 }
 
 // ListShardSpellings lists, with git, the ref under each spelling of the shard
