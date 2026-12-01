@@ -2380,6 +2380,30 @@ func TestReadCheckpointTokenSessionMetadataReturnsNoPartialResultsWhenContextCan
 	}
 }
 
+// failingCheckpointMetadataReader fails the whole read, as when the
+// checkpoint's metadata.json cannot be read.
+type failingCheckpointMetadataReader struct{}
+
+func (failingCheckpointMetadataReader) ReadSessionsMetadata(
+	_ context.Context,
+	_ id.CheckpointID,
+) ([]checkpoint.SessionMetadataResult, error) {
+	return nil, errors.New("metadata.json unreadable")
+}
+
+func TestReadCheckpointTokenSessionMetadataCountsEverySessionWhenTheReadFails(t *testing.T) {
+	t.Parallel()
+
+	metas, warnings, err := readCheckpointTokenSessionMetadata(
+		context.Background(), failingCheckpointMetadataReader{}, id.MustCheckpointID("abc123abc123"), 3)
+	if err != nil {
+		t.Fatalf("expected the failure as warnings, got err=%v", err)
+	}
+	if len(metas) != 0 || warnings != 3 {
+		t.Fatalf("expected no metadata and one warning per listed session, got metas=%+v warnings=%d", metas, warnings)
+	}
+}
+
 func TestReadCheckpointTokenSessionMetadataChecksCanceledContextBeforeAllocation(t *testing.T) {
 	t.Parallel()
 

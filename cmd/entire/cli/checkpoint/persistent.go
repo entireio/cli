@@ -328,7 +328,7 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 		return plumbing.ZeroHash, ErrCheckpointNotFound
 	}
 
-	folders, err := sessionFolders(checkpointSummary)
+	folders, err := requireSessionFolders(checkpointSummary)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
@@ -815,7 +815,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 // writeCheckpointSummary writes the root-level CheckpointSummary with aggregated statistics.
 // sessions is the complete sessions array (already built by the caller).
 func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, entries map[string]object.TreeEntry, sessions []SessionFilePaths) error {
-	folders, err := sessionFolders(&CheckpointSummary{Sessions: sessions})
+	folders, err := requireSessionFolders(&CheckpointSummary{Sessions: sessions})
 	if err != nil {
 		return err
 	}
@@ -903,7 +903,7 @@ func (s *treeWriter) findSessionSlot(ctx context.Context, basePath string, exist
 	if existingSummary == nil {
 		return 0, "0", nil
 	}
-	folders, err := sessionFolders(existingSummary)
+	folders, err := requireSessionFolders(existingSummary)
 	if err != nil {
 		return 0, "", err
 	}
@@ -955,8 +955,12 @@ func nextSessionFolder(basePath string, entries map[string]object.TreeEntry) str
 	return strconv.Itoa(next)
 }
 
-// sessionFolders resolves every sessions[] entry of summary to its folder.
-func sessionFolders(summary *CheckpointSummary) ([]string, error) {
+// requireSessionFolders resolves every sessions[] entry of summary to its
+// folder, and fails on an entry whose metadata path names no folder. Writers
+// use it because they must not guess: a guessed folder can hold another
+// session. Readers use SessionFolders, which marks such an entry "" so the
+// other sessions can still be read.
+func requireSessionFolders(summary *CheckpointSummary) ([]string, error) {
 	folders := make([]string, len(summary.Sessions))
 	for i := range summary.Sessions {
 		folder, err := sessionFolder(summary, i)

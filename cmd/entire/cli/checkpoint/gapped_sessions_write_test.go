@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -143,6 +144,47 @@ func TestGappedSessionFolders_TranscriptBackfillFindsTheSession(t *testing.T) {
 						assert.NotContains(t, string(content.Transcript), `"finalized"`, "session %d must keep its transcript", i)
 					}
 				}
+			})
+		}
+	}
+}
+
+// A sessions[] entry whose metadata path names no folder gives writers nothing
+// to follow. Guessing the position is how the wrong session got overwritten,
+// so each write that resolves every session's folder refuses and leaves the
+// checkpoint as it was. Summary backfill touches only the latest session and
+// is not affected by an earlier bad entry.
+func TestGappedSessionFolders_InvalidMetadataPathRefusesWrites(t *testing.T) {
+	t.Parallel()
+	const invalidPath = "metadata.json"
+	breakSess2 := func(entry map[string]any) {
+		if metadata, ok := entry["metadata"].(string); ok && strings.Contains(metadata, "/2/") {
+			entry["metadata"] = invalidPath
+		}
+	}
+	cid := id.MustCheckpointID("ec38b74f08e3")
+	writes := map[string]WriteRequest{
+		"append":              gappedSessionWrite(cid, "sess-4", "prompt of sess-4"),
+		"rewrite":             gappedSessionWrite(cid, "sess-3", "rewritten"),
+		"transcript backfill": SessionTranscript{CheckpointID: cid, SessionID: "sess-3", Transcript: redact.AlreadyRedacted([]byte(`{"finalized":true}` + "\n"))},
+	}
+	for name, write := range writes {
+		for _, fx := range gappedFixtures() {
+			t.Run(fx.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				store := fx.build(t, cid, breakSess2)
+
+				err := store.Write(ctx, write)
+				require.ErrorContains(t, err, "invalid metadata path")
+
+				summary, err := store.Read(ctx, cid)
+				require.NoError(t, err)
+				require.Len(t, summary.Sessions, 3, "no session was appended")
+				assert.Equal(t, invalidPath, summary.Sessions[1].Metadata)
+				content, err := store.ReadSessionContent(ctx, cid, 2)
+				require.NoError(t, err)
+				assert.Contains(t, string(content.Transcript), `"session":"sess-3"`, "sess-3 is untouched")
 			})
 		}
 	}
