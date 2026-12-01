@@ -39,6 +39,10 @@ const (
 // disk (`entire upgrade` → entire-upgrade).
 const selfUpdatePluginName = "upgrade"
 
+// investigatePluginName is the former built-in now shipped as the
+// entire-investigate plugin. Named because several plugin lists carry it.
+const investigatePluginName = "investigate"
+
 // onDemandInstallPluginNames are the missing plugins the dispatcher offers to
 // install rather than falling through to Cobra's unknown-command path. Kept
 // beside the other plugin names the dispatcher special-cases, so the set is
@@ -61,7 +65,7 @@ const selfUpdatePluginName = "upgrade"
 // into a failure that the fall-through would have reported more plainly.
 //
 //nolint:gochecknoglobals // package-level set; a slice because there is no const slice in Go.
-var onDemandInstallPluginNames = []string{"graph", "brain", "investigate", "rsl", "stream"}
+var onDemandInstallPluginNames = []string{"graph", "brain", investigatePluginName, "rsl", "stream"}
 
 // offersOnDemandInstall reports whether a missing plugin by this name should
 // be offered for installation.
