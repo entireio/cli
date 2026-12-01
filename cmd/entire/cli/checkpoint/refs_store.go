@@ -342,11 +342,12 @@ func listsBoth(listed map[plumbing.ReferenceName]plumbing.Hash, ref, other plumb
 }
 
 // SpellingTips is each distinct tip of the refs ref's checkpoint holds, under
-// either spelling of its shard, read the way StoredRef reads them. StoredRef picks
-// one; a checkpoint whose two refs diverged holds a version under each, so a
-// caller that must account for every version uses this instead. Unlike
-// StoredRef it reads both names whatever core.ignorecase says. A name that
-// does not resolve contributes nothing.
+// either spelling of its shard. StoredRef picks one; a checkpoint whose two
+// refs diverged holds a version under each, so a caller that must account for
+// every version uses this instead. Unlike StoredRef it reads both names whatever
+// core.ignorecase says, and it keeps a listing that holds both spellings: a
+// packed entry hidden behind a loose ref is still a version, even though git
+// resolves the loose ref. A name that does not resolve contributes nothing.
 func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) []plumbing.Hash {
 	names := []plumbing.ReferenceName{ref}
 	if other, ok := OtherShardSpelling(ref); ok {
