@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"regexp"
 
 	"golang.org/x/mod/semver"
 
@@ -46,16 +47,26 @@ func installedPluginVersion(ctx context.Context, name string) string {
 	return telemetryPluginVersion(m.Tag)
 }
 
-// telemetryPluginVersion returns tag only when it is a semver version, and ""
-// otherwise. The name allowlist does not vouch for the tag: a fork installed
-// by URL under an official name can be pinned to any tag (--pin accepts
-// non-semver ones), and a free-form tag can carry the same identifiers the
-// allowlist exists to keep out.
+// telemetryPrereleasePattern is the only prerelease shape sent (with its
+// leading "-"): alpha, beta or rc, optionally numbered.
+var telemetryPrereleasePattern = regexp.MustCompile(`^-(alpha|beta|rc)(\.\d+)?$`)
+
+// telemetryPluginVersion returns tag as canonical semver (v1 → v1.0.0, build
+// metadata dropped), or "" when it is not semver or carries a prerelease other
+// than alpha/beta/rc. The name allowlist does not vouch for the tag: a fork
+// installed by URL under an official name can be pinned to any tag, and both
+// a non-semver tag and semver's free-form prerelease and build parts
+// (v1.0.0-acme-corp.internal, v1.0.0+customer.acme) can carry the identifiers
+// the allowlist exists to keep out.
 func telemetryPluginVersion(tag string) string {
-	if !semver.IsValid(canonicalSemver(tag)) {
+	v := semver.Canonical(canonicalSemver(tag))
+	if v == "" {
 		return ""
 	}
-	return tag
+	if pre := semver.Prerelease(v); pre != "" && !telemetryPrereleasePattern.MatchString(pre) {
+		return ""
+	}
+	return v
 }
 
 // maybeTrackPluginInvocation fires telemetry only for plugins on the

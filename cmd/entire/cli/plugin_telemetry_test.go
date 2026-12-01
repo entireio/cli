@@ -187,11 +187,18 @@ func TestTelemetryPluginVersion(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
 		"v0.3.0":         "v0.3.0",
-		"0.3.0":          "0.3.0",
+		"0.3.0":          "v0.3.0",
+		"v1":             "v1.0.0",
 		"v1.2.3-rc.1":    "v1.2.3-rc.1",
+		"v1.2.3-beta":    "v1.2.3-beta",
+		"v1.2.3-alpha.2": "v1.2.3-alpha.2",
 		"":               "",
 		"customer-acme":  "",
 		"release/2026-1": "",
+		// Prerelease and build parts are free-form text.
+		"v1.0.0-acme-corp.internal": "",
+		"v1.0.0+customer.acme":      "v1.0.0",
+		"v1.0.0-rc.1+acme":          "v1.0.0-rc.1",
 	}
 	for in, want := range cases {
 		if got := telemetryPluginVersion(in); got != want {
