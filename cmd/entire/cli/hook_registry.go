@@ -99,15 +99,6 @@ func ensureHookGitignore(ctx context.Context) {
 	}
 }
 
-// executeAgentHook runs the core hook execution logic for a given agent and hook name.
-// It handles git repo checks, enabled checks, the hook logging context, event
-// parsing, and lifecycle dispatch.
-// Used by both the registered subcommand path and the RunE fallback for external agents.
-// When stampSession is true, it attaches the hook session context itself (used by
-// the RunE fallback since it doesn't go through PersistentPreRun). Built-in hook
-// verbs pass false because each verb's OWN PersistentPreRun already did it — not
-// an inherited one: the shared per-agent command deliberately defines no hook, so
-// anything else attached to it (Antigravity's title-tee) is not stamped either.
 // ensureGitHookGitignore is ensureHookGitignore for git hooks, which run on
 // every commit and rebase step: it only creates a missing .entire/.gitignore
 // and never tops up an existing one, so a repository that commits an older
@@ -123,6 +114,15 @@ func ensureGitHookGitignore(ctx context.Context) {
 	ensureHookGitignore(ctx)
 }
 
+// executeAgentHook runs the core hook execution logic for a given agent and hook name.
+// It handles git repo checks, enabled checks, the hook logging context, event
+// parsing, and lifecycle dispatch.
+// Used by both the registered subcommand path and the RunE fallback for external agents.
+// When stampSession is true, it attaches the hook session context itself (used by
+// the RunE fallback since it doesn't go through PersistentPreRun). Built-in hook
+// verbs pass false because each verb's OWN PersistentPreRun already did it — not
+// an inherited one: the shared per-agent command deliberately defines no hook, so
+// anything else attached to it (Antigravity's title-tee) is not stamped either.
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
 	// Skip silently if not in a git repository - hooks shouldn't prevent the agent from working
 	if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
