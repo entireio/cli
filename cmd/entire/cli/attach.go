@@ -1123,9 +1123,11 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 		if isCheckpointRef(candidate) {
 			// A case-insensitive clone stores the ref under its lowercase shard,
 			// which the canonical name stops resolving to once git packs it.
+			// An unreadable ref fails the check rather than falling through to
+			// the metadata branch, as pre-push treats it as unpushable.
 			tip, found, tipErr := strategy.CheckpointRefTip(ctx, checkpointID)
 			if tipErr != nil {
-				return tipErr //nolint:wrapcheck // already names the ref
+				return fmt.Errorf("read checkpoint ref %s: %w", candidate, tipErr)
 			}
 			if found {
 				ref, local = candidate, tip.String()
