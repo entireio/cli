@@ -2294,3 +2294,24 @@ func TestAttach_BranchPrimary_AppendsToExistingULIDCheckpoint(t *testing.T) {
 		t.Fatalf("ULID checkpoint should hold both sessions; got %+v", summary)
 	}
 }
+
+// On a case-insensitive clone the checkpoint ref is stored under its lowercase
+// shard, and once packed the canonical name no longer resolves locally. The
+// remote still holds the canonical name, which is the one ls-remote must ask for.
+func TestConfirmCheckpointDelivered_FoldedPackedRef(t *testing.T) {
+	dir, head := foldingShardCaseRepo(t)
+	testutil.GitUpdateRef(t, dir, shardCaseFoldedRef, head)
+	testutil.RunGit(t, dir, "pack-refs", "--all")
+
+	bare := t.TempDir()
+	testutil.RunGit(t, bare, "init", "--bare")
+	testutil.RunGit(t, dir, "push", bare, head+":"+shardCaseULIDRef)
+
+	checkpointID, err := id.NewCheckpointID(shardCaseULID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmCheckpointDelivered(context.Background(), bare, checkpointID); err != nil {
+		t.Fatalf("confirmCheckpointDelivered: %v", err)
+	}
+}

@@ -1118,14 +1118,22 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	// The checkpoint lives in the first of its storage refs that exists here:
 	// a hex checkpoint on the git-refs primary may be on its own ref or on the
 	// metadata branch.
-	var ref string
-	var local []byte
+	var ref, local string
 	for _, candidate := range checkpointStorageRefsFor(cfg, checkpointID) {
-		if !isCheckpointRef(candidate) {
-			candidate = "refs/heads/" + candidate
+		if isCheckpointRef(candidate) {
+			tip, found, tipErr := localCheckpointRefTip(ctx, candidate)
+			if tipErr != nil {
+				return tipErr
+			}
+			if found {
+				ref, local = candidate, tip
+				break
+			}
+			continue
 		}
+		candidate = "refs/heads/" + candidate
 		if out, revErr := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", candidate).Output(); revErr == nil {
-			ref, local = candidate, out
+			ref, local = candidate, string(out)
 			break
 		}
 	}
@@ -1140,10 +1148,29 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	if fields := strings.Fields(string(out)); len(fields) > 0 {
 		remoteHash = fields[0]
 	}
-	if remoteHash != strings.TrimSpace(string(local)) {
+	if remoteHash != strings.TrimSpace(local) {
 		return fmt.Errorf("the remote's %s is not the checkpoint just written (push skipped or rejected)", ref)
 	}
 	return nil
+}
+
+// localCheckpointRefTip resolves the local tip of the checkpoint ref named by
+// its canonical name. A case-insensitive clone stores it under its lowercase
+// shard, which the canonical name stops resolving to once git packs it.
+func localCheckpointRefTip(ctx context.Context, canonical string) (string, bool, error) {
+	repo, err := strategy.OpenRepository(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("open repository: %w", err)
+	}
+	defer repo.Close()
+	_, tip, err := cpkg.StoredRef(repo, nil, plumbing.ReferenceName(canonical))
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read %s: %w", canonical, err)
+	}
+	return tip.String(), true, nil
 }
 
 // resolveAttachCommit resolves --commit to a commit in this repository,
