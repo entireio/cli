@@ -343,7 +343,7 @@ func resolveRepoCellPlacement(ctx context.Context, owner, repo string) (repoCell
 // deadline surfaces as whichever "not found"/"no processing placement" error
 // the caller's lookup happened to return, and the user goes looking for a
 // missing mirror instead of a slow control plane. subject is the repo the
-// lookup was for, named however the caller addressed it (owner/repo or ULID).
+// lookup was for, as the caller named it (owner/repo or project/repo).
 //
 // Only DeadlineExceeded is relabelled. A cancelled context is a Ctrl+C, not a
 // timeout, and calling it one sends the user hunting a slow control plane that
@@ -358,8 +358,8 @@ func cellPlacementError(ctx context.Context, subject string, fallback error) err
 
 // matchClusterByHost finds the catalog cluster whose public host equals
 // clusterHost (case-insensitive). The cluster's apiUrl + jurisdiction are the
-// authoritative cell coordinates. Used by the ULID path (GetRepo returns a
-// host, not a slug).
+// authoritative cell coordinates. Used by the native-repo path (GetRepo
+// returns a host, not a slug).
 func matchClusterByHost(clusters []coreapi.Cluster, clusterHost string) (coreapi.Cluster, bool) {
 	want := strings.ToLower(strings.TrimSpace(clusterHost))
 	if want == "" {
