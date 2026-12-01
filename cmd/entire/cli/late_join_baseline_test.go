@@ -88,13 +88,13 @@ func captureLateJoinBaseline(t *testing.T, ag agent.Agent, transcript string, wi
 }
 
 func TestCapturePrePromptState_LateJoinDropsFilesSincePreviousTurn(t *testing.T) {
-	previousTurn := time.Now().Add(-time.Hour)
+	previousTurn := time.Now().Add(-10 * time.Minute)
 	files := captureLateJoinBaseline(t, claudecode.NewClaudeCodeAgent(), claudeTranscript(previousTurn), false)
 	assert.ElementsMatch(t, []string{"old.js"}, files)
 }
 
 func TestCapturePrePromptState_LateJoinKeepsBaseline(t *testing.T) {
-	previousTurn := time.Now().Add(-time.Hour)
+	previousTurn := time.Now().Add(-10 * time.Minute)
 	tests := []struct {
 		name       string
 		ag         agent.Agent
@@ -103,6 +103,7 @@ func TestCapturePrePromptState_LateJoinKeepsBaseline(t *testing.T) {
 	}{
 		{"no capability", newMockAgent(), claudeTranscript(previousTurn), false},
 		{"session state exists", claudecode.NewClaudeCodeAgent(), claudeTranscript(previousTurn), true},
+		{"resumed long after its previous turn", claudecode.NewClaudeCodeAgent(), claudeTranscript(time.Now().Add(-72 * time.Hour)), false},
 		{"no earlier prompt", claudecode.NewClaudeCodeAgent(), "", false},
 		{"only the current prompt flushed", claudecode.NewClaudeCodeAgent(),
 			`{"type":"user","uuid":"u1","timestamp":"` + previousTurn.UTC().Format(time.RFC3339) + `","message":{"content":"hi"}}` + "\n", false},

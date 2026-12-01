@@ -47,3 +47,12 @@ func TestPreviousTurnStart(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviousTurnStart_UnparseableTimestamp(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"timestamp":"not-a-time","type":"event_msg","payload":{"type":"task_started"}}` + "\n" +
+		`{"timestamp":"not-a-time","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}` + "\n")
+	_, ok, err := previousTurnStart(data)
+	require.Error(t, err)
+	assert.False(t, ok)
+}
