@@ -58,6 +58,7 @@ type piiPattern struct {
 	regex    *regexp.Regexp
 	label    string // e.g., "EMAIL", "PHONE", "ADDRESS", "IP"
 	validate candidateValidator
+	builtin  bool // scans unemphasize(s); custom patterns scan s as written
 }
 
 // candidateValidator decides whether the match s[start:end] of a built-in
@@ -216,23 +217,31 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 	if patterns == nil {
 		patterns = compilePIIPatterns(cfg)
 	}
+	// The built-in rules see markdown emphasis underscores as spaces
+	// (_10.0.0.5_), which keeps the same offsets; custom patterns may name
+	// underscores themselves, so they see the text as written.
+	plain := unemphasize(s)
 	var regions []taggedRegion
 	for _, p := range patterns {
+		text := s
+		if p.builtin {
+			text = plain
+		}
 		// Most strings hold no address-shaped text; a byte scan rules that
 		// out before running the IP regexes over the whole string.
-		if (p.regex == ipv4CandidateRegex && !mayContainIPv4(s)) ||
-			(p.regex == ipv6CandidateRegex && !mayContainIPv6(s)) {
+		if (p.regex == ipv4CandidateRegex && !mayContainIPv4(text)) ||
+			(p.regex == ipv6CandidateRegex && !mayContainIPv6(text)) {
 			continue
 		}
 		builtinIP := p.regex == ipv4CandidateRegex || p.regex == ipv6CandidateRegex
-		for _, loc := range p.regex.FindAllStringIndex(s, -1) {
+		for _, loc := range p.regex.FindAllStringIndex(text, -1) {
 			// Skip allowlisted email addresses (noreply, bot accounts, etc.)
 			// and the git login of a remote.
-			if p.label == labelEmail && (isAllowlistedEmail(s[loc[0]:loc[1]]) || isGitSSHUser(s, loc[0], loc[1])) {
+			if p.label == labelEmail && (isAllowlistedEmail(text[loc[0]:loc[1]]) || isGitSSHUser(text, loc[0], loc[1])) {
 				continue
 			}
 			// Skip phone-shaped digits that run on into a longer number.
-			if p.label == labelPhone && loc[1] < len(s) && s[loc[1]] >= '0' && s[loc[1]] <= '9' {
+			if p.label == labelPhone && loc[1] < len(text) && text[loc[1]] >= '0' && text[loc[1]] <= '9' {
 				continue
 			}
 			// The built-in IP and international phone candidates are only
@@ -240,7 +249,7 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 			// match's bounds. Custom patterns have none, so one named "ip"
 			// or "phone" is left as written.
 			if p.validate != nil {
-				start, end, ok := p.validate(s, loc[0], loc[1])
+				start, end, ok := p.validate(text, loc[0], loc[1])
 				if !ok {
 					continue
 				}
@@ -315,7 +324,7 @@ func compilePIIPatterns(cfg *PIIConfig) []piiPattern {
 	patterns := []piiPattern{}
 	for _, bp := range builtinPIIPatterns {
 		if enabled, ok := cfg.Categories[bp.category]; ok && enabled {
-			patterns = append(patterns, piiPattern{regex: bp.regex, label: bp.label, validate: bp.validate})
+			patterns = append(patterns, piiPattern{regex: bp.regex, label: bp.label, validate: bp.validate, builtin: true})
 		}
 	}
 	logger := loggerOrDefault(cfg.Logger)
