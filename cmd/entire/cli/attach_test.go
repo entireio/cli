@@ -2315,3 +2315,24 @@ func TestConfirmCheckpointDelivered_FoldedPackedRef(t *testing.T) {
 		t.Fatalf("confirmCheckpointDelivered: %v", err)
 	}
 }
+
+// A hex checkpoint on the git-refs primary may predate migration and live only
+// on the metadata branch. With its own ref absent, the check falls through to
+// that branch.
+func TestConfirmCheckpointDelivered_HexCheckpointOnMetadataBranch(t *testing.T) {
+	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
+	dir, head := shardCaseRepo(t)
+	testutil.RunGit(t, dir, "branch", paths.MetadataBranchName, head)
+
+	bare := t.TempDir()
+	testutil.RunGit(t, bare, "init", "--bare")
+	testutil.RunGit(t, dir, "push", bare, paths.MetadataBranchName)
+
+	checkpointID, err := id.NewCheckpointID("a1b2c3d4e5f6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmCheckpointDelivered(context.Background(), bare, checkpointID); err != nil {
+		t.Fatalf("confirmCheckpointDelivered: %v", err)
+	}
+}
