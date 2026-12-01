@@ -24,6 +24,8 @@ func TestUnemphasize(t *testing.T) {
 		{"snake_case on both sides", "a_10.0.0.5_b", "a_10.0.0.5_b"},
 		{"dunder name reads as strong emphasis, as in markdown", "x = __init__", "x =   init  "},
 		{"dunder before an at sign", "__init__@example.com", "__init__@example.com"},
+		{"inside an email local part", "_john_.smith@corp.com", "_john_.smith@corp.com"},
+		{"before a period and an address in the next sentence", "_x_. a@corp.com", " x . a@corp.com"},
 		{"opening run only", "_private value", "_private value"},
 		{"closing run only", "value_ here", "value_ here"},
 		{"runs of different lengths", "__a_ b", "__a_ b"},
@@ -78,6 +80,7 @@ func TestDetectPII_MarkdownUnderscoreEmphasis(t *testing.T) {
 		{"two values on a line", "_10.0.0.5_ and _jane.doe@example.com_", "_[REDACTED_IP]_ and _[REDACTED_EMAIL]_"},
 		{"after an escape left in the text", `ok\n_10.0.0.5_`, `ok\n_[REDACTED_IP]_`},
 		{"dunder local part stays one address", "__init__@example.com", "[REDACTED_EMAIL]"},
+		{"emphasis-shaped local part stays one address", "mail _john_.smith@corp.com", "mail [REDACTED_EMAIL]"},
 	}
 	for _, tt := range redacted {
 		t.Run(tt.name, func(t *testing.T) {

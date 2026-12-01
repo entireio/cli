@@ -103,6 +103,8 @@ func opensEmphasis(s string, i, j int) bool {
 }
 
 // closesEmphasis reports whether the underscore run s[i:j] can close emphasis.
+// A run inside an email's local part does not (_john_.smith@corp.com), so the
+// address is matched whole.
 func closesEmphasis(s string, i, j int) bool {
 	if i == 0 {
 		return false
@@ -114,5 +116,30 @@ func closesEmphasis(s string, i, j int) bool {
 		return true
 	}
 	next, _ := utf8.DecodeRuneInString(s[j:])
-	return unicode.IsSpace(next) || strings.ContainsRune(`.,;:!?)]}"'*|\`, next)
+	if !unicode.IsSpace(next) && !strings.ContainsRune(`.,;:!?)]}"'*|\`, next) {
+		return false
+	}
+	return !continuesEmailLocalPart(s, j)
+}
+
+// maxEmailLocalPart is the longest local part an address may have (RFC 5321).
+const maxEmailLocalPart = 64
+
+// continuesEmailLocalPart reports whether s[j:] starts with the rest of an
+// email's local part: the characters emailRegex allows there, then an @. It
+// looks at most maxEmailLocalPart bytes ahead, so each run costs the same.
+func continuesEmailLocalPart(s string, j int) bool {
+	for i := j; i < len(s) && i-j <= maxEmailLocalPart; i++ {
+		switch c := s[i]; {
+		case c == '@':
+			return true
+		case !isEmailLocalByte(c):
+			return false
+		}
+	}
+	return false
+}
+
+func isEmailLocalByte(c byte) bool {
+	return isDigit(c) || isLetterByte(c) || strings.IndexByte("._%+-", c) >= 0
 }
