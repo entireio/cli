@@ -160,7 +160,6 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	// ---- Unlisted: real commands, just not the default view. ---------------
 	"activity": {agentHelpAudienceReadOnly, false},
 	"blame":    {agentHelpAudienceReadOnly, false},
-	"experts":  {agentHelpAudienceReadOnly, false},
 	"labs":     {agentHelpAudienceReadOnly, false},
 	"recap":    {agentHelpAudienceReadOnly, false},
 	"version":  {agentHelpAudienceReadOnly, false},

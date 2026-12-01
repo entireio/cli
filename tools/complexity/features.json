@@ -121,14 +121,6 @@
    ]
   },
   {
-   "name": "cmd:experts",
-   "area": "command",
-   "paths": [
-    "cmd/entire/cli/experts_*.go",
-    "cmd/entire/cli/provenance/"
-   ]
-  },
-  {
    "name": "cmd:trail",
    "area": "command",
    "paths": [
