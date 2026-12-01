@@ -383,10 +383,10 @@ type RedactionSettings struct {
 
 	// Images selects how stored transcripts handle images: inline (the
 	// default), externalize into the checkpoint's assets/ store, or drop
-	// (replace each image with a 1x1 placeholder). A pointer so that an
-	// explicit "" is rejected rather than read as unset. Use ImageMode for the
-	// effective value.
-	Images *ImageMode `json:"images,omitempty"`
+	// (replace each image with a 1x1 placeholder). ImageMode.UnmarshalJSON
+	// rejects any value but those three, so an empty Images means the key was
+	// absent. Use ImageMode for the effective value.
+	Images ImageMode `json:"images,omitempty"`
 
 	// ExternalizeImages is the older form of Images: "externalize". Still read,
 	// since committed settings use it.
@@ -395,12 +395,6 @@ type RedactionSettings struct {
 	// DropImages is the older form of Images: "drop". Still read, since
 	// committed settings use it.
 	DropImages bool `json:"drop_images,omitempty"`
-
-	// mergedImages is the image mode after merging the local file, set only
-	// when that file chooses one. Unexported so it never serializes: older
-	// CLIs reject a settings file containing "images", so the merged value
-	// must not leak into a file through a save.
-	mergedImages ImageMode
 
 	// Betterleaks toggles the betterleaks scanner engine (layer 2 of the
 	// redaction stack). Omitted, or present with `enabled` omitted, means
@@ -986,9 +980,6 @@ func LoadFromBytes(data []byte) (*EntireSettings, error) {
 		if err := validateOPFSettings(s.Redaction.OpenAIPrivacyFilter); err != nil {
 			return nil, err
 		}
-		if err := validateImageMode(s.Redaction.Images); err != nil {
-			return nil, err
-		}
 	}
 	return s, nil
 }
@@ -1190,9 +1181,6 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 
 	if settings.Redaction != nil {
 		if err := validateOPFSettings(settings.Redaction.OpenAIPrivacyFilter); err != nil {
-			return nil, err
-		}
-		if err := validateImageMode(settings.Redaction.Images); err != nil {
 			return nil, err
 		}
 	}
@@ -1738,7 +1726,13 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 		return err
 	}
 	if declared {
-		dst.mergedImages = mergeImageModes(dst.ImageMode(), localImages)
+		// The merged mode goes into the old keys, not Images: callers save
+		// merged settings back to a file, and older CLIs reject one that
+		// contains "images".
+		merged := mergeImageModes(dst.ImageMode(), localImages)
+		dst.Images = ""
+		dst.DropImages = merged == ImagesDrop
+		dst.ExternalizeImages = merged == ImagesExternalize
 	}
 
 	// Scanner engine selection affects everyone who reads the repo's
@@ -2033,29 +2027,30 @@ func stricterImageMode(a, b ImageMode) ImageMode {
 	return a
 }
 
-func validateImageMode(m *ImageMode) error {
-	if m == nil {
-		return nil
+// UnmarshalJSON accepts only the three modes. encoding/json calls it only for
+// a key that is present, including an explicit null, so rejecting null and ""
+// here keeps them from reading as unset.
+func (m *ImageMode) UnmarshalJSON(data []byte) error {
+	var v string
+	if err := json.Unmarshal(data, &v); err == nil {
+		if _, ok := imageModeStrictness[ImageMode(v)]; ok {
+			*m = ImageMode(v)
+			return nil
+		}
 	}
-	if _, ok := imageModeStrictness[*m]; !ok {
-		return fmt.Errorf("invalid redaction.images value %q: must be %q, %q or %q", string(*m), ImagesInline, ImagesExternalize, ImagesDrop)
-	}
-	return nil
+	return fmt.Errorf("invalid redaction.images value %s: must be %q, %q or %q", data, ImagesInline, ImagesExternalize, ImagesDrop)
 }
 
-// ImageMode returns the effective image mode: the merged value when the local
-// file chose one, otherwise the strictest of this file's images,
-// externalize_images and drop_images.
+// ImageMode returns the effective image mode: the strictest of images,
+// externalize_images and drop_images. On merged settings the merge has
+// already folded the local file's choice into the old keys.
 func (r *RedactionSettings) ImageMode() ImageMode {
 	if r == nil {
 		return ImagesInline
 	}
-	if r.mergedImages != "" {
-		return r.mergedImages
-	}
 	mode := ImagesInline
-	if r.Images != nil {
-		mode = *r.Images
+	if r.Images != "" {
+		mode = r.Images
 	}
 	if r.ExternalizeImages {
 		mode = stricterImageMode(mode, ImagesExternalize)
@@ -2075,10 +2070,7 @@ func imageModeFromRaw(raw map[string]json.RawMessage) (mode ImageMode, declared 
 	if imagesRaw, ok := raw["images"]; ok {
 		var v ImageMode
 		if err := json.Unmarshal(imagesRaw, &v); err != nil {
-			return "", false, fmt.Errorf("parsing redaction.images: must be %q, %q or %q: %w", ImagesInline, ImagesExternalize, ImagesDrop, err)
-		}
-		if err := validateImageMode(&v); err != nil {
-			return "", false, err
+			return "", false, fmt.Errorf("parsing local settings: %w", err)
 		}
 		mode, declared = v, true
 	}

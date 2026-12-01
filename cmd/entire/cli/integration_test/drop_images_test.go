@@ -283,6 +283,22 @@ func TestDropImages_ImagesKey(t *testing.T) {
 	requireStoredTranscriptHasOnePixelImage(t, env, SessionFilePath(cpID, paths.TranscriptFileName))
 }
 
+// enable loads the merged settings and saves them into one file, so a local
+// drop must survive that save rather than being lost from the rewritten file.
+func TestDropImages_SurvivesEnableLocal(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	writeLocalSettings(t, env, dropImagesSettings)
+
+	env.RunCLI("enable", "--agent", agentClaudeCode, "--local", "--telemetry=false")
+
+	b64 := testImage("enable-local")
+	session := startClaudeSessionWithImage(t, env, b64)
+	requireNoImageStored(t, env, b64)
+	require.NoError(t, env.SimulateStop(session.ID, session.TranscriptPath))
+	requireNoImageStored(t, env, b64)
+}
+
 // The warning that ENTIRE_EXTERNALIZE_IMAGES is ignored while images are
 // dropped goes to the log, not to the terminal: git shows hook output to
 // whoever runs `git commit`. The log check proves the warning fired, so the

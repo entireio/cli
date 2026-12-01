@@ -75,6 +75,8 @@ func TestImageMode(t *testing.T) {
 		{"invalid local value fails closed", `{"enabled": true}`, `{"redaction": {"images": "Drop"}}`, "", "drop"},
 		{"empty value fails closed", `{"enabled": true, "redaction": {"images": ""}}`, "", "", "drop"},
 		{"non-string value fails closed", `{"enabled": true, "redaction": {"images": true}}`, "", "", "drop"},
+		{"committed null fails closed", `{"enabled": true, "redaction": {"images": null}}`, "", "", "drop"},
+		{"local null fails closed", `{"enabled": true}`, `{"redaction": {"images": null}}`, "", "drop"},
 		{"invalid value fails closed despite env", `{"enabled": true, "redaction": {"images": "none"}}`, "", "1", "drop"},
 	}
 	for _, tt := range tests {
@@ -105,6 +107,11 @@ func TestImageMode_InvalidValueIsASettingsError(t *testing.T) {
 		_, err := LoadFromBytes([]byte(`{"enabled": true, "redaction": {"images": "none"}}`))
 		assertNamesAllowedValues(t, err)
 	})
+	t.Run("LoadFromBytes null", func(t *testing.T) {
+		if _, err := LoadFromBytes([]byte(`{"enabled": true, "redaction": {"images": null}}`)); err == nil {
+			t.Fatal("expected an error for a null redaction.images value")
+		}
+	})
 	t.Run("committed file", func(t *testing.T) {
 		setupSettingsDir(t, `{"enabled": true, "redaction": {"images": "none"}}`, "")
 		_, err := Load(context.Background())
@@ -117,22 +124,46 @@ func TestImageMode_InvalidValueIsASettingsError(t *testing.T) {
 	})
 }
 
-// The merged settings must not gain an "images" key no file set: older CLIs
-// reject a settings file containing it, so saving the merged value back would
-// stop their checkpoints.
-func TestImageMode_MergeDoesNotIntroduceImagesKey(t *testing.T) {
-	setupSettingsDir(t,
-		`{"enabled": true, "redaction": {"drop_images": true}}`,
-		`{"redaction": {"externalize_images": true}}`)
-	s, err := Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+// Callers save merged settings back to one file (enable does), so the merged
+// struct must carry the effective mode in fields that serialize. They must be
+// the old keys: older CLIs reject a settings file containing "images".
+func TestImageMode_MergedSettingsRoundTrip(t *testing.T) {
+	tests := []struct {
+		name  string
+		base  string
+		local string
+		want  ImageMode
+	}{
+		{"local old drop", `{"enabled": true}`, `{"redaction": {"drop_images": true}}`, ImagesDrop},
+		{"local images drop", `{"enabled": true}`, `{"redaction": {"images": "drop"}}`, ImagesDrop},
+		{"local old externalize", `{"enabled": true}`, `{"redaction": {"externalize_images": true}}`, ImagesExternalize},
+		{"local images externalize", `{"enabled": true}`, `{"redaction": {"images": "externalize"}}`, ImagesExternalize},
+		{"committed drop, local externalize", `{"enabled": true, "redaction": {"drop_images": true}}`, `{"redaction": {"externalize_images": true}}`, ImagesDrop},
+		{"committed images drop, local inline", `{"enabled": true, "redaction": {"images": "drop"}}`, `{"redaction": {"images": "inline"}}`, ImagesDrop},
+		{"committed images externalize, local inline", `{"enabled": true, "redaction": {"images": "externalize"}}`, `{"redaction": {"images": "inline"}}`, ImagesInline},
+		{"committed old externalize, local images inline", `{"enabled": true, "redaction": {"externalize_images": true}}`, `{"redaction": {"images": "inline"}}`, ImagesInline},
 	}
-	data, err := json.Marshal(s)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	if strings.Contains(string(data), `"images"`) {
-		t.Errorf("merged settings marshal an images key: %s", data)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupSettingsDir(t, tt.base, tt.local)
+			s, err := Load(context.Background())
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			data, err := json.Marshal(s)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if strings.Contains(string(data), `"images"`) {
+				t.Errorf("merged settings marshal an images key: %s", data)
+			}
+			saved, err := LoadFromBytes(data)
+			if err != nil {
+				t.Fatalf("LoadFromBytes(saved) error = %v", err)
+			}
+			if got := saved.Redaction.ImageMode(); got != tt.want {
+				t.Errorf("saved merged settings resolve to %q, want %q (%s)", got, tt.want, data)
+			}
+		})
 	}
 }
