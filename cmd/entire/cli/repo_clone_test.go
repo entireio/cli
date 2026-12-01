@@ -359,12 +359,11 @@ func TestBareRefSuggestions(t *testing.T) {
 	}{
 		{name: "legal on both", ref: "paul/dogbark", want: []string{"/et/paul/dogbark", "/gh/paul/dogbark"}},
 		{name: "leading slash", ref: "/paul/dogbark", want: []string{"/et/paul/dogbark", "/gh/paul/dogbark"}},
-		// Each of these is a legal GitHub name and an illegal native one, so
-		// only the mirror reading is possible.
-		// Repo names took GitHub's '_' and leading '.' (entiredb #5699), so
-		// these read both ways now.
+		// Repo names take GitHub's '_' and leading '.', so these read both ways.
 		{name: "underscore is legal on both", ref: "paul/dog_bark", want: []string{"/et/paul/dog_bark", "/gh/paul/dog_bark"}},
 		{name: "leading dot is legal on both", ref: "paul/.foo", want: []string{"/et/paul/.foo", "/gh/paul/.foo"}},
+		// Each of these is a legal GitHub name and an illegal native one, so
+		// only the mirror reading is possible.
 		{name: "trailing dot is GitHub-only", ref: "paul/foo.", want: []string{"/gh/paul/foo."}},
 		{name: "two-char project is GitHub-only", ref: "ab/dogbark", want: []string{"/gh/ab/dogbark"}},
 		// Neither grammar can take these, so there is nothing to suggest.

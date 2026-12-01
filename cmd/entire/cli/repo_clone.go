@@ -110,10 +110,9 @@ const nativeCloneForge = gitremote.ForgeNative
 // Drift is one-directional, which is why the messages above phrase a failure as
 // what the server accepts rather than as a rule of ours: if the server tightens
 // we are merely lax, but if it loosens we refuse a ref that would resolve, and
-// only a ULID or a full entire:// URL gets past. That happened once already:
-// repo names gained '_', a leading '.' and a 100-character limit server-side
-// while this check still refused them, so `repo create` made repos that
-// `repo clone` and `repo remote add` could not name.
+// only a ULID or a full entire:// URL gets past. `repo create` does not run
+// this check, so a loosening the server ships first yields repos it creates
+// but no /et/ path command can name: update this alongside the server rule.
 var (
 	nativeProjectRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{1,30}[A-Za-z0-9]$`)
 	nativeRepoRe    = regexp.MustCompile(`^(?:[A-Za-z0-9_]|[A-Za-z0-9._][A-Za-z0-9._-]{0,98}[A-Za-z0-9_])$`)
