@@ -72,15 +72,19 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 // selection came from. Precedence, highest first:
 //
 //	ENTIRE_CHECKPOINTS_PRIMARY → settings.local.json → settings.json →
-//	preferences.checkpoints in the user settings file → the per-repository
-//	auto decision → the legacy git-branch default
+//	the per-clone decision already recorded → (only with neither settings
+//	file) preferences.checkpoints in the user settings file → the auto
+//	decision → the legacy git-branch default
 //
-// The auto decision applies only to a repository with neither settings file
-// that the user settings file sets up (global enable, or a repos entry setting
-// enabled), which is what global enable leaves: it is git-branch where the clone already
-// has the legacy branch locally or as a remote-tracking ref and git-refs
-// otherwise (see autoCheckpointBackend). A repository with a settings file but
-// no checkpoints block keeps the legacy default it was set up with.
+// preferences.checkpoints applies only to a repository with neither settings
+// file. The auto decision is made only for such a repository that the user
+// settings file sets up (global enable, or a repos entry setting enabled): it
+// is git-branch where the clone already has the legacy branch locally or as a
+// remote-tracking ref and git-refs otherwise (see autoCheckpointBackend).
+// Once recorded it applies whenever no settings file sets checkpoints, even
+// after a settings file appears. A repository with a settings file, no
+// checkpoints block and no recorded decision keeps the legacy git-branch
+// default it was set up with.
 func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, CheckpointsSource, error) {
 	// Env override wins over any settings file (precedence like ENTIRE_LOG_LEVEL).
 	if cfg, ok := checkpointsConfigFromEnv(); ok {
@@ -125,10 +129,27 @@ func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, C
 }
 
 // checkpointsConfigBelowFiles resolves the layers under the two settings
-// files: the user preference, then the auto decision. Both fail soft to the
-// legacy default, like the file layers: backend selection must never block
-// checkpoint construction.
+// files. Existing setups are never switched:
+//
+//   - With a settings file (but no checkpoints block), only a decision this
+//     clone already recorded applies; otherwise the repository keeps the legacy
+//     git-branch default an older CLI set it up with. So a settings file that
+//     appears later (`entire configure --local`, `entire enable --agent`) does
+//     not move a clone decided as git-refs back to git-branch.
+//   - With neither file, preferences.checkpoints applies, then the auto
+//     decision, which is only made for a repository the user settings file
+//     sets up.
+//
+// Every layer fails soft to the legacy default, like the file layers: backend
+// selection must never block checkpoint construction.
 func checkpointsConfigBelowFiles(ctx context.Context, base, local string) (*CheckpointsConfig, CheckpointsSource, error) {
+	root := worktreeRootOfSettingsFile(base)
+	if !settingsFilesAbsent(base, local) {
+		if recorded := recordedCheckpointBackend(ctx, root); recorded != "" {
+			return &CheckpointsConfig{Primary: BackendConfig{Type: recorded}}, CheckpointsSourceAuto, nil
+		}
+		return nil, CheckpointsSourceDefault, nil
+	}
 	if prefs := loadUserOverlay(ctx).preferences; prefs != nil && prefs.Checkpoints != nil {
 		if err := prefs.Checkpoints.validate(); err != nil {
 			logging.Debug(ctx, "user checkpoints preference invalid; ignoring",
@@ -137,8 +158,7 @@ func checkpointsConfigBelowFiles(ctx context.Context, base, local string) (*Chec
 			return prefs.Checkpoints, CheckpointsSourceUser, nil
 		}
 	}
-	root := worktreeRootOfSettingsFile(base)
-	if !settingsFilesAbsent(base, local) || !UserTierConfiguresRepo(ctx, root) {
+	if !UserTierConfiguresRepo(ctx, root) {
 		return nil, CheckpointsSourceDefault, nil
 	}
 	answer, err := autoCheckpointBackend(ctx, root)

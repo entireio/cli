@@ -93,12 +93,28 @@ func TestLoadCheckpointsConfig_Precedence(t *testing.T) {
 			wantType: "git-refs", wantSource: CheckpointsSourceUser,
 		},
 		{
-			name: "user preference applies under a settings file without a checkpoints block",
+			name: "a settings file without a checkpoints block ignores the user preference",
 			setup: func(t *testing.T, root string) {
 				writeRepoSettings(t, root, EntireSettingsFile, `{"enabled":true}`)
+				writeUserSettingsFile(t, userRefsPref)
+			},
+			wantType: "", wantSource: CheckpointsSourceDefault,
+		},
+		{
+			name: "user preference applies with no settings file",
+			setup: func(t *testing.T, _ string) {
 				writeUserSettingsFile(t, userBranchPref)
 			},
 			wantType: "git-branch", wantSource: CheckpointsSourceUser,
+		},
+		{
+			name: "a recorded refs decision survives a later settings.local.json without checkpoints",
+			setup: func(t *testing.T, root string) {
+				require.NoError(t, RecordCheckpointBackendDecision(t.Context(), root, false))
+				ClearCheckpointBackendCache()
+				writeRepoSettings(t, root, EntireSettingsLocalFile, `{}`)
+			},
+			wantType: "git-refs", wantSource: CheckpointsSourceAuto,
 		},
 		{
 			name: "a settings file without a checkpoints block keeps the legacy default",

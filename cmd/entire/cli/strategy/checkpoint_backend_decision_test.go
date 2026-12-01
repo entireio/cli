@@ -93,3 +93,18 @@ func TestEnsureCheckpointBackendDecided_ConfiguredIsNotRecorded(t *testing.T) {
 	assert.Equal(t, settings.CheckpointsSourceProject, source)
 	assert.Equal(t, "git-branch", cfg.Primary.Type)
 }
+
+// The real setup path (not EnsureCheckpointBackendDecided alone) records
+// git-refs for a repository with no backend setting and creates no legacy
+// branch, which a later decision would otherwise find and pick.
+func TestEnsureSetupReport_RecordsRefsWithoutCreatingTheV1Branch(t *testing.T) {
+	root := newUndecidedBackendRepo(t)
+	_, err := EnsureSetupReport(t.Context())
+	require.NoError(t, err)
+	typ, source := backendSource(t)
+	assert.Equal(t, "git-refs", typ)
+	assert.Equal(t, settings.CheckpointsSourceAuto, source)
+	hasV1, err := settings.LocalV1BranchExists(t.Context(), root)
+	require.NoError(t, err)
+	assert.False(t, hasV1)
+}

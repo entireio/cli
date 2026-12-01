@@ -1476,48 +1476,57 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
 
-		if store, err := session.NewStateStore(ctx); err == nil {
-			// Read-only, and one entry per session. Collapsing by agent hid a
-			// second session for the same agent in another worktree, and the
-			// finalize-on-read this replaces made `status --json` mutate the
-			// state it reports.
-			if states, err := store.ListReadOnly(ctx); err == nil {
-				for _, st := range states {
-					if st.IsEnded() {
-						continue
-					}
-					agentName := string(st.AgentType)
-					if agentName == "" {
-						agentName = unknownPlaceholder
-					}
-					branch := st.Branch
-					if branch == "" && st.WorktreePath != "" {
-						branch = resolveWorktreeBranch(ctx, st.WorktreePath)
-					}
-					result.ActiveSessions = append(result.ActiveSessions, sessionBriefJSON{
-						Agent:           agentName,
-						SessionID:       st.SessionID,
-						WorktreePath:    st.WorktreePath,
-						Branch:          branch,
-						Model:           st.ModelName,
-						Status:          sessionStatusLabel(st),
-						CaptureDegraded: st.CaptureDegradedAt != nil,
-					})
-				}
-				// Agent first so the listing stays grouped and readable;
-				// session ID breaks ties so two sessions for one agent have a
-				// deterministic order.
-				sort.Slice(result.ActiveSessions, func(i, j int) bool {
-					if result.ActiveSessions[i].Agent != result.ActiveSessions[j].Agent {
-						return result.ActiveSessions[i].Agent < result.ActiveSessions[j].Agent
-					}
-					return result.ActiveSessions[i].SessionID < result.ActiveSessions[j].SessionID
-				})
-			}
-		}
+		result.ActiveSessions = statusActiveSessionsJSON(ctx)
 	}
 
 	return writeJSON(result)
+}
+
+// statusActiveSessionsJSON lists the sessions that have not ended, one entry
+// per session, sorted by agent then session ID. A store that cannot be read
+// yields none.
+func statusActiveSessionsJSON(ctx context.Context) []sessionBriefJSON {
+	sessions := []sessionBriefJSON{}
+	if store, err := session.NewStateStore(ctx); err == nil {
+		// Read-only, and one entry per session. Collapsing by agent hid a
+		// second session for the same agent in another worktree, and the
+		// finalize-on-read this replaces made `status --json` mutate the
+		// state it reports.
+		if states, err := store.ListReadOnly(ctx); err == nil {
+			for _, st := range states {
+				if st.IsEnded() {
+					continue
+				}
+				agentName := string(st.AgentType)
+				if agentName == "" {
+					agentName = unknownPlaceholder
+				}
+				branch := st.Branch
+				if branch == "" && st.WorktreePath != "" {
+					branch = resolveWorktreeBranch(ctx, st.WorktreePath)
+				}
+				sessions = append(sessions, sessionBriefJSON{
+					Agent:           agentName,
+					SessionID:       st.SessionID,
+					WorktreePath:    st.WorktreePath,
+					Branch:          branch,
+					Model:           st.ModelName,
+					Status:          sessionStatusLabel(st),
+					CaptureDegraded: st.CaptureDegradedAt != nil,
+				})
+			}
+			// Agent first so the listing stays grouped and readable;
+			// session ID breaks ties so two sessions for one agent have a
+			// deterministic order.
+			sort.Slice(sessions, func(i, j int) bool {
+				if sessions[i].Agent != sessions[j].Agent {
+					return sessions[i].Agent < sessions[j].Agent
+				}
+				return sessions[i].SessionID < sessions[j].SessionID
+			})
+		}
+	}
+	return sessions
 }
 
 // sessionStatusLabel derives a display status from a session state.

@@ -144,6 +144,26 @@ func readCheckpointBackendDecision(ctx context.Context, commonDir string) string
 	}
 }
 
+// recordedCheckpointBackend is the decision recorded for the clone at
+// worktreeRoot, or "" when there is none or it cannot be read. Unlike
+// autoCheckpointBackend it never decides.
+func recordedCheckpointBackend(ctx context.Context, worktreeRoot string) string {
+	if worktreeRoot == "" {
+		return ""
+	}
+	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	if err != nil {
+		return ""
+	}
+	autoBackendMu.Lock()
+	cached, ok := autoBackendCache[commonDir]
+	autoBackendMu.Unlock()
+	if ok && cached.source == CheckpointsSourceAuto {
+		return cached.primary
+	}
+	return readCheckpointBackendDecision(ctx, commonDir)
+}
+
 // RecordCheckpointBackendDecision records the auto decision for the clone at
 // worktreeRoot, so later hooks reuse it and it never changes on its own.
 func RecordCheckpointBackendDecision(ctx context.Context, worktreeRoot string, useV1Branch bool) error {
@@ -197,7 +217,8 @@ func LocalV1BranchExists(ctx context.Context, worktreeRoot string) (bool, error)
 
 // settingsFilesAbsent reports whether neither settings file exists. A
 // repository with a settings file but no checkpoints block was set up by an
-// older CLI whose default was the legacy branch, and keeps it.
+// older CLI whose default was the legacy branch, and keeps it unless this
+// clone already recorded a decision.
 func settingsFilesAbsent(base, local string) bool {
 	for _, p := range []string{base, local} {
 		if _, err := readConfined(p); err == nil || !errors.Is(err, fs.ErrNotExist) {
