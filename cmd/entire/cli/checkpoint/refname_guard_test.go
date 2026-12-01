@@ -217,3 +217,86 @@ func declName(decl ast.Decl) string {
 	}
 	return fn.Name.Name
 }
+
+func TestRefNameUses(t *testing.T) {
+	t.Parallel()
+
+	const imp = `"` + checkpointImportPath + `"`
+	tests := []struct {
+		name         string
+		src          string
+		inCheckpoint bool
+		want         []string
+	}{
+		{
+			name: "default import call",
+			src:  "package p\nimport " + imp + "\nfunc f() { checkpoint.RefName(1) }",
+			want: []string{"f"},
+		},
+		{
+			name: "aliased import call",
+			src:  "package p\nimport cpkg " + imp + "\nfunc f() { cpkg.RefName(1) }",
+			want: []string{"f"},
+		},
+		{
+			name: "function value at package scope",
+			src:  "package p\nimport cpkg " + imp + "\nvar v = cpkg.RefName",
+			want: []string{"package scope"},
+		},
+		{
+			name: "function value inside a closure",
+			src:  "package p\nimport cpkg " + imp + "\nfunc f() { _ = func() any { return cpkg.RefName } }",
+			want: []string{"f"},
+		},
+		{
+			name: "dot import",
+			src:  "package p\nimport . " + imp + "\nfunc f() { RefName(1) }",
+			want: []string{"f"},
+		},
+		{
+			name:         "unqualified in package checkpoint, named by receiver",
+			src:          "package checkpoint\nfunc (s *store[T]) m() { RefName(1) }",
+			inCheckpoint: true,
+			want:         []string{"store.m"},
+		},
+		{
+			name:         "RefName's own declaration is not a use",
+			src:          "package checkpoint\nfunc RefName() {}",
+			inCheckpoint: true,
+		},
+		{
+			name:         "field, literal key and selector named RefName",
+			src:          "package checkpoint\ntype t struct{ RefName string }\nfunc f(v t) string { return t{RefName: \"x\"}.RefName + v.RefName }",
+			inCheckpoint: true,
+		},
+		{
+			name: "another package's RefName",
+			src:  "package p\nimport cpkg \"example.com/other\"\nfunc f() { cpkg.RefName(1) }",
+		},
+		{
+			name: "blank import",
+			src:  "package p\nimport _ " + imp + "\nfunc f() { RefName(1) }",
+		},
+		{
+			name: "unqualified outside package checkpoint",
+			src:  "package p\nfunc f() { RefName(1) }",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			file, err := parser.ParseFile(token.NewFileSet(), "src.go", tt.src, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			var got []string
+			for _, use := range refNameUses(file, tt.inCheckpoint) {
+				got = append(got, use.function)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("refNameUses = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
