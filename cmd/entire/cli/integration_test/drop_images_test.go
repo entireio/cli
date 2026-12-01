@@ -18,6 +18,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/stretchr/testify/require"
 )
@@ -282,12 +283,15 @@ func TestDropImages_ImagesKey(t *testing.T) {
 	requireStoredTranscriptHasOnePixelImage(t, env, SessionFilePath(cpID, paths.TranscriptFileName))
 }
 
-// The warning that externalize_images is ignored goes to the log, not to the
-// terminal: git shows hook output to whoever runs `git commit`.
+// The warning that ENTIRE_EXTERNALIZE_IMAGES is ignored while images are
+// dropped goes to the log, not to the terminal: git shows hook output to
+// whoever runs `git commit`. The log check proves the warning fired, so the
+// hook-output check can't pass vacuously.
 func TestDropImages_IgnoredExternalizeWarningStaysOutOfHookOutput(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
-	writeLocalSettings(t, env, dropAndExternalizeImageSettings)
+	env.ExtraEnv = append(env.ExtraEnv, "ENTIRE_EXTERNALIZE_IMAGES=1")
+	writeLocalSettings(t, env, dropImagesSettings)
 
 	session := env.NewSession()
 	require.NoError(t, os.WriteFile(session.TranscriptPath, []byte(claudeTranscriptWithImage(testImage("warn"))), 0o644))
@@ -311,7 +315,10 @@ func TestDropImages_IgnoredExternalizeWarningStaysOutOfHookOutput(t *testing.T) 
 	require.NoError(t, err, string(postOut))
 
 	require.NotEmpty(t, env.GetLatestCheckpointIDFromHistory(), "the commit should have been condensed")
-	require.NotContains(t, string(prepOut)+string(postOut), "externalize_images")
+	require.NotContains(t, string(prepOut)+string(postOut), "ENTIRE_EXTERNALIZE_IMAGES")
+	logData, err := os.ReadFile(filepath.Join(env.RepoDir, filepath.FromSlash(logging.LogsDir), logging.LogFileName))
+	require.NoError(t, err)
+	require.Contains(t, string(logData), "ENTIRE_EXTERNALIZE_IMAGES is ignored", "the warning should have fired")
 }
 
 // Assets a commit stored before the setting was turned on are cleared when
