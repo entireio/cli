@@ -81,6 +81,11 @@ func TestDetectPII_MarkdownUnderscoreEmphasis(t *testing.T) {
 		{"after an escape left in the text", `ok\n_10.0.0.5_`, `ok\n_[REDACTED_IP]_`},
 		{"dunder local part stays one address", "__init__@example.com", "[REDACTED_EMAIL]"},
 		{"emphasis-shaped local part stays one address", "mail _john_.smith@corp.com", "mail [REDACTED_EMAIL]"},
+		// Emphasis around part of a value: the match runs on across the
+		// closing run, which goes with it. Main left these unredacted.
+		{"only the house number emphasized", "see _12_ Main Street now", "see _[REDACTED_ADDRESS] now"},
+		{"only the street type emphasized", "_Via_ Roma 12", "_[REDACTED_ADDRESS]"},
+		{"only the country code emphasized", "_+44_ 20 7946 0958", "_[REDACTED_PHONE]"},
 	}
 	for _, tt := range redacted {
 		t.Run(tt.name, func(t *testing.T) {
