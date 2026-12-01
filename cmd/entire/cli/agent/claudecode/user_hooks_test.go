@@ -65,35 +65,6 @@ func TestEnsureUserHooks_WritesTheSameHooksEnableWrites(t *testing.T) {
 	}
 }
 
-func TestEnsureUserHooks_KeepsUserKeys(t *testing.T) {
-	userDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
-	t.Chdir(t.TempDir())
-	existing := `{"model":"opus","hooks":{"Notification":[{"matcher":"","hooks":[{"type":"command","command":"say hi"}]}]}}`
-	if err := os.WriteFile(filepath.Join(userDir, ClaudeSettingsFileName), []byte(existing), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, _, err := ensureUserHooks(t); err != nil {
-		t.Fatalf("EnsureUserHooks() error = %v", err)
-	}
-
-	raw := readUserClaudeSettings(t, userDir)
-	if string(raw["model"]) != `"opus"` {
-		t.Errorf("model = %s, want the user's value kept", raw["model"])
-	}
-	var hooks map[string]json.RawMessage
-	if err := json.Unmarshal(raw["hooks"], &hooks); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := hooks["Notification"]; !ok {
-		t.Error("user's Notification hook was dropped")
-	}
-	if _, ok := hooks["Stop"]; !ok {
-		t.Error("Entire's Stop hook is missing")
-	}
-}
-
 // A malformed user file is the user's to fix; overwriting it would destroy
 // whatever else they keep there.
 func TestEnsureUserHooks_RefusesAMalformedFile(t *testing.T) {

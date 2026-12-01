@@ -36,7 +36,8 @@ func readUserHooksJSON(t *testing.T, home string) string {
 }
 
 // The user-level file carries every managed event, each command marked
-// --scope=user/v<N>, and a second install changes nothing.
+// --scope=user/v<N>, parses as Codex's hooks.json shape, and a second install
+// changes nothing.
 func TestEnsureUserHooks_InstallsScopedCommandsIdempotently(t *testing.T) {
 	home := userCodexHome(t)
 	ag := &CodexAgent{}
@@ -50,6 +51,11 @@ func TestEnsureUserHooks_InstallsScopedCommandsIdempotently(t *testing.T) {
 	for _, h := range managedHooks {
 		assert.Contains(t, content, "entire hooks codex --scope=user/v1 "+h.verb)
 	}
+	var doc struct {
+		Hooks map[string][]MatcherGroup `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(content), &doc))
+	require.NotEmpty(t, doc.Hooks["Stop"])
 
 	install, err = ag.EnsureUserHooks(context.Background(), nil)
 	require.NoError(t, err)
@@ -202,17 +208,4 @@ func TestProjectHooksSupersede_HomeThatIsARepository(t *testing.T) {
 	trustCodexHooks(t, filepath.Join(fakeHome, ".codex"), install.Path)
 
 	assert.False(t, ag.ProjectHooksSupersede(context.Background()))
-}
-
-// The user-level file is valid hooks.json Codex can parse: an object of
-// events, each a list of matcher groups.
-func TestEnsureUserHooks_WritesCodexShapedJSON(t *testing.T) {
-	home := userCodexHome(t)
-	_, err := (&CodexAgent{}).EnsureUserHooks(context.Background(), nil)
-	require.NoError(t, err)
-	var doc struct {
-		Hooks map[string][]MatcherGroup `json:"hooks"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(readUserHooksJSON(t, home)), &doc))
-	require.NotEmpty(t, doc.Hooks["Stop"])
 }

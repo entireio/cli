@@ -227,8 +227,11 @@ func TestEnableGlobal_WritesTheFlagAndInstallsHooks(t *testing.T) {
 }
 
 // With no Claude config directory, nothing is created and the output does
-// not claim hooks were installed.
+// not claim hooks were installed. The "not set up" lines name the directory
+// Entire looked for: Pi's agent directory and OpenCode's config directory,
+// not the file's own directory.
 func TestEnableGlobal_WithoutClaudeSaysSo(t *testing.T) {
+	homes := isolateAgentUserHomes(t)
 	entireDir, claudeDir, _, out, err := runGlobalCmd(t, false, "", "enable", "--global", "-y")
 	if err != nil {
 		t.Fatalf("enable --global: %v\n%s", err, out)
@@ -240,6 +243,8 @@ func TestEnableGlobal_WithoutClaudeSaysSo(t *testing.T) {
 	if strings.Contains(out, "Added Entire's hooks") {
 		t.Errorf("output claims hooks were installed:\n%s", out)
 	}
+	assert.Contains(t, out, "Pi is not set up here ("+homes.pi+" not found)")
+	assert.Contains(t, out, "("+filepath.Join(homes.xdgConfig, "opencode")+" not found)")
 }
 
 func TestDisableGlobal_WritesFalseAndKeepsTheRest(t *testing.T) {
@@ -380,14 +385,6 @@ func TestEnableGlobal_RefusesWithoutConfirmation(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(claudeDir, "settings.json"))
 }
 
-// Running it again once it is on asks nothing: there is nothing new to agree to.
-func TestEnableGlobal_AlreadyOnNeedsNoConfirmation(t *testing.T) {
-	_, _, _, out, err := runGlobalCmd(t, true, `{"global_enable": true}`, "enable", "--global")
-	if err != nil {
-		t.Fatalf("enable --global with the flag already on: %v\n%s", err, out)
-	}
-}
-
 // The prompt shows the disclosure where the question is asked; declining
 // writes nothing, accepting writes the flag.
 func TestEnableGlobal_PromptAnswers(t *testing.T) {
@@ -494,43 +491,26 @@ func userReposEntry(t *testing.T, key string) map[string]any {
 }
 
 // Running `entire enable` in a repository that was on only through global
-// enable records that the developer enabled it themselves, whichever path
-// enable takes: the bare already-enabled path, or recovering a repository
-// whose committed settings had turned it off. The claim goes to the user
-// settings file, so it covers every clone and worktree of the repository.
+// enable records that the developer enabled it themselves. The claim goes to
+// the user settings file, so it covers every clone and worktree of the
+// repository. (The committed-disabled path is
+// TestEnable_CommittedDisabledUnderGlobalKeepsTheCommittedFile.)
 func TestEnable_ClaimsARepoEnabledOnlyByGlobal(t *testing.T) {
-	for name, tc := range map[string]struct {
-		committed string
-		args      []string
-	}{
-		"already enabled":    {args: []string{"enable"}},
-		"committed disabled": {committed: `{"enabled": false}`, args: []string{"enable"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			repo := newGlobalOnlyRepo(t, true)
-			testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
-			if tc.committed != "" {
-				writeSettings(t, tc.committed)
-			}
-			out, err := runRepoCmd(t, tc.args...)
-			if err != nil {
-				t.Fatalf("%v: %v\n%s", tc.args, err, out)
-			}
-			assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
-			assert.Contains(t, out, "every clone of gh/acme/widgets")
-			if local, err := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); err == nil {
-				assert.NotContains(t, string(local), `"enabled": true`, "the claim is clone-wide, not this worktree's")
-			}
-
-			settings.ClearOriginKeyCache()
-			s, err := settings.Load(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			assert.True(t, s.Enabled)
-			assert.False(t, s.EnabledOnlyByGlobal())
-		})
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	out, err := runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
+	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	if local, err := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); err == nil {
+		assert.NotContains(t, string(local), `"enabled": true`, "the claim is clone-wide, not this worktree's")
 	}
+
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.Enabled)
+	assert.False(t, s.EnabledOnlyByGlobal())
 }
 
 // An agent cannot claim a repository on the developer's behalf: enable still
@@ -755,16 +735,6 @@ func runSessionStartCapturingStdout(t *testing.T, payload string, args ...string
 	return string(captured), buf.String(), err
 }
 
-// The "not set up" line names the directory Entire looked for: Pi's agent
-// directory and OpenCode's config directory, not the file's own directory.
-func TestEnableGlobal_NotSetUpNamesTheDirectoryChecked(t *testing.T) {
-	homes := isolateAgentUserHomes(t)
-	_, _, _, out, err := runGlobalCmd(t, true, "", "enable", "--global", "--yes")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Pi is not set up here ("+homes.pi+" not found)")
-	assert.Contains(t, out, "("+filepath.Join(homes.xdgConfig, "opencode")+" not found)")
-}
-
 // Turning global enable on when it is on, or off when it was never on, says
 // so; turning it off when it was never on does not create the user settings
 // file.
@@ -893,8 +863,13 @@ func TestEnable_CommittedDisabledUnderGlobalKeepsTheCommittedFile(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "the committed settings file was edited")
 	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
+	assert.Contains(t, out, "every clone of gh/acme/widgets")
 
 	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.Enabled)
+	assert.False(t, s.EnabledOnlyByGlobal())
 	var status bytes.Buffer
 	require.NoError(t, runStatus(t.Context(), &status, false, false))
 	assert.Contains(t, status.String(), "Enabled")

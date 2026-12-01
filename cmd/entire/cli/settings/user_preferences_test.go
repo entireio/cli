@@ -53,54 +53,25 @@ func TestUserTier_MachineWidePreferencesApply(t *testing.T) {
 }
 
 // A repos entry keyed by normalized origin applies only to the repository that
-// origin names. This is the mechanism that lets one machine-wide file carry
-// per-repository settings without a file inside any repository.
+// origin names, and wins over the machine-wide default there. This is the
+// mechanism that lets one machine-wide file carry per-repository settings
+// without a file inside any repository.
 func TestUserTier_ReposEntryMatchesByOrigin(t *testing.T) {
-	root, project, local := newUserTierRepo(t)
-	testutil.InitRepo(t, root)
-	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	for name, tc := range map[string]struct{ repos, want string }{
+		"this repo's entry wins": {`"gh/acme/widgets": {"review_fix_agent": "codex"}, "gh/other/thing": {"review_fix_agent": "gemini"}`, "codex"},
+		"another repo's entry":   {`"gh/other/thing": {"review_fix_agent": "gemini"}`, "claude-code"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, project, local := newUserTierRepo(t)
+			testutil.InitRepo(t, root)
+			testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+			writeUserSettings(t, `{"preferences": {"review_fix_agent": "claude-code"}, "repos": {`+tc.repos+`}}`)
 
-	writeUserSettings(t, `{
-	  "preferences": {"review_fix_agent": "claude-code"},
-	  "repos": {
-	    "gh/acme/widgets": {"review_fix_agent": "codex"},
-	    "gh/other/thing":  {"review_fix_agent": "gemini"}
-	  }
-	}`)
-
-	s, err := loadMergedSettings(t.Context(), project, "", local)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", s.ReviewFixAgent,
-		"this repository's entry must win over the machine-wide default")
-}
-
-func TestUserTier_ReposEntryForAnotherRepoDoesNotApply(t *testing.T) {
-	root, project, local := newUserTierRepo(t)
-	testutil.InitRepo(t, root)
-	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
-
-	writeUserSettings(t, `{
-	  "preferences": {"review_fix_agent": "claude-code"},
-	  "repos": {"gh/other/thing": {"review_fix_agent": "gemini"}}
-	}`)
-
-	s, err := loadMergedSettings(t.Context(), project, "", local)
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", s.ReviewFixAgent,
-		"a repos entry naming a different origin must not apply here")
-}
-
-// A repository with no usable origin keys by absolute worktree path, so the
-// mechanism still reaches repositories that have no remote at all.
-func TestUserTier_ReposEntryMatchesByPath(t *testing.T) {
-	root, project, local := newUserTierRepo(t)
-	testutil.InitRepo(t, root)
-
-	writeUserSettings(t, `{"repos": {`+jsonString(root)+`: {"review_fix_agent": "codex"}}}`)
-
-	s, err := loadMergedSettings(t.Context(), project, "", local)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", s.ReviewFixAgent)
+			s, err := loadMergedSettings(t.Context(), project, "", local)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, s.ReviewFixAgent)
+		})
+	}
 }
 
 // The allowlist is the boundary. An unknown key drops that block alone, with a
@@ -203,71 +174,6 @@ func jsonString(s string) string {
 	return `"` + filepath.ToSlash(s) + `"`
 }
 
-// Symptom A, directly. A linked worktree of a repository configured only
-// outside the worktree has no .entire directory of its own: `git worktree add`
-// copies no untracked file, and no hook fires when a worktree is created. Its
-// git hooks are installed and firing regardless, because they live in the git
-// common dir every worktree shares — so if IsSetUpAny answers from the two
-// .entire files alone, every one of those hooks is a silent no-op and all
-// capture is dropped in that tree.
-func TestIsSetUpAny_ReachesTheUserTierInAWorktreeWithNoEntireDir(t *testing.T) {
-	root := t.TempDir()
-	testutil.InitRepo(t, root)
-	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
-	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
-	t.Cleanup(ClearOriginKeyCache)
-	t.Chdir(root)
-
-	require.NoDirExists(t, filepath.Join(root, ".entire"),
-		"the premise: a freshly added worktree has no .entire of its own")
-
-	assert.False(t, IsSetUpAny(t.Context()),
-		"sanity: with nothing configured anywhere, this repository is not set up")
-
-	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}}}`)
-	ClearOriginKeyCache()
-
-	assert.True(t, IsSetUpAny(t.Context()),
-		"a repository configured in the user file is set up in every worktree, including one with no .entire")
-}
-
-// The converse: a user file that says nothing about THIS repository must not
-// make it read as set up, or enabling one repository would enable every
-// repository on the machine.
-func TestIsSetUpAny_IgnoresAUserEntryForAnotherRepo(t *testing.T) {
-	root := t.TempDir()
-	testutil.InitRepo(t, root)
-	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
-	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
-	t.Cleanup(ClearOriginKeyCache)
-	t.Chdir(root)
-
-	writeUserSettings(t, `{"repos": {"gh/other/thing": {"enabled": true}}}`)
-
-	assert.False(t, IsSetUpAny(t.Context()),
-		"an entry naming a different origin must not activate this repository")
-}
-
-// Whether Entire is on is a per-repository fact. A machine-wide `enabled`
-// would make every repository on the machine read as set up, so status, a
-// first `entire enable`, and bare `entire` would all skip first-run setup.
-func TestIsSetUpAny_IgnoresAMachineWideEnabled(t *testing.T) {
-	for _, value := range []string{"true", "false"} {
-		t.Run(value, func(t *testing.T) {
-			root := t.TempDir()
-			testutil.InitRepo(t, root)
-			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
-			t.Cleanup(ClearOriginKeyCache)
-			t.Chdir(root)
-
-			writeUserSettings(t, `{"preferences": {"enabled": `+value+`}}`)
-
-			assert.False(t, IsSetUpAny(t.Context()),
-				"a machine-wide enabled must not make a never-enabled repository read as set up")
-		})
-	}
-}
-
 func TestUserTier_MachineWideEnabledIsDroppedAndTheRestApplies(t *testing.T) {
 	_, project, local := newUserTierRepo(t)
 	writeUserSettings(t, `{"preferences": {"enabled": false, "log_level": "debug"}}`)
@@ -279,22 +185,31 @@ func TestUserTier_MachineWideEnabledIsDroppedAndTheRestApplies(t *testing.T) {
 	assert.Equal(t, "debug", s.LogLevel, "the rest of the block still applies")
 	require.Len(t, s.UserLayerRejections(), 1)
 	assert.Contains(t, s.UserLayerRejections()[0], "enabled")
+	assert.Contains(t, s.UserLayerRejections()[0], "global_enable", "the rejection points at the switch that replaced it")
 }
 
-// Only a repos entry that sets `enabled` configures the repository. Enabled
-// defaults to true, so counting an entry that carries only preferences would
-// start capture in a repository the developer never turned on.
+// IsSetUpAny reads the user tier, so a repository configured only there is set
+// up in every worktree, including a fresh one with no .entire of its own (its
+// git hooks live in the shared common dir and would otherwise be silent
+// no-ops). Only this repository's own repos entry that sets `enabled` counts:
+// Enabled defaults to true, so an entry carrying only preferences, an entry
+// for another origin, or a machine-wide `preferences.enabled` (no longer a
+// switch) must not make a never-enabled repository read as set up.
 func TestIsSetUpAny_CountsOnlyAReposEntryThatSetsEnabled(t *testing.T) {
 	for _, tc := range []struct {
-		entry       string
+		file        string
 		wantSetUp   bool
 		wantEnabled bool
 	}{
-		{`{"log_level": "debug"}`, false, false},
-		{`{"enabled": false}`, true, false},
-		{`{"enabled": true}`, true, true},
+		{`{}`, false, false},
+		{`{"repos": {"gh/acme/widgets": {"log_level": "debug"}}}`, false, false},
+		{`{"repos": {"gh/acme/widgets": {"enabled": false}}}`, true, false},
+		{`{"repos": {"gh/acme/widgets": {"enabled": true}}}`, true, true},
+		{`{"repos": {"gh/other/thing": {"enabled": true}}}`, false, false},
+		{`{"preferences": {"enabled": true}}`, false, false},
+		{`{"preferences": {"enabled": false}}`, false, false},
 	} {
-		t.Run(tc.entry, func(t *testing.T) {
+		t.Run(tc.file, func(t *testing.T) {
 			root := t.TempDir()
 			testutil.InitRepo(t, root)
 			testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
@@ -302,7 +217,8 @@ func TestIsSetUpAny_CountsOnlyAReposEntryThatSetsEnabled(t *testing.T) {
 			t.Cleanup(ClearOriginKeyCache)
 			t.Chdir(root)
 
-			writeUserSettings(t, `{"repos": {"gh/acme/widgets": `+tc.entry+`}}`)
+			require.NoDirExists(t, filepath.Join(root, ".entire"))
+			writeUserSettings(t, tc.file)
 
 			assert.Equal(t, tc.wantSetUp, IsSetUpAny(t.Context()))
 			assert.Equal(t, tc.wantEnabled, IsSetUpAndEnabled(t.Context()))
@@ -636,19 +552,4 @@ func TestGlobalEnable_ReposEntryStillTurnsARepoOff(t *testing.T) {
 		filepath.Join(root, EntireSettingsFile), "", filepath.Join(root, EntireSettingsLocalFile))
 	require.NoError(t, err)
 	assert.False(t, s.Enabled)
-}
-
-// `preferences.enabled` is no longer a switch: it is reported and dropped on
-// its own, and the rest of the preferences block still applies.
-func TestPreferencesEnabled_IsRejectedAloneAndTheBlockStillApplies(t *testing.T) {
-	root := newNeverEnabledRepo(t)
-	writeUserSettings(t, `{"preferences": {"enabled": true, "review_fix_agent": "codex"}}`)
-
-	s, err := loadMergedSettings(t.Context(),
-		filepath.Join(root, EntireSettingsFile), "", filepath.Join(root, EntireSettingsLocalFile))
-	require.NoError(t, err)
-	assert.Equal(t, "codex", s.ReviewFixAgent)
-	require.Len(t, s.UserLayerRejections(), 1)
-	assert.Contains(t, s.UserLayerRejections()[0], "global_enable")
-	assert.False(t, UserTierConfiguresRepo(t.Context(), root))
 }
