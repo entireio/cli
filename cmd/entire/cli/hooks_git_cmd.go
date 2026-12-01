@@ -109,7 +109,7 @@ func newHooksGitCmd() *cobra.Command {
 				gitHooksDisabled = true
 				return
 			}
-			ensureHookGitignore(ctx)
+			ensureGitHookGitignore(ctx)
 			// Discover external agent plugins so GetByAgentType works correctly
 			// during condensation (e.g. post-commit). Without this, external agents
 			// registered in the hook phase cannot be resolved here, causing token

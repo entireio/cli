@@ -165,16 +165,27 @@ type codexRawMatcherGroup struct {
 // Unknown approval state, a missing record, a stale hash, or a definition the
 // hash cannot reproduce all report false.
 func entireHooksApprovedAsDeclared(hooksPath string, document *hooksDocument) bool {
+	inspection, found := inspectEntireHookApprovals(hooksPath, document)
+	return inspection.Known && found && len(inspection.Gaps) == 0
+}
+
+// inspectEntireHookApprovals compares each Entire handler in the hooks file
+// at hooksPath with the trusted_hash Codex recorded for it, and lists (once
+// each, in managed-hook order) the trust labels with a handler whose current
+// definition is not approved. Known is false when Codex's approval records
+// cannot be read; found reports whether the document has any Entire handler.
+// A document that cannot be parsed reports every declared label as a gap.
+func inspectEntireHookApprovals(hooksPath string, document *hooksDocument) (inspection HookTrustInspection, found bool) {
 	configPath := codexConfigPath()
 	if configPath == "" {
-		return false
+		return inspection, false
 	}
 	records, ok := readCodexTrustRecords(configPath)
 	if !ok {
-		return false
+		return inspection, false
 	}
+	inspection.Known = true
 	approved := approvedHashesForFile(records, hooksPath)
-	found := false
 	for _, h := range managedHooks {
 		data, present := document.rawHooks[h.event]
 		if !present {
@@ -182,8 +193,10 @@ func entireHooksApprovedAsDeclared(hooksPath string, document *hooksDocument) bo
 		}
 		var groups []codexRawMatcherGroup
 		if json.Unmarshal(data, &groups) != nil {
-			return false
+			inspection.Gaps = append(inspection.Gaps, h.label)
+			continue
 		}
+		gap := false
 		for gi, group := range groups {
 			for hi, raw := range group.Hooks {
 				var entry HookEntry
@@ -193,12 +206,15 @@ func entireHooksApprovedAsDeclared(hooksPath string, document *hooksDocument) bo
 				found = true
 				want, ok := codexHookDeclarationHash(h.event, h.label, group.Matcher, raw)
 				if !ok || approved[fmt.Sprintf("%s:%d:%d", h.label, gi, hi)] != want {
-					return false
+					gap = true
 				}
 			}
 		}
+		if gap {
+			inspection.Gaps = append(inspection.Gaps, h.label)
+		}
 	}
-	return found
+	return inspection, found
 }
 
 // approvedHashesForFile narrows Codex's approval records to the hooks file at

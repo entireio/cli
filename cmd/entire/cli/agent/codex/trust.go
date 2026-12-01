@@ -13,8 +13,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 )
 
-// HookTrustInspection is a structural view of Codex's local approval records.
-// It never computes or copies trusted hashes.
+// HookTrustInspection summarizes Codex's local approval records for the
+// declared hook labels: Gaps are labels without a matching approval, and
+// Known is false when the records could not be read.
 type HookTrustInspection struct {
 	Declared []string
 	Gaps     []string

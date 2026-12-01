@@ -98,21 +98,27 @@ func (c *CodexAgent) InspectUserHooks(ctx context.Context) agent.UserHookReport 
 	if err != nil {
 		return agent.UserHookReport{State: agent.UserHooksUnavailable, Err: err}
 	}
-	var installed []string
+	var document *hooksDocument
 	file.Version = func(data []byte) int {
-		document, err := decodeHooksDocument(file.Path, data)
+		decoded, err := decodeHooksDocument(file.Path, data)
 		if err != nil {
 			return 0
 		}
-		var version int
-		installed, version = userHookLabelsAndVersion(document)
+		document = decoded
+		_, version := userHookLabelsAndVersion(decoded)
 		return version
 	}
 	report := file.Inspect()
 	if report.State != agent.UserHooksCurrent && report.State != agent.UserHooksOutdated {
 		return report
 	}
-	trust := inspectHookTrustForDeclared(file.Path, installed)
+	if document == nil {
+		return report
+	}
+	// Compare trusted hashes, not just record presence: Codex stops running a
+	// hook whose definition changed since approval (an upgrade's new version
+	// stamp does that), so a stale record is still an approval gap.
+	trust, _ := inspectEntireHookApprovals(file.Path, document)
 	switch {
 	case !trust.Known:
 		report.Notes = append(report.Notes, "Codex runs these hooks only after you approve them: open /hooks in Codex.")

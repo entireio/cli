@@ -79,11 +79,17 @@ func uncoveredAgentsAdvice(uncovered []string) string {
 }
 
 // writeGlobalEnableCoverage tells `entire enable --global` which agents it
-// covers and names any detected in this repository that it does not.
+// covers and names any detected in this repository that it does not, under
+// the same gate as `entire status`: only where the repository is on through
+// global enable alone.
 func writeGlobalEnableCoverage(ctx context.Context, w io.Writer) {
 	fmt.Fprintf(w, "Global enable records %s. Other agents need 'entire enable --agent <name>' in each repository.\n",
 		strings.Join(userHookAgentDisplayNames(), ", "))
-	if uncovered := uncoveredDetectedAgents(ctx); len(uncovered) > 0 {
+	s, err := LoadEntireSettings(ctx)
+	if err != nil {
+		return
+	}
+	if uncovered := statusUncoveredAgents(ctx, s); len(uncovered) > 0 {
 		fmt.Fprintln(w, uncoveredAgentsAdvice(uncovered))
 	}
 }

@@ -23,7 +23,8 @@ func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) (str
 
 // setRepoFlag sets field on EVERY `repos` entry that names this repository —
 // several can (an origin with two URLs, an origin and a path), and leaving one
-// at the old value would keep it in force through key order. With no matching
+// at the old value could keep it in force: repoMatches applies the most
+// specific entry (this worktree's path, then a sibling path, then origin). With no matching
 // entry it creates one under the first origin key, or the main worktree's path
 // when the repository has no usable origin. Sibling keys of each entry are
 // kept as written; entries for other repositories are not decoded at all.

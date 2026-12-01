@@ -13,6 +13,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -107,6 +108,21 @@ func ensureHookGitignore(ctx context.Context) {
 // verbs pass false because each verb's OWN PersistentPreRun already did it — not
 // an inherited one: the shared per-agent command deliberately defines no hook, so
 // anything else attached to it (Antigravity's title-tee) is not stamped either.
+// ensureGitHookGitignore is ensureHookGitignore for git hooks, which run on
+// every commit and rebase step: it only creates a missing .entire/.gitignore
+// and never tops up an existing one, so a repository that commits an older
+// copy is not left with a modified tracked file (or a rebase stopped on it)
+// by each commit. Agent hooks still add missing entries.
+func ensureGitHookGitignore(ctx context.Context) {
+	if root, err := entiredir.OpenForRead(ctx); err == nil {
+		_, statErr := root.Lstat(entiredir.MustName(".entire/.gitignore"))
+		if statErr == nil {
+			return
+		}
+	}
+	ensureHookGitignore(ctx)
+}
+
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
 	// Skip silently if not in a git repository - hooks shouldn't prevent the agent from working
 	if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {

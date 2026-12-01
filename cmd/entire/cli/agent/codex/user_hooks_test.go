@@ -209,3 +209,25 @@ func TestProjectHooksSupersede_HomeThatIsARepository(t *testing.T) {
 
 	assert.False(t, ag.ProjectHooksSupersede(context.Background()))
 }
+
+// An approval record whose trusted_hash no longer matches the hook definition
+// (an upgrade rewrote the command) is a gap: Codex stops running that hook.
+func TestInspectUserHooks_StaleApprovalIsAGap(t *testing.T) {
+	home := userCodexHome(t)
+	ag := &CodexAgent{}
+	ctx := context.Background()
+	install, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+	trustCodexHooks(t, home, install.Path)
+	assert.Empty(t, ag.InspectUserHooks(ctx).Notes, "every hook approved as declared")
+
+	data, err := os.ReadFile(install.Path)
+	require.NoError(t, err)
+	changed := strings.Replace(string(data), " stop", " stop ", 1)
+	require.NotEqual(t, string(data), changed)
+	require.NoError(t, os.WriteFile(install.Path, []byte(changed), 0o600))
+
+	notes := ag.InspectUserHooks(ctx).Notes
+	require.Len(t, notes, 1)
+	assert.Contains(t, notes[0], "1 of these Codex hooks await approval")
+}
