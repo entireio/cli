@@ -222,8 +222,14 @@ func StoredRef(
 	listed map[plumbing.ReferenceName]plumbing.Hash,
 	ref plumbing.ReferenceName,
 ) (name plumbing.ReferenceName, tip plumbing.Hash, err error) {
-	tip, err = lookupRefTip(repo, listed, ref)
 	other, hasOther := OtherShardSpelling(ref)
+	if hasOther && listsBoth(listed, ref, other) && foldsCase(repo) {
+		// A listing names a loose ref and a packed entry under the other
+		// spelling separately, but git resolves both names to the loose ref
+		// and checks updates against it. Lookups by name read it the same way.
+		listed = nil
+	}
+	tip, err = lookupRefTip(repo, listed, ref)
 	if !hasOther || (err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound)) {
 		return ref, tip, err
 	}
@@ -327,6 +333,12 @@ func lookupRefTip(repo *git.Repository, listed map[plumbing.ReferenceName]plumbi
 		return plumbing.ZeroHash, err //nolint:wrapcheck // callers branch on plumbing.ErrReferenceNotFound
 	}
 	return r.Hash(), nil
+}
+
+func listsBoth(listed map[plumbing.ReferenceName]plumbing.Hash, ref, other plumbing.ReferenceName) bool {
+	_, hasRef := listed[ref]
+	_, hasOther := listed[other]
+	return hasRef && hasOther
 }
 
 // SpellingTips is each distinct tip of the refs ref's checkpoint holds, under

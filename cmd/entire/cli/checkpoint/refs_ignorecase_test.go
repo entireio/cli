@@ -192,10 +192,14 @@ func TestStoredRef_CaseInsensitiveRepoUsesTheLaterVersion(t *testing.T) {
 
 // On a case-insensitive disk a loose ref answers a lookup under either
 // spelling, so a packed entry under the other spelling is never read by name,
-// even when it is the later version. StoredRef resolves what git resolves:
-// git compares and swaps a ref update against the loose ref, so picking the
-// hidden packed entry would make every write to the checkpoint conflict.
-func TestStoredRef_LooseRefHidesAPackedLaterVersion(t *testing.T) {
+// even when it is the later version. StoredRef resolves what git resolves,
+// with or without a listing of the refs: git compares and swaps a ref update
+// against the loose ref, so picking the hidden packed entry would make every
+// write to the checkpoint conflict.
+//
+// Named for the Windows CI job, which runs on a case-insensitive disk; on a
+// case-sensitive one the loose ref hides nothing and the test skips.
+func TestStoredRef_LooseRefHidesAPackedLaterVersionOnWindowsAndMacOS(t *testing.T) {
 	t.Parallel()
 	dir, earlier, later := shardSpellingRepo(t, "true")
 	canonical := mustRefName(t, foldableULID)
@@ -213,12 +217,26 @@ func TestStoredRef_LooseRefHidesAPackedLaterVersion(t *testing.T) {
 	repo, err := git.PlainOpen(dir)
 	require.NoError(t, err)
 
-	for _, asked := range []plumbing.ReferenceName{canonical, folded} {
-		name, tip, err := StoredRef(repo, nil, asked)
-		require.NoError(t, err)
+	// A listing names the loose ref and the packed entry it hides separately.
+	refs, err := repo.References()
+	require.NoError(t, err)
+	walked := map[plumbing.ReferenceName]plumbing.Hash{}
+	require.NoError(t, refs.ForEach(func(ref *plumbing.Reference) error {
+		if strings.HasPrefix(ref.Name().String(), CheckpointRefPrefix) {
+			walked[ref.Name()] = ref.Hash()
+		}
+		return nil
+	}))
+	require.Len(t, walked, 2, "precondition: the listing holds both spellings")
 
-		assert.Equal(t, asked, name)
-		assert.Equal(t, plumbing.NewHash(earlier), tip, "asked as %s", asked)
+	for _, listing := range []map[plumbing.ReferenceName]plumbing.Hash{nil, walked} {
+		for _, asked := range []plumbing.ReferenceName{canonical, folded} {
+			name, tip, err := StoredRef(repo, listing, asked)
+			require.NoError(t, err)
+
+			assert.Equal(t, asked, name, "listed %t", listing != nil)
+			assert.Equal(t, plumbing.NewHash(earlier), tip, "asked as %s, listed %t", asked, listing != nil)
+		}
 	}
 
 	// Normalizing lists refs with git, so it sees the packed entry and keeps the
