@@ -70,6 +70,10 @@ func TestDetectPII_MarkdownUnderscoreEmphasis(t *testing.T) {
 		{"US address", "_123 Main St_", "_[REDACTED_ADDRESS]_"},
 		{"US address in strong emphasis", "__123 Main Street__", "__[REDACTED_ADDRESS]__"},
 		{"US address and city", "_123 Main St, Springfield_", "_[REDACTED_ADDRESS], Springfield_"},
+		{"French street line", "_12 rue de la Paix_", "_[REDACTED_ADDRESS]_"},
+		{"Italian street line in strong emphasis", "__Via Roma 12__", "__[REDACTED_ADDRESS]__"},
+		{"German street line", "_Hauptstraße 12_", "_[REDACTED_ADDRESS]_"},
+		{"Spanish street line after a label", "address: _Calle Mayor 5_", "address: _[REDACTED_ADDRESS]_"},
 		{"emphasis inside bold", "**_10.0.0.5_**", "**_[REDACTED_IP]_**"},
 		{"two values on a line", "_10.0.0.5_ and _jane.doe@example.com_", "_[REDACTED_IP]_ and _[REDACTED_EMAIL]_"},
 		{"after an escape left in the text", `ok\n_10.0.0.5_`, `ok\n_[REDACTED_IP]_`},
@@ -90,6 +94,8 @@ func TestDetectPII_MarkdownUnderscoreEmphasis(t *testing.T) {
 		{"IPv4 inside an identifier", "a_10.0.0.5_b"},
 		{"phone after an identifier", "id_555-123-4567"},
 		{"US address after an identifier", "file_123 Main St"},
+		{"European street line after an identifier", "file_Hauptstraße 12"},
+		{"European street line before an identifier", "Via Roma 12_old"},
 		{"opening run without a closing one", "_10.0.0.5 is a version_tag"},
 	}
 	for _, tt := range kept {

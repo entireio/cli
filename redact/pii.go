@@ -202,6 +202,11 @@ var builtinPIIPatterns = []builtinPIIPattern{
 	{PIIPhone, labelPhone, phoneRegex, nil},
 	{PIIPhone, labelPhone, intlPhoneRegex, redactableIntlPhone},
 	{PIIAddress, labelAddress, addressRegex, nil},
+	{PIIAddress, labelAddress, italianAddressRegex, nil},
+	{PIIAddress, labelAddress, spanishAddressRegex, nil},
+	{PIIAddress, labelAddress, spanishSlashAddressRegex, nil},
+	{PIIAddress, labelAddress, frenchAddressRegex, nil},
+	{PIIAddress, labelAddress, germanAddressRegex, nil},
 	{PIIIP, labelIP, ipv4CandidateRegex, redactableIP},
 	{PIIIP, labelIP, ipv6CandidateRegex, redactableIP},
 }
@@ -227,14 +232,11 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 		if p.builtin {
 			text = plain
 		}
-		// Most strings hold no address-shaped text; a byte scan rules that
-		// out before running the IP regexes over the whole string.
-		if (p.regex == ipv4CandidateRegex && !mayContainIPv4(text)) ||
-			(p.regex == ipv6CandidateRegex && !mayContainIPv6(text)) {
+		if !mayMatchPII(p.regex, text) {
 			continue
 		}
 		builtinIP := p.regex == ipv4CandidateRegex || p.regex == ipv6CandidateRegex
-		for _, loc := range p.regex.FindAllStringIndex(text, -1) {
+		for _, loc := range piiMatches(p.regex, text) {
 			// Skip allowlisted email addresses (noreply, bot accounts, etc.)
 			// and the git login of a remote.
 			if p.label == labelEmail && (isAllowlistedEmail(text[loc[0]:loc[1]]) || isGitSSHUser(text, loc[0], loc[1])) {
@@ -313,6 +315,33 @@ func dropNestedPIIRegions(regions []taggedRegion) []taggedRegion {
 type labelEnd struct {
 	label string
 	end   int
+}
+
+// piiMatches returns the [start, end) pairs of re's matches in s. The
+// built-in European address patterns match a left edge before each street
+// line and check its right end in code, so they go through
+// europeanAddressMatches. By regex, not label, so a custom pattern named
+// "address" is left as written.
+func piiMatches(re *regexp.Regexp, s string) [][]int {
+	if isEuropeanAddressRegex(re) {
+		return europeanAddressMatches(re, s)
+	}
+	return re.FindAllStringIndex(s, -1)
+}
+
+// mayMatchPII reports whether re can match s. Most strings hold no
+// address-shaped text; a byte scan rules that out before running the IP and
+// European address regexes over the whole string.
+func mayMatchPII(re *regexp.Regexp, s string) bool {
+	switch {
+	case re == ipv4CandidateRegex:
+		return mayContainIPv4(s)
+	case re == ipv6CandidateRegex:
+		return mayContainIPv6(s)
+	case isEuropeanAddressRegex(re):
+		return mayContainEuropeanAddress(re, s)
+	}
+	return true
 }
 
 // compilePIIPatterns builds the pattern list from config.
