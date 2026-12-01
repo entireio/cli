@@ -221,8 +221,14 @@ func StoredRef(
 	listed map[plumbing.ReferenceName]plumbing.Hash,
 	ref plumbing.ReferenceName,
 ) (name plumbing.ReferenceName, tip plumbing.Hash, err error) {
-	tip, err = lookupRefTip(repo, listed, ref)
 	other, hasOther := OtherShardSpelling(ref)
+	if hasOther && isListed(listed, ref) && isListed(listed, other) && foldsCase(repo) {
+		// A listing names a loose ref and a packed entry under the other
+		// spelling separately, but git resolves both names to the loose ref
+		// and checks updates against it. Lookups by name read it the same way.
+		listed = nil
+	}
+	tip, err = lookupRefTip(repo, listed, ref)
 	if !hasOther || (err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound)) {
 		return ref, tip, err
 	}
@@ -329,14 +335,16 @@ func lookupRefTip(repo *git.Repository, listed map[plumbing.ReferenceName]plumbi
 }
 
 // SpellingTips maps each distinct tip of the refs ref's checkpoint holds, under
-// either spelling of its shard, to the spelling that holds it, read the way
-// StoredRef reads them. StoredRef picks one; a checkpoint whose two refs
-// diverged holds a version under each, so a caller that must account for every
-// version uses this instead. Unlike StoredRef it reads both names whatever
-// core.ignorecase says. A name that does not resolve contributes nothing. A
-// tip both names resolve to is reported under the listed name when only one
-// is listed, since on a case-insensitive filesystem a lookup of the unlisted
-// name opens the listed one's loose file; otherwise under ref.
+// either spelling of its shard, to the spelling that holds it. StoredRef picks
+// one; a checkpoint whose two refs diverged holds a version under each, so a
+// caller that must account for every version uses this instead. Unlike
+// StoredRef it reads both names whatever core.ignorecase says, and it keeps a
+// listing that holds both spellings: a packed entry hidden behind a loose ref
+// is still a version, even though git resolves the loose ref. A name that does
+// not resolve contributes nothing. A tip both names resolve to is reported
+// under the listed name when only one is listed, since on a case-insensitive
+// filesystem a lookup of the unlisted name opens the listed one's loose file;
+// otherwise under ref.
 func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) map[plumbing.Hash]plumbing.ReferenceName {
 	names := []plumbing.ReferenceName{ref}
 	if other, ok := OtherShardSpelling(ref); ok {
