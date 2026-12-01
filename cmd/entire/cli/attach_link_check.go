@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
-	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
@@ -36,6 +36,7 @@ type attachLinkChecker func(ctx context.Context, remote, sha string) (string, er
 func readAttachPolicies(ctx, logCtx context.Context, plan attachLinkPlan, opts attachOptions) attachLinkPlan {
 	plan.heldForManualPush, plan.policyErr = strategy.CheckpointsHeldForManualPush(ctx)
 	plan.linkReason = askAttachLinkCheck(logCtx, opts.linkCheck, plan)
+	plan.asksConfirmation = !opts.Force && interactive.CanPromptInteractively()
 	return plan
 }
 
@@ -73,16 +74,18 @@ func entireAttachLinkCheck(ctx context.Context, remote, sha string) (string, err
 	if forge == "" || owner == "" || repo == "" {
 		return "", errors.New("remote is not an Entire repository")
 	}
-	placement, err := resolveForgeRepoCellPlacement(ctx, forge, owner, repo)
+	client, repoID, err := newTrailRepoClientOpener(false)(ctx, forge, owner, repo)
 	if err != nil {
 		return "", err
 	}
-	client, err := auth.NewEntireAPICellClient(ctx, false, placement.Target)
-	if err != nil {
-		return "", err //nolint:wrapcheck // already user-facing; attach only logs it
-	}
+	return requestAttachLinkCheck(ctx, client, repoID, sha)
+}
+
+// requestAttachLinkCheck asks one cell's link-check route about sha in repoID
+// and returns its reason.
+func requestAttachLinkCheck(ctx context.Context, client *api.Client, repoID, sha string) (string, error) {
 	path := fmt.Sprintf("/api/v1/repos/%s/commits/%s/link-check",
-		url.PathEscape(placement.RepoID), url.PathEscape(strings.ToLower(sha)))
+		url.PathEscape(repoID), url.PathEscape(strings.ToLower(sha)))
 	resp, err := client.Get(ctx, path)
 	if err != nil {
 		return "", fmt.Errorf("link check: %w", err)

@@ -596,7 +596,11 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 			lines = append(lines, fmt.Sprintf("The commit was authored by %s. A recorded link counts only when the commit's author attaches it.", target.Author.Email))
 		}
 		if plan.linkReason == linkCheckNotAuthor {
-			lines = append(lines, fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account. Answer No to leave everything unchanged.", describeCommit(target)))
+			line := fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account.", describeCommit(target))
+			if plan.asksConfirmation {
+				line += " Answer No to leave everything unchanged."
+			}
+			lines = append(lines, line)
 		}
 	default:
 		lines = append(lines, rewriteWarning(ctx, plan.rewrite, plan.checkedRemotes)...)
@@ -710,6 +714,9 @@ type attachLinkPlan struct {
 	// would count, read once before the confirmation; "" when it wasn't asked or
 	// couldn't answer.
 	linkReason string
+	// asksConfirmation is whether attach will ask before acting (no --force, a
+	// terminal to ask on), so the warning can tell the user how to back out.
+	asksConfirmation bool
 }
 
 // planAttachLink resolves the target (HEAD unless --commit names another) and

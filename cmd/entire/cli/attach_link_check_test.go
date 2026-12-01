@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
@@ -42,6 +45,72 @@ func TestAttachLinkCheck_WarnsWhenEntireWontLink(t *testing.T) {
 	}
 	if !strings.Contains(out, linkWontCount) {
 		t.Errorf("expected the won't-link warning, got:\n%s", out)
+	}
+	// --force asks nothing, so there is no "No" to answer.
+	if strings.Contains(out, "Answer No") {
+		t.Errorf("warning offers a question --force never asks:\n%s", out)
+	}
+}
+
+// Only a confirmation that is actually asked gets the advice to decline it.
+func TestAttachWarning_AnswerNoOnlyWhenAsked(t *testing.T) {
+	setupAttachTestRepo(t)
+	head := commitAt(t, "work.txt")
+	for _, asks := range []bool{true, false} {
+		plan := attachLinkPlan{target: head, mode: attachRecordLink, remote: "origin", holder: "origin",
+			linkReason: linkCheckNotAuthor, asksConfirmation: asks}
+		text := strings.Join(attachWarning(context.Background(), plan, "s1", "", false, attachTranscriptWindow{}), "\n")
+		if !strings.Contains(text, linkWontCount) {
+			t.Fatalf("asks=%v: won't-link line missing:\n%s", asks, text)
+		}
+		if got := strings.Contains(text, "Answer No"); got != asks {
+			t.Errorf("asks=%v: \"Answer No\" present = %v:\n%s", asks, got, text)
+		}
+	}
+}
+
+// The request the command sends, and how each answer reads, against a server
+// shaped like entire-api's link-check route.
+func TestRequestAttachLinkCheck(t *testing.T) {
+	t.Parallel()
+	const repoID = "01JREPO0000000000000000000"
+	sha := strings.Repeat("A", 40)
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantReason string
+		wantErr    bool
+	}{
+		{name: "not author", status: http.StatusOK, body: `{"links":false,"reason":"not_author"}`, wantReason: linkCheckNotAuthor},
+		{name: "links", status: http.StatusOK, body: `{"links":true,"reason":"links"}`, wantReason: "links"},
+		{name: "older server without the route", status: http.StatusNotFound, body: `{"error":"Not Found"}`, wantErr: true},
+		{name: "author lookup unavailable", status: http.StatusServiceUnavailable, body: `{"error":"Service Unavailable"}`, wantErr: true},
+		{name: "unreadable body", status: http.StatusOK, body: `not json`, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Errorf("write response: %v", err)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			reason, err := requestAttachLinkCheck(t.Context(), api.NewClientWithBaseURL("test-token", srv.URL), repoID, sha)
+
+			if want := "/api/v1/repos/" + repoID + "/commits/" + strings.ToLower(sha) + "/link-check"; gotPath != want {
+				t.Errorf("path = %q, want %q", gotPath, want)
+			}
+			if (err != nil) != tc.wantErr || reason != tc.wantReason {
+				t.Errorf("= %q, %v; want %q, error=%v", reason, err, tc.wantReason, tc.wantErr)
+			}
+		})
 	}
 }
 
