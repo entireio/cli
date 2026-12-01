@@ -1121,12 +1121,14 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	var ref, local string
 	for _, candidate := range checkpointStorageRefsFor(cfg, checkpointID) {
 		if isCheckpointRef(candidate) {
-			tip, found, tipErr := localCheckpointRefTip(ctx, candidate)
+			// A case-insensitive clone stores the ref under its lowercase shard,
+			// which the canonical name stops resolving to once git packs it.
+			tip, found, tipErr := strategy.CheckpointRefTip(ctx, checkpointID)
 			if tipErr != nil {
-				return tipErr
+				return tipErr //nolint:wrapcheck // already names the ref
 			}
 			if found {
-				ref, local = candidate, tip
+				ref, local = candidate, tip.String()
 				break
 			}
 			continue
@@ -1152,25 +1154,6 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 		return fmt.Errorf("the remote's %s is not the checkpoint just written (push skipped or rejected)", ref)
 	}
 	return nil
-}
-
-// localCheckpointRefTip resolves the local tip of the checkpoint ref named by
-// its canonical name. A case-insensitive clone stores it under its lowercase
-// shard, which the canonical name stops resolving to once git packs it.
-func localCheckpointRefTip(ctx context.Context, canonical string) (string, bool, error) {
-	repo, err := strategy.OpenRepository(ctx)
-	if err != nil {
-		return "", false, fmt.Errorf("open repository: %w", err)
-	}
-	defer repo.Close()
-	_, tip, err := cpkg.StoredRef(repo, nil, plumbing.ReferenceName(canonical))
-	if errors.Is(err, plumbing.ErrReferenceNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read %s: %w", canonical, err)
-	}
-	return tip.String(), true, nil
 }
 
 // resolveAttachCommit resolves --commit to a commit in this repository,
