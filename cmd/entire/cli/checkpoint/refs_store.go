@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -329,21 +328,23 @@ func lookupRefTip(repo *git.Repository, listed map[plumbing.ReferenceName]plumbi
 	return r.Hash(), nil
 }
 
-// SpellingTips is each distinct tip of the refs ref's checkpoint holds, under
-// either spelling of its shard, read the way StoredRef reads them. StoredRef picks
-// one; a checkpoint whose two refs diverged holds a version under each, so a
-// caller that must account for every version uses this instead. Unlike
-// StoredRef it reads both names whatever core.ignorecase says. A name that
-// does not resolve contributes nothing.
-func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) []plumbing.Hash {
+// SpellingTips maps each distinct tip of the refs ref's checkpoint holds, under
+// either spelling of its shard, to the spelling that holds it, read the way
+// StoredRef reads them. StoredRef picks one; a checkpoint whose two refs
+// diverged holds a version under each, so a caller that must account for every
+// version uses this instead. Unlike StoredRef it reads both names whatever
+// core.ignorecase says. A name that does not resolve contributes nothing, and
+// a tip both names resolve to is reported under ref.
+func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) map[plumbing.Hash]plumbing.ReferenceName {
 	names := []plumbing.ReferenceName{ref}
 	if other, ok := OtherShardSpelling(ref); ok {
 		names = append(names, other)
 	}
-	tips := make([]plumbing.Hash, 0, len(names))
+	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(names))
 	for _, name := range names {
-		if tip, err := lookupRefTip(repo, listed, name); err == nil && !slices.Contains(tips, tip) {
-			tips = append(tips, tip)
+		tip, err := lookupRefTip(repo, listed, name)
+		if _, seen := tips[tip]; err == nil && !seen {
+			tips[tip] = name
 		}
 	}
 	return tips

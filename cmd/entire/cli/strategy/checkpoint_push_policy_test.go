@@ -239,9 +239,12 @@ func TestCheckOuterPushOfHeldCommits_DivergedShardSpellings(t *testing.T) {
 				storedTip+" "+stored.String(), "the split must survive")
 			enqueueInRepoAt(t, workDir, tc.queue(stored, canonical)...)
 
-			for _, tip := range []string{canonicalTip, storedTip} {
+			// The refusal names the spelling that holds the pushed commit,
+			// not the queued spelling it was found through.
+			for tip, holder := range map[string]plumbing.ReferenceName{canonicalTip: canonical, storedTip: stored} {
 				err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
 				require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "push of %s (canonical %s, stored %s)", tip, canonicalTip, storedTip)
+				require.Contains(t, err.Error(), "the current version of "+holder.String()+",", "push of %s", tip)
 			}
 			testutil.RunGit(t, workDir, "commit", "--allow-empty", "-m", "unrelated")
 			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, "HEAD")), "test holds it"),
