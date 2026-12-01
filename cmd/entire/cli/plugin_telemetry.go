@@ -33,15 +33,24 @@ func pluginTelemetryEnabled(ctx context.Context) (enabled, entireEnabled bool) {
 }
 
 // installedPluginVersion returns the tag recorded in the plugin's install
-// manifest, or "" when there is none (local-dev and raw-PATH installs) or it
-// cannot be read. Best effort: telemetry must never fail the command.
-func installedPluginVersion(ctx context.Context, name string) string {
+// manifest for the binary at binPath, or "" when that tag does not describe
+// it. The manifest describes the release binary under pkg/<name>/, and it
+// outlives a local install over the release (plugin install ./entire-<name>
+// --force replaces only the bin/ entry), so it speaks only while the executed
+// entry is the managed bin entry and that entry is the pkg binary, the same
+// test agentHelpGuidedPlugins applies. A local build, a plugin resolved from
+// elsewhere on PATH, or an unreadable manifest reports no version. Best
+// effort: telemetry must never fail the command.
+func installedPluginVersion(ctx context.Context, name, binPath string) string {
+	if !isManagedBinEntry(binPath) || !managedEntryIsPkgBinary(binPath, name) {
+		return ""
+	}
 	m, err := LoadPluginManifest(name)
 	if err != nil {
 		logging.Debug(ctx, "plugin telemetry: read manifest", "plugin", name, "error", err.Error())
 		return ""
 	}
-	if m == nil {
+	if m == nil || m.Name != name {
 		return ""
 	}
 	return telemetryPluginVersion(m.Tag)
@@ -72,7 +81,9 @@ func telemetryPluginVersion(tag string) string {
 // maybeTrackPluginInvocation fires telemetry only for plugins on the
 // official allowlist. Third-party plugin names are never sent — see
 // IsOfficialPlugin for the rationale.
-func maybeTrackPluginInvocation(ctx context.Context, pluginName string) {
+// binPath is the executable that ran, which decides whether the install
+// manifest's version applies (see installedPluginVersion).
+func maybeTrackPluginInvocation(ctx context.Context, pluginName, binPath string) {
 	if !IsOfficialPlugin(pluginName) {
 		return
 	}
@@ -80,7 +91,7 @@ func maybeTrackPluginInvocation(ctx context.Context, pluginName string) {
 	if !enabled {
 		return
 	}
-	telemetry.TrackPluginDetached(pluginName, installedPluginVersion(ctx, pluginName), entireEnabled, versioninfo.Version)
+	telemetry.TrackPluginDetached(pluginName, installedPluginVersion(ctx, pluginName, binPath), entireEnabled, versioninfo.Version)
 }
 
 // officialPluginInstalls keeps only installs of allowlisted plugins. A

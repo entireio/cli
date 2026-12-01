@@ -177,7 +177,7 @@ func MaybeRunPlugin(ctx context.Context, rootCmd *cobra.Command, args []string) 
 	}
 	exitCode, killedBy = runPlugin(ctx, pluginName, binPath, pluginArgs)
 	if exitCode == 0 {
-		maybeTrackPluginInvocation(ctx, pluginName)
+		maybeTrackPluginInvocation(ctx, pluginName, binPath)
 		// Stderr, matching the built-in PersistentPostRun: the plugin's own
 		// stdout may be machine-readable and piped.
 		//

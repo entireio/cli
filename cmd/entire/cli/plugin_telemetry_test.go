@@ -229,29 +229,63 @@ func TestRemoteInstallFlags_TelemetryMethod(t *testing.T) {
 	}
 }
 
-func TestInstalledPluginVersion_NoManifestIsEmpty(t *testing.T) { //nolint:paralleltest // mutates env
-	withPluginDir(t)
-	if got := installedPluginVersion(t.Context(), "graph"); got != "" {
-		t.Errorf("installedPluginVersion = %q, want empty for a plugin with no manifest", got)
+func TestInstalledPluginVersion_ReleaseEntryReportsTag(t *testing.T) { //nolint:paralleltest // mutates env
+	withIsolatedPluginEnv(t)
+	repoURL, _ := newDemoPluginRepo(t, []string{remoteTestTagOld}, "0.1.0")
+	if _, err := InstallPluginFromRepo(t.Context(), repoURL, "", RemoteInstallOptions{}); err != nil {
+		t.Fatalf("InstallPluginFromRepo: %v", err)
+	}
+	entry := installedEntryPath(t, "demo")
+	if got := installedPluginVersion(t.Context(), "demo", entry); got != remoteTestTagOld {
+		t.Errorf("installedPluginVersion = %q, want %q", got, remoteTestTagOld)
 	}
 }
 
-func TestInstalledPluginVersion_DropsNonSemverTag(t *testing.T) { //nolint:paralleltest // mutates env
-	withPluginDir(t)
-	if err := SavePluginManifest(&PluginManifest{Name: "graph", RepoURL: "https://example.invalid/graph", Tag: "acme-internal"}); err != nil {
+// A local build installed over a release replaces only the bin/ entry; the
+// release's manifest stays behind and must not lend its version to the build.
+func TestInstalledPluginVersion_LocalInstallOverReleaseIsEmpty(t *testing.T) { //nolint:paralleltest // mutates env
+	withIsolatedPluginEnv(t)
+	repoURL, _ := newDemoPluginRepo(t, []string{remoteTestTagOld}, "0.1.0")
+	if _, err := InstallPluginFromRepo(t.Context(), repoURL, "", RemoteInstallOptions{}); err != nil {
+		t.Fatalf("InstallPluginFromRepo: %v", err)
+	}
+	src := filepath.Join(t.TempDir(), pluginBinaryName("demo"))
+	if err := os.WriteFile(src, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := installedPluginVersion(t.Context(), "graph"); got != "" {
-		t.Errorf("installedPluginVersion = %q, want empty for a non-semver tag", got)
+	if _, err := InstallPluginFromPath(t.Context(), InstallPluginOptions{SourcePath: src, Force: true}); err != nil {
+		t.Fatalf("InstallPluginFromPath: %v", err)
+	}
+	if m, err := LoadPluginManifest("demo"); err != nil || m == nil {
+		t.Fatalf("precondition: the release manifest should survive the local install, got %v, %v", m, err)
+	}
+	if got := installedPluginVersion(t.Context(), "demo", installedEntryPath(t, "demo")); got != "" {
+		t.Errorf("installedPluginVersion = %q, want empty for a local build over a release", got)
 	}
 }
 
-func TestInstalledPluginVersion_ReadsManifestTag(t *testing.T) { //nolint:paralleltest // mutates env
-	withPluginDir(t)
-	if err := SavePluginManifest(&PluginManifest{Name: "graph", RepoURL: "https://example.invalid/graph", Tag: "v0.3.0"}); err != nil {
+// A plugin resolved from elsewhere on PATH is not the release the manifest
+// describes, even when a managed install of the same name exists.
+func TestInstalledPluginVersion_UnmanagedPathIsEmpty(t *testing.T) { //nolint:paralleltest // mutates env
+	withIsolatedPluginEnv(t)
+	repoURL, _ := newDemoPluginRepo(t, []string{remoteTestTagOld}, "0.1.0")
+	if _, err := InstallPluginFromRepo(t.Context(), repoURL, "", RemoteInstallOptions{}); err != nil {
+		t.Fatalf("InstallPluginFromRepo: %v", err)
+	}
+	other := filepath.Join(t.TempDir(), pluginBinaryName("demo"))
+	if err := os.WriteFile(other, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := installedPluginVersion(t.Context(), "graph"); got != "v0.3.0" {
-		t.Errorf("installedPluginVersion = %q, want %q", got, "v0.3.0")
+	if got := installedPluginVersion(t.Context(), "demo", other); got != "" {
+		t.Errorf("installedPluginVersion = %q, want empty for a binary outside the managed dir", got)
 	}
+}
+
+func installedEntryPath(t *testing.T, name string) string {
+	t.Helper()
+	p, err := FindInstalledPlugin(name)
+	if err != nil || p == nil {
+		t.Fatalf("FindInstalledPlugin(%q) = %v, %v", name, p, err)
+	}
+	return p.Path
 }
