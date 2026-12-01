@@ -185,8 +185,8 @@ func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why st
 	}
 	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(waiting))
 	for ref := range waiting {
-		for _, hash := range checkpoint.SpellingTips(repo, listed, ref) {
-			tips[hash] = ref
+		for hash, holder := range checkpoint.SpellingTips(repo, listed, ref) {
+			tips[hash] = holder
 		}
 	}
 	if len(tips) == 0 {
@@ -292,24 +292,32 @@ func warnOuterPushUncheckable(ctx context.Context) {
 // CheckpointRefExists reports whether checkpointID has its own checkpoint ref
 // locally, whether or not it is queued.
 func CheckpointRefExists(ctx context.Context, checkpointID id.CheckpointID) (bool, error) {
+	_, found, err := CheckpointRefTip(ctx, checkpointID)
+	return found, err
+}
+
+// CheckpointRefTip returns the local tip of checkpointID's own checkpoint ref,
+// and whether it exists.
+func CheckpointRefTip(ctx context.Context, checkpointID id.CheckpointID) (plumbing.Hash, bool, error) {
 	ref, err := checkpoint.RefName(checkpointID)
 	if err != nil {
-		return false, fmt.Errorf("checkpoint ref for %s: %w", checkpointID, err)
+		return plumbing.ZeroHash, false, fmt.Errorf("checkpoint ref for %s: %w", checkpointID, err)
 	}
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return false, fmt.Errorf("open repository: %w", err)
+		return plumbing.ZeroHash, false, fmt.Errorf("open repository: %w", err)
 	}
 	defer repo.Close()
 	// The ref may be stored under its case-folded shard, which the canonical
 	// name stops resolving to once git packs it.
-	if _, _, err := checkpoint.StoredRef(repo, nil, ref); err != nil {
-		if errors.Is(err, plumbing.ErrReferenceNotFound) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read %s: %w", ref, err)
+	_, tip, err := checkpoint.StoredRef(repo, nil, ref)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return plumbing.ZeroHash, false, nil
 	}
-	return true, nil
+	if err != nil {
+		return plumbing.ZeroHash, false, fmt.Errorf("read %s: %w", ref, err)
+	}
+	return tip, true, nil
 }
 
 // CheckpointWaiting reports whether checkpointID has a queued ref present

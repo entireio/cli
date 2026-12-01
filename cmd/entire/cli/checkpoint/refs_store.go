@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -329,24 +328,39 @@ func lookupRefTip(repo *git.Repository, listed map[plumbing.ReferenceName]plumbi
 	return r.Hash(), nil
 }
 
-// SpellingTips is each distinct tip of the refs ref's checkpoint holds, under
-// either spelling of its shard, read the way StoredRef reads them. StoredRef picks
-// one; a checkpoint whose two refs diverged holds a version under each, so a
-// caller that must account for every version uses this instead. Unlike
-// StoredRef it reads both names whatever core.ignorecase says. A name that
-// does not resolve contributes nothing.
-func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) []plumbing.Hash {
+// SpellingTips maps each distinct tip of the refs ref's checkpoint holds, under
+// either spelling of its shard, to the spelling that holds it, read the way
+// StoredRef reads them. StoredRef picks one; a checkpoint whose two refs
+// diverged holds a version under each, so a caller that must account for every
+// version uses this instead. Unlike StoredRef it reads both names whatever
+// core.ignorecase says. A name that does not resolve contributes nothing. A
+// tip both names resolve to is reported under the listed name when only one
+// is listed, since on a case-insensitive filesystem a lookup of the unlisted
+// name opens the listed one's loose file; otherwise under ref.
+func SpellingTips(repo *git.Repository, listed map[plumbing.ReferenceName]plumbing.Hash, ref plumbing.ReferenceName) map[plumbing.Hash]plumbing.ReferenceName {
 	names := []plumbing.ReferenceName{ref}
 	if other, ok := OtherShardSpelling(ref); ok {
 		names = append(names, other)
 	}
-	tips := make([]plumbing.Hash, 0, len(names))
+	if len(names) == 2 && !isListed(listed, names[0]) && isListed(listed, names[1]) {
+		names[0], names[1] = names[1], names[0]
+	}
+	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(names))
 	for _, name := range names {
-		if tip, err := lookupRefTip(repo, listed, name); err == nil && !slices.Contains(tips, tip) {
-			tips = append(tips, tip)
+		tip, err := lookupRefTip(repo, listed, name)
+		if err != nil {
+			continue
+		}
+		if _, seen := tips[tip]; !seen {
+			tips[tip] = name
 		}
 	}
 	return tips
+}
+
+func isListed(listed map[plumbing.ReferenceName]plumbing.Hash, name plumbing.ReferenceName) bool {
+	_, ok := listed[name]
+	return ok
 }
 
 // ListShardSpellings lists, with git, the ref under each spelling of the shard
@@ -784,6 +798,14 @@ func (s *gitRefsStore) ReadSessionMetadata(ctx context.Context, checkpointID id.
 	return readSessionMetadataFromTree(sessionTree, sessionIndex)
 }
 
+func (s *gitRefsStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	ct, err := s.checkpointTree(ctx, checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	return readSessionsMetadataFromTree(ctx, ct)
+}
+
 func (s *gitRefsStore) ReadSessionMetadataAndPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*Metadata, string, error) {
 	sessionTree, err := s.sessionTree(ctx, checkpointID, sessionIndex)
 	if err != nil {
@@ -956,7 +978,7 @@ func listedCheckpointNeedsHydration(info CheckpointInfo) bool {
 // a committedByID cache and still look "done").
 func HydrateListedCheckpointInfo(ctx context.Context, store interface {
 	Read(ctx context.Context, checkpointID id.CheckpointID) (*CheckpointSummary, error)
-	ReadSessionMetadata(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*Metadata, error)
+	SessionsMetadataReader
 }, info CheckpointInfo) CheckpointInfo {
 	if !listedCheckpointNeedsHydration(info) {
 		return info
@@ -979,8 +1001,15 @@ func HydrateListedCheckpointInfo(ctx context.Context, store interface {
 	out.LinkedCommits = summary.LinkedCommits
 	out.SessionIDs = nil
 	lastMetaOK := len(summary.Sessions) == 0
-	for i := range summary.Sessions {
-		meta, metaErr := store.ReadSessionMetadata(ctx, info.CheckpointID, i)
+	sessions, err := store.ReadSessionsMetadata(ctx, info.CheckpointID)
+	if err != nil {
+		sessions = make([]SessionMetadataResult, len(summary.Sessions))
+		for i := range sessions {
+			sessions[i].Err = err
+		}
+	}
+	for i, session := range sessions {
+		meta, metaErr := session.Metadata, session.Err
 		if metaErr != nil || meta == nil {
 			logging.Warn(ctx, "git-refs: failed to read session metadata while hydrating remote-discovered checkpoint",
 				slog.String("checkpoint_id", info.CheckpointID.String()),
@@ -991,7 +1020,7 @@ func HydrateListedCheckpointInfo(ctx context.Context, store interface {
 		if meta.SessionID != "" {
 			out.SessionIDs = append(out.SessionIDs, meta.SessionID)
 		}
-		if i == len(summary.Sessions)-1 {
+		if i == len(sessions)-1 {
 			out.Agent = meta.Agent
 			out.SessionID = meta.SessionID
 			if !meta.CreatedAt.IsZero() {
