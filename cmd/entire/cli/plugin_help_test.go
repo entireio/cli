@@ -302,12 +302,16 @@ func TestUpgradeInstalledPlugin_BackfillIsBestEffort(t *testing.T) { //nolint:pa
 func TestUpgradeInstalledPlugin_BackfillsAgentHelp(t *testing.T) { //nolint:paralleltest // mutates env
 	for name, tc := range map[string]struct {
 		declared, unreachable bool
-		want                  *bool
-		fetches               int // over two upgrades
+		// otherName: the installed tag's metadata names another plugin,
+		// so nothing is taken from it, and agent_help is recorded false.
+		otherName bool
+		want      *bool
+		fetches   int // over two upgrades
 	}{
-		"declared":        {declared: true, want: new(true), fetches: 1},
-		"not declared":    {want: new(false), fetches: 1},
-		"repository gone": {declared: true, unreachable: true, fetches: 2},
+		"declared":             {declared: true, want: new(true), fetches: 1},
+		"not declared":         {want: new(false), fetches: 1},
+		"repository gone":      {declared: true, unreachable: true, fetches: 2},
+		"names another plugin": {declared: true, otherName: true, want: new(false), fetches: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withIsolatedPluginEnv(t)
@@ -337,7 +341,12 @@ func TestUpgradeInstalledPlugin_BackfillsAgentHelp(t *testing.T) { //nolint:para
 			prev := pluginMetadataBackfillFetch
 			pluginMetadataBackfillFetch = func(ctx context.Context, repoURL, tag string) (*PluginMetadata, error) {
 				fetches++
-				return prev(ctx, repoURL, tag)
+				meta, err := prev(ctx, repoURL, tag)
+				if tc.otherName && meta != nil {
+					meta.Name = "other"
+					meta.Description = "Another plugin's description"
+				}
+				return meta, err
 			}
 			t.Cleanup(func() { pluginMetadataBackfillFetch = prev })
 
