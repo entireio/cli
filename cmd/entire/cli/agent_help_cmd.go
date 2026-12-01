@@ -598,9 +598,13 @@ func agentHelpRepoContextWithRefresh(
 }
 
 // runAgentHelp resolves args to a command node and renders it, without git,
-// exec or network: the caller passes the already-resolved repoLine and
-// trailsEnabled. The bare text path reads the local plugin tree (bin entries
-// and install manifests, os.Stat) to name the plugins with agent guidance.
+// running anything, or network: the caller passes the already-resolved
+// repoLine and trailsEnabled. The bare text path reads the local plugin tree
+// (bin entries and install manifests, os.Stat) to name the plugins with agent
+// guidance, and resolves each as delegation would: exec.LookPath with the
+// managed bin dir briefly prepended to the process PATH, after priming
+// Cobra's help and completion commands on rootCmd. The MCP tool always takes
+// the JSON path, so it never reaches the listing or its PATH change.
 func runAgentHelp(rootCmd *cobra.Command, args []string, repoLine string, asJSON, trailsEnabled bool) (string, error) {
 	target := rootCmd
 	for _, name := range args {
