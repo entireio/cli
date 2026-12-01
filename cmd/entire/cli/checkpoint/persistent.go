@@ -654,27 +654,6 @@ func (s *treeWriter) writeStandardCheckpointEntries(ctx context.Context, opts Wr
 	}
 	sessions[sessionIndex] = sessionFilePaths
 
-	// Tripwire: an unreproduced production report had session 0 silently
-	// replaced with a different sessionID's data. The symptom was
-	// findSessionIndex returning 0 when it should have returned N
-	// (append). That happens if existingSummary is nil — yet the
-	// on-disk tree clearly had session 0's metadata. If we're writing
-	// at sessionIndex=0 while entries has pre-existing session-0
-	// metadata with a DIFFERENT sessionID, that's the exact bug shape.
-	// Loud WARN so we get a log trace instead of only the symptom.
-	if sessionIndex == 0 {
-		path := checkpointSubtreePath(basePath, "0", paths.MetadataFileName)
-		if entry, exists := entries[path]; exists {
-			if existingMeta, readErr := s.readMetadataFromBlob(entry.Hash); readErr == nil && existingMeta.SessionID != opts.SessionID {
-				logging.Warn(ctx, "checkpoint write overwrites session 0 with a different sessionID — potential overwrite regression",
-					slog.String("checkpoint_id", opts.CheckpointID.String()),
-					slog.String("existing_session_id", existingMeta.SessionID),
-					slog.String("write_session_id", opts.SessionID),
-					slog.Bool("existing_summary_nil", existingSummary == nil))
-			}
-		}
-	}
-
 	// Update root metadata.json with CheckpointSummary
 	return s.writeCheckpointSummary(opts, basePath, entries, sessions)
 }
