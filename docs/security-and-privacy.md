@@ -565,12 +565,14 @@ common directory (`entire-checkpoint-backend.json`), reused by every worktree,
 and never changed afterwards on its own; an explicit setting is how a user pins
 where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
 `preferences.checkpoints` in the user settings file, which outranks the
-per-clone decision; without the flag an existing preference is kept and none
+per-clone decision in a repository with no settings file (and is then recorded
+as that decision); without the flag an existing preference is kept and none
 is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
 `.entire/settings.local.json`, `.entire/settings.json` (a file pinning the v1
-branch keeps it), `preferences.checkpoints`, the per-clone decision, and the
-legacy branch for a repository with a settings file but no `checkpoints`
-block. `entire status` shows the backend in effect and its source
+branch keeps it); then, with no settings file, `preferences.checkpoints` and
+the per-clone decision; with a settings file but no `checkpoints` block, the
+recorded per-clone decision, else the legacy branch. A settings file created
+later therefore never moves a clone off the backend it was using. `entire status` shows the backend in effect and its source
 (`checkpoint_backend`, `checkpoint_backend_source` in `--json`).
 
 **Consent.** The command explains this and asks you to confirm. `--yes` accepts

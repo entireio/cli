@@ -144,6 +144,12 @@ func readCheckpointBackendDecision(ctx context.Context, commonDir string) string
 	}
 }
 
+// RecordedCheckpointBackend is recordedCheckpointBackend for callers outside
+// settings.
+func RecordedCheckpointBackend(ctx context.Context, worktreeRoot string) string {
+	return recordedCheckpointBackend(ctx, worktreeRoot)
+}
+
 // recordedCheckpointBackend is the decision recorded for the clone at
 // worktreeRoot, or "" when there is none or it cannot be read. Unlike
 // autoCheckpointBackend it never decides.

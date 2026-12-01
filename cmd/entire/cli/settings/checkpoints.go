@@ -72,19 +72,22 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 // selection came from. Precedence, highest first:
 //
 //	ENTIRE_CHECKPOINTS_PRIMARY → settings.local.json → settings.json →
-//	the per-clone decision already recorded → (only with neither settings
-//	file) preferences.checkpoints in the user settings file → the auto
-//	decision → the legacy git-branch default
+//	then, with neither settings file: preferences.checkpoints in the user
+//	settings file → the per-clone decision (recorded, else made from local
+//	refs); with a settings file but no checkpoints block: the recorded
+//	per-clone decision → the legacy git-branch default
 //
 // preferences.checkpoints applies only to a repository with neither settings
-// file. The auto decision is made only for such a repository that the user
-// settings file sets up (global enable, or a repos entry setting enabled): it
-// is git-branch where the clone already has the legacy branch locally or as a
-// remote-tracking ref and git-refs otherwise (see autoCheckpointBackend).
-// Once recorded it applies whenever no settings file sets checkpoints, even
-// after a settings file appears. A repository with a settings file, no
-// checkpoints block and no recorded decision keeps the legacy git-branch
-// default it was set up with.
+// file, and the backend it selects is recorded as the clone's decision when
+// Entire prepares a checkpoint. The auto decision is made only for a
+// repository with neither settings file that the user settings file sets up
+// (global enable, or a repos entry setting enabled): it is git-branch where
+// the clone already has the legacy branch locally or as a remote-tracking ref
+// and git-refs otherwise (see autoCheckpointBackend). Because the recorded
+// decision is what a later settings file without a checkpoints block falls
+// back to, such a file never moves a clone off the backend it was using. A
+// repository with a settings file, no checkpoints block and no recorded
+// decision keeps the legacy git-branch default it was set up with.
 func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, CheckpointsSource, error) {
 	// Env override wins over any settings file (precedence like ENTIRE_LOG_LEVEL).
 	if cfg, ok := checkpointsConfigFromEnv(); ok {

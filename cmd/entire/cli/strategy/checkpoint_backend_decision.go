@@ -22,17 +22,21 @@ import (
 // recorded in the git common directory and never changed afterwards; an
 // explicit setting is how a user pins the backend instead.
 func EnsureCheckpointBackendDecided(ctx context.Context) {
-	_, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
 	if err != nil {
 		return
 	}
 	switch source {
+	case settings.CheckpointsSourceUser:
+		// Record what the preference selected, so a settings file without a
+		// checkpoints block that appears later keeps this clone where it is.
+		recordUserPreferredBackend(ctx, cfg.Primary.Type)
 	case settings.CheckpointsSourceAutoV1Branch:
 		recordCheckpointBackend(ctx, true)
 	case settings.CheckpointsSourceAutoUndecided:
 		recordCheckpointBackend(ctx, false)
 	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
-		settings.CheckpointsSourceUser, settings.CheckpointsSourceAuto, settings.CheckpointsSourceDefault:
+		settings.CheckpointsSourceAuto, settings.CheckpointsSourceDefault:
 		// Configured, already decided, or not a repository the auto decision covers.
 	}
 }
@@ -57,4 +61,18 @@ func recordCheckpointBackend(ctx context.Context, useV1Branch bool) {
 	}
 	logging.Info(ctx, "checkpoint backend decided for this clone",
 		slog.Bool("legacy_branch", useV1Branch))
+}
+
+// recordUserPreferredBackend records a git-branch or git-refs backend chosen
+// by preferences.checkpoints, writing only when it differs from the recorded
+// decision.
+func recordUserPreferredBackend(ctx context.Context, primary string) {
+	if primary != checkpoint.BackendTypeGitBranch && primary != checkpoint.BackendTypeGitRefs {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil || settings.RecordedCheckpointBackend(ctx, root) == primary {
+		return
+	}
+	recordCheckpointBackend(ctx, primary == checkpoint.BackendTypeGitBranch)
 }

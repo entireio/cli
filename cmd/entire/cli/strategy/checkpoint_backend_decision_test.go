@@ -108,3 +108,18 @@ func TestEnsureSetupReport_RecordsRefsWithoutCreatingTheV1Branch(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, hasV1)
 }
+
+// A backend chosen by preferences.checkpoints is recorded, so a settings file
+// without a checkpoints block that appears later keeps the clone on it.
+func TestEnsureCheckpointBackendDecided_RecordsTheUserPreference(t *testing.T) {
+	root := newUndecidedBackendRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName),
+		[]byte(`{"global_enable":true,"preferences":{"checkpoints":{"primary":{"type":"git-refs"}}}}`), 0o600))
+	testutil.RunGit(t, root, "branch", paths.MetadataBranchName)
+	EnsureCheckpointBackendDecided(t.Context())
+
+	testutil.WriteFile(t, root, ".entire/settings.local.json", `{}`)
+	typ, source := backendSource(t)
+	assert.Equal(t, "git-refs", typ)
+	assert.Equal(t, settings.CheckpointsSourceAuto, source)
+}
