@@ -40,8 +40,8 @@ const (
 	// CheckpointsSourceAutoV1Branch is the legacy branch found among this
 	// clone's refs, not yet recorded.
 	CheckpointsSourceAutoV1Branch CheckpointsSource = "auto-v1-branch"
-	// CheckpointsSourceAutoUndecided is git-refs because no legacy branch is
-	// known locally; the remote has not been checked yet (or could not be).
+	// CheckpointsSourceAutoUndecided is git-refs because this clone has no
+	// legacy branch, not yet recorded.
 	CheckpointsSourceAutoUndecided CheckpointsSource = "auto-undecided"
 	// CheckpointsSourceDefault is the legacy git-branch fallback: a repository
 	// with its own settings file and no checkpoints block, or no repository.
@@ -88,8 +88,8 @@ func ClearCheckpointBackendCache() {
 // autoCheckpointBackend is the backend for a repository with no backend
 // setting anywhere: the recorded decision, else the legacy git-branch when
 // this clone already has the v1 branch (locally or as a remote-tracking ref),
-// else git-refs, undecided. No network: the remote is checked only by the
-// write-time decision (see strategy.EnsureCheckpointBackendDecided).
+// else git-refs, undecided. Local refs only, never the network; the write-time
+// decision records the same answer (see strategy.EnsureCheckpointBackendDecided).
 func autoCheckpointBackend(ctx context.Context, worktreeRoot string) (autoBackendAnswer, error) {
 	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
 	if err != nil {
@@ -145,7 +145,7 @@ func readCheckpointBackendDecision(ctx context.Context, commonDir string) string
 }
 
 // RecordCheckpointBackendDecision records the auto decision for the clone at
-// worktreeRoot, so later hooks reuse it rather than checking again.
+// worktreeRoot, so later hooks reuse it and it never changes on its own.
 func RecordCheckpointBackendDecision(ctx context.Context, worktreeRoot string, useV1Branch bool) error {
 	primary := autoBackendGitRefs
 	if useV1Branch {

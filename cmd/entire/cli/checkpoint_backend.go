@@ -167,7 +167,7 @@ func checkpointBackendSourceText(source settings.CheckpointsSource) string {
 	case settings.CheckpointsSourceAutoV1Branch:
 		return "this clone has the legacy branch"
 	case settings.CheckpointsSourceAutoUndecided:
-		return "no legacy branch found; the remote is checked before the first checkpoint"
+		return "no legacy branch found; recorded before the first checkpoint"
 	case settings.CheckpointsSourceDefault:
 		return "default"
 	default:

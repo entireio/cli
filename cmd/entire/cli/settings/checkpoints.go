@@ -78,7 +78,7 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 // The auto decision applies only to a repository with neither settings file
 // that the user settings file sets up (global enable, or a repos entry setting
 // enabled), which is what global enable leaves: it is git-branch where the clone already
-// has the legacy branch (or the write-time remote check found it) and git-refs
+// has the legacy branch locally or as a remote-tracking ref and git-refs
 // otherwise (see autoCheckpointBackend). A repository with a settings file but
 // no checkpoints block keeps the legacy default it was set up with.
 func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, CheckpointsSource, error) {

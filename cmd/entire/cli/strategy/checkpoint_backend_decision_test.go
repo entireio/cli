@@ -1,8 +1,6 @@
 package strategy
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,9 +16,8 @@ import (
 )
 
 // newUndecidedBackendRepo is a repository with an origin, no settings files and
-// no legacy branch, chdir'd into, with the remote probe replaced by probe.
-// Not parallel: t.Chdir, t.Setenv and the package-level probe.
-func newUndecidedBackendRepo(t *testing.T, probe func(ctx context.Context, dir, target string) (bool, error)) string {
+// no legacy branch, chdir'd into. Not parallel: t.Chdir and t.Setenv.
+func newUndecidedBackendRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	testutil.InitRepo(t, root)
@@ -37,9 +34,6 @@ func newUndecidedBackendRepo(t *testing.T, probe func(ctx context.Context, dir, 
 	t.Cleanup(settings.ClearOriginKeyCache)
 	settings.ClearCheckpointBackendCache()
 	t.Cleanup(settings.ClearCheckpointBackendCache)
-	saved := checkpointBackendProbe
-	checkpointBackendProbe = probe
-	t.Cleanup(func() { checkpointBackendProbe = saved })
 	return root
 }
 
@@ -54,91 +48,44 @@ func backendSource(t *testing.T) (string, settings.CheckpointsSource) {
 
 func TestEnsureCheckpointBackendDecided(t *testing.T) {
 	cases := []struct {
-		name       string
-		probe      func(context.Context, string, string) (bool, error)
-		wantType   string
-		wantSource settings.CheckpointsSource
+		name     string
+		v1Ref    string
+		wantType string
 	}{
-		{
-			name:       "the remote has the v1 branch: legacy, recorded",
-			probe:      func(context.Context, string, string) (bool, error) { return true, nil },
-			wantType:   "git-branch",
-			wantSource: settings.CheckpointsSourceAuto,
-		},
-		{
-			name:       "the remote has no v1 branch: refs, recorded",
-			probe:      func(context.Context, string, string) (bool, error) { return false, nil },
-			wantType:   "git-refs",
-			wantSource: settings.CheckpointsSourceAuto,
-		},
-		{
-			name:       "the remote check fails: refs, not recorded",
-			probe:      func(context.Context, string, string) (bool, error) { return false, errors.New("offline") },
-			wantType:   "git-refs",
-			wantSource: settings.CheckpointsSourceAutoUndecided,
-		},
+		{name: "no v1 branch: refs, recorded", wantType: "git-refs"},
+		{name: "local v1 branch: legacy, recorded", v1Ref: "refs/heads/" + paths.MetadataBranchName, wantType: "git-branch"},
+		{name: "remote-tracking v1 ref: legacy, recorded", v1Ref: "refs/remotes/origin/" + paths.MetadataBranchName, wantType: "git-branch"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			newUndecidedBackendRepo(t, tc.probe)
+			root := newUndecidedBackendRepo(t)
+			if tc.v1Ref != "" {
+				testutil.RunGit(t, root, "update-ref", tc.v1Ref, "HEAD")
+			}
 			EnsureCheckpointBackendDecided(t.Context())
 			typ, source := backendSource(t)
 			assert.Equal(t, tc.wantType, typ)
-			assert.Equal(t, tc.wantSource, source)
+			assert.Equal(t, settings.CheckpointsSourceAuto, source)
 		})
 	}
 }
 
-// A local v1 branch is a definite answer: recorded without asking the remote.
-func TestEnsureCheckpointBackendDecided_LocalBranchSkipsTheRemote(t *testing.T) {
-	root := newUndecidedBackendRepo(t, func(context.Context, string, string) (bool, error) {
-		t.Fatal("the remote must not be asked when the clone has the v1 branch")
-		return false, nil
-	})
+// A recorded answer is never changed on its own: a v1 branch that appears
+// later does not move a clone already decided for git-refs.
+func TestEnsureCheckpointBackendDecided_RecordedAnswerSticks(t *testing.T) {
+	root := newUndecidedBackendRepo(t)
+	EnsureCheckpointBackendDecided(t.Context())
 	testutil.RunGit(t, root, "branch", paths.MetadataBranchName)
+	settings.ClearCheckpointBackendCache()
 	EnsureCheckpointBackendDecided(t.Context())
 	typ, source := backendSource(t)
-	assert.Equal(t, "git-branch", typ)
+	assert.Equal(t, "git-refs", typ)
 	assert.Equal(t, settings.CheckpointsSourceAuto, source)
 }
 
-// A recorded answer is reused: later hooks never ask the remote again.
-func TestEnsureCheckpointBackendDecided_ReusesTheRecordedAnswer(t *testing.T) {
-	calls := 0
-	newUndecidedBackendRepo(t, func(context.Context, string, string) (bool, error) {
-		calls++
-		return false, nil
-	})
-	EnsureCheckpointBackendDecided(t.Context())
-	settings.ClearCheckpointBackendCache()
-	EnsureCheckpointBackendDecided(t.Context())
-	assert.Equal(t, 1, calls)
-}
-
-// A failed check is retried by the next write.
-func TestEnsureCheckpointBackendDecided_RetriesAfterAFailedCheck(t *testing.T) {
-	calls := 0
-	newUndecidedBackendRepo(t, func(context.Context, string, string) (bool, error) {
-		calls++
-		if calls == 1 {
-			return false, errors.New("timeout")
-		}
-		return true, nil
-	})
-	EnsureCheckpointBackendDecided(t.Context())
-	settings.ClearCheckpointBackendCache()
-	EnsureCheckpointBackendDecided(t.Context())
-	assert.Equal(t, 2, calls)
-	typ, _ := backendSource(t)
-	assert.Equal(t, "git-branch", typ)
-}
-
 // A configured backend is never second-guessed.
-func TestEnsureCheckpointBackendDecided_ConfiguredSkipsTheRemote(t *testing.T) {
-	root := newUndecidedBackendRepo(t, func(context.Context, string, string) (bool, error) {
-		t.Fatal("a configured backend must not be checked")
-		return false, nil
-	})
+func TestEnsureCheckpointBackendDecided_ConfiguredIsNotRecorded(t *testing.T) {
+	root := newUndecidedBackendRepo(t)
 	testutil.WriteFile(t, root, ".entire/settings.json", `{"enabled":true,"checkpoints":{"primary":{"type":"git-branch"}}}`)
 	EnsureCheckpointBackendDecided(t.Context())
 	cfg, source, err := settings.LoadCheckpointsConfigWithSource(t.Context())

@@ -558,13 +558,12 @@ in `--json`) and `entire doctor` name it.
 **Checkpoint backend.** A repository on only through global enable has no
 settings file to choose a backend, so the first time Entire prepares a
 checkpoint there (the first prompt's setup, or the first checkpoint ID) it
-decides once for the clone: the legacy `entire/checkpoints/v1` branch if the
-clone has it locally or as a remote-tracking ref, or if `git ls-remote` on the
-checkpoint remote (3-second limit, no prompts) shows it; `git-refs` otherwise.
-The answer is recorded in the git common directory
-(`entire-checkpoint-backend.json`) and reused by every worktree. A failed
-remote check records nothing: that checkpoint uses `git-refs` and the next one
-checks again. `entire enable --global --checkpoint-backend refs|branch` sets
+decides once for the clone from its local refs, with no network access: the
+legacy `entire/checkpoints/v1` branch if the clone has it locally or as a
+remote-tracking ref, `git-refs` otherwise. The answer is recorded in the git
+common directory (`entire-checkpoint-backend.json`), reused by every worktree,
+and never changed afterwards on its own; an explicit setting is how a user pins
+where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
 `preferences.checkpoints` in the user settings file, which outranks the
 per-clone decision; without the flag an existing preference is kept and none
 is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
