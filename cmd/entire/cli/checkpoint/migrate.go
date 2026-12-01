@@ -499,16 +499,33 @@ func (v *legacyV1) describeCopy(c *checkpointCopy) LegacyCheckpointCopy {
 	if err != nil {
 		return described
 	}
-	for i := 0; ; i++ {
-		meta, ok := readCommittedMetadataFromCheckpointTree(tree, strconv.Itoa(i))
+	folders, err := SessionFolders(tree)
+	if err != nil {
+		return described
+	}
+	if folders == nil {
+		// No summary to follow: sessions are the consecutive folders from 0.
+		for i := 0; ; i++ {
+			if _, err := tree.FindEntry(strconv.Itoa(i)); err != nil {
+				break
+			}
+			folders = append(folders, strconv.Itoa(i))
+		}
+	}
+	for _, folder := range folders {
+		if folder == "" {
+			continue
+		}
+		meta, ok := readCommittedMetadataFromCheckpointTree(tree, folder)
 		if !ok {
-			return described
+			continue
 		}
 		described.SessionIDs = append(described.SessionIDs, meta.SessionID)
-		if entry, err := tree.FindEntry(strconv.Itoa(i)); err == nil {
+		if entry, err := tree.FindEntry(folder); err == nil {
 			described.sessionTrees[meta.SessionID] = entry.Hash
 		}
 	}
+	return described
 }
 
 // LocalRefExists reports whether cid has its own ref in repo, under either
