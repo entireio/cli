@@ -66,7 +66,7 @@ This command resolves the trail's id internally and streams
 GET /api/v1/repos/<repo_id>/changes/<number>/events with Accept: text/event-stream.
 
 Events emitted by the server:
-  ready              initial frame, includes trail and cursor
+  ready              initial frame, includes trail, cursor and latest event id
   <event_type>       trail domain event (reviews, findings, agent runs, monitors, ...)
   reconnect          server cap reached; re-establishing
   forbidden          access was revoked; stream ends
@@ -138,7 +138,7 @@ func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, desc
 	}
 
 	for {
-		closeReason, lastSeenID, err := streamOnceTracking(ctx, client, streamPath, lastEventID, opts.JSON, opts.ShowPings, w, errW, status)
+		closeReason, lastSeenID, err := streamOnce(ctx, client, streamPath, lastEventID, opts.JSON, opts.ShowPings, w, errW, status)
 		if lastSeenID != "" {
 			lastEventID = lastSeenID
 		}
@@ -250,23 +250,12 @@ func isTerminalHTTPError(err error) bool {
 
 // streamOnce opens a single SSE connection, prints events until it closes for
 // any reason, and returns the close reason plus the last `id:` observed (so
-// the caller can pass it as `Last-Event-ID` on reconnect).
-func streamOnce(
-	ctx context.Context,
-	client *api.Client,
-	path string,
-	lastEventID string,
-	jsonOutput, showPings bool,
-	w, errW io.Writer,
-) (streamCloseReason, string, error) {
-	return streamOnceTracking(ctx, client, path, lastEventID, jsonOutput, showPings, w, errW, nil)
-}
-
-// streamOnceTracking is streamOnce that also closes with streamCloseFinished
-// once status reports the Change merged or closed. A nil status never stops.
+// the caller can pass it as `Last-Event-ID` on reconnect). It also closes with
+// streamCloseFinished once status reports the Change merged or closed; a nil
+// status never stops.
 //
 //nolint:cyclop,gocognit // SSE framing parser is naturally branchy; splitting hurts readability
-func streamOnceTracking(
+func streamOnce(
 	ctx context.Context,
 	client *api.Client,
 	path string,
@@ -451,8 +440,6 @@ func printSSEEvent(w, errW io.Writer, eventName, data string, jsonOutput bool) {
 type reviewReadyPayload struct {
 	TrailID string `json:"trail_id"`
 	Cursor  int64  `json:"cursor"`
-	// LatestEventID is the newest event in the log when the stream opened.
-	LatestEventID int64 `json:"latest_event_id"`
 }
 
 type reviewStreamEvent struct {

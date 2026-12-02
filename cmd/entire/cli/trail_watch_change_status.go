@@ -58,11 +58,21 @@ func changeStatusVerb(from, to string) string {
 // have been reopened since. The tracker only reports finished once it has read
 // up to the newest event that existed when the stream opened (the ready
 // frame's latest_event_id), and the last status it saw is merged or closed.
-// A nil tracker never reports finished.
+// Without a latest_event_id on the current connection's ready frame it cannot
+// tell replay from live, so it never reports finished. A nil tracker never
+// reports finished.
 type changeStatusTracker struct {
-	status   string
-	latestID int64
-	caughtUp bool
+	status    string
+	latestID  int64
+	hasLatest bool
+	caughtUp  bool
+}
+
+// changeStatusReady is the part of the ready frame the tracker needs.
+// LatestEventID is a pointer so a missing field is not read as 0.
+type changeStatusReady struct {
+	Cursor        int64  `json:"cursor"`
+	LatestEventID *int64 `json:"latest_event_id"`
 }
 
 // observe records one SSE frame and reports whether watch should stop.
@@ -72,10 +82,12 @@ func (t *changeStatusTracker) observe(eventName, data, eventID string) bool {
 	}
 	switch eventName {
 	case sseEventReady:
-		var ready reviewReadyPayload
-		if err := json.Unmarshal([]byte(data), &ready); err == nil {
-			t.latestID = ready.LatestEventID
-			t.caughtUp = ready.Cursor >= ready.LatestEventID
+		var ready changeStatusReady
+		t.hasLatest, t.caughtUp = false, false
+		if err := json.Unmarshal([]byte(data), &ready); err == nil && ready.LatestEventID != nil {
+			t.latestID = *ready.LatestEventID
+			t.hasLatest = true
+			t.caughtUp = ready.Cursor >= t.latestID
 		}
 	case changeStatusChangedEvent:
 		if ev, ok := parseReviewStreamEvent(eventName, data); ok {
@@ -83,6 +95,9 @@ func (t *changeStatusTracker) observe(eventName, data, eventID string) bool {
 				t.status = to
 			}
 		}
+	}
+	if !t.hasLatest {
+		return false
 	}
 	if id, err := strconv.ParseInt(eventID, 10, 64); err == nil && id >= t.latestID {
 		t.caughtUp = true

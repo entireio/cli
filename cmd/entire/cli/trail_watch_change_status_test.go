@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +61,7 @@ func streamFramesTracking(t *testing.T, frames []string, status *changeStatusTra
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	var out, errOut bytes.Buffer
-	reason, _, err := streamOnceTracking(ctx, client, "/stream", "", false, false, &out, &errOut, status)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &out, &errOut, status)
 	require.NoError(t, err)
 	return reason, out.String()
 }
@@ -141,4 +143,50 @@ func TestWatchStopLineNamesTheOutcome(t *testing.T) {
 			require.Contains(t, errOut.String(), tc.want)
 		})
 	}
+}
+
+func TestWatchDoesNotStopWithoutLatestEventID(t *testing.T) {
+	t.Parallel()
+	reason, out := streamFramesTracking(t, []string{
+		"event: ready\ndata: {\"trail_id\":\"trl_1\",\"cursor\":0}\n\n",
+		statusFrame(1, "open", "closed"),
+		statusFrame(2, "closed", "open"),
+		reconnectFrame,
+	}, &changeStatusTracker{})
+	require.Equal(t, streamCloseReconnect, reason, "without latest_event_id watch can't tell replay from live")
+	require.Contains(t, out, "change closed")
+}
+
+func TestWatchStopsOnMergeAfterReconnect(t *testing.T) {
+	t.Parallel()
+	var lastEventIDs []string
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		lastEventIDs = append(lastEventIDs, r.Header.Get("Last-Event-ID"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			// Replay ends with the Change reopened, then the server caps the connection.
+			_, _ = fmt.Fprint(w, readyFrame(2)+statusFrame(1, "open", "closed")+statusFrame(2, "closed", "open")+reconnectFrame)
+			return
+		}
+		_, _ = fmt.Fprint(w, "event: ready\ndata: {\"trail_id\":\"trl_1\",\"cursor\":2,\"latest_event_id\":2}\n\n"+gateFrame(3)+statusFrame(4, "open", "merged")+gateFrame(5)+reconnectFrame)
+	}))
+	defer srv.Close()
+	client := api.NewClientWithBaseURL("tok", srv.URL)
+	client.SetTrailRoute("trl_1", "/api/v1/repos/repo_example/changes/7")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+
+	require.NoError(t, runTrailWatchResolved(cmd, client, "trl_1", "trail #7", trailWatchOptions{}))
+	require.Equal(t, 2, requests, "the replayed close was reopened, so watch reconnects")
+	require.Equal(t, []string{"", "2"}, lastEventIDs)
+	require.True(t, strings.HasSuffix(out.String(), "change merged (open → merged, head 3f9c2a1b)\n"), "got %q", out.String())
+	require.Contains(t, errOut.String(), "● trail #7 merged, watch stopped.")
 }
