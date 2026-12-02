@@ -1187,12 +1187,12 @@ func TestRepoCreate_VisibilityFailureComesLast(t *testing.T) {
 	require.Greater(t, failed, created, "the failure is the last word:\n%s", out)
 }
 
-// The folder suggestion maps the separators folder names use and repo names
-// refuse onto hyphens before it is shape-checked.
+// The folder suggestion maps the spaces folder names use and repo names refuse
+// onto hyphens before it is shape-checked; underscores are legal and kept.
 //
 // Not parallel: changes the working directory.
 func TestRepoCreateFolderName_MapsSeparators(t *testing.T) {
-	for folder, want := range map[string]string{"my_app": "my-app", "My App": "my-app", "_tools_": "tools"} {
+	for folder, want := range map[string]string{"my_app": "my_app", "My App": "my-app", " tools ": "tools", "_tools_": "_tools_", "Advent_Of Code": "advent_of-code"} {
 		dir := filepath.Join(t.TempDir(), folder)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		testutil.InitRepo(t, dir)

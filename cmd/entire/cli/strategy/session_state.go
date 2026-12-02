@@ -564,6 +564,10 @@ func runPostSaveEffect(ctx context.Context, effect func()) {
 	effect()
 }
 
+// saveMutatedSessionState is the save MutateSessionStateOnSaved performs. It is
+// a variable only so tests can make that save fail; nothing else replaces it.
+var saveMutatedSessionState = SaveSessionState
+
 // MutateSessionStateOnSaved is MutateSessionState plus onSaved, an effect that
 // runs only once the state fn mutated has been durably written — and never
 // while the session gate is held.
@@ -652,7 +656,7 @@ func MutateSessionStateOnSaved(ctx context.Context, sessionID string, fn func(*S
 		}
 		return err
 	}
-	if err := SaveSessionState(ctx, state); err != nil {
+	if err := saveMutatedSessionState(ctx, state); err != nil {
 		return fmt.Errorf("save session state: %w", err)
 	}
 	// Copied out before the defer clears gate.afterSave, into a fresh slice so

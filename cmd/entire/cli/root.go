@@ -226,9 +226,6 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newAgentHelpCmd(cmd)))                       // visible: agents on transports without context injection discover it via `entire help`
 	cmd.AddCommand(inGroup(newSearchCmd(), groupSessions))                            // 'search' — canonical top-level spelling; 'checkpoint search' stays a working alias
 
-	// Experimental labs commands (listed via `entire labs`; not deprecation shortcuts).
-	experimental.Register(cmd, newExpertsCmd()) // 'experts' (experimental); agent/workflow provenance
-
 	// Hidden infrastructure.
 	cmd.AddCommand(exemptFromConfigCheck(newMCPCmd(cmd))) // MCP stdio server for MCP-host agents
 	cmd.AddCommand(exemptFromConfigCheck(newHooksCmd()))
