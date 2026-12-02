@@ -321,16 +321,17 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 	// evidence the commit runs under that agent even when its recorded owner
 	// is not in the walk (hooks spawned by a different long-lived process
 	// than the one running commands). A stale variable inherited by a later
-	// process must not credit an ended session, so only a live owner counts.
-	// Where no owner is recorded or liveness is unknown (Windows), a claim
-	// earns nothing, so agent-made credit is off there as with a failed walk.
+	// process must not credit an ended session, so a live owner counts, and
+	// where no owner is recorded or liveness is unknown (Windows cannot
+	// introspect processes) an active session counts. An owner proven dead
+	// never does.
 	claimed := make(map[string]bool)
 	for _, c := range agent.CallerSessionCandidates() {
 		claimed[c.SessionID] = true
 	}
 	p := commitProvenance{agentMade: make(map[string]bool)}
 	for _, state := range states {
-		if claimed[state.SessionID] && state.Owner != nil && proclive.Check(*state.Owner) == proclive.LivenessAlive {
+		if claimed[state.SessionID] && claimIsLive(state) {
 			p.agentMade[state.SessionID] = true
 		}
 	}
@@ -352,6 +353,23 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 		p.judgeByAncestry(ctx, state, ancestry, activeByOwner[*state.Owner] > 1)
 	}
 	return p
+}
+
+// claimIsLive reports whether a caller-session claim on state may earn
+// credit: its owner is alive, or, when the owner is unrecorded or its liveness
+// unknown, the session is still active.
+func claimIsLive(state *SessionState) bool {
+	if state.Owner == nil {
+		return state.Phase.IsActive()
+	}
+	switch proclive.Check(*state.Owner) {
+	case proclive.LivenessAlive:
+		return true
+	case proclive.LivenessUnknown:
+		return state.Phase.IsActive()
+	case proclive.LivenessDead:
+	}
+	return false
 }
 
 // judgeByAncestry records an unclaimed session with an owner as agent-made

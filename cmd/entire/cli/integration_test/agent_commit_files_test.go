@@ -98,11 +98,34 @@ func TestAgentCommitMidTurn_CreditsBaselineFile(t *testing.T) {
 
 // A claim earns credit only while the claimed session's owner is alive: a
 // variable inherited by a later process must not credit it.
-func TestAgentCommitMidTurn_ClaimWithoutLiveOwnerKeepsRecordedFiles(t *testing.T) {
+// With no owner recorded (Windows cannot introspect processes), a claim on
+// an ACTIVE session still credits its agent's commit.
+func TestAgentCommitMidTurn_ClaimWithoutOwnerCreditsBaselineFile(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
 	sess := activeSessionWithBaselineFile(t, env)
 	withoutOwner(t, env, sess.ID)
+	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
+
+	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+
+	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
+}
+
+// A claim naming a session whose owner is proven dead (a stale variable)
+// earns no credit.
+func TestAgentCommitMidTurn_ClaimWithDeadOwnerKeepsRecordedFiles(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	sess := activeSessionWithBaselineFile(t, env)
+	state, err := env.GetSessionState(sess.ID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	if state.Owner == nil {
+		t.Skip("process identity is not available")
+	}
+	state.Owner.Start = "reused" // same PID, another process: dead
+	require.NoError(t, env.WriteSessionState(sess.ID, state))
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
 
 	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
