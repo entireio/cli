@@ -3349,7 +3349,10 @@ func explicitlyIncomplete(complete *bool) bool {
 
 // StartedTurn is what InitializeSession recorded for the turn that is
 // starting. A zero TurnID means this call recorded no turn: the state could not
-// be written, or the session was adopted away from this source.
+// be written (InitializeSession also returns the error), the session was
+// adopted away from this source, or its state vanished between creation and
+// the turn-start update (ErrStateNotFound, which InitializeSession swallows and
+// returns with a nil error).
 type StartedTurn struct {
 	// TurnID is the ID generated for this turn and saved as SessionState.TurnID.
 	TurnID string
@@ -3398,7 +3401,6 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 	var homeAgentType types.AgentType
 	var started StartedTurn
 	turnStartErr := MutateSessionStateOnSaved(ctx, sessionID, func(state *SessionState) error {
-		started = StartedTurn{}
 		if state.BaseCommit == "" {
 			return errPartialState
 		}
@@ -3490,7 +3492,6 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 	// start won the race and saved its own; either way the saved one is the
 	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
-		started = StartedTurn{}
 		if transErr := TransitionAndLog(ctx, state, session.EventTurnStart, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "hooks"), "turn start transition failed",
 				slog.String("session_id", sessionID),

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -47,6 +48,8 @@ func TestFormatTurnAnchor_RefusesValuesThatNeedEscaping(t *testing.T) {
 		{"non-ASCII in session ID", "pi", "sessión", "t"},
 		{"empty turn ID", "pi", "s", ""},
 		{"slash in turn ID", "pi", "s", "a/b"},
+		{"session ID over the cap", "pi", strings.Repeat("s", MaxTurnAnchorTokenLen+1), "t"},
+		{"turn ID over the cap", "pi", "s", strings.Repeat("t", MaxTurnAnchorTokenLen+1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,4 +59,13 @@ func TestFormatTurnAnchor_RefusesValuesThatNeedEscaping(t *testing.T) {
 			require.Empty(t, got)
 		})
 	}
+}
+
+// Each value may be exactly MaxTurnAnchorTokenLen characters long.
+func TestFormatTurnAnchor_AcceptsValuesAtTheCap(t *testing.T) {
+	t.Parallel()
+	atCap := strings.Repeat("a", MaxTurnAnchorTokenLen)
+	got, err := FormatTurnAnchor(types.AgentName(atCap), atCap, atCap)
+	require.NoError(t, err)
+	require.Contains(t, got, `turn="`+atCap+`"`)
 }

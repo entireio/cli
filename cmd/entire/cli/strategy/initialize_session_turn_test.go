@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -58,6 +59,34 @@ func TestInitializeSession_AdoptedAwaySourceReportsNoTurn(t *testing.T) {
 	state, err = s.loadSessionState(ctx, sessionID)
 	require.NoError(t, err)
 	require.Equal(t, staleTurnID, state.TurnID, "the skipped turn start leaves state alone")
+}
+
+// A turn start whose save fails reports no turn, on both paths, so the turn
+// anchor never goes out with an ID that session state does not hold.
+func TestInitializeSession_FailedSaveReportsNoTurn(t *testing.T) {
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+	ctx := context.Background()
+	s := &ManualCommitStrategy{}
+	errSave := errors.New("disk full")
+
+	// New session: initializeSession writes the state, then the turn-start
+	// mutation's save fails.
+	restore := FailSessionStateSavesForTest(errSave)
+	started, err := s.InitializeSession(ctx, "test-session-new-save-fails", "Claude Code", "", "", "")
+	restore()
+	require.ErrorIs(t, err, errSave)
+	require.Empty(t, started.TurnID, "new session: a failed save reports no turn")
+
+	// Existing session: the turn-start mutation's save fails.
+	const sessionID = "test-session-existing-save-fails"
+	_, err = s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	require.NoError(t, err)
+	restore = FailSessionStateSavesForTest(errSave)
+	started, err = s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	restore()
+	require.ErrorIs(t, err, errSave)
+	require.Empty(t, started.TurnID, "existing session: a failed save reports no turn")
 }
 
 // startTurn runs InitializeSession for tests that only need the turn started.

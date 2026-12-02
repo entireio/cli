@@ -563,11 +563,11 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 	if !ok || injector.InjectionEvent() != event.Type || event.SessionID == "" {
 		return
 	}
-	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+	logCtx := injectionLogCtx(ctx, ag)
 
 	text := joinContextInjection(
 		turnAnchorText(logCtx, ag, event.SessionID, turn),
-		contextInjectionPointerText(ctx, logCtx, event.SessionID),
+		contextInjectionPointerText(ctx, ag, event.SessionID),
 	)
 	if text == "" {
 		return
@@ -585,6 +585,11 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 		logging.Warn(logCtx, "failed to write context injection",
 			slog.String("error", err.Error()))
 	}
+}
+
+// injectionLogCtx is the logging context for one agent's context injection.
+func injectionLogCtx(ctx context.Context, ag agent.Agent) context.Context {
+	return logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
 }
 
 // joinContextInjection combines a turn's injected parts into one text, the
@@ -607,7 +612,7 @@ func joinContextInjection(anchor, pointer string) string {
 // as Cursor running Claude Code's hooks, must not label its session as Claude
 // Code's).
 func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, turn strategy.StartedTurn) string {
-	if injector, ok := agent.AsTurnAnchorInjector(ag); !ok || !injector.StoresInjectedContext() {
+	if !agent.StoresTurnAnchors(ag) {
 		return ""
 	}
 	if turn.TurnID == "" {
@@ -635,7 +640,8 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 // SessionStart refresh is detached). Review/investigate sessions get none. The
 // decision is persisted before the text is returned, so a failed save leaves a
 // later turn free to retry rather than injecting twice.
-func contextInjectionPointerText(ctx, logCtx context.Context, sessionID string) string {
+func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
+	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
 	// decides trails. Unknown cache leaves the trails decision retryable.
 	scope, scopeOK, scopeErr := loadTrailEnablementScopeHint(ctx, sessionID)

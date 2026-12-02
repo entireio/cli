@@ -18,10 +18,6 @@ const TurnAnchorVersion = 1
 // (FormatTurnAnchor): the anchor exists to be found again in the stored
 // session log, so injecting it where the text is not stored (OpenCode applies
 // its injection to the system prompt) would spend model context for nothing.
-//
-// Verified 2026-11-24 for Claude Code (an `attachment` of type
-// `hook_additional_context` with a `uuid`), Codex (a developer message) and Pi
-// (a `custom_message` of type `entire-context`).
 type TurnAnchorInjector interface {
 	ContextInjector
 
@@ -31,9 +27,16 @@ type TurnAnchorInjector interface {
 }
 
 // AsTurnAnchorInjector returns ag as a TurnAnchorInjector when it implements
-// the interface. Callers still check StoresInjectedContext.
+// the interface. To decide whether ag gets the anchor, use StoresTurnAnchors.
 func AsTurnAnchorInjector(ag Agent) (TurnAnchorInjector, bool) {
 	return builtinCapability[TurnAnchorInjector](ag)
+}
+
+// StoresTurnAnchors reports whether ag gets the per-turn anchor: it is a
+// TurnAnchorInjector that stores injected context. Callers check this alone.
+func StoresTurnAnchors(ag Agent) bool {
+	injector, ok := AsTurnAnchorInjector(ag)
+	return ok && injector.StoresInjectedContext()
 }
 
 // FormatTurnAnchor renders the model-facing anchor that ties a turn in the
@@ -62,11 +65,16 @@ func FormatTurnAnchor(agentName types.AgentName, agentSessionID, turnID string) 
 		TurnAnchorVersion, agentName, agentSessionID, turnID), nil
 }
 
-// isTurnAnchorToken reports whether s is non-empty and made only of characters
-// that need no escaping inside a double-quoted attribute and cannot end the
-// anchor's line: ASCII letters, digits, '.', '_' and '-'.
+// MaxTurnAnchorTokenLen caps each anchor value (agent name, agent session ID,
+// turn ID). Real values are far shorter; the cap is fixed with v1 because
+// tightening it later would reject anchors already stored in session logs.
+const MaxTurnAnchorTokenLen = 128
+
+// isTurnAnchorToken reports whether s is 1 to MaxTurnAnchorTokenLen characters,
+// all of which need no escaping inside a double-quoted attribute and cannot
+// end the anchor's line: ASCII letters, digits, '.', '_' and '-'.
 func isTurnAnchorToken(s string) bool {
-	if s == "" {
+	if s == "" || len(s) > MaxTurnAnchorTokenLen {
 		return false
 	}
 	for _, r := range s {

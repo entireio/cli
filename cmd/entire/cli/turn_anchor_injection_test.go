@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -25,6 +26,14 @@ func newMockTurnAnchorAgent() *mockTurnAnchorAgent {
 }
 
 func (m *mockTurnAnchorAgent) StoresInjectedContext() bool { return true }
+
+// mockNonStoringAnchorAgent implements TurnAnchorInjector but reports that it
+// does not store injected context, so StoresTurnAnchors refuses it.
+type mockNonStoringAnchorAgent struct {
+	mockTurnAnchorAgent
+}
+
+func (m *mockNonStoringAnchorAgent) StoresInjectedContext() bool { return false }
 
 func expectedTurnAnchor(t *testing.T, ag agent.Agent, sessionID, turnID string) string {
 	t.Helper()
@@ -98,6 +107,29 @@ func TestHandleLifecycleTurnStart_NoTurnAnchorForAnotherAgentsSession(t *testing
 	require.Len(t, *ag.injected, 1, "no anchor, and the pointer was already sent")
 }
 
+// A turn start whose state save fails records no turn, so no anchor goes out:
+// the state still holds the previous turn's ID, which would mislabel this turn.
+func TestHandleLifecycleTurnStart_NoTurnAnchorWhenTurnStartSaveFails(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir() and fail saves process-wide.
+	sessionID := "test-turn-anchor-save-fails"
+	setupContextInjectionRepo(t, sessionID, false)
+	ag := newMockTurnAnchorAgent()
+
+	first := runContextInjectionTurnWith(t, ag, sessionID)
+	require.Len(t, *ag.injected, 1)
+
+	restore := strategy.FailSessionStateSavesForTest(errors.New("disk full"))
+	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: "hello"}
+	err := handleLifecycleTurnStart(context.Background(), ag, event)
+	restore()
+	require.NoError(t, err, "a failed turn-start save does not fail the hook")
+
+	state, err := strategy.LoadSessionState(context.Background(), sessionID)
+	require.NoError(t, err)
+	require.Equal(t, first.TurnID, state.TurnID, "the failed save left the previous turn's ID in state")
+	require.Len(t, *ag.injected, 1, "no anchor for a turn start that saved nothing")
+}
+
 func runContextInjectionTurnWith(t *testing.T, ag *mockTurnAnchorAgent, sessionID string) *strategy.SessionState {
 	t.Helper()
 	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: "hello"}
@@ -128,6 +160,8 @@ func TestTurnAnchorText(t *testing.T) {
 		"no anchor for a session ID the format cannot carry")
 	require.Empty(t, turnAnchorText(ctx, newMockContextInjectorAgent(), "sess-1", owned),
 		"no anchor for an agent that does not store injected context")
+	require.Empty(t, turnAnchorText(ctx, &mockNonStoringAnchorAgent{mockTurnAnchorAgent: *newMockTurnAnchorAgent()}, "sess-1", owned),
+		"no anchor for an anchor injector that reports it does not store injected context")
 }
 
 func TestJoinContextInjection(t *testing.T) {
@@ -151,7 +185,6 @@ func TestTurnAnchorInjectorAgents(t *testing.T) {
 	} {
 		ag, err := agent.Get(name)
 		require.NoError(t, err, name)
-		injector, ok := agent.AsTurnAnchorInjector(ag)
-		require.Equal(t, want, ok && injector.StoresInjectedContext(), name)
+		require.Equal(t, want, agent.StoresTurnAnchors(ag), name)
 	}
 }

@@ -4,17 +4,14 @@ package integration
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/session"
-	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,19 +22,11 @@ func runTurnStartHookOutput(t *testing.T, env *TestEnv, agentName, hookName stri
 	inputJSON, err := json.Marshal(input)
 	require.NoError(t, err)
 
-	cmd := exec.CommandContext(context.Background(), getTestBinary(), "hooks", agentName, hookName)
-	cmd.Dir = env.RepoDir
-	cmd.Stdin = bytes.NewReader(inputJSON)
-	cmd.Env = append(testutil.GitIsolatedEnv(),
-		"ENTIRE_TEST_CLAUDE_PROJECT_DIR="+env.ClaudeProjectDir,
-		"ENTIRE_TEST_CODEX_SESSION_DIR="+filepath.Join(env.RepoDir, ".entire", "tmp"),
-	)
-	cmd.Env = append(cmd.Env, extraEnv...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Run(), "hook %s %s failed; stderr: %s", agentName, hookName, stderr.String())
-	return stdout.Bytes()
+	runner := NewHookRunner(env.RepoDir, env.ClaudeProjectDir, t)
+	out := runner.runAgentHookWithOutput(agentName, hookName, inputJSON,
+		append([]string{"ENTIRE_TEST_CODEX_SESSION_DIR=" + filepath.Join(env.RepoDir, ".entire", "tmp")}, extraEnv...)...)
+	require.NoError(t, out.Err, "hook %s %s failed; stderr: %s", agentName, hookName, out.Stderr)
+	return out.Stdout
 }
 
 // decodeSinglePayload decodes stdout as exactly one JSON object: the agent
