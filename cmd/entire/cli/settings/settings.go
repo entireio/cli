@@ -126,6 +126,10 @@ type EntireSettings struct {
 	// See EnabledOnlyByGlobal.
 	enabledOnlyByGlobal                 bool
 	committedKeysIgnoredForGlobalEnable []string
+	// notRecordedReason is why the developer's own settings leave this
+	// repository unrecorded (their org rule, or a `repos` entry or folder
+	// rule with enabled:false). See NotRecordedReason.
+	notRecordedReason string
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -834,8 +838,21 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	}
 
 	overlay := loadUserOverlay(ctx)
-	repoPrefs := overlay.repoPreferences(ctx, worktreeRootOfSettingsFile(settingsFileAbs))
-	if overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData) {
+	repoRoot := worktreeRootOfSettingsFile(settingsFileAbs)
+	repoMatches := overlay.repoMatches(ctx, repoRoot)
+	repoPrefs := matchPreferences(repoMatches)
+	globalOnly := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
+	var orgExcluded string
+	if globalOnly {
+		orgExcluded = overlay.orgRuleExcludes(ctx, repoRoot)
+	}
+	if reason := orgExcluded; reason != "" {
+		// The org rule narrows global enable only: a repository the developer
+		// turned on themselves, or that the committed settings turn off, is
+		// decided before it.
+		settings.Enabled = false
+		settings.notRecordedReason = reason
+	} else if globalOnly {
 		settings.enabledOnlyByGlobal = true
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
@@ -857,6 +874,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		if err := mergeJSON(settings, localData); err != nil {
 			return nil, fmt.Errorf("merging local settings: %w", err)
 		}
+	}
+	if key := lastEnabledKey(repoMatches); key != "" && !settings.Enabled && !localSetsEnabled(localData) {
+		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(key))
 	}
 
 	// openai_privacy_filter.command is executed, so it is honored only from a

@@ -403,8 +403,11 @@ var (
 // create or remove repositories at a reused path within one process call it.
 func ClearCommonDirCache() {
 	commonDirMu.Lock()
-	defer commonDirMu.Unlock()
 	clear(commonDirByPath)
+	commonDirMu.Unlock()
+	pathFormsMu.Lock()
+	clear(pathFormsByPath)
+	pathFormsMu.Unlock()
 }
 
 func commonDirCached(ctx context.Context, dir string) (string, error) {
@@ -487,4 +490,61 @@ func forgePrefix(info *gitremote.Info) (string, bool) {
 		prefix = info.CanonicalHost()
 	}
 	return prefix, prefix != ""
+}
+
+// IsFolderKey reports whether a `repos` key is a folder rule: an absolute or
+// ~-relative path ending in a separator, which covers every repository at or
+// under that folder rather than naming one.
+func IsFolderKey(key string) bool {
+	key = strings.TrimSpace(key)
+	if !strings.HasSuffix(key, "/") && !strings.HasSuffix(key, `\`) {
+		return false
+	}
+	return strings.HasPrefix(key, "/") || strings.HasPrefix(key, "~") || filepath.IsAbs(key) || filepath.VolumeName(key) != ""
+}
+
+// FolderCovers reports whether the folder rule key covers worktreeRoot (the
+// root is the folder or lies under it, on a separator boundary), and how
+// specific it is: the length of the matching folder path, so the closest of
+// several matching folders is the longest. Both sides are compared in raw and
+// symlink-resolved form, case-folded where the filesystem folds case.
+func FolderCovers(key, worktreeRoot string) (int, bool) {
+	expanded, err := ExpandTilde(key)
+	if err != nil || expanded == "" {
+		return 0, false
+	}
+	rootForms := cachedPathForms(worktreeRoot)
+	best, ok := 0, false
+	for _, folder := range cachedPathForms(expanded) {
+		prefix := strings.TrimSuffix(folder, "/") + "/"
+		for _, root := range rootForms {
+			if root == folder || strings.HasPrefix(root, prefix) {
+				best, ok = max(best, len(folder)), true
+			}
+		}
+	}
+	return best, ok
+}
+
+// pathFormsByPath memoizes pathForms (one EvalSymlinks per path) for the
+// process lifetime, folded where the filesystem folds case: folder rules are
+// checked on every settings.Load, several times per hook.
+var (
+	pathFormsMu     sync.Mutex
+	pathFormsByPath = map[string][]string{}
+)
+
+func cachedPathForms(path string) []string {
+	key := filepath.Clean(path)
+	pathFormsMu.Lock()
+	defer pathFormsMu.Unlock()
+	if forms, ok := pathFormsByPath[key]; ok {
+		return forms
+	}
+	forms := pathForms(key)
+	if caseInsensitivePaths {
+		foldForms(forms)
+	}
+	pathFormsByPath[key] = forms
+	return forms
 }

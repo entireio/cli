@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -26,14 +28,34 @@ import (
 // flagGlobal is `entire enable --global` / `entire disable --global`.
 const flagGlobal = "global"
 
+// `entire enable --global --org <host/org>` (repeatable) records only
+// repositories in those orgs; `--all` records every repository again.
+const (
+	flagRecordOrg = "org"
+	flagRecordAll = "all"
+)
+
 // runEnableGlobal turns Entire on in every repository: it sets
 // `global_enable: true` in the user settings file and installs every in-use
 // agent's user-level hooks now rather than on the next command. It does not
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
 func runEnableGlobal(cmd *cobra.Command, yes bool) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes"); err != nil {
+	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll); err != nil {
 		return err
+	}
+	orgs, _ := cmd.Flags().GetStringSlice(flagRecordOrg) //nolint:errcheck // defined on this command
+	if len(orgs) > 0 && cmd.Flags().Changed(flagRecordAll) {
+		cmd.SilenceUsage = true
+		return errors.New("--org and --all cannot be combined")
+	}
+	// Before global_enable is written: a bad org must not leave it on with
+	// a rule other than the one asked for.
+	for _, org := range orgs {
+		if settings.NormalizeOrg(org) == "" {
+			cmd.SilenceUsage = true
+			return fmt.Errorf("--org %q does not name an org; use host/org, e.g. github.com/entireio", org)
+		}
 	}
 	// Before the already-on short-circuit: an agent re-running it is answering
 	// for the user just the same. Without a terminal --yes still works, for a
@@ -62,16 +84,158 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		return err //nolint:wrapcheck // usersettings names the file and the reason
 	}
 	if alreadyOn {
-		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", path)
+		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", displayHomePath(path))
 	} else {
-		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
+		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", displayHomePath(path))
 	}
 
+	// The hooks go in even when the rule could not be saved: global_enable
+	// is already on.
+	ruleErr := chooseRecordingRule(cmd, orgs, yes, alreadyOn)
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
 	writeGlobalEnableCoverage(ctx, w)
+	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
+	return ruleErr
+}
+
+// chooseRecordingRule sets which repositories global enable records: --org
+// sets the org rule and --all clears it; otherwise, with a terminal and no
+// --yes, it asks. --yes records every repository on a first run and keeps the
+// rule on a re-run, as does a re-run with no terminal.
+func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes, alreadyOn bool) error {
+	ctx := cmd.Context()
+	switch {
+	case len(orgs) > 0 || cmd.Flags().Changed(flagRecordAll) || (yes && !alreadyOn):
+		return settings.SetRecordOrgs(ctx, orgs) //nolint:wrapcheck // settings names the file and the reason
+	case yes || !interactive.CanPromptInteractively():
+		return nil
+	}
+	current := settings.LoadRecordingRule(ctx).Orgs
+	onlyOrgs := len(current) > 0
+	orgText := settings.DisplayKeys(current)
+	if !onlyOrgs {
+		orgText = currentRepoOrg(ctx)
+	}
+	form := NewAccessibleForm(
+		huh.NewGroup(huh.NewSelect[bool]().
+			Title("Which repositories should Entire record?").
+			Options(huh.NewOption("All repositories", false), huh.NewOption("Only repositories in my organization(s)", true)).
+			Value(&onlyOrgs)),
+		huh.NewGroup(huh.NewInput().
+			Title("Organizations (host/org, comma-separated)").
+			Placeholder("github.com/entireio").
+			Value(&orgText).
+			Validate(validateOrgList)).
+			WithHideFunc(func() bool { return !onlyOrgs }),
+	)
+	if err := form.RunWithContext(ctx); err != nil {
+		// Global enable is already on; a skipped choice keeps the rule.
+		return handleFormCancellation(cmd.ErrOrStderr(), "Recording choice", err)
+	}
+	if !onlyOrgs {
+		return settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
+	}
+	return settings.SetRecordOrgs(ctx, splitOrgList(orgText)) //nolint:wrapcheck // settings names the file and the reason
+}
+
+func splitOrgList(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+func validateOrgList(text string) error {
+	orgs := splitOrgList(text)
+	if len(orgs) == 0 {
+		return errors.New("name at least one org, e.g. github.com/entireio")
+	}
+	for _, org := range orgs {
+		if settings.NormalizeOrg(org) == "" {
+			return fmt.Errorf("%q is not an org like github.com/entireio", org)
+		}
+	}
 	return nil
+}
+
+// currentRepoOrg is the org of the repository the command runs in
+// as typed ("github.com/entireio" for gh/entireio/cli), or "" outside one or without an origin.
+func currentRepoOrg(ctx context.Context) string {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return ""
+	}
+	keys, _, err := usersettings.OriginKeys(ctx, root)
+	if err != nil || len(keys) == 0 {
+		return ""
+	}
+	if i := strings.LastIndex(keys[0], "/"); i > 0 {
+		return settings.DisplayKey(keys[0][:i])
+	}
+	return ""
+}
+
+// writeRecordingRule prints which repositories global enable records and
+// what the developer turned off, from the user settings file alone: each
+// entry when listAll (`entire status --global`), else one count line.
+func writeRecordingRule(w io.Writer, rule settings.RecordingRule, listAll bool) {
+	if len(rule.Orgs) == 0 {
+		fmt.Fprintln(w, "Recording: all repositories.")
+	} else {
+		fmt.Fprintf(w, "Recording: only repositories in %s.\n", tuiutil.SanitizeDisplayText(settings.DisplayKeys(rule.Orgs)))
+	}
+	if len(rule.TurnedOff) == 0 {
+		return
+	}
+	if !listAll {
+		fmt.Fprintf(w, "Turned off: %s — see `entire status --global`.\n", turnedOffCount(rule.TurnedOff))
+		return
+	}
+	fmt.Fprintln(w, "Turned off:")
+	for _, key := range rule.TurnedOff {
+		fmt.Fprintf(w, "  %s\n", tuiutil.SanitizeDisplayText(settings.DisplayKey(key)))
+	}
+	fmt.Fprintln(w, "Turn one back on with `entire enable` inside it.")
+}
+
+// turnedOffCount is "2 repositories, 1 folder": the repository entries and
+// folder rules among keys, each part omitted when zero.
+func turnedOffCount(keys []string) string {
+	folders := 0
+	for _, key := range keys {
+		if usersettings.IsFolderKey(key) {
+			folders++
+		}
+	}
+	var parts []string
+	if repos := len(keys) - folders; repos > 0 {
+		parts = append(parts, plural(repos, "repository", "repositories"))
+	}
+	if folders > 0 {
+		parts = append(parts, plural(folders, "folder", "folders"))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// displayHomePath shows a path under the home directory as ~/rest.
+func displayHomePath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if rel, err := filepath.Rel(home, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		if rel == "." {
+			return "~"
+		}
+		return "~" + string(filepath.Separator) + rel
+	}
+	return path
 }
 
 // userHookInstallResult is one agent's EnsureUserHooks outcome.
@@ -139,6 +303,10 @@ func runEnableGlobalOr(global, yes *bool, run func(*cobra.Command, []string) err
 	return func(cmd *cobra.Command, args []string) error {
 		if *global {
 			return runEnableGlobal(cmd, *yes)
+		}
+		if cmd.Flags().Changed(flagRecordOrg) || cmd.Flags().Changed(flagRecordAll) {
+			cmd.SilenceUsage = true
+			return errors.New("--org and --all apply only with --global")
 		}
 		return run(cmd, args)
 	}
@@ -300,7 +468,7 @@ func describeRepoKey(key string) string {
 	if filepath.IsAbs(filepath.FromSlash(key)) {
 		return "every worktree of " + tuiutil.SanitizeDisplayText(key)
 	}
-	return "every clone of " + tuiutil.SanitizeDisplayText(key)
+	return "every clone of " + tuiutil.SanitizeDisplayText(settings.DisplayKey(key))
 }
 
 // rejectFlagsWithGlobal refuses any other flag of this command beside

@@ -38,19 +38,25 @@ type headLinkage struct {
 func newStatusCmd() *cobra.Command {
 	var detailed bool
 	var jsonFlag bool
+	var global bool
 
 	cmd := &cobra.Command{
 		Use:   cmdStatus,
 		Short: "Show Entire status",
 		Long:  "Show whether Entire is currently enabled or disabled",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if global {
+				return runStatusGlobal(cmd.Context(), cmd.OutOrStdout(), jsonFlag)
+			}
 			return runStatus(cmd.Context(), cmd.OutOrStdout(), detailed, jsonFlag)
 		},
 	}
 
 	cmd.Flags().BoolVar(&detailed, "detailed", false, "Show detailed status for each settings file")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&global, flagGlobal, false, "Show global enable: the agents it records, which repositories it records, and what you turned off (from your user settings)")
 	cmd.MarkFlagsMutuallyExclusive("detailed", "json")
+	cmd.MarkFlagsMutuallyExclusive("detailed", flagGlobal)
 
 	return cmd
 }
@@ -303,6 +309,11 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		if s.EnabledOnlyByGlobal() {
 			b.WriteString(" (global enable)")
 		}
+	} else if reason := s.NotRecordedReason(); reason != "" {
+		b.WriteString(sty.render(sty.red, "○"))
+		b.WriteString(" ")
+		b.WriteString(sty.render(sty.bold, "Not recorded"))
+		b.WriteString(" (" + tuiutil.SanitizeDisplayText(reason) + ")")
 	} else {
 		b.WriteString(sty.render(sty.red, "○"))
 		b.WriteString(" ")
@@ -1278,6 +1289,9 @@ type statusJSON struct {
 	// EnabledBy is "global" when the repository is on only through global
 	// enable (`entire enable` was never run here).
 	EnabledBy string `json:"enabled_by,omitempty"`
+	// NotRecordedReason is why the developer's own user settings leave this
+	// repository unrecorded (org rule, or a repos entry or folder rule).
+	NotRecordedReason string `json:"not_recorded_reason,omitempty"`
 	// UserHooks lists the agents whose Entire hooks are installed in their
 	// user-level config (global enable on).
 	UserHooks []string `json:"user_hooks,omitempty"`
@@ -1424,6 +1438,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		// things a user would need to see.
 		UserSettingsIgnored: s.UserLayerRejections(),
 		UserSettingsError:   userSettingsErr,
+		NotRecordedReason:   s.NotRecordedReason(),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
@@ -1547,4 +1562,43 @@ func userSettingsErrorText(ctx context.Context) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// globalStatusJSON is `entire status --global --json`.
+type globalStatusJSON struct {
+	settings.RecordingRule
+
+	UserHooks []string `json:"user_hooks"`
+}
+
+// runStatusGlobal is `entire status --global`: global enable, the agents whose
+// user-level hooks it installed, and the recording rule, from the user
+// settings file and agent configs alone (no repository is scanned).
+func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
+	result := globalStatusJSON{RecordingRule: settings.LoadRecordingRule(ctx), UserHooks: []string{}}
+	if result.GlobalEnable {
+		for _, installer := range userHookInstallers() {
+			if state := installer.InspectUserHooks(ctx).State; state == agent.UserHooksCurrent || state == agent.UserHooksOutdated {
+				result.UserHooks = append(result.UserHooks, string(installer.Type()))
+			}
+		}
+	}
+	if jsonOutput {
+		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output
+	}
+	if err := settings.UserSettingsReadError(ctx); err != nil {
+		fmt.Fprintf(w, "  ignoring user settings: %v\n", err)
+	}
+	if !result.GlobalEnable {
+		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
+	} else {
+		fmt.Fprintln(w, "Global enable: on")
+		if len(result.UserHooks) == 0 {
+			fmt.Fprintln(w, "User-level hooks: not installed yet")
+		} else {
+			fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
+		}
+	}
+	writeRecordingRule(w, result.RecordingRule, true)
+	return nil
 }

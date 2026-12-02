@@ -1,0 +1,107 @@
+package cli
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// `entire enable --global` without a prompt: --yes records every repository
+// on a first run and keeps the rule on a re-run; --org sets the org rule;
+// --all clears it and leaves repos entries alone.
+func TestEnableGlobal_RecordingRuleFlags(t *testing.T) {
+	const offEntry = `"repos": {"gh/x/y": {"enabled": false}}`
+	for name, tc := range map[string]struct {
+		file string
+		args []string
+		want string
+	}{
+		"--yes first run records all":    {file: `{"record_orgs": ["gh/stale"]}`, args: []string{"--yes"}, want: `{"global_enable": true}`},
+		"--yes re-run keeps the rule":    {file: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, args: []string{"--yes"}, want: `{"global_enable": true, "record_orgs": ["gh/acme"]}`},
+		"--org sets the rule":            {args: []string{"--yes", "--org", "github.com/acme", "--org", "gh/other"}, want: `{"global_enable": true, "record_orgs": ["gh/acme", "gh/other"]}`},
+		"--all clears only the org rule": {file: `{"global_enable": true, "record_orgs": ["gh/acme"], ` + offEntry + `}`, args: []string{"--all"}, want: `{"global_enable": true, ` + offEntry + `}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entireDir, _, _, out, err := runGlobalCmd(t, false, tc.file, append([]string{"enable", "--global"}, tc.args...)...)
+			require.NoError(t, err, out)
+			assert.JSONEq(t, tc.want, readUserSettingsFile(t, entireDir))
+		})
+	}
+}
+
+func TestEnableGlobal_RecordingRuleFlagErrors(t *testing.T) {
+	for want, args := range map[string][]string{
+		"does not name an org":     {"enable", "--global", "--yes", "--org", "nope"},
+		"cannot be combined":       {"enable", "--global", "--yes", "--org", "gh/acme", "--all"},
+		"apply only with --global": {"enable", "--org", "gh/acme"},
+	} {
+		t.Run(want, func(t *testing.T) {
+			entireDir, _, _, out, err := runGlobalCmd(t, false, "", args...)
+			require.ErrorContains(t, err, want, out)
+			assert.NoFileExists(t, entireDir+"/settings.json")
+		})
+	}
+}
+
+// The end of `entire enable --global` lists the rule and what is turned off,
+// from the user settings file alone.
+func TestEnableGlobal_ListsWhatIsTurnedOff(t *testing.T) {
+	_, _, _, out, err := runGlobalCmd(t, false,
+		`{"global_enable": true, "record_orgs": ["gh/acme"], "repos": {"gh/x/y": {"enabled": false}, "~/scratch/": {"enabled": false}, "gh/x/z": {"enabled": true}}}`,
+		"enable", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Recording: only repositories in github.com/acme.\nTurned off: 1 repository, 1 folder — see `entire status --global`.\n")
+	assert.NotContains(t, out, "gh/")
+	assert.NotContains(t, out, "github.com/x/y", "enable prints a count, not the list")
+}
+
+func TestTurnedOffCount(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "2 repositories", turnedOffCount([]string{"gh/a/b", "gh/a/c"}))
+	assert.Equal(t, "2 folders", turnedOffCount([]string{"~/a/", "/b/"}))
+	assert.Equal(t, "1 repository, 2 folders", turnedOffCount([]string{"gh/a/b", "~/a/", "/b/"}))
+}
+
+// Nothing turned off prints no Turned off line.
+func TestEnableGlobal_NothingTurnedOff(t *testing.T) {
+	_, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true}`, "enable", "--global")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "Turned off")
+}
+
+func TestDisplayHomePath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	assert.Equal(t, filepath.Join("~", ".config", "entire", "settings.json"), displayHomePath(filepath.Join(home, ".config", "entire", "settings.json")))
+	assert.Equal(t, "~", displayHomePath(home))
+	assert.Equal(t, home+"x", displayHomePath(home+"x"), "a sibling with the same prefix is not under home")
+}
+
+func TestStatusGlobal(t *testing.T) {
+	const file = `{"global_enable": true, "repos": {"~/scratch/": {"enabled": false}, "gh/acme/app": {"enabled": false}}}`
+	_, _, _, out, err := runGlobalCmd(t, false, file, "status", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Global enable: on\nUser-level hooks: not installed yet\nRecording: all repositories.\nTurned off:\n  github.com/acme/app\n  ~/scratch/\n")
+
+	_, _, _, out, err = runGlobalCmd(t, false, file, "status", "--global", "--json")
+	require.NoError(t, err, out)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	assert.Equal(t, map[string]any{"global_enable": true, "user_hooks": []any{}, "turned_off": []any{"gh/acme/app", "~/scratch/"}}, got)
+
+	_, _, _, out, err = runGlobalCmd(t, false, "", "status", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Global enable: off")
+}
+
+// In a repository, status names only it: the org rule leaving it out reads
+// as one "Not recorded" line with the reason.
+func TestStatus_NotRecordedByOrgRule(t *testing.T) {
+	_, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "record_orgs": ["gh/acme"]}`, "status")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not recorded (not in your organizations (github.com/acme)")
+}

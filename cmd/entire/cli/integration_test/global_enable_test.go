@@ -258,7 +258,7 @@ func TestGlobalEnable_DisabledRepoStaysUntracked(t *testing.T) {
 // enabled.
 func TestGlobalEnable_SaysWhenItInstallsGitHooks(t *testing.T) {
 	t.Parallel()
-	const banner = "through global enable (you have not run `entire enable` here)"
+	const banner = "Entire is recording this repository (global enable). Run `entire disable` here to stop."
 	const installLine = "Installed Entire's git hooks in"
 	for name, tc := range map[string]struct {
 		claim bool

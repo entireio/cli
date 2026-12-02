@@ -1,0 +1,130 @@
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+)
+
+// newFolderRepo is base/outer/inner/repo with origin gh/acme/widgets, under
+// global enable; it returns base and the repository root.
+func newFolderRepo(t *testing.T) (base, root string) {
+	t.Helper()
+	base = t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	root = filepath.Join(base, "outer", "inner", "repo")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	testutil.InitRepo(t, root)
+	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	t.Cleanup(ClearOriginKeyCache)
+	return base, root
+}
+
+func loadAt(t *testing.T, root string) *EntireSettings {
+	t.Helper()
+	s, err := loadMergedSettings(t.Context(),
+		filepath.Join(root, EntireSettingsFile), "", filepath.Join(root, EntireSettingsLocalFile))
+	require.NoError(t, err)
+	return s
+}
+
+// The precedence the settings merge applies to `enabled`, which is what every
+// hook gate reads: local file → this repository's repos entries → closest
+// folder rule → committed enabled:false → org rule → global enable.
+func TestRecordingPrecedence(t *testing.T) {
+	for name, tc := range map[string]struct {
+		user      string // the user settings file; OUTER/INNER expand to folder keys
+		committed string
+		local     string
+		want      bool
+		reason    string
+	}{
+		"global enable records":                {user: `{"global_enable": true}`, want: true},
+		"folder off":                           {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, reason: "turned off by"},
+		"closest folder wins (inner on)":       {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}, INNER: {"enabled": true}}}`, want: true},
+		"closest folder wins (inner off)":      {user: `{"global_enable": true, "repos": {OUTER: {"enabled": true}, INNER: {"enabled": false}}}`, reason: "inner"},
+		"repo entry beats folder":              {user: `{"global_enable": true, "repos": {INNER: {"enabled": false}, "gh/acme/widgets": {"enabled": true}}}`, want: true},
+		"repo entry off beats folder on":       {user: `{"global_enable": true, "repos": {INNER: {"enabled": true}, "gh/acme/widgets": {"enabled": false}}}`, reason: "github.com/acme/widgets"},
+		"local beats folder":                   {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, local: `{"enabled": true}`, want: true},
+		"folder on beats committed off":        {user: `{"global_enable": true, "repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false}`, want: true},
+		"committed off beats global":           {user: `{"global_enable": true}`, committed: `{"enabled": false}`},
+		"org rule records its org":             {user: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, want: true},
+		"org rule leaves other orgs out":       {user: `{"global_enable": true, "record_orgs": ["github.com/other"]}`, reason: "not in your organizations (github.com/other)"},
+		"repo entry beats org rule":            {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {"gh/acme/widgets": {"enabled": true}}}`, want: true},
+		"folder on beats org rule":             {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, want: true},
+		"invalid org rule records nothing new": {user: `{"global_enable": true, "record_orgs": ["nope"]}`, reason: "invalid"},
+		"org rule needs global enable":         {user: `{"record_orgs": ["gh/other"], "repos": {"gh/acme/widgets": {"enabled": true}}}`, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, root := newFolderRepo(t)
+			user := tc.user
+			user = strings.ReplaceAll(user, "OUTER", jsonString(filepath.Join(base, "outer")+"/"))
+			user = strings.ReplaceAll(user, "INNER", jsonString(filepath.Join(base, "outer", "inner")+"/"))
+			writeUserSettings(t, user)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, ".entire"), 0o755))
+			if tc.committed != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(root, EntireSettingsFile), []byte(tc.committed), 0o644))
+			}
+			if tc.local != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(root, EntireSettingsLocalFile), []byte(tc.local), 0o644))
+			}
+			s := loadAt(t, root)
+			assert.Equal(t, tc.want, s.Enabled)
+			if tc.reason != "" {
+				assert.Contains(t, s.NotRecordedReason(), tc.reason)
+			} else {
+				assert.Empty(t, s.NotRecordedReason())
+			}
+		})
+	}
+}
+
+// A folder rule is not a repository entry: it never takes part in the
+// origin-vs-path conflict warning, and `entire disable` inside a covered
+// repository writes the repository's own entry, not the folder's.
+func TestFolderRule_IsNotARepoEntry(t *testing.T) {
+	base, root := newFolderRepo(t)
+	folder := filepath.Join(base, "outer") + "/"
+	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(folder)+`: {"enabled": false}}}`)
+	_, _, ok := RepoEnabledConflict(t.Context(), root)
+	assert.False(t, ok, "folder keys are not exact-path keys")
+
+	written, err := SetRepoEnabled(t.Context(), root, false)
+	require.NoError(t, err)
+	assert.Equal(t, "gh/acme/widgets", written)
+}
+
+func TestLoadRecordingRule(t *testing.T) {
+	base, _ := newFolderRepo(t)
+	folder := filepath.Join(base, "outer") + "/"
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"], "repos": {"gh/x/y": {"enabled": false}, "gh/x/z": {"enabled": true}, `+jsonString(folder)+`: {"enabled": false}}}`)
+	assert.Equal(t, RecordingRule{GlobalEnable: true, Orgs: []string{"gh/acme"}, TurnedOff: []string{folder, "gh/x/y"}},
+		LoadRecordingRule(t.Context()))
+
+	require.Error(t, SetRecordOrgs(t.Context(), []string{"nope"}))
+	require.NoError(t, SetRecordOrgs(t.Context(), nil))
+	assert.Empty(t, LoadRecordingRule(t.Context()).Orgs)
+}
+
+func TestDisplayKey(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{
+		"gh/entireio":             "github.com/entireio",
+		"gh/acme/app":             "github.com/acme/app",
+		"gitlab.example.com/team": "gitlab.example.com/team",
+		"et/proj/repo":            "et/proj/repo",
+		"~/scratch/":              "~/scratch/",
+	} {
+		assert.Equal(t, want, DisplayKey(key), key)
+	}
+}
