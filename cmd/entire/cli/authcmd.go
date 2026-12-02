@@ -13,7 +13,7 @@ import (
 // renderDataAPIAuthError decides whether err should print or stay silent.
 // Silence is reserved for the caller's own context actually firing (checked
 // via ctx.Err(), not errors.Is(err, ...)): a resolver called from inside err's
-// chain (e.g. resolveRepoCellTarget) runs under its own internal timeout, and
+// chain (e.g. resolveRepoCellPlacement) runs under its own internal timeout, and
 // the resulting wrapped error still satisfies errors.Is(err,
 // context.DeadlineExceeded) even though the caller's context is perfectly
 // live. Silencing on that alone would print nothing for a slow-but-reachable
@@ -43,9 +43,9 @@ func renderDataAPIAuthError(ctx context.Context, errW io.Writer, ownerRepo strin
 // do their own wrapping can chain it as a guard.
 //
 // Shared rather than inlined in renderDataAPIAuthError because the repo-scoped
-// commands do not all funnel through that gate: `entire experts` and `entire
-// checkpoint explain --repo` build their cell client directly and wrap the
-// failure themselves, and without this they print the raw chain.
+// commands do not all funnel through that gate: `entire checkpoint explain
+// --repo` builds its cell client directly and wraps the failure itself, and
+// without this it prints the raw chain.
 //
 // The wording deliberately stops short of asserting a missing mirror.
 // errRepoNotOnboarded covers three shapes and only one is really "not

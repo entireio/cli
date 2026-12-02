@@ -280,6 +280,24 @@ func (s *Store) ReadSessionMetadata(_ context.Context, checkpointID id.Checkpoin
 	return &meta, nil
 }
 
+func (s *Store) ReadSessionsMetadata(_ context.Context, checkpointID id.CheckpointID) ([]cp.SessionMetadataResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sc, err := s.load(checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	if sc == nil {
+		return nil, cp.ErrCheckpointNotFound
+	}
+	results := make([]cp.SessionMetadataResult, len(sc.Sessions))
+	for i := range sc.Sessions {
+		meta := sc.Sessions[i].Metadata
+		results[i].Metadata = &meta
+	}
+	return results, nil
+}
+
 func (s *Store) ReadSessionPrompts(_ context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

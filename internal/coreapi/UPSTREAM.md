@@ -99,7 +99,7 @@ accessor with a safe default is not that.
 Locked in by `TestListRepos_UnsentRequiredReadFieldsDecode` and
 `TestListOrgsAndProjects_UnsentCapabilitiesDecode` in `client_test.go`.
 `RepoIndexEntry` gets the dedicated test because `ListRepos` is the widest
-consumer: the consolidated index is what `resolveRepoCellTarget` routes with
+consumer: the consolidated index is what `resolveRepoCellPlacement` routes with
 and what `search`, `repo mirror` and the dispatch wizard page through, so a
 decode failure there takes out cell routing and search together rather than
 one command.
