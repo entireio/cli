@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -183,6 +184,44 @@ func (s *kindRoutingStore) ReadSessionMetadata(ctx context.Context, checkpointID
 		},
 		sessionNotFound[*Metadata],
 	)
+}
+
+// ReadSessionsMetadata routes like firstResolved, and then retries each session
+// that failed in the resolving store against the stores after it, as
+// ReadSessionMetadata does for one session. A failed session blob in refs must
+// not hide the readable branch copy of a migrated checkpoint.
+func (s *kindRoutingStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	stores := s.readOrder(checkpointID)
+	for i, st := range stores {
+		results, err := st.ReadSessionsMetadata(ctx, checkpointID)
+		if err != nil && i < len(stores)-1 {
+			continue
+		}
+		if err == nil {
+			retryFailedSessions(ctx, checkpointID, results, stores[i+1:])
+		}
+		return results, err //nolint:wrapcheck // in-package store error surfaced verbatim
+	}
+	return nil, ErrCheckpointNotFound
+}
+
+// retryFailedSessions replaces each result that carries an error with the same
+// position read from the first fallback store that reads it.
+func retryFailedSessions(ctx context.Context, checkpointID id.CheckpointID, results []SessionMetadataResult, fallbacks []PersistentStore) {
+	for _, st := range fallbacks {
+		if !slices.ContainsFunc(results, func(r SessionMetadataResult) bool { return r.Err != nil }) {
+			return
+		}
+		fallback, err := st.ReadSessionsMetadata(ctx, checkpointID)
+		if err != nil {
+			continue
+		}
+		for i := range results {
+			if results[i].Err != nil && i < len(fallback) && fallback[i].Err == nil {
+				results[i] = fallback[i]
+			}
+		}
+	}
 }
 
 func (s *kindRoutingStore) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
@@ -416,7 +455,7 @@ func (c *legacyCopier) copyToRef(ctx context.Context, checkpointID id.Checkpoint
 	if err != nil {
 		return false, err
 	}
-	exists, err := c.localRefExists(refName)
+	exists, err := LocalRefExists(c.refs.repo, checkpointID)
 	if err != nil {
 		return false, err
 	}
@@ -433,7 +472,7 @@ func (c *legacyCopier) copyToRef(ctx context.Context, checkpointID id.Checkpoint
 	if err != nil && !diverged {
 		return false, fmt.Errorf("read checkpoint %s from %s: %w", checkpointID, c.branch.refs.Primary, err)
 	}
-	fetched, fetchErr := c.fetchRemoteRef(ctx, refName)
+	fetched, fetchErr := c.fetchRemoteRef(ctx, checkpointID, refName)
 	if fetchErr != nil {
 		return false, fetchErr
 	}
@@ -451,13 +490,9 @@ func (c *legacyCopier) copyToRef(ctx context.Context, checkpointID id.Checkpoint
 	return true, nil
 }
 
-func (c *legacyCopier) localRefExists(refName plumbing.ReferenceName) (bool, error) {
-	return refExists(c.refs.repo, refName)
-}
-
 // fetchRemoteRef asks the remote for refName and reports whether the ref now
 // exists locally. Without a refFetcher it reports false.
-func (c *legacyCopier) fetchRemoteRef(ctx context.Context, refName plumbing.ReferenceName) (bool, error) {
+func (c *legacyCopier) fetchRemoteRef(ctx context.Context, checkpointID id.CheckpointID, refName plumbing.ReferenceName) (bool, error) {
 	if c.refFetcher == nil {
 		return false, nil
 	}
@@ -468,7 +503,7 @@ func (c *legacyCopier) fetchRemoteRef(ctx context.Context, refName plumbing.Refe
 	if err != nil {
 		return false, fmt.Errorf("ask the remote for checkpoint ref %s before copying it from %s: %w", refName, c.branch.refs.Primary, err)
 	}
-	return c.localRefExists(refName)
+	return LocalRefExists(c.refs.repo, checkpointID)
 }
 
 func (c *legacyCopier) deleted(checkpointID id.CheckpointID) (bool, error) {

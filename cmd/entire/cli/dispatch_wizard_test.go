@@ -522,7 +522,7 @@ func TestDiscoverRepoSlug_NamesItsForge(t *testing.T) {
 			dir := t.TempDir()
 			testutil.InitRepo(t, dir)
 			if tt.origin != "" {
-				runExpertsGit(t, dir, "remote", "add", "origin", tt.origin)
+				testutil.RunGit(t, dir, "remote", "add", "origin", tt.origin)
 			}
 			if got := discoverRepoSlug(dir); got != tt.want {
 				t.Fatalf("discoverRepoSlug() = %q, want %q", got, tt.want)
