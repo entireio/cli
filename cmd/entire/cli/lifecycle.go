@@ -439,8 +439,8 @@ func reportGlobalEnableGitHookInstall(ctx context.Context) {
 //
 // A repository on only through global enable whose hooks directory is a
 // tracked folder in the worktree (core.hooksPath=.githooks) is left alone:
-// installing would edit files the repository shares. A one-line notice says
-// how to install them instead.
+// installing would edit files the repository shares. A one-line notice, shown
+// once per clone, says how to install them instead.
 func ensureTurnStartSetup(ctx, logCtx context.Context) {
 	mayInstall := !globalOnlyWithTrackedHooksDir(ctx)
 	installed, err := strategy.EnsureSetupReport(ctx, mayInstall)
@@ -452,7 +452,7 @@ func ensureTurnStartSetup(ctx, logCtx context.Context) {
 	if installed {
 		reportGlobalEnableGitHookInstall(logCtx)
 	}
-	if !mayInstall && !strategy.IsGitHookInstalled(ctx) {
+	if !mayInstall && !strategy.IsGitHookInstalled(ctx) && strategy.ClaimTrackedHooksNotice(ctx) {
 		fmt.Fprintln(os.Stderr, "[entire] Git hooks not installed: this repository keeps its hooks in a tracked folder. Run `entire enable` here to install them.")
 		logging.Info(logCtx, "global enable: left git hooks uninstalled in a tracked hooks directory")
 	}
