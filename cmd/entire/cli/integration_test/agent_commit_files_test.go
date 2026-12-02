@@ -96,8 +96,6 @@ func TestAgentCommitMidTurn_CreditsBaselineFile(t *testing.T) {
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
 }
 
-// A claim earns credit only while the claimed session's owner is alive: a
-// variable inherited by a later process must not credit it.
 // With no owner recorded (Windows cannot introspect processes), a claim on
 // an ACTIVE session still credits its agent's commit.
 func TestAgentCommitMidTurn_ClaimWithoutOwnerCreditsBaselineFile(t *testing.T) {

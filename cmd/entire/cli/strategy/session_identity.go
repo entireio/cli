@@ -303,7 +303,8 @@ type commitProvenance struct {
 // newCommitProvenance judges each session on positive evidence only.
 //
 // Agent-made: an agent's caller-session variable names one of the listed
-// sessions and that session's owner is alive (checked before the ancestry
+// sessions and claimIsLive holds for it: its owner is alive, or, with no
+// owner recorded or liveness unknown, the session is ACTIVE (checked before the ancestry
 // walk, so it holds when the walk fails or is truncated), or the session's
 // recorded owner is in a complete ancestry walk. Nested agents (codex exec run
 // by Claude) export both variables, so both sessions count. OpenCode exports
