@@ -231,9 +231,23 @@ func interactedAfter(a, b *SessionState) bool {
 	return a.LastInteractionTime.After(*b.LastInteractionTime)
 }
 
-// commitProvenance records which sessions' agents provably did not make the
-// commit a hook is running for. Built once per hook from the same listing the
-// hook links against.
+// commitOrigin is what a commit hook can prove about who made the commit,
+// judged per session.
+type commitOrigin int
+
+const (
+	// originUnknown: nothing proves either way; today's linking applies.
+	originUnknown commitOrigin = iota
+	// originAgentMade: the session's agent made the commit (its caller-session
+	// variable names the session, or its owner is in the commit's ancestry).
+	originAgentMade
+	// originForeign: the session's agent provably did not make the commit.
+	originForeign
+)
+
+// commitProvenance records, per session, whether its agent provably made the
+// commit a hook is running for, provably did not, or neither. Built once per
+// hook from the same listing the hook links against.
 //
 // Commit linking trusts recency where content detection cannot help: with no
 // TTY, prepare-commit-msg stamps any ACTIVE session without checking what the
@@ -243,40 +257,56 @@ func interactedAfter(a, b *SessionState) bool {
 // client) would otherwise carry a mid-turn session that never touched it.
 // Linking treats a foreign session like a human commit treats any session: it
 // links only on file overlap.
+//
+// The agent-made side lets post-commit credit every committed file to the
+// session whose agent made the commit (condenseOpts.agentCommit).
 type commitProvenance struct {
-	foreign map[string]bool
+	foreign   map[string]bool
+	agentMade map[string]bool
 }
 
-// newCommitProvenance marks a session foreign only on positive evidence: its
-// recorded owner is alive and absent from a process ancestry walked all the
-// way to init, and no agent's caller-session variable names it. Everything
-// else (no owner, a dead or unverifiable owner, a truncated walk, a platform
-// that cannot introspect processes) keeps today's linking.
+// newCommitProvenance judges each session on positive evidence only.
+//
+// Agent-made: an agent's caller-session variable names the session (checked
+// before the ancestry walk, so it holds when the walk fails or is truncated),
+// or the session's recorded owner is in a complete ancestry walk. Nested
+// agents (codex exec run by Claude) export both variables, so both sessions
+// count. OpenCode exports no caller-session variable and relies on the walk.
+//
+// Foreign: the recorded owner is alive and absent from an ancestry walked all
+// the way to init, and nothing marks the session agent-made. Everything else
+// (no owner, a dead or unverifiable owner, a truncated walk, a platform that
+// cannot introspect processes) is unknown and keeps today's linking.
 func newCommitProvenance(ctx context.Context, states []*SessionState) commitProvenance {
-	ancestry, ok := commitAncestry(ctx)
-	if !ok || !ancestry.Complete() {
-		return commitProvenance{}
-	}
 	// An agent's shell tool exports its session ID, so a claim is positive
 	// evidence the commit runs under that agent even when its recorded owner
 	// is not in the walk (hooks spawned by a different long-lived process
 	// than the one running commands).
-	claimed := make(map[string]bool)
+	p := commitProvenance{agentMade: make(map[string]bool)}
 	for _, c := range agent.CallerSessionCandidates() {
-		claimed[c.SessionID] = true
+		if c.SessionID != "" {
+			p.agentMade[c.SessionID] = true
+		}
 	}
-	var foreign map[string]bool
+	ancestry, ok := commitAncestry(ctx)
+	if !ok || !ancestry.Complete() {
+		return p
+	}
 	for _, state := range states {
-		if state.Owner == nil || claimed[state.SessionID] || !ancestry.Excludes(*state.Owner) {
+		if state.Owner == nil || p.agentMade[state.SessionID] {
 			continue
 		}
-		if proclive.Check(*state.Owner) != proclive.LivenessAlive {
+		if ancestry.Depth(*state.Owner) >= 0 {
+			p.agentMade[state.SessionID] = true
 			continue
 		}
-		if foreign == nil {
-			foreign = make(map[string]bool)
+		if !ancestry.Excludes(*state.Owner) || proclive.Check(*state.Owner) != proclive.LivenessAlive {
+			continue
 		}
-		foreign[state.SessionID] = true
+		if p.foreign == nil {
+			p.foreign = make(map[string]bool)
+		}
+		p.foreign[state.SessionID] = true
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"),
 			"commit is not from this session's agent; linking needs file overlap",
 			slog.String("session_id", state.SessionID),
@@ -284,7 +314,19 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 			slog.String("owner_name", state.Owner.Name),
 		)
 	}
-	return commitProvenance{foreign: foreign}
+	return p
+}
+
+// origin reports what the hook proved about the session's part in the commit.
+func (p commitProvenance) origin(sessionID string) commitOrigin {
+	switch {
+	case p.agentMade[sessionID]:
+		return originAgentMade
+	case p.foreign[sessionID]:
+		return originForeign
+	default:
+		return originUnknown
+	}
 }
 
 // isForeign reports whether the session's agent provably did not make the

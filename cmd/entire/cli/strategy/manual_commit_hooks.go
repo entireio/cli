@@ -1115,6 +1115,9 @@ type postCommitActionHandler struct {
 	// foreign marks a session whose agent provably did not make this commit
 	// (see commitProvenance); it condenses only on committed-file overlap.
 	foreign bool
+	// agentCommit marks the session's own agent making this commit mid-turn
+	// (isAgentOwnCommit): its checkpoint credits every committed file.
+	agentCommit bool
 
 	// Cached git objects — resolved once per PostCommit invocation to avoid
 	// redundant reads across filesOverlapWithContent, filesWithRemainingAgentChanges,
@@ -1178,6 +1181,7 @@ func (h *postCommitActionHandler) HandleCondense(state *session.State) error {
 			repoDir:            h.repoDir,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
+			agentCommit:        h.agentCommit,
 		})
 	} else {
 		h.s.updateBaseCommitIfChanged(h.ctx, state, h.newHead, h.repoDir)
@@ -1204,11 +1208,27 @@ func (h *postCommitActionHandler) HandleCondenseIfFilesTouched(state *session.St
 			repoDir:            h.repoDir,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
+			agentCommit:        h.agentCommit,
 		})
 	} else {
 		h.s.updateBaseCommitIfChanged(h.ctx, state, h.newHead, h.repoDir)
 	}
 	return nil
+}
+
+// isAgentOwnCommit reports whether the session's own agent made this commit
+// during an ACTIVE turn: positive provenance evidence (commitProvenance), a
+// non-merge commit, and no rebase or cherry-pick replaying older commits. A
+// commit the agent makes is its work even when a file in it predates the
+// session's baseline (a file copied in before the first prompt), so its
+// checkpoint credits every committed file. This covers nested agents (codex
+// exec inside Claude: both sessions are named, both count) and a `!git commit`
+// typed inside the agent, which runs under the agent's process. Merges keep
+// the recorded ∩ committed rule: they carry other branches' work. A user
+// commit after the turn ends is not ACTIVE and keeps that rule too.
+func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.Commit, rebaseInProgress bool) bool {
+	return origin == originAgentMade && state.Phase.IsActive() && commit != nil &&
+		commit.NumParents() <= 1 && !rebaseInProgress
 }
 
 // shouldCondenseWithOverlapCheck returns true if the session should be condensed
@@ -1635,7 +1655,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 			var condensed bool
 			newSkillEvents, condensedSignal, condensed = s.postCommitProcessSessionLocked(iterCtx, repo, state, &transitionCtx, checkpointID,
 				head, commit, newHead, worktreePath, headTree, parentTree,
-				committedFileSet, sessionsWithCommittedFiles, condensedTelemetry, provenance.isForeign(sessionID))
+				committedFileSet, sessionsWithCommittedFiles, condensedTelemetry, provenance.origin(sessionID))
 			state.LinkedByWorktreeEntry, state.HomeNotHere = false, false
 			if inView {
 				leave()
@@ -1949,7 +1969,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 	committedFileSet map[string]struct{},
 	sessionsWithCommittedFiles int,
 	condensedTelemetry *commitCondensedEmitter,
-	foreign bool,
+	origin commitOrigin,
 ) (newSkillEvents []agent.SkillEvent, condensedSignal *commitCondensedSignal, condensed bool) {
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	if state.LinkedByWorktreeEntry && !overlapsFiles(state.FilesTouched, committedFileSet) {
@@ -1969,6 +1989,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 	_, checkContentSpan := perf.Start(ctx, "check_session_content")
 	hasNew := s.postCommitHasNewContent(ctx, repo, state, committedFileSet)
 	transitionCtx.HasFilesTouched = len(state.FilesTouched) > 0
+	foreign := origin == originForeign
 	filesTouchedBefore := s.postCommitFilesTouchedBefore(ctx, state, foreign)
 	// Like FilesTouched, the recorded hashes are cleared by condensation but
 	// needed afterwards for the carry-forward decision.
@@ -2008,6 +2029,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 		}),
 		condensedTelemetry: condensedTelemetry,
 		foreign:            foreign,
+		agentCommit:        isAgentOwnCommit(origin, state, commit, transitionCtx.IsRebaseInProgress),
 	}
 
 	if err := TransitionAndLog(ctx, state, session.EventGitCommit, *transitionCtx, handler); err != nil {

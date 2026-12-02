@@ -52,4 +52,44 @@ func TestCommitProvenance_ForeignSessions(t *testing.T) {
 	for _, id := range []string{"claimed", "committing-agent", "no-owner", "dead-owner", "no-host"} {
 		require.False(t, provenance.isForeign(id), "%s must keep today's linking: nothing proves it foreign", id)
 	}
+
+	want := map[string]commitOrigin{
+		"other-agent":      originForeign,
+		"claimed":          originAgentMade, // named by its caller-session variable
+		"committing-agent": originAgentMade, // owner in the commit's ancestry
+		"no-owner":         originUnknown,
+		"dead-owner":       originUnknown,
+		"no-host":          originUnknown,
+	}
+	for id, origin := range want {
+		require.Equal(t, origin, provenance.origin(id), id)
+	}
+}
+
+// A caller-session claim is evidence without any ancestry walk: a platform
+// that cannot walk, or a truncated walk, still credits the claimed session.
+//
+// Not parallel: swaps currentAncestry and sets caller-session variables.
+func TestCommitProvenance_ClaimWithoutCompleteWalkIsAgentMade(t *testing.T) {
+	clearCallerSessionEnv(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "outer")
+	t.Setenv("CODEX_SESSION_ID", "inner")
+	old := currentAncestry
+	t.Cleanup(func() { currentAncestry = old })
+
+	states := []*SessionState{
+		{SessionID: "outer", Owner: liveNonAncestorOwner(t)},
+		{SessionID: "inner"},
+		{SessionID: "bystander", Owner: liveNonAncestorOwner(t)},
+	}
+	for name, walk := range map[string]func() (proclive.Ancestry, bool){
+		"failed walk":     func() (proclive.Ancestry, bool) { return proclive.Ancestry{}, false },
+		"incomplete walk": func() (proclive.Ancestry, bool) { return proclive.Ancestry{}, true },
+	} {
+		currentAncestry = walk
+		provenance := newCommitProvenance(t.Context(), states)
+		require.Equal(t, originAgentMade, provenance.origin("outer"), name)
+		require.Equal(t, originAgentMade, provenance.origin("inner"), name+": nested agents both count")
+		require.Equal(t, originUnknown, provenance.origin("bystander"), name+": nothing proves either way")
+	}
 }

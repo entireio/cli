@@ -103,6 +103,11 @@ type condenseOpts struct {
 	// so it can also release the copy afterwards. nil means CondenseSession
 	// resolves it itself, once.
 	storedRoot *os.Root
+
+	// agentCommit is set by PostCommit only, when the session's own agent made
+	// the commit mid-turn (isAgentOwnCommit). The checkpoint's files_touched
+	// then credits every committed file, not just the recorded ones.
+	agentCommit bool
 }
 
 // redactSessionJSONLBytes runs the regex-only redaction pipeline (the
@@ -813,7 +818,7 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 		return skipped, nil
 	}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	filterFilesTouched(sessionData, committedFiles, state, o.agentCommit)
 
 	// sessionData.Transcript is left as the raw transcript; only the sanitized,
 	// externalized, redacted copy is stored.
@@ -1107,8 +1112,18 @@ func redactSessionTranscript(
 // were registered at SessionStart but never produced anything (e.g. ephemeral
 // Codex sessions whose hooks fired with a null transcript_path and never
 // reached SaveStep) inherit another session's committed files.
-func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[string]struct{}, state *SessionState) {
+//
+// agentCommit (condenseOpts.agentCommit) means the session's own agent made
+// the commit mid-turn: the result is recorded ∪ committed (minus Entire
+// metadata), and the evidence-of-work guard is skipped because the commit
+// itself is the evidence. Only the checkpoint's files_touched changes;
+// session state and carry-forward still use the recorded files.
+func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[string]struct{}, state *SessionState, agentCommit bool) {
 	if len(committedFiles) == 0 {
+		return
+	}
+	if agentCommit {
+		sessionData.FilesTouched = agentCommitFilesTouched(sessionData.FilesTouched, committedFiles)
 		return
 	}
 	if len(sessionData.FilesTouched) > 0 {
@@ -1131,6 +1146,19 @@ func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[st
 		return
 	}
 	sessionData.FilesTouched = committedFilesExcludingMetadata(committedFiles)
+}
+
+// agentCommitFilesTouched returns the sorted union of the recorded files the
+// commit contains and every committed file outside Entire metadata.
+func agentCommitFilesTouched(recorded []string, committedFiles map[string]struct{}) []string {
+	union := committedFilesExcludingMetadata(committedFiles)
+	for _, f := range recorded {
+		if _, ok := committedFiles[f]; ok && !slices.Contains(union, f) {
+			union = append(union, f)
+		}
+	}
+	slices.Sort(union)
+	return union
 }
 
 // sessionHasEvidenceOfWork returns true when the session looks like a real

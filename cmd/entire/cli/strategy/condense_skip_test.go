@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -189,7 +190,7 @@ func TestFilterFilesTouched_AppliesFallbackForMidTurnCommit(t *testing.T) {
 		"app/bar.go":       {},
 	}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	filterFilesTouched(sessionData, committedFiles, state, false)
 
 	require.ElementsMatch(t, []string{"app/foo.go", "app/bar.go"}, sessionData.FilesTouched,
 		"should fall back to committed files (excluding .entire/) when session has SaveStep evidence")
@@ -212,7 +213,7 @@ func TestFilterFilesTouched_AppliesFallbackWithTranscriptEvidence(t *testing.T) 
 	}
 	committedFiles := map[string]struct{}{"app/foo.go": {}}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	filterFilesTouched(sessionData, committedFiles, state, false)
 
 	require.Equal(t, []string{"app/foo.go"}, sessionData.FilesTouched,
 		"should fall back when transcript is non-empty even without StepCount")
@@ -234,7 +235,7 @@ func TestFilterFilesTouched_SkipsFallbackWithoutEvidence(t *testing.T) {
 	}
 	committedFiles := map[string]struct{}{"app/foo.go": {}, "app/bar.go": {}}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	filterFilesTouched(sessionData, committedFiles, state, false)
 
 	assert.Empty(t, sessionData.FilesTouched,
 		"must not attribute committed files to a session with no evidence of work")
@@ -255,7 +256,7 @@ func TestFilterFilesTouched_IntersectsWhenFilesTouchedPopulated(t *testing.T) {
 	}
 	committedFiles := map[string]struct{}{"app/foo.go": {}, "app/bar.go": {}}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	filterFilesTouched(sessionData, committedFiles, state, false)
 
 	require.ElementsMatch(t, []string{"app/foo.go", "app/bar.go"}, sessionData.FilesTouched,
 		"should intersect existing FilesTouched with committedFiles")
@@ -616,10 +617,43 @@ func TestFilterFilesTouched_WorktreeRecordWithoutOverlapFallsBack(t *testing.T) 
 	committed := map[string]struct{}{"g.txt": {}}
 
 	inView := &ExtractedSessionData{Transcript: []byte("x\n"), FilesTouched: []string{"f.txt"}}
-	filterFilesTouched(inView, committed, &SessionState{SessionID: "view", InWorktreeView: true})
+	filterFilesTouched(inView, committed, &SessionState{SessionID: "view", InWorktreeView: true}, false)
 	require.Equal(t, []string{"g.txt"}, inView.FilesTouched)
 
 	atHome := &ExtractedSessionData{Transcript: []byte("x\n"), FilesTouched: []string{"f.txt"}}
-	filterFilesTouched(atHome, committed, &SessionState{SessionID: "home"})
+	filterFilesTouched(atHome, committed, &SessionState{SessionID: "home"}, false)
 	require.Empty(t, atHome.FilesTouched)
+}
+
+// An agent's own mid-turn commit credits every committed file outside Entire
+// and agent metadata (recorded ∪ committed), even with nothing recorded and
+// no other evidence of work; without the flag the recorded files narrow it.
+func TestFilterFilesTouched_AgentCommitCreditsEveryCommittedFile(t *testing.T) {
+	t.Parallel()
+	committed := map[string]struct{}{
+		"client.js":             {},
+		"app.js":                {},
+		".entire/settings.json": {},
+		".claude/settings.json": {},
+	}
+	tests := []struct {
+		name        string
+		recorded    []string
+		agentCommit bool
+		want        []string
+	}{
+		{"agent commit, recorded", []string{"app.js", "elsewhere.go"}, true, []string{"app.js", "client.js"}},
+		{"agent commit, nothing recorded", nil, true, []string{"app.js", "client.js"}},
+		{"other commit, recorded", []string{"app.js", "elsewhere.go"}, false, []string{"app.js"}},
+		{"other commit, nothing recorded", nil, false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// No transcript and no steps: no evidence of work.
+			data := &ExtractedSessionData{FilesTouched: slices.Clone(tt.recorded)}
+			filterFilesTouched(data, committed, &SessionState{SessionID: "s"}, tt.agentCommit)
+			require.Equal(t, tt.want, data.FilesTouched)
+		})
+	}
 }

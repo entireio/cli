@@ -293,39 +293,9 @@ func stopBackgroundTask(t *testing.T, env *TestEnv, sess *Session, subagentID st
 	}
 }
 
-// TestLateJoinedSessionShellCreatedFile_IsRecorded covers a session already
-// running elsewhere that copies a new file into this repository during a turn
-// before its first TurnStart here. The transcript's earlier prompt marks when
-// that turn started; untracked files written since are its work, not baseline.
-func TestLateJoinedSessionShellCreatedFile_IsRecorded(t *testing.T) {
-	t.Parallel()
-	env := NewFeatureBranchEnv(t)
-
-	const copiedFile = "client.js"
-	sess := env.NewSession()
-	sess.CreateTranscript("copy client.js from ../src here", nil)
-	env.WriteFile(copiedFile, "console.log(1)\n")
-
-	if err := env.SimulateUserPromptSubmitWithTranscriptPath(sess.ID, sess.TranscriptPath); err != nil {
-		t.Fatalf("SimulateUserPromptSubmit failed: %v", err)
-	}
-	if err := env.SimulateStop(sess.ID, sess.TranscriptPath); err != nil {
-		t.Fatalf("SimulateStop failed: %v", err)
-	}
-
-	state, err := env.GetSessionState(sess.ID)
-	if err != nil || state == nil {
-		t.Fatalf("GetSessionState failed: %v (state=%v)", err, state)
-	}
-	if !containsFile(state.FilesTouched, copiedFile) {
-		t.Errorf("turn end did not record %s, copied in by the late-joined session: FilesTouched=%v",
-			copiedFile, state.FilesTouched)
-	}
-}
-
-// TestNewSessionPreExistingUntrackedFile_IsNotRecorded is the regression guard
-// for the late-join rule: a brand-new session has no earlier prompt, so a file
-// the user created before its first prompt stays in the baseline.
+// TestNewSessionPreExistingUntrackedFile_IsNotRecorded guards the baseline: a
+// file the user created before a new session's first prompt is not the
+// session's work.
 func TestNewSessionPreExistingUntrackedFile_IsNotRecorded(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
