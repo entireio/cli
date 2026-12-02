@@ -322,6 +322,8 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 	// is not in the walk (hooks spawned by a different long-lived process
 	// than the one running commands). A stale variable inherited by a later
 	// process must not credit an ended session, so only a live owner counts.
+	// Where no owner is recorded or liveness is unknown (Windows), a claim
+	// earns nothing, so agent-made credit is off there as with a failed walk.
 	claimed := make(map[string]bool)
 	for _, c := range agent.CallerSessionCandidates() {
 		claimed[c.SessionID] = true

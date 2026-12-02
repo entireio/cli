@@ -177,8 +177,7 @@ func recordInheritedMarker(ctx context.Context, inherited []id.CheckpointID, red
 	if err != nil {
 		return
 	}
-	_, squashErr := root.Lstat("SQUASH_MSG")
-	squash := squashErr == nil
+	squash := squashInProgress(ctx, root)
 	if len(inherited) == 0 && !squash {
 		_ = osroot.RemoveNoSymlinks(root, inheritedTrailersFile) //nolint:errcheck // absent is the usual case
 		return
@@ -189,6 +188,22 @@ func recordInheritedMarker(ctx context.Context, inherited []id.CheckpointID, red
 		Redone:  slices.Sorted(maps.Keys(redone)),
 		Squash:  squash,
 	})
+}
+
+// squashInProgress reports whether SQUASH_MSG is present and names a squashed
+// commit that changed a staged path. An abandoned `git merge --squash` leaves
+// SQUASH_MSG behind; a later unrelated commit is not a squash.
+func squashInProgress(ctx context.Context, root *os.Root) bool {
+	squashMsg, err := osroot.ReadFileNoFollow(root, "SQUASH_MSG")
+	if err != nil {
+		return false
+	}
+	repo, err := OpenRepository(ctx)
+	if err != nil {
+		return true // cannot check: withholding credit is the safe side
+	}
+	defer repo.Close()
+	return squashTouchesStagedPath(ctx, squashedCommits(repo, squashMsg))
 }
 
 func writeInheritedTrailers(ctx context.Context, root *os.Root, marker inheritedTrailers) {

@@ -1,6 +1,9 @@
 package strategy
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -67,6 +70,53 @@ func TestWholeCommitCreditFiles_CherryPickAndRevertEarnNothing(t *testing.T) {
 
 	testutil.RunGit(t, dir, "revert", "--no-edit", "HEAD")
 	require.Nil(t, wholeCommitCreditAtHead(t, dir), "a revert undoes another commit's work")
+}
+
+// A cherry-pick that stopped on a conflict and was finished with a plain
+// `git commit` is logged as "commit (cherry-pick)"; git has removed
+// CHERRY_PICK_HEAD by post-commit, so the reflog is the only sign.
+//
+// Not parallel: changes CWD.
+func TestWholeCommitCreditFiles_ConflictedCherryPickEarnsNothing(t *testing.T) {
+	dir := wholeCommitCreditFixture(t)
+	testutil.RunGit(t, dir, "checkout", "-q", "-b", "side")
+	testutil.WriteFile(t, dir, "base.txt", "side\n")
+	testutil.RunGit(t, dir, "commit", "-q", "-am", "side")
+	testutil.RunGit(t, dir, "checkout", "-q", "-")
+	testutil.WriteFile(t, dir, "base.txt", "main\n")
+	testutil.RunGit(t, dir, "commit", "-q", "-am", "main")
+	cmd := exec.CommandContext(t.Context(), "git", "cherry-pick", "side")
+	cmd.Dir = dir
+	require.Error(t, cmd.Run(), "the pick must stop on a conflict")
+	testutil.WriteFile(t, dir, "base.txt", "resolved\n")
+	testutil.RunGit(t, dir, "add", "base.txt")
+	testutil.RunGit(t, dir, "commit", "-q", "--no-edit")
+	require.Nil(t, wholeCommitCreditAtHead(t, dir), "a hand-finished cherry-pick carries another commit's work")
+}
+
+// An abandoned `git merge --squash` can leave SQUASH_MSG behind; a later commit
+// of unrelated files is not a squash.
+//
+// Not parallel: changes CWD.
+func TestInheritedMarker_IgnoresAStaleSquashMessage(t *testing.T) {
+	dir := wholeCommitCreditFixture(t)
+	ctx := withGitDir(t.Context())
+	testutil.RunGit(t, dir, "checkout", "-q", "-b", "side")
+	commitFile(t, dir, "squashed.txt")
+	testutil.RunGit(t, dir, "checkout", "-q", "-")
+	testutil.RunGit(t, dir, "merge", "-q", "--squash", "side")
+	squashMsgPath := filepath.Join(dir, ".git", "SQUASH_MSG")
+	squashMsg, err := os.ReadFile(squashMsgPath)
+	require.NoError(t, err)
+	testutil.RunGit(t, dir, "commit", "-q", "-m", "squash")
+	// Left behind as an abandoned squash would leave it.
+	require.NoError(t, os.WriteFile(squashMsgPath, squashMsg, 0o600))
+	parent := testutil.GetHeadHash(t, dir)
+	testutil.WriteFile(t, dir, "unrelated.txt", "x\n")
+	testutil.RunGit(t, dir, "add", "unrelated.txt")
+	recordInheritedTrailers(ctx, nil)
+	_, _, squash := takeInheritedMarker(ctx, parent)
+	require.False(t, squash, "a stale SQUASH_MSG does not make an unrelated commit a squash")
 }
 
 // git removes SQUASH_MSG before post-commit runs, so prepare-commit-msg

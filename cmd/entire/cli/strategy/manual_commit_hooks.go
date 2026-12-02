@@ -1236,8 +1236,8 @@ func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.C
 }
 
 // wholeCommitCreditFiles returns the committed files an agent's own commit
-// (isAgentOwnCommit) credits to its session, or nil for a cherry-pick or
-// revert, which git records in HEAD's reflog but leaves no marker for
+// (isAgentOwnCommit) credits to its session, or nil for a cherry-pick
+// (including one finished by hand after a conflict) or revert, which git records in HEAD's reflog but leaves no marker for
 // post-commit (merges, rebases and squashes are excluded before this). An
 // amend credits only the files it changed in the amended commit; the rest are
 // the pre-amend commit's work. git's own amend, cherry-pick and revert always
@@ -1252,6 +1252,8 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 	case strings.HasPrefix(latest.msg, "commit (amend)"):
 		amended, err := gitops.DiffTreeFiles(ctx, repoDir, latest.oldHash.String(), commit.Hash.String())
 		if err != nil {
+			logging.Warn(logging.WithComponent(ctx, "checkpoint"), "post-commit: git diff-tree for an amend failed; no whole-commit credit",
+				slog.String("error", err.Error()))
 			return nil
 		}
 		credited := make(map[string]struct{}, len(amended))
@@ -1261,6 +1263,10 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 			}
 		}
 		return credited
+	case strings.HasPrefix(latest.msg, "commit (cherry-pick)"):
+		// A conflicted cherry-pick finished with `git commit`: git has removed
+		// CHERRY_PICK_HEAD by post-commit, so only the reflog tells.
+		return nil
 	case strings.HasPrefix(latest.msg, "commit"):
 		return committed
 	default:
