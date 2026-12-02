@@ -607,8 +607,8 @@ always runnable in every build.
   a mirror is named. Both are recognised only to name the ref they should have
   been. The URL names its forge like any other ref, so `entire.com/foo/bar` is
   refused with the usual hint (see the namesquatting guard below). The URL
-  spelling covers the typed repo refs of the commands named here only: `trail`,
-  `search` `--repo` and the org and project grant refs do not take it.
+  spelling covers the typed repo refs of the commands named here only: `trail`
+  and `search` `--repo`, and the org and project grant refs, do not take it.
 
   A typed ref is canonicalized **once, at the command's typed argument**
   (`newTypedRef`, over `canonicalizeRepoRef`), before anything dispatches on its

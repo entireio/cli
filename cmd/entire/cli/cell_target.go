@@ -20,7 +20,7 @@ const cellResolveTimeout = 5 * time.Second
 
 // requiredCellResolveTimeout bounds the control-plane lookups a repo-scoped
 // cell read cannot proceed without: resolveRepoCellPlacement (trails,
-// checkpoint/explain --repo).
+// checkpoint/explain --repo) and resolveNativeRepoCellPlacement (/et/ repos).
 //
 // Deliberately not cellResolveTimeout: that budget bounds *best-effort*
 // lookups whose failure silently degrades to jurisdiction routing, so it can

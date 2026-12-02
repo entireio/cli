@@ -88,8 +88,8 @@ type fakeCellCore struct {
 	clustersErr error
 	repos       *coreapi.ListReposOutputBody
 	reposErr    error
-	// blockUntilCtxDone makes ListRepos and GetRepo hang until the caller's
-	// deadline fires, standing in for a reachable-but-slow control plane. Off
+	// blockUntilCtxDone makes ListRepos, ResolveRepos and GetRepo hang until
+	// the caller's deadline fires, standing in for a reachable-but-slow control plane. Off
 	// by default, so existing tests are unaffected.
 	blockUntilCtxDone bool
 	// lastListReposParams records the params passed to the most recent
@@ -615,9 +615,9 @@ func TestResolveRepoCellPlacement_ToleratesPaddedPlacementID(t *testing.T) {
 // A multi-homed repo must resolve to its PROCESSING placement specifically,
 // not merely "some" placement (the pre-fix behavior was to take whichever
 // active mirror came first, or to refuse and fall back to home-jurisdiction
-// routing — a wrong-region silent failure for `entire trail`). The fixture orders the processing
-// placement (mirror-us) last, so a resolver that still picked "first active"
-// would fail this test.
+// routing — a wrong-region silent failure for `entire trail`). The fixtures put
+// the processing placement (mirror-us) last and in the middle, so a resolver
+// that still picked "first active" would fail this test.
 func TestResolveRepoCellPlacement_MultiHomedRepo_ResolvesProcessingPlacement(t *testing.T) {
 	fixtures := map[string]coreapi.RepoIndexEntry{
 		"processing last":   fourRegionFixture(),
@@ -704,6 +704,32 @@ func TestResolveRepoCellPlacement_BoundedByDeadline(t *testing.T) {
 	// the user looks at the control plane rather than at their mirrors.
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Errorf("error = %q, want it to name a timeout", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %q, want it to wrap context.DeadlineExceeded", err)
+	}
+}
+
+// The native /et/ path has its own deadline and cellPlacementError wraps, and
+// a stalled control plane there must be bounded and reported as a timeout in
+// the same words as the owner/repo path. The blocking happens on
+// ResolveRepos, the native path lookup.
+func TestResolveNativeRepoCellPlacement_BoundedByDeadline(t *testing.T) {
+	withFakeCellCore(t, &fakeCellCore{blockUntilCtxDone: true, clusters: euClusters()})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := resolveNativeRepoCellPlacement(ctx, "entirehq", "marvin")
+	if err == nil {
+		t.Fatal("expected a timeout error from a stalled control plane")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("resolveNativeRepoCellPlacement waited %s; the lookup is not bounded", elapsed)
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("error = %q, want it to name a timeout like the owner/repo path does", err)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %q, want it to wrap context.DeadlineExceeded", err)
@@ -802,12 +828,11 @@ func TestResolveRepoCellPlacement_NoJurisdictionFallback(t *testing.T) {
 	})
 
 	placement, err := resolveRepoCellPlacement(context.Background(), "acme", "widget")
-	target := placement.Target
 	if err == nil {
-		t.Fatalf("expected an error rather than jurisdiction-default routing, got target %+v", target)
+		t.Fatalf("expected an error rather than jurisdiction-default routing, got target %+v", placement.Target)
 	}
-	if target != nil {
-		t.Errorf("target = %+v, want nil", target)
+	if placement.Target != nil {
+		t.Errorf("target = %+v, want nil", placement.Target)
 	}
 	if !strings.Contains(err.Error(), "cell-not-in-any-url") {
 		t.Errorf("error = %q, want it to name the cell it could not place", err)

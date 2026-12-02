@@ -117,7 +117,8 @@
    "area": "command",
    "paths": [
     "cmd/entire/cli/review_*.go",
-    "cmd/entire/cli/review/"
+    "cmd/entire/cli/review/",
+    "cmd/entire/cli/provenance/"
    ]
   },
   {

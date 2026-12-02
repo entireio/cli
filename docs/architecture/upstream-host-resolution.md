@@ -103,7 +103,7 @@ server's site as the host) — `us.auth.partial.to` → `https://partial.to`,
 `*.entire.io` → `https://entire.io`. A login server outside those, a loopback
 dev core included (the web app runs on its own port, and a core is not a
 cell), is an error naming `ENTIRE_API_BASE_URL`. Printed web links use the
-site's web origin instead (`auth.WebOrigin`): `entire.io` → `https://entire.com`,
+site's web origin instead (`auth.WebBaseURL`): `entire.io` → `https://entire.com`,
 `partial.to` unchanged, and `ENTIRE_WEB_BASE_URL` overrides it (e.g. a local
 frontend on its own port). For any other data host, `trail` URLs and `review`
 trail links (`auth.WebBaseURL`) use that host as-is, because its trail numbers
