@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 )
 
@@ -124,6 +126,10 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 		return ""
 	}
 	remoteKeys, err := remoteKeysCached(ctx, root)
+	if err != nil {
+		logging.Warn(ctx, "org rule: cannot read this repository's remotes; not recording it",
+			slog.String("error", err.Error()))
+	}
 	if err == nil && slices.ContainsFunc(remoteKeys, func(key string) bool {
 		return slices.ContainsFunc(o.recordOrgs, func(org string) bool { return strings.HasPrefix(key, org+"/") })
 	}) {
