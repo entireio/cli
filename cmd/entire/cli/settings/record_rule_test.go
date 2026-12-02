@@ -101,7 +101,7 @@ func TestFolderRule_IsNotARepoEntry(t *testing.T) {
 
 	written, err := SetRepoEnabled(t.Context(), root, false)
 	require.NoError(t, err)
-	assert.Equal(t, "gh/acme/widgets", written)
+	assert.Equal(t, []string{"gh/acme/widgets"}, written)
 }
 
 func TestLoadRecordingRule(t *testing.T) {
@@ -114,6 +114,35 @@ func TestLoadRecordingRule(t *testing.T) {
 	require.Error(t, SetRecordOrgs(t.Context(), []string{"nope"}))
 	require.NoError(t, SetRecordOrgs(t.Context(), nil))
 	assert.Empty(t, LoadRecordingRule(t.Context()).Orgs)
+}
+
+// The org rule matches any remote, not only origin: a fork cloned from the
+// developer's account with the org's repository as upstream is recorded.
+func TestOrgRule_MatchesAnyRemote(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	assert.False(t, loadAt(t, root).Enabled, "origin alone is not in the org")
+
+	testutil.RunGit(t, root, "remote", "add", "upstream", "git@github.com:acme/widgets.git")
+	ClearOriginKeyCache()
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "upstream is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
+// ParseRecordOrgs is the one check for --org, the prompt and the file.
+func TestParseRecordOrgs(t *testing.T) {
+	t.Parallel()
+	got, err := ParseRecordOrgs([]string{"github.com/acme", "gh/acme", "https://gitlab.example.com/team"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gh/acme", "gitlab.example.com/team"}, got)
+	for _, orgs := range [][]string{nil, {}, {""}, {" "}, {"gh/acme", ""}, {"nope"}} {
+		_, err := ParseRecordOrgs(orgs)
+		require.Error(t, err, "%q", orgs)
+	}
+	_, err = ParseRecordOrgs(nil)
+	assert.ErrorIs(t, err, ErrNoOrgs)
 }
 
 func TestDisplayKey(t *testing.T) {

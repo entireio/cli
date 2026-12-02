@@ -46,16 +46,17 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		return err
 	}
 	orgs, _ := cmd.Flags().GetStringSlice(flagRecordOrg) //nolint:errcheck // defined on this command
-	if len(orgs) > 0 && cmd.Flags().Changed(flagRecordAll) {
+	setOrgs := cmd.Flags().Changed(flagRecordOrg)
+	if setOrgs && cmd.Flags().Changed(flagRecordAll) {
 		cmd.SilenceUsage = true
 		return errors.New("--org and --all cannot be combined")
 	}
-	// Before global_enable is written: a bad org must not leave it on with
-	// a rule other than the one asked for.
-	for _, org := range orgs {
-		if settings.NormalizeOrg(org) == "" {
+	// Before global_enable is written: a bad org (`--org ""` included) must
+	// not leave it on with a rule other than the one asked for.
+	if setOrgs {
+		if _, err := settings.ParseRecordOrgs(orgs); err != nil {
 			cmd.SilenceUsage = true
-			return fmt.Errorf("--org %q does not name an org; use host/org, e.g. github.com/entireio", org)
+			return fmt.Errorf("--org: %w", err)
 		}
 	}
 	// Before the already-on short-circuit: an agent re-running it is answering
@@ -109,8 +110,10 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) error {
 	ctx := cmd.Context()
 	switch {
-	case len(orgs) > 0 || cmd.Flags().Changed(flagRecordAll):
+	case cmd.Flags().Changed(flagRecordOrg):
 		return settings.SetRecordOrgs(ctx, orgs) //nolint:wrapcheck // settings names the file and the reason
+	case cmd.Flags().Changed(flagRecordAll):
+		return settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
 	case yes || !interactive.CanPromptInteractively():
 		return nil
 	}
@@ -148,16 +151,8 @@ func splitOrgList(text string) []string {
 }
 
 func validateOrgList(text string) error {
-	orgs := splitOrgList(text)
-	if len(orgs) == 0 {
-		return errors.New("name at least one org, e.g. github.com/entireio")
-	}
-	for _, org := range orgs {
-		if settings.NormalizeOrg(org) == "" {
-			return fmt.Errorf("%q is not an org like github.com/entireio", org)
-		}
-	}
-	return nil
+	_, err := settings.ParseRecordOrgs(splitOrgList(text))
+	return err //nolint:wrapcheck // shown as typed in the prompt
 }
 
 // currentRepoOrg is the org of the repository the command runs in
@@ -182,6 +177,8 @@ func currentRepoOrg(ctx context.Context) string {
 // entry when listAll (`entire status --global`), else one count line.
 func writeRecordingRule(w io.Writer, rule settings.RecordingRule, listAll bool) {
 	switch {
+	case !rule.GlobalEnable:
+		// Nothing is recorded by global enable; a saved org rule waits for it.
 	case rule.OrgsInvalid:
 		fmt.Fprintf(w, "Recording: only repositories turned on with `entire enable` — the %s setting in your user settings is invalid; fix it, or run `entire enable --global --org <host/org>` or `--all`.\n", settings.RecordOrgsKey)
 	case len(rule.Orgs) == 0:
@@ -449,32 +446,42 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 			state, caller)
 		return true, nil
 	}
-	key, err := setRepoEnabledHere(ctx, true)
+	keys, err := setRepoEnabledHere(ctx, true)
 	if err != nil {
 		return false, err
 	}
-	fmt.Fprintf(w, "Entire is now enabled in %s (repos in %s).\n", describeRepoKey(key), usersettings.Path())
+	fmt.Fprintf(w, "Entire is now enabled in %s (repos in %s).\n", describeRepoKeys(keys), usersettings.Path())
 	return true, nil
 }
 
-// setRepoEnabledHere writes `enabled` to this repository's `repos` entry in
-// the user settings file and returns the entry's key.
-func setRepoEnabledHere(ctx context.Context, enabled bool) (string, error) {
+// setRepoEnabledHere writes `enabled` to this repository's `repos` entries in
+// the user settings file and returns every key it wrote.
+func setRepoEnabledHere(ctx context.Context, enabled bool) ([]string, error) {
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		return "", fmt.Errorf("resolving the repository: %w", err)
+		return nil, fmt.Errorf("resolving the repository: %w", err)
 	}
-	key, err := settings.SetRepoEnabled(ctx, root, enabled)
+	keys, err := settings.SetRepoEnabled(ctx, root, enabled)
 	if err != nil {
-		return "", err //nolint:wrapcheck // settings names the file and the reason
+		return nil, err //nolint:wrapcheck // settings names the file and the reason
 	}
-	return key, nil
+	return keys, nil
+}
+
+// describeRepoKeys names what the written `repos` keys cover, joined.
+func describeRepoKeys(keys []string) string {
+	described := make([]string, 0, len(keys))
+	for _, key := range keys {
+		described = append(described, describeRepoKey(key))
+	}
+	return strings.Join(described, " and ")
 }
 
 // describeRepoKey names what a `repos` key covers: every clone of an origin,
-// or every worktree of the clone at a path.
+// or every worktree of the clone at a path. It classifies keys exactly as the
+// matcher does, so a "~/..." key reads as a path.
 func describeRepoKey(key string) string {
-	if filepath.IsAbs(filepath.FromSlash(key)) {
+	if settings.IsPathKey(key) {
 		return "every worktree of " + tuiutil.SanitizeDisplayText(key)
 	}
 	return "every clone of " + tuiutil.SanitizeDisplayText(settings.DisplayKey(key))

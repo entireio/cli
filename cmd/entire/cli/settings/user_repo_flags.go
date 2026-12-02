@@ -15,9 +15,8 @@ import (
 // SetRepoEnabled writes `enabled` into this repository's `repos` entries in
 // the user settings file, which is how `entire enable` and `entire disable`
 // turn one repository on or off for every clone and worktree of it when it
-// was on only through global enable. It returns the key that names the
-// repository there.
-func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) (string, error) {
+// was on only through global enable. It returns every key it wrote, sorted.
+func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) ([]string, error) {
 	return setRepoFlag(ctx, worktreeRoot, "enabled", enabled)
 }
 
@@ -28,9 +27,9 @@ func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) (str
 // entry it creates one under the first origin key, or the main worktree's path
 // when the repository has no usable origin. Sibling keys of each entry are
 // kept as written; entries for other repositories are not decoded at all.
-func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) (string, error) {
+func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) ([]string, error) {
 	if worktreeRoot == "" {
-		return "", errors.New("no repository to configure")
+		return nil, errors.New("no repository to configure")
 	}
 	// Uncached: a write is rare, and the cache is cleared after it anyway.
 	originKeys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
@@ -39,14 +38,14 @@ func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) (s
 	}
 	fallbackKey, err := repoEntryKey(ctx, worktreeRoot, originKeys)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
-		return "", fmt.Errorf("encoding %s: %w", field, err)
+		return nil, fmt.Errorf("encoding %s: %w", field, err)
 	}
 
-	var written string
+	var written []string
 	_, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
 		repos, err := decodeReposForWrite(blocks[userReposBlock])
 		if err != nil {
@@ -72,12 +71,12 @@ func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) (s
 			return fmt.Errorf("encoding %s: %w", userReposBlock, err)
 		}
 		blocks[userReposBlock] = out
-		written = matched[0]
+		written = matched
 		return nil
 	})
 	ClearOriginKeyCache()
 	if err != nil {
-		return "", err //nolint:wrapcheck // usersettings names the file and the reason
+		return nil, err //nolint:wrapcheck // usersettings names the file and the reason
 	}
 	return written, nil
 }

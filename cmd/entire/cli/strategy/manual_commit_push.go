@@ -211,7 +211,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	anyFailed := false
 	refs := checkpoint.ResolveRefs(ctx)
 	for _, ref := range refs.Push {
-		delivered, err := pushRefIfNeeded(pushCtx, ps.pushTarget(), ref)
+		delivered, err := pushRefIfNeeded(pushCtx, ps.pushTarget(), ref, func() { noticeGlobalEnablePush(ctx, ps) })
 		if err != nil {
 			pushCheckpointsSpan.RecordError(err)
 			pushCheckpointsSpan.End()
@@ -247,7 +247,6 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	// none, and hintGatedCheckpointSync speaks for the gated case.
 	if deliveredCount > 0 {
 		warnIgnoredCheckpointRemote(ctx, ps)
-		noticeGlobalEnablePush(ctx, ps)
 	}
 	return nil
 }
@@ -499,7 +498,6 @@ func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pus
 			commitCapturedSyncRemote(ctx, pendingCapture)
 		}
 		warnIgnoredCheckpointRemote(ctx, ps)
-		noticeGlobalEnablePush(ctx, ps)
 	}
 	return nil
 }
@@ -818,6 +816,7 @@ func flushCheckpointRefsWith(
 	// an empty queue must not pay for it — nor print the multi-URL warning.
 	dest := resolveRefsPushDestination(pushCtx, ps)
 	dest.warnIgnoredPushURLs(pushCtx)
+	noticeGlobalEnablePush(pushCtx, ps)
 
 	// Progress: pushing many refs over the network can take tens of seconds, so
 	// surface it (matching the v1 path's "[entire] Pushing ..." line) instead of

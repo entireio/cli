@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,6 +35,30 @@ func NormalizeOrg(org string) string {
 		}
 	}
 	return ""
+}
+
+// ErrNoOrgs is ParseRecordOrgs' error for an empty list.
+var ErrNoOrgs = errors.New("name at least one org, e.g. github.com/entireio")
+
+// ParseRecordOrgs normalizes and dedupes orgs for the org rule. It is the one
+// check every way of setting the rule goes through (--org, the prompt, the
+// settings file): an entry that names no org, a blank one included, is
+// refused, as is an empty list.
+func ParseRecordOrgs(orgs []string) ([]string, error) {
+	if len(orgs) == 0 {
+		return nil, ErrNoOrgs
+	}
+	var keys []string
+	for _, org := range orgs {
+		key := NormalizeOrg(org)
+		if key == "" {
+			return nil, fmt.Errorf("%q is not an org; use host/org, e.g. github.com/entireio", org)
+		}
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
 }
 
 // DisplayKey shows an org or repository key the way a developer types it:
@@ -76,20 +101,21 @@ func (o *userOverlay) loadRecordOrgs(ctx context.Context, us *usersettings.UserS
 		o.reject(ctx, RecordOrgsKey+": must be a list of orgs like github.com/entireio")
 		return
 	}
-	for _, org := range orgs {
-		key := NormalizeOrg(org)
-		if key == "" {
-			o.recordOrgsOK = false
-			o.reject(ctx, fmt.Sprintf("%s: %q is not an org like github.com/entireio", RecordOrgsKey, org))
-			return
-		}
-		o.recordOrgs = append(o.recordOrgs, key)
+	if len(orgs) == 0 {
+		return
 	}
+	keys, err := ParseRecordOrgs(orgs)
+	if err != nil {
+		o.recordOrgsOK = false
+		o.reject(ctx, RecordOrgsKey+": "+err.Error())
+		return
+	}
+	o.recordOrgs = keys
 }
 
 // orgRuleExcludes is why the org rule leaves the repository at root out, or
-// "" when there is no org rule or the repository's origin lies in one of its
-// orgs. Origin keys come from the per-root cache repoMatches also uses.
+// "" when there is no org rule or any of the repository's remotes (origin,
+// upstream, a fork's parent) lies in one of its orgs.
 func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 	if !o.recordOrgsOK {
 		return "the " + RecordOrgsKey + " setting in your user settings is invalid"
@@ -97,8 +123,8 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 	if len(o.recordOrgs) == 0 {
 		return ""
 	}
-	originKeys, err := originKeysCached(ctx, root)
-	if err == nil && slices.ContainsFunc(originKeys, func(key string) bool {
+	remoteKeys, err := remoteKeysCached(ctx, root)
+	if err == nil && slices.ContainsFunc(remoteKeys, func(key string) bool {
 		return slices.ContainsFunc(o.recordOrgs, func(org string) bool { return strings.HasPrefix(key, org+"/") })
 	}) {
 		return ""
@@ -157,17 +183,14 @@ func LoadRecordingRule(ctx context.Context) RecordingRule {
 	return rule
 }
 
-// SetRecordOrgs writes the org rule; no orgs removes it (record every
-// repository). Each org is normalized; one that names no org is refused.
+// SetRecordOrgs writes the org rule; nil removes it (record every
+// repository). Orgs go through ParseRecordOrgs.
 func SetRecordOrgs(ctx context.Context, orgs []string) error {
 	var keys []string
-	for _, org := range orgs {
-		key := NormalizeOrg(org)
-		if key == "" {
-			return fmt.Errorf("%q does not name an org; use host/org, e.g. github.com/entireio", org)
-		}
-		if !slices.Contains(keys, key) {
-			keys = append(keys, key)
+	if orgs != nil {
+		var err error
+		if keys, err = ParseRecordOrgs(orgs); err != nil {
+			return err
 		}
 	}
 	_, err := usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {

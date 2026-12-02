@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 // A repository under a folder rule with enabled:false records nothing under
@@ -28,5 +29,24 @@ func TestRecordRule_ExcludedFolderRecordsNothing(t *testing.T) {
 	}
 	if env.FileExists(".entire/.gitignore") {
 		t.Error(".entire/.gitignore written under an excluded folder")
+	}
+}
+
+// The org rule matches any remote: a fork cloned from the developer's account
+// (origin) with the org's repository as upstream is recorded through the real
+// hook path, where git exports GIT_DIR to the hooks.
+func TestRecordRule_OrgRuleMatchesUpstreamOfFork(t *testing.T) {
+	t.Parallel()
+	env := newNeverEnabledRepo(t)
+	testutil.RunGit(t, env.RepoDir, "remote", "add", "origin", "https://github.com/me/widgets.git")
+	testutil.RunGit(t, env.RepoDir, "remote", "add", "upstream", "git@github.com:acme/widgets.git")
+	env.setGitConfigBaseline()
+	extra, _ := userTierEnv(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	env.ExtraEnv = extra
+
+	runClaudeTurn(t, env, "feature.go", "package feature\n")
+
+	if cpID := env.GetCheckpointIDFromCommitMessage(env.GetHeadHash()); cpID == "" {
+		t.Fatalf("fork with an upstream in the org not recorded:\n%s", env.GetCommitMessage(env.GetHeadHash()))
 	}
 }

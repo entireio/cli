@@ -95,13 +95,10 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 			slog.String("error", err.Error()))
 		return overlay
 	}
-	if raw, ok := us.Block(usersettings.GlobalEnableKey); ok {
-		var enabled *bool // absorbs null
-		if err := json.Unmarshal(raw, &enabled); err != nil {
-			overlay.reject(ctx, usersettings.GlobalEnableKey+": must be true or false")
-		} else {
-			overlay.globalEnable = enabled != nil && *enabled
-		}
+	if enabled, err := decodeGlobalEnable(us); err != nil {
+		overlay.reject(ctx, usersettings.GlobalEnableKey+": must be true or false")
+	} else {
+		overlay.globalEnable = enabled
 	}
 	overlay.loadRecordOrgs(ctx, us)
 	if raw, ok := us.Block(userPreferencesBlock); ok {
@@ -346,8 +343,20 @@ func ClearOriginKeyCache() {
 }
 
 func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
-	cacheKey := filepath.Clean(worktreeRoot)
+	return keysCached(filepath.Clean(worktreeRoot), func() ([]string, error) {
+		keys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+		return keys, err //nolint:wrapcheck // the caller logs and degrades to path matching
+	})
+}
 
+// remoteKeysCached is originKeysCached over every remote (the org rule).
+func remoteKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
+	return keysCached(filepath.Clean(worktreeRoot)+"\x00remotes", func() ([]string, error) {
+		return usersettings.RemoteKeys(ctx, worktreeRoot)
+	})
+}
+
+func keysCached(cacheKey string, load func() ([]string, error)) ([]string, error) {
 	originKeysMu.Lock()
 	cached, ok := originKeysByRoot[cacheKey]
 	originKeysMu.Unlock()
@@ -355,9 +364,9 @@ func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error
 		return cached.keys, nil
 	}
 
-	keys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+	keys, err := load()
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller logs and degrades to path matching
+		return nil, err
 	}
 
 	originKeysMu.Lock()
@@ -380,7 +389,7 @@ func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, wor
 		// A folder rule names no single repository; repoMatches handles it.
 		return repoKeyFolder, false
 	}
-	if isPathKey(key) {
+	if IsPathKey(key) {
 		if usersettings.PathIsRoot(key, worktreeRoot) {
 			return repoKeyExactPath, true
 		}
@@ -389,7 +398,9 @@ func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, wor
 	return repoKeyOrigin, slices.Contains(originKeys, strings.ToLower(strings.TrimSpace(key)))
 }
 
-func isPathKey(key string) bool {
+// IsPathKey reports whether a `repos` key names a filesystem path (absolute,
+// or starting with ~) rather than an origin.
+func IsPathKey(key string) bool {
 	key = strings.TrimSpace(key)
 	return strings.HasPrefix(key, "/") || strings.HasPrefix(key, "~") ||
 		filepath.IsAbs(key) || filepath.VolumeName(key) != ""
@@ -584,12 +595,22 @@ func UserTierEnablesEverywhere(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
+	enabled, err := decodeGlobalEnable(us)
+	return err == nil && enabled
+}
+
+// decodeGlobalEnable reads the top-level `global_enable` key: false when
+// absent or null, an error when it is not a boolean.
+func decodeGlobalEnable(us *usersettings.UserSettings) (bool, error) {
 	raw, ok := us.Block(usersettings.GlobalEnableKey)
 	if !ok {
-		return false
+		return false, nil
 	}
-	var enabled *bool
-	return json.Unmarshal(raw, &enabled) == nil && enabled != nil && *enabled
+	var enabled *bool // absorbs null
+	if err := json.Unmarshal(raw, &enabled); err != nil {
+		return false, fmt.Errorf("decoding %s: %w", usersettings.GlobalEnableKey, err)
+	}
+	return enabled != nil && *enabled, nil
 }
 
 // EnabledOnlyByGlobal reports whether this repository is on only because of

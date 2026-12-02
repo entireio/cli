@@ -939,3 +939,12 @@ func TestUninstall_GlobalOffWritesNoExclusion(t *testing.T) {
 	assert.JSONEq(t, `{"global_enable": false}`,
 		readUserSettingsFile(t, os.Getenv(userdirs.EnvConfigDir)))
 }
+
+// describeRepoKeys classifies keys as the matcher does, so a "~/" key reads as
+// a path, and names every key written.
+func TestDescribeRepoKeys(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "every worktree of ~/src/widgets", describeRepoKeys([]string{"~/src/widgets"}))
+	assert.Equal(t, "every clone of github.com/acme/widgets and every worktree of /src/widgets",
+		describeRepoKeys([]string{"gh/acme/widgets", "/src/widgets"}))
+}
