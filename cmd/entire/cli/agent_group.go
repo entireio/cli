@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"
@@ -70,26 +71,47 @@ func runAgentList(ctx context.Context, w io.Writer) error {
 	// Gated: listing names no agent, so it may only run entire-agent-* binaries
 	// in a repo that opted into external_agents.
 	external.DiscoverAndRegister(ctx)
-	installed := GetAgentsWithHooksInstalled(ctx)
-	installedSet := make(map[types.AgentName]struct{}, len(installed))
-	for _, name := range installed {
-		installedSet[name] = struct{}{}
-	}
-
-	all := agent.StringList()
+	scopes := resolveAgentHookScopes(ctx)
 
 	fmt.Fprintln(w, "Agents:")
-	for _, name := range all {
-		marker := "  "
-		if _, ok := installedSet[types.AgentName(name)]; ok {
+	for _, name := range agent.StringList() {
+		marker, scope := "  ", agentHookScopeLabel(scopes, types.AgentName(name))
+		if scope != "" {
 			marker = "✓ "
+			scope = " (" + scope + ")"
 		}
-		fmt.Fprintf(w, "  %s%s\n", marker, name)
+		fmt.Fprintf(w, "  %s%s%s\n", marker, name, scope)
 	}
-	if len(installed) == 0 {
+	switch {
+	case len(scopes.project) == 0 && len(scopes.userLevel) == 0:
 		fmt.Fprintln(w, "\nNo agents installed. Use 'entire agent add <name>' to install hooks.")
+	case len(scopes.userLevel) > 0:
+		fmt.Fprintln(w, "\nGlobal hooks come from 'entire enable --global' and apply in every repository; those agents need no 'entire agent add'.")
 	}
 	return nil
+}
+
+// Hook scope labels for `entire agent list`.
+const (
+	hookScopeProject           = "project"
+	hookScopeGlobal            = "global"
+	hookScopeProjectOverGlobal = "project, shadowing global"
+)
+
+// agentHookScopeLabel names where an agent's Entire hooks are installed, or ""
+// when it has none.
+func agentHookScopeLabel(scopes agentHookScopes, name types.AgentName) string {
+	project, global := slices.Contains(scopes.project, name), slices.Contains(scopes.userLevel, name)
+	switch {
+	case project && global:
+		return hookScopeProjectOverGlobal
+	case project:
+		return hookScopeProject
+	case global:
+		return hookScopeGlobal
+	default:
+		return ""
+	}
 }
 
 func newAgentAddCmd() *cobra.Command {
