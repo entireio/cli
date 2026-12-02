@@ -29,7 +29,7 @@ func TestSetRepoEnabled_CreatesAnOriginKeyedEntry(t *testing.T) {
 
 	key, err := SetRepoEnabled(t.Context(), root, false)
 	require.NoError(t, err)
-	assert.Equal(t, "gh/acme/widgets", key)
+	assert.Equal(t, []string{"gh/acme/widgets"}, key)
 	assert.JSONEq(t, `{
 	  "global_enable": true,
 	  "newer_block": {"x": 1},
@@ -49,8 +49,9 @@ func TestSetRepoEnabled_UpdatesEveryMatchingEntry(t *testing.T) {
 	  "gh/acme/other": {"enabled": true}
 	}}`)
 
-	_, err := SetRepoEnabled(t.Context(), root, false)
+	keys, err := SetRepoEnabled(t.Context(), root, false)
 	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"gh/acme/widgets", root}, keys)
 	assert.JSONEq(t, `{"repos": {
 	  "gh/acme/widgets": {"log_level": "debug", "enabled": false},
 	  `+jsonString(root)+`: {"enabled": false},
@@ -68,8 +69,10 @@ func TestSetRepoEnabled_KeysByMainWorktreeWithoutOrigin(t *testing.T) {
 	linked := filepath.Join(t.TempDir(), "linked")
 	testutil.RunGit(t, main, "worktree", "add", "-b", "linked-work", linked)
 
-	key, err := SetRepoEnabled(t.Context(), linked, true)
+	keys, err := SetRepoEnabled(t.Context(), linked, true)
 	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	key := keys[0]
 	assert.True(t, usersettings.PathIsRoot(key, main), "key %q must name the main worktree", key)
 
 	for _, tree := range []string{main, linked} {

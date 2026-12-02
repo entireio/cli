@@ -99,7 +99,7 @@ func TestEnsureCheckpointBackendDecided_ConfiguredIsNotRecorded(t *testing.T) {
 // branch, which a later decision would otherwise find and pick.
 func TestEnsureSetupReport_RecordsRefsWithoutCreatingTheV1Branch(t *testing.T) {
 	root := newUndecidedBackendRepo(t)
-	_, err := EnsureSetupReport(t.Context())
+	_, err := EnsureSetupReport(t.Context(), true)
 	require.NoError(t, err)
 	typ, source := backendSource(t)
 	assert.Equal(t, "git-refs", typ)

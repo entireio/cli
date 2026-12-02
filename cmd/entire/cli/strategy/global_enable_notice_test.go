@@ -23,7 +23,7 @@ func noticeMarker(dir string) string {
 	return filepath.Join(dir, ".git", globalEnablePushNoticeName)
 }
 
-// The first push that delivers checkpoints from a global-only repository says
+// The first push that uploads checkpoints from a global-only repository says
 // so; later pushes from the same clone do not.
 func TestNoticeGlobalEnablePush_PrintsOncePerClone(t *testing.T) {
 	dir := noticeRepo(t)
@@ -31,7 +31,7 @@ func TestNoticeGlobalEnablePush_PrintsOncePerClone(t *testing.T) {
 	ps := pushSettings{remote: "origin", globalOnly: true}
 
 	noticeGlobalEnablePush(t.Context(), ps)
-	assert.Contains(t, stderr.String(), `pushed session checkpoints to "origin"`)
+	assert.Contains(t, stderr.String(), `is pushing session checkpoints to "origin"`)
 	assert.Contains(t, stderr.String(), "on through global enable")
 	assert.FileExists(t, noticeMarker(dir))
 

@@ -122,14 +122,15 @@ func IsEmptyRepository(repo *git.Repository) bool {
 
 // EnsureSetup ensures the strategy is properly set up.
 func EnsureSetup(ctx context.Context) error {
-	_, err := EnsureSetupReport(ctx)
+	_, err := EnsureSetupReport(ctx, true)
 	return err
 }
 
 // EnsureSetupReport is EnsureSetup that also reports whether it installed
 // Entire's git hooks where there were none. Reinstalling hooks that were
-// already there (an upgrade, a repair) does not count.
-func EnsureSetupReport(ctx context.Context) (installedGitHooks bool, err error) {
+// already there (an upgrade, a repair) does not count. With mayInstallHooks
+// false, missing hooks are left missing; everything else is still set up.
+func EnsureSetupReport(ctx context.Context, mayInstallHooks bool) (installedGitHooks bool, err error) {
 	if err := EnsureEntireGitignore(ctx); err != nil {
 		return false, err
 	}
@@ -151,7 +152,7 @@ func EnsureSetupReport(ctx context.Context) (installedGitHooks bool, err error) 
 	}
 
 	// Install generic hooks (they delegate to strategy at runtime)
-	if !IsGitHookInstalled(ctx) {
+	if mayInstallHooks && !IsGitHookInstalled(ctx) {
 		if _, err := ReinstallGitHooks(ctx); err != nil {
 			return false, fmt.Errorf("failed to install git hooks: %w", err)
 		}
@@ -1553,7 +1554,7 @@ func EnsureEntireGitignore(ctx context.Context) error {
 	}
 
 	original := content
-	content = withGitignoreSelfIgnore(content, !hasSettingsFile(root))
+	content = withGitignoreSelfIgnore(content, !settings.IsSetUp(ctx) && !settings.IsSetUpLocal(ctx))
 
 	// Append missing entries to gitignore
 	var sb strings.Builder
@@ -1576,18 +1577,6 @@ func EnsureEntireGitignore(ctx context.Context) error {
 // gitignoreSelfIgnore is the .entire/.gitignore line that makes the file
 // ignore itself.
 const gitignoreSelfIgnore = ".gitignore"
-
-// hasSettingsFile reports whether .entire holds either settings file: the
-// repository was enabled (or disabled) here, not only reached through global
-// enable.
-func hasSettingsFile(root *os.Root) bool {
-	for _, file := range []string{settings.EntireSettingsFile, settings.EntireSettingsLocalFile} {
-		if _, err := root.Lstat(entiredir.MustName(file)); err == nil {
-			return true
-		}
-	}
-	return false
-}
 
 // withGitignoreSelfIgnore adds or removes the self-ignore line. A repository
 // set up only through global enable has no settings file, and its

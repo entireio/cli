@@ -315,6 +315,40 @@ func TestGlobalEnable_SaysWhenItInstallsGitHooks(t *testing.T) {
 	}
 }
 
+// A repository on only through global enable whose hooks live in a tracked
+// folder (core.hooksPath=.githooks) is not given Entire's git hooks on a
+// prompt: that would edit files the team shares. A one-line notice says to run
+// `entire enable` there instead.
+func TestGlobalEnable_LeavesTrackedHooksDirAlone(t *testing.T) {
+	t.Parallel()
+	env := newNeverEnabledRepo(t)
+	extra, _ := userTierEnv(t, `{"global_enable": true}`)
+	env.ExtraEnv = extra
+	env.WriteFile(".githooks/pre-commit", "#!/bin/sh\nexit 0\n")
+	env.GitAdd(".githooks/pre-commit")
+	env.GitCommit("Add team hooks")
+	// The suite pins core.hooksPath and guards .git/config; put it back after.
+	original := strings.TrimSpace(testutil.RunGit(t, env.RepoDir, "config", "core.hooksPath"))
+	testutil.RunGit(t, env.RepoDir, "config", "core.hooksPath", ".githooks")
+	defer testutil.RunGit(t, env.RepoDir, "config", "core.hooksPath", original)
+
+	session := env.NewSession()
+	input, err := json.Marshal(map[string]string{"session_id": session.ID, "transcript_path": "", "prompt": "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := env.newHookRunner().runHookWithOutput("user-prompt-submit", input)
+	if out.Err != nil {
+		t.Fatalf("user-prompt-submit: %v\n%s", out.Err, out.Stderr)
+	}
+	if !strings.Contains(string(out.Stderr), "Run `entire enable` here to install them") {
+		t.Errorf("prompt did not say how to install the hooks:\n%s", out.Stderr)
+	}
+	if state := strategy.CheckGitHookStateInDir(t.Context(), env.RepoDir); state != strategy.GitHooksAbsent {
+		t.Errorf("Entire installed git hooks in a tracked hooks folder (state = %v)", state)
+	}
+}
+
 // A Stop can be the first hook Entire sees in a repository set up only through
 // global enable: the session started in a parent directory, outside any repo,
 // and the agent moved into this one mid-turn. That hook writes logs and session

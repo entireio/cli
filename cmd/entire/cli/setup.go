@@ -1786,11 +1786,11 @@ func reposEntryEnablesHere(ctx context.Context) bool {
 // disableInUserSettings writes enabled: false to this repository's `repos`
 // entry, for every clone and worktree.
 func disableInUserSettings(ctx context.Context, w io.Writer, globalOnly bool) error {
-	key, err := setRepoEnabledHere(ctx, false)
+	keys, err := setRepoEnabledHere(ctx, false)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Entire is now disabled in %s (repos in %s).\n", describeRepoKey(key), usersettings.Path())
+	fmt.Fprintf(w, "Entire is now disabled in %s (repos in %s).\n", describeRepoKeys(keys), usersettings.Path())
 	if globalOnly {
 		fmt.Fprintln(w, "global enable stays on for your other repositories.")
 	}
@@ -3001,12 +3001,12 @@ func excludeFromUserTier(ctx context.Context, p *uninstallPrinter) bool {
 	if !userTierKeepsRepoOn(ctx) {
 		return true
 	}
-	key, err := setRepoEnabledHere(ctx, false)
+	keys, err := setRepoEnabledHere(ctx, false)
 	if err != nil {
 		p.warn("Could not turn Entire off for this repository in %s: %v", usersettings.Path(), err)
 		return false
 	}
-	p.step("Turned Entire off for %s (repos in %s)", describeRepoKey(key), usersettings.Path())
+	p.step("Turned Entire off for %s (repos in %s)", describeRepoKeys(keys), usersettings.Path())
 	return true
 }
 
