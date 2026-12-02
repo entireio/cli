@@ -317,8 +317,8 @@ func TestGlobalEnable_SaysWhenItInstallsGitHooks(t *testing.T) {
 
 // A repository on only through global enable whose hooks live in a tracked
 // folder (core.hooksPath=.githooks) is not given Entire's git hooks on a
-// prompt: that would edit files the team shares. A one-line notice says to run
-// `entire enable` there instead.
+// prompt: that would edit files the team shares. A one-line notice, once per
+// clone, says to run `entire enable` there instead.
 func TestGlobalEnable_LeavesTrackedHooksDirAlone(t *testing.T) {
 	t.Parallel()
 	env := newNeverEnabledRepo(t)
@@ -341,8 +341,16 @@ func TestGlobalEnable_LeavesTrackedHooksDirAlone(t *testing.T) {
 	if out.Err != nil {
 		t.Fatalf("user-prompt-submit: %v\n%s", out.Err, out.Stderr)
 	}
-	if !strings.Contains(string(out.Stderr), "Run `entire enable` here to install them") {
+	const notice = "Run `entire enable` here to install them"
+	if !strings.Contains(string(out.Stderr), notice) {
 		t.Errorf("prompt did not say how to install the hooks:\n%s", out.Stderr)
+	}
+	again := env.newHookRunner().runHookWithOutput("user-prompt-submit", input)
+	if again.Err != nil {
+		t.Fatalf("second user-prompt-submit: %v\n%s", again.Err, again.Stderr)
+	}
+	if strings.Contains(string(again.Stderr), notice) {
+		t.Errorf("second prompt repeated the notice; it shows once per clone:\n%s", again.Stderr)
 	}
 	if state := strategy.CheckGitHookStateInDir(t.Context(), env.RepoDir); state != strategy.GitHooksAbsent {
 		t.Errorf("Entire installed git hooks in a tracked hooks folder (state = %v)", state)
