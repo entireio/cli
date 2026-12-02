@@ -88,7 +88,7 @@ func TestMaybeRunPlugin_InstallGraphAndRun(t *testing.T) { //nolint:paralleltest
 				if tc.cancelInstall {
 					cancel()
 				}
-				if src.Kind != installFromIndex || src.Ref != "graph" || flags != (remoteInstallFlags{}) {
+				if src.Kind != installFromIndex || src.Ref != "graph" || flags != (remoteInstallFlags{method: pluginInstallMethodOnDemand}) {
 					t.Fatalf("unexpected install request: %+v %+v", src, flags)
 				}
 				// The entry the prompt named travels with the request, so the

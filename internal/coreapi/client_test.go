@@ -363,7 +363,7 @@ func TestListProjectRepos_UnknownEnumValuesPassThrough(t *testing.T) {
 // which would take out the whole index read rather than one field.
 //
 // RepoIndexEntry gets its own test because ListRepos is the widest consumer of
-// the loosening: the consolidated repos index is what resolveRepoCellTarget
+// the loosening: the consolidated repos index is what resolveRepoCellPlacement
 // routes repo-scoped requests with, and what `search`, `repo mirror` and the
 // dispatch wizard page through. A decode failure here is not one command
 // erroring, it is cell routing and search going dark at once — a materially

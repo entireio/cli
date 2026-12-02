@@ -161,34 +161,37 @@ var foldedShardShapes = []struct { //nolint:gochecknoglobals // shared test tabl
 }
 
 // setupFoldedShardQueue queues a checkpoint whose ref is stored under the other
-// spelling of its shard, and returns the queued name and the ref's tip.
-func setupFoldedShardQueue(t *testing.T, workDir string, packed, listed bool) (queued plumbing.ReferenceName, tip string) {
+// spelling of its shard, and returns the name it is stored under, the queued
+// name, and the ref's tip.
+func setupFoldedShardQueue(t *testing.T, workDir string, packed, listed bool) (stored, queued plumbing.ReferenceName, tip string) {
 	t.Helper()
 	if listed {
 		enqueueInRepoAt(t, workDir, createCheckpointRefs(t, workDir, checkpointRefListingMinQueue, revParse(t, workDir, "HEAD"))...)
 	}
 	testutil.RunGit(t, workDir, "commit", "--allow-empty", "-m", "folded checkpoint")
 	tip = revParse(t, workDir, "HEAD")
-	_, queued = foldedShardFixture(t, workDir, tip)
+	stored, queued = foldedShardFixture(t, workDir, tip)
 	enqueueInRepoAt(t, workDir, queued)
 	if packed {
 		testutil.RunGit(t, workDir, "pack-refs", "--all")
 	}
-	return queued, tip
+	return stored, queued, tip
 }
 
 // A waiting checkpoint is held whichever spelling of its shard the ref is
-// stored under, and still is once git packs the ref.
+// stored under, and still is once git packs the ref. The refusal names the
+// spelling the ref is stored under.
 func TestCheckOuterPushOfHeldCommits_CaseFoldedShard(t *testing.T) {
 	for _, shape := range foldedShardShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			workDir, _, _ := setupRepoWithCheckpointRefs(t)
 			t.Chdir(workDir)
-			_, tip := setupFoldedShardQueue(t, workDir, shape.packed, shape.listed)
+			stored, _, tip := setupFoldedShardQueue(t, workDir, shape.packed, shape.listed)
 
 			err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
 
 			require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints)
+			require.Contains(t, err.Error(), "the current version of "+stored.String()+",")
 		})
 	}
 }
@@ -239,9 +242,12 @@ func TestCheckOuterPushOfHeldCommits_DivergedShardSpellings(t *testing.T) {
 				storedTip+" "+stored.String(), "the split must survive")
 			enqueueInRepoAt(t, workDir, tc.queue(stored, canonical)...)
 
-			for _, tip := range []string{canonicalTip, storedTip} {
+			// The refusal names the spelling that holds the pushed commit,
+			// not the queued spelling it was found through.
+			for tip, holder := range map[string]plumbing.ReferenceName{canonicalTip: canonical, storedTip: stored} {
 				err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
 				require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "push of %s (canonical %s, stored %s)", tip, canonicalTip, storedTip)
+				require.Contains(t, err.Error(), "the current version of "+holder.String()+",", "push of %s", tip)
 			}
 			testutil.RunGit(t, workDir, "commit", "--allow-empty", "-m", "unrelated")
 			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, "HEAD")), "test holds it"),
@@ -257,7 +263,7 @@ func TestListOutgoingCheckpoints_CaseFoldedShard(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			workDir, bareDir, _ := setupRepoWithCheckpointRefs(t)
 			prepareGitRefsPrePush(t, workDir, bareDir)
-			queued, tip := setupFoldedShardQueue(t, workDir, shape.packed, shape.listed)
+			_, queued, tip := setupFoldedShardQueue(t, workDir, shape.packed, shape.listed)
 
 			out, err := ListOutgoingCheckpoints(t.Context())
 			require.NoError(t, err)
