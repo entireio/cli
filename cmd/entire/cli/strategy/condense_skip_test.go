@@ -626,7 +626,7 @@ func TestFilterFilesTouched_WorktreeRecordWithoutOverlapFallsBack(t *testing.T) 
 }
 
 // An agent's own mid-turn commit credits every committed file outside Entire
-// and agent metadata (recorded ∪ committed), even with nothing recorded and
+// and agent metadata (plus metadata the session recorded), even with nothing recorded and
 // no other evidence of work; without the flag the recorded files narrow it.
 func TestFilterFilesTouched_AgentCommitCreditsEveryCommittedFile(t *testing.T) {
 	t.Parallel()

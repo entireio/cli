@@ -1114,8 +1114,8 @@ func redactSessionTranscript(
 // reached SaveStep) inherit another session's committed files.
 //
 // agentCommit (condenseOpts.agentCommit) means the session's own agent made
-// the commit mid-turn: the result is every committed file (minus Entire
-// and agent metadata), and the evidence-of-work guard is skipped because the commit
+// the commit mid-turn: the result is every committed file outside Entire
+// and agent metadata, plus metadata files the session recorded editing, and the evidence-of-work guard is skipped because the commit
 // itself is the evidence. Only the checkpoint's files_touched changes;
 // session state and carry-forward still use the recorded files.
 func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[string]struct{}, state *SessionState, agentCommit bool) {
@@ -1123,7 +1123,7 @@ func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[st
 		return
 	}
 	if agentCommit {
-		sessionData.FilesTouched = agentCommitFilesTouched(committedFiles)
+		sessionData.FilesTouched = agentCommitFilesTouched(sessionData.FilesTouched, committedFiles)
 		return
 	}
 	if len(sessionData.FilesTouched) > 0 {
@@ -1148,13 +1148,19 @@ func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[st
 	sessionData.FilesTouched = committedFilesExcludingMetadata(committedFiles)
 }
 
-// agentCommitFilesTouched returns every committed file outside Entire and
-// agent metadata, sorted. Recorded files add nothing: any recorded file the
-// commit contains is already in that set unless it is metadata.
-func agentCommitFilesTouched(committedFiles map[string]struct{}) []string {
-	files := committedFilesExcludingMetadata(committedFiles)
-	slices.Sort(files)
-	return files
+// agentCommitFilesTouched returns the sorted union of the recorded files the
+// commit contains and every committed file outside Entire metadata. Recorded
+// files matter only for metadata paths (e.g. opencode.json) the session itself
+// edited, which the ordinary recorded ∩ committed path also keeps.
+func agentCommitFilesTouched(recorded []string, committedFiles map[string]struct{}) []string {
+	union := committedFilesExcludingMetadata(committedFiles)
+	for _, f := range recorded {
+		if _, ok := committedFiles[f]; ok && !slices.Contains(union, f) {
+			union = append(union, f)
+		}
+	}
+	slices.Sort(union)
+	return union
 }
 
 // sessionHasEvidenceOfWork returns true when the session looks like a real
