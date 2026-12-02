@@ -453,8 +453,9 @@ so the command is cut apart and `entire` never runs — at **exit code 0**, so
 nothing reports a problem. Never install an unconditional
 `WrapProductionSilentHookCommand` as a hook's only command; choose per host
 with the `*ForOS` selectors (`WrapProductionSilentHookCommandForOS`,
-`WrapProductionJSONWarningHookCommandForOS`,
-`WrapProductionPlainTextWarningHookCommandForOS`), passing one of two gates:
+`WrapProductionPlainTextWarningHookCommandForOS`), passing one of two gates.
+There is no Windows JSON-warning form: JSON's quotes cannot sit inside the
+nested `cmd.exe` block a PowerShell hook shell needs.
 
 | Gate | Use it when | Adopters |
 | --- | --- | --- |
@@ -469,10 +470,9 @@ Entire writes the sh wrapper to `command` and a Windows wrapper to
 Windows command through PowerShell or `cmd.exe`, so every hook, SessionStart
 included, gets the bare nested `WrapWindowsProductionSilentHookCommand`, whose
 whole `cmd.exe` line is one double-quoted string both shells pass through
-untouched. There is no Windows warning form for Codex: Codex shows a
-SessionStart message to the user only as JSON `systemMessage`, JSON's quotes
-cannot sit inside that nested block, and plain stdout would reach the model,
-not the user.
+untouched. SessionStart therefore prints no missing-CLI warning on native
+Windows: Codex shows that warning to the user only as JSON `systemMessage`, and
+plain stdout would reach the model, not the user.
 
 **Establish which by reading the agent's runner, not by assuming.** The probe is
 not the safe default: it only proves that a command carrying *no* cmd.exe

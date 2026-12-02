@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"golang.org/x/mod/semver"
 )
@@ -202,8 +203,12 @@ func installRepoAtTag(ctx context.Context, repoURL, expectedName, tag string, op
 		Pinned:      opts.Pin != "",
 		InstalledAt: time.Now().UTC(),
 	}
+	// Recorded either way, so a no-op upgrade never fetches it again.
+	agentHelp := meta != nil && bool(meta.AgentHelp)
+	manifest.AgentHelp = &agentHelp
 	if meta != nil {
 		manifest.Requires = meta.Requires
+		manifest.Description = meta.Description
 	}
 	// End the step before placement: it may wait for the plugin tree lock,
 	// which announces that wait on the same writer, and two spinners would
@@ -515,6 +520,7 @@ func UpgradeInstalledPlugin(ctx context.Context, name string) (*UpgradeOutcome, 
 		return nil, noUpgradeManifestError(name)
 	}
 	if m.Pinned {
+		backfillManifestMetadata(ctx, m)
 		return &UpgradeOutcome{Name: name, Pinned: true}, nil
 	}
 	tags, err := listRemoteSemverTags(ctx, m.RepoURL)
@@ -528,6 +534,7 @@ func UpgradeInstalledPlugin(ctx context.Context, name string) (*UpgradeOutcome, 
 	// same version, and a remote that re-tagged with the other spelling
 	// must not trigger a reinstall.
 	if semver.Compare(canonicalSemver(tags[0]), canonicalSemver(m.Tag)) <= 0 {
+		backfillManifestMetadata(ctx, m)
 		return &UpgradeOutcome{Name: name, UpToDate: true}, nil
 	}
 	// Inherit the install-time trust decision: a plugin the user knowingly
@@ -547,6 +554,54 @@ func UpgradeInstalledPlugin(ctx context.Context, name string) (*UpgradeOutcome, 
 	}
 	return &UpgradeOutcome{Name: name, FromTag: m.Tag, ToTag: res.Manifest.Tag}, nil
 }
+
+// backfillManifestMetadata records the description and the agent_help
+// declaration from entire-plugin.yml at the installed tag in a manifest that
+// lacks either, for the upgrade branches that return without reinstalling
+// (pinned, up to date). Installs made before manifests recorded them would
+// otherwise stay out of root help and agent-help's pointers until their
+// author tagged a new release, and a pinned one forever.
+//
+// The tag is the installed one, not the newest, so the text describes the
+// binary that runs. Best effort: the upgrade outcome must not depend on it, so
+// failures are logged and dropped, to be retried on the next upgrade.
+// agent_help is recorded true or false, so an install fetches for it at most
+// once; a plugin whose metadata has no description still pays one fetch per
+// upgrade for that, as before. Metadata naming another plugin is not this
+// plugin's: nothing is taken from it, and agent_help is recorded false.
+// The caller holds the plugin's lock.
+func backfillManifestMetadata(ctx context.Context, m *PluginManifest) {
+	if m.Description != "" && m.AgentHelp != nil {
+		return
+	}
+	meta, err := pluginMetadataBackfillFetch(ctx, m.RepoURL, m.Tag)
+	if err != nil {
+		logging.Debug(ctx, "plugin upgrade: metadata backfill fetch failed", "plugin", m.Name, "error", err.Error())
+		return
+	}
+	if meta != nil && meta.Name != "" && meta.Name != m.Name {
+		meta = nil
+	}
+	changed := false
+	if m.Description == "" && meta != nil && meta.Description != "" {
+		m.Description, changed = meta.Description, true
+	}
+	if m.AgentHelp == nil {
+		// Recorded true or false, so the tag isn't fetched for it again.
+		agentHelp := meta != nil && bool(meta.AgentHelp)
+		m.AgentHelp, changed = &agentHelp, true
+	}
+	if !changed {
+		return
+	}
+	if err := SavePluginManifest(m); err != nil {
+		logging.Debug(ctx, "plugin upgrade: metadata backfill save failed", "plugin", m.Name, "error", err.Error())
+	}
+}
+
+// pluginMetadataBackfillFetch is backfillManifestMetadata's fetch, a seam
+// for tests.
+var pluginMetadataBackfillFetch = fetchPluginMetadataAtTag
 
 // noUpgradeManifestError explains why name, which has no install manifest,
 // cannot be upgraded: it is not installed at all (perhaps removed meanwhile),

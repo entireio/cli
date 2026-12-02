@@ -73,10 +73,6 @@ type managedHook struct {
 	// from the one `entire enable` happened to run in.
 	posix   func(cmd string) string
 	windows func(cmd string) string
-	// legacyWindows is what releases before commandWindows wrote into
-	// `command` on a Windows host whose sh probe failed. Recognized, never
-	// written.
-	legacyWindows func(cmd string) string
 
 	// core marks the events whose absence means Codex was never enabled in this
 	// repo, as opposed to enabled against an older release that installed fewer
@@ -103,19 +99,15 @@ func buildManagedHooks() []managedHook {
 		// both of Codex's Windows hook shells parse, and plain stdout from a
 		// start hook becomes model context rather than a message to the user.
 		windows := agent.WrapWindowsProductionSilentHookCommand
-		legacyWindows := agent.WrapWindowsProductionSilentHookCommand
 		if spec.JSONWarning {
 			posix = func(cmd string) string {
 				return agent.WrapProductionJSONWarningHookCommand(cmd, agent.WarningFormatSingleLine)
-			}
-			legacyWindows = func(cmd string) string {
-				return agent.WrapWindowsProductionJSONWarningHookCommand(cmd, agent.WarningFormatSingleLine)
 			}
 		}
 		managed = append(managed, managedHook{
 			event: spec.Event, label: spec.Label, verb: spec.Verb,
 			timeout: spec.Timeout, core: spec.Core,
-			posix: posix, windows: windows, legacyWindows: legacyWindows,
+			posix: posix, windows: windows,
 		})
 	}
 	return managed
@@ -846,20 +838,15 @@ func removeEntireHooks(groups []MatcherGroup) []MatcherGroup {
 // HookConfigRelPath implements agent.HookConfigLocator.
 func (c *CodexAgent) HookConfigRelPath() string { return ".codex/" + HooksFileName }
 
-// EntireHookCommands returns, by event, every command Entire installs or has
-// installed for that event: today's `command` and `commandWindows`, plus the
-// Windows wrapper older releases wrote into `command` on hosts where sh did not
-// run. Callers must match whole commands, and must check a hook's Windows
-// command as well as its `command`, since Codex on Windows runs the former.
+// EntireHookCommands returns, by event, the exact commands Entire installs:
+// `command` and `commandWindows`. Callers must match whole commands, and must
+// check a hook's Windows command as well as its `command`, since Codex on
+// Windows runs the former.
 func EntireHookCommands() map[string][]string {
-	const cmdPrefix = "entire hooks codex "
 	out := make(map[string][]string)
 	for _, hook := range managedHooks {
 		posix, windows := hook.commands()
 		out[hook.event] = append(out[hook.event], posix, windows)
-		if legacy := hook.legacyWindows(cmdPrefix + hook.verb); legacy != windows {
-			out[hook.event] = append(out[hook.event], legacy)
-		}
 	}
 	return out
 }

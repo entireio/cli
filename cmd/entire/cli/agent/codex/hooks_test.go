@@ -152,6 +152,18 @@ func TestInstallHooks_WritesTheSameConfigOnEveryHost(t *testing.T) {
 	}
 }
 
+// releasedWindowsCommand is what a release before commandWindows wrote into
+// `command` for h on a Windows host whose sh probe failed: the silent nested
+// wrapper, or for SessionStart the direct JSON-warning form, which
+// entireio/cli#3122 replaced with the silent one.
+func releasedWindowsCommand(h managedHook) string {
+	if h.event == "SessionStart" {
+		return `set NoDefaultCurrentDirectoryInExePath=1& pushd %SystemRoot%& where.exe entire >nul 2>nul & if errorlevel 1 (popd& echo {^"systemMessage^":^"Entire CLI is enabled but not installed or not on PATH. Installation guide: https://docs.entire.io/cli/installation#installation-methods^"}) else (popd& entire hooks codex session-start)`
+	}
+	_, windows := h.commands()
+	return windows
+}
+
 // A hooks.json written by an older release is brought up to date in one
 // install: one from a Windows host whose sh probe failed holds cmd.exe syntax in
 // `command` (which Codex runs through sh on macOS and Linux), and one from
@@ -164,11 +176,11 @@ func TestInstallHooks_MigratesConfigsWrittenBeforeCommandWindows(t *testing.T) {
 		name     string
 		commands func(h managedHook) []string
 	}{
-		{"windows probe failed", func(h managedHook) []string { return []string{h.legacyWindows("entire hooks codex " + h.verb)} }},
+		{"windows probe failed", func(h managedHook) []string { return []string{releasedWindowsCommand(h)} }},
 		{"posix only", func(h managedHook) []string { posix, _ := h.commands(); return []string{posix} }},
 		{"both", func(h managedHook) []string {
 			posix, _ := h.commands()
-			return []string{h.legacyWindows("entire hooks codex " + h.verb), posix}
+			return []string{releasedWindowsCommand(h), posix}
 		}},
 	}
 	for _, tc := range cases {

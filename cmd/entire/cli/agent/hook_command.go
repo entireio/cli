@@ -306,36 +306,15 @@ func WrapWindowsProductionSilentHookCommandForCmdHost(command string) string {
 // >nul 2>nul & …"' is not recognized as an internal or external command) — and
 // the sh wrapper fails too, because cmd.exe reads its `>/dev/null` as a redirect
 // to a nonexistent path. Both were observed on Windows 11 with agy 1.2.7; only
-// this shape produced a tracked session. WrapWindowsProductionJSONWarningHookCommand
-// is the warning counterpart of this direct form.
+// this shape produced a tracked session.
 func WrapWindowsProductionSilentHookCommandDirect(command string) string {
 	return windowsSilentBody(command)
 }
 
-// WrapWindowsProductionJSONWarningHookCommand emits a JSON hook response with a
-// systemMessage field on stdout when the Entire CLI is missing from PATH. It
-// avoids sh. It is the direct form, with no nested cmd.exe, so the JSON's
-// quotes need only one quote-parsing layer, and it only runs when the hook
-// shell is cmd.exe. Codex wrote it into `command` before Entire wrote a
-// commandWindows; Codex's default PowerShell hook shell cannot parse it. No
-// JSON warning survives a host that may run the command through PowerShell:
-// the JSON's quotes cannot sit inside the nested block that PowerShell passes
-// to cmd.exe, so such a host gets WrapWindowsProductionSilentHookCommand.
-func WrapWindowsProductionJSONWarningHookCommand(command string, format WarningFormat) string {
-	payload, err := jsonutil.MarshalWithNoHTMLEscape(struct {
-		SystemMessage string `json:"systemMessage,omitempty"`
-	}{
-		SystemMessage: MissingEntireWarning(format),
-	})
-	if err != nil {
-		return WrapWindowsProductionPlainTextWarningHookCommand(command, format)
-	}
-
-	return windowsWarningBody(command, escapeWindowsCMD(string(payload)))
-}
-
-// WrapWindowsProductionPlainTextWarningHookCommand is the direct-shell fallback
-// for WrapWindowsProductionJSONWarningHookCommand when JSON marshaling fails.
+// WrapWindowsProductionPlainTextWarningHookCommand prints the warning as plain
+// text when the Entire CLI is missing from PATH. It is the direct form, with no
+// nested cmd.exe and no quotes, so it runs only when the hook shell is cmd.exe
+// (Factory Droid's Stop hook).
 func WrapWindowsProductionPlainTextWarningHookCommand(command string, format WarningFormat) string {
 	return windowsWarningBody(command, escapeWindowsCMD(windowsPlainTextWarning(format)))
 }
@@ -611,10 +590,11 @@ func AppendWindowsPathOnlyLookupEnv(env []string) []string {
 // That is the likeliest reason the Windows nightly passed with the sh wrapper
 // installed (the runner has Git's sh on PATH, and PowerShell hands the wrapper
 // to it as one argument), and it means the direct cmd.exe form a failed probe
-// chose for SessionStart could not even parse there. Even the sh wrapper holds
-// only while it has no double quotes in it: Windows PowerShell 5.1 does not
-// escape them when it passes an argument to a native program, so SessionStart's
-// JSON-warning sh wrapper reaches sh cut short and fails to parse.
+// chose for SessionStart before entireio/cli#3122 could not even parse there.
+// Even the sh wrapper holds only while it has no double quotes in it: Windows
+// PowerShell 5.1 does not escape them when it passes an argument to a native
+// program, so SessionStart's JSON-warning sh wrapper reaches sh cut short and
+// fails to parse.
 //
 // The hook shells are described at windowsBareCmdLauncher, and the choice of
 // Windows wrapper for each runner above WrapWindowsProductionSilentHookCommand.
@@ -640,15 +620,6 @@ func WrapProductionSilentHookCommandForCmdHostOS(command string, useWindows bool
 		return WrapWindowsProductionSilentHookCommandForCmdHost(command)
 	}
 	return WrapProductionSilentHookCommand(command)
-}
-
-// WrapProductionJSONWarningHookCommandForOS picks the sh-based or native Windows
-// JSON-warning wrapper based on useWindows.
-func WrapProductionJSONWarningHookCommandForOS(command string, format WarningFormat, useWindows bool) string {
-	if useWindows {
-		return WrapWindowsProductionJSONWarningHookCommand(command, format)
-	}
-	return WrapProductionJSONWarningHookCommand(command, format)
 }
 
 // WrapProductionPlainTextWarningHookCommandForOS picks the sh-based or native

@@ -3096,7 +3096,7 @@ func (blockingCellCore) ListRepos(ctx context.Context, _ coreapi.ListReposParams
 //
 // The hang is injected at the cell-target resolver (newCellCoreClient) rather
 // than at a blackholed ENTIRE_API_BASE_URL listener as this test used to:
-// resolveRepoCellTarget (cell_target.go) no longer falls back to a live
+// resolveRepoCellPlacement (cell_target.go) no longer falls back to a live
 // network dial when it can't resolve the repo's processing placement — a
 // resolution failure is now a fast, direct error — so a blackholed data-API
 // host would never be dialed at all and this test would pass for the wrong
