@@ -644,6 +644,7 @@ func TestFilterFilesTouched_AgentCommitCreditsEveryCommittedFile(t *testing.T) {
 	}{
 		{"agent commit, recorded", []string{"app.js", "elsewhere.go"}, true, []string{"app.js", "client.js"}},
 		{"agent commit, nothing recorded", nil, true, []string{"app.js", "client.js"}},
+		{"agent commit, recorded metadata", []string{".claude/settings.json"}, true, []string{".claude/settings.json", "app.js", "client.js"}},
 		{"other commit, recorded", []string{"app.js", "elsewhere.go"}, false, []string{"app.js"}},
 		{"other commit, nothing recorded", nil, false, nil},
 	}
