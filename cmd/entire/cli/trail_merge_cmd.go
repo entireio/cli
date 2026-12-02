@@ -95,7 +95,9 @@ non-zero when the merge would be refused, so it can gate CI.
 Merging a trail in a stack also merges every trail beneath it, into the stack's
 base: all of them land, or none. The readiness report lists them on its Stack
 line. Each trail beneath must be open and pass its own gates; --force bypasses
-the gates of this trail only, and --dry-run checks this trail only.
+the gates of this trail only. --dry-run also checks that each trail beneath is
+mergeable, but not whether its branch has commits the one above it lacks.
+--delete-branch and --no-delete-branch apply to the branch of every trail merged.
 
 After merging a native trail, the server deletes the trail's branch when the
 repo's delete-branch-on-merge setting is on; your local branch is not touched.
@@ -133,8 +135,8 @@ there.`,
 	cmd.Flags().BoolVar(&opts.Force, "force", false, "Merge even when blocking gates fail (requires bypass permission)")
 	cmd.Flags().BoolVarP(&opts.Yes, "yes", "y", false, "Skip the confirmation prompt before --force bypasses gates")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Output as JSON")
-	cmd.Flags().BoolVar(&deleteBranch, "delete-branch", false, "Delete the trail's branch after merging, overriding the repo setting (native trails only)")
-	cmd.Flags().BoolVar(&noDeleteBranch, "no-delete-branch", false, "Keep the trail's branch after merging, overriding the repo setting (native trails only)")
+	cmd.Flags().BoolVar(&deleteBranch, "delete-branch", false, "Delete the branch of the trail, and of each trail merged beneath it, overriding the repo setting (native trails only)")
+	cmd.Flags().BoolVar(&noDeleteBranch, "no-delete-branch", false, "Keep the branch of the trail, and of each trail merged beneath it, overriding the repo setting (native trails only)")
 	cmd.MarkFlagsMutuallyExclusive("delete-branch", "no-delete-branch")
 
 	return cmd
@@ -323,8 +325,10 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 		return err
 	}
 	stackPlan := ""
+	var beneath trailMergeBeneath
+	known := true
 	if opts.Stack {
-		beneath, known := fetchTrailMergeBeneath(ctx, client, mergePath)
+		beneath, known = fetchTrailMergeBeneath(ctx, client, mergePath)
 		// An interrupt during the read is not an unreadable stack.
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read trail stack: %w", err)
@@ -335,8 +339,36 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 
 	gates := trailMergeBlockingGates(m)
 	result := newTrailMergeResultJSON(found, ref, m, gates, opts.DryRun)
+	if opts.DryRun {
+		if err := checkTrailsBeneath(ctx, client, repoID, ref, beneath, known); err != nil {
+			return finishTrailMerge(out, opts.JSON, result, err)
+		}
+	}
 	err = trailMergeAfterRead(ctx, w, client, mergePath, found, ref, m, trailBypassVerdictFor(m, actions), gates, opts, stackPlan, result)
 	return finishTrailMerge(out, opts.JSON, result, err)
+}
+
+// checkTrailsBeneath fails a dry run when a trail the merge would take cannot be
+// merged, or when the stack is unknown. The merge itself leaves this to the server.
+func checkTrailsBeneath(ctx context.Context, client *api.Client, repoID string, ref trailMergeRef, beneath trailMergeBeneath, known bool) error {
+	if !known {
+		return fmt.Errorf("cannot tell whether %s can be merged: its stack could not be read, and any trails beneath it merge too", ref.Label)
+	}
+	for _, n := range beneath.numbers {
+		path, err := trailRepoIDNumberPath(repoID, n)
+		if err != nil {
+			return err
+		}
+		m, _, err := fetchTrailMergeDetail(ctx, client, path)
+		if err != nil {
+			return fmt.Errorf("check %s beneath %s: %w", ref.member(n), ref.Label, err)
+		}
+		if !m.Mergeable {
+			return fmt.Errorf("cannot merge %s with its stack: %s beneath it blocks the merge: %s", ref.Label, ref.member(n),
+				strings.Join(describeTrailMergeBlockers(ref, m, trailMergeBlockingGates(m)), "; "))
+		}
+	}
+	return nil
 }
 
 // trailMergeBeneath is the trails a stack merge lands with the merged one, bottom
