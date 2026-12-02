@@ -99,7 +99,7 @@ accessor with a safe default is not that.
 Locked in by `TestListRepos_UnsentRequiredReadFieldsDecode` and
 `TestListOrgsAndProjects_UnsentCapabilitiesDecode` in `client_test.go`.
 `RepoIndexEntry` gets the dedicated test because `ListRepos` is the widest
-consumer: the consolidated index is what `resolveRepoCellTarget` routes with
+consumer: the consolidated index is what `resolveRepoCellPlacement` routes with
 and what `search`, `repo mirror` and the dispatch wizard page through, so a
 decode failure there takes out cell routing and search together rather than
 one command.
@@ -213,6 +213,15 @@ its `Invitation`, which makes `email` optional and adds `inviteeAccountId` and
 the older schema required one, so `org invite list` failed to decode them. The
 create operations on those two paths are not spliced; the CLI does not call
 them. A normal refresh carries all of it.
+
+The eight team operations under `/orgs/{orgId}/teams` (`createTeam`,
+`listTeams`, `getTeam`, `updateTeam`, `deleteTeam`, `listTeamMembers`,
+`addTeamMember`, `removeTeamMember`), their schemas (`Team`, `TeamMember`,
+`ListTeamsOutputBody`, `ListTeamMembersOutputBody`, `CreateTeamInputBody`,
+`UpdateTeamInputBody`) and `GrantAccessBody` (the `team` grantee type and
+`team_id`) are spliced verbatim from the published spec for `org team` and
+`team:<name>` grantees. `TeamMember.status` is in `readModelEnumFields`. A
+normal refresh carries all of it.
 
 The legacy Buildkite routes are spliced *out* the same way. Core no longer
 serves them (entiredb#4868, #4982). The splice removes the seven

@@ -223,7 +223,7 @@ func TestSessionAdopt_ExternalStoreRetiresSourceSession(t *testing.T) {
 		t.Fatal("source EndedAt after SessionStart = nil, want retirement timestamp")
 	}
 
-	err = strategy.NewManualCommitStrategy().InitializeSession(
+	_, err = strategy.NewManualCommitStrategy().InitializeSession(
 		context.Background(),
 		sessionID,
 		agent.AgentTypeClaudeCode,
