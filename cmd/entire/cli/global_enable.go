@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -272,32 +271,42 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 			state, caller)
 		return true, nil
 	}
-	key, err := setRepoEnabledHere(ctx, true)
+	keys, err := setRepoEnabledHere(ctx, true)
 	if err != nil {
 		return false, err
 	}
-	fmt.Fprintf(w, "Entire is now enabled in %s (repos in %s).\n", describeRepoKey(key), usersettings.Path())
+	fmt.Fprintf(w, "Entire is now enabled in %s (repos in %s).\n", describeRepoKeys(keys), usersettings.Path())
 	return true, nil
 }
 
-// setRepoEnabledHere writes `enabled` to this repository's `repos` entry in
-// the user settings file and returns the entry's key.
-func setRepoEnabledHere(ctx context.Context, enabled bool) (string, error) {
+// setRepoEnabledHere writes `enabled` to this repository's `repos` entries in
+// the user settings file and returns every key it wrote.
+func setRepoEnabledHere(ctx context.Context, enabled bool) ([]string, error) {
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		return "", fmt.Errorf("resolving the repository: %w", err)
+		return nil, fmt.Errorf("resolving the repository: %w", err)
 	}
-	key, err := settings.SetRepoEnabled(ctx, root, enabled)
+	keys, err := settings.SetRepoEnabled(ctx, root, enabled)
 	if err != nil {
-		return "", err //nolint:wrapcheck // settings names the file and the reason
+		return nil, err //nolint:wrapcheck // settings names the file and the reason
 	}
-	return key, nil
+	return keys, nil
+}
+
+// describeRepoKeys names what the written `repos` keys cover, joined.
+func describeRepoKeys(keys []string) string {
+	described := make([]string, 0, len(keys))
+	for _, key := range keys {
+		described = append(described, describeRepoKey(key))
+	}
+	return strings.Join(described, " and ")
 }
 
 // describeRepoKey names what a `repos` key covers: every clone of an origin,
-// or every worktree of the clone at a path.
+// or every worktree of the clone at a path. It classifies keys exactly as the
+// matcher does, so a "~/..." key reads as a path.
 func describeRepoKey(key string) string {
-	if filepath.IsAbs(filepath.FromSlash(key)) {
+	if settings.IsPathKey(key) {
 		return "every worktree of " + tuiutil.SanitizeDisplayText(key)
 	}
 	return "every clone of " + tuiutil.SanitizeDisplayText(key)
