@@ -20,15 +20,17 @@ import (
 const globalEnablePushNoticeName = "entire-global-enable-push-notice"
 
 // noticeGlobalEnablePush tells the developer, the first time a push from this
-// clone delivers session checkpoints from a repository on only through global
-// enable, that it did and how to stop it. Callers invoke it only after
-// delivery. It blocks nothing and never fails the push.
+// clone is about to upload session checkpoints from a repository on only
+// through global enable, where they are going and how to stop it. Callers
+// invoke it just before the upload starts, so it is read before data leaves.
+// It is a notice, not a gate: it asks nothing, blocks nothing, and never fails
+// the push.
 func noticeGlobalEnablePush(ctx context.Context, ps pushSettings) {
 	if !ps.globalOnly || !claimGlobalEnablePushNotice(ctx) {
 		return
 	}
 	fmt.Fprintf(stderrWriter,
-		"[entire] Entire pushed session checkpoints to %s. This repository is on through global enable, not `entire enable`; run `entire disable` here to stop.\n",
+		"[entire] Entire is pushing session checkpoints to %s. This repository is on through global enable, not `entire enable`; run `entire disable` here to stop.\n",
 		globalEnablePushDestination(ps))
 	logging.Info(ctx, "global enable: first checkpoint push from this clone")
 }

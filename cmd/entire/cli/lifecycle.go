@@ -435,8 +435,14 @@ func reportGlobalEnableGitHookInstall(ctx context.Context) {
 // ensureTurnStartSetup runs TurnStart's strategy setup, which installs the git
 // hooks when they are missing, and reports an install that only global enable
 // asked for. A failure is logged: it must not block the prompt.
+//
+// A repository on only through global enable whose hooks directory is a
+// tracked folder in the worktree (core.hooksPath=.githooks) is left alone:
+// installing would edit files the repository shares. A one-line notice says
+// how to install them instead.
 func ensureTurnStartSetup(ctx, logCtx context.Context) {
-	installed, err := strategy.EnsureSetupReport(ctx)
+	mayInstall := !globalOnlyWithTrackedHooksDir(ctx)
+	installed, err := strategy.EnsureSetupReport(ctx, mayInstall)
 	if err != nil {
 		logging.Warn(logCtx, "failed to ensure strategy setup",
 			slog.String("error", err.Error()))
@@ -445,6 +451,20 @@ func ensureTurnStartSetup(ctx, logCtx context.Context) {
 	if installed {
 		reportGlobalEnableGitHookInstall(logCtx)
 	}
+	if !mayInstall && !strategy.IsGitHookInstalled(ctx) {
+		fmt.Fprintln(os.Stderr, "[entire] Git hooks not installed: this repository keeps its hooks in a tracked folder. Run `entire enable` here to install them.")
+		logging.Info(logCtx, "global enable: left git hooks uninstalled in a tracked hooks directory")
+	}
+}
+
+// globalOnlyWithTrackedHooksDir reports a repository on only through global
+// enable whose active hooks directory lies in its working tree.
+func globalOnlyWithTrackedHooksDir(ctx context.Context) bool {
+	s, err := LoadEntireSettings(ctx)
+	if err != nil || !s.EnabledOnlyByGlobal() {
+		return false
+	}
+	return strategy.HooksDirInWorktree(ctx)
 }
 
 func sessionStartMessage(agentName types.AgentName, emptyRepo bool) string {

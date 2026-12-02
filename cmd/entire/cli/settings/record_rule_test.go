@@ -101,7 +101,7 @@ func TestFolderRule_IsNotARepoEntry(t *testing.T) {
 
 	written, err := SetRepoEnabled(t.Context(), root, false)
 	require.NoError(t, err)
-	assert.Equal(t, "gh/acme/widgets", written)
+	assert.Equal(t, []string{"gh/acme/widgets"}, written)
 }
 
 func TestLoadRecordingRule(t *testing.T) {

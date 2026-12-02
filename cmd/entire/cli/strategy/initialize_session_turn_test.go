@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// InitializeSession reports the turn ID it saved for the turn that is
+// InitializeSessionForPrompt reports the turn ID it saved for the turn that is
 // starting, on both the new-session and the existing-session path, so the
 // turn anchor never carries the previous turn's ID.
 func TestInitializeSession_ReportsSavedTurn(t *testing.T) {
@@ -89,7 +89,7 @@ func TestInitializeSession_FailedSaveReportsNoTurn(t *testing.T) {
 	require.Empty(t, started.TurnID, "existing session: a failed save reports no turn")
 }
 
-// startTurn runs InitializeSession for tests that only need the turn started.
+// startTurn runs InitializeSessionForPrompt for tests that only need the turn started.
 func (s *ManualCommitStrategy) startTurn(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model string) error {
 	_, err := s.InitializeSessionForPrompt(ctx, sessionID, agentType, transcriptPath, userPrompt, model, "", false)
 	return err
