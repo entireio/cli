@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
+	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/stretchr/testify/require"
 )
 
@@ -92,4 +93,32 @@ func TestCommitProvenance_ClaimWithoutCompleteWalkIsAgentMade(t *testing.T) {
 		require.Equal(t, originAgentMade, provenance.origin("inner"), name+": nested agents both count")
 		require.Equal(t, originUnknown, provenance.origin("bystander"), name+": nothing proves either way")
 	}
+}
+
+// One OpenCode service hosts several sessions under one owner. When two ACTIVE
+// sessions share the committing owner, neither earns whole-commit credit; a
+// caller-session claim still identifies its session.
+//
+// Not parallel: clears and sets caller-session environment variables.
+func TestCommitProvenance_SharedActiveOwnerIsAmbiguous(t *testing.T) {
+	clearCallerSessionEnv(t)
+	owner := selfAncestorOwner(t)
+	states := []*SessionState{
+		{SessionID: "a", Owner: owner, Phase: session.PhaseActive},
+		{SessionID: "b", Owner: owner, Phase: session.PhaseActive},
+		{SessionID: "idle", Owner: owner, Phase: session.PhaseIdle},
+	}
+
+	provenance := newCommitProvenance(t.Context(), states)
+	require.Equal(t, originAgentShared, provenance.origin("a"))
+	require.Equal(t, originAgentShared, provenance.origin("b"))
+	require.Equal(t, originAgentShared, provenance.origin("idle"))
+
+	require.Equal(t, originAgentMade, newCommitProvenance(t.Context(), []*SessionState{states[0], states[2]}).origin("a"),
+		"an idle session sharing the owner does not make the active one ambiguous")
+
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "a")
+	provenance = newCommitProvenance(t.Context(), states)
+	require.Equal(t, originAgentMade, provenance.origin("a"), "a claim names the committer")
+	require.Equal(t, originAgentShared, provenance.origin("b"))
 }

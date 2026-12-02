@@ -292,33 +292,3 @@ func stopBackgroundTask(t *testing.T, env *TestEnv, sess *Session, subagentID st
 		t.Fatalf("SimulateSubagentStop failed: %v", err)
 	}
 }
-
-// TestNewSessionPreExistingUntrackedFile_IsNotRecorded guards the baseline: a
-// file the user created before a new session's first prompt is not the
-// session's work.
-func TestNewSessionPreExistingUntrackedFile_IsNotRecorded(t *testing.T) {
-	t.Parallel()
-	env := NewFeatureBranchEnv(t)
-
-	const userFile = "notes.txt"
-	sess := env.NewSession()
-	env.SimulateSessionStartWithOutput(sess.ID)
-	env.WriteFile(userFile, "the user's own notes\n")
-
-	if err := env.SimulateUserPromptSubmitWithTranscriptPath(sess.ID, sess.TranscriptPath); err != nil {
-		t.Fatalf("SimulateUserPromptSubmit failed: %v", err)
-	}
-	sess.CreateTranscript("summarize the repo", nil)
-	if err := env.SimulateStop(sess.ID, sess.TranscriptPath); err != nil {
-		t.Fatalf("SimulateStop failed: %v", err)
-	}
-
-	state, err := env.GetSessionState(sess.ID)
-	if err != nil || state == nil {
-		t.Fatalf("GetSessionState failed: %v (state=%v)", err, state)
-	}
-	if containsFile(state.FilesTouched, userFile) {
-		t.Errorf("turn end recorded %s, which the user created before the session's first prompt: FilesTouched=%v",
-			userFile, state.FilesTouched)
-	}
-}

@@ -185,9 +185,9 @@ func TestAgentCommitMidTurn_ConcurrentSessionNotCredited(t *testing.T) {
 	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
 
 	requireSessionFiles(t, env, committer.ID, agentFile, baselineFile)
-	if got, ok := checkpointFilesOf(t, env, bystander.ID); ok {
-		require.NotContains(t, got, baselineFile, "a concurrent session that did not commit is not credited")
-	}
+	got, ok := checkpointFilesOf(t, env, bystander.ID)
+	require.True(t, ok, "the ACTIVE bystander condenses into the commit")
+	require.Empty(t, got, "a concurrent session that did not commit is not credited")
 }
 
 func TestAgentCommitMidTurn_NestedAgentsBothCredited(t *testing.T) {

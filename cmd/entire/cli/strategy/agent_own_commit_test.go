@@ -20,6 +20,7 @@ func TestIsAgentOwnCommit(t *testing.T) {
 	require.True(t, isAgentOwnCommit(originAgentMade, active, &object.Commit{}, false), "a root commit counts")
 	require.False(t, isAgentOwnCommit(originUnknown, active, single, false))
 	require.False(t, isAgentOwnCommit(originForeign, active, single, false))
+	require.False(t, isAgentOwnCommit(originAgentShared, active, single, false), "an owner shared by two ACTIVE sessions is ambiguous")
 	require.False(t, isAgentOwnCommit(originAgentMade, idle, single, false), "after the turn the rule does not apply")
 	require.False(t, isAgentOwnCommit(originAgentMade, active, merge, false), "merges keep recorded ∩ committed")
 	require.False(t, isAgentOwnCommit(originAgentMade, active, single, true), "a rebase replays older commits")

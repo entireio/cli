@@ -243,6 +243,11 @@ const (
 	originAgentMade
 	// originForeign: the session's agent provably did not make the commit.
 	originForeign
+	// originAgentShared: the session's owner is in the commit's ancestry, but
+	// so is the owner of another ACTIVE session (one OpenCode service hosts
+	// several sessions). It links like agent-made but earns no whole-commit
+	// credit, since nothing tells which session committed.
+	originAgentShared
 )
 
 // commitProvenance records, per session, whether its agent provably made the
@@ -263,6 +268,7 @@ const (
 type commitProvenance struct {
 	foreign   map[string]bool
 	agentMade map[string]bool
+	shared    map[string]bool
 }
 
 // newCommitProvenance judges each session on positive evidence only.
@@ -292,12 +298,24 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 	if !ok || !ancestry.Complete() {
 		return p
 	}
+	activeByOwner := make(map[proclive.Identity]int)
+	for _, state := range states {
+		if state.Owner != nil && state.Phase.IsActive() {
+			activeByOwner[*state.Owner]++
+		}
+	}
 	for _, state := range states {
 		if state.Owner == nil || p.agentMade[state.SessionID] {
 			continue
 		}
 		if ancestry.Depth(*state.Owner) >= 0 {
 			p.agentMade[state.SessionID] = true
+			if activeByOwner[*state.Owner] > 1 {
+				if p.shared == nil {
+					p.shared = make(map[string]bool)
+				}
+				p.shared[state.SessionID] = true
+			}
 			continue
 		}
 		if !ancestry.Excludes(*state.Owner) || proclive.Check(*state.Owner) != proclive.LivenessAlive {
@@ -320,6 +338,8 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 // origin reports what the hook proved about the session's part in the commit.
 func (p commitProvenance) origin(sessionID string) commitOrigin {
 	switch {
+	case p.shared[sessionID]:
+		return originAgentShared
 	case p.agentMade[sessionID]:
 		return originAgentMade
 	case p.foreign[sessionID]:
