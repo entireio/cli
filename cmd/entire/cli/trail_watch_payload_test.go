@@ -20,6 +20,7 @@ func TestWatchDecodesDocumentedCellEvents(t *testing.T) {
 		{"comment.created", "finding created by actor-example on example.go (low)"},
 		{"comment.updated", "finding target-example updated by actor-example"},
 		{"comment.status_changed", "finding target-example status open → resolved"},
+		{"change.status_changed", "change status changed by actor-example (open → resolved, head head-exa)"},
 		{"comment.stale_checked", "finding target-example marked current (unchanged)"},
 		{"suggested_change.created", "suggested change target-example created for finding comment-example (manual_instruction)"},
 		{"gate.updated", "gate.updated resource/target-example by actor-example"},
