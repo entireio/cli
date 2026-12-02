@@ -28,12 +28,15 @@ const defaultHookTimeoutSec = 30
 // HookEventSpec is the shared Codex event metadata used by installation,
 // trust inspection, and the Codex integration tests.
 type HookEventSpec struct {
-	Event       string
-	Label       string
-	Verb        string
-	Timeout     int
-	Managed     bool
-	Core        bool
+	Event   string
+	Label   string
+	Verb    string
+	Timeout int
+	Managed bool
+	Core    bool
+	// JSONWarning marks the hook whose POSIX command warns the user, through
+	// a JSON systemMessage, when the Entire CLI is missing. Its commandWindows
+	// is silent like every other hook's; see buildManagedHooks.
 	JSONWarning bool
 }
 
@@ -94,14 +97,16 @@ func buildManagedHooks() []managedHook {
 			continue
 		}
 		posix := agent.WrapProductionSilentHookCommand
+		// Every commandWindows is the silent nested wrapper, SessionStart's
+		// too: Codex shows a SessionStart message to the user only as JSON
+		// systemMessage, JSON's quotes cannot sit inside the nested block that
+		// both of Codex's Windows hook shells parse, and plain stdout from a
+		// start hook becomes model context rather than a message to the user.
 		windows := agent.WrapWindowsProductionSilentHookCommand
 		legacyWindows := agent.WrapWindowsProductionSilentHookCommand
 		if spec.JSONWarning {
 			posix = func(cmd string) string {
 				return agent.WrapProductionJSONWarningHookCommand(cmd, agent.WarningFormatSingleLine)
-			}
-			windows = func(cmd string) string {
-				return agent.WrapWindowsProductionNestedPlainTextWarningHookCommand(cmd, agent.WarningFormatSingleLine)
 			}
 			legacyWindows = func(cmd string) string {
 				return agent.WrapWindowsProductionJSONWarningHookCommand(cmd, agent.WarningFormatSingleLine)

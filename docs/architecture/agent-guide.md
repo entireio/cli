@@ -466,10 +466,13 @@ the agent picks between the two itself. Codex is one: each hook takes a
 `commandWindows` that Codex runs instead of `command` on native Windows, so
 Entire writes the sh wrapper to `command` and a Windows wrapper to
 `commandWindows`, and the file is the same on every host. Codex may run that
-Windows command through PowerShell or `cmd.exe`, so it uses the bare nested
-forms (`WrapWindowsProductionSilentHookCommand`,
-`WrapWindowsProductionNestedPlainTextWarningHookCommand`), whose whole `cmd.exe`
-line is one double-quoted string both shells pass through untouched.
+Windows command through PowerShell or `cmd.exe`, so every hook, SessionStart
+included, gets the bare nested `WrapWindowsProductionSilentHookCommand`, whose
+whole `cmd.exe` line is one double-quoted string both shells pass through
+untouched. There is no Windows warning form for Codex: Codex shows a
+SessionStart message to the user only as JSON `systemMessage`, JSON's quotes
+cannot sit inside that nested block, and plain stdout would reach the model,
+not the user.
 
 **Establish which by reading the agent's runner, not by assuming.** The probe is
 not the safe default: it only proves that a command carrying *no* cmd.exe
@@ -487,8 +490,7 @@ when `entire` is missing from PATH and when it is on PATH but `entire --version`
 fails, such as a version-manager shim with no version selected, and exit 0
 either way. Otherwise they `exec` the hook, so an agent's timeout signal reaches
 `entire` itself and the hook's exit code and output pass through unchanged. The
-silent wrappers, and every Windows warning wrapper except Codex's nested one,
-still check only that `entire` is on PATH.
+silent and Windows wrappers still check only that `entire` is on PATH.
 
 Both gates are overridable in tests via `agent.SetWindowsHookProbeForTesting`;
 key install-test expectations to the host rather than hardcoding one wrapper, or

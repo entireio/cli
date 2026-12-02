@@ -74,10 +74,12 @@ func wantCodexEntries() map[string]HookEntry {
 	}
 	const start = "entire hooks codex session-start"
 	return map[string]HookEntry{
+		// SessionStart warns about a missing CLI only through its POSIX
+		// command; on Windows it is silent like every other hook.
 		"SessionStart": {
 			Type:           "command",
 			Command:        agentpkg.WrapProductionJSONWarningHookCommand(start, agentpkg.WarningFormatSingleLine),
-			CommandWindows: agentpkg.WrapWindowsProductionNestedPlainTextWarningHookCommand(start, agentpkg.WarningFormatSingleLine),
+			CommandWindows: agentpkg.WrapWindowsProductionSilentHookCommand(start),
 			Timeout:        defaultHookTimeoutSec,
 		},
 		"SessionEnd":       silent("session-end", SessionEndTimeoutSec),

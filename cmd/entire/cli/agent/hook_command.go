@@ -317,9 +317,10 @@ func WrapWindowsProductionSilentHookCommandDirect(command string) string {
 // avoids sh. It is the direct form, with no nested cmd.exe, so the JSON's
 // quotes need only one quote-parsing layer, and it only runs when the hook
 // shell is cmd.exe. Codex wrote it into `command` before Entire wrote a
-// commandWindows; Codex's default PowerShell hook shell cannot parse it. A
-// host that may run the command through PowerShell needs
-// WrapWindowsProductionNestedPlainTextWarningHookCommand.
+// commandWindows; Codex's default PowerShell hook shell cannot parse it. No
+// JSON warning survives a host that may run the command through PowerShell:
+// the JSON's quotes cannot sit inside the nested block that PowerShell passes
+// to cmd.exe, so such a host gets WrapWindowsProductionSilentHookCommand.
 func WrapWindowsProductionJSONWarningHookCommand(command string, format WarningFormat) string {
 	payload, err := jsonutil.MarshalWithNoHTMLEscape(struct {
 		SystemMessage string `json:"systemMessage,omitempty"`
@@ -331,35 +332,6 @@ func WrapWindowsProductionJSONWarningHookCommand(command string, format WarningF
 	}
 
 	return windowsWarningBody(command, escapeWindowsCMD(string(payload)))
-}
-
-// WrapWindowsProductionNestedPlainTextWarningHookCommand is the warning
-// counterpart of WrapWindowsProductionSilentHookCommand, for a host whose
-// Windows hook shell may be PowerShell or cmd.exe: Codex runs a hook's
-// commandWindows through PowerShell (`-NoProfile -Command`) when its session
-// has a shell, which is the default, and through %COMSPEC% /C otherwise. It
-// nests a bare `cmd.exe` (windowsBareCmdLauncher) around the PATH-only warning
-// body, so both shells read the line the same way: everything after `/c` is
-// one double-quoted string with no `"`, `$` or backtick inside it, which
-// PowerShell passes to cmd.exe as a single literal argument and the outer
-// cmd.exe leaves alone because its metacharacters are all quoted.
-//
-// Like the POSIX warningHookCommand it prints the missing-CLI warning when
-// entire is not on PATH, the failed-CLI warning when `entire --version` fails
-// (a version-manager shim with no version selected passes where.exe), and
-// otherwise runs command; it exits 0 in both warning cases. The probe reads
-// nul so the hook payload on stdin reaches command.
-//
-// The warnings are plain text. A JSON warning cannot be written this way: its
-// quotes would end PowerShell's string, and the escape PowerShell needs for
-// them is a different one from cmd.exe's. Codex treats plain stdout from a
-// start hook as context it shows and passes to the model, so the warning still
-// surfaces.
-func WrapWindowsProductionNestedPlainTextWarningHookCommand(command string, format WarningFormat) string {
-	failedCheck := `entire --version <nul >nul 2>nul & if errorlevel 1 (echo ` +
-		escapeWindowsCMD(windowsPlainText(FailedEntireWarning(format))) + `) else (` + command + `)`
-	missing := escapeWindowsCMD(windowsPlainText(MissingEntireWarning(format)))
-	return windowsBareCmdLauncher + windowsWarningBody(failedCheck, missing) + `"`
 }
 
 // WrapWindowsProductionPlainTextWarningHookCommand is the direct-shell fallback
@@ -532,12 +504,7 @@ func escapeWindowsCMD(s string) string {
 }
 
 func windowsPlainTextWarning(format WarningFormat) string {
-	return windowsPlainText(MissingEntireWarning(format))
-}
-
-// windowsPlainText puts a warning on one line for cmd.exe's echo.
-func windowsPlainText(warning string) string {
-	return strings.Join(strings.Fields(warning), " ")
+	return strings.Join(strings.Fields(MissingEntireWarning(format)), " ")
 }
 
 const hookWrapperOSWindows = "windows"

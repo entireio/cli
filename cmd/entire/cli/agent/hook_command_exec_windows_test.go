@@ -438,8 +438,6 @@ func TestWindowsWrappers_IgnoreRepositoryPrograms(t *testing.T) {
 	}{
 		{"codex/powershell/silent", powerShellShell, WrapWindowsProductionSilentHookCommand(hook), allExe, ""},
 		{"codex/cmd/silent", cmdQuotedShell, WrapWindowsProductionSilentHookCommand(hook), noCmdExe, ""},
-		{"codex/powershell/warning", powerShellShell, WrapWindowsProductionNestedPlainTextWarningHookCommand(hook, WarningFormatSingleLine), allExe, plainWarning},
-		{"codex/cmd/warning", cmdQuotedShell, WrapWindowsProductionNestedPlainTextWarningHookCommand(hook, WarningFormatSingleLine), noCmdExe, plainWarning},
 		// The direct JSON form is what Codex wrote into `command` before Entire
 		// wrote a commandWindows; it only parses under a cmd.exe hook shell.
 		{"codex-legacy/cmd/json", cmdQuotedShell, WrapWindowsProductionJSONWarningHookCommand(hook, WarningFormatSingleLine), allExe, jsonWarning},
@@ -635,12 +633,7 @@ func TestWindowsNestedWrappers_CodexShells(t *testing.T) {
 		payload      = `{"session_id":"s-2884","hook_event_name":"Stop"}`
 	)
 	stub := "@echo off\r\necho " + ranMarker + " %*\r\nfindstr /c:s-2884\r\nexit /b 0\r\n"
-	// A version-manager shim with no version selected: on PATH, but fails.
-	brokenStub := "@echo off\r\nif \"%1\"==\"--version\" exit /b 3\r\necho " + ranMarker + " %*\r\nexit /b 0\r\n"
-	missing := windowsPlainText(MissingEntireWarning(WarningFormatSingleLine))
-	failed := windowsPlainText(FailedEntireWarning(WarningFormatSingleLine))
 	silent := WrapWindowsProductionSilentHookCommand("entire hooks codex stop")
-	warn := WrapWindowsProductionNestedPlainTextWarningHookCommand("entire hooks codex session-start", WarningFormatSingleLine)
 	// checkout is a working directory holding an entire.cmd and entire.bat of
 	// its own, the way a branch under review could.
 	checkout := func(t *testing.T) string {
@@ -695,55 +688,6 @@ func TestWindowsNestedWrappers_CodexShells(t *testing.T) {
 			}
 			if strings.TrimSpace(out) != "" || code != 0 {
 				t.Fatalf("expected the missing-CLI branch (no output, exit 0); got exit %d, stdout=%q stderr=%q", code, out, stderr)
-			}
-		})
-
-		t.Run(shell.name+"/warning/present runs entire without a warning", func(t *testing.T) {
-			out, stderr, code := shell.run(t, t.TempDir(), warn, stub, payload)
-			if !strings.Contains(out, ranMarker+" hooks codex session-start") {
-				t.Fatalf("expected entire to run; stdout=%q stderr=%q", out, stderr)
-			}
-			if !strings.Contains(out, payload) {
-				t.Fatalf("expected the hook payload to reach entire on stdin; stdout=%q stderr=%q", out, stderr)
-			}
-			if strings.Contains(out, "Entire CLI") {
-				t.Fatalf("warning must NOT be emitted when entire present; stdout=%q stderr=%q", out, stderr)
-			}
-			if code != 0 {
-				t.Fatalf("expected exit 0, got %d; stderr=%q", code, stderr)
-			}
-		})
-
-		t.Run(shell.name+"/warning/absent prints the warning and exits 0", func(t *testing.T) {
-			out, stderr, code := shell.run(t, t.TempDir(), warn, "", payload)
-			if strings.TrimSpace(out) != missing {
-				t.Fatalf("expected exactly the warning on stdout; got %q, want %q; stderr=%q", strings.TrimSpace(out), missing, stderr)
-			}
-			if code != 0 {
-				t.Fatalf("expected exit 0, got %d; stderr=%q", code, stderr)
-			}
-		})
-
-		t.Run(shell.name+"/warning/failing entire prints the failed warning and exits 0", func(t *testing.T) {
-			out, stderr, code := shell.run(t, t.TempDir(), warn, brokenStub, payload)
-			if strings.TrimSpace(out) != failed {
-				t.Fatalf("expected exactly the failed warning on stdout; got %q, want %q; stderr=%q", strings.TrimSpace(out), failed, stderr)
-			}
-			if code != 0 {
-				t.Fatalf("expected exit 0, got %d; stderr=%q", code, stderr)
-			}
-		})
-
-		t.Run(shell.name+"/warning/never runs the checkout's entire", func(t *testing.T) {
-			out, stderr, code := shell.run(t, checkout(t), warn, "", payload)
-			if strings.Contains(out, hijackMarker) {
-				t.Fatalf("the checkout's entire ran; stdout=%q stderr=%q", out, stderr)
-			}
-			if got := strings.TrimSpace(out); got != missing {
-				t.Fatalf("expected the missing-CLI warning; got %q, want %q; stderr=%q", got, missing, stderr)
-			}
-			if code != 0 {
-				t.Fatalf("expected exit 0, got %d; stderr=%q", code, stderr)
 			}
 		})
 
