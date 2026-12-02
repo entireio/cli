@@ -102,10 +102,13 @@ func TestMyProjectTrailRegions_OneDefaultCellPerJurisdiction(t *testing.T) {
 func TestTrailListMine_MergesRegionsByActivity(t *testing.T) {
 	// Serial: replaces the core client and cell builder seams.
 	var euQueries, usQueries []string
+	newCellItem := myTrailTestItem("eu-new", 3, "2026-10-29T12:00:00Z")
+	newCellItem["intent"] = "New cell plan"
+	oldCellItem := myTrailTestItem("us-mid", 2, "2026-10-15T12:00:00Z")
+	oldCellItem["body"] = "Old cell plan"
 	eu := serveMyTrailsRegion(t, http.StatusOK, &euQueries,
-		myTrailTestItem("eu-new", 3, "2026-10-29T12:00:00Z"), myTrailTestItem("eu-old", 1, "2026-10-01T12:00:00Z"))
-	us := serveMyTrailsRegion(t, http.StatusOK, &usQueries,
-		myTrailTestItem("us-mid", 2, "2026-10-15T12:00:00Z"), myTrailTestItem("eu-new", 3, "2026-10-29T12:00:00Z"))
+		newCellItem, myTrailTestItem("eu-old", 1, "2026-10-01T12:00:00Z"))
+	us := serveMyTrailsRegion(t, http.StatusOK, &usQueries, oldCellItem, newCellItem)
 	withMyTrailsClusters(t, myTrailsCluster("eu", "eu", eu, true), myTrailsCluster("us", "us", us, true))
 
 	out, errOut, err := runTrailListMine(t, "--status", "open", "--limit", "2", "--json")
@@ -114,15 +117,16 @@ func TestTrailListMine_MergesRegionsByActivity(t *testing.T) {
 	assert.Equal(t, []string{"per_page=2&sort=updated&status=open"}, euQueries)
 	assert.Equal(t, euQueries, usQueries)
 	var got struct {
-		Items []struct {
-			ID string `json:"id"`
-		} `json:"items"`
-		Partial []string `json:"partial"`
+		Items   []map[string]any `json:"items"`
+		Partial []string         `json:"partial"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
 	require.Len(t, got.Items, 2, "capped at --limit after the merge")
-	assert.Equal(t, "eu-new", got.Items[0].ID, "newest first, duplicate dropped")
-	assert.Equal(t, "us-mid", got.Items[1].ID)
+	assert.Equal(t, "eu-new", got.Items[0]["id"], "newest first, duplicate dropped")
+	assert.Equal(t, "us-mid", got.Items[1]["id"])
+	assert.Equal(t, "New cell plan", got.Items[0]["body"])
+	assert.Equal(t, "Old cell plan", got.Items[1]["body"])
+	assert.NotContains(t, got.Items[0], "intent")
 	assert.Empty(t, got.Partial)
 }
 

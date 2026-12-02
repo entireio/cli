@@ -37,7 +37,7 @@ type ProjectTrail struct {
 	Number    int           `json:"number"`
 	URL       string        `json:"url,omitempty"`
 	Title     string        `json:"title"`
-	Body      string        `json:"body"`
+	Body      string        `json:"body"` // Trail intent; keep the CLI JSON key stable.
 	Status    string        `json:"status"`
 	// Phase is derived by the server on read (planning, building, complete,
 	// closed); it complements Status rather than replacing it.
@@ -54,6 +54,24 @@ type ProjectTrail struct {
 	ClosedAt           *time.Time      `json:"closedAt"`
 	Changes            []ChangeSummary `json:"changes,omitempty"`
 	IsPossiblyPartial  bool            `json:"isPossiblyPartial,omitempty"`
+}
+
+// UnmarshalJSON accepts intent from newer cells without changing the CLI's
+// JSON output. An explicit empty intent wins over a stale legacy body.
+func (t *ProjectTrail) UnmarshalJSON(data []byte) error {
+	type fields ProjectTrail
+	wire := struct {
+		*fields
+
+		Intent *string `json:"intent"`
+	}{fields: (*fields)(t)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return fmt.Errorf("decode project trail fields: %w", err)
+	}
+	if wire.Intent != nil {
+		t.Body = *wire.Intent
+	}
+	return nil
 }
 
 type ChangeSummary struct {
@@ -113,6 +131,8 @@ type ProjectTrailListResponse struct {
 	Capabilities  map[string]bool          `json:"capabilities,omitempty"`
 }
 
+// ProjectTrailCreateRequest sends intent as body so older cells can still
+// accept it. ProjectTrailUpdateRequest uses the same wire key.
 type ProjectTrailCreateRequest struct {
 	Title         string                `json:"title"`
 	Body          string                `json:"body,omitempty"`
@@ -125,7 +145,7 @@ type ProjectTrailCreateRequest struct {
 }
 
 // ChangeCreateRequest places a branch: its title is the branch name, and the
-// description, type, priority, and assignees belong to the project trail.
+// intent, type, priority, and assignees belong to the project trail.
 type ChangeCreateRequest struct {
 	RepositoryID string `json:"repositoryId"`
 	Title        string `json:"title"`
@@ -150,7 +170,7 @@ type ChangeResource struct {
 	RepositoryID string `json:"repositoryId"`
 }
 
-// ProjectTrailUpdateRequest can update the description and intent atomically.
+// ProjectTrailUpdateRequest can update intent and metadata atomically.
 // Pointers preserve explicit clears, unlike omitempty on a plain string/slice.
 type ProjectTrailUpdateRequest struct {
 	Title     *string   `json:"title,omitempty"`
