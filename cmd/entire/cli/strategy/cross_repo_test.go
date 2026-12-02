@@ -16,19 +16,11 @@ var (
 	ownerB = proclive.Identity{PID: 102, Start: "b", Host: "h"}
 )
 
-// evidence builds commit evidence: env session IDs, the owners that are
-// alive, and the owners' ancestry depths.
-func evidence(env []string, alive []proclive.Identity, depths map[proclive.Identity]int) crossRepoEvidence {
+// evidence builds commit evidence: env session IDs and the owners' ancestry
+// depths.
+func evidence(env []string, depths map[proclive.Identity]int) crossRepoEvidence {
 	return crossRepoEvidence{
 		envSessionIDs: env,
-		liveness: func(id proclive.Identity) proclive.Liveness {
-			for _, a := range alive {
-				if a == id {
-					return proclive.LivenessAlive
-				}
-			}
-			return proclive.LivenessDead
-		},
 		depth: func(id proclive.Identity) int {
 			if d, ok := depths[id]; ok {
 				return d
@@ -42,22 +34,21 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 	t.Parallel()
 	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA}
 	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB}
+	both := map[proclive.Identity]int{ownerA: 1, ownerB: 0}
 	tests := map[string]struct {
 		pointers []crossRepoPointer
 		ev       crossRepoEvidence
 		want     string
 	}{
-		"no pointers":                        {nil, evidence([]string{"sa"}, nil, nil), ""},
-		"live env session links":             {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, []proclive.Identity{ownerB}, nil), "sb"},
-		"dead env session is ignored":        {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, nil, nil), ""},
-		"dead env session falls to ancestry": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, nil, map[proclive.Identity]int{ownerA: 1}), "sa"},
-		"env names no pointer":               {[]crossRepoPointer{pa}, evidence([]string{"zz"}, []proclive.Identity{ownerA}, nil), ""},
-		"single ancestor links":              {[]crossRepoPointer{pa, pb}, evidence(nil, nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
-		"ambiguous ancestry is unlinked":     {[]crossRepoPointer{pa, pb}, evidence(nil, nil, map[proclive.Identity]int{ownerA: 0, ownerB: 2}), ""},
-		"ambiguous env falls to ancestry": {
-			[]crossRepoPointer{pa, pb},
-			evidence([]string{"sa", "sb"}, []proclive.Identity{ownerA, ownerB}, map[proclive.Identity]int{ownerA: 0}), "sa",
-		},
+		"no pointers":                       {nil, evidence([]string{"sa"}, nil), ""},
+		"env picks among ancestor sessions": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, both), "sb"},
+		// An outer agent's variable inherited by a process it did not spawn.
+		"env session not an ancestor is ignored": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, nil), ""},
+		"inherited env falls to ancestry":        {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, map[proclive.Identity]int{ownerA: 1}), "sa"},
+		"env names no pointer":                   {[]crossRepoPointer{pa}, evidence([]string{"zz"}, nil), ""},
+		"single ancestor links":                  {[]crossRepoPointer{pa, pb}, evidence(nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
+		"ambiguous ancestry is unlinked":         {[]crossRepoPointer{pa, pb}, evidence(nil, both), ""},
+		"ambiguous env is unlinked":              {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), ""},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -250,6 +251,50 @@ func TestCrossRepo_InRepoSessionWins(t *testing.T) {
 	meta := readSessionMetadata(t, x.b, cpID)
 	if meta.CrossRepo != nil || meta.SessionID != own.ID {
 		t.Fatalf("checkpoint %s: session %q, marker %+v; want B's own session %q and no marker", cpID, meta.SessionID, meta.CrossRepo, own.ID)
+	}
+}
+
+// A session of B's whose agent is not making the commit (its owner is no
+// ancestor of it) neither blocks the link nor receives the commit, even when
+// it touched the committed file.
+func TestCrossRepo_UnrelatedRepoSessionDoesNotBlock(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	x.b.SessionCounter = 100 // an ID distinct from A's session
+	other := x.b.NewSession()
+	if err := x.b.SimulateUserPromptSubmitWithPromptAndTranscriptPath(other.ID, "write shared.txt", other.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit in B: %v", err)
+	}
+	other.CreateTranscript("write shared.txt", []FileChange{{Path: "shared.txt", Content: "committed by the agent"}})
+	state, err := x.b.GetSessionState(other.ID)
+	if err != nil || state == nil || state.Owner == nil {
+		t.Fatalf("B's session state: %+v, %v", state, err)
+	}
+	sleeper := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper.Wait() }) //nolint:errcheck // killed with the test context
+	live, ok := proclive.IdentityOf(sleeper.Process.Pid)
+	if !ok {
+		t.Skip("process identity is not available")
+	}
+	state.Owner = &live // alive, and no ancestor of the commit
+	if err := x.b.WriteSessionState(other.ID, state); err != nil {
+		t.Fatal(err)
+	}
+	// B's turn start replaced the test binary's pointer; A's next turn files it again.
+	if err := x.a.SimulateUserPromptSubmitWithPromptAndTranscriptPath(x.sess.ID, "work in b again", x.sess.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit: %v", err)
+	}
+
+	sha, cpID := x.commitInB(t, "shared.txt")
+	if cpID == "" {
+		t.Fatalf("agent commit in B not linked:\n%s", x.b.GetCommitMessage(sha))
+	}
+	meta := readSessionMetadata(t, x.b, cpID)
+	if meta.CrossRepo == nil || meta.SessionID != x.sess.ID {
+		t.Fatalf("checkpoint %s: session %q, marker %+v; want a marker of %q", cpID, meta.SessionID, meta.CrossRepo, x.sess.ID)
 	}
 }
 
