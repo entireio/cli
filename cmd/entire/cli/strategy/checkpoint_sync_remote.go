@@ -2,7 +2,6 @@ package strategy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -373,42 +372,9 @@ func isCheckpointSyncRemoteEligible(ctx context.Context, name string) bool {
 	return slices.Contains(configuredRemotesInConfigOrder(ctx), name)
 }
 
-// readRemotesInConfigOrder lists remote names from local config and its includes,
-// distinguishing "this repo has no remotes" from "the read failed". Both used to
-// collapse to nil, which was harmless while every caller re-ran the command.
-// The per-invocation cache would memoize a failure's nil as an empty list and skip
-// checkpoint sync for the rest of the process. `git config --get-regexp` exits 1
-// for no match, so that exit code alone is the empty answer; anything else (a
-// fork failure under load, a cancelled context, a locked config) is an error the
-// cache must not keep.
+// readRemotesInConfigOrder lists this worktree's remote names in config
+// order; see gitremote.RemotesInConfigOrderInDir.
 func readRemotesInConfigOrder(ctx context.Context) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "config", "--local", "--includes", "--get-regexp", `^remote\..*\.url$`)
-	if worktreeRoot, ok := settings.WorktreeRoot(ctx); ok {
-		cmd.Dir = worktreeRoot
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, nil // no remote.*.url keys: a real, cacheable answer
-		}
-		return nil, fmt.Errorf("list configured remotes: %w", err)
-	}
-	var names []string
-	seen := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		// line: "remote.<name>.url <url>"; <name> may contain dots, so trim
-		// the fixed prefix and the ".url <value>" suffix instead of splitting.
-		key, value, ok := strings.Cut(line, " ")
-		if !ok || strings.TrimSpace(value) == "" {
-			continue
-		}
-		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url")
-		if name == "" || name == key || seen[name] {
-			continue
-		}
-		seen[name] = true
-		names = append(names, name)
-	}
-	return names, nil
+	dir, _ := settings.WorktreeRoot(ctx)
+	return gitremote.RemotesInConfigOrderInDir(ctx, dir, nil) //nolint:wrapcheck // gitremote names the command
 }

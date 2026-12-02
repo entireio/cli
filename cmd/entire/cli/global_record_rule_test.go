@@ -39,7 +39,9 @@ func TestEnableGlobal_RecordingRuleFlags(t *testing.T) {
 
 func TestEnableGlobal_RecordingRuleFlagErrors(t *testing.T) {
 	for want, args := range map[string][]string{
-		"does not name an org":     {"enable", "--global", "--yes", "--org", "nope"},
+		"is not an org":            {"enable", "--global", "--yes", "--org", "nope"},
+		"name at least one org":    {"enable", "--global", "--yes", "--org", ""},
+		`"" is not an org`:         {"enable", "--global", "--yes", "--org", "gh/acme,,gh/other"},
 		"cannot be combined":       {"enable", "--global", "--yes", "--org", "gh/acme", "--all"},
 		"apply only with --global": {"enable", "--org", "gh/acme"},
 	} {
@@ -101,6 +103,25 @@ func TestStatusGlobal(t *testing.T) {
 	_, _, _, out, err = runGlobalCmd(t, false, "", "status", "--global")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Global enable: off")
+	assert.NotContains(t, out, "Recording:")
+}
+
+// With global enable off, status --global does not claim it records anything,
+// even with an org rule saved from before `entire disable --global`.
+func TestStatusGlobal_OffRecordsNothing(t *testing.T) {
+	const file = `{"global_enable": false, "record_orgs": ["gh/acme"]}`
+	_, _, _, out, err := runGlobalCmd(t, false, file, "status", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Global enable: off")
+	assert.NotContains(t, out, "Recording:")
+	assert.NotContains(t, out, "User-level hooks")
+
+	_, _, _, out, err = runGlobalCmd(t, false, file, "status", "--global", "--json")
+	require.NoError(t, err, out)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	assert.Equal(t, false, got["global_enable"])
+	assert.Equal(t, []any{}, got["user_hooks"])
 }
 
 // In a repository, status names only it: the org rule leaving it out reads

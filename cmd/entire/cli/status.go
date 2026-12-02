@@ -1582,11 +1582,7 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		UserSettingsError: userSettingsErrorText(ctx),
 	}
 	if result.GlobalEnable {
-		for _, installer := range userHookInstallers() {
-			if state := installer.InspectUserHooks(ctx).State; state == agent.UserHooksCurrent || state == agent.UserHooksOutdated {
-				result.UserHooks = append(result.UserHooks, string(installer.Type()))
-			}
-		}
+		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
 	}
 	if jsonOutput {
 		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output

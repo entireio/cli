@@ -346,8 +346,20 @@ func ClearOriginKeyCache() {
 }
 
 func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
-	cacheKey := filepath.Clean(worktreeRoot)
+	return keysCached(filepath.Clean(worktreeRoot), func() ([]string, error) {
+		keys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+		return keys, err //nolint:wrapcheck // the caller logs and degrades to path matching
+	})
+}
 
+// remoteKeysCached is originKeysCached over every remote (the org rule).
+func remoteKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
+	return keysCached(filepath.Clean(worktreeRoot)+"\x00remotes", func() ([]string, error) {
+		return usersettings.RemoteKeys(ctx, worktreeRoot)
+	})
+}
+
+func keysCached(cacheKey string, load func() ([]string, error)) ([]string, error) {
 	originKeysMu.Lock()
 	cached, ok := originKeysByRoot[cacheKey]
 	originKeysMu.Unlock()
@@ -355,9 +367,9 @@ func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error
 		return cached.keys, nil
 	}
 
-	keys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+	keys, err := load()
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller logs and degrades to path matching
+		return nil, err
 	}
 
 	originKeysMu.Lock()
