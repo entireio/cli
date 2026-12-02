@@ -922,7 +922,7 @@ func TestConfirmTrailMergeBypassCancelledContextIsAnError(t *testing.T) {
 	rationale := "main is red: acme/app build #1 failed"
 	gates := []api.TrailGate{{GateType: "base_checks", Status: "failed", Rationale: &rationale}}
 
-	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailMergeRef(7), gates, false, true)
+	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailMergeRef(7), gates, "", false, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, ok)
 	require.NotContains(t, out.String(), "Trail merge cancelled.", "an interruption is not reported as a decline")
@@ -1111,4 +1111,44 @@ func TestTrailMerge_GitHubRefusalNamesTheTrailBeneath(t *testing.T) {
 
 	require.ErrorContains(t, err, "trail #5 beneath it blocks the merge: its checks are red")
 	require.NotContains(t, err.Error(), "--force", "bypassing this trail's gates cannot clear the one beneath")
+}
+
+func TestTrailMerge_BypassConfirmsTheStackAndRechecksIt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		after   string
+		wantErr string
+	}{
+		{name: "unchanged stack merges", after: trailMergeTestStack},
+		{
+			name:    "changed stack refuses",
+			after:   `{"position":2,"size":2,"base":"main","pull_requests":[{"trail_number":6},{"trail_number":7,"current":true}]}`,
+			wantErr: "the stack of trail #7 changed while you were confirming the bypass; nothing was merged",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &trailMergeStub{
+				t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, baseChecksRed),
+				mergeBody: `{"ok":true,"mergeCommitSha":"merge-example"}`, canPrompt: true, confirm: true,
+			}
+			stub.onStack = func() {
+				stub.mu.Lock()
+				defer stub.mu.Unlock()
+				if len(stub.prompts) > 0 {
+					stub.stack = tc.after
+				}
+			}
+			_, err := runTrailMergeTest(t, stub, "et/acme/widget", "--force")
+
+			require.Len(t, stub.prompts, 1)
+			require.Contains(t, stub.prompts[0], "Bypass 1 blocking gate and merge trail #7?\nStack: also merges #5, #6 beneath it, all into main")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Empty(t, stub.mergePosts())
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, stub.mergePosts(), 1)
+		})
+	}
 }

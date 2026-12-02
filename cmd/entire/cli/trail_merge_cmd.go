@@ -335,7 +335,7 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 
 	gates := trailMergeBlockingGates(m)
 	result := newTrailMergeResultJSON(found, ref, m, gates, opts.DryRun)
-	err = trailMergeAfterRead(ctx, w, client, mergePath, found, ref, m, trailBypassVerdictFor(m, actions), gates, opts, result)
+	err = trailMergeAfterRead(ctx, w, client, mergePath, found, ref, m, trailBypassVerdictFor(m, actions), gates, opts, stackPlan, result)
 	return finishTrailMerge(out, opts.JSON, result, err)
 }
 
@@ -433,7 +433,7 @@ func finishTrailMerge(out io.Writer, jsonOut bool, result *trailMergeResultJSON,
 // trailMergeAfterRead decides and performs the merge once mergeability is in
 // hand, recording the outcome on result for --json.
 func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, mergePath string, found *api.TrailResource, ref trailMergeRef,
-	m *api.TrailMergeabilityResponse, v trailBypassVerdict, gates []api.TrailGate, opts trailMergeOptions, result *trailMergeResultJSON,
+	m *api.TrailMergeabilityResponse, v trailBypassVerdict, gates []api.TrailGate, opts trailMergeOptions, stackPlan string, result *trailMergeResultJSON,
 ) error {
 	bypassable := len(gates)
 	if !m.Mergeable {
@@ -467,7 +467,7 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	}
 
 	if !opts.DryRun && bypass {
-		proceed, err := confirmTrailMergeBypass(ctx, w, found, ref, gates, opts.Yes, !opts.JSON && trailMergeCanPrompt())
+		proceed, err := confirmTrailMergeBypass(ctx, w, found, ref, gates, stackPlan, opts.Yes, !opts.JSON && trailMergeCanPrompt())
 		if err != nil || !proceed {
 			return err
 		}
@@ -475,6 +475,9 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 		// CI) can change without the head moving, so re-read before bypassing.
 		if !opts.Yes {
 			if err := recheckTrailMergeBypass(ctx, client, mergePath, ref, m, gates); err != nil {
+				return err
+			}
+			if err := recheckTrailMergeStack(ctx, client, mergePath, ref, opts.Stack, stackPlan); err != nil {
 				return err
 			}
 		}
@@ -619,7 +622,7 @@ var (
 // an interactive terminal, and without one it refuses rather than bypassing
 // unprompted. A declined or aborted prompt is a clean cancel; a cancelled
 // context is an interruption, returned as an error wrapping ctx.Err().
-func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResource, ref trailMergeRef, gates []api.TrailGate, yes, canPrompt bool) (bool, error) {
+func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResource, ref trailMergeRef, gates []api.TrailGate, stackPlan string, yes, canPrompt bool) (bool, error) {
 	if yes {
 		return true, nil
 	}
@@ -637,10 +640,16 @@ func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResou
 	}
 	// The gates go in the title, not a description: accessible mode renders
 	// only a field's title and options.
-	lines := make([]string, 0, n+2)
-	lines = append(lines,
-		fmt.Sprintf("Bypass %d blocking %s and merge %s into %s?", n, pluralize("gate", n), ref.Label, base),
-		"The bypass is recorded on the trail. Gates bypassed:")
+	lines := make([]string, 0, n+3)
+	if stackPlan == "" {
+		lines = append(lines, fmt.Sprintf("Bypass %d blocking %s and merge %s into %s?", n, pluralize("gate", n), ref.Label, base))
+	} else {
+		// The stack lands on its own base, which need not be this trail's.
+		lines = append(lines,
+			fmt.Sprintf("Bypass %d blocking %s and merge %s?", n, pluralize("gate", n), ref.Label),
+			"Stack: "+stackPlan)
+	}
+	lines = append(lines, "The bypass is recorded on the trail. Gates bypassed:")
 	for _, g := range gates {
 		lines = append(lines, "  - "+describeGateFailure(g))
 	}
@@ -689,6 +698,22 @@ func recheckTrailMergeBypass(ctx context.Context, client *api.Client, mergePath 
 		return nil
 	}
 	return fmt.Errorf("%s changed while you were confirming the bypass; nothing was merged\nhint: rerun 'entire trail merge %s --force' to review the current gates", ref.Label, ref.Args)
+}
+
+// recheckTrailMergeStack refuses the merge when the stack the prompt named has
+// changed while the prompt was open.
+func recheckTrailMergeStack(ctx context.Context, client *api.Client, mergePath string, ref trailMergeRef, stack bool, confirmedPlan string) error {
+	if !stack {
+		return nil
+	}
+	beneath, known := fetchTrailMergeBeneath(ctx, client, mergePath)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("read trail stack: %w", err)
+	}
+	if beneath.plan(ref, known) == confirmedPlan {
+		return nil
+	}
+	return fmt.Errorf("the stack of %s changed while you were confirming the bypass; nothing was merged\nhint: rerun 'entire trail merge %s --force' to review the current stack", ref.Label, ref.Args)
 }
 
 // trailGateFingerprint identifies a set of blocking gates by key and status.
