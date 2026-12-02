@@ -1300,7 +1300,7 @@ type statusJSON struct {
 	// CheckpointBackend is the primary backend new checkpoints are written to
 	// (git-refs or git-branch), and CheckpointBackendSource where that came
 	// from: env, local, project, user, auto (recorded for this clone),
-	// auto-v1-branch, auto-undecided, or default.
+	// auto-v1-branch, auto-undecided, auto-unresolved, or default.
 	CheckpointBackend       string `json:"checkpoint_backend,omitempty"`
 	CheckpointBackendSource string `json:"checkpoint_backend_source,omitempty"`
 	// CodexHooks reports effective discovery/trust warnings separately from

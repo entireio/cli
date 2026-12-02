@@ -250,7 +250,7 @@ var agentHelpGuidance = map[string]string{
 		"record; `entire enable --agent <name>` records one in this repository;\n" +
 		"checkpoint_backend is where new checkpoints go and checkpoint_backend_source\n" +
 		"why (env, local, project, user, auto, auto-v1-branch, auto-undecided,\n" +
-		"default); user_settings_error says why the user settings file\n" +
+		"auto-unresolved, default); user_settings_error says why the user settings file\n" +
 		"is ignored, and user_settings_ignored names parts of it that were dropped.",
 
 	// Reviewing someone else's branch loads its hooks, MCP servers, and

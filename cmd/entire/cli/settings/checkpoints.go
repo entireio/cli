@@ -174,8 +174,9 @@ func checkpointsConfigBelowFiles(ctx context.Context, base string, settingsFileP
 	if err != nil {
 		// Never fall back to the legacy branch on a failed lookup: that would
 		// create entire/checkpoints/v1 in a repository that may not want it.
-		// Nothing is recorded, so the next write decides again.
-		logging.Debug(ctx, "auto checkpoint backend unresolved; using git-refs for now",
+		// Nothing is recorded, so the next write decides again. Warn: a clone
+		// that does have the v1 branch would strand this write in git-refs.
+		logging.Warn(ctx, "auto checkpoint backend unresolved; using git-refs for now",
 			slog.String("error", err.Error()))
 		return &CheckpointsConfig{Primary: BackendConfig{Type: autoBackendGitRefs}}, CheckpointsSourceAutoUnresolved, nil
 	}
