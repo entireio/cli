@@ -496,13 +496,15 @@ other repository's own git hooks; nothing scans for it later.
   start; `entire disable --global` removes them all.
 - **Gate**: the committing repository B links only when `global_enable` is on
   and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
-  session of B claims the commit: B's own sessions keep the normal path, so a
+  session of B whose owner is an ancestor of the committing process made the
+  commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
   commit never gets two links.
-- **Evidence**: a caller-session variable (`agent.CallerSessionEnvVars()`)
-  counts only when a pointer names that session and its owner is alive.
-  Otherwise process ancestry decides, and only when every pointer whose owner
-  is an ancestor names one session. Ambiguity (nested agents) leaves the commit
-  unlinked.
+- **Evidence**: only a pointer whose owner is an ancestor of the committing
+  process counts; a caller-session variable (`agent.CallerSessionEnvVars()`)
+  alone may be inherited from an outer agent. Among those pointers, the ones a
+  caller-session variable names decide when they name one session; otherwise
+  all of them must name one session (`selectCrossRepoPointer`). Ambiguity
+  (nested agents) leaves the commit unlinked.
 - **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
   checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
   HomeRepo, SessionID, Agent}` and no transcript, prompts or tokens. The home
