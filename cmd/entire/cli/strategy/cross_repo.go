@@ -403,3 +403,30 @@ func publicRepoKey(ctx context.Context, worktree string) string {
 	}
 	return key
 }
+
+// prepareCommitMsgWithoutSessions handles a commit no session of this
+// repository claims: an agent homed in another repository may be committing,
+// unless listing sessions failed. Otherwise it silently skips (hooks must be
+// resilient).
+func (s *ManualCommitStrategy) prepareCommitMsgWithoutSessions(ctx, logCtx context.Context, commitMsgFile, source string, listErr error) {
+	if listErr == nil {
+		s.prepareCrossRepoCommitMsg(ctx, commitMsgFile)
+	}
+	logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
+		slog.String("strategy", "manual-commit"),
+		slog.String("source", source),
+	)
+}
+
+// postCommitWithoutSessions handles a trailer no session of this repository
+// claims: a cross-repository marker when eligible and a session homed
+// elsewhere made the commit, else a warning.
+func (s *ManualCommitStrategy) postCommitWithoutSessions(ctx, logCtx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, crossRepoEligible bool) {
+	if crossRepoEligible && s.postCommitCrossRepo(ctx, repo, commit, cpID, worktreePath) {
+		return
+	}
+	logging.Warn(logCtx, "post-commit: no active sessions despite trailer",
+		slog.String("strategy", "manual-commit"),
+		slog.String("checkpoint_id", cpID.String()),
+	)
+}
