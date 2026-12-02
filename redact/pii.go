@@ -58,6 +58,7 @@ type piiPattern struct {
 	regex    *regexp.Regexp
 	label    string // e.g., "EMAIL", "PHONE", "ADDRESS", "IP"
 	validate candidateValidator
+	builtin  bool // scans unemphasize(s); custom patterns scan s as written
 }
 
 // candidateValidator decides whether the match s[start:end] of a built-in
@@ -201,6 +202,11 @@ var builtinPIIPatterns = []builtinPIIPattern{
 	{PIIPhone, labelPhone, phoneRegex, nil},
 	{PIIPhone, labelPhone, intlPhoneRegex, redactableIntlPhone},
 	{PIIAddress, labelAddress, addressRegex, nil},
+	{PIIAddress, labelAddress, italianAddressRegex, nil},
+	{PIIAddress, labelAddress, spanishAddressRegex, nil},
+	{PIIAddress, labelAddress, spanishSlashAddressRegex, nil},
+	{PIIAddress, labelAddress, frenchAddressRegex, nil},
+	{PIIAddress, labelAddress, germanAddressRegex, nil},
 	{PIIIP, labelIP, ipv4CandidateRegex, redactableIP},
 	{PIIIP, labelIP, ipv6CandidateRegex, redactableIP},
 }
@@ -216,23 +222,28 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 	if patterns == nil {
 		patterns = compilePIIPatterns(cfg)
 	}
+	// The built-in rules see markdown emphasis underscores as spaces
+	// (_10.0.0.5_), which keeps the same offsets; custom patterns may name
+	// underscores themselves, so they see the text as written.
+	plain := unemphasize(s)
 	var regions []taggedRegion
 	for _, p := range patterns {
-		// Most strings hold no address-shaped text; a byte scan rules that
-		// out before running the IP regexes over the whole string.
-		if (p.regex == ipv4CandidateRegex && !mayContainIPv4(s)) ||
-			(p.regex == ipv6CandidateRegex && !mayContainIPv6(s)) {
+		text := s
+		if p.builtin {
+			text = plain
+		}
+		if !mayMatchPII(p.regex, text) {
 			continue
 		}
 		builtinIP := p.regex == ipv4CandidateRegex || p.regex == ipv6CandidateRegex
-		for _, loc := range p.regex.FindAllStringIndex(s, -1) {
+		for _, loc := range piiMatches(p.regex, text) {
 			// Skip allowlisted email addresses (noreply, bot accounts, etc.)
 			// and the git login of a remote.
-			if p.label == labelEmail && (isAllowlistedEmail(s[loc[0]:loc[1]]) || isGitSSHUser(s, loc[0], loc[1])) {
+			if p.label == labelEmail && (isAllowlistedEmail(text[loc[0]:loc[1]]) || isGitSSHUser(text, loc[0], loc[1])) {
 				continue
 			}
 			// Skip phone-shaped digits that run on into a longer number.
-			if p.label == labelPhone && loc[1] < len(s) && s[loc[1]] >= '0' && s[loc[1]] <= '9' {
+			if p.label == labelPhone && loc[1] < len(text) && text[loc[1]] >= '0' && text[loc[1]] <= '9' {
 				continue
 			}
 			// The built-in IP and international phone candidates are only
@@ -240,7 +251,7 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 			// match's bounds. Custom patterns have none, so one named "ip"
 			// or "phone" is left as written.
 			if p.validate != nil {
-				start, end, ok := p.validate(s, loc[0], loc[1])
+				start, end, ok := p.validate(text, loc[0], loc[1])
 				if !ok {
 					continue
 				}
@@ -308,6 +319,33 @@ type labelEnd struct {
 	end   int
 }
 
+// piiMatches returns the [start, end) pairs of re's matches in s. The
+// built-in European address patterns match a left edge before each street
+// line and check its right end in code, so they go through
+// europeanAddressMatches. By regex, not label, so a custom pattern named
+// "address" is left as written.
+func piiMatches(re *regexp.Regexp, s string) [][]int {
+	if isEuropeanAddressRegex(re) {
+		return europeanAddressMatches(re, s)
+	}
+	return re.FindAllStringIndex(s, -1)
+}
+
+// mayMatchPII reports whether re can match s. Most strings hold no
+// address-shaped text; a byte scan rules that out before running the IP and
+// European address regexes over the whole string.
+func mayMatchPII(re *regexp.Regexp, s string) bool {
+	switch {
+	case re == ipv4CandidateRegex:
+		return mayContainIPv4(s)
+	case re == ipv6CandidateRegex:
+		return mayContainIPv6(s)
+	case isEuropeanAddressRegex(re):
+		return mayContainEuropeanAddress(re, s)
+	}
+	return true
+}
+
 // compilePIIPatterns builds the pattern list from config.
 // Builtin regexes are pre-compiled package vars; only custom patterns
 // need compilation here.
@@ -317,7 +355,7 @@ func compilePIIPatterns(cfg *PIIConfig) []piiPattern {
 	patterns := []piiPattern{}
 	for _, bp := range builtinPIIPatterns {
 		if enabled, ok := cfg.Categories[bp.category]; ok && enabled {
-			patterns = append(patterns, piiPattern{regex: bp.regex, label: bp.label, validate: bp.validate})
+			patterns = append(patterns, piiPattern{regex: bp.regex, label: bp.label, validate: bp.validate, builtin: true})
 		}
 	}
 	logger := loggerOrDefault(cfg.Logger)

@@ -794,8 +794,7 @@ type authStatusJSON struct {
 	// DisplayName is the account's human name where the server has one. Spelled
 	// display_name, not name: `sessions[].name` in this same envelope is a
 	// session's name, and one document must not use `name` for two subjects.
-	// It also matches the only other CLI envelope carrying this concept
-	// (`entire experts`), and /me's own `displayName`.
+	// It also matches /me's own `displayName`.
 	//
 	// Uncollapsed, unlike the text row it feeds: --json never applies a
 	// text-view collapse, so it is emitted even when it restates the handle.
