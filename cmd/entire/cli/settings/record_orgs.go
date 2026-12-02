@@ -135,6 +135,9 @@ func (s *EntireSettings) NotRecordedReason() string {
 type RecordingRule struct {
 	GlobalEnable bool     `json:"global_enable"`
 	Orgs         []string `json:"orgs,omitempty"`
+	// OrgsInvalid is set when the record_orgs block does not decode: global
+	// enable then records no repository on its own (fail closed).
+	OrgsInvalid bool `json:"orgs_invalid,omitempty"`
 	// TurnedOff are the `repos` keys (repositories and folder rules) that set
 	// enabled:false, sorted.
 	TurnedOff []string `json:"turned_off,omitempty"`
@@ -143,7 +146,7 @@ type RecordingRule struct {
 // LoadRecordingRule reads the recording rule from the user settings file.
 func LoadRecordingRule(ctx context.Context) RecordingRule {
 	overlay := loadUserOverlay(ctx)
-	rule := RecordingRule{GlobalEnable: overlay.globalEnable, Orgs: overlay.recordOrgs}
+	rule := RecordingRule{GlobalEnable: overlay.globalEnable, Orgs: overlay.recordOrgs, OrgsInvalid: !overlay.recordOrgsOK}
 	for key, raw := range overlay.repos {
 		prefs, err := decodeUserPreferences(raw)
 		if err == nil && prefs != nil && prefs.Enabled != nil && !*prefs.Enabled {

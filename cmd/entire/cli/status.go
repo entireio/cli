@@ -1568,14 +1568,19 @@ func userSettingsErrorText(ctx context.Context) string {
 type globalStatusJSON struct {
 	settings.RecordingRule
 
-	UserHooks []string `json:"user_hooks"`
+	UserHooks         []string `json:"user_hooks"`
+	UserSettingsError string   `json:"user_settings_error,omitempty"`
 }
 
 // runStatusGlobal is `entire status --global`: global enable, the agents whose
 // user-level hooks it installed, and the recording rule, from the user
 // settings file and agent configs alone (no repository is scanned).
 func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
-	result := globalStatusJSON{RecordingRule: settings.LoadRecordingRule(ctx), UserHooks: []string{}}
+	result := globalStatusJSON{
+		RecordingRule:     settings.LoadRecordingRule(ctx),
+		UserHooks:         []string{},
+		UserSettingsError: userSettingsErrorText(ctx),
+	}
 	if result.GlobalEnable {
 		for _, installer := range userHookInstallers() {
 			if state := installer.InspectUserHooks(ctx).State; state == agent.UserHooksCurrent || state == agent.UserHooksOutdated {
@@ -1586,8 +1591,8 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 	if jsonOutput {
 		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output
 	}
-	if err := settings.UserSettingsReadError(ctx); err != nil {
-		fmt.Fprintf(w, "  ignoring user settings: %v\n", err)
+	if result.UserSettingsError != "" {
+		fmt.Fprintf(w, "  ignoring user settings: %s\n", result.UserSettingsError)
 	}
 	if !result.GlobalEnable {
 		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
