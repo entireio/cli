@@ -34,15 +34,15 @@ const (
 	// OpDrop hides a message.
 	OpDrop Op = "drop"
 	// OpAnchor creates a turn anchor, or replaces a known one, from the
-	// record's Session and Turn, and restores it if it was dropped. It folds
-	// to an anchor line (TypeAnchor). Of the other ops only OpDrop and
+	// record's Anchor, and restores it if it was dropped. It folds to an
+	// anchor line (TypeAnchor). Of the other ops only OpDrop and
 	// OpMessage change an anchor; append, result and usage records leave it
 	// as it is.
 	OpAnchor Op = "anchor"
 )
 
 // Record is one transcript record. Which fields apply depends on Op; Role is
-// TypeUser or TypeAssistant, and Session and Turn apply to OpAnchor only.
+// TypeUser or TypeAssistant, and Anchor applies to OpAnchor only.
 //
 // ID is the fold key. It is unique within a session and stable: the same
 // transcript yields the same IDs on every run. SourceID is the agent's own ID
