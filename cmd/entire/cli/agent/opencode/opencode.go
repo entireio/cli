@@ -234,7 +234,7 @@ func (a *OpenCodeAgent) WriteSession(ctx context.Context, session *agent.AgentSe
 // OpenCode 1 has none, and OpenCode 2 cannot import the 1.x shape.
 func (a *OpenCodeAgent) importSessionIntoOpenCode(ctx context.Context, session *agent.AgentSession) error {
 	sessionID := session.SessionID
-	if !detectOpenCodeCLI(ctx).legacy {
+	if !detectOpenCodeCLI(ctx, openCodeExecutable()).legacy {
 		exists, err := openCodeSessionExists(ctx, sessionID)
 		if err != nil {
 			return err

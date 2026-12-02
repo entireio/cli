@@ -1316,7 +1316,7 @@ func formatCheckpointSummaryError(err error, attempt *summaryAttempt) (string, [
 // Kept as a tiny wrapper here so timeoutDiagnostic doesn't import the
 // agent package directly for this single lookup, and so the diagnostic
 // stays consistent with which providers are actually summary-capable
-// (FactoryAIDroid and OpenCode are not, and never reach this code path).
+// (FactoryAIDroid is not, and never reaches this code path).
 func providerCLIName(name types.AgentName) string {
 	return agent.SummaryCLIBinaryName(name)
 }
