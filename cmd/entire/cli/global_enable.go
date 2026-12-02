@@ -91,7 +91,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 
 	// The hooks go in even when the rule could not be saved: global_enable
 	// is already on.
-	ruleErr := chooseRecordingRule(cmd, orgs, yes, alreadyOn)
+	ruleErr := chooseRecordingRule(cmd, orgs, yes)
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
@@ -102,18 +102,20 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 
 // chooseRecordingRule sets which repositories global enable records: --org
 // sets the org rule and --all clears it; otherwise, with a terminal and no
-// --yes, it asks. --yes records every repository on a first run and keeps the
-// rule on a re-run, as does a re-run with no terminal.
-func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes, alreadyOn bool) error {
+// --yes, it asks. --yes and a run with no terminal keep the saved rule: with
+// none saved that records every repository, and a rule kept from before
+// `entire disable --global` is not dropped silently.
+func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) error {
 	ctx := cmd.Context()
 	switch {
-	case len(orgs) > 0 || cmd.Flags().Changed(flagRecordAll) || (yes && !alreadyOn):
+	case len(orgs) > 0 || cmd.Flags().Changed(flagRecordAll):
 		return settings.SetRecordOrgs(ctx, orgs) //nolint:wrapcheck // settings names the file and the reason
 	case yes || !interactive.CanPromptInteractively():
 		return nil
 	}
-	current := settings.LoadRecordingRule(ctx).Orgs
-	onlyOrgs := len(current) > 0
+	rule := settings.LoadRecordingRule(ctx)
+	current := rule.Orgs
+	onlyOrgs := len(current) > 0 || rule.OrgsInvalid
 	orgText := settings.DisplayKeys(current)
 	if !onlyOrgs {
 		orgText = currentRepoOrg(ctx)
@@ -178,9 +180,12 @@ func currentRepoOrg(ctx context.Context) string {
 // what the developer turned off, from the user settings file alone: each
 // entry when listAll (`entire status --global`), else one count line.
 func writeRecordingRule(w io.Writer, rule settings.RecordingRule, listAll bool) {
-	if len(rule.Orgs) == 0 {
+	switch {
+	case rule.OrgsInvalid:
+		fmt.Fprintf(w, "Recording: only repositories turned on with `entire enable` — the %s setting in your user settings is invalid; fix it, or run `entire enable --global --org <host/org>` or `--all`.\n", settings.RecordOrgsKey)
+	case len(rule.Orgs) == 0:
 		fmt.Fprintln(w, "Recording: all repositories.")
-	} else {
+	default:
 		fmt.Fprintf(w, "Recording: only repositories in %s.\n", tuiutil.SanitizeDisplayText(settings.DisplayKeys(rule.Orgs)))
 	}
 	if len(rule.TurnedOff) == 0 {

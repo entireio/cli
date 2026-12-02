@@ -6,12 +6,16 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
 
-// `entire enable --global` without a prompt: --yes records every repository
-// on a first run and keeps the rule on a re-run; --org sets the org rule;
-// --all clears it and leaves repos entries alone.
+// `entire enable --global` without a prompt: --yes keeps the saved rule (none
+// saved records every repository; one kept from before `disable --global`
+// survives); --org sets the org rule; --all clears it and leaves repos
+// entries alone.
 func TestEnableGlobal_RecordingRuleFlags(t *testing.T) {
 	const offEntry = `"repos": {"gh/x/y": {"enabled": false}}`
 	for name, tc := range map[string]struct {
@@ -19,7 +23,8 @@ func TestEnableGlobal_RecordingRuleFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		"--yes first run records all":    {file: `{"record_orgs": ["gh/stale"]}`, args: []string{"--yes"}, want: `{"global_enable": true}`},
+		"--yes first run records all":    {args: []string{"--yes"}, want: `{"global_enable": true}`},
+		"--yes after disable keeps rule": {file: `{"global_enable": false, "record_orgs": ["gh/acme"]}`, args: []string{"--yes"}, want: `{"global_enable": true, "record_orgs": ["gh/acme"]}`},
 		"--yes re-run keeps the rule":    {file: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, args: []string{"--yes"}, want: `{"global_enable": true, "record_orgs": ["gh/acme"]}`},
 		"--org sets the rule":            {args: []string{"--yes", "--org", "github.com/acme", "--org", "gh/other"}, want: `{"global_enable": true, "record_orgs": ["gh/acme", "gh/other"]}`},
 		"--all clears only the org rule": {file: `{"global_enable": true, "record_orgs": ["gh/acme"], ` + offEntry + `}`, args: []string{"--all"}, want: `{"global_enable": true, ` + offEntry + `}`},
@@ -104,4 +109,63 @@ func TestStatus_NotRecordedByOrgRule(t *testing.T) {
 	_, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "record_orgs": ["gh/acme"]}`, "status")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Not recorded (not in your organizations (github.com/acme)")
+}
+
+// An invalid record_orgs block records no repository on global enable alone;
+// status says so instead of "all repositories", in text and JSON.
+func TestStatusGlobal_InvalidOrgRule(t *testing.T) {
+	const file = `{"global_enable": true, "record_orgs": "gh/acme"}`
+	_, _, _, out, err := runGlobalCmd(t, false, file, "status", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "the record_orgs setting in your user settings is invalid")
+	assert.NotContains(t, out, "Recording: all repositories.")
+
+	_, _, _, out, err = runGlobalCmd(t, false, file, "status", "--global", "--json")
+	require.NoError(t, err, out)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	assert.Equal(t, true, got["orgs_invalid"])
+}
+
+// An unreadable user settings file is reported by --json too, as
+// user_settings_error, matching `entire status --json`.
+func TestStatusGlobal_JSONReportsUserSettingsError(t *testing.T) {
+	_, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": `, "status", "--global", "--json")
+	require.NoError(t, err, out)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	assert.NotEmpty(t, got["user_settings_error"], out)
+}
+
+// The interactive choice's input: the org list splits on commas and spaces
+// and must name at least one org.
+func TestOrgListInput(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, []string{"github.com/acme", "gh/other"}, splitOrgList(" github.com/acme, gh/other ,"))
+	for text, wantErr := range map[string]bool{
+		"github.com/acme":           false,
+		"github.com/acme, gh/other": false,
+		"":                          true,
+		" , ":                       true,
+		"github.com/acme, nope":     true,
+	} {
+		assert.Equal(t, wantErr, validateOrgList(text) != nil, "validateOrgList(%q)", text)
+	}
+}
+
+// The prompt prefills the org of the repository the command runs in.
+func TestCurrentRepoOrg(t *testing.T) {
+	// Not parallel: t.Chdir.
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/app.git")
+	t.Chdir(repo)
+	paths.ClearWorktreeRootCache()
+	assert.Equal(t, "github.com/acme", currentRepoOrg(t.Context()))
+
+	bare := t.TempDir()
+	testutil.InitRepo(t, bare)
+	t.Chdir(bare)
+	paths.ClearWorktreeRootCache()
+	assert.Empty(t, currentRepoOrg(t.Context()))
 }
