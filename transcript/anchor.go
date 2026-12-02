@@ -36,8 +36,10 @@ type TurnAnchor struct {
 }
 
 // turnAnchorPattern matches a v1 anchor's text exactly. Every value is a
-// token of turnAnchorToken characters, so the text needs no escaping.
-var turnAnchorPattern = regexp.MustCompile(`^<entire-anchor v="1" session="([A-Za-z0-9._-]+:[A-Za-z0-9._-]+)" turn="([A-Za-z0-9._-]+)"/>$`)
+// token as isTurnAnchorToken accepts it, so the text needs no escaping.
+var turnAnchorPattern = regexp.MustCompile(fmt.Sprintf(
+	`^<entire-anchor v="1" session="(%[1]s:%[1]s)" turn="(%[1]s)"/>$`,
+	fmt.Sprintf(`[A-Za-z0-9._-]{1,%d}`, MaxTurnAnchorTokenLen)))
 
 // FormatTurnAnchor renders the anchor text the CLI injects:
 //
@@ -119,7 +121,7 @@ func anchorContent(a TurnAnchor) json.RawMessage {
 // anchorRecord is the OpAnchor record for an anchor the agent stored under
 // sourceID (empty when the agent gave it none), keyed by key.
 func anchorRecord(key, sourceID string, ts json.RawMessage, a TurnAnchor) Record {
-	return Record{Op: OpAnchor, ID: key, SourceID: sourceID, TS: ts, Session: a.Session, Turn: a.Turn}
+	return Record{Op: OpAnchor, ID: key, SourceID: sourceID, TS: ts, Anchor: &a}
 }
 
 // Anchor returns the turn anchor an anchor line carries. False for any other

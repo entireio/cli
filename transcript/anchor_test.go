@@ -111,7 +111,7 @@ func TestDecode_AnchorLine(t *testing.T) {
 
 // anchorRec is an anchor record keyed "x" for the entry att1.
 func anchorRec(turn string) Record {
-	return Record{Op: OpAnchor, ID: "x", SourceID: "att1", TS: rawMsg(`"t0"`), Session: "claude-code:sess-1", Turn: turn}
+	return Record{Op: OpAnchor, ID: "x", SourceID: "att1", TS: rawMsg(`"t0"`), Anchor: &TurnAnchor{Session: "claude-code:sess-1", Turn: turn}}
 }
 
 func TestFold_Anchor(t *testing.T) {
@@ -164,14 +164,118 @@ func TestFold_AnchorRecordNeedsAValidAnchor(t *testing.T) {
 	t.Parallel()
 
 	for name, r := range map[string]Record{
-		"no session":           {Op: OpAnchor, ID: "x", Turn: testAnchorTurn},
-		"no turn":              {Op: OpAnchor, ID: "x", Session: "pi:s"},
-		"session without name": {Op: OpAnchor, ID: "x", Session: "s", Turn: testAnchorTurn},
-		"quote in turn":        {Op: OpAnchor, ID: "x", Session: "pi:s", Turn: `a"b`},
+		"no anchor":            {Op: OpAnchor, ID: "x"},
+		"no session":           {Op: OpAnchor, ID: "x", Anchor: &TurnAnchor{Turn: testAnchorTurn}},
+		"no turn":              {Op: OpAnchor, ID: "x", Anchor: &TurnAnchor{Session: "pi:s"}},
+		"session without name": {Op: OpAnchor, ID: "x", Anchor: &TurnAnchor{Session: "s", Turn: testAnchorTurn}},
+		"quote in turn":        {Op: OpAnchor, ID: "x", Anchor: &TurnAnchor{Session: "pi:s", Turn: `a"b`}},
 	} {
 		if _, err := Fold([]Record{r}, testMeta); err == nil {
 			t.Errorf("%s: Fold accepted %+v", name, r)
 		}
+	}
+}
+
+// An anchor record never turns a message into an anchor, whether the message
+// came in an earlier batch or earlier in the same one. Restating an anchor is
+// still fine.
+func TestFold_AnchorCannotTakeOverAMessage(t *testing.T) {
+	t.Parallel()
+
+	user := Record{Op: OpMessage, ID: "x", Role: TypeUser, Content: rawMsg(`[{"text":"hi"}]`)}
+
+	f := NewFolder(testMeta)
+	if _, err := f.Apply([]Record{user}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Apply([]Record{anchorRec(testAnchorTurn)}); err == nil {
+		t.Error("an anchor on an earlier batch's message was accepted")
+	}
+	if _, err := Fold([]Record{user, anchorRec(testAnchorTurn)}, testMeta); err == nil {
+		t.Error("an anchor on a message from the same batch was accepted")
+	}
+
+	f = NewFolder(testMeta)
+	if _, err := f.Apply([]Record{anchorRec(testAnchorTurn)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Apply([]Record{anchorRec("ffffffffffff")}); err != nil {
+		t.Errorf("restating an anchor was refused: %v", err)
+	}
+}
+
+// The anchor travels nested under "anchor", like result and usage. The live
+// path stores records verbatim, so this shape is fixed once a CLI streams it.
+func TestRecord_AnchorWireShape(t *testing.T) {
+	t.Parallel()
+
+	r := anchorRecord("k", "att1", rawMsg(`"t0"`), TurnAnchor{Session: "claude-code:sess-1", Turn: testAnchorTurn})
+	got, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"op":"anchor","id":"k","sourceId":"att1","ts":"t0","anchor":{"session":"claude-code:sess-1","turn":"a1b2c3d4e5f6"}}`
+	if string(got) != want {
+		t.Fatalf("anchor record:\n got %s\nwant %s", got, want)
+	}
+	var back Record
+	if err := json.Unmarshal(got, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Anchor == nil || *back.Anchor != *r.Anchor {
+		t.Fatalf("anchor did not round-trip: %+v", back.Anchor)
+	}
+}
+
+// Each value may be up to MaxTurnAnchorTokenLen characters, in the anchor
+// FormatTurnAnchor writes and in the text ParseTurnAnchor reads.
+func TestTurnAnchor_CapsEachValue(t *testing.T) {
+	t.Parallel()
+
+	atCap := strings.Repeat("a", MaxTurnAnchorTokenLen)
+	over := atCap + "a"
+	text, err := FormatTurnAnchor(atCap, atCap, atCap)
+	if err != nil {
+		t.Fatalf("values at the cap were refused: %v", err)
+	}
+	if got, ok := ParseTurnAnchor(text); !ok || got != (TurnAnchor{Session: atCap + ":" + atCap, Turn: atCap}) {
+		t.Fatalf("values at the cap did not parse back: %+v, %v", got, ok)
+	}
+
+	for name, values := range map[string][3]string{
+		"agent name": {over, "s", "t"},
+		"session ID": {"pi", over, "t"},
+		"turn ID":    {"pi", "s", over},
+	} {
+		if _, err := FormatTurnAnchor(values[0], values[1], values[2]); err == nil {
+			t.Errorf("%s over the cap: FormatTurnAnchor accepted it", name)
+		}
+		text := fmt.Sprintf(`<entire-anchor v="1" session="%s:%s" turn="%s"/>`, values[0], values[1], values[2])
+		if _, ok := ParseTurnAnchor(text); ok {
+			t.Errorf("%s over the cap: ParseTurnAnchor accepted it", name)
+		}
+	}
+}
+
+// Codex reads every input_text part of a developer message, not only the
+// first: another hook's context may come first.
+func TestCodexTurnAnchor_ChecksEveryInputTextPart(t *testing.T) {
+	t.Parallel()
+
+	anchor := strings.Replace(testAnchorText, "claude-code", "codex", 1)
+	payload, err := json.Marshal(map[string]any{
+		"type": "message", "role": "developer", "id": "dev1",
+		"content": []map[string]string{
+			{"type": "input_text", "text": "context from another hook"},
+			{"type": "input_text", "text": anchor + "\n\n" + testPointerText},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, id, ok := codexTurnAnchor(payload)
+	if !ok || id != "dev1" || a != (TurnAnchor{Session: "codex:sess-1", Turn: testAnchorTurn}) {
+		t.Fatalf("anchor in the second part: got %+v, %q, %v", a, id, ok)
 	}
 }
 

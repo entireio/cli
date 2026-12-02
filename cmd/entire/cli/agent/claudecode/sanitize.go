@@ -182,24 +182,7 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 		rendered := blankContentOfEach(record, "rendered")
 		return files || rendered
 	case attachmentHookContext:
-		// Hook output is blanked like any other kind, except the turn anchor
-		// Entire puts on the first line of the context it injects: that line
-		// is what ties the turn in the stored transcript to session state
-		// (transcriptlib.ParseTurnAnchor), and it carries only IDs.
-		anchors := turnAnchorLines(attachment["content"])
-		blanked := blankAllText(attachment)
-		if anchors != nil {
-			attachment["content"] = anchors
-		}
-		if blanked {
-			encoded, err := jsonutil.MarshalWithNoHTMLEscape(attachment)
-			if err != nil {
-				return false
-			}
-			record["attachment"] = encoded
-		}
-		rendered := blankContentOfEach(record, "rendered")
-		return blanked || rendered
+		return blankHookContext(record, attachment)
 	default:
 		blanked := blankAllText(attachment)
 		if blanked {
@@ -212,6 +195,36 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 		rendered := blankContentOfEach(record, "rendered")
 		return blanked || rendered
 	}
+}
+
+// blankHookContext blanks hook output like any other attachment kind, except
+// the turn anchor Entire puts on the first line of the context it injects:
+// that line is what ties the turn in the stored transcript to session state
+// (transcriptlib.ParseTurnAnchor), and it carries only IDs.
+//
+// blankAllText also empties the anchors restored after it, so it reports a
+// change on every pass; only a result that differs from the stored attachment
+// is one, or every stored transcript would be rewritten each time it is
+// sanitized again.
+func blankHookContext(record, attachment map[string]json.RawMessage) bool {
+	anchors := turnAnchorLines(attachment["content"])
+	blanked := blankAllText(attachment)
+	if anchors != nil {
+		attachment["content"] = anchors
+	}
+	if blanked {
+		encoded, err := jsonutil.MarshalWithNoHTMLEscape(attachment)
+		if err != nil {
+			return false
+		}
+		if sameJSONBytes(record["attachment"], encoded) {
+			blanked = false
+		} else {
+			record["attachment"] = encoded
+		}
+	}
+	rendered := blankContentOfEach(record, "rendered")
+	return blanked || rendered
 }
 
 // turnAnchorLines returns a hook context's content cut down to its turn
@@ -233,6 +246,16 @@ func turnAnchorLines(content json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return encoded
+}
+
+// sameJSONBytes reports whether a and b are the same JSON text once
+// insignificant whitespace is removed.
+func sameJSONBytes(a, b json.RawMessage) bool {
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return false
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
 // blankAllText empties every string and array in object, at any depth, except

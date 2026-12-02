@@ -435,7 +435,8 @@ const codexRoleDeveloper = "developer"
 
 // codexTurnAnchor reads the turn anchor from a response_item payload: a
 // developer message, the form in which Codex stores the context a hook added,
-// whose first text part starts with an anchor. It also returns the message's
+// with an input_text part that starts with an anchor; the first such part
+// wins, as with Claude Code's content strings. It also returns the message's
 // ID, empty when it has none.
 func codexTurnAnchor(payload json.RawMessage) (TurnAnchor, string, bool) {
 	var p struct {
@@ -454,8 +455,9 @@ func codexTurnAnchor(payload json.RawMessage) (TurnAnchor, string, bool) {
 		if part.Type != "input_text" {
 			continue
 		}
-		a, ok := ParseTurnAnchor(part.Text)
-		return a, p.ID, ok
+		if a, ok := ParseTurnAnchor(part.Text); ok {
+			return a, p.ID, true
+		}
 	}
 	return TurnAnchor{}, "", false
 }

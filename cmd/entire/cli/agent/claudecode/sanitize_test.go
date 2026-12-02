@@ -333,7 +333,11 @@ func TestSanitizeStoredTranscript_KeepsOnlyTheTurnAnchorOfHookContext(t *testing
 	require.NoError(t, json.Unmarshal(gotLines[1], &record))
 	assert.Equal(t, "hook_additional_context", record.Attachment.Type)
 	assert.Equal(t, []string{anchor}, record.Attachment.Content, "only the anchor line of the context stays")
-	assert.Equal(t, string(got), string(SanitizeStoredTranscript(got)), "a second pass must change nothing")
+	// The store sanitizes again on every checkpoint write, so a second pass
+	// must hand back its input itself, not a rebuilt copy of it.
+	second := SanitizeStoredTranscript(got)
+	assert.Equal(t, string(got), string(second), "a second pass must change nothing")
+	require.Same(t, &got[0], &second[0], "a second pass returns its input slice, not a rebuilt copy")
 
 	// The stored copy converts to the same transcript, anchor line included.
 	opts := transcriptlib.Options{Agent: string(agent.AgentNameClaudeCode), CLIVersion: "test"}

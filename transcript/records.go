@@ -83,9 +83,8 @@ type Record struct {
 	// the token counts above.
 	Usage *CallUsage `json:"usage,omitempty"`
 
-	// Session and Turn are an OpAnchor's turn anchor (TurnAnchor).
-	Session string `json:"session,omitempty"`
-	Turn    string `json:"turn,omitempty"`
+	// Anchor is an OpAnchor's turn anchor.
+	Anchor *TurnAnchor `json:"anchor,omitempty"`
 }
 
 // CallUsage is an authoritative per-call usage snapshot for an assistant
