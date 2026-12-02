@@ -23,7 +23,7 @@ func TestInitializeSession_CapturesOwner(t *testing.T) {
 	t.Chdir(dir)
 
 	s := &ManualCommitStrategy{}
-	err := s.InitializeSessionForPrompt(context.Background(), "test-session-owner", "Claude Code", "", "", "", "", false)
+	err := s.startTurn(context.Background(), "test-session-owner", "Claude Code", "", "", "")
 	require.NoError(t, err)
 
 	state, err := s.loadSessionState(context.Background(), "test-session-owner")

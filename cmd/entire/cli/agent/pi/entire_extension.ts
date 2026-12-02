@@ -140,7 +140,8 @@ export default function (pi: ExtensionAPI) {
     if (injected) {
       // Inject a hidden, persistent message so the model learns about Entire.
       // display:false keeps it out of the user-facing transcript while still
-      // sending it to the LLM. Entire emits this at most once per session.
+      // sending it to the LLM. Entire emits this on every turn: the turn anchor,
+      // plus its pointer text on the first turn of a session.
       return {
         message: {
           customType: "entire-context",

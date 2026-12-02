@@ -526,6 +526,8 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 		return nil
 	}
 	findSessionsSpan.End()
+	// Recorded with the trailer, so post-commit keeps these sessions.
+	ctx = withLinkedSessions(ctx, linkedSessionIDs(sessions))
 
 	// Fast path: skip content detection for mid-turn agent commits. A session
 	// whose agent provably did not make this commit is left to content
@@ -1002,6 +1004,7 @@ func (s *ManualCommitStrategy) stampFreshCheckpointForAmend(ctx context.Context,
 	if err != nil || len(sessions) == 0 {
 		return
 	}
+	ctx = withLinkedSessions(ctx, linkedSessionIDs(sessions))
 	withContent := s.filterSessionsWithNewContent(ctx, repo, sessions, redo{}, newCommitProvenance(ctx, sessions))
 	if len(withContent) == 0 {
 		return
@@ -1510,6 +1513,10 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	}
 
 	// Condense into the trailer prepare stamped, never into an inherited one.
+	// The sessions prepare linked are taken before its stamps: prepare records
+	// them after the stamp, so a later commit's prepare racing this hook can
+	// lose its stamp here, as before, but never keep its stamp without them.
+	linkedByStamp := takeStampedSessions(ctx)
 	ids, stamped, redone, moved := linkedTrailersOf(ctx, commit)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
@@ -1524,7 +1531,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 		return nil
 	}
 	if targetPreexisting {
-		ctx = withPreexistingTarget(ctx)
+		ctx = withPreexistingTarget(ctx, checkpointID)
 	}
 	if slices.Contains(moved, checkpointID) {
 		ctx = withRecordedCommitLink(ctx, head.Hash().String())
@@ -1540,7 +1547,10 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 
 	// Union of worktree and identity matching — must resolve the same way
 	// PrepareCommitMsg did, or the stamped trailer and the condensed session
-	// diverge (a dangling trailer).
+	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
+	// for this trailer, however long the prompt or editor took in between, and
+	// for an existing target the session that owns it (ownsPreexistingTarget).
+	ctx = withLinkedSessions(ctx, linkedByStamp[checkpointID])
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
 	findSessionsSpan.RecordError(err)
 	findSessionsSpan.End()
@@ -3349,6 +3359,21 @@ func explicitlyIncomplete(complete *bool) bool {
 	return complete != nil && !*complete
 }
 
+// StartedTurn is what InitializeSessionForPrompt recorded for the turn that is
+// starting. A zero TurnID means this call recorded no turn: the state could not
+// be written (InitializeSessionForPrompt also returns the error), the session
+// was adopted away from this source, the prompt repeated one already handled
+// (ErrDuplicateTurnStart), or its state vanished between creation and the
+// turn-start update (ErrStateNotFound, which is swallowed and returned with a
+// nil error).
+type StartedTurn struct {
+	// TurnID is the ID generated for this turn and saved as SessionState.TurnID.
+	TurnID string
+	// AgentType is the session's owner after this turn start's corrections;
+	// empty when no owner is known.
+	AgentType types.AgentType
+}
+
 // ErrDuplicateTurnStart is InitializeSessionForPrompt finding that this
 // session already handled the same prompt in the turn still running: a
 // second Entire install fired for it. The caller skips the rest of the
@@ -3375,7 +3400,11 @@ const turnStartDedupeWindow = time.Minute
 // a missed Stop would be dropped. The check and the record happen under the
 // session lock, before a turn ID is generated. Returns ErrDuplicateTurnStart
 // for a repeat.
-func (s *ManualCommitStrategy) InitializeSessionForPrompt(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model, agentTurnID string, mayRepeat bool) error {
+//
+// The returned StartedTurn is read from the state as saved, never from an
+// earlier turn: a caller that tags the turn (the context-injection anchor)
+// must not carry the previous turn's ID when this one failed to save.
+func (s *ManualCommitStrategy) InitializeSessionForPrompt(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model, agentTurnID string, mayRepeat bool) (StartedTurn, error) {
 	return s.initializeTurn(ctx, sessionID, agentType, transcriptPath, userPrompt, model,
 		turnDedupe{key: turnStartKey(sessionID, userPrompt, agentTurnID), mayRepeat: mayRepeat})
 }
@@ -3419,12 +3448,12 @@ func claimTurnStart(state *SessionState, dedupe turnDedupe) error {
 	return nil
 }
 
-func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model string, dedupe turnDedupe) error {
+func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model string, dedupe turnDedupe) (StartedTurn, error) {
 	// Concurrent calls for the same session_id are accepted; convergence on
 	// AgentType is via correctSessionAgentType on the next turn.
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to open git repository: %w", err)
+		return StartedTurn{}, fmt.Errorf("failed to open git repository: %w", err)
 	}
 	defer repo.Close()
 
@@ -3442,22 +3471,24 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	// the initialize-new-session branch.
 	var remember string
 	var homeAgentType types.AgentType
+	var started StartedTurn
 	turnStartErr := MutateSessionStateOnSaved(ctx, sessionID, func(state *SessionState) error {
 		out, err := startTurnOnExistingState(ctx, repo, state, turnStartInput{
 			sessionID: sessionID, transcriptPath: transcriptPath, userPrompt: userPrompt,
 			model: model, dedupe: dedupe, resolvedAgentType: resolvedAgentType,
 		})
 		remember, homeAgentType = out.remember, out.homeAgentType
+		started = out.started
 		return err
 	}, func() { rememberAgentHome(ctx, homeAgentType, remember) })
 	if turnStartErr == nil {
-		return nil
+		return started, nil
 	}
 	if errors.Is(turnStartErr, ErrDuplicateTurnStart) {
-		return turnStartErr
+		return StartedTurn{}, turnStartErr
 	}
 	if !errors.Is(turnStartErr, ErrStateNotFound) && !errors.Is(turnStartErr, errPartialState) {
-		return fmt.Errorf("failed to update session state: %w", turnStartErr)
+		return StartedTurn{}, fmt.Errorf("failed to update session state: %w", turnStartErr)
 	}
 
 	// Initialize new session (or repair a partial state). The MutateSessionState
@@ -3465,9 +3496,12 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	// turn-start mutations on top of it. A concurrent install for the same
 	// first prompt reaches here too, so the repeat check runs under the lock.
 	if err := s.initializeSession(ctx, repo, sessionID, resolvedAgentType, transcriptPath, userPrompt, model); err != nil {
-		return fmt.Errorf("failed to initialize session: %w", err)
+		return StartedTurn{}, fmt.Errorf("failed to initialize session: %w", err)
 	}
 
+	// initializeSession generated this turn's ID, unless a concurrent turn
+	// start won the race and saved its own; either way the saved one is the
+	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
 		if err := claimTurnStart(state, dedupe); err != nil {
 			return err
@@ -3479,18 +3513,19 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 		}
 		captureSessionBranch(repo, state)
 		captureSessionOwner(state)
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 		return nil
 	})
 	if errors.Is(mutErr, ErrDuplicateTurnStart) {
-		return mutErr
+		return StartedTurn{}, mutErr
 	}
 	if mutErr != nil && !errors.Is(mutErr, ErrStateNotFound) {
-		return fmt.Errorf("failed to save session state: %w", mutErr)
+		return StartedTurn{}, fmt.Errorf("failed to save session state: %w", mutErr)
 	}
 
 	logging.Info(logging.WithComponent(ctx, "hooks"), "initialized session",
 		slog.String("session_id", sessionID))
-	return nil
+	return started, nil
 }
 
 // turnStartInput is what startTurnOnExistingState needs from the hook.
@@ -3500,10 +3535,12 @@ type turnStartInput struct {
 	resolvedAgentType                            types.AgentType
 }
 
-// turnStartOutput carries the agent home to remember once the state is saved.
+// turnStartOutput carries the agent home to remember once the state is saved,
+// and the turn it started.
 type turnStartOutput struct {
 	remember      string
 	homeAgentType types.AgentType
+	started       StartedTurn
 }
 
 // startTurnOnExistingState applies a turn start to an existing session's
@@ -3588,6 +3625,7 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 
 	state.LastCheckpointID = ""
 	state.TurnCheckpointIDs = nil
+	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 	return out, nil
 }
 

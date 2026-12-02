@@ -57,6 +57,7 @@ type CapabilityDeclarer interface {
 //   - ToolInvocationScanner
 //   - TranscriptFetcher
 //   - TranscriptSanitizer
+//   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
 //   - UsageCounterSource (refuses CapabilityDeclarer agents)
 //   - UserHookInstaller

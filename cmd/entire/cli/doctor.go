@@ -29,6 +29,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 	"github.com/entireio/cli/internal/entireclient/userconfig"
 
@@ -157,7 +158,7 @@ func checkUserConfig(cmd *cobra.Command) error {
 	}
 	w := cmd.OutOrStdout()
 	fmt.Fprintln(w, "Per-user config: INVALID")
-	fmt.Fprintf(w, "  %v\n", err)
+	tuiutil.FprintfTerminalText(w, "  %v\n", err)
 	fmt.Fprintln(w, "  Most entire commands refuse to run until it is fixed.")
 	fmt.Fprintln(w)
 	return err //nolint:wrapcheck // already names the file
@@ -174,8 +175,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// Check 2: Disconnected metadata branches
 	metadataErr := checkDisconnectedMetadata(cmd, force)
 	if metadataErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: metadata check failed: %v\n", metadataErr)
-		finalErr = NewSilentError(fmt.Errorf("metadata check failed: %w", metadataErr))
+		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("metadata check failed: %w", metadataErr), "Error: metadata check failed: %v\n", metadataErr)
 	}
 
 	fmt.Fprintln(cmd.OutOrStdout())
@@ -190,8 +190,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// the more fundamental one: if git hooks are broken, commits are not captured
 	// at all and agent-config drift is noise by comparison.
 	if hooksErr := checkGitHooks(cmd, force); hooksErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: git hook check failed: %v\n", hooksErr)
-		finalErr = NewSilentError(fmt.Errorf("git hook check failed: %w", hooksErr))
+		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("git hook check failed: %w", hooksErr), "Error: git hook check failed: %v\n", hooksErr)
 	}
 
 	// Before checkLogSink, because a symlinked .entire/logs is one of the reasons
@@ -248,8 +247,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	// Shadow branches older versions left behind: storage only, never read.
 	if legacyErr := checkLegacyShadowBranches(cmd, force); legacyErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: legacy shadow branch check failed: %v\n", legacyErr)
-		finalErr = NewSilentError(fmt.Errorf("legacy shadow branch check failed: %w", legacyErr))
+		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("legacy shadow branch check failed: %w", legacyErr), "Error: legacy shadow branch check failed: %v\n", legacyErr)
 	}
 
 	// Ahead of stuck sessions: a session refused on one of these can show as
@@ -311,16 +309,16 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 		if force {
 			if canCondenseStuckSession(ss) {
 				if err := strat.CondenseSessionByID(ctx, ss.State.SessionID); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to condense session %s: %v\n", ss.State.SessionID, err)
+					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to condense session %s: %v\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID), err)
 				} else {
-					fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Condensed session %s\n\n", ss.State.SessionID)
+					fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Condensed session %s\n\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID))
 				}
 			} else {
 				// Discard if we can't condense
 				if err := discardSession(ctx, ss, cmd.ErrOrStderr()); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to discard session %s: %v\n", ss.State.SessionID, err)
+					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to discard session %s: %v\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID), err)
 				} else {
-					fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Discarded session %s\n\n", ss.State.SessionID)
+					fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Discarded session %s\n\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID))
 				}
 			}
 			continue
@@ -353,15 +351,15 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 		switch action {
 		case "condense":
 			if err := strat.CondenseSessionByID(ctx, ss.State.SessionID); err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to condense session %s: %v\n", ss.State.SessionID, err)
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to condense session %s: %v\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID), err)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Condensed session %s\n\n", ss.State.SessionID)
+				fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Condensed session %s\n\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID))
 			}
 		case "discard":
 			if err := discardSession(ctx, ss, cmd.ErrOrStderr()); err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to discard session %s: %v\n", ss.State.SessionID, err)
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to discard session %s: %v\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID), err)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Discarded session %s\n\n", ss.State.SessionID)
+				fmt.Fprintf(cmd.OutOrStdout(), "  ✓ Discarded session %s\n\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID))
 			}
 		case "skip":
 			fmt.Fprintf(cmd.OutOrStdout(), "  -> Skipped\n\n")
@@ -429,12 +427,12 @@ func classifySession(state *strategy.SessionState, now time.Time) *stuckSession 
 func displayStuckSession(cmd *cobra.Command, ss stuckSession) {
 	w := cmd.OutOrStdout()
 
-	fmt.Fprintf(w, "  Session: %s\n", ss.State.SessionID)
-	fmt.Fprintf(w, "  Phase:   %s\n", ss.State.Phase)
+	fmt.Fprintf(w, "  Session: %s\n", tuiutil.SanitizeDisplayLine(ss.State.SessionID))
+	fmt.Fprintf(w, "  Phase:   %s\n", tuiutil.SanitizeDisplayLine(string(ss.State.Phase)))
 	fmt.Fprintf(w, "  Reason:  %s\n", ss.Reason)
 
 	if ss.State.AgentType != "" {
-		fmt.Fprintf(w, "  Agent:   %s\n", ss.State.AgentType)
+		fmt.Fprintf(w, "  Agent:   %s\n", tuiutil.SanitizeDisplayLine(string(ss.State.AgentType)))
 	}
 
 	if ss.State.LastInteractionTime != nil {
@@ -468,7 +466,7 @@ func promptSessionAction(ss stuckSession) (string, error) {
 	form := NewAccessibleForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title(fmt.Sprintf("Fix session %s?", ss.State.SessionID)).
+				Title(stuckSessionPromptTitle(ss)).
 				Options(options...).
 				Value(&action),
 		),
@@ -479,6 +477,13 @@ func promptSessionAction(ss stuckSession) (string, error) {
 	}
 
 	return action, nil
+}
+
+// stuckSessionPromptTitle names the session in the fix prompt. The ID comes
+// from the state file's body, which load does not check against the file
+// name, so it is sanitized like the rest of the doctor report.
+func stuckSessionPromptTitle(ss stuckSession) string {
+	return fmt.Sprintf("Fix session %s?", tuiutil.SanitizeDisplayLine(ss.State.SessionID))
 }
 
 // discardSession removes session state.

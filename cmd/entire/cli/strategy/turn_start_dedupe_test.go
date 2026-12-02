@@ -23,7 +23,8 @@ func TestInitializeSessionForPrompt_SkipsARepeatOfTheRunningTurn(t *testing.T) {
 	s := &ManualCommitStrategy{}
 	const sessionID = "dedupe-session"
 	start := func(prompt, agentTurnID string) error {
-		return s.InitializeSessionForPrompt(ctx, sessionID, agent.AgentTypeCodex, "", prompt, "", agentTurnID, true)
+		_, err := s.InitializeSessionForPrompt(ctx, sessionID, agent.AgentTypeCodex, "", prompt, "", agentTurnID, true)
+		return err
 	}
 	turnID := func() string {
 		state, err := s.loadSessionState(ctx, sessionID)
@@ -68,8 +69,8 @@ func TestInitializeSessionForPrompt_NeverSkipsWhenItCannotRepeat(t *testing.T) {
 	t.Chdir(dir)
 	ctx := context.Background()
 	s := &ManualCommitStrategy{}
-	require.NoError(t, s.InitializeSessionForPrompt(ctx, "no-repeat", agent.AgentTypeClaudeCode, "", "yes", "", "", false))
-	require.NoError(t, s.InitializeSessionForPrompt(ctx, "no-repeat", agent.AgentTypeClaudeCode, "", "yes", "", "", false))
+	require.NoError(t, s.startTurn(ctx, "no-repeat", agent.AgentTypeClaudeCode, "", "yes", ""))
+	require.NoError(t, s.startTurn(ctx, "no-repeat", agent.AgentTypeClaudeCode, "", "yes", ""))
 }
 
 // The dedupe key stores only a hash of the prompt.

@@ -758,7 +758,7 @@ func TestRenderAgentHelpTop_ListsCuratedSubsetWithInlineAudience(t *testing.T) {
 	if readOnlyIdx < 0 || userOwnedIdx < 0 {
 		t.Fatalf("footer is missing an audience bucket:\n%s", out)
 	}
-	for _, safe := range []string{"activity", "blame", "experts"} {
+	for _, safe := range []string{"activity", "blame"} {
 		idx := strings.Index(out, safe)
 		if idx < readOnlyIdx || idx > userOwnedIdx {
 			t.Errorf("read-only command %q must not sit under the do-not-run caption:\n%s", safe, out)

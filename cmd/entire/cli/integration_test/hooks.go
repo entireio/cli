@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -585,8 +586,8 @@ type HookOutput struct {
 }
 
 // runAgentHookWithOutput runs a hook for the given agent and returns stdout/stderr separately.
-func (r *HookRunner) runAgentHookWithOutput(agentName, hookName string, inputJSON []byte) HookOutput {
-	cmd := exec.CommandContext(context.Background(), getTestBinary(), "hooks", agentName, hookName)
+func (r *HookRunner) runAgentHookWithOutput(agentName, hookName string, inputJSON []byte, extraEnv ...string) HookOutput {
+	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "hooks", agentName, hookName)
 	cmd.Dir = r.RepoDir
 	cmd.Stdin = bytes.NewReader(inputJSON)
 	cmd.Env = append(testutil.GitIsolatedEnv(),
@@ -594,6 +595,7 @@ func (r *HookRunner) runAgentHookWithOutput(agentName, hookName string, inputJSO
 		"GOCACHE=/tmp/go-build",
 	)
 	cmd.Env = append(cmd.Env, r.ExtraEnv...)
+	cmd.Env = append(cmd.Env, extraEnv...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

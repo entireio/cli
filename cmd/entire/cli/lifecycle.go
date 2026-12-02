@@ -348,22 +348,22 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 }
 
 // initializeTurnSession starts the session's turn for this prompt and
-// reports whether it repeats one already handled: a second Entire install
+// reports the started turn and whether it repeats one already handled: a second Entire install
 // (user-level beside project hooks) fired for it, and the first turn-start
 // does the rest. Any other failure is logged; it must not block the prompt.
-func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event) bool {
-	err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
+func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event) (strategy.StartedTurn, bool) {
+	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
 		turnStartMayRepeat(ctx, ag, event))
 	if errors.Is(err, strategy.ErrDuplicateTurnStart) {
 		logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
 			slog.String("session_id", event.SessionID))
-		return true
+		return strategy.StartedTurn{}, true
 	}
 	if err != nil {
 		logging.Warn(logCtx, "failed to initialize session state",
 			slog.String("error", err.Error()))
 	}
-	return false
+	return started, false
 }
 
 // turnStartMayRepeat reports whether this turn-start may be a second Entire
@@ -610,7 +610,7 @@ func normalizeToolUsePaths(files []string, eventCWD, repoRoot string) []string {
 // The base text goes out in every session; the trails paragraph only where
 // trails are enabled for the repo. Either part can be omitted: trails
 // enablement may be decided on a later turn than the base injection (see
-// emitContextInjection), and then only the trails paragraph is sent.
+// contextInjectionPointerText), and then only the trails paragraph is sent.
 //
 // Deliberately NOT here: per-task command recommendations. An earlier revision
 // urged `entire why <file>:<line>` and `entire checkpoint search` "before large
@@ -660,28 +660,113 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 }
 
 // emitContextInjection writes ag's native context-injection payload to stdout
-// when ag injects at event.Type. The base text goes out on the first normal
-// turn of every session; the trails paragraph joins it once the clone-local
-// cache says trails are enabled for the repo, which may be a later turn (the
-// SessionStart refresh is detached). Best-effort: an injection failure never
-// fails the hook.
-func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event) {
+// when ag injects at event.Type. A hook writes one payload, so everything
+// injected on a turn goes out together, the turn anchor first:
+//
+//   - The turn anchor (agent.FormatTurnAnchor) goes out on every turn of every
+//     session, including review and investigate sessions, for agents that
+//     store injected context in their transcript. It carries the TurnID of
+//     the turn that is starting (turn), so a later reader can place this turn
+//     in the session log; no anchor is sent when this turn start recorded no
+//     turn ID.
+//   - Entire's pointer text goes out once per normal session (see
+//     contextInjectionPointerText).
+//
+// Best-effort: an injection failure never fails the hook.
+func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event, turn strategy.StartedTurn) {
 	injector, ok := agent.AsContextInjector(ag)
 	if !ok || injector.InjectionEvent() != event.Type || event.SessionID == "" {
 		return
 	}
-	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+	logCtx := injectionLogCtx(ctx, ag)
 
+	text := joinContextInjection(
+		turnAnchorText(logCtx, ag, event.SessionID, turn),
+		contextInjectionPointerText(ctx, ag, event.SessionID),
+	)
+	if text == "" {
+		return
+	}
+	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: text})
+	if err != nil {
+		logging.Warn(logCtx, "failed to render context injection",
+			slog.String("error", err.Error()))
+		return
+	}
+	if len(payload) == 0 {
+		return
+	}
+	if _, err := os.Stdout.Write(payload); err != nil {
+		logging.Warn(logCtx, "failed to write context injection",
+			slog.String("error", err.Error()))
+	}
+}
+
+// injectionLogCtx is the logging context for one agent's context injection.
+func injectionLogCtx(ctx context.Context, ag agent.Agent) context.Context {
+	return logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+}
+
+// joinContextInjection combines a turn's injected parts into one text, the
+// anchor on a line of its own, and returns "" when there is nothing to inject.
+func joinContextInjection(anchor, pointer string) string {
+	switch {
+	case anchor == "":
+		return pointer
+	case pointer == "":
+		return anchor
+	default:
+		return anchor + "\n\n" + pointer
+	}
+}
+
+// turnAnchorText returns the anchor for the turn that is starting, or "" when
+// none should be sent: the agent does not store injected context, this turn
+// start recorded no turn ID (stale state would tag this turn with the previous
+// turn's ID), or the session belongs to another agent (a forwarded hook, such
+// as Cursor running Claude Code's hooks, must not label its session as Claude
+// Code's).
+func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, turn strategy.StartedTurn) string {
+	if !agent.StoresTurnAnchors(ag) {
+		return ""
+	}
+	if turn.TurnID == "" {
+		logging.Debug(logCtx, "no turn ID recorded for this turn; skipping turn anchor")
+		return ""
+	}
+	if turn.AgentType != "" && turn.AgentType != ag.Type() {
+		logging.Debug(logCtx, "session owned by another agent; skipping turn anchor",
+			slog.String("owner", string(turn.AgentType)))
+		return ""
+	}
+	anchor, err := agent.FormatTurnAnchor(ag.Name(), sessionID, turn.TurnID)
+	if err != nil {
+		logging.Warn(logCtx, "failed to format turn anchor",
+			slog.String("error", err.Error()))
+		return ""
+	}
+	return anchor
+}
+
+// contextInjectionPointerText returns Entire's pointer text to inject on this
+// turn, or "" when none is due. The base text goes out on the first normal turn
+// of every session; the trails paragraph joins it once the clone-local cache
+// says trails are enabled for the repo, which may be a later turn (the
+// SessionStart refresh is detached). Review/investigate sessions get none. The
+// decision is persisted before the text is returned, so a failed save leaves a
+// later turn free to retry rather than injecting twice.
+func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
+	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
 	// decides trails. Unknown cache leaves the trails decision retryable.
-	scope, scopeOK, scopeErr := loadTrailEnablementScopeHint(ctx, event.SessionID)
+	scope, scopeOK, scopeErr := loadTrailEnablementScopeHint(ctx, sessionID)
 	if scopeErr != nil {
 		logging.Warn(logCtx, "failed to load trails scope hint",
 			slog.String("error", scopeErr.Error()))
-		return
+		return ""
 	}
 	var injectBase, injectTrails bool
-	mutErr := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
+	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
 		// Review/investigate sessions are task-specific and don't need the
 		// pointer; skip without marking anything so normal sessions keep the
 		// usual first-turn behavior.
@@ -712,22 +797,9 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 	// Only inject after the state mutation was persisted. A skipped mutation
 	// leaves both flags false; a failed save leaves a later turn free to retry.
 	if mutErr != nil || (!injectBase && !injectTrails) {
-		return
+		return ""
 	}
-
-	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: entireContextInjection(scope, injectBase, injectTrails)})
-	if err != nil {
-		logging.Warn(logCtx, "failed to render context injection",
-			slog.String("error", err.Error()))
-		return
-	}
-	if len(payload) == 0 {
-		return
-	}
-	if _, err := os.Stdout.Write(payload); err != nil {
-		logging.Warn(logCtx, "failed to write context injection",
-			slog.String("error", err.Error()))
-	}
+	return entireContextInjection(scope, injectBase, injectTrails)
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the
@@ -789,7 +861,8 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	if repeated := initializeTurnSession(ctx, logCtx, strat, ag, event); repeated {
+	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event)
+	if repeated {
 		initSpan.End()
 		return nil
 	}
@@ -873,9 +946,9 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	}
 	initSpan.End()
 
-	// Inject Entire's model-facing context (once per session) for agents whose
-	// transport supports it at TurnStart (e.g. Pi). Extension reads stdout.
-	emitContextInjection(ctx, ag, event)
+	// Inject the turn anchor (every turn) and Entire's pointer text (once per
+	// session) for agents whose transport supports it at TurnStart.
+	emitContextInjection(ctx, ag, event, startedTurn)
 
 	return nil
 }

@@ -203,6 +203,9 @@ type State struct {
 	//   - Shared across all checkpoints within the same turn
 	//   - Used to correlate related checkpoints when a turn's work spans multiple commits
 	//   - Persists until the next InitializeSession call generates a new one
+	//   - Injected into the agent's context at turn start as the turn anchor
+	//     (agent.FormatTurnAnchor), which ties this turn's place in the
+	//     agent's session log to checkpoints recording the same turn_id
 	TurnID string `json:"turn_id,omitempty"`
 
 	// TurnCheckpointIDs tracks all checkpoint IDs condensed during the current turn.

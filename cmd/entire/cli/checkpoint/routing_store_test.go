@@ -631,3 +631,63 @@ func TestKindRoutingStore_GetCheckpointAuthorRoutes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Test", got.Name, "author of a ULID checkpoint should route to refs")
 }
+
+// sessionFailingStore reads like its store, except that session failAt carries
+// a read error, as when its metadata blob cannot be fetched.
+type sessionFailingStore struct {
+	PersistentStore
+
+	failAt int
+}
+
+func (s sessionFailingStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	results, err := s.PersistentStore.ReadSessionsMetadata(ctx, checkpointID)
+	if err == nil && s.failAt < len(results) {
+		results[s.failAt] = SessionMetadataResult{Err: errors.New("session metadata blob fetch failed")}
+	}
+	return results, err
+}
+
+func TestKindRoutingStore_ReadSessionsMetadataRetriesFailedSessionsInTheFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// A migrated hex checkpoint can sit in both backends. When refs reads but
+	// one of its sessions does not, that session comes from the branch copy,
+	// as a per-session read would, while refs keeps the sessions it read.
+	hexID := id.MustCheckpointID("a1b2c3d4e5f6")
+	_, repo, _ := newTestRepo(t)
+	branch := NewGitStore(repo, DefaultV1Refs())
+	refs := newGitRefsStore(repo)
+	for _, sessionID := range []string{"branch-0", "branch-1"} {
+		writeRoutingCheckpoint(t, branch, hexID, sessionID)
+	}
+	for _, sessionID := range []string{"refs-0", "refs-1"} {
+		writeRoutingCheckpoint(t, refs, hexID, sessionID)
+	}
+
+	failing := sessionFailingStore{PersistentStore: refs, failAt: 1}
+	router := newKindRoutingStore(failing, branch, failing, BackendTypeGitRefs, nil)
+
+	results, err := router.ReadSessionsMetadata(ctx, hexID)
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	require.NoError(t, results[0].Err)
+	assert.Equal(t, "refs-0", results[0].Metadata.SessionID, "refs keeps the session it read")
+	require.NoError(t, results[1].Err, "the failed session must be retried in the branch copy")
+	assert.Equal(t, "branch-1", results[1].Metadata.SessionID)
+
+	t.Run("no fallback copy keeps the error", func(t *testing.T) {
+		t.Parallel()
+		_, repo, _ := newTestRepo(t)
+		refs := newGitRefsStore(repo)
+		writeRoutingCheckpoint(t, refs, hexID, "refs-0")
+		failing := sessionFailingStore{PersistentStore: refs, failAt: 0}
+		router := newKindRoutingStore(failing, NewGitStore(repo, DefaultV1Refs()), failing, BackendTypeGitRefs, nil)
+
+		results, err := router.ReadSessionsMetadata(ctx, hexID)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		require.ErrorContains(t, results[0].Err, "blob fetch failed")
+	})
+}
