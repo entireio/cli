@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -59,6 +60,9 @@ const (
 // checkpointBackendDecisionFile is the per-clone auto decision, in the git
 // common directory so every worktree shares it.
 const checkpointBackendDecisionFile = "entire-checkpoint-backend.json"
+
+// checkpointBackendDecisionLock serializes first-use claims across processes.
+const checkpointBackendDecisionLock = "entire-checkpoint-backend.lock"
 
 type checkpointBackendDecision struct {
 	Primary string `json:"primary"`
@@ -193,23 +197,23 @@ func RecordCheckpointBackendDecision(ctx context.Context, worktreeRoot string, u
 // backend. Concurrent first-use callers (an import and a hook, say) may probe
 // the refs at different moments and reach different answers; the first one
 // recorded wins and every caller adopts it, so no process keeps writing to a
-// backend the clone no longer uses. An unreadable existing record is replaced.
+// backend the clone no longer uses. Claims are serialized with a lock file in
+// the common dir; an unreadable existing record is replaced.
 func ClaimCheckpointBackendDecision(ctx context.Context, worktreeRoot string, useV1Branch bool) (string, error) {
 	primary := backendDecisionPrimary(useV1Branch)
 	commonDir, root, data, err := openBackendDecision(ctx, worktreeRoot, primary)
 	if err != nil {
 		return "", err
 	}
-	created, err := createFileIfAbsent(root, checkpointBackendDecisionFile, data)
+	release, err := flock.AcquireIn(root, checkpointBackendDecisionLock)
 	if err != nil {
-		return "", fmt.Errorf("write checkpoint backend decision: %w", err)
+		return "", fmt.Errorf("lock checkpoint backend decision: %w", err)
 	}
-	if !created {
-		if winner := readCheckpointBackendDecision(ctx, commonDir); winner != "" {
-			primary = winner
-		} else if err := jsonutil.WriteFileAtomicIn(root, checkpointBackendDecisionFile, data, 0o600); err != nil {
-			return "", fmt.Errorf("replace unreadable checkpoint backend decision: %w", err)
-		}
+	defer release()
+	if winner := readCheckpointBackendDecision(ctx, commonDir); winner != "" {
+		primary = winner
+	} else if err := jsonutil.WriteFileAtomicIn(root, checkpointBackendDecisionFile, data, 0o600); err != nil {
+		return "", fmt.Errorf("write checkpoint backend decision: %w", err)
 	}
 	cacheBackendDecision(commonDir, primary)
 	return primary, nil
@@ -242,31 +246,6 @@ func cacheBackendDecision(commonDir, primary string) {
 	autoBackendMu.Lock()
 	autoBackendCache[commonDir] = autoBackendAnswer{primary: primary, source: CheckpointsSourceAuto}
 	autoBackendMu.Unlock()
-}
-
-// createFileIfAbsent writes data to a temp file and hard-links it to name,
-// which fails when name exists: readers never see a partial file, and of two
-// concurrent creators exactly one succeeds. It reports whether it created name.
-func createFileIfAbsent(root *os.Root, name string, data []byte) (bool, error) {
-	tmp, tmpName, err := jsonutil.CreateTempIn(root, name)
-	if err != nil {
-		return false, fmt.Errorf("create temp for %s: %w", name, err)
-	}
-	defer func() { _ = root.Remove(tmpName) }() //nolint:errcheck // best-effort temp cleanup
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return false, fmt.Errorf("write temp for %s: %w", name, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return false, fmt.Errorf("close temp for %s: %w", name, err)
-	}
-	if err := root.Link(tmpName, name); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("link %s: %w", name, err)
-	}
-	return true, nil
 }
 
 // localV1RefTimeout bounds the local ref lookup; it reads no network.
