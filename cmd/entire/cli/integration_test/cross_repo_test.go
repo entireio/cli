@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -51,7 +52,10 @@ func newCrossRepo(t *testing.T) *crossRepo {
 		t.Fatalf("user-prompt-submit: %v", err)
 	}
 	if len(x.pointerFiles(t)) == 0 {
-		t.Skip("turn start recorded no session owner on this platform")
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			t.Skip("process liveness is unsupported on this platform")
+		}
+		t.Fatal("turn start recorded no session owner")
 	}
 	return x
 }
