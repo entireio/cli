@@ -186,7 +186,7 @@ func TestTurnAnchor_ClaudeCheckpointCarriesAnchorLine(t *testing.T) {
 	// Claude Code's project directory reads as a hook forwarded by another agent.
 	input := map[string]any{"session_id": session.ID, "transcript_path": "", "prompt": "add feature.txt"}
 	injected := additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input))
-	anchor := wantTurnAnchor(t, env, agentClaudeCode, session.ID)
+	requireAnchorThenPointer(t, injected, wantTurnAnchor(t, env, agentClaudeCode, session.ID))
 	state, err := env.GetSessionState(session.ID)
 	require.NoError(t, err)
 	turnID := state.TurnID
@@ -222,7 +222,7 @@ func TestTurnAnchor_ClaudeCheckpointCarriesAnchorLine(t *testing.T) {
 			require.Equal(t, transcriptlib.TypeUser, lines[i-1].Type)
 		}
 	}
-	require.Equal(t, []transcriptlib.TurnAnchor{{Session: agentClaudeCode + ":" + session.ID, Turn: turnID}}, anchors, "anchor %s", anchor)
+	require.Equal(t, []transcriptlib.TurnAnchor{{Session: agentClaudeCode + ":" + session.ID, Turn: turnID}}, anchors)
 
 	metadata, found := checkpointBlob(env, checkpointID, "0/"+paths.MetadataFileName)
 	require.True(t, found, "checkpoint has no session metadata")
