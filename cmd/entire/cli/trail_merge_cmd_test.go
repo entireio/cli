@@ -1087,8 +1087,8 @@ func TestTrailMergeRef_MembersUseTheRefsNumbering(t *testing.T) {
 	require.Equal(t, "widget/5, widget/6", projectTrailMergeRef("widget", 7, 42, "et/acme").members([]int{5, 6}))
 }
 
-// An interrupt during the stack read stops the command; it is not an
-// unreadable stack, which would let a dry run report success.
+// An interrupt during the stack read stops the command; it is not reported as
+// an unreadable stack.
 func TestMergeResolvedTrail_InterruptDuringStackReadStops(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1172,6 +1172,10 @@ func TestTrailMerge_DryRunChecksTheTrailsBeneath(t *testing.T) {
 			name: "a blocked trail beneath fails", stack: trailMergeTestStack, six: trailMergeability(t, blocked, baseChecksRed),
 			wantErr: "cannot merge trail #7 with its stack: trail #6 beneath it blocks the merge: base_checks: trunk is red",
 		},
+		{
+			name: "a blocked trail beneath with no gate names no other trail", stack: trailMergeTestStack, six: trailMergeability(t, blocked),
+			wantErr: "trail #6 beneath it blocks the merge: a blocking gate failed",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &trailMergeStub{
@@ -1183,7 +1187,19 @@ func TestTrailMerge_DryRunChecksTheTrailsBeneath(t *testing.T) {
 			require.Empty(t, stub.mergePosts())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "entire trail show 7")
 				require.NotContains(t, out, "is mergeable")
+
+				jsonOut, err := runTrailMergeTest(t, stub, "et/acme/widget", "--dry-run", "--json")
+				require.Error(t, err)
+				var got struct {
+					Mergeable bool     `json:"mergeable"`
+					Reasons   []string `json:"reasons"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+				require.False(t, got.Mergeable)
+				require.Len(t, got.Reasons, 1)
+				require.Contains(t, got.Reasons[0], tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
@@ -1198,4 +1214,16 @@ func TestTrailMerge_DryRunFailsWhenTheStackIsUnreadable(t *testing.T) {
 
 	require.ErrorContains(t, err, "cannot tell whether trail #7 can be merged: its stack could not be read")
 	require.NotContains(t, out, "is mergeable")
+}
+
+func TestTrailMerge_DryRunReportsThisTrailsBlockersBeforeTheStack(t *testing.T) {
+	changes := "/api/v1/repos/" + trailMergeTestRepoID + "/changes/"
+	stub := &trailMergeStub{
+		t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, baseChecksRed),
+		beneath: map[string]string{changes + "5": trailMergeability(t), changes + "6": trailMergeability(t, blocked)},
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--dry-run")
+
+	require.ErrorContains(t, err, "trail #7 is not mergeable")
+	require.Contains(t, out, "base_checks: trunk is red")
 }

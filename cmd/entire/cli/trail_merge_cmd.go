@@ -339,12 +339,15 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 
 	gates := trailMergeBlockingGates(m)
 	result := newTrailMergeResultJSON(found, ref, m, gates, opts.DryRun)
-	if opts.DryRun {
-		if err := checkTrailsBeneath(ctx, client, repoID, ref, beneath, known); err != nil {
-			return finishTrailMerge(out, opts.JSON, result, err)
+	checkBeneath := func() error {
+		err := checkTrailsBeneath(ctx, client, repoID, ref, beneath, known)
+		if err != nil {
+			result.Mergeable = false
+			result.Reasons = append(result.Reasons, err.Error())
 		}
+		return err
 	}
-	err = trailMergeAfterRead(ctx, w, client, mergePath, found, ref, m, trailBypassVerdictFor(m, actions), gates, opts, stackPlan, result)
+	err = trailMergeAfterRead(ctx, w, client, mergePath, found, ref, m, trailBypassVerdictFor(m, actions), gates, opts, stackPlan, checkBeneath, result)
 	return finishTrailMerge(out, opts.JSON, result, err)
 }
 
@@ -364,8 +367,11 @@ func checkTrailsBeneath(ctx context.Context, client *api.Client, repoID string, 
 			return fmt.Errorf("check %s beneath %s: %w", ref.member(n), ref.Label, err)
 		}
 		if !m.Mergeable {
+			// Without Details: that command explains the picked trail, not this one.
+			beneathRef := ref
+			beneathRef.Details = ""
 			return fmt.Errorf("cannot merge %s with its stack: %s beneath it blocks the merge: %s", ref.Label, ref.member(n),
-				strings.Join(describeTrailMergeBlockers(ref, m, trailMergeBlockingGates(m)), "; "))
+				strings.Join(describeTrailMergeBlockers(beneathRef, m, trailMergeBlockingGates(m)), "; "))
 		}
 	}
 	return nil
@@ -465,7 +471,7 @@ func finishTrailMerge(out io.Writer, jsonOut bool, result *trailMergeResultJSON,
 // trailMergeAfterRead decides and performs the merge once mergeability is in
 // hand, recording the outcome on result for --json.
 func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, mergePath string, found *api.TrailResource, ref trailMergeRef,
-	m *api.TrailMergeabilityResponse, v trailBypassVerdict, gates []api.TrailGate, opts trailMergeOptions, stackPlan string, result *trailMergeResultJSON,
+	m *api.TrailMergeabilityResponse, v trailBypassVerdict, gates []api.TrailGate, opts trailMergeOptions, stackPlan string, checkBeneath func() error, result *trailMergeResultJSON,
 ) error {
 	bypassable := len(gates)
 	if !m.Mergeable {
@@ -516,6 +522,10 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	}
 
 	if opts.DryRun {
+		// After this trail's own blockers, which the caller must see first.
+		if err := checkBeneath(); err != nil {
+			return err
+		}
 		switch {
 		case bypass && v.confirmed:
 			result.WouldBypass = true
