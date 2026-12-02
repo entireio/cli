@@ -1552,8 +1552,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	findSessionsSpan.End()
 
 	if err != nil || len(sessions) == 0 {
-		crossRepoEligible := err == nil && !targetPreexisting
-		s.postCommitWithoutSessions(ctx, logCtx, repo, commit, checkpointID, worktreePath, crossRepoEligible)
+		s.postCommitWithoutSessions(ctx, logCtx, repo, commit, checkpointID, worktreePath, err, targetPreexisting)
 		return nil
 	}
 	if beforeCondense != nil && beforeCondense(ctx, sessions) {

@@ -421,8 +421,8 @@ func (s *ManualCommitStrategy) prepareCommitMsgWithoutSessions(ctx, logCtx conte
 // postCommitWithoutSessions handles a trailer no session of this repository
 // claims: a cross-repository marker when eligible and a session homed
 // elsewhere made the commit, else a warning.
-func (s *ManualCommitStrategy) postCommitWithoutSessions(ctx, logCtx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, crossRepoEligible bool) {
-	if crossRepoEligible && s.postCommitCrossRepo(ctx, repo, commit, cpID, worktreePath) {
+func (s *ManualCommitStrategy) postCommitWithoutSessions(ctx, logCtx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, listErr error, targetPreexisting bool) {
+	if listErr == nil && !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, cpID, worktreePath) {
 		return
 	}
 	logging.Warn(logCtx, "post-commit: no active sessions despite trailer",
