@@ -137,12 +137,35 @@ func TestRunOpenCodeExportToFile_SessionNotFoundStaysOnFirstInstall(t *testing.T
 	}
 }
 
+// Only a schema error shows the database is already newer than the first
+// install. After any other failure, such as a locked database, running an
+// OpenCode 2 would migrate a database the first install, an OpenCode 1,
+// still reads.
+func TestRunOpenCodeExportToFile_TransientFailureStaysOnFirstInstall(t *testing.T) {
+	// No t.Parallel: t.Setenv.
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	stubOpenCode(t, `case "$1" in --version) echo 1.19.6;; *) echo "Error: database is locked" >&2; exit 1;; esac`+"\n")
+	other := writeOpenCodeStub(t, dir, "other",
+		`case "$1" in --version) echo 'opencode v2.4.3';; *) echo "$*" >> `+calls+`; printf '{"info":{"id":"%s"},"messages":[]}' "$4";; esac`+"\n")
+	useOffPathInstalls(t, other)
+
+	err := runOpenCodeExportToFile(t.Context(), mustOpenRoot(t, dir), "ses_x", "staged")
+	if err == nil || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("err = %v, want the first install's error", err)
+	}
+	if _, statErr := os.Stat(calls); statErr == nil {
+		log, _ := os.ReadFile(calls) //nolint:errcheck // only for the failure message
+		t.Fatalf("another install ran after a transient failure: %q", log)
+	}
+}
+
 // When every install fails, the error is the first install's: that is the
 // OpenCode the user runs, and its error is the one they can act on.
 func TestRunOpenCodeExportToFile_AllInstallsFailReportsFirst(t *testing.T) {
 	// No t.Parallel: t.Setenv.
 	dir := t.TempDir()
-	stubOpenCode(t, `case "$1" in --version) echo 1.19.6;; *) echo "Error: first install failed" >&2; exit 1;; esac`+"\n")
+	stubOpenCode(t, `case "$1" in --version) echo 1.19.6;; *) echo "Error: first install failed: no such column: project_id" >&2; exit 1;; esac`+"\n")
 	other := writeOpenCodeStub(t, dir, "other",
 		`case "$1" in --version) echo 'opencode v2.4.3';; *) echo "Error: other install failed" >&2; exit 1;; esac`+"\n")
 	useOffPathInstalls(t, other)

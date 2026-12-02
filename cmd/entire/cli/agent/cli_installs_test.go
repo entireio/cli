@@ -111,3 +111,23 @@ func TestSummaryCLIPath(t *testing.T) {
 		t.Fatal("SummaryCLIPath found a CLI for an agent that is not summary-capable")
 	}
 }
+
+// OpenCode's off-PATH locations name the binary without an extension; on
+// Windows, LookPath finds it with a PATHEXT one.
+func TestCLIInstalls_WindowsAddsPathExt(t *testing.T) {
+	// No t.Parallel: t.Setenv.
+	if runtime.GOOS != windowsOS {
+		t.Skip("PATHEXT applies only on Windows")
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+	dir := t.TempDir()
+	installed := filepath.Join(dir, openCodeBinary+".exe")
+	if err := os.WriteFile(installed, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	UseOffPathCLIInstallsForTesting(t, openCodeBinary, filepath.Join(dir, openCodeBinary))
+	if got, want := CLIInstalls(openCodeBinary), []string{installed}; !slices.Equal(got, want) {
+		t.Fatalf("CLIInstalls = %q, want %q", got, want)
+	}
+}

@@ -174,13 +174,14 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   `IsSummaryCLIAvailable` also use). The install script adds `~/.opencode/bin`
   to PATH only in the shell's rc file, and hooks run with the OpenCode
   process's environment, which lacks it when OpenCode was not started from
-  that shell (a desktop app, a systemd or launchd service). An export that fails with anything but "session not
-  found" is retried with the machine's other installs, newest version first:
+  that shell (a desktop app, a systemd or launchd service). An export that fails with a schema error (`no such column`, `no such
+  table`) is retried with the machine's other installs, newest version first:
   every install reads the same `opencode.db`, and an OpenCode 1 left on PATH
   cannot read one an OpenCode 2 elsewhere (the desktop app, which never puts
-  its CLI on PATH) has migrated (`no such column: project_id`). A missing
-  session never falls back, so an OpenCode 2 is not run against a database
-  an OpenCode 1 user still relies on. A 2.x export (flat, typed messages) is converted to
+  its CLI on PATH) has migrated (`no such column: project_id`). Any other
+  failure (a missing session, a locked database, a crash, a timeout) never
+  falls back, so an OpenCode 2 is not run against a database an OpenCode 1
+  user still relies on. A 2.x export (flat, typed messages) is converted to
   the 1.x shape at capture (`internal/transcript/opencodev2`, shared
   with `transcript.Convert` and the live stream's `transcript.OpenCodeAdapter`),
   so every reader and stored checkpoint sees one format: tool names map back (`subagent`→`task`,

@@ -38,12 +38,14 @@ func (e *openCodeExportError) Unwrap() error { return e.cause }
 // on 2.x; see detectOpenCodeCLI) and redirects stdout to outputPath. This
 // avoids pipe/stdout capture truncation bugs in some opencode versions.
 //
-// The export runs the first of openCodeInstalls. When that fails for any
-// reason but a missing session, the machine's other installs are tried,
-// newest first: an OpenCode 1 left on PATH cannot read a database an
-// OpenCode 2 elsewhere (the desktop app's bundled CLI) has migrated, and
-// fails with a schema error rather than "session not found". The returned
-// error is the first install's.
+// The export runs the first of openCodeInstalls. When that fails with a
+// schema error (reportsSchemaMismatch), the machine's other installs are
+// tried, newest first: an OpenCode 1 left on PATH cannot read a database an
+// OpenCode 2 elsewhere (the desktop app's bundled CLI) has migrated. Any other
+// failure (a missing session, a locked database, a crash, a timeout) stays on
+// the first install: every install reads the same database, and an OpenCode 2
+// run after a transient failure would migrate one the first install, an
+// OpenCode 1, still reads. The returned error is the first install's.
 //
 // outputName is relative to root, the shared .entire root, and must be a staging
 // name, never a live transcript: `opencode export` can fail after writing a
@@ -79,7 +81,7 @@ func runOpenCodeExportToFile(ctx context.Context, root *os.Root, sessionID, outp
 		bin = installs[0]
 	}
 	stderr, runErr := exportWithInstall(ctx, file, bin, sessionID)
-	if runErr != nil && len(installs) > 1 && ctx.Err() == nil && !reportsSessionNotFound(stderr) {
+	if runErr != nil && len(installs) > 1 && ctx.Err() == nil && reportsSchemaMismatch(stderr) {
 		for _, other := range newestOpenCodeFirst(ctx, installs[1:]) {
 			if resetExportFile(file) != nil || ctx.Err() != nil {
 				break
@@ -199,6 +201,16 @@ func classifyOpenCodeExportError(ctx context.Context, err error, stderr, session
 	}
 
 	return &openCodeExportError{message: "OpenCode export could not be started.", cause: err}
+}
+
+// reportsSchemaMismatch reports whether OpenCode could not read the session
+// database's schema, as an OpenCode 1 cannot read one an OpenCode 2 has
+// migrated ("no such column: project_id"). That error shows the database is
+// already newer than the install that failed, so a newer install cannot
+// migrate a database the failed one could still read.
+func reportsSchemaMismatch(stderr string) bool {
+	lower := strings.ToLower(ansi.Strip(stderr))
+	return strings.Contains(lower, "no such column") || strings.Contains(lower, "no such table")
 }
 
 // reportsSessionNotFound reports OpenCode's missing-session line: OpenCode 1
