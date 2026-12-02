@@ -83,9 +83,9 @@ func TestParseMirrorCloneRef(t *testing.T) {
 // control plane could never match costs a shape error rather than a round trip.
 func TestParseNativeCloneRef(t *testing.T) {
 	t.Parallel()
-	// Bounds are the server's: projects 3-32 chars, repos 1-64.
+	// Bounds are the server's: projects 3-32 chars, repos 1-100.
 	maxProject := "a" + strings.Repeat("b", 30) + "c"
-	maxRepo := "a" + strings.Repeat("b", 62) + "c"
+	maxRepo := "a" + strings.Repeat("b", 98) + "c"
 	tests := []struct {
 		name        string
 		ref         string
@@ -124,6 +124,14 @@ func TestParseNativeCloneRef(t *testing.T) {
 		// ban, so these interior runs are names the server accepts: a
 		// per-segment regex would wrongly refuse them.
 		{name: "consecutive hyphens", ref: "/et/paul/dog--bark", wantProject: "paul", wantRepo: "dog--bark"},
+		// GitHub repo-name parity (entiredb #5699): '_' anywhere, a leading
+		// '.', and up to 100 characters. A repo created under these rules
+		// must be nameable by every command that takes an /et/ path.
+		{name: "underscore in repo", ref: "/et/paul/dog_bark", wantProject: "paul", wantRepo: "dog_bark"},
+		{name: "underscores at the edges", ref: "/et/paul/_dogbark_", wantProject: "paul", wantRepo: "_dogbark_"},
+		{name: "underscore-only repo", ref: "/et/paul/_", wantProject: "paul", wantRepo: "_"},
+		{name: "leading dot in repo", ref: "/et/paul/.github", wantProject: "paul", wantRepo: ".github"},
+		{name: "leading dot survives the suffix cut", ref: "/et/paul/.github.git", wantProject: "paul", wantRepo: ".github"},
 		{name: "hyphen beside a dot", ref: "/et/paul/dog-.bark", wantProject: "paul", wantRepo: "dog-.bark"},
 
 		// No forge token: not a native ref, whatever the names look like.
@@ -148,7 +156,6 @@ func TestParseNativeCloneRef(t *testing.T) {
 		{name: "empty repo", ref: "/et/paul/", wantErr: true},
 		{name: "forge token in the project position", ref: "/et/gh/foo", wantErr: true},
 		{name: "underscore in project", ref: "/et/foo_bar/dogbark", wantErr: true},
-		{name: "underscore in repo", ref: "/et/paul/dog_bark", wantErr: true},
 		{name: "space in repo", ref: "/et/paul/dog bark", wantErr: true},
 		{name: "two-char project cannot exist server-side", ref: "/et/ab/dogbark", wantErr: true},
 		{name: "over-long project", ref: "/et/" + maxProject + "d/dogbark", wantErr: true},
@@ -157,13 +164,14 @@ func TestParseNativeCloneRef(t *testing.T) {
 		{name: "trailing hyphen in project", ref: "/et/paul-/dogbark", wantErr: true},
 		{name: "leading hyphen in repo", ref: "/et/paul/-dogbark", wantErr: true},
 		{name: "trailing hyphen in repo", ref: "/et/paul/dogbark-", wantErr: true},
-		{name: "leading dot in repo", ref: "/et/paul/.dogbark", wantErr: true},
 		{name: "trailing dot in repo", ref: "/et/paul/dogbark.", wantErr: true},
+		{name: "dot-only single-char repo", ref: "/et/paul/.", wantErr: true},
+		{name: "hyphen-only repo", ref: "/et/paul/-", wantErr: true},
 		{name: "consecutive dots in repo", ref: "/et/paul/dog..bark", wantErr: true},
 		{name: "dot-only repo", ref: "/et/paul/..", wantErr: true},
 		{name: "git suffix alone leaves no name", ref: "/et/paul/.git", wantErr: true},
 		// The trim can manufacture a dot-only name here too; nativeRepoRe's
-		// leading-dot rule is what refuses it.
+		// trailing-dot rule is what refuses it.
 		{name: "dot-only once the suffix is dropped", ref: "/et/paul/..git", wantErr: true},
 	}
 	for _, tt := range tests {
@@ -351,10 +359,12 @@ func TestBareRefSuggestions(t *testing.T) {
 	}{
 		{name: "legal on both", ref: "paul/dogbark", want: []string{"/et/paul/dogbark", "/gh/paul/dogbark"}},
 		{name: "leading slash", ref: "/paul/dogbark", want: []string{"/et/paul/dogbark", "/gh/paul/dogbark"}},
+		// Repo names take GitHub's '_' and leading '.', so these read both ways.
+		{name: "underscore is legal on both", ref: "paul/dog_bark", want: []string{"/et/paul/dog_bark", "/gh/paul/dog_bark"}},
+		{name: "leading dot is legal on both", ref: "paul/.foo", want: []string{"/et/paul/.foo", "/gh/paul/.foo"}},
 		// Each of these is a legal GitHub name and an illegal native one, so
 		// only the mirror reading is possible.
-		{name: "underscore is GitHub-only", ref: "paul/dog_bark", want: []string{"/gh/paul/dog_bark"}},
-		{name: "leading dot is GitHub-only", ref: "paul/.foo", want: []string{"/gh/paul/.foo"}},
+		{name: "trailing dot is GitHub-only", ref: "paul/foo.", want: []string{"/gh/paul/foo."}},
 		{name: "two-char project is GitHub-only", ref: "ab/dogbark", want: []string{"/gh/ab/dogbark"}},
 		// Neither grammar can take these, so there is nothing to suggest.
 		{name: "dot-only repo", ref: "paul/..", want: nil},
@@ -391,7 +401,7 @@ func TestInvalidCloneRefError(t *testing.T) {
 		{name: "dot-only repo keeps mirror reason", ref: "/gh/foo/..", want: "repo cannot be dot-only", dontWant: cloneRefShapes},
 		{name: "missing repo keeps mirror reason", ref: "gh/foo", want: "expected gh/<owner>/<repo>", dontWant: cloneRefShapes},
 		{name: "bad project keeps native reason", ref: "/et/foo_bar/dogbark", want: `project "foo_bar" is not a name the server accepts`, dontWant: cloneRefShapes},
-		{name: "bad repo keeps native reason", ref: "/et/paul/dog_bark", want: `repo "dog_bark" is not a name the server accepts`, dontWant: cloneRefShapes},
+		{name: "bad repo keeps native reason", ref: "/et/paul/dog bark", want: `repo "dog bark" is not a name the server accepts`, dontWant: cloneRefShapes},
 		{name: "dot-only native repo keeps native reason", ref: "/et/paul/..", want: "no consecutive dots", dontWant: cloneRefShapes},
 		{name: "empty native repo keeps native reason", ref: "/et/paul/", want: `repo "" is not a name the server accepts`, dontWant: cloneRefShapes},
 		{name: "truncated et ref names the missing segment", ref: "/et/paul", want: "expected /et/<project>/<repo> (2 names after the et token, got 1)", dontWant: cloneRefShapes},
@@ -399,7 +409,7 @@ func TestInvalidCloneRefError(t *testing.T) {
 		// A bare pair declared no forge, so neither parser's reason describes
 		// anything the user did; it gets the readings that would parse instead.
 		{name: "bare pair is offered both forges", ref: "paul/dogbark", want: "did you mean /et/paul/dogbark or /gh/paul/dogbark?", dontWant: cloneRefShapes},
-		{name: "bare pair legal on one forge is offered that one", ref: "paul/.foo", want: "did you mean /gh/paul/.foo?", dontWant: "is not a name the server accepts"},
+		{name: "bare pair legal on one forge is offered that one", ref: "paul/foo.", want: "did you mean /gh/paul/foo.?", dontWant: "is not a name the server accepts"},
 		{name: "host-qualified pair points at /gh/", ref: "github.com/acme/app", want: "pass GitHub mirrors as /gh/acme/app"},
 		{name: "unsuggestable bare pair lists all shapes", ref: "paul/dog bark", want: cloneRefShapes},
 		{name: "unknown shape lists all shapes", ref: "/gl/foo/bar", want: cloneRefShapes, dontWant: "expected gh/"},
