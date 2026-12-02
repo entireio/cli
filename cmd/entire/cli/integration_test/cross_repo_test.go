@@ -296,6 +296,11 @@ func TestCrossRepo_UnrelatedRepoSessionDoesNotBlock(t *testing.T) {
 	if meta.CrossRepo == nil || meta.SessionID != x.sess.ID {
 		t.Fatalf("checkpoint %s: session %q, marker %+v; want a marker of %q", cpID, meta.SessionID, meta.CrossRepo, x.sess.ID)
 	}
+	// HEAD moved under B's own session, so its base follows it.
+	after, err := x.b.GetSessionState(other.ID)
+	if err != nil || after == nil || after.BaseCommit != sha {
+		t.Fatalf("B's session base after the linked commit = %+v, %v; want %s", after, err, sha)
+	}
 }
 
 // A marker has no transcript, so JSON export must still succeed and carry

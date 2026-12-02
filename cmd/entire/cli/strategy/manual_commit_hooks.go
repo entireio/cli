@@ -1565,6 +1565,9 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// for an existing target the session that owns it (ownsPreexistingTarget).
 	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID]) {
 		findSessionsSpan.End()
+		// B's own active sessions did not make this commit, but HEAD moved
+		// under them; keep their BaseCommit in step as the no-trailer path does.
+		s.postCommitUpdateBaseCommitOnly(ctx, head)
 		return nil
 	}
 	ctx = withLinkedSessions(ctx, linkedByStamp[checkpointID])
