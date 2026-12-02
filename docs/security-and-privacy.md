@@ -562,8 +562,12 @@ decides once for the clone from its local refs, with no network access: the
 legacy `entire/checkpoints/v1` branch if the clone has it locally or as a
 remote-tracking ref, `git-refs` otherwise. The answer is recorded in the git
 common directory (`entire-checkpoint-backend.json`), reused by every worktree,
-and never changed afterwards on its own; an explicit setting is how a user pins
-where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
+and never changed afterwards on its own. Only refs already fetched count, so a
+fresh clone that has not fetched `entire/checkpoints/v1` yet is recorded as
+`git-refs` (intended; a team on the legacy branch pins it in
+`.entire/settings.json`). If the ref lookup fails, the write uses `git-refs`,
+records nothing, and decides again next time; it never creates the v1 branch
+on a guess. An explicit setting is how a user pins where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
 `preferences.checkpoints` in the user settings file, which outranks the
 per-clone decision in a repository with no settings file (and is then recorded
 as that decision); without the flag an existing preference is kept and none

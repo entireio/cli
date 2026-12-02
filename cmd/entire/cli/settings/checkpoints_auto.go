@@ -45,6 +45,10 @@ const (
 	// CheckpointsSourceAutoUndecided is git-refs because this clone has no
 	// legacy branch, not yet recorded.
 	CheckpointsSourceAutoUndecided CheckpointsSource = "auto-undecided"
+	// CheckpointsSourceAutoUnresolved is git-refs because the legacy-branch
+	// lookup failed. Nothing is recorded, so the next write decides again, and
+	// the v1 branch is never created on a guess.
+	CheckpointsSourceAutoUnresolved CheckpointsSource = "auto-unresolved"
 	// CheckpointsSourceDefault is the legacy git-branch fallback: a repository
 	// with its own settings file and no checkpoints block, or no repository.
 	CheckpointsSourceDefault CheckpointsSource = "default"
@@ -69,12 +73,16 @@ type checkpointBackendDecision struct {
 }
 
 // autoBackendCache memoizes the auto answer per git common directory for the
-// process lifetime: LoadCheckpointsConfig runs several times per hook, and the
-// undecided answer costs a git subprocess. RecordCheckpointBackendDecision
-// replaces an entry, so a decision made mid-process is seen at once.
+// process lifetime: LoadCheckpointsConfig runs several times per hook (and on
+// every checkpoint ID mint), and the undecided answer costs a git subprocess.
+// commonDirCache and recordedCache do the same for the common-dir lookup (a
+// git subprocess) and the recorded decision file ("" = none recorded).
+// Recording a decision replaces the entries, so it is seen at once.
 var (
 	autoBackendMu    sync.Mutex
 	autoBackendCache = map[string]autoBackendAnswer{}
+	commonDirCache   = map[string]string{}
+	recordedCache    = map[string]string{}
 )
 
 type autoBackendAnswer struct {
@@ -88,6 +96,44 @@ func ClearCheckpointBackendCache() {
 	autoBackendMu.Lock()
 	defer autoBackendMu.Unlock()
 	clear(autoBackendCache)
+	clear(commonDirCache)
+	clear(recordedCache)
+}
+
+// cachedCommonDir is gitdir.CommonDirForWorktree memoized per worktree root.
+// gitdir.CommonDir caches by cwd only, and these lookups are keyed by the
+// settings file's worktree.
+func cachedCommonDir(ctx context.Context, worktreeRoot string) (string, error) {
+	autoBackendMu.Lock()
+	dir, ok := commonDirCache[worktreeRoot]
+	autoBackendMu.Unlock()
+	if ok {
+		return dir, nil
+	}
+	dir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	if err != nil {
+		return "", err //nolint:wrapcheck // gitdir names the failure
+	}
+	autoBackendMu.Lock()
+	commonDirCache[worktreeRoot] = dir
+	autoBackendMu.Unlock()
+	return dir, nil
+}
+
+// cachedRecordedDecision is readCheckpointBackendDecision memoized per common
+// dir, including "none recorded".
+func cachedRecordedDecision(ctx context.Context, commonDir string) string {
+	autoBackendMu.Lock()
+	recorded, ok := recordedCache[commonDir]
+	autoBackendMu.Unlock()
+	if ok {
+		return recorded
+	}
+	recorded = readCheckpointBackendDecision(ctx, commonDir)
+	autoBackendMu.Lock()
+	recordedCache[commonDir] = recorded
+	autoBackendMu.Unlock()
+	return recorded
 }
 
 // autoCheckpointBackend is the backend for a repository with no backend
@@ -95,10 +141,15 @@ func ClearCheckpointBackendCache() {
 // this clone already has the v1 branch (locally or as a remote-tracking ref),
 // else git-refs, undecided. Local refs only, never the network; the write-time
 // decision records the same answer (see strategy.EnsureCheckpointBackendDecided).
+//
+// Only refs already fetched count: a fresh clone that has not fetched
+// entire/checkpoints/v1 yet is decided (and recorded) as git-refs. That is
+// intended: the decision never touches the network, and a team on the legacy
+// branch pins it with a checkpoints block in .entire/settings.json.
 func autoCheckpointBackend(ctx context.Context, worktreeRoot string) (autoBackendAnswer, error) {
-	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	commonDir, err := cachedCommonDir(ctx, worktreeRoot)
 	if err != nil {
-		return autoBackendAnswer{}, err //nolint:wrapcheck // gitdir names the failure
+		return autoBackendAnswer{}, err
 	}
 	autoBackendMu.Lock()
 	cached, ok := autoBackendCache[commonDir]
@@ -108,7 +159,7 @@ func autoCheckpointBackend(ctx context.Context, worktreeRoot string) (autoBacken
 	}
 
 	answer := autoBackendAnswer{primary: autoBackendGitRefs, source: CheckpointsSourceAutoUndecided}
-	if recorded := readCheckpointBackendDecision(ctx, commonDir); recorded != "" {
+	if recorded := cachedRecordedDecision(ctx, commonDir); recorded != "" {
 		answer = autoBackendAnswer{primary: recorded, source: CheckpointsSourceAuto}
 	} else if hasV1, refErr := LocalV1BranchExists(ctx, worktreeRoot); refErr != nil {
 		return autoBackendAnswer{}, refErr
@@ -149,30 +200,18 @@ func readCheckpointBackendDecision(ctx context.Context, commonDir string) string
 	}
 }
 
-// RecordedCheckpointBackend is recordedCheckpointBackend for callers outside
-// settings.
-func RecordedCheckpointBackend(ctx context.Context, worktreeRoot string) string {
-	return recordedCheckpointBackend(ctx, worktreeRoot)
-}
-
-// recordedCheckpointBackend is the decision recorded for the clone at
+// RecordedCheckpointBackend is the decision recorded for the clone at
 // worktreeRoot, or "" when there is none or it cannot be read. Unlike
 // autoCheckpointBackend it never decides.
-func recordedCheckpointBackend(ctx context.Context, worktreeRoot string) string {
+func RecordedCheckpointBackend(ctx context.Context, worktreeRoot string) string {
 	if worktreeRoot == "" {
 		return ""
 	}
-	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	commonDir, err := cachedCommonDir(ctx, worktreeRoot)
 	if err != nil {
 		return ""
 	}
-	autoBackendMu.Lock()
-	cached, ok := autoBackendCache[commonDir]
-	autoBackendMu.Unlock()
-	if ok && cached.source == CheckpointsSourceAuto {
-		return cached.primary
-	}
-	return readCheckpointBackendDecision(ctx, commonDir)
+	return cachedRecordedDecision(ctx, commonDir)
 }
 
 // RecordCheckpointBackendDecision records the decision for the clone at
@@ -227,7 +266,7 @@ func backendDecisionPrimary(useV1Branch bool) string {
 }
 
 func openBackendDecision(ctx context.Context, worktreeRoot, primary string) (string, *os.Root, []byte, error) {
-	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	commonDir, err := cachedCommonDir(ctx, worktreeRoot)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("resolve git common dir: %w", err)
 	}
@@ -245,6 +284,7 @@ func openBackendDecision(ctx context.Context, worktreeRoot, primary string) (str
 func cacheBackendDecision(commonDir, primary string) {
 	autoBackendMu.Lock()
 	autoBackendCache[commonDir] = autoBackendAnswer{primary: primary, source: CheckpointsSourceAuto}
+	recordedCache[commonDir] = primary
 	autoBackendMu.Unlock()
 }
 
@@ -269,17 +309,4 @@ func LocalV1BranchExists(ctx context.Context, worktreeRoot string) (bool, error)
 		return false, fmt.Errorf("list checkpoint branch refs: %w", err)
 	}
 	return strings.TrimSpace(string(out)) != "", nil
-}
-
-// settingsFilesAbsent reports whether neither settings file exists. A
-// repository with a settings file but no checkpoints block was set up by an
-// older CLI whose default was the legacy branch, and keeps it unless this
-// clone already recorded a decision.
-func settingsFilesAbsent(base, local string) bool {
-	for _, p := range []string{base, local} {
-		if _, err := readConfined(p); err == nil || !errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
-	}
-	return true
 }

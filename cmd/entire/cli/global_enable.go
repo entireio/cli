@@ -101,14 +101,14 @@ func writeGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType 
 		if err != nil {
 			return err //nolint:wrapcheck // settings names the file and the reason
 		}
-		fmt.Fprintf(w, "Checkpoint backend for repositories whose settings choose none: %s (preferences.checkpoints in %s).\n", backendType, path)
+		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (preferences.checkpoints in %s).\n", backendType, path)
 		return nil
 	}
 	if existing := settings.UserCheckpointBackend(ctx); existing != "" {
-		fmt.Fprintf(w, "Checkpoint backend for repositories whose settings choose none: %s (your existing preference).\n", existing)
+		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (your existing preference).\n", existing)
 		return nil
 	}
-	fmt.Fprintln(w, "Repositories whose settings choose no checkpoint backend keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
+	fmt.Fprintln(w, "Repositories with no .entire settings file keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
 	return nil
 }
 

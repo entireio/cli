@@ -254,3 +254,36 @@ func TestClaimCheckpointBackendDecision_ConcurrentCallersAgree(t *testing.T) {
 	ClearCheckpointBackendCache()
 	assert.Equal(t, results[0], RecordedCheckpointBackend(t.Context(), root))
 }
+
+// A failed legacy-branch lookup must not fall back to the legacy branch (which
+// would create entire/checkpoints/v1) and must not be recorded or cached, so
+// the next call decides again.
+func TestLoadCheckpointsConfig_RefLookupFailureUsesRefsUndecided(t *testing.T) {
+	root := newCheckpointBackendRepo(t)
+	packed := filepath.Join(root, ".git", "packed-refs")
+	require.NoError(t, os.WriteFile(packed, []byte("garbage\n"), 0o644))
+
+	cfg, source, err := LoadCheckpointsConfigWithSource(WithWorktreeRoot(t.Context(), root))
+	require.NoError(t, err)
+	assert.Equal(t, CheckpointsSourceAutoUnresolved, source)
+	require.NotNil(t, cfg)
+	assert.Equal(t, "git-refs", cfg.Primary.Type)
+	assert.Empty(t, RecordedCheckpointBackend(t.Context(), root))
+
+	require.NoError(t, os.Remove(packed))
+	_, source, err = LoadCheckpointsConfigWithSource(WithWorktreeRoot(t.Context(), root))
+	require.NoError(t, err)
+	assert.Equal(t, CheckpointsSourceAutoUndecided, source)
+}
+
+// The recorded decision is read once per process: a checkpoint ID mint must
+// not re-read the decision file.
+func TestRecordedCheckpointBackend_Memoized(t *testing.T) {
+	root := newCheckpointBackendRepo(t)
+	require.NoError(t, RecordCheckpointBackendDecision(t.Context(), root, false))
+	ClearCheckpointBackendCache()
+	assert.Equal(t, "git-refs", RecordedCheckpointBackend(t.Context(), root))
+
+	require.NoError(t, os.Remove(filepath.Join(root, ".git", checkpointBackendDecisionFile)))
+	assert.Equal(t, "git-refs", RecordedCheckpointBackend(t.Context(), root))
+}

@@ -984,9 +984,9 @@ sets global_enable in your Entire user settings and adds Entire's hooks to the
 user-level config of Claude Code, Codex, Pi and OpenCode. It asks you to agree
 first (--yes agrees and prints what was agreed to) and does not set up the
 current repository. --checkpoint-backend with --global sets your default
-backend for repositories whose settings choose none; without it, such a
-repository keeps the legacy branch if it already has one and uses refs
-otherwise.`,
+backend for repositories with no .entire settings file (those Entire is on in
+only through global enable); without it, such a repository keeps the legacy
+branch if it already has one and uses refs otherwise.`,
 		Annotations: map[string]string{skipGlobalEnableHooksAnnotation: skipGlobalEnableHooksEnabled},
 		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, func(cmd *cobra.Command, _ []string) (runErr error) {
 			ctx := cmd.Context()

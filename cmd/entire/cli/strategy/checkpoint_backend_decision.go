@@ -18,7 +18,9 @@ import (
 // the ID format and the store agree.
 //
 // The answer comes from local refs only: the legacy branch when this clone has
-// the v1 branch locally or as a remote-tracking ref, git-refs otherwise. It is
+// the v1 branch locally or as a remote-tracking ref, git-refs otherwise (so a
+// fresh clone that has not fetched entire/checkpoints/v1 records git-refs, by
+// design). When the ref lookup fails nothing is recorded. It is
 // recorded in the git common directory and never changed afterwards; an
 // explicit setting is how a user pins the backend instead.
 func EnsureCheckpointBackendDecided(ctx context.Context) {
@@ -36,8 +38,9 @@ func EnsureCheckpointBackendDecided(ctx context.Context) {
 	case settings.CheckpointsSourceAutoUndecided:
 		claimCheckpointBackend(ctx, false)
 	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
-		settings.CheckpointsSourceAuto, settings.CheckpointsSourceDefault:
-		// Configured, already decided, or not a repository the auto decision covers.
+		settings.CheckpointsSourceAuto, settings.CheckpointsSourceAutoUnresolved, settings.CheckpointsSourceDefault:
+		// Configured, already decided, not a repository the auto decision
+		// covers, or the ref lookup failed (decide again next time).
 	}
 }
 

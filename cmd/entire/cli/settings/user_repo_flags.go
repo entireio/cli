@@ -160,7 +160,7 @@ func UserReposEntryEnables(ctx context.Context, worktreeRoot string) bool {
 
 // SetUserCheckpointBackend writes `preferences.checkpoints` in the user
 // settings file, selecting backendType as the primary for every repository
-// whose own settings choose none. The rest of the preferences block is kept as
+// with no .entire settings file. The rest of the preferences block is kept as
 // written. It returns the file's path.
 func SetUserCheckpointBackend(ctx context.Context, backendType string) (string, error) {
 	cfg := CheckpointsConfig{Primary: BackendConfig{Type: backendType}}

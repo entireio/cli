@@ -123,3 +123,15 @@ func TestEnsureCheckpointBackendDecided_RecordsTheUserPreference(t *testing.T) {
 	assert.Equal(t, "git-refs", typ)
 	assert.Equal(t, settings.CheckpointsSourceAuto, source)
 }
+
+// A failed legacy-branch lookup records nothing: the write uses git-refs and
+// the next one decides again.
+func TestEnsureCheckpointBackendDecided_RefLookupFailureRecordsNothing(t *testing.T) {
+	root := newUndecidedBackendRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "packed-refs"), []byte("garbage\n"), 0o644))
+	EnsureCheckpointBackendDecided(t.Context())
+	typ, source := backendSource(t)
+	assert.Equal(t, "git-refs", typ)
+	assert.Equal(t, settings.CheckpointsSourceAutoUnresolved, source)
+	assert.Empty(t, settings.RecordedCheckpointBackend(t.Context(), root))
+}

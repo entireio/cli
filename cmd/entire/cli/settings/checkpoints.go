@@ -106,12 +106,15 @@ func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, C
 	// settings; fall back to base only when local has none. We extract the raw
 	// blocks fail-soft, then decode/validate just the one that wins — so a
 	// malformed block in the overridden file never blocks the file that wins.
-	raw, src, source := rawCheckpointsBlock(ctx, local), local, CheckpointsSourceLocal
+	raw, localExists := rawCheckpointsBlock(ctx, local)
+	src, source := local, CheckpointsSourceLocal
 	if raw == nil {
-		raw, src, source = rawCheckpointsBlock(ctx, base), base, CheckpointsSourceProject
-	}
-	if raw == nil {
-		return checkpointsConfigBelowFiles(ctx, base, local)
+		var baseExists bool
+		raw, baseExists = rawCheckpointsBlock(ctx, base)
+		src, source = base, CheckpointsSourceProject
+		if raw == nil {
+			return checkpointsConfigBelowFiles(ctx, base, localExists || baseExists)
+		}
 	}
 
 	var cfg CheckpointsConfig
@@ -145,10 +148,13 @@ func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, C
 //
 // Every layer fails soft to the legacy default, like the file layers: backend
 // selection must never block checkpoint construction.
-func checkpointsConfigBelowFiles(ctx context.Context, base, local string) (*CheckpointsConfig, CheckpointsSource, error) {
+//
+// A settings file counts as present when it exists, even unreadable or
+// malformed: such a repository was set up by an older CLI.
+func checkpointsConfigBelowFiles(ctx context.Context, base string, settingsFilePresent bool) (*CheckpointsConfig, CheckpointsSource, error) {
 	root := worktreeRootOfSettingsFile(base)
-	if !settingsFilesAbsent(base, local) {
-		if recorded := recordedCheckpointBackend(ctx, root); recorded != "" {
+	if settingsFilePresent {
+		if recorded := RecordedCheckpointBackend(ctx, root); recorded != "" {
 			return &CheckpointsConfig{Primary: BackendConfig{Type: recorded}}, CheckpointsSourceAuto, nil
 		}
 		return nil, CheckpointsSourceDefault, nil
@@ -166,19 +172,23 @@ func checkpointsConfigBelowFiles(ctx context.Context, base, local string) (*Chec
 	}
 	answer, err := autoCheckpointBackend(ctx, root)
 	if err != nil {
-		logging.Debug(ctx, "auto checkpoint backend unresolved; using the default",
+		// Never fall back to the legacy branch on a failed lookup: that would
+		// create entire/checkpoints/v1 in a repository that may not want it.
+		// Nothing is recorded, so the next write decides again.
+		logging.Debug(ctx, "auto checkpoint backend unresolved; using git-refs for now",
 			slog.String("error", err.Error()))
-		return nil, CheckpointsSourceDefault, nil
+		return &CheckpointsConfig{Primary: BackendConfig{Type: autoBackendGitRefs}}, CheckpointsSourceAutoUnresolved, nil
 	}
 	return &CheckpointsConfig{Primary: BackendConfig{Type: answer.primary}}, answer.source, nil
 }
 
 // rawCheckpointsBlock returns the raw "checkpoints" JSON block from filePath, or
 // nil when the file is absent/unreadable, has a whole-file syntax error, or has
-// no checkpoints block. It never errors: unrelated breakage in a settings file
+// no checkpoints block, and whether the file exists (anything but ENOENT
+// counts as existing). It never errors: unrelated breakage in a settings file
 // must not block checkpoint construction (the strict Load path surfaces it for
 // normal commands).
-func rawCheckpointsBlock(ctx context.Context, filePath string) json.RawMessage {
+func rawCheckpointsBlock(ctx context.Context, filePath string) (json.RawMessage, bool) {
 	data, err := readConfined(filePath)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -188,19 +198,20 @@ func rawCheckpointsBlock(ctx context.Context, filePath string) json.RawMessage {
 			// newly failing resume/explain/hooks.
 			logging.Debug(ctx, "checkpoints config unreadable; defaulting to git backend",
 				slog.String("path", filePath), slog.String("error", err.Error()))
+			return nil, true
 		}
-		return nil
+		return nil, false
 	}
 
 	var env checkpointsEnvelope
 	if err := json.Unmarshal(data, &env); err != nil {
 		// Whole-file parse failure is unrelated breakage; stay fail-soft.
-		return nil
+		return nil, true
 	}
 	if len(env.Checkpoints) == 0 {
-		return nil
+		return nil, true
 	}
-	return env.Checkpoints
+	return env.Checkpoints, true
 }
 
 // checkpointsConfigFromEnv builds a CheckpointsConfig from the environment when
