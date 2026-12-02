@@ -178,6 +178,7 @@ func TestCrossRepo_AgentCommitLinksAndLeavesHomeUntouched(t *testing.T) {
 	if out := x.b.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "log is in a") {
 		t.Errorf("explain does not name the home repository:\n%s", out)
 	}
+	assertMarkerJSONExport(t, x.b, cpID, sha, x.sess.ID)
 	if after := treeDigest(t, x.a.RepoDir); after != before {
 		t.Error("committing in B changed the home repository")
 	}
@@ -245,5 +246,39 @@ func TestCrossRepo_InRepoSessionWins(t *testing.T) {
 	meta := readSessionMetadata(t, x.b, cpID)
 	if meta.CrossRepo != nil || meta.SessionID != own.ID {
 		t.Fatalf("checkpoint %s: session %q, marker %+v; want B's own session %q and no marker", cpID, meta.SessionID, meta.CrossRepo, own.ID)
+	}
+}
+
+// A marker has no transcript, so JSON export must still succeed and carry
+// the cross-repository link.
+func assertMarkerJSONExport(t *testing.T, env *TestEnv, cpID, sha, sessionID string) {
+	t.Helper()
+	out, err := env.RunCLIWithError("checkpoint", "explain", cpID, "--json")
+	if err != nil {
+		t.Fatalf("explain --json of marker %s failed: %v\n%s", cpID, err, out)
+	}
+	start := strings.Index(out, "{")
+	if start < 0 {
+		t.Fatalf("explain --json printed no JSON:\n%s", out)
+	}
+	var export struct {
+		CheckpointID string `json:"checkpoint_id"`
+		Sessions     []struct {
+			SessionID string `json:"session_id"`
+			CrossRepo *struct {
+				CommitSHA string `json:"commit_sha"`
+				HomeRepo  string `json:"home_repo"`
+			} `json:"cross_repo"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal([]byte(out[start:]), &export); err != nil {
+		t.Fatalf("explain --json output is not JSON: %v\n%s", err, out)
+	}
+	if export.CheckpointID != cpID || len(export.Sessions) != 1 {
+		t.Fatalf("export: checkpoint %q, %d sessions\n%s", export.CheckpointID, len(export.Sessions), out)
+	}
+	s := export.Sessions[0]
+	if s.SessionID != sessionID || s.CrossRepo == nil || s.CrossRepo.CommitSHA != sha || s.CrossRepo.HomeRepo != "a" {
+		t.Errorf("export session does not carry the marker:\n%s", out)
 	}
 }
