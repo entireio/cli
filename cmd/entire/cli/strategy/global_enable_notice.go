@@ -19,6 +19,11 @@ import (
 // rather than once per worktree.
 const globalEnablePushNoticeName = "entire-global-enable-push-notice"
 
+// trackedHooksNoticeName marks, like globalEnablePushNoticeName, that this
+// clone has shown the notice that global enable left its git hooks
+// uninstalled in a tracked hooks folder.
+const trackedHooksNoticeName = "entire-global-enable-tracked-hooks-notice"
+
 // noticeGlobalEnablePush tells the developer, the first time a push from this
 // clone is about to upload session checkpoints from a repository on only
 // through global enable, where they are going and how to stop it. Callers
@@ -35,20 +40,31 @@ func noticeGlobalEnablePush(ctx context.Context, ps pushSettings) {
 	logging.Info(ctx, "global enable: first checkpoint push from this clone")
 }
 
-// claimGlobalEnablePushNotice creates the marker, reporting whether this call
-// created it. A marker it cannot create for any reason but "already there"
-// still lets the notice print: repeating it is better than never showing it.
 func claimGlobalEnablePushNotice(ctx context.Context) bool {
+	return claimOnceNotice(ctx, globalEnablePushNoticeName)
+}
+
+// ClaimTrackedHooksNotice reports whether this clone has not yet shown the
+// tracked-hooks-folder notice, and marks it shown.
+func ClaimTrackedHooksNotice(ctx context.Context) bool {
+	return claimOnceNotice(ctx, trackedHooksNoticeName)
+}
+
+// claimOnceNotice creates the named marker in the git common dir, reporting
+// whether this call created it. A marker it cannot create for any reason but
+// "already there" still lets the notice print: repeating it is better than
+// never showing it.
+func claimOnceNotice(ctx context.Context, name string) bool {
 	root, err := gitdir.Open(ctx)
 	if err != nil {
-		logging.Debug(ctx, "global enable: cannot open git dir for the push notice marker",
-			slog.String("error", err.Error()))
+		logging.Debug(ctx, "global enable: cannot open git dir for a notice marker",
+			slog.String("marker", name), slog.String("error", err.Error()))
 		return true
 	}
-	claimed, err := osroot.ClaimOnceMarker(root, globalEnablePushNoticeName, "")
+	claimed, err := osroot.ClaimOnceMarker(root, name, "")
 	if err != nil {
-		logging.Debug(ctx, "global enable: cannot create the push notice marker",
-			slog.String("error", err.Error()))
+		logging.Debug(ctx, "global enable: cannot create a notice marker",
+			slog.String("marker", name), slog.String("error", err.Error()))
 		return true
 	}
 	return claimed
