@@ -170,6 +170,20 @@ are cleared until Codex verifies the rollout again. A cleared task falls back to
 the Claude-layout lookup (`agent-<id>.jsonl`) and, for Codex, the verified
 inventory; a cleared Droid Worker transcript is not recovered.
 
+#### Turn anchors
+
+At every turn start, agents that store injected context in their transcript (`agent.TurnAnchorInjector`: Claude Code, Codex, Pi) receive a one-line anchor in the model context. Its purpose is to let a later reader of the agent's own session log find where each turn starts and join it to checkpoints, which record the same `turn_id`:
+
+```
+<entire-anchor v="1" session="claude-code:6f1d0c2e-9b7a-4c1e-8d2f-0a1b2c3d4e5f" turn="a1b2c3d4e5f6"/>
+```
+
+`session` is `<agent name>:<agent session ID>`, built from the hook that fired: `ag.Name()` and the session ID from its payload. Session state is keyed by the agent session ID alone; the agent name only keeps sessions of different agents apart for a reader of the anchor, and nothing looks state up by the combined value. `turn` is the `TurnID` session state saved for the turn that is starting; `InitializeSession` reports it from the saved state, so a turn start that saved nothing (state write failed, source session adopted away) sends no anchor rather than the previous turn's ID. The attributes are in a fixed order and their values are limited to ASCII letters, digits, `.`, `_` and `-` (plus the one `:` in `session`), so a parser can match the line exactly with no unescaping; values outside that set produce no anchor. `v` changes only for a change a v1 parser would misread, and parsers must keep accepting every version, because old anchors stay in stored logs.
+
+The anchor goes out on every turn of every session, including review and investigate sessions, which skip Entire's pointer text. A hook writes one payload, so on a turn that also carries the pointer text the anchor is its first line, followed by a blank line and the pointer. It is skipped when the session belongs to another agent than the one whose hook fired (a forwarded hook, such as Cursor running Claude Code's hooks). That check knows the owner only once session state records it: a forwarded Claude Code hook that fires first on a new Cursor session with no transcript path labels that turn `claude-code:<cursor session id>` until Cursor's own hook corrects the owner. It does no harm, because Cursor's log is never read for anchors. Injection is best-effort and never fails the hook.
+
+Where the anchor lands: Claude Code stores it as an `attachment` of type `hook_additional_context`, Codex as a developer message, Pi as a `custom_message` of type `entire-context`. Only the agent's own transcript holds it reliably: Claude Code's `TranscriptSanitizer` blanks `hook_additional_context` content in every stored copy (`.entire/metadata/<session>/full.jsonl`, checkpoints), and the root `transcript` module's compaction drops attachment entries and Codex developer messages. Nothing reads anchors yet.
+
 #### Commit-to-session linking
 
 The commit hooks (prepare-commit-msg / post-commit) resolve which sessions a
