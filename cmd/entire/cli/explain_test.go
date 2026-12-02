@@ -6131,3 +6131,25 @@ func TestTimeoutDiagnostic_NonStreamingWithOutput(t *testing.T) {
 }
 
 const lessRawControlEnv = "LESS=-R"
+
+// A cross-repository marker comes from checkpoint metadata a remote can
+// supply: it must name the commit, session and home, without carrying
+// terminal escape sequences into explain output.
+func TestFormatCrossRepoLine(t *testing.T) {
+	t.Parallel()
+	if got := formatCrossRepoLine(checkpoint.Metadata{}); got != "" {
+		t.Errorf("no marker: got %q, want empty", got)
+	}
+	const esc = "\x1b]0;pwned\x07"
+	got := formatCrossRepoLine(checkpoint.Metadata{CrossRepo: &checkpoint.CrossRepoMarker{
+		CommitSHA: "abc" + esc, HomeRepo: "acme/home" + esc, SessionID: "sess-1" + esc,
+	}})
+	if strings.ContainsRune(got, '\x1b') || strings.ContainsRune(got, '\x07') {
+		t.Fatalf("escape sequence in output: %q", got)
+	}
+	for _, want := range []string{"abc", "acme/home", "sess-1"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not name %q", got, want)
+		}
+	}
+}

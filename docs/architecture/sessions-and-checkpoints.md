@@ -483,6 +483,38 @@ sessions with nothing pending (`State.HasPendingWork`) are left to `entire docto
 purge bounds the sweep's window: a zombie that stays unfixed past 7 days is
 removed by the purge, not the sweep. See `cmd/entire/cli/session_sweep.go`.
 
+#### Commits in other repositories (global enable)
+
+With `global_enable` on, a session's agent may commit in a repository other
+than its home. That commit links to the session at commit time, through the
+other repository's own git hooks; nothing scans for it later.
+
+- **Pointer**: each turn start writes an owner-keyed pointer (session ID,
+  agent, owner identity, home worktree) under
+  `userdirs.ConfigRoot()/session-owners/`, named by a hash of the owner's
+  `proclive` identity. Pointers of exited owners are dropped at the next turn
+  start; `entire disable --global` removes them all.
+- **Gate**: the committing repository B links only when `global_enable` is on
+  and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
+  session of B claims the commit: B's own sessions keep the normal path, so a
+  commit never gets two links.
+- **Evidence**: a caller-session variable (`agent.CallerSessionEnvVars()`)
+  counts only when a pointer names that session and its owner is alive.
+  Otherwise process ancestry decides, and only when every pointer whose owner
+  is an ancestor names one session. Ambiguity (nested agents) leaves the commit
+  unlinked.
+- **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
+  checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
+  HomeRepo, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  repository A is read only (`LoadReadOnly`, common dir resolved with
+  `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
+  written. Repository names come from `publicRepoKey`: the normalized origin,
+  else the directory name, never a local path. `entire checkpoint explain`
+  shows the marker and where the session's log lives.
+- **Gap**: a repository that never had Entire's git hooks (no session there and
+  no `entire enable`) has nothing to run at commit time, so its commits are not
+  linked until it has hooks.
+
 ### Turn-End State
 
 A turn end (`SaveStep`) writes no git objects. It records the turn into session state and leaves the transcript on local disk:

@@ -1,0 +1,249 @@
+//go:build integration && (linux || darwin)
+
+package integration
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+)
+
+// Cross-repository linking: with global enable on, a session whose turn
+// started in repository A links the commits its agent makes in repository B,
+// at commit time, through B's own git hooks. The recorded session owner is the
+// test binary, an ancestor of every hook it runs, which is what an agent's own
+// commits look like. A and B share one user config directory.
+
+type crossRepo struct {
+	a, b      *TestEnv
+	configDir string
+	sess      *Session
+}
+
+func newCrossRepo(t *testing.T) *crossRepo {
+	t.Helper()
+	if _, ok := proclive.IdentityOf(os.Getpid()); !ok {
+		t.Skip("process ancestry is not supported on this platform")
+	}
+	extra, _ := userTierEnv(t, `{"global_enable": true}`)
+	x := &crossRepo{}
+	for _, kv := range extra {
+		if v, ok := strings.CutPrefix(kv, "ENTIRE_CONFIG_DIR="); ok {
+			x.configDir = v
+		}
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.a = crossRepoEnv(t, filepath.Join(root, "a"), extra)
+	x.b = crossRepoEnv(t, filepath.Join(root, "b"), extra)
+	x.sess = x.a.NewSession()
+	if err := x.a.SimulateUserPromptSubmitWithPromptAndTranscriptPath(x.sess.ID, "work in b", x.sess.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit: %v", err)
+	}
+	if len(x.pointerFiles(t)) == 0 {
+		t.Skip("turn start recorded no session owner on this platform")
+	}
+	return x
+}
+
+// crossRepoEnv creates an Entire-enabled repository with one commit at dir.
+func crossRepoEnv(t *testing.T, dir string, extra []string) *TestEnv {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := NewTestEnv(t)
+	env.RepoDir = dir
+	env.ExtraEnv = extra
+	env.InitRepo()
+	env.InitEntire()
+	env.WriteFile("README.md", "# "+filepath.Base(dir))
+	env.GitAdd("README.md")
+	env.GitCommit("Initial commit")
+	env.GitCheckoutNewBranch("feature/cross")
+	return env
+}
+
+func (x *crossRepo) pointerFiles(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(x.configDir, "session-owners", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// writePointer files a pointer for sessionID owned by owner.
+func (x *crossRepo) writePointer(t *testing.T, sessionID string, owner proclive.Identity) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"session_id": sessionID, "owner": owner, "worktree": x.a.RepoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(x.configDir, "session-owners", sessionID+"-extra.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// killOwners rewrites every pointer's owner to one proclive reports exited.
+func (x *crossRepo) killOwners(t *testing.T) {
+	t.Helper()
+	for _, file := range x.pointerFiles(t) {
+		var p map[string]any
+		data, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(data, &p) != nil {
+			t.Fatalf("read pointer %s: %v", file, err)
+		}
+		owner, ok := p["owner"].(map[string]any)
+		if !ok {
+			t.Fatalf("pointer %s has no owner", file)
+		}
+		owner["start"] = "exited-long-ago"
+		if data, err = json.Marshal(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// commitInB commits file in B as the agent and returns the commit's
+// checkpoint ID, or "" when the commit was not linked.
+func (x *crossRepo) commitInB(t *testing.T, file string) (sha, cpID string) {
+	t.Helper()
+	x.b.WriteFile(file, "committed by the agent")
+	x.b.GitCommitWithHooksAsAgent("agent commit "+file, file)
+	sha = x.b.GetHeadHash()
+	return sha, x.b.GetCheckpointIDFromCommitMessage(sha)
+}
+
+func (x *crossRepo) assertUnlinked(t *testing.T, file string) {
+	t.Helper()
+	if sha, cpID := x.commitInB(t, file); cpID != "" {
+		t.Fatalf("commit in B linked (checkpoint %s):\n%s", cpID, x.b.GetCommitMessage(sha))
+	}
+}
+
+// treeDigest hashes every file under dir, so a test can tell the home
+// repository was not written.
+func treeDigest(t *testing.T, dir string) string {
+	t.Helper()
+	h := sha256.New()
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		h.Write([]byte(path + "\x00"))
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func TestCrossRepo_AgentCommitLinksAndLeavesHomeUntouched(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	before := treeDigest(t, x.a.RepoDir)
+
+	sha, cpID := x.commitInB(t, "linked.txt")
+	if cpID == "" {
+		t.Fatalf("agent commit in B not linked:\n%s", x.b.GetCommitMessage(sha))
+	}
+	meta := readSessionMetadata(t, x.b, cpID)
+	m := meta.CrossRepo
+	if m == nil || m.CommitSHA != sha || m.SessionID != x.sess.ID || m.HomeRepo != "a" || m.Repo != "b" {
+		t.Fatalf("checkpoint %s is not a marker of %s for %s: %+v", cpID, x.sess.ID, sha, m)
+	}
+	if meta.SessionID != x.sess.ID || meta.TokenUsage != nil {
+		t.Errorf("marker metadata: session %q, tokens %+v", meta.SessionID, meta.TokenUsage)
+	}
+	if out := x.b.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "log is in a") {
+		t.Errorf("explain does not name the home repository:\n%s", out)
+	}
+	if after := treeDigest(t, x.a.RepoDir); after != before {
+		t.Error("committing in B changed the home repository")
+	}
+}
+
+func TestCrossRepo_RepositoryNotRecordedIsSkipped(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	x.b.WriteFile(".entire/settings.local.json", `{"enabled": false}`)
+	x.assertUnlinked(t, "skip.txt")
+}
+
+func TestCrossRepo_GlobalEnableOffIsSkipped(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	if err := os.WriteFile(filepath.Join(x.configDir, usersettings.FileName), []byte(`{"global_enable": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x.assertUnlinked(t, "off.txt")
+}
+
+// A caller-session variable naming a session whose owner exited is no
+// evidence, and with that owner gone ancestry finds nothing either.
+func TestCrossRepo_DeadEnvSessionIsSkipped(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	x.killOwners(t)
+	x.b.ExtraEnv = append(x.b.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+x.sess.ID)
+	x.assertUnlinked(t, "dead.txt")
+}
+
+// Two sessions whose owners are both ancestors of the commit (nested agents):
+// the commit is not guessed onto either.
+func TestCrossRepo_AmbiguousAncestryIsSkipped(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	self, ok := proclive.IdentityOf(os.Getpid())
+	if !ok {
+		t.Skip("process identity is not available")
+	}
+	parent, ok := proclive.IdentityOf(os.Getppid())
+	if !ok {
+		t.Skip("parent identity is not available")
+	}
+	x.writePointer(t, "other-self", self)
+	x.writePointer(t, "other-parent", parent)
+	x.assertUnlinked(t, "ambiguous.txt")
+}
+
+// A commit that belongs to one of B's own sessions links the normal way: no
+// marker, no second link.
+func TestCrossRepo_InRepoSessionWins(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	own := x.b.NewSession()
+	if err := x.b.SimulateUserPromptSubmitWithPromptAndTranscriptPath(own.ID, "write own.txt", own.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit in B: %v", err)
+	}
+	x.b.WriteFile("own.txt", "committed by the agent")
+	own.CreateTranscript("write own.txt", []FileChange{{Path: "own.txt", Content: "committed by the agent"}})
+	sha, cpID := x.commitInB(t, "own.txt")
+	if cpID == "" {
+		t.Fatalf("commit of B's own session not linked:\n%s", x.b.GetCommitMessage(sha))
+	}
+	meta := readSessionMetadata(t, x.b, cpID)
+	if meta.CrossRepo != nil || meta.SessionID != own.ID {
+		t.Fatalf("checkpoint %s: session %q, marker %+v; want B's own session %q and no marker", cpID, meta.SessionID, meta.CrossRepo, own.ID)
+	}
+}

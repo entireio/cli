@@ -878,10 +878,30 @@ func loadCheckpointForExplain(ctx context.Context, lookup *explainCheckpointLook
 		return nil, nil, fmt.Errorf("failed to read checkpoint %s: %w", cpID, err)
 	}
 	content, contentErr := checkpoint.ReadLatestSessionContent(ctx, store, cpID, summary)
+	if errors.Is(contentErr, checkpoint.ErrNoTranscript) {
+		// A cross-repository marker has no transcript: the session's log is
+		// in its home repository.
+		if marker := crossRepoMarkerContent(ctx, store, cpID, summary); marker != nil {
+			return summary, marker, nil
+		}
+	}
 	if contentErr != nil {
 		return nil, nil, fmt.Errorf("failed to read checkpoint content for %s: %w", cpID, contentErr)
 	}
 	return summary, content, nil
+}
+
+// crossRepoMarkerContent returns the latest session's metadata as content
+// when it is a cross-repository marker, else nil.
+func crossRepoMarkerContent(ctx context.Context, store checkpoint.SessionReader, cpID id.CheckpointID, summary *checkpoint.CheckpointSummary) *checkpoint.SessionContent {
+	if summary == nil || len(summary.Sessions) == 0 {
+		return nil
+	}
+	meta, err := store.ReadSessionMetadata(ctx, cpID, len(summary.Sessions)-1)
+	if err != nil || meta == nil || meta.CrossRepo == nil {
+		return nil
+	}
+	return &checkpoint.SessionContent{Metadata: *meta}
 }
 
 // prefetchCheckpointBlobs navigates to the checkpoint's local subtree(s),
@@ -1965,6 +1985,7 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	scopedPrompts := extractPromptsFromTranscript(scopedTranscript, meta.Agent)
 
 	sb.WriteString(formatCheckpointHeader(summary, meta, checkpointID, associatedCommits, author, styles))
+	sb.WriteString(formatCrossRepoLine(meta))
 	sb.WriteString(styles.horizontalRule(styles.width))
 	sb.WriteString("\n")
 
@@ -2022,6 +2043,19 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	}
 
 	return sb.String()
+}
+
+// formatCrossRepoLine describes a cross-repository marker (global enable):
+// the commit here was made by a session whose log is in another repository.
+// Every field comes from checkpoint metadata a remote can supply, so all are
+// sanitized for the terminal.
+func formatCrossRepoLine(meta checkpoint.Metadata) string {
+	m := meta.CrossRepo
+	if m == nil {
+		return ""
+	}
+	return fmt.Sprintf("Linked commit %s; session %s's log is in %s\n",
+		tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), tuiutil.SanitizeDisplayText(m.HomeRepo))
 }
 
 // appendTranscriptSection appends the appropriate transcript section to the builder
