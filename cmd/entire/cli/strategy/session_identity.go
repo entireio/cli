@@ -336,6 +336,7 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 	if !ok || !ancestry.Complete() {
 		return p
 	}
+	p.shared, p.foreign = make(map[string]bool), make(map[string]bool)
 	activeByOwner := make(map[proclive.Identity]int)
 	for _, state := range states {
 		if state.Owner != nil && state.Phase.IsActive() {
@@ -346,34 +347,35 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 		if state.Owner == nil || claimed[state.SessionID] {
 			continue
 		}
-		if ancestry.Depth(*state.Owner) >= 0 {
-			if ownerHostsUserTerminals(state.AgentType) {
-				continue
-			}
-			p.agentMade[state.SessionID] = true
-			if activeByOwner[*state.Owner] > 1 {
-				if p.shared == nil {
-					p.shared = make(map[string]bool)
-				}
-				p.shared[state.SessionID] = true
-			}
-			continue
-		}
-		if !ancestry.Excludes(*state.Owner) || proclive.Check(*state.Owner) != proclive.LivenessAlive {
-			continue
-		}
-		if p.foreign == nil {
-			p.foreign = make(map[string]bool)
-		}
-		p.foreign[state.SessionID] = true
-		logging.Debug(logging.WithComponent(ctx, "checkpoint"),
-			"commit is not from this session's agent; linking needs file overlap",
-			slog.String("session_id", state.SessionID),
-			slog.Int("owner_pid", state.Owner.PID),
-			slog.String("owner_name", state.Owner.Name),
-		)
+		p.judgeByAncestry(ctx, state, ancestry, activeByOwner[*state.Owner] > 1)
 	}
 	return p
+}
+
+// judgeByAncestry records an unclaimed session with an owner as agent-made
+// (and shared when sharedOwner) when its owner is in the commit's ancestry,
+// or foreign when a live owner is provably absent from it.
+func (p commitProvenance) judgeByAncestry(ctx context.Context, state *SessionState, ancestry proclive.Ancestry, sharedOwner bool) {
+	if ancestry.Depth(*state.Owner) >= 0 {
+		if ownerHostsUserTerminals(state.AgentType) {
+			return
+		}
+		p.agentMade[state.SessionID] = true
+		if sharedOwner {
+			p.shared[state.SessionID] = true
+		}
+		return
+	}
+	if !ancestry.Excludes(*state.Owner) || proclive.Check(*state.Owner) != proclive.LivenessAlive {
+		return
+	}
+	p.foreign[state.SessionID] = true
+	logging.Debug(logging.WithComponent(ctx, "checkpoint"),
+		"commit is not from this session's agent; linking needs file overlap",
+		slog.String("session_id", state.SessionID),
+		slog.Int("owner_pid", state.Owner.PID),
+		slog.String("owner_name", state.Owner.Name),
+	)
 }
 
 // ownerHostsUserTerminals reports whether the agent's session owner may be an

@@ -1244,7 +1244,7 @@ func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.C
 // write HEAD's reflog, so a commit with no entry is treated as ordinary.
 func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.Commit, committed map[string]struct{}) map[string]struct{} {
 	entries := headReflog(ctx)
-	if len(entries) == 0 || entries[0].newHash != commit.Hash {
+	if len(entries) == 0 || !entries[0].newHash.Equal(commit.Hash) {
 		return committed // no reflog entry (a client that writes none): an ordinary commit
 	}
 	latest := entries[0]
