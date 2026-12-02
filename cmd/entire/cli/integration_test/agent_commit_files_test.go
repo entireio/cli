@@ -89,12 +89,25 @@ func TestAgentCommitMidTurn_CreditsBaselineFile(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
 	sess := activeSessionWithBaselineFile(t, env)
-	withoutOwner(t, env, sess.ID) // the caller-session claim alone is the evidence
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
 
 	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
 
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
+}
+
+// A claim earns credit only while the claimed session's owner is alive: a
+// variable inherited by a later process must not credit it.
+func TestAgentCommitMidTurn_ClaimWithoutLiveOwnerKeepsRecordedFiles(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	sess := activeSessionWithBaselineFile(t, env)
+	withoutOwner(t, env, sess.ID)
+	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
+
+	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+
+	requireSessionFiles(t, env, sess.ID, agentFile)
 }
 
 func TestAgentCommitMidTurn_OwnerInAncestryCreditsBaselineFile(t *testing.T) {
@@ -178,7 +191,6 @@ func TestAgentCommitMidTurn_ConcurrentSessionNotCredited(t *testing.T) {
 	env := NewFeatureBranchEnv(t)
 	committer := activeSessionWithBaselineFile(t, env)
 	bystander := activeSessionWriting(t, env, "bystander.txt")
-	withoutOwner(t, env, committer.ID)
 	withoutOwner(t, env, bystander.ID)
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+committer.ID)
 
@@ -195,8 +207,6 @@ func TestAgentCommitMidTurn_NestedAgentsBothCredited(t *testing.T) {
 	env := NewFeatureBranchEnv(t)
 	outer := activeSessionWithBaselineFile(t, env)
 	inner := activeSessionWriting(t, env, "inner.txt")
-	withoutOwner(t, env, outer.ID)
-	withoutOwner(t, env, inner.ID)
 	// codex exec run by Claude: the commit runs under both agents.
 	env.ExtraEnv = append(env.ExtraEnv,
 		"CLAUDE_CODE_SESSION_ID="+outer.ID,

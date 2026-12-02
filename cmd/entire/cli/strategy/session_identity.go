@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 )
@@ -288,34 +289,47 @@ const (
 // links only on file overlap.
 //
 // The agent-made side lets post-commit credit every committed file to the
-// session whose agent made the commit (condenseOpts.agentCommit).
+// session whose agent made the commit (condenseOpts.agentCommitFiles).
 type commitProvenance struct {
 	foreign   map[string]bool
 	agentMade map[string]bool
 	shared    map[string]bool
+	// creditWithheld is set when the commit folds in other commits' work (a
+	// squash, or inherited trailers; see linkedTrailersOf): agent-made
+	// sessions then link as originAgentShared, without whole-commit credit.
+	creditWithheld bool
 }
 
 // newCommitProvenance judges each session on positive evidence only.
 //
-// Agent-made: an agent's caller-session variable names the session (checked
-// before the ancestry walk, so it holds when the walk fails or is truncated),
-// or the session's recorded owner is in a complete ancestry walk. Nested
-// agents (codex exec run by Claude) export both variables, so both sessions
-// count. OpenCode exports no caller-session variable and relies on the walk.
+// Agent-made: an agent's caller-session variable names one of the listed
+// sessions and that session's owner is alive (checked before the ancestry
+// walk, so it holds when the walk fails or is truncated), or the session's
+// recorded owner is in a complete ancestry walk. Nested agents (codex exec run
+// by Claude) export both variables, so both sessions count. OpenCode exports
+// no caller-session variable and relies on the walk. An IDE-hosted agent's
+// owner (agent.IDEHostedAgent) also hosts the user's terminals, so for it the
+// walk proves nothing and only the variable counts.
 //
 // Foreign: the recorded owner is alive and absent from an ancestry walked all
-// the way to init, and nothing marks the session agent-made. Everything else
-// (no owner, a dead or unverifiable owner, a truncated walk, a platform that
-// cannot introspect processes) is unknown and keeps today's linking.
+// the way to init, and no caller-session variable names the session.
+// Everything else (no owner, a dead or unverifiable owner, a truncated walk, a
+// platform that cannot introspect processes) is unknown and keeps today's
+// linking.
 func newCommitProvenance(ctx context.Context, states []*SessionState) commitProvenance {
 	// An agent's shell tool exports its session ID, so a claim is positive
 	// evidence the commit runs under that agent even when its recorded owner
 	// is not in the walk (hooks spawned by a different long-lived process
-	// than the one running commands).
-	p := commitProvenance{agentMade: make(map[string]bool)}
+	// than the one running commands). A stale variable inherited by a later
+	// process must not credit an ended session, so only a live owner counts.
+	claimed := make(map[string]bool)
 	for _, c := range agent.CallerSessionCandidates() {
-		if c.SessionID != "" {
-			p.agentMade[c.SessionID] = true
+		claimed[c.SessionID] = true
+	}
+	p := commitProvenance{agentMade: make(map[string]bool)}
+	for _, state := range states {
+		if claimed[state.SessionID] && state.Owner != nil && proclive.Check(*state.Owner) == proclive.LivenessAlive {
+			p.agentMade[state.SessionID] = true
 		}
 	}
 	ancestry, ok := commitAncestry(ctx)
@@ -329,10 +343,13 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 		}
 	}
 	for _, state := range states {
-		if state.Owner == nil || p.agentMade[state.SessionID] {
+		if state.Owner == nil || claimed[state.SessionID] {
 			continue
 		}
 		if ancestry.Depth(*state.Owner) >= 0 {
+			if ownerHostsUserTerminals(state.AgentType) {
+				continue
+			}
 			p.agentMade[state.SessionID] = true
 			if activeByOwner[*state.Owner] > 1 {
 				if p.shared == nil {
@@ -359,10 +376,22 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 	return p
 }
 
+// ownerHostsUserTerminals reports whether the agent's session owner may be an
+// IDE app that also runs the user's terminals (agent.IDEHostedAgent). The
+// capability is built-in only, so an unregistered agent type declares none.
+func ownerHostsUserTerminals(agentType types.AgentType) bool {
+	ag, err := agent.GetByAgentType(agentType)
+	if err != nil {
+		return false
+	}
+	ide, ok := agent.AsIDEHostedAgent(ag)
+	return ok && ide.OwnerHostsUserTerminals()
+}
+
 // origin reports what the hook proved about the session's part in the commit.
 func (p commitProvenance) origin(sessionID string) commitOrigin {
 	switch {
-	case p.shared[sessionID]:
+	case p.shared[sessionID], p.creditWithheld && p.agentMade[sessionID]:
 		return originAgentShared
 	case p.agentMade[sessionID]:
 		return originAgentMade

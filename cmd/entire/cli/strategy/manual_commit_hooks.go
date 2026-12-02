@@ -1118,9 +1118,10 @@ type postCommitActionHandler struct {
 	// foreign marks a session whose agent provably did not make this commit
 	// (see commitProvenance); it condenses only on committed-file overlap.
 	foreign bool
-	// agentCommit marks the session's own agent making this commit mid-turn
-	// (isAgentOwnCommit): its checkpoint credits every committed file.
-	agentCommit bool
+	// agentCommitFiles is set when the session's own agent made this commit
+	// mid-turn (isAgentOwnCommit): its checkpoint credits these committed
+	// files (wholeCommitCreditFiles).
+	agentCommitFiles map[string]struct{}
 
 	// Cached git objects — resolved once per PostCommit invocation to avoid
 	// redundant reads across filesOverlapWithContent, filesWithRemainingAgentChanges,
@@ -1184,7 +1185,7 @@ func (h *postCommitActionHandler) HandleCondense(state *session.State) error {
 			repoDir:            h.repoDir,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
-			agentCommit:        h.agentCommit,
+			agentCommitFiles:   h.agentCommitFiles,
 		})
 	} else {
 		h.s.updateBaseCommitIfChanged(h.ctx, state, h.newHead, h.repoDir)
@@ -1211,7 +1212,7 @@ func (h *postCommitActionHandler) HandleCondenseIfFilesTouched(state *session.St
 			repoDir:            h.repoDir,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
-			agentCommit:        h.agentCommit,
+			agentCommitFiles:   h.agentCommitFiles,
 		})
 	} else {
 		h.s.updateBaseCommitIfChanged(h.ctx, state, h.newHead, h.repoDir)
@@ -1232,6 +1233,39 @@ func (h *postCommitActionHandler) HandleCondenseIfFilesTouched(state *session.St
 func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.Commit, rebaseInProgress bool) bool {
 	return origin == originAgentMade && state.Phase.IsActive() && commit != nil &&
 		commit.NumParents() <= 1 && !rebaseInProgress
+}
+
+// wholeCommitCreditFiles returns the committed files an agent's own commit
+// (isAgentOwnCommit) credits to its session, or nil for a cherry-pick or
+// revert, which git records in HEAD's reflog but leaves no marker for
+// post-commit (merges, rebases and squashes are excluded before this). An
+// amend credits only the files it changed in the amended commit; the rest are
+// the pre-amend commit's work. git's own amend, cherry-pick and revert always
+// write HEAD's reflog, so a commit with no entry is treated as ordinary.
+func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.Commit, committed map[string]struct{}) map[string]struct{} {
+	entries := headReflog(ctx)
+	if len(entries) == 0 || entries[0].newHash != commit.Hash {
+		return committed // no reflog entry (a client that writes none): an ordinary commit
+	}
+	latest := entries[0]
+	switch {
+	case strings.HasPrefix(latest.msg, "commit (amend)"):
+		amended, err := gitops.DiffTreeFiles(ctx, repoDir, latest.oldHash.String(), commit.Hash.String())
+		if err != nil {
+			return nil
+		}
+		credited := make(map[string]struct{}, len(amended))
+		for f := range amended {
+			if _, ok := committed[f]; ok {
+				credited[f] = struct{}{}
+			}
+		}
+		return credited
+	case strings.HasPrefix(latest.msg, "commit"):
+		return committed
+	default:
+		return nil
+	}
 }
 
 // shouldCondenseWithOverlapCheck returns true if the session should be condensed
@@ -1535,7 +1569,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// them after the stamp, so a later commit's prepare racing this hook can
 	// lose its stamp here, as before, but never keep its stamp without them.
 	linkedByStamp := takeStampedSessions(ctx)
-	ids, stamped, redone, moved := linkedTrailersOf(ctx, commit)
+	ids, stamped, redone, moved, foldsIn := linkedTrailersOf(ctx, commit)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
 
@@ -1589,6 +1623,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	}
 
 	provenance := newCommitProvenance(ctx, sessions)
+	provenance.creditWithheld = foldsIn
 
 	// Build transition context
 	isRebase := isGitSequenceOperation(ctx)
@@ -2014,6 +2049,11 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 		slog.Any("files", filesTouchedBefore),
 	)
 
+	var agentCommitFiles map[string]struct{}
+	if isAgentOwnCommit(origin, state, commit, transitionCtx.IsRebaseInProgress) {
+		agentCommitFiles = wholeCommitCreditFiles(ctx, repoDir, commit, committedFileSet)
+	}
+
 	// Run the state machine transition with handler for strategy-specific actions.
 	_, transitionAndCondenseSpan := perf.Start(ctx, "transition_and_condense")
 	handler := &postCommitActionHandler{
@@ -2039,7 +2079,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 		}),
 		condensedTelemetry: condensedTelemetry,
 		foreign:            foreign,
-		agentCommit:        isAgentOwnCommit(origin, state, commit, transitionCtx.IsRebaseInProgress),
+		agentCommitFiles:   agentCommitFiles,
 	}
 
 	if err := TransitionAndLog(ctx, state, session.EventGitCommit, *transitionCtx, handler); err != nil {

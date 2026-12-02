@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,7 @@ func TestCommitProvenance_ClaimWithoutCompleteWalkIsAgentMade(t *testing.T) {
 
 	states := []*SessionState{
 		{SessionID: "outer", Owner: liveNonAncestorOwner(t)},
-		{SessionID: "inner"},
+		{SessionID: "inner", Owner: liveNonAncestorOwner(t)},
 		{SessionID: "bystander", Owner: liveNonAncestorOwner(t)},
 	}
 	for name, walk := range map[string]func() (proclive.Ancestry, bool){
@@ -121,4 +122,53 @@ func TestCommitProvenance_SharedActiveOwnerIsAmbiguous(t *testing.T) {
 	provenance = newCommitProvenance(t.Context(), states)
 	require.Equal(t, originAgentMade, provenance.origin("a"), "a claim names the committer")
 	require.Equal(t, originAgentShared, provenance.origin("b"))
+}
+
+// A caller-session claim earns whole-commit credit only for a listed session
+// whose owner is alive: a variable inherited by a later process must not
+// credit an ended session, and a claim naming no session here credits none.
+//
+// Not parallel: clears and sets caller-session environment variables.
+func TestCommitProvenance_ClaimNeedsALiveListedSession(t *testing.T) {
+	clearCallerSessionEnv(t)
+	dead := *selfAncestorOwner(t)
+	dead.Start = "not-this-process"
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "ended")
+	t.Setenv("CODEX_SESSION_ID", "unlisted")
+
+	provenance := newCommitProvenance(t.Context(), []*SessionState{
+		{SessionID: "ended", Owner: &dead},
+		{SessionID: "bystander", Owner: liveNonAncestorOwner(t)},
+	})
+	require.Equal(t, originUnknown, provenance.origin("ended"), "a dead owner's claim earns no credit, and is not foreign")
+	require.Equal(t, originUnknown, provenance.origin("unlisted"))
+	require.Equal(t, originForeign, provenance.origin("bystander"))
+
+	provenance = newCommitProvenance(t.Context(), []*SessionState{{SessionID: "ended"}})
+	require.Equal(t, originUnknown, provenance.origin("ended"), "no owner, no proof the claimant is live")
+}
+
+// An IDE-hosted agent's owner (Cursor, Antigravity) also hosts the user's
+// terminals, so finding it in the commit's ancestry proves nothing; only its
+// caller-session variable counts.
+//
+// Not parallel: clears and sets caller-session environment variables.
+func TestCommitProvenance_IDEHostedOwnerNeedsAClaim(t *testing.T) {
+	clearCallerSessionEnv(t)
+	states := []*SessionState{
+		{SessionID: "cursor", AgentType: agent.AgentTypeCursor, Owner: selfAncestorOwner(t)},
+		{SessionID: "antigravity", AgentType: agent.AgentTypeAntigravity, Owner: selfAncestorOwner(t)},
+		{SessionID: "opencode", AgentType: agent.AgentTypeOpenCode, Owner: selfAncestorOwner(t)},
+	}
+
+	provenance := newCommitProvenance(t.Context(), states[:1])
+	require.Equal(t, originUnknown, provenance.origin("cursor"))
+	provenance = newCommitProvenance(t.Context(), states[1:2])
+	require.Equal(t, originUnknown, provenance.origin("antigravity"))
+	provenance = newCommitProvenance(t.Context(), states[2:])
+	require.Equal(t, originAgentMade, provenance.origin("opencode"), "a CLI agent's owner in the ancestry is evidence")
+
+	t.Setenv("CURSOR_CONVERSATION_ID", "cursor")
+	provenance = newCommitProvenance(t.Context(), states[:1])
+	require.Equal(t, originAgentMade, provenance.origin("cursor"), "the caller-session variable names the committer")
 }

@@ -157,6 +157,9 @@ type inheritedTrailers struct {
 	// Redone are the committed paths a redo's inherited checkpoints already
 	// hold; post-commit does not count them as a session's overlap evidence.
 	Redone []string `json:"redone,omitempty"`
+	// Squash marks a commit prepared while SQUASH_MSG was present, which git
+	// removes before post-commit runs: the commit carries squashed work.
+	Squash bool `json:"squash,omitempty"`
 }
 
 // recordInheritedTrailers tells post-commit which trailers this commit
@@ -174,7 +177,9 @@ func recordInheritedMarker(ctx context.Context, inherited []id.CheckpointID, red
 	if err != nil {
 		return
 	}
-	if len(inherited) == 0 {
+	_, squashErr := root.Lstat("SQUASH_MSG")
+	squash := squashErr == nil
+	if len(inherited) == 0 && !squash {
 		_ = osroot.RemoveNoSymlinks(root, inheritedTrailersFile) //nolint:errcheck // absent is the usual case
 		return
 	}
@@ -182,6 +187,7 @@ func recordInheritedMarker(ctx context.Context, inherited []id.CheckpointID, red
 		IDs:     inherited,
 		Parents: commitParentCandidates(ctx),
 		Redone:  slices.Sorted(maps.Keys(redone)),
+		Squash:  squash,
 	})
 }
 
@@ -223,20 +229,21 @@ func commitParentCandidates(ctx context.Context) []string {
 // checkpoint deleted from this clone: post-commit must never condense new work
 // into a deleted ID, which would re-create it. It also returns, consuming the
 // record, the IDs prepare stamped (see pickCondensationTarget), the committed
-// paths a redo's inherited checkpoints hold, and the stamped trailers found
-// outside the final trailer block.
-func linkedTrailersOf(ctx context.Context, commit *object.Commit) (ids []id.CheckpointID, stamped map[id.CheckpointID]bool, redone map[string]bool, moved []id.CheckpointID) {
+// paths a redo's inherited checkpoints hold, the stamped trailers found
+// outside the final trailer block, and whether the commit folds in other
+// commits' work (a squash, or trailers inherited from squashed or redone
+// commits).
+func linkedTrailersOf(ctx context.Context, commit *object.Commit) (ids []id.CheckpointID, stamped map[id.CheckpointID]bool, redone map[string]bool, moved []id.CheckpointID, foldsIn bool) {
 	var parent string
 	if len(commit.ParentHashes) > 0 {
 		parent = commit.ParentHashes[0].String()
 	}
-	var inherited map[id.CheckpointID]bool
-	inherited, redone = takeInheritedMarker(ctx, parent)
+	inherited, redone, squash := takeInheritedMarker(ctx, parent)
 	stamped = takeStampedTrailers(ctx)
 	linked := LinkedCheckpoints(ctx, commit.Message)
 	moved = stampedOutsideFinalBlock(linked, commit.Message, stamped)
 	ids = withoutInherited(append(slices.Clone(moved), linked...), inherited)
-	return withoutDeletedCheckpoints(ctx, ids), stamped, redone, moved
+	return withoutDeletedCheckpoints(ctx, ids), stamped, redone, moved, squash || len(inherited) > 0
 }
 
 // stampedOutsideFinalBlock returns the stamped trailers message names outside
@@ -431,25 +438,25 @@ func checkpointSet(ids []id.CheckpointID) map[id.CheckpointID]bool {
 // takeInheritedTrailers returns the trailers prepare-commit-msg recorded as
 // inherited for a commit on parent, and consumes the marker either way.
 func takeInheritedTrailers(ctx context.Context, parent string) map[id.CheckpointID]bool {
-	inherited, _ := takeInheritedMarker(ctx, parent)
+	inherited, _, _ := takeInheritedMarker(ctx, parent)
 	return inherited
 }
 
 // takeInheritedMarker is takeInheritedTrailers that also returns the recorded
-// redone paths.
-func takeInheritedMarker(ctx context.Context, parent string) (map[id.CheckpointID]bool, map[string]bool) {
+// redone paths and whether the commit was prepared as a squash.
+func takeInheritedMarker(ctx context.Context, parent string) (map[id.CheckpointID]bool, map[string]bool, bool) {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	data, err := osroot.ReadFileNoFollow(root, inheritedTrailersFile)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	_ = osroot.RemoveNoSymlinks(root, inheritedTrailersFile) //nolint:errcheck // a stale marker is ignored by its parent check
 	var marker inheritedTrailers
 	if json.Unmarshal(data, &marker) != nil || !slices.Contains(marker.Parents, parent) {
-		return nil, nil
+		return nil, nil, false
 	}
 	out := checkpointSet(marker.IDs)
 	var redone map[string]bool
@@ -459,7 +466,7 @@ func takeInheritedMarker(ctx context.Context, parent string) (map[id.CheckpointI
 		}
 		redone[p] = true
 	}
-	return out, redone
+	return out, redone, marker.Squash
 }
 
 // withoutInherited drops the trailers a commit inherited: post-commit condenses
