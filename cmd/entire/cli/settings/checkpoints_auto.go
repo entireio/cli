@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -170,32 +171,102 @@ func recordedCheckpointBackend(ctx context.Context, worktreeRoot string) string 
 	return readCheckpointBackendDecision(ctx, commonDir)
 }
 
-// RecordCheckpointBackendDecision records the auto decision for the clone at
-// worktreeRoot, so later hooks reuse it and it never changes on its own.
+// RecordCheckpointBackendDecision records the decision for the clone at
+// worktreeRoot, replacing any earlier one. It is for an explicit choice (a
+// user preference); an automatic first-use decision goes through
+// ClaimCheckpointBackendDecision so concurrent first callers agree.
 func RecordCheckpointBackendDecision(ctx context.Context, worktreeRoot string, useV1Branch bool) error {
-	primary := autoBackendGitRefs
-	if useV1Branch {
-		primary = autoBackendGitBranch
-	}
-	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	primary := backendDecisionPrimary(useV1Branch)
+	commonDir, root, data, err := openBackendDecision(ctx, worktreeRoot, primary)
 	if err != nil {
-		return fmt.Errorf("resolve git common dir: %w", err)
-	}
-	root, err := gitdir.OpenAt(commonDir)
-	if err != nil {
-		return fmt.Errorf("open git common dir: %w", err)
-	}
-	data, err := json.Marshal(checkpointBackendDecision{Primary: primary})
-	if err != nil {
-		return fmt.Errorf("encode checkpoint backend decision: %w", err)
+		return err
 	}
 	if err := jsonutil.WriteFileAtomicIn(root, checkpointBackendDecisionFile, data, 0o600); err != nil {
 		return fmt.Errorf("write checkpoint backend decision: %w", err)
 	}
+	cacheBackendDecision(commonDir, primary)
+	return nil
+}
+
+// ClaimCheckpointBackendDecision records the automatic decision for the clone
+// at worktreeRoot only if none is recorded yet, and returns the recorded
+// backend. Concurrent first-use callers (an import and a hook, say) may probe
+// the refs at different moments and reach different answers; the first one
+// recorded wins and every caller adopts it, so no process keeps writing to a
+// backend the clone no longer uses. An unreadable existing record is replaced.
+func ClaimCheckpointBackendDecision(ctx context.Context, worktreeRoot string, useV1Branch bool) (string, error) {
+	primary := backendDecisionPrimary(useV1Branch)
+	commonDir, root, data, err := openBackendDecision(ctx, worktreeRoot, primary)
+	if err != nil {
+		return "", err
+	}
+	created, err := createFileIfAbsent(root, checkpointBackendDecisionFile, data)
+	if err != nil {
+		return "", fmt.Errorf("write checkpoint backend decision: %w", err)
+	}
+	if !created {
+		if winner := readCheckpointBackendDecision(ctx, commonDir); winner != "" {
+			primary = winner
+		} else if err := jsonutil.WriteFileAtomicIn(root, checkpointBackendDecisionFile, data, 0o600); err != nil {
+			return "", fmt.Errorf("replace unreadable checkpoint backend decision: %w", err)
+		}
+	}
+	cacheBackendDecision(commonDir, primary)
+	return primary, nil
+}
+
+func backendDecisionPrimary(useV1Branch bool) string {
+	if useV1Branch {
+		return autoBackendGitBranch
+	}
+	return autoBackendGitRefs
+}
+
+func openBackendDecision(ctx context.Context, worktreeRoot, primary string) (string, *os.Root, []byte, error) {
+	commonDir, err := gitdir.CommonDirForWorktree(ctx, worktreeRoot)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("resolve git common dir: %w", err)
+	}
+	root, err := gitdir.OpenAt(commonDir)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("open git common dir: %w", err)
+	}
+	data, err := json.Marshal(checkpointBackendDecision{Primary: primary})
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("encode checkpoint backend decision: %w", err)
+	}
+	return commonDir, root, data, nil
+}
+
+func cacheBackendDecision(commonDir, primary string) {
 	autoBackendMu.Lock()
 	autoBackendCache[commonDir] = autoBackendAnswer{primary: primary, source: CheckpointsSourceAuto}
 	autoBackendMu.Unlock()
-	return nil
+}
+
+// createFileIfAbsent writes data to a temp file and hard-links it to name,
+// which fails when name exists: readers never see a partial file, and of two
+// concurrent creators exactly one succeeds. It reports whether it created name.
+func createFileIfAbsent(root *os.Root, name string, data []byte) (bool, error) {
+	tmp, tmpName, err := jsonutil.CreateTempIn(root, name)
+	if err != nil {
+		return false, fmt.Errorf("create temp for %s: %w", name, err)
+	}
+	defer func() { _ = root.Remove(tmpName) }() //nolint:errcheck // best-effort temp cleanup
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("write temp for %s: %w", name, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return false, fmt.Errorf("close temp for %s: %w", name, err)
+	}
+	if err := root.Link(tmpName, name); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("link %s: %w", name, err)
+	}
+	return true, nil
 }
 
 // localV1RefTimeout bounds the local ref lookup; it reads no network.

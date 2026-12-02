@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -215,4 +216,41 @@ func TestSetUserCheckpointBackend_KeepsOtherPreferences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"log_level": "debug"`)
 	assert.Contains(t, string(data), `"global_enable": true`)
+}
+
+// The first automatic decision wins: a later claim with a different answer
+// adopts it instead of replacing it.
+func TestClaimCheckpointBackendDecision_FirstWins(t *testing.T) {
+	root := newCheckpointBackendRepo(t)
+	got, err := ClaimCheckpointBackendDecision(t.Context(), root, false)
+	require.NoError(t, err)
+	assert.Equal(t, "git-refs", got)
+	ClearCheckpointBackendCache()
+
+	got, err = ClaimCheckpointBackendDecision(t.Context(), root, true)
+	require.NoError(t, err)
+	assert.Equal(t, "git-refs", got)
+	ClearCheckpointBackendCache()
+	assert.Equal(t, "git-refs", RecordedCheckpointBackend(t.Context(), root))
+}
+
+// Concurrent first-use claims with different answers all adopt one winner.
+func TestClaimCheckpointBackendDecision_ConcurrentCallersAgree(t *testing.T) {
+	root := newCheckpointBackendRepo(t)
+	const callers = 8
+	results := make([]string, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			results[i], errs[i] = ClaimCheckpointBackendDecision(t.Context(), root, i%2 == 0)
+		})
+	}
+	wg.Wait()
+	for i := range callers {
+		require.NoError(t, errs[i])
+		assert.Equal(t, results[0], results[i])
+	}
+	ClearCheckpointBackendCache()
+	assert.Equal(t, results[0], RecordedCheckpointBackend(t.Context(), root))
 }

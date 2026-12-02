@@ -32,9 +32,9 @@ func EnsureCheckpointBackendDecided(ctx context.Context) {
 		// checkpoints block that appears later keeps this clone where it is.
 		recordUserPreferredBackend(ctx, cfg.Primary.Type)
 	case settings.CheckpointsSourceAutoV1Branch:
-		recordCheckpointBackend(ctx, true)
+		claimCheckpointBackend(ctx, true)
 	case settings.CheckpointsSourceAutoUndecided:
-		recordCheckpointBackend(ctx, false)
+		claimCheckpointBackend(ctx, false)
 	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
 		settings.CheckpointsSourceAuto, settings.CheckpointsSourceDefault:
 		// Configured, already decided, or not a repository the auto decision covers.
@@ -75,4 +75,21 @@ func recordUserPreferredBackend(ctx context.Context, primary string) {
 		return
 	}
 	recordCheckpointBackend(ctx, primary == checkpoint.BackendTypeGitBranch)
+}
+
+// claimCheckpointBackend records an automatic decision unless another process
+// recorded one first, in which case this process adopts that one.
+func claimCheckpointBackend(ctx context.Context, useV1Branch bool) {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	recorded, err := settings.ClaimCheckpointBackendDecision(ctx, root, useV1Branch)
+	if err != nil {
+		logging.Warn(ctx, "checkpoint backend: could not record the decision",
+			slog.String("error", err.Error()))
+		return
+	}
+	logging.Info(ctx, "checkpoint backend decided for this clone",
+		slog.String("backend", recorded))
 }
