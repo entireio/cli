@@ -95,13 +95,10 @@ type myProjectTrail struct {
 
 // toMyProjectTrail maps a cell item onto the plain list's shape.
 func (c myProjectTrailCellItem) toMyProjectTrail() myProjectTrail {
-	intent := c.Body
-	if c.Intent != nil {
-		intent = *c.Intent
-	}
 	t := myProjectTrail{
 		ProjectTrail: api.ProjectTrail{
-			ID: c.ID, Number: c.Number, URL: c.URL, Title: c.Title, Body: intent, Status: c.Status,
+			ID: c.ID, Number: c.Number, URL: c.URL, Title: c.Title, Status: c.Status,
+			Body:     api.ProjectTrailIntentText(c.Intent, c.Body),
 			Metadata: c.Metadata, Type: c.Type, Priority: c.Priority, Assignees: c.Assignees,
 			AssigneeAccountIDs: c.AssigneeAccountIDs, RepositoryIDs: c.RepositoryIDs, AuthorAccountID: c.AuthorAccountID,
 			CreatedAt: c.CreatedAt, ClosedAt: c.ClosedAt, IsPossiblyPartial: c.IsPossiblyPartial,

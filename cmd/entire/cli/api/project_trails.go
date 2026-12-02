@@ -68,10 +68,17 @@ func (t *ProjectTrail) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return fmt.Errorf("decode project trail fields: %w", err)
 	}
-	if wire.Intent != nil {
-		t.Body = *wire.Intent
-	}
+	t.Body = ProjectTrailIntentText(wire.Intent, t.Body)
 	return nil
+}
+
+// ProjectTrailIntentText picks the canonical narrative from a cell response.
+// A nil intent means the cell did not supply it; an empty string is intentional.
+func ProjectTrailIntentText(intent *string, body string) string {
+	if intent != nil {
+		return *intent
+	}
+	return body
 }
 
 type ChangeSummary struct {
