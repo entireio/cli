@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -114,25 +115,129 @@ func TestRequestAttachLinkCheck(t *testing.T) {
 	}
 }
 
+// Each answer gets its own repository: a second attach to the same commit
+// joins the first one's checkpoint, which is never asked about.
 func TestAttachLinkCheck_QuietWhenTheLinkCounts(t *testing.T) {
+	cases := []struct {
+		name string
+		lc   *recordingLinkCheck
+	}{
+		{"links", &recordingLinkCheck{reason: "links"}},
+		{"commit not found", &recordingLinkCheck{reason: "commit_not_found"}},
+		{"no answer", &recordingLinkCheck{err: errors.New("not logged in")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupAttachTestRepo(t)
+			commitAt(t, "work.txt")
+			pushToOrigin(t)
+
+			out, err := attachHeadless(t, "attach-link-quiet", attachOptions{linkCheck: tc.lc.check})
+			if err != nil {
+				t.Fatalf("runAttach: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, "Created checkpoint") {
+				t.Fatalf("expected a new checkpoint, got:\n%s", out)
+			}
+			if len(tc.lc.calls) != 1 {
+				t.Errorf("link check calls = %v, want one", tc.lc.calls)
+			}
+			if strings.Contains(out, linkWontCount) {
+				t.Errorf("unexpected won't-link warning:\n%s", out)
+			}
+		})
+	}
+}
+
+// Joining a checkpoint another attach linked changes nothing about that link,
+// so it isn't asked about; rerunning a session the checkpoint already holds is,
+// and the answer is shown, since that rerun is how a dropped link gets noticed.
+func TestAttachLinkCheck_JoinNotAskedRerunTold(t *testing.T) {
 	setupAttachTestRepo(t)
 	commitAt(t, "work.txt")
 	pushToOrigin(t)
+	if out, err := attachHeadless(t, "attach-link-first", attachOptions{linkCheck: (&recordingLinkCheck{reason: "links"}).check}); err != nil {
+		t.Fatalf("first attach: %v\n%s", err, out)
+	}
 
-	for name, lc := range map[string]*recordingLinkCheck{
-		"links":            {reason: "links"},
-		"commit not found": {reason: "commit_not_found"},
-		"no answer":        {err: errors.New("not logged in")},
-	} {
-		out, err := attachHeadless(t, "attach-link-"+strings.ReplaceAll(name, " ", "-"), attachOptions{linkCheck: lc.check})
-		if err != nil {
-			t.Fatalf("%s: runAttach: %v\n%s", name, err, out)
-		}
-		if len(lc.calls) != 1 {
-			t.Errorf("%s: link check calls = %v, want one", name, lc.calls)
-		}
-		if strings.Contains(out, linkWontCount) {
-			t.Errorf("%s: unexpected won't-link warning:\n%s", name, out)
+	join := &recordingLinkCheck{reason: linkCheckNotAuthor}
+	out, err := attachHeadless(t, "attach-link-second", attachOptions{linkCheck: join.check})
+	if err != nil {
+		t.Fatalf("join: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Added to existing checkpoint") {
+		t.Fatalf("expected a join, got:\n%s", out)
+	}
+	if len(join.calls) != 0 || strings.Contains(out, linkWontCount) {
+		t.Errorf("join: calls = %v, output:\n%s", join.calls, out)
+	}
+
+	rerun := &recordingLinkCheck{reason: linkCheckNotAuthor}
+	out, err = attachHeadless(t, "attach-link-first", attachOptions{linkCheck: rerun.check})
+	if err != nil {
+		t.Fatalf("rerun: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "is already in checkpoint") {
+		t.Fatalf("expected the already-attached path, got:\n%s", out)
+	}
+	if len(rerun.calls) != 1 || !strings.Contains(out, "Note: "+linkWontCount) {
+		t.Errorf("rerun: calls = %v, output:\n%s", rerun.calls, out)
+	}
+}
+
+// Git compares emails case-insensitively, and so does the author match.
+func TestAttachLinkCheck_AuthorEmailCaseInsensitive(t *testing.T) {
+	setupAttachTestRepo(t)
+	head := commitAt(t, "work.txt")
+	pushToOrigin(t)
+	testutil.RunGit(t, mustGetwd(t), "config", "user.email", strings.ToUpper(head.Author.Email))
+	lc := &recordingLinkCheck{reason: linkCheckNotAuthor}
+
+	out, err := attachHeadless(t, "attach-link-case", attachOptions{linkCheck: lc.check})
+	if err != nil {
+		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+	if len(lc.calls) != 1 || !strings.Contains(out, linkWontCount) {
+		t.Errorf("calls = %v, output:\n%s", lc.calls, out)
+	}
+}
+
+// The check runs under attachLinkCheckTimeout, and running out of time is no
+// answer rather than a failed attach.
+func TestAttachLinkCheck_Deadline(t *testing.T) {
+	setupAttachTestRepo(t)
+	commitAt(t, "work.txt")
+	pushToOrigin(t)
+	var deadline time.Time
+	var hasDeadline bool
+	start := time.Now()
+	check := func(ctx context.Context, _, _ string) (string, error) {
+		deadline, hasDeadline = ctx.Deadline()
+		return "", context.DeadlineExceeded
+	}
+
+	out, err := attachHeadless(t, "attach-link-deadline", attachOptions{linkCheck: check})
+	if err != nil {
+		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+	if !hasDeadline || deadline.Sub(start) > attachLinkCheckTimeout+time.Second {
+		t.Errorf("deadline = %v (set %v), want within %v of the start", deadline.Sub(start), hasDeadline, attachLinkCheckTimeout)
+	}
+	if strings.Contains(out, linkWontCount) {
+		t.Errorf("unexpected won't-link warning:\n%s", out)
+	}
+}
+
+// A remote that isn't an Entire forge is an error, before any login or
+// network use.
+func TestEntireAttachLinkCheck_NotAnEntireRemote(t *testing.T) {
+	setupAttachTestRepo(t)
+	head := commitAt(t, "work.txt")
+	pushToOrigin(t) // a local bare repository
+
+	for _, remote := range []string{"origin", "no-such-remote"} {
+		if reason, err := entireAttachLinkCheck(t.Context(), remote, head.Hash.String()); err == nil {
+			t.Errorf("%s: = %q, nil; want an error", remote, reason)
 		}
 	}
 }

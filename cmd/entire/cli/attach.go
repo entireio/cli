@@ -287,7 +287,7 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	if err != nil {
 		return err
 	}
-	plan = readAttachPolicies(ctx, logCtx, plan, opts)
+	plan = readAttachPolicies(ctx, plan, opts)
 	target := plan.target
 
 	// Resolve agent and transcript path.
@@ -326,30 +326,9 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	if err != nil {
 		return err
 	}
+	plan.linkReason = askAttachLinkCheck(logCtx, opts.linkCheck, plan, cp)
 	if cp.holdsSession {
-		fmt.Fprintf(w, "Session %s is already in checkpoint %s on commit %s.\n", sessionID, cp.id, target.Hash.String()[:12])
-		// An earlier attach may have written it but failed to push it; for a
-		// pushed commit, push it now — after the same confirmation as any
-		// other attach, since that sends the transcript.
-		if plan.remote == "" || checkpointOnRemote(ctx, plan.remote, cp.id) {
-			return nil
-		}
-		// Under manual nothing is sent, so there is nothing to confirm; an
-		// unreadable policy sends nothing either, and delivery reports why.
-		if plan.heldForManualPush || plan.policyErr != nil {
-			return redeliverAttachedCheckpoint(ctx, w, errW, plan, cp.id)
-		}
-		warning := []string{
-			fmt.Sprintf("Checkpoint %s, which holds session %s, isn't on %s yet.", cp.id, sessionID, plan.remote),
-			"Pending checkpoints, including this one with the session transcript, are pushed to " + plan.remote + " now.",
-		}
-		if err := confirmAttach(w, errW, warning, opts.Force); err != nil {
-			if errors.Is(err, errAttachDeclined) {
-				return nil
-			}
-			return err
-		}
-		return redeliverAttachedCheckpoint(ctx, w, errW, plan, cp.id)
+		return finishAlreadyAttached(ctx, w, errW, plan, sessionID, cp.id, opts)
 	}
 	checkpointID, isExistingCheckpoint := cp.id, cp.existing
 	if window.start > 0 && meta.TurnCount == 0 {
@@ -427,6 +406,34 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 		}
 	}
 	return linkErr
+}
+
+// finishAlreadyAttached handles an attach whose checkpoint already holds the
+// session.
+func finishAlreadyAttached(ctx context.Context, w, errW io.Writer, plan attachLinkPlan, sessionID string, checkpointID id.CheckpointID, opts attachOptions) error {
+	reportAlreadyAttached(w, errW, plan, sessionID, checkpointID)
+	// An earlier attach may have written it but failed to push it; for a
+	// pushed commit, push it now — after the same confirmation as any
+	// other attach, since that sends the transcript.
+	if plan.remote == "" || checkpointOnRemote(ctx, plan.remote, checkpointID) {
+		return nil
+	}
+	// Under manual nothing is sent, so there is nothing to confirm; an
+	// unreadable policy sends nothing either, and delivery reports why.
+	if plan.heldForManualPush || plan.policyErr != nil {
+		return redeliverAttachedCheckpoint(ctx, w, errW, plan, checkpointID)
+	}
+	warning := []string{
+		fmt.Sprintf("Checkpoint %s, which holds session %s, isn't on %s yet.", checkpointID, sessionID, plan.remote),
+		"Pending checkpoints, including this one with the session transcript, are pushed to " + plan.remote + " now.",
+	}
+	if err := confirmAttach(w, errW, warning, opts.Force); err != nil {
+		if errors.Is(err, errAttachDeclined) {
+			return nil
+		}
+		return err
+	}
+	return redeliverAttachedCheckpoint(ctx, w, errW, plan, checkpointID)
 }
 
 // attachTokens returns the tokens the attach checkpoint stores, the session's
@@ -595,8 +602,7 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 		if author, err := GetGitAuthor(ctx); err == nil && !strings.EqualFold(author.Email, target.Author.Email) {
 			lines = append(lines, fmt.Sprintf("The commit was authored by %s. A recorded link counts only when the commit's author attaches it.", target.Author.Email))
 		}
-		if plan.linkReason == linkCheckNotAuthor {
-			line := fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account.", describeCommit(target))
+		if line := attachWontLinkLine(plan); line != "" {
 			if plan.asksConfirmation {
 				line += " Answer No to leave everything unchanged."
 			}

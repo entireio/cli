@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -31,11 +34,10 @@ const attachLinkCheckTimeout = 5 * time.Second
 type attachLinkChecker func(ctx context.Context, remote, sha string) (string, error)
 
 // readAttachPolicies reads, once and before the confirmation, what the plan's
-// warning and delivery depend on: the checkpoint push policy and Entire's
-// verdict on a recorded link.
-func readAttachPolicies(ctx, logCtx context.Context, plan attachLinkPlan, opts attachOptions) attachLinkPlan {
+// warning and delivery depend on: the checkpoint push policy and whether attach
+// will ask before acting.
+func readAttachPolicies(ctx context.Context, plan attachLinkPlan, opts attachOptions) attachLinkPlan {
 	plan.heldForManualPush, plan.policyErr = strategy.CheckpointsHeldForManualPush(ctx)
-	plan.linkReason = askAttachLinkCheck(logCtx, opts.linkCheck, plan)
 	plan.asksConfirmation = !opts.Force && interactive.CanPromptInteractively()
 	return plan
 }
@@ -43,9 +45,13 @@ func readAttachPolicies(ctx, logCtx context.Context, plan attachLinkPlan, opts a
 // askAttachLinkCheck returns Entire's verdict on a recorded link, or "" when
 // there is nothing to ask or no answer. Only a recorded link goes through the
 // server's author check, and only when the local git email is the commit's
-// author: otherwise attachWarning already says the link won't count.
-func askAttachLinkCheck(ctx context.Context, check attachLinkChecker, plan attachLinkPlan) string {
-	if check == nil || plan.mode != attachRecordLink || plan.holder == "" {
+// author: otherwise attachWarning already says the link won't count. Joining
+// a checkpoint another attach linked isn't asked about: Entire judged that
+// link when the checkpoint was first pushed, and this attach doesn't change
+// it. A rerun whose session the checkpoint already holds is asked, since that
+// is where a dropped link shows up.
+func askAttachLinkCheck(ctx context.Context, check attachLinkChecker, plan attachLinkPlan, cp attachCheckpoint) string {
+	if check == nil || plan.mode != attachRecordLink || plan.holder == "" || (cp.existing && !cp.holdsSession) {
 		return ""
 	}
 	author, err := GetGitAuthor(ctx)
@@ -91,8 +97,9 @@ func requestAttachLinkCheck(ctx context.Context, client *api.Client, repoID, sha
 		return "", fmt.Errorf("link check: %w", err)
 	}
 	defer resp.Body.Close()
-	if err := api.CheckResponse(resp); err != nil {
-		return "", fmt.Errorf("link check: %w", err)
+	// Status only: the body of an error response is never logged.
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("link check: HTTP %d", resp.StatusCode)
 	}
 	var body struct {
 		Reason string `json:"reason"`
@@ -101,4 +108,23 @@ func requestAttachLinkCheck(ctx context.Context, client *api.Client, repoID, sha
 		return "", fmt.Errorf("link check: %w", err)
 	}
 	return body.Reason, nil
+}
+
+// attachWontLinkLine says Entire won't link the session to plan's commit, or
+// is "" when it hasn't said so.
+func attachWontLinkLine(plan attachLinkPlan) string {
+	if plan.linkReason != linkCheckNotAuthor {
+		return ""
+	}
+	return fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account.", describeCommit(plan.target))
+}
+
+// reportAlreadyAttached says the checkpoint already holds the session and, when
+// Entire won't link it, why: the usual reason to rerun attach is a session
+// missing from the trail.
+func reportAlreadyAttached(w, errW io.Writer, plan attachLinkPlan, sessionID string, checkpointID id.CheckpointID) {
+	fmt.Fprintf(w, "Session %s is already in checkpoint %s on commit %s.\n", sessionID, checkpointID, plan.target.Hash.String()[:12])
+	if line := attachWontLinkLine(plan); line != "" {
+		fmt.Fprintln(errW, "Note: "+line)
+	}
 }
