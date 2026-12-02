@@ -97,8 +97,15 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   `["bash", "-lc", "<script>"]`). The `tool_use` block itself is kept as it
   is. `text` has control characters and runs of whitespace collapsed to single
   spaces and is cut to 200 characters. An echo chained with other commands,
-  redirected, with an argument the shell would expand (`$`, a backtick), or
-  with `-e` (which prints its escapes interpreted) is not an intent. The latest block in a transcript is the session's current
+  redirected, or with an argument the shell would expand (`$`, a backtick, an
+  unquoted `*`, `?`, `[`, `{` or `~`, or an unquoted `#` starting a word) is
+  not an intent. Neither is an echo with a flag (`-n`, `-e`, `-E`) or with a
+  backslash left in its text, because shells disagree on what those print. An
+  argument vector is either `echo` with its arguments or a shell (`sh`,
+  `bash`, `zsh`, `dash` or `ksh`, bare or as a path) with `-c` or `-lc` and a
+  script. `text` is the command with its shell quoting removed, so it can hold
+  text that redaction of the command did not match: redact a line that has a
+  `session_intent` block again before storing it. The latest block in a transcript is the session's current
   intent; `SessionIntents` lists them in order.
 - Any other block type is passed through verbatim. Thinking blocks are dropped
   by the converters.

@@ -3,6 +3,7 @@ package transcript
 import (
 	"bytes"
 	"encoding/json"
+	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -62,41 +63,27 @@ func SessionIntentFromCommand(command string) (string, bool) {
 	return sessionIntentFromEchoArgs(words[1:])
 }
 
-// sessionIntentFromEchoArgs reads the intent from echo's arguments, skipping
-// echo's own flags. An echo that interprets backslash escapes (-e) prints
-// something other than its argument, so it is not read.
+// sessionIntentFromEchoArgs reads the intent from echo's arguments. Shells
+// disagree on what echo does with a flag or a backslash: bash's echo takes -n
+// and prints a backslash as it is, while zsh's and dash's print some flags
+// and interpret backslash escapes. Only an echo that prints the same line in
+// all of them is read, so the marker must come first and the text must hold
+// no backslash.
 func sessionIntentFromEchoArgs(args []string) (string, bool) {
-	for len(args) > 0 && isEchoFlag(args[0]) {
-		if strings.ContainsRune(args[0], 'e') {
-			return "", false
-		}
-		args = args[1:]
-	}
 	text, ok := strings.CutPrefix(strings.Join(args, " "), SessionIntentMarker)
-	if !ok {
+	if !ok || strings.ContainsRune(text, '\\') {
 		return "", false
 	}
 	return normalizeSessionIntent(text)
 }
 
-func isEchoFlag(word string) bool {
-	if len(word) < 2 || word[0] != '-' {
-		return false
-	}
-	for _, r := range word[1:] {
-		if r != 'n' && r != 'e' && r != 'E' {
-			return false
-		}
-	}
-	return true
-}
-
 // sessionIntentFromArgv reads the intent from a command given as an argument
 // vector, as some Codex shell tools record it: either a shell running a
-// script (["bash", "-lc", "<script>"]) or echo run directly.
+// script (["bash", "-lc", "<script>"]) or echo run directly. Other programs
+// take -c too (grep -c counts matches), so the first word must be a shell.
 func sessionIntentFromArgv(argv []string) (string, bool) {
 	switch {
-	case len(argv) == 3 && (argv[1] == "-c" || argv[1] == "-lc"):
+	case len(argv) == 3 && isShell(argv[0]) && (argv[1] == "-c" || argv[1] == "-lc"):
 		return SessionIntentFromCommand(argv[2])
 	case len(argv) >= 2 && argv[0] == "echo":
 		return sessionIntentFromEchoArgs(argv[1:])
@@ -130,6 +117,15 @@ func sessionIntentFromToolInput(input json.RawMessage) (string, bool) {
 	return "", false
 }
 
+// isShell reports whether program, a bare name or a path, is a POSIX shell.
+func isShell(program string) bool {
+	switch path.Base(program) {
+	case "sh", "bash", "zsh", "dash", "ksh":
+		return true
+	}
+	return false
+}
+
 func normalizeSessionIntent(text string) (string, bool) {
 	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
@@ -147,7 +143,9 @@ func normalizeSessionIntent(text string) (string, bool) {
 // would, for commands made of literal words only. It returns false for
 // anything the shell would do more with: an unquoted operator or redirection
 // (; & | < > ( ) or a newline), an expansion ($ or a backtick outside single
-// quotes), or an unterminated quote.
+// quotes), an unquoted glob, brace or tilde (* ? [ { ~), an unquoted #
+// starting a word (comment), an unquoted line continuation, or an
+// unterminated quote.
 func splitPlainShellWords(command string) ([]string, bool) {
 	var (
 		words   []string
@@ -167,10 +165,12 @@ func splitPlainShellWords(command string) ([]string, bool) {
 		switch {
 		case r == ' ' || r == '\t':
 			endWord()
-		case strings.ContainsRune(";&|<>()\n$`", r):
+		case strings.ContainsRune(";&|<>()\n$`*?[{~", r):
+			return nil, false
+		case !inWord && r == '#':
 			return nil, false
 		case r == '\\':
-			if i+1 >= len(runes) {
+			if i+1 >= len(runes) || runes[i+1] == '\n' {
 				return nil, false
 			}
 			i++
