@@ -1762,7 +1762,7 @@ func TestEnsureSetupReport_ReportsOnlyAFreshInstall(t *testing.T) {
 	initHooksTestRepo(t)
 
 	for i, want := range []bool{true, false} {
-		installed, err := EnsureSetupReport(t.Context())
+		installed, err := EnsureSetupReport(t.Context(), true)
 		if err != nil {
 			t.Fatalf("call %d: %v", i+1, err)
 		}

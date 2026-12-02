@@ -16,9 +16,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -481,6 +483,40 @@ func CheckGitHookStateInDir(ctx context.Context, repoDir string) GitHookState {
 		return GitHooksAbsent
 	}
 	return gitHookStateInHooksDir(hooksDir)
+}
+
+// HooksDirInWorktree reports whether the active hooks directory lies in the
+// working tree outside the git directory: a core.hooksPath such as .githooks/
+// that the repository tracks. Installing there edits files the team shares,
+// so only an explicit `entire enable` may do it.
+func HooksDirInWorktree(ctx context.Context) bool {
+	hooksDir, err := GetHooksDir(ctx)
+	if err != nil {
+		return false
+	}
+	worktree, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return false
+	}
+	commonDir, err := gitdir.CommonDir(ctx)
+	if err != nil {
+		return false
+	}
+	hooksDir, err = absHooksDir(hooksDir)
+	if err != nil {
+		return false
+	}
+	// git and the process CWD can spell one directory differently (macOS
+	// /var vs /private/var), so compare resolved paths.
+	hooksDir, worktree, commonDir = resolvedPath(hooksDir), resolvedPath(worktree), resolvedPath(commonDir)
+	return paths.IsSubpath(worktree, hooksDir) && !paths.IsSubpath(commonDir, hooksDir)
+}
+
+func resolvedPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	return p
 }
 
 // IsGitHookInstalled reports whether a CURRENT set of Entire git hooks is
