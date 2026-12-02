@@ -659,8 +659,8 @@ write to. First match wins:
    repository's own entry, which beats the folder;
 4. the committed `.entire/settings.json` `"enabled": false`;
 5. the org rule, `record_orgs` (a list such as `["gh/entireio"]`): with it
-   set, a repository on only through global enable is recorded only when its
-   origin is in one of the orgs. An invalid `record_orgs` records none of
+   set, a repository on only through global enable is recorded only when any
+   of its remotes (origin, upstream, ...) is in one of the orgs. An invalid `record_orgs` records none of
    them;
 6. otherwise global enable records it.
 

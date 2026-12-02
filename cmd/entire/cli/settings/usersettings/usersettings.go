@@ -308,7 +308,8 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 // RemoteKeys returns the normalized keys of every configured remote with a
 // fetch URL (origin, upstream, a fork's parent...), for rules that ask whether
 // a repository belongs somewhere rather than which repository it is. A remote
-// whose URLs name no forge repository contributes nothing.
+// whose URLs name no forge repository contributes nothing; a git failure
+// reading a remote is returned.
 func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
 	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
 	names, err := gitremote.RemotesInConfigOrderInDir(ctx, worktreeRoot, env)
@@ -317,9 +318,12 @@ func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
 	}
 	var keys []string
 	for _, name := range names {
-		remote, _, err := remoteKeys(ctx, worktreeRoot, env, name)
+		remote, present, err := remoteKeys(ctx, worktreeRoot, env, name)
 		if err != nil {
-			continue
+			if present {
+				continue // URLs that name no forge repository
+			}
+			return nil, err // a git failure: never cache it as "no keys"
 		}
 		for _, key := range remote {
 			if !slices.Contains(keys, key) {
