@@ -206,8 +206,9 @@ Rules:
 - **No checkout hooks needed.** Each isolated run registers Entire's tracking
   hooks itself, so a reviewer with its own config runs even when this
   checkout doesn't have that agent's hooks installed. Entire must still be
-  enabled in the repository, or the hooks would record nothing; the run is
-  refused instead. An agent without a review runner adapter (manual marker
+  enabled in the repository, or the hooks would record nothing: every review
+  run (isolated or not) is refused before the trust gate, and `--agents`
+  says so. An agent without a review runner adapter (manual marker
   fallback) applies no config, says so, and still needs the hooks. When
   `CODEX_HOME` can't be used (e.g. relative), Entire's hooks in the user's
   Codex config can't be turned off and the run warns that they may fire twice.

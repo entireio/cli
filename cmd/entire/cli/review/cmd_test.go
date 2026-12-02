@@ -27,7 +27,10 @@ func setupCmdTestRepo(t *testing.T) {
 	tmp := t.TempDir()
 	testutil.InitRepo(t, tmp)
 	testutil.WriteFile(t, tmp, "f.txt", "x")
+	// A review needs Entire enabled; without it the session isn't recorded.
+	testutil.WriteFile(t, tmp, ".entire/settings.json", `{"enabled":true}`)
 	testutil.GitAdd(t, tmp, "f.txt")
+	testutil.GitAdd(t, tmp, ".entire/settings.json")
 	testutil.GitCommit(t, tmp, "init")
 	t.Chdir(tmp)
 }
@@ -1513,8 +1516,8 @@ func TestRunReview_CommittedConfigStillNeedsHooks(t *testing.T) {
 func isolatedCodexReviewRepo(t *testing.T, enabled bool) {
 	t.Helper()
 	setupCmdTestRepo(t)
-	if enabled {
-		testutil.WriteFile(t, ".", ".entire/settings.json", `{"enabled":true}`)
+	if !enabled {
+		testutil.WriteFile(t, ".", ".entire/settings.json", `{"enabled":false}`)
 	}
 	if err := seedReviewConfig(context.Background(), map[string]settings.ReviewConfig{
 		"codex": {Config: &settings.ReviewAgentConfig{}},
@@ -1582,5 +1585,27 @@ func TestRunReview_IsolatedReviewerNeedsEntireEnabled(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "run `entire enable` first") {
 		t.Errorf("stderr: %s", errBuf.String())
+	}
+
+	// An unknown --agent still names the configured reviewers.
+	bogus := cli.NewRootCmd()
+	bogusErr := &bytes.Buffer{}
+	bogus.SetErr(bogusErr)
+	bogus.SetArgs([]string{"review", "general", "--agent", "bogus"})
+	_ = bogus.Execute() //nolint:errcheck // only the message is under test
+	if !strings.Contains(bogusErr.String(), `"bogus" is not configured`) {
+		t.Errorf("unknown --agent stderr: %s", bogusErr.String())
+	}
+
+	// --agents says enabling comes first.
+	list := cli.NewRootCmd()
+	listOut := &bytes.Buffer{}
+	list.SetOut(listOut)
+	list.SetArgs([]string{"review", "general", "--agents"})
+	if err := list.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(listOut.String(), "run `entire enable` before reviewing") {
+		t.Errorf("--agents output:\n%s", listOut.String())
 	}
 }

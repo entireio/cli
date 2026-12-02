@@ -613,11 +613,19 @@ func reviewerIsolatedWithAdapter(worker string, cfg settings.ReviewConfig, revie
 	return cfg.Config != nil && reviewerFor != nil && reviewerFor(reviewAgentName(worker, cfg)) != nil
 }
 
+// refuseUnrecordedReviews refuses a review in a repository where Entire
+// isn't enabled: the reviewers' hooks still run, but Entire's hook handler
+// records nothing, so the review session would be lost.
+func refuseUnrecordedReviews(ctx context.Context) error {
+	if settings.IsSetUpAndEnabled(ctx) {
+		return nil
+	}
+	return errors.New("this repository does not have Entire enabled, so the review session would not be recorded; run `entire enable` first")
+}
+
 // announceIsolatedReviewers prints which reviewers use their own profile
-// config, and refuses an isolated reviewer whose session would not be
-// recorded: its hooks run, but Entire's hook handler records nothing in a
-// repository where Entire isn't enabled.
-func announceIsolatedReviewers(ctx context.Context, errOut io.Writer, running map[string]settings.ReviewConfig, reviewerFor func(string) reviewtypes.AgentReviewer) error {
+// config, and any warnings their adapters report for an isolated run.
+func announceIsolatedReviewers(ctx context.Context, errOut io.Writer, running map[string]settings.ReviewConfig, reviewerFor func(string) reviewtypes.AgentReviewer) {
 	for _, worker := range sortedMapKeys(running) {
 		cfg := running[worker]
 		if cfg.Config == nil {
@@ -628,9 +636,6 @@ func announceIsolatedReviewers(ctx context.Context, errOut io.Writer, running ma
 			fmt.Fprintf(errOut, "%s: has its own agent config, but %s has no review runner adapter, so the config is not applied.\n", worker, agentName)
 			continue
 		}
-		if !settings.IsSetUpAndEnabled(ctx) {
-			return fmt.Errorf("this repository does not have Entire enabled, so %s's review session would not be recorded; run `entire enable` first", worker)
-		}
 		fmt.Fprintf(errOut, "%s: using your profile's agent config; this checkout's hooks, MCP servers and extensions are not loaded.\n", worker)
 		warnAgentConfig(ctx, errOut, worker, cfg.Config)
 		if warner, ok := reviewerFor(agentName).(reviewtypes.IsolatedRunWarner); ok {
@@ -639,7 +644,6 @@ func announceIsolatedReviewers(ctx context.Context, errOut io.Writer, running ma
 			}
 		}
 	}
-	return nil
 }
 
 // installedNameSet indexes installed agent names.
@@ -689,6 +693,10 @@ func runReviewListAgents(ctx context.Context, cmd *cobra.Command, profileOverrid
 					status = "hooks NOT installed; run `entire agent add " + reviewAgentName(worker, cfg) + "`"
 				}
 				fmt.Fprintf(out, "  %s: %s\n", reviewWorkerLabel(worker, cfg), status)
+			}
+			if refuseUnrecordedReviews(ctx) != nil {
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, "Entire is not enabled in this repository; run `entire enable` before reviewing.")
 			}
 			fmt.Fprintln(out)
 			fmt.Fprintln(out, "See all available agents and profiles with `entire review --configure`.")
@@ -1180,6 +1188,27 @@ func runReview(ctx context.Context, cmd *cobra.Command, agentOverride, modelOver
 	}
 	profileName, profile, installed := selection.name, selection.profile, selection.installed
 
+	running := nonZeroAgentConfigs(profile.Agents)
+	var workerName string
+	var workerCfg settings.ReviewConfig
+	if agentOverride != "" {
+		var selectErr error
+		workerName, workerCfg, selectErr = selectProfileWorker(profile, agentOverride)
+		if selectErr != nil {
+			cmd.SilenceUsage = true
+			err := fmt.Errorf("%w in review profile %q", selectErr, profileName)
+			fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
+			return silentErr(err)
+		}
+		running = map[string]settings.ReviewConfig{workerName: workerCfg}
+	}
+	// Refuse before the trust gate asks for approval.
+	if err := refuseUnrecordedReviews(ctx); err != nil {
+		cmd.SilenceUsage = true
+		fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
+		return silentErr(err)
+	}
+
 	// Gate before the reviewers load the checkout's configuration.
 	if err := gatePlainReview(ctx, cmd, gateOpts, profileTrustAgents(profile, agentOverride), deps); err != nil {
 		if errors.Is(err, errTrustCancelled) {
@@ -1187,28 +1216,12 @@ func runReview(ctx context.Context, cmd *cobra.Command, agentOverride, modelOver
 		}
 		return err
 	}
-	running := nonZeroAgentConfigs(profile.Agents)
-	if agentOverride != "" {
-		if worker, cfg, err := selectProfileWorker(profile, agentOverride); err == nil {
-			running = map[string]settings.ReviewConfig{worker: cfg}
-		}
-	}
-	if err := announceIsolatedReviewers(ctx, cmd.ErrOrStderr(), running, deps.ReviewerFor); err != nil {
-		cmd.SilenceUsage = true
-		fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-		return silentErr(err)
-	}
+	announceIsolatedReviewers(ctx, cmd.ErrOrStderr(), running, deps.ReviewerFor)
 
 	outputMode := profileOutput(profile)
 
 	if agentOverride != "" {
-		workerName, cfg, selectErr := selectProfileWorker(profile, agentOverride)
-		if selectErr != nil {
-			cmd.SilenceUsage = true
-			err := fmt.Errorf("%w in review profile %q", selectErr, profileName)
-			fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-			return silentErr(err)
-		}
+		cfg := workerCfg
 		if modelOverride != "" {
 			cfg.Model = modelOverride
 		}
