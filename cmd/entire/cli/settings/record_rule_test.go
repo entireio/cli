@@ -104,6 +104,15 @@ func TestFolderRule_IsNotARepoEntry(t *testing.T) {
 	assert.Equal(t, []string{"gh/acme/widgets"}, written)
 }
 
+// A path to the repository itself written with a trailing slash was an
+// exact-path entry before folder rules existed. It keeps that rank, so an
+// origin entry turning the repository on does not override it after upgrade.
+func TestFolderKeyNamingThisRepo_KeepsExactPathRank(t *testing.T) {
+	_, root := newFolderRepo(t)
+	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(root+"/")+`: {"enabled": false}}}`)
+	assert.False(t, loadAt(t, root).Enabled)
+}
+
 func TestLoadRecordingRule(t *testing.T) {
 	base, _ := newFolderRepo(t)
 	folder := filepath.Join(base, "outer") + "/"
