@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,11 +117,23 @@ func (c *CodexAgent) UserHooksAwaitApproval(context.Context) bool {
 // approval of every Entire user-level hook in the user's config.toml, as
 // approving them in /hooks would, replacing earlier records for those hooks
 // and keeping everything else. It returns the config file it wrote.
-func (c *CodexAgent) ApproveUserHooks(context.Context) (string, error) {
-	path, err := userHooksPath()
+func (c *CodexAgent) ApproveUserHooks(ctx context.Context) (string, error) {
+	file, err := userHooksFile(ctx)
 	if err != nil {
 		return "", err
 	}
+	var configPath string
+	err = file.Locked(ctx, func() error {
+		var approveErr error
+		configPath, approveErr = approveHooksIn(file.Path)
+		return approveErr
+	})
+	return configPath, err //nolint:wrapcheck // names the file or its lock
+}
+
+// approveHooksIn writes the approvals for the Entire hooks in the user-level
+// hooks file at path. The caller holds the user-hooks lock.
+func approveHooksIn(path string) (string, error) {
 	document, err := readUserHooksDocument(path)
 	if err != nil {
 		return "", err
@@ -133,24 +146,50 @@ func (c *CodexAgent) ApproveUserHooks(context.Context) (string, error) {
 	if configPath == "" {
 		return "", errors.New("cannot resolve the Codex home")
 	}
-	file := agent.UserConfigFile{Path: configPath}
-	data, err := file.Read()
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("read %s: %w", configPath, err)
-	}
-	if len(data) > maxHooksFileBytes {
-		return "", fmt.Errorf("%s exceeds %d bytes", configPath, maxHooksFileBytes)
-	}
 	keys := make(map[string]bool, len(records))
 	for _, r := range records {
 		keys[r.key] = true
 	}
-	text := strings.TrimRight(dropTrustTables(string(data), func(key, _ string) bool { return keys[key] }), "\n")
-	if text != "" {
-		text += "\n\n"
+	return configPath, rewriteCodexConfig(configPath, func(text string) string {
+		text = strings.TrimRight(dropTrustTables(text, func(key, _ string) bool { return keys[key] }), "\n")
+		if text != "" {
+			text += "\n\n"
+		}
+		return text + renderTrustTables(records, entireApprovalMarker)
+	})
+}
+
+// rewriteCodexConfig applies edit to the user's config.toml (empty when
+// absent) and writes the result back when it changed.
+func rewriteCodexConfig(configPath string, edit func(string) string) error {
+	file := agent.UserConfigFile{Path: configPath}
+	data, err := file.Read()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", configPath, err)
 	}
-	text += renderTrustTables(records, entireApprovalMarker)
-	return configPath, file.Write([]byte(text), 0o600) //nolint:wrapcheck // names the file
+	if len(data) > maxHooksFileBytes {
+		return fmt.Errorf("%s exceeds %d bytes", configPath, maxHooksFileBytes)
+	}
+	text := edit(string(data))
+	if text == string(data) {
+		return nil
+	}
+	return file.Write([]byte(text), 0o600) //nolint:wrapcheck // names the file
+}
+
+// dropEntireApprovals removes the approvals Entire wrote for the user-level
+// hooks file at hooksPath, so `entire disable --global` leaves none behind
+// and a later enable asks again. The caller holds the user-hooks lock.
+func dropEntireApprovals(hooksPath string) error {
+	configPath := codexConfigPath()
+	if configPath == "" {
+		return nil
+	}
+	return rewriteCodexConfig(configPath, func(text string) string {
+		return dropTrustTables(text, func(key, body string) bool {
+			return strings.HasPrefix(key, hooksPath+":") && strings.Contains(body, entireApprovalMarker)
+		})
+	})
 }
 
 // readUserHooksDocument reads the user-level hooks file, which lives in the
@@ -184,6 +223,10 @@ func userHooksApprovedByEntire(hooksPath string) bool {
 	return found
 }
 
+// tomlTableHeaderRegex finds the next table or array-of-tables header, which
+// TOML allows to be indented.
+var tomlTableHeaderRegex = regexp.MustCompile(`(?m)^[ \t]*\[`)
+
 // dropTrustTables returns text without the `[hooks.state]` tables for which
 // drop(key, body) holds. A table runs from its header to the next header.
 func dropTrustTables(text string, drop func(key, body string) bool) string {
@@ -201,8 +244,8 @@ func dropTrustTables(text string, drop func(key, body string) bool) string {
 			key = decoded
 		}
 		end := len(text)
-		if next := strings.Index(text[m[1]:], "\n["); next >= 0 {
-			end = m[1] + next + 1
+		if next := tomlTableHeaderRegex.FindStringIndex(text[m[1]:]); next != nil {
+			end = m[1] + next[0]
 		}
 		if drop(key, text[m[1]:end]) {
 			cut = append(cut, span{m[0], end})
