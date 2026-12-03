@@ -103,6 +103,9 @@ func resolveProjectTrailChange(cmd *cobra.Command, sel projectTrailChangeSelecto
 	if err != nil {
 		return nil, renderDataAPIAuthError(ctx, cmd.ErrOrStderr(), owner+"/"+sel.Repo, err)
 	}
+	if err := checkTrailProjectPinForRepo(cmd.Context(), repoID); err != nil {
+		return nil, err
+	}
 	// A change selector can name another repository even without --repo.
 	// Only a lookup proven to target this clone may update its enablement.
 	if localOnly || (cacheLocal && trailRepoFlag(cmd) == "") {

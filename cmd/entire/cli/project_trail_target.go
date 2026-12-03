@@ -105,6 +105,24 @@ func checkTrailProjectPin(ctx context.Context, got string) error {
 	return nil
 }
 
+// checkTrailProjectPinForRepo checks a repository's owning project against
+// a --project ID pin, for paths that reach a project through a repository.
+// Without a pin it makes no request.
+func checkTrailProjectPinForRepo(ctx context.Context, repoID string) error {
+	if pin, _ := ctx.Value(trailProjectPinKey{}).(string); pin == "" { //nolint:errcheck // absent means no pin
+		return nil
+	}
+	core, err := newCellCoreClient()
+	if err != nil {
+		return fmt.Errorf("project control plane: %w", err)
+	}
+	repo, err := core.GetRepo(ctx, coreapi.GetRepoParams{RepoId: repoID})
+	if err != nil {
+		return fmt.Errorf("resolve repository ownership: %w", err)
+	}
+	return checkTrailProjectPin(ctx, repo.Response.OwningProjectId)
+}
+
 func projectTrailProjectFlag(cmd *cobra.Command) string {
 	v, _ := cmd.Flags().GetString("project") //nolint:errcheck // registered on trail root
 	return strings.TrimSpace(v)

@@ -608,6 +608,23 @@ func TestProjectTrailProjectFlag_AcceptsID(t *testing.T) {
 	require.ErrorContains(t, err, "does not exist or is not visible to your login")
 }
 
+// A path that reaches the project through a repository checks the
+// repository's owning project against the pin; with no pin it asks nothing.
+//
+// Not parallel: withFakeCellCore swaps the package-level core client.
+func TestCheckTrailProjectPinForRepo(t *testing.T) {
+	const pinned = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+	withFakeCellCore(t, &fakeCellCore{repoErr: errors.New("no request expected")})
+	require.NoError(t, checkTrailProjectPinForRepo(t.Context(), "repo-id"), "no pin, no request")
+
+	pinCtx := context.WithValue(t.Context(), trailProjectPinKey{}, pinned)
+	withFakeCellCore(t, &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: strings.ToLower(pinned)}})
+	require.NoError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"))
+
+	withFakeCellCore(t, &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: projectTrailTestProject}})
+	require.EqualError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"), "--project "+pinned+" no longer resolves to that project; nothing was done")
+}
+
 // A project ID pins the project: if its reference resolves to a different
 // project by the time the command routes (the reference was reassigned in
 // between), the command stops before reading or writing anything.
