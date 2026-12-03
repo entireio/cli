@@ -1,0 +1,63 @@
+package cli
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+)
+
+// A repository on only through global enable keeps Entire's operational log
+// in the per-user cache, not in its working tree; `entire doctor logs` reads
+// it from there. An enabled repository keeps .entire/logs.
+func TestNewLogger_GlobalOnlyRepoLogsOutsideTheWorktree(t *testing.T) {
+	for name, globalOnly := range map[string]bool{"global only": true, "enabled": false} {
+		t.Run(name, func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, true)
+			cache := t.TempDir()
+			t.Setenv(userdirs.EnvCacheHome, cache)
+			t.Chdir(repo)
+			if !globalOnly { // the developer enabled this worktree themselves
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.local.json"), []byte(`{"enabled": true}`), 0o600))
+			}
+			paths.ClearWorktreeRootCache()
+			ctx := context.Background()
+
+			l, err := newLogger(ctx)
+			require.NoError(t, err)
+			logging.Error(logging.WithLogger(ctx, l), "hello")
+			require.NoError(t, l.Close())
+
+			worktree, err := paths.WorktreeRoot(ctx)
+			require.NoError(t, err)
+			inTree := filepath.Join(worktree, logging.LogsDir, logging.LogFileName)
+			root, name, display, err := openLogForRead(ctx, worktree)
+			require.NoError(t, err)
+			_, statErr := root.Stat(name)
+			require.NoError(t, statErr, "the reader finds the file the logger wrote")
+			if globalOnly {
+				assert.NoDirExists(t, filepath.Join(worktree, ".entire"), "nothing written in the working tree")
+				assert.True(t, filepath.IsAbs(display))
+				assert.FileExists(t, display)
+				realCache, evalErr := filepath.EvalSymlinks(cache)
+				require.NoError(t, evalErr)
+				realDisplay, evalErr := filepath.EvalSymlinks(display)
+				require.NoError(t, evalErr)
+				rel, relErr := filepath.Rel(realCache, realDisplay)
+				require.NoError(t, relErr)
+				assert.NotContains(t, rel, "..", "the log is under the cache directory")
+			} else {
+				assert.FileExists(t, inTree)
+				assert.Equal(t, inTree, display)
+			}
+		})
+	}
+}

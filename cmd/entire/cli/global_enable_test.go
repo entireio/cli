@@ -53,7 +53,9 @@ func runVersionWithUserFlag(t *testing.T, userSettings string) (claudeDir, stder
 	claudeDir = t.TempDir()
 	t.Setenv(userdirs.EnvConfigDir, entireDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
-	isolateAgentUserHomes(t)
+	if os.Getenv("CODEX_HOME") == "" { // a test may have set the homes up itself
+		isolateAgentUserHomes(t)
+	}
 	t.Chdir(t.TempDir())
 	if userSettings != "" {
 		if err := os.WriteFile(filepath.Join(entireDir, usersettings.FileName), []byte(userSettings), 0o600); err != nil {
@@ -88,6 +90,16 @@ func TestGlobalEnable_FlagOnInstallsUserLevelClaudeHooks(t *testing.T) {
 	if !strings.Contains(stderr, filepath.Join(claudeDir, "settings.json")) {
 		t.Errorf("stderr does not name the file it changed: %q", stderr)
 	}
+}
+
+// Codex set up after `entire enable --global` gets its hooks the next time
+// Entire runs, and that path also says the hooks need approving in Codex.
+func TestGlobalEnable_LaterCodexInstallSaysToApprove(t *testing.T) {
+	homes := isolateAgentUserHomes(t)
+	require.NoError(t, os.MkdirAll(homes.codex, 0o750))
+	_, stderr := runVersionWithUserFlag(t, `{"global_enable": true}`)
+	assert.Contains(t, stderr, "added its Codex hooks to "+filepath.Join(homes.codex, "hooks.json"))
+	assert.Contains(t, stderr, "open /hooks in Codex")
 }
 
 func TestGlobalEnable_FlagOffLeavesClaudeSettingsAlone(t *testing.T) {
@@ -300,7 +312,10 @@ func TestGlobal_InstallsAndRemovesEveryAgentsUserLevelHooks(t *testing.T) {
 	assert.FileExists(t, piExtension)
 	assert.FileExists(t, openCodePlugin)
 	assert.Contains(t, out, "Added Entire's hooks to Codex's user-level config")
-	assert.Contains(t, out, "open /hooks in Codex", "Codex needs the hooks approved")
+	assert.Contains(t, out, "Warning: --yes also approved Entire's Codex hooks in Codex",
+		"--yes approves the Codex hooks, and says so since nobody chose it explicitly")
+	assert.NotContains(t, out, "open /hooks in Codex", "approved, so nothing is left to approve")
+	assert.Contains(t, readUserSettingsRaw(t, filepath.Join(homes.codex, "config.toml")), "# approved by entire")
 
 	root := NewRootCmd()
 	var buf bytes.Buffer
@@ -415,6 +430,51 @@ func TestEnableGlobal_PromptAnswers(t *testing.T) {
 				assert.JSONEq(t, `{"global_enable": true}`, readUserSettingsFile(t, entireDir))
 			} else {
 				assert.NoFileExists(t, filepath.Join(entireDir, usersettings.FileName))
+			}
+		})
+	}
+}
+
+// With Codex in use, enable --global asks whether to approve Entire's Codex
+// hooks: yes records the approval, no leaves the note on how to approve them.
+func TestEnableGlobal_AsksToApproveCodexHooks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answers  []string
+		approved bool
+	}{
+		"approve": {[]string{"y\n", "y\n"}, true},
+		"decline": {[]string{"y\n", "n\n"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			homes := isolateAgentUserHomes(t)
+			require.NoError(t, os.MkdirAll(homes.codex, 0o750))
+			t.Setenv(interactive.EnvTestTTY, "1")
+			t.Setenv("ACCESSIBLE", "1")
+			var terminal bytes.Buffer
+			// Each prompt opens its own terminal: the consent, then the approval.
+			answers := tc.answers
+			prev := openPromptTerminal
+			openPromptTerminal = func() (promptTerminal, error) {
+				answer := ""
+				if len(answers) > 0 {
+					answer, answers = answers[0], answers[1:]
+				}
+				return promptTerminal{in: strings.NewReader(answer), out: &terminal}, nil
+			}
+			t.Cleanup(func() { openPromptTerminal = prev })
+
+			_, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
+			require.NoError(t, err, out)
+			assert.Contains(t, terminal.String(), "Approve Entire's Codex hooks in Codex now?")
+			assert.NotContains(t, out, "--yes also approved")
+			configPath := filepath.Join(homes.codex, "config.toml")
+			if tc.approved {
+				assert.Contains(t, out, "Approved Entire's Codex hooks in Codex")
+				assert.NotContains(t, out, "open /hooks in Codex")
+				assert.Contains(t, readUserSettingsRaw(t, configPath), "# approved by entire")
+			} else {
+				assert.Contains(t, out, "open /hooks in Codex", "declining is not a blocker; the note says how")
+				assert.NoFileExists(t, configPath)
 			}
 		})
 	}
