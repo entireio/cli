@@ -145,6 +145,27 @@ func TestProjectHooksSupersede_OnlyForTrustedEntireProjectHooks(t *testing.T) {
 	assert.False(t, ag.ProjectHooksSupersede(ctx), "no Entire hooks in the project")
 }
 
+// Both hooks files carry Entire's prompt hook and the user-level ones do not
+// step aside (a project hook is unapproved), so one prompt reaches Entire
+// twice; once the project hooks are approved, only they run.
+func TestPromptHookMayFireTwice_WhileUserHooksStayActive(t *testing.T) {
+	t.Cleanup(osroot.ResetShared)
+	home := userCodexHome(t)
+	root := filepath.Join(t.TempDir(), "repo")
+	projectWithEntireHooks(t, root)
+	ag := &CodexAgent{}
+	ctx := context.Background()
+
+	assert.False(t, ag.PromptHookMayFireTwice(ctx), "no user-level hooks")
+
+	_, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+	assert.True(t, ag.PromptHookMayFireTwice(ctx), "project hooks unapproved: both run")
+
+	trustCodexHooks(t, home, canonicalHooksPath(t, root))
+	assert.False(t, ag.PromptHookMayFireTwice(ctx), "approved project hooks take over")
+}
+
 // Codex re-asks for approval once a hook changes, so an approval recorded
 // for an earlier definition does not let the user-level hooks step aside.
 func TestProjectHooksSupersede_StaleApprovalKeepsUserHooks(t *testing.T) {
