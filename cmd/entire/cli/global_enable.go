@@ -66,9 +66,17 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 			return err
 		}
 	}
-	path, err := usersettings.SetGlobalEnable(ctx, true)
+	// With --checkpoint-backend, the flag and the backend are one write, so a
+	// backend that cannot be recorded leaves global enable off too.
+	var path string
+	var err error
+	if backendType != "" {
+		path, err = settings.EnableGlobalWithCheckpointBackend(ctx, backendType)
+	} else {
+		path, err = usersettings.SetGlobalEnable(ctx, true)
+	}
 	if err != nil {
-		return err //nolint:wrapcheck // usersettings names the file and the reason
+		return err //nolint:wrapcheck // the settings packages name the file and the reason
 	}
 	if alreadyOn {
 		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", path)
@@ -76,9 +84,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
 	}
 
-	if err := writeGlobalCheckpointBackend(ctx, w, backendType); err != nil {
-		return err
-	}
+	reportGlobalCheckpointBackend(ctx, w, backendType, path)
 
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result, yes)
@@ -87,28 +93,23 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 	return nil
 }
 
-// writeGlobalCheckpointBackend records --checkpoint-backend, when given, as the
-// user's default backend, and says which backend repositories without a
-// setting of their own get. Without the flag it writes nothing: an existing
+// reportGlobalCheckpointBackend says which backend repositories without a
+// setting of their own get: --checkpoint-backend's, recorded with the flag in
+// path, when given. Without the flag nothing is written: an existing
 // preference stays as the user wrote it, and with none each repository
 // decides for itself (the legacy branch where it already has one, refs
 // otherwise), which a machine-wide refs default would override for every
 // repository whose team is still on the legacy branch.
-func writeGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType string) error {
+func reportGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType, path string) {
 	if backendType != "" {
-		path, err := settings.SetUserCheckpointBackend(ctx, backendType)
-		if err != nil {
-			return err //nolint:wrapcheck // settings names the file and the reason
-		}
 		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (preferences.checkpoints in %s).\n", backendType, path)
-		return nil
+		return
 	}
 	if existing := settings.UserCheckpointBackend(ctx); existing != "" {
 		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (your existing preference).\n", existing)
-		return nil
+		return
 	}
 	fmt.Fprintln(w, "Repositories with no .entire settings file keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
-	return nil
 }
 
 // userHookInstallResult is one agent's EnsureUserHooks outcome.

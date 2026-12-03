@@ -205,17 +205,31 @@ func TestUserTier_ReposCheckpointsIsRejected(t *testing.T) {
 	assert.Contains(t, s.UserLayerRejections()[0], "checkpoints")
 }
 
-func TestSetUserCheckpointBackend_KeepsOtherPreferences(t *testing.T) {
+func TestEnableGlobalWithCheckpointBackend_KeepsOtherPreferences(t *testing.T) {
 	newCheckpointBackendRepo(t)
-	writeUserSettingsFile(t, `{"global_enable":true,"preferences":{"log_level":"debug"}}`)
+	writeUserSettingsFile(t, `{"preferences":{"log_level":"debug"}}`)
 
-	_, err := SetUserCheckpointBackend(t.Context(), "git-refs")
+	_, err := EnableGlobalWithCheckpointBackend(t.Context(), "git-refs")
 	require.NoError(t, err)
 	assert.Equal(t, "git-refs", UserCheckpointBackend(t.Context()))
 	data, err := os.ReadFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"log_level": "debug"`)
 	assert.Contains(t, string(data), `"global_enable": true`)
+}
+
+// A preferences block the backend cannot be written into refuses the whole
+// write: global enable is not turned on without the requested backend.
+func TestEnableGlobalWithCheckpointBackend_FailureWritesNothing(t *testing.T) {
+	newCheckpointBackendRepo(t)
+	const original = `{"preferences":[]}`
+	writeUserSettingsFile(t, original)
+
+	_, err := EnableGlobalWithCheckpointBackend(t.Context(), "git-refs")
+	require.Error(t, err)
+	data, readErr := os.ReadFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName))
+	require.NoError(t, readErr)
+	assert.JSONEq(t, original, string(data))
 }
 
 // The first automatic decision wins: a later claim with a different answer

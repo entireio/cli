@@ -157,11 +157,12 @@ func UserReposEntryEnables(ctx context.Context, worktreeRoot string) bool {
 	return false
 }
 
-// SetUserCheckpointBackend writes `preferences.checkpoints` in the user
-// settings file, selecting backendType as the primary for every repository
-// with no .entire settings file. The rest of the preferences block is kept as
-// written. It returns the file's path.
-func SetUserCheckpointBackend(ctx context.Context, backendType string) (string, error) {
+// EnableGlobalWithCheckpointBackend turns `global_enable` on and writes
+// `preferences.checkpoints`, selecting backendType as the primary for every
+// repository with no .entire settings file, in one write: when the backend
+// cannot be recorded, global enable is not turned on either. The rest of the
+// preferences block is kept as written. It returns the file's path.
+func EnableGlobalWithCheckpointBackend(ctx context.Context, backendType string) (string, error) {
 	cfg := CheckpointsConfig{Primary: BackendConfig{Type: backendType}}
 	if err := cfg.validate(); err != nil {
 		return "", err
@@ -183,6 +184,7 @@ func SetUserCheckpointBackend(ctx context.Context, backendType string) (string, 
 			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)
 		}
 		blocks[userPreferencesBlock] = out
+		blocks[usersettings.GlobalEnableKey] = json.RawMessage("true")
 		return nil
 	})
 	if err != nil {
