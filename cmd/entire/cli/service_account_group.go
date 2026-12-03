@@ -70,7 +70,7 @@ func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRe
 	p, err := resolveProjectRefNamed(ctx, c, projectID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", err
 		}
 		fmt.Fprintf(errW, "Warning: could not read the project of service account %s: %v\n", r.ID, renderCoreError(err))
 		return "", nil
