@@ -129,16 +129,13 @@ func parseTrailProjectRef(ref string) (string, string, error) {
 }
 
 // bareProjectRefError explains a project given without its et/ or gh/
-// prefix. A pasted project ID (the CLI no longer shows them) or a GitHub
-// mirror project's internal name points at the REF column; a plain name gets
+// prefix. A GitHub mirror project's internal name points at the REF column
+// (a project ID never gets here: parseTrailProjectFlag takes it); a plain name gets
 // both references it could mean, because et/<x> and gh/<x> are different
 // projects and guessing could put a trail in someone else's.
 func bareProjectRefError(ref string) error {
 	const where = "the REF column of 'entire project list'"
-	switch {
-	case looksLikeULID(ref):
-		return fmt.Errorf("invalid project %q: project IDs are not accepted here; use the project's et/<name> or gh/<owner> reference (%s)", ref, where)
-	case isMirrorProjectName(ref):
+	if isMirrorProjectName(ref) {
 		return fmt.Errorf("invalid project %q: that is a GitHub owner's project's internal name; use gh/<owner> (%s)", ref, where)
 	}
 	if _, _, err := parseTrailProjectRef(nativeCloneForge + "/" + ref); err != nil {

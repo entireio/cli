@@ -445,22 +445,18 @@ func assertNoInternalIDs(t *testing.T, out string) {
 	assert.NotContains(t, out, ulidOrgAcme)
 }
 
-// Trail and agent --project take only et/ and gh/: a bare value is refused
-// with what to type instead, and a pasted project ID is not echoed as a
-// reference to try.
+// Trail and agent --project take et/, gh/ or a project ID (looked up by
+// parseTrailProjectFlag before this parser): any other bare value is refused
+// with what to type instead.
 func TestParseTrailProjectRef_BareValue(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ ref, want string }{
 		{"acme", `invalid project "acme": use et/acme for the Entire project named acme, or gh/acme for the GitHub owner acme (the REF column of 'entire project list')`},
-		{ulidProjectWidgets, "project IDs are not accepted here; use the project's et/<name> or gh/<owner> reference"},
 		{mirrorProjectNamePrefix + ulidOrgAcme, "a GitHub owner's project's internal name; use gh/<owner>"},
 		{"my_proj", `invalid project "my_proj": use et/<name> or gh/<owner>`},
 	} {
 		_, _, err := parseTrailProjectRef(tt.ref)
 		require.ErrorContains(t, err, tt.want, tt.ref)
-		if looksLikeULID(tt.ref) {
-			assert.NotContains(t, err.Error(), "et/"+tt.ref)
-		}
 	}
 }
 
