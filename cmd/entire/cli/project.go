@@ -277,6 +277,9 @@ func newProjectListCmd() *cobra.Command {
 				// server-side (case-insensitive), returning the single match under
 				// the response's `project` field (or 404 → empty result, not an
 				// error). Without --name we page through the full list.
+				if strings.Contains(name, "/") {
+					return listProjectsByReference(ctx, c, name, org)
+				}
 				if org != "" {
 					orgID, err := resolveOrgRef(ctx, c, org)
 					if err != nil {
@@ -317,20 +320,32 @@ func newProjectListCmd() *cobra.Command {
 	return cmd
 }
 
-// listProjectsByName is `project list --name`: the one project a reference
-// (et/<name> or gh/<owner>, as REF prints it) or an exact name names, or
-// none.
-func listProjectsByName(ctx context.Context, c *coreapi.Client, name string) ([]coreapi.Project, error) {
-	if strings.Contains(name, "/") {
-		p, err := resolveProject(ctx, c, name)
-		if errors.Is(err, errNamedRefNotFound) {
-			return nil, nil
-		}
+// listProjectsByReference is `project list --name et/<name>` or
+// `gh/<owner>`, as REF prints it: the one project it names, kept only when
+// org (if given) owns it, or none.
+func listProjectsByReference(ctx context.Context, c *coreapi.Client, ref, org string) ([]coreapi.Project, error) {
+	p, err := resolveProject(ctx, c, ref)
+	if errors.Is(err, errNamedRefNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if org != "" {
+		orgID, err := resolveOrgRef(ctx, c, org)
 		if err != nil {
 			return nil, err
 		}
-		return []coreapi.Project{p}, nil
+		if p.OwnerType != coreapi.ProjectOwnerTypeOrg || p.OwnerId != orgID {
+			return nil, nil
+		}
 	}
+	return []coreapi.Project{p}, nil
+}
+
+// listProjectsByName is `project list --name <exact name>`: the one project
+// with that name, or none.
+func listProjectsByName(ctx context.Context, c *coreapi.Client, name string) ([]coreapi.Project, error) {
 	out, err := c.ListProjects(ctx, coreapi.ListProjectsParams{Name: coreapi.NewOptString(name)})
 	if err != nil {
 		if isCoreNotFound(err) {
