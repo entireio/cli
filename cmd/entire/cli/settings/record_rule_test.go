@@ -111,6 +111,15 @@ func TestFolderKeyNamingThisRepo_KeepsExactPathRank(t *testing.T) {
 	_, root := newFolderRepo(t)
 	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(root+"/")+`: {"enabled": false}}}`)
 	assert.False(t, loadAt(t, root).Enabled)
+
+	// Enable and disable write that entry too, so each takes effect.
+	written, err := SetRepoEnabled(t.Context(), root, true)
+	require.NoError(t, err)
+	assert.Contains(t, written, root+"/")
+	assert.True(t, loadAt(t, root).Enabled)
+	_, err = SetRepoEnabled(t.Context(), root, false)
+	require.NoError(t, err)
+	assert.False(t, loadAt(t, root).Enabled)
 }
 
 func TestLoadRecordingRule(t *testing.T) {
