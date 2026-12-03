@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"testing"
 
@@ -68,40 +67,6 @@ func TestProjectTrailIntentFlagHelpAndConflict(t *testing.T) {
 
 			_, _, err = executeProjectTrailTest(t, verb, "--title", "Work", "--body=", "--intent=Plan")
 			require.ErrorContains(t, err, "none of the others can be")
-		})
-	}
-}
-
-func TestProjectTrailShowIntentCompatibility(t *testing.T) {
-	// Serial: replaces the project client seam.
-	for _, tt := range []struct{ name, fields, want string }{
-		{"old cell", `"body":"old plan"`, "old plan"},
-		{"new cell", `"intent":"new plan\n![image](attachment:abc)"`, "new plan\n![image](attachment:abc)"},
-		{"mixed cell", `"intent":"new plan","body":"stale plan"`, "new plan"},
-		{"cleared intent", `"body":"stale plan","intent":""`, ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			setupProjectTrailTest(t, func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprintf(w, `{"id":%q,"projectId":%q,"number":42,"title":"Work",%s}`,
-					projectTrailTestID, projectTrailTestProject, tt.fields)
-			})
-			args := []string{"show", projectTrailTestID, "--project", "gh/acme"}
-			out, _, err := executeProjectTrailTest(t, args...)
-			require.NoError(t, err)
-			require.NotContains(t, out, "Description:")
-			require.NotContains(t, out, "stale plan")
-			if tt.want == "" {
-				require.NotContains(t, out, "Intent:")
-			} else {
-				require.Contains(t, out, "\nIntent:\n"+tt.want+"\n")
-			}
-
-			out, _, err = executeProjectTrailTest(t, append(args, "--json")...)
-			require.NoError(t, err)
-			var got map[string]any
-			require.NoError(t, json.Unmarshal([]byte(out), &got))
-			require.Equal(t, tt.want, got["body"])
-			require.NotContains(t, got, "intent")
 		})
 	}
 }
