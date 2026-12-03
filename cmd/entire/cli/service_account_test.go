@@ -159,6 +159,14 @@ func (f *saFakeCore) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONResponse(t, w, http.StatusOK, nativeResolution("acme/web", saTestRepoID))
+	case "GET /api/v1/project-resolver/gh/acme":
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ResolveProjectOutputBody{
+			Project: coreapi.Project{
+				ID: saTestProjectID, Name: mirrorProjectNamePrefix + "1234", OwnerName: coreapi.NewOptString("acme"),
+				OwnerType: coreapi.ProjectOwnerTypeOrg,
+			},
+			Reference: coreapi.ProjectReference{Host: "gh", Project: "acme"},
+		})
 	case "GET /api/v1/projects/" + saTestProjectID:
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg})
 	case "GET " + saBase:
@@ -295,6 +303,15 @@ func TestSAListGetDelete(t *testing.T) {
 		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
 	})
 
+	t.Run("get by gh/<owner>/name", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", "gh/acme/ci")
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +gh/acme$`, out)
+		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
+		require.NotContains(t, out, mirrorProjectNamePrefix, "a mirror project's name is internal")
+	})
+
 	// By svc_ ID the project comes from one GetProject; when that read fails
 	// the command still succeeds, dashing PROJECT and saying why on stderr.
 	t.Run("get by ID shows the project reference", func(t *testing.T) {
@@ -310,7 +327,7 @@ func TestSAListGetDelete(t *testing.T) {
 		require.NoError(t, err)
 		require.Regexp(t, `(?m)^PROJECT +-$`, stdout)
 		require.NotContains(t, stdout, saTestProjectID)
-		require.Contains(t, stderr, "Warning: could not read the service account's project")
+		require.Contains(t, stderr, "Warning: could not read the project of service account")
 	})
 
 	t.Run("get by projectULID/name shows the reference, not the ID", func(t *testing.T) {

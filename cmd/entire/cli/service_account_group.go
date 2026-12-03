@@ -57,9 +57,9 @@ func saRow(sa coreapi.ServiceAccount, project string) []string {
 }
 
 // saProjectRef is the reference of the service account's project. An account
-// found by <project>/<name> usually carries it already; otherwise (svc_ ID, or
-// a project ULID passed through) it costs a GetProject. When that read fails the table dashes rather than print the
-// ID, and the reason goes to errW.
+// found by <project>/<name> carries it already; one found by svc_ ID costs a
+// project lookup. When that fails the table dashes rather than print the ID,
+// and the reason goes to errW.
 func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRef, projectID string) string {
 	if r.ProjectRef != "" {
 		return r.ProjectRef
@@ -67,12 +67,12 @@ func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRe
 	if projectID == "" {
 		return ""
 	}
-	p, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: projectID})
+	p, err := resolveProjectRefNamed(ctx, c, projectID)
 	if err != nil {
-		fmt.Fprintf(errW, "Warning: could not read the service account's project: %v\n", renderCoreError(err))
+		fmt.Fprintf(errW, "Warning: could not read the project of service account %s: %v\n", r.ID, renderCoreError(err))
 		return ""
 	}
-	return projectRef(*p)
+	return p.Ref
 }
 
 func saListRow(sa coreapi.ServiceAccountWithGrants) []string {
@@ -123,7 +123,7 @@ func resolveSARef(ctx context.Context, c *coreapi.Client, ref string) (saRef, er
 	if err != nil {
 		return saRef{}, err
 	}
-	project = proj.display(project)
+	project = resolvedRefLabel(project, proj)
 	// Names are unique per project, case-sensitive.
 	for _, sa := range accounts {
 		if sa.Name == name {

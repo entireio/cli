@@ -88,7 +88,7 @@ func TestResolveProjectRefNamed_EtULIDShapedName(t *testing.T) {
 	t.Parallel()
 	var got string
 	c, _ := resolveTestClient(t, projectByNameHandler(t, &got))
-	r, err := resolveProjectRefNamed(context.Background(), c, "et/"+ulidShapedName)
+	r, err := resolveProjectRefResolved(context.Background(), c, "et/"+ulidShapedName)
 	require.NoError(t, err)
 	assert.Equal(t, resolvedRef{ID: ulidProjectWidgets, Name: ulidShapedName, Ref: "et/" + strings.ToLower(ulidShapedName)}, r)
 	assert.Equal(t, ulidShapedName, got)
@@ -151,7 +151,7 @@ func TestResolveProjectRef_MirrorErrors(t *testing.T) {
 		t.Parallel()
 		c, _ := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{Host: "gh", Project: "other"}))
 		_, err := resolveProjectRef(context.Background(), c, "gh/acme")
-		require.EqualError(t, err, "core returned a different project reference")
+		require.EqualError(t, err, "core resolved gh/acme to a project that is not that GitHub owner's")
 	})
 }
 
@@ -179,6 +179,7 @@ func TestResolveRepoRef_ProjectEtReference(t *testing.T) {
 		_, err := resolveRepoRef(context.Background(), c, "/et/"+ulidShapedName+"/web", "et/"+ulidShapedName)
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), calls.Load())
+		assert.Equal(t, ulidShapedName+"/web", full, "resolved by its path, as a name")
 	})
 	t.Run("path agrees", func(t *testing.T) {
 		t.Parallel()
@@ -241,8 +242,16 @@ func mirrorProjectServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet {
+			// Only lookups: a refusal must stop before any write.
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		var body any
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/projects") && r.URL.Query().Get("name") == mirrorProject.Name:
+			body = &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(mirrorProject)}
 		case strings.HasSuffix(r.URL.Path, "/project-resolver/gh/acme"):
 			body = &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: coreapi.ProjectReference{Host: "gh", Project: "acme"}}
 		case strings.HasSuffix(r.URL.Path, "/projects/"+ulidProjectWidgets):
@@ -289,10 +298,87 @@ func TestProjectGet_MirrorReference(t *testing.T) {
 // Not parallel: runCoreCmd swaps the package-level core client.
 // A GitHub owner's mirror project is Entire's to manage; delete refuses it
 // before asking or sending anything.
+// It is refused however it is typed: by reference, by its project ID, or by
+// its internal name.
 func TestProjectDelete_MirrorRefused(t *testing.T) {
 	srv := mirrorProjectServer(t)
-	_, _, err := runCoreCmd(t, newProjectCmd, srv.URL, "delete", "gh/acme", "--force")
-	require.EqualError(t, err, "gh/acme is a GitHub owner's project, which Entire manages; it cannot be deleted")
+	for _, ref := range []string{"gh/acme", ulidProjectWidgets, mirrorProject.Name} {
+		_, _, err := runCoreCmd(t, newProjectCmd, srv.URL, "delete", ref, "--force")
+		require.EqualError(t, err, "gh/acme is a GitHub owner's project, which Entire manages; it cannot be deleted", ref)
+	}
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
+// A project ID is looked up for delete, so its success line names the
+// project by reference rather than echoing the ID.
+func TestProjectDelete_ByIDNamesTheReference(t *testing.T) {
+	native := coreapi.Project{ID: ulidProjectWidgets, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us"}
+	var deleted bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/projects/" + ulidProjectWidgets:
+			if err := printJSON(w, &native); err != nil {
+				t.Errorf("encode: %v", err)
+			}
+		case "DELETE /api/v1/projects/" + ulidProjectWidgets:
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	out, errOut, err := runCoreCmd(t, newProjectCmd, srv.URL, "delete", ulidProjectWidgets, "--force")
+	require.NoError(t, err)
+	assert.True(t, deleted)
+	assert.Contains(t, out+errOut, "et/widgets")
+	assertNoInternalIDs(t, out+errOut)
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
+// project list shows each project by its reference: lowercased et/<name> for
+// an Entire project, gh/<owner> for a GitHub owner's, and "-" where Core named
+// no owner, never the internal name or an ID. --json keeps the record whole
+// and adds ref when there is one.
+func TestProjectList_References(t *testing.T) {
+	ownerless := mirrorProject
+	ownerless.ID, ownerless.Name, ownerless.OwnerName = ulidResolvedAcct, mirrorProjectNamePrefix+"999", coreapi.OptString{}
+	projects := []coreapi.Project{
+		{ID: ulidResolvedAcct, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg, OwnerName: coreapi.NewOptString("acme"), Region: "us"},
+		mirrorProject,
+		ownerless,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := printJSON(w, &coreapi.ListProjectsOutputBody{Projects: projects}); err != nil {
+			t.Errorf("encode: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	out, _, err := runCoreCmd(t, newProjectCmd, srv.URL, "list")
+	require.NoError(t, err)
+	assert.Regexp(t, `(?m)^REF +NAME +OWNER-TYPE +OWNER +REGION$`, out)
+	assert.Regexp(t, `(?m)^et/widgets +Widgets +org +acme +us$`, out)
+	assert.Regexp(t, `(?m)^gh/acme +- +org +acme +us$`, out)
+	assert.Regexp(t, `(?m)^- +- +org +- +us$`, out)
+	assert.NotContains(t, out, mirrorProjectNamePrefix)
+	assertNoInternalIDs(t, out)
+	assert.NotContains(t, out, ulidResolvedAcct)
+
+	out, _, err = runCoreCmd(t, newProjectCmd, srv.URL, "list", "--json")
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 3)
+	assert.Equal(t, "et/widgets", rows[0]["ref"])
+	assert.Equal(t, "gh/acme", rows[1]["ref"])
+	assert.NotContains(t, rows[2], "ref")
+	for _, row := range rows {
+		assert.NotEmpty(t, row["id"], "--json keeps the server's record whole")
+	}
 }
 
 // Not parallel: runCoreCmd swaps the package-level core client.
@@ -311,8 +397,15 @@ func TestRepoList_MirrorProject(t *testing.T) {
 	} {
 		out, _, err = runCoreCmd(t, newRepoCmd, srv.URL, args...)
 		require.NoError(t, err, args)
-		assert.Contains(t, out, `"projectRef": "gh/acme"`, args)
-		assert.Contains(t, out, `"owningProjectId"`, "--json keeps the server's record whole")
+		var page struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(out), &page.Items); err != nil {
+			require.NoError(t, json.Unmarshal([]byte(out), &page), args)
+		}
+		require.Len(t, page.Items, 1, args)
+		assert.Equal(t, "gh/acme", page.Items[0]["projectRef"], args)
+		assert.Equal(t, ulidProjectWidgets, page.Items[0]["owningProjectId"], "--json keeps the server's record whole")
 	}
 }
 
@@ -333,7 +426,7 @@ func TestParseTrailProjectRef_BareValue(t *testing.T) {
 		{"acme", `invalid project "acme": use et/acme for the Entire project named acme, or gh/acme for the GitHub owner acme (the REF column of 'entire project list')`},
 		{ulidProjectWidgets, "project IDs are not accepted here; use the project's et/<name> or gh/<owner> reference"},
 		{mirrorProjectNamePrefix + ulidOrgAcme, "a GitHub owner's project's internal name; use gh/<owner>"},
-		{"my_proj", `invalid project "my_proj": use gh/<owner> or et/<project>`},
+		{"my_proj", `invalid project "my_proj": use et/<name> or gh/<owner>`},
 	} {
 		_, _, err := parseTrailProjectRef(tt.ref)
 		require.ErrorContains(t, err, tt.want, tt.ref)
@@ -346,10 +439,35 @@ func TestParseTrailProjectRef_BareValue(t *testing.T) {
 // Not parallel: runCoreCmd swaps the package-level core client.
 // A GitHub owner's project holds its mirrors only; repo create refuses it
 // before creating anything.
+// By reference or by its internal name; nothing is created (the server
+// fails any write).
 func TestRepoCreate_MirrorProjectRefused(t *testing.T) {
 	srv := mirrorProjectServer(t)
-	_, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "create", "web", "--project", "gh/acme", "--no-wait")
-	require.EqualError(t, err, "gh/acme is a GitHub owner's project; create the repository in an Entire project (--project et/<name>)")
+	for _, ref := range []string{"gh/acme", mirrorProject.Name} {
+		_, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "create", "web", "--project", ref, "--no-wait")
+		require.EqualError(t, err, "gh/acme is a GitHub owner's project; create the repository in an Entire project (--project et/<name>)", ref)
+	}
+}
+
+// repo create --json adds the project's et/ reference from the repo's path,
+// lowercased, and nothing when there is no path to read it from.
+func TestRepoCreateOutput_ProjectRef(t *testing.T) {
+	t.Parallel()
+	repo := &coreapi.Repo{ID: ulidRepoWeb, Name: "web", OwningProjectId: ulidProjectWidgets}
+	obj, err := repoCreateOutput(repo, "/et/Widgets/web")
+	require.NoError(t, err)
+	b, err := json.Marshal(obj)
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(b, &got))
+	assert.Equal(t, "et/widgets", got["projectRef"])
+	assert.Equal(t, ulidProjectWidgets, got["owningProjectId"])
+
+	obj, err = repoCreateOutput(repo, "")
+	require.NoError(t, err)
+	b, err = json.Marshal(obj)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "projectRef")
 }
 
 // A project with no reference gets no ref key, rather than an empty one.

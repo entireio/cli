@@ -196,6 +196,9 @@ type repoDirRow struct {
 	// record, since the /repos placements do not carry it); the directory
 	// never sets it, so `mirror list --json` rows omit the key.
 	SyncBlock *mirrorSyncBlock `json:"syncBlock,omitempty"`
+	// candidate marks an onboarding candidate row, which is not a repository
+	// yet; --mirrored drops these and --available keeps only these.
+	candidate bool
 }
 
 // visibilityOf renders a wire visibility string as the tri-state Private field:
@@ -251,7 +254,7 @@ func repoDirClusters(r repoDirRow) string {
 }
 
 func repoDirCells(r repoDirRow) []string {
-	return []string{r.Repo, orDash(repoDirClusters(r)), visibilityDisplay(r.Private), r.Status, orDash(r.Access)}
+	return []string{r.Repo, orDash(repoDirClusters(r)), visibilityDisplay(r.Private), orDash(r.Status), orDash(r.Access)}
 }
 
 // repoDirCellsStyled wraps repoDirCells with trail-list-style cell coloring:
@@ -381,6 +384,13 @@ func clusterHostBySlug(clusters []coreapi.Cluster) map[string]string {
 // provider matches neither known value falls into no forge's view rather than
 // silently into both.
 func buildRepoDir(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string, forge string) []repoDirRow {
+	return buildRepoDirRows(entries, hostBySlug, forge, false)
+}
+
+// buildRepoDirRows is buildRepoDir; keepUnplaced also keeps a repository
+// with no placement yet (still provisioning, or failed before one), as
+// `repo list` must: it lists repositories, not clone sources.
+func buildRepoDirRows(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string, forge string, keepUnplaced bool) []repoDirRow {
 	var rows []repoDirRow
 	for _, e := range entries {
 		if !entryServesForge(e, forge) {
@@ -397,7 +407,7 @@ func buildRepoDir(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string
 			if cand.Onboardable {
 				status = "available"
 			}
-			rows = append(rows, repoDirRow{Repo: qualifyRepoRef(entryForge, name), Private: private, Status: status, Access: string(cand.Access)})
+			rows = append(rows, repoDirRow{Repo: qualifyRepoRef(entryForge, name), Private: private, Status: status, Access: string(cand.Access), candidate: true})
 			continue
 		}
 		owner, repo, _ := strings.Cut(name, "/")
@@ -423,7 +433,7 @@ func buildRepoDir(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string
 				CloneURL:     clone,
 			})
 		}
-		if len(placements) == 0 {
+		if len(placements) == 0 && !keepUnplaced {
 			continue // an onboarded repo with nowhere to clone from is not a row
 		}
 		rows = append(rows, repoDirRow{Repo: qualifyRepoRef(entryForge, name), Private: private, Status: sharedPlacementStatus(placements), Placements: placements})
@@ -929,14 +939,12 @@ type repoDirLocalFilters struct {
 // over rows. The server cannot filter or sort the directory, so this applies
 // only to the rows the caller fetched.
 func applyRepoDirLocal(f repoDirLocalFilters, rows []repoDirRow) ([]repoDirRow, error) {
-	// A mirror row is one with placements; a candidate row has none (its
-	// Access/availability came from the entry's .Candidate). The two type
-	// filters are mutually exclusive at the flag layer.
+	// The two type filters are mutually exclusive at the flag layer.
 	if f.mirroredOnly {
-		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return len(r.Placements) == 0 })
+		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return r.candidate })
 	}
 	if f.availableOnly {
-		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return len(r.Placements) > 0 })
+		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return !r.candidate })
 	}
 	rows = filterByName(rows, func(r repoDirRow) string { return r.Repo }, f.name)
 	if f.owner != "" {
@@ -1077,6 +1085,9 @@ type repoMirrorListOpts struct {
 	pageToken string
 	noPager   bool
 	all       bool
+	// repoList is `repo list`'s use of this listing: repositories only,
+	// unplaced ones included, and no ACCESS column (it describes candidates).
+	repoList bool
 }
 
 // runRepoMirrorList owns the shared frame of both list modes: the styled
@@ -1091,10 +1102,9 @@ func runRepoMirrorList(cmd *cobra.Command, o repoMirrorListOpts) error {
 	st := newStatusStyles(cmd.OutOrStdout())
 	headers := styledHeaders(st, columnHeaders(repoDirColumns))
 	cells := repoDirCellsStyled(st)
-	if o.filters.mirroredOnly {
-		// ACCESS describes onboarding candidates only, which this view
-		// drops, so it would dash on every row (`repo list` leaves it out
-		// for the same reason).
+	if o.repoList {
+		// ACCESS describes onboarding candidates only, which `repo list`
+		// drops, so it would dash on every row.
 		headers = headers[:len(headers)-1]
 		withAccess := cells
 		cells = func(r repoDirRow) []string { c := withAccess(r); return c[:len(c)-1] }
@@ -1170,7 +1180,7 @@ func runRepoMirrorListPage(cmd *cobra.Command, o repoMirrorListOpts, headers []s
 		if out.Truncated && next == "" {
 			warnRepoDirTruncated(cmd)
 		}
-		rows, err := applyLocal(buildRepoDir(out.Repos, hostBySlug, o.forge))
+		rows, err := applyLocal(buildRepoDirRows(out.Repos, hostBySlug, o.forge, o.repoList))
 		if err != nil {
 			return err
 		}
@@ -1233,7 +1243,7 @@ func runRepoMirrorListWalk(cmd *cobra.Command, o repoMirrorListOpts, headers []s
 		if truncated {
 			warnRepoDirTruncated(cmd)
 		}
-		rows, err := applyLocal(buildRepoDir(repos, hostBySlug, o.forge))
+		rows, err := applyLocal(buildRepoDirRows(repos, hostBySlug, o.forge, o.repoList))
 		if err != nil {
 			return nil, err
 		}

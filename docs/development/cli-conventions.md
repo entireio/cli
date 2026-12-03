@@ -713,11 +713,13 @@ always runnable in every build.
   Core's project resolver to the owner's mirror project. Control-plane
   commands still accept a bare name or a project ULID from older scripts,
   silently and unadvertised; trail and agent commands refuse both
-  (`bareProjectRefError`). Two places refuse `gh/`: repo-scoped `--project`
-  (a mirror repo has no name route, and reading `gh/acme` as a name would
-  resolve `/et/acme/<repo>`), and `project delete` (Entire manages mirror
-  projects). Other writes on a mirror project are left to Core. Error text
-  quotes `--project` as typed.
+  (`bareProjectRefError`). Three places refuse a GitHub owner's project:
+  repo-scoped `--project gh/` (a mirror repo has no name route, and reading
+  `gh/acme` as a name would resolve `/et/acme/<repo>`); `project delete` in
+  any form, a ULID looked up first (`resolveProjectRefNamed`), since Entire
+  manages mirror projects; and `repo create` by reference or name (a ULID is
+  left to Core, which refuses it). Other writes on a mirror project are left
+  to Core. Error text quotes `--project` as typed.
   Project IDs are internal and are not shown to people: tables show REF
   (`projectRef`) and the owner's name, help and errors name only the two
   reference forms, and success messages name the project by reference

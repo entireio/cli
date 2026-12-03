@@ -32,7 +32,7 @@ func newSACreateCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				project = proj.display(project)
+				project = resolvedRefLabel(project, proj)
 				sa, err := c.CreateServiceAccount(ctx, &coreapi.CreateServiceAccountInputBody{ProjectID: proj.ID, Name: name})
 				if err != nil {
 					return saCreateErr(err, project, name)

@@ -178,7 +178,8 @@ func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 
 // resolveRepoCreateProject resolves repo create's --project. A GitHub
 // owner's project holds its mirrors only; Entire repositories go in an
-// Entire project.
+// Entire project. A project ULID is not looked up here (the create would pay
+// a request for it): Core refuses a create in a mirror project itself.
 func resolveRepoCreateProject(ctx context.Context, c *coreapi.Client, ref string) (resolvedRef, error) {
 	project, err := resolveProjectRefResolved(ctx, c, ref)
 	if err == nil && project.Mirror {
@@ -415,7 +416,7 @@ func newRepoListCmd() *cobra.Command {
 					filters: repoDirLocalFilters{mirroredOnly: true},
 					forge:   forgeFilterAll,
 					limit:   limit, pageSize: pageSize, pageToken: pageToken,
-					noPager: noPager, all: all,
+					noPager: noPager, all: all, repoList: true,
 				})
 			}
 			return runRepoListProject(cmd, project, repoListPaging{limit: limit, pageSize: pageSize, pageToken: pageToken, all: all, noPager: noPager})

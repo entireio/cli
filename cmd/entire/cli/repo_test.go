@@ -1039,3 +1039,49 @@ func TestRepoList_NoProjectListsEverything(t *testing.T) {
 	require.NotContains(t, stdout, "acme/marketing", "a candidate is not a repository yet")
 	require.NotContains(t, stdout, "ACCESS")
 }
+
+// A repository with no placement yet (still provisioning, or failed before
+// one) is still a repository: `repo list` shows it with no cluster, though
+// `repo mirror list`, which lists clone sources, does not.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	unplaced := coreapi.RepoIndexEntry{FullName: "acme/pending", Visibility: "public", Provider: coreapi.NewOptString(repoProviderEntire)}
+	entries := func() []coreapi.RepoIndexEntry {
+		return []coreapi.RepoIndexEntry{nativeEntry("acme/web", "private", "us"), unplaced}
+	}
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err := execRepoListRaw(t)
+	require.NoError(t, err)
+	require.Contains(t, stdout, "/et/acme/web")
+	require.Regexp(t, `(?m)^/et/acme/pending +- +Public +-$`, stdout)
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err = execRepoListRaw(t, "--json")
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
+	require.Len(t, rows, 2)
+	require.Contains(t, []any{rows[0]["repo"], rows[1]["repo"]}, "/et/acme/pending")
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err = execRepoListRaw(t, "--page-size", "10")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "/et/acme/pending", "page mode keeps it too")
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _ = runMirrorList(t)
+	require.NotContains(t, stdout, "acme/pending", "repo mirror list lists clone sources only")
+}
+
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectEmpty(t *testing.T) {
+	serveRepoList(t, []coreapi.RepoIndexEntry{
+		candidateEntry("acme/marketing", "public", coreapi.RepoCandidateAccessAdmin, true),
+	}, nil, false)
+	stdout, _, err := execRepoListRaw(t)
+	require.NoError(t, err)
+	require.Contains(t, stdout, "No repos found.")
+}

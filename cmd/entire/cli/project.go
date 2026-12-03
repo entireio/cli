@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -345,22 +346,18 @@ func newProjectGetCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
-				projID, err := resolveProjectRef(ctx, c, args[0])
-				if err != nil {
-					return err
-				}
-				p, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: projID})
+				p, err := resolveProject(ctx, c, args[0])
 				if err != nil {
 					return err
 				}
 				if jsonRequested(cmd) {
-					obj, err := projectWireJSON(p, *p)
+					obj, err := projectWireJSON(&p, p)
 					if err != nil {
 						return err
 					}
 					return printJSON(cmd.OutOrStdout(), obj)
 				}
-				return printFields(cmd.OutOrStdout(), projectColumns, projectRow(*p))
+				return printFields(cmd.OutOrStdout(), projectColumns, projectRow(p))
 			})
 		},
 	}
@@ -376,7 +373,12 @@ func newProjectDeleteCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runControlPlaneDelete(cmd, "project", args[0],
 				func(ctx context.Context, c *coreapi.Client) (resolvedRef, error) {
-					r, err := resolveProjectRefResolved(ctx, c, args[0])
+					r, err := resolveProjectRefNamed(ctx, c, args[0])
+					if errors.Is(err, errNamedRefNotFound) && looksLikeULID(args[0]) {
+						// An ID already gone: the delete's own 404 reports
+						// it as nothing to delete, as before the lookup.
+						return resolvedRef{ID: args[0]}, nil
+					}
 					if err == nil && r.Mirror {
 						// Entire keeps a GitHub owner's mirror project; it is
 						// not the caller's to delete, whatever Core allows.

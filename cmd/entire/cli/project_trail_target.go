@@ -72,7 +72,7 @@ func parseTrailProjectRef(ref string) (string, string, error) {
 		return "", "", bareProjectRefError(ref)
 	}
 	if (host != mirrorCloneForge && host != nativeCloneForge) || project == "" || strings.ContainsAny(project, "/\\?#%") || project == "." || project == ".." {
-		return "", "", fmt.Errorf("invalid project %q: use gh/<owner> or et/<project>", ref)
+		return "", "", invalidProjectRefError(ref)
 	}
 	for _, c := range project {
 		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
@@ -96,7 +96,7 @@ func bareProjectRefError(ref string) error {
 		return fmt.Errorf("invalid project %q: that is a GitHub owner's project's internal name; use gh/<owner> (%s)", ref, where)
 	}
 	if _, _, err := parseTrailProjectRef(nativeCloneForge + "/" + ref); err != nil {
-		return fmt.Errorf("invalid project %q: use gh/<owner> or et/<project>", ref)
+		return invalidProjectRefError(ref)
 	}
 	return fmt.Errorf("invalid project %q: use %s/%s for the Entire project named %s, or %s/%s for the GitHub owner %s (%s)",
 		ref, nativeCloneForge, ref, ref, mirrorCloneForge, ref, ref, where)
