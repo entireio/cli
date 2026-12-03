@@ -253,9 +253,15 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	for name, raw := range o.repos {
 		group, depth := repoKeyFolder, 0
 		var ok bool
-		if usersettings.IsFolderKey(name) {
+		switch {
+		case usersettings.IsFolderKey(name) && usersettings.PathIsRoot(name, worktreeRoot):
+			// A path to this worktree written with a trailing slash was an
+			// exact-path entry before folder rules existed; it keeps that
+			// rank, so an origin entry cannot override it.
+			group, ok = repoKeyExactPath, true
+		case usersettings.IsFolderKey(name):
 			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
-		} else {
+		default:
 			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
 		}
 		if !ok {
