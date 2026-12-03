@@ -148,33 +148,12 @@ func pruneRemovedWorktrees(ctx context.Context, sessionID, hookRoot string, list
 	}
 }
 
-// sameDir reports whether a and b name the same directory once symlinks are
-// resolved.
-func sameDir(a, b string) bool {
-	return resolveExisting(a) == resolveExisting(b)
-}
-
-// resolveExisting resolves symlinks in the longest existing prefix of path
-// and keeps the rest, so a file that doesn't exist yet still resolves under
-// its worktree's real path.
-func resolveExisting(path string) string {
-	cleaned := filepath.Clean(path)
-	var missing []string
-	for cur := cleaned; ; {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(missing) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, missing[i])
-			}
-			return resolved
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return cleaned
-		}
-		missing = append(missing, filepath.Base(cur))
-		cur = parent
-	}
-}
+// sameDir and resolveExisting are the paths package's directory-identity
+// rule, shared with code outside this package.
+var (
+	sameDir         = paths.SameDir
+	resolveExisting = paths.ResolveExisting
+)
 
 // inGitOrEntireDir reports whether rel is inside a worktree's .git or .entire,
 // which no commit carries and git status never reports.

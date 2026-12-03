@@ -2329,7 +2329,7 @@ func openSessionCondensationRepository(ctx context.Context, state *SessionState)
 		// The metadata resolver validates any linked-worktree registration the
 		// Git directory claims. Compare the validated common directories
 		// without spawning git under the lock.
-		if err == nil && gitrepo.SameRepository(currentMetadata, sessionMetadata) {
+		if err == nil && sameDir(currentMetadata.CommonDir, sessionMetadata.CommonDir) {
 			var repo *git.Repository
 			repo, err = gitrepo.OpenPath(state.WorktreePath)
 			if err == nil {

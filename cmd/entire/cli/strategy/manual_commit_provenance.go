@@ -347,16 +347,11 @@ func writeStampedSessions(ctx context.Context, entry stampedSessions) error {
 	return jsonutil.WriteFileAtomicIn(root, stampedSessionsFile, data, 0o600) //nolint:wrapcheck // recordStampedSessions logs it with context
 }
 
-// takeStampedSessions returns the sessions prepare-commit-msg linked to each
+// takeStampRecords returns the sessions prepare-commit-msg linked to each
 // trailer it stamped since the last post-commit, by checkpoint ID, and
 // consumes the record.
-func takeStampedSessions(ctx context.Context) map[id.CheckpointID][]string {
-	linked, _ := takeStampRecords(ctx)
-	return linked
-}
-
-// takeStampRecords is takeStampedSessions that also returns, by checkpoint ID,
-// the session the agent-commit fast path stamped each trailer for.
+// It also returns, by checkpoint ID, the session the agent-commit fast path
+// stamped each trailer for.
 func takeStampRecords(ctx context.Context) (linked map[id.CheckpointID][]string, agentStamps map[id.CheckpointID]string) {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {

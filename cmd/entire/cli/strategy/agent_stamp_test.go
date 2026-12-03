@@ -33,6 +33,19 @@ func TestAgentStamps_RecordAndTake(t *testing.T) {
 	assert.Empty(t, stamps, "taking consumes the record")
 }
 
+// The agent stamp joins the entry prepare wrote for the same trailer, keeping
+// the sessions it linked.
+func TestAgentStamps_KeepLinkedSessionsOfTheSameTrailer(t *testing.T) {
+	t.Chdir(setupGitRepo(t))
+	cpID := id.MustCheckpointID("a1b2c3d4e5f6")
+	require.True(t, recordStampedTrailer(withLinkedSessions(context.Background(), []string{"sess-1", "sess-2"}), cpID))
+	recordAgentStamp(context.Background(), cpID, "sess-1")
+
+	linked, stamps := takeStampRecords(context.Background())
+	assert.Equal(t, map[id.CheckpointID][]string{cpID: {"sess-1", "sess-2"}}, linked)
+	assert.Equal(t, map[id.CheckpointID]string{cpID: "sess-1"}, stamps)
+}
+
 func TestAgentStamps_UnreadableRecordIsEmpty(t *testing.T) {
 	dir := setupGitRepo(t)
 	t.Chdir(dir)
