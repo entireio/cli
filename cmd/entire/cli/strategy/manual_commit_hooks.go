@@ -1284,17 +1284,31 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 // checkpointSessionFiles returns the files_touched sessionID already has in
 // checkpointID, or nil when the checkpoint or session is not stored yet.
 func (s *ManualCommitStrategy) checkpointSessionFiles(ctx context.Context, repo *git.Repository, checkpointID id.CheckpointID, sessionID string) []string {
+	logCtx := logging.WithComponent(ctx, "checkpoint")
+	warn := func(err error) {
+		logging.Warn(logCtx, "post-commit: cannot read the amended checkpoint; its earlier files are not kept",
+			slog.String("checkpoint_id", checkpointID.String()), slog.String("error", err.Error()))
+	}
 	store, err := s.getPersistentStore(ctx, repo)
 	if err != nil {
+		warn(err)
 		return nil
 	}
 	summary, err := store.Read(ctx, checkpointID)
-	if err != nil || summary == nil {
+	if errors.Is(err, checkpoint.ErrCheckpointNotFound) || (err == nil && summary == nil) {
+		return nil
+	}
+	if err != nil {
+		warn(err)
 		return nil
 	}
 	for i := range summary.Sessions {
 		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err == nil && meta != nil && meta.SessionID == sessionID {
+		if err != nil {
+			warn(err)
+			continue
+		}
+		if meta != nil && meta.SessionID == sessionID {
 			return meta.FilesTouched
 		}
 	}
