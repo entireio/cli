@@ -545,9 +545,10 @@ global enable on rewrites an outdated user-level copy. `entire doctor` reports
 each agent's user-level hooks; a repository's own hooks that are out of date
 are reported as before, with `entire agent add <agent>` to update them.
 The first prompt in such a repository installs Entire's git hooks there, and
-every hook there makes sure `.entire/` has a `.gitignore` that keeps its local
-files, and itself, out of git (so a turn-end hook that reaches a repository
-before any prompt did leaves nothing untracked). The self-ignore goes once a
+every hook of a session tracked there makes sure `.entire/` has a `.gitignore`
+that keeps its local files, and itself, out of git. Hooks of a session Entire
+has no state for there (one started outside the repository whose agent then
+moved into it) write nothing in it. The self-ignore goes once a
 settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the
 way it does from any enabled one. A user settings file Entire cannot read (it
 does not parse, or is a symlink) turns global enable off everywhere; the next

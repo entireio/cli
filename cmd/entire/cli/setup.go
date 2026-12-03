@@ -1760,6 +1760,15 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 		globalOnly = s.EnabledOnlyByGlobal()
 	}
 
+	// Already off through a `repos` entry: writing a local file too would add
+	// .entire settings to a working tree the user never enabled.
+	if !useProjectSettings {
+		if key, off := reposEntryTurnsOffHere(ctx); off {
+			fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", key, usersettings.Path())
+			return nil
+		}
+	}
+
 	if err := setEnabledFlag(ctx, false, targetFile == settings.EntireSettingsFile); err != nil {
 		return err
 	}
@@ -1774,6 +1783,20 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 
 	fmt.Fprintf(w, "Entire is now disabled (%s).\n", configDisplay)
 	return nil
+}
+
+// reposEntryTurnsOffHere returns the `repos` entry that keeps this repository
+// off, when the merged settings agree it is off.
+func reposEntryTurnsOffHere(ctx context.Context) (string, bool) {
+	s, err := LoadEntireSettings(ctx)
+	if err != nil || s.Enabled {
+		return "", false
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return "", false
+	}
+	return settings.UserReposEntryTurnsOff(ctx, root)
 }
 
 // reposEntryEnablesHere reports whether this repository's `repos` entry in

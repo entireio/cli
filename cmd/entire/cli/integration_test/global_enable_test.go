@@ -359,25 +359,28 @@ func TestGlobalEnable_LeavesTrackedHooksDirAlone(t *testing.T) {
 
 // A Stop can be the first hook Entire sees in a repository set up only through
 // global enable: the session started in a parent directory, outside any repo,
-// and the agent moved into this one mid-turn. That hook writes logs and session
-// metadata under .entire without TurnStart's setup ever running, and must not
-// leave any of it untracked.
-func TestGlobalEnable_StopWithoutPriorTurnStartLeavesNothingUntracked(t *testing.T) {
+// and the agent moved into this one mid-turn, so its later hooks fire here.
+// Entire has no state for that session here and must write nothing: no
+// transcript or prompt copy, and no .entire directory at all.
+func TestGlobalEnable_StopFromUntrackedSessionWritesNothing(t *testing.T) {
 	t.Parallel()
 	env := newNeverEnabledRepo(t)
 	extra, _ := userTierEnv(t, `{"global_enable": true}`)
 	env.ExtraEnv = extra
 
 	session := env.NewSession()
+	// The agent keeps its transcript in its own store, outside this repository.
+	session.TranscriptPath = filepath.Join(t.TempDir(), session.ID+".jsonl")
 	session.CreateTranscript("write notes", []FileChange{})
 	if err := env.SimulateStop(session.ID, session.TranscriptPath); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-
-	if !env.FileExists(".entire/.gitignore") {
-		t.Fatal(".entire/.gitignore not written by a Stop with no prior setup")
+	if err := env.SimulateSessionEnd(session.ID); err != nil {
+		t.Fatalf("session end: %v", err)
 	}
-	if status := gitOutput(t, env.RepoDir, "status", "--porcelain", "--untracked-files=all", "--", ".entire"); strings.TrimSpace(status) != "" {
-		t.Errorf("Stop left .entire files visible to git:\n%s", status)
+
+	if env.FileExists(".entire") {
+		t.Errorf("hooks from a session this repository does not track wrote .entire:\n%s",
+			gitOutput(t, env.RepoDir, "status", "--porcelain", "--untracked-files=all", "--ignored"))
 	}
 }

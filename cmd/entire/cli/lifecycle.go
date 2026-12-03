@@ -84,6 +84,17 @@ func DispatchLifecycleEvent(ctx context.Context, ag agent.Agent, event *agent.Ev
 		}
 	}
 
+	if skipsUntrackedGlobalOnlySession(ctx, event) {
+		logging.Info(logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name()),
+			"skipping hook for a session this global-only repository does not track",
+			slog.String("event", event.Type.String()),
+			slog.String("session_id", event.SessionID))
+		return nil
+	}
+	if onOnlyByGlobal(ctx) {
+		ensureHookGitignore(ctx)
+	}
+
 	// Filter forwarded hooks: when Cursor IDE forwards events to both
 	// .cursor/hooks.json and .claude/settings.json, only the agent that owns
 	// the session should process them — otherwise checkpoints, metadata
@@ -397,8 +408,7 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 	if !settings.UserTierEnablesEverywhere(ctx) || strategy.IsGitHookInstalled(ctx) {
 		return ""
 	}
-	s, err := LoadEntireSettings(ctx)
-	if err != nil || !s.EnabledOnlyByGlobal() {
+	if !onOnlyByGlobal(ctx) {
 		return ""
 	}
 	return bannerSuffix(agentName, globalEnableBannerLines...)
@@ -419,8 +429,7 @@ func bannerSuffix(agentName types.AgentName, lines ...string) string {
 // successful hook's stderr, so the SessionStart banner and this log line are
 // what reach its users.
 func reportGlobalEnableGitHookInstall(ctx context.Context) {
-	s, err := LoadEntireSettings(ctx)
-	if err != nil || !s.EnabledOnlyByGlobal() {
+	if !onOnlyByGlobal(ctx) {
 		return
 	}
 	root, err := paths.WorktreeRoot(ctx)
@@ -461,11 +470,34 @@ func ensureTurnStartSetup(ctx, logCtx context.Context) {
 // globalOnlyWithTrackedHooksDir reports a repository on only through global
 // enable whose active hooks directory lies in its working tree.
 func globalOnlyWithTrackedHooksDir(ctx context.Context) bool {
+	return onOnlyByGlobal(ctx) && strategy.HooksDirInWorktree(ctx)
+}
+
+// onOnlyByGlobal reports a repository on only through global enable: the user
+// never ran `entire enable` there. A settings read error counts as false.
+func onOnlyByGlobal(ctx context.Context) bool {
 	s, err := LoadEntireSettings(ctx)
-	if err != nil || !s.EnabledOnlyByGlobal() {
+	return err == nil && s.EnabledOnlyByGlobal()
+}
+
+// skipsUntrackedGlobalOnlySession reports an event that must leave a repository
+// on only through global enable untouched: one from a session this repository
+// has no state for, other than the SessionStart and TurnStart that begin
+// tracking it. Such a session started elsewhere (outside any repository, or in
+// another one) and its agent moved here, so its later hooks (a Stop after the
+// agent ran `cd`) fire in this repository. Writing its transcript and prompt
+// under .entire would leave an untracked session's content in a working tree
+// the user never enabled. A repository enabled with `entire enable` keeps the
+// existing behaviour, where such a turn end still records the session.
+func skipsUntrackedGlobalOnlySession(ctx context.Context, event *agent.Event) bool {
+	if event.Type == agent.SessionStart || event.Type == agent.TurnStart || !onOnlyByGlobal(ctx) {
 		return false
 	}
-	return strategy.HooksDirInWorktree(ctx)
+	if event.SessionID == "" {
+		return true
+	}
+	state, err := strategy.LoadSessionState(ctx, event.SessionID)
+	return err == nil && state == nil
 }
 
 func sessionStartMessage(agentName types.AgentName, emptyRepo bool) string {

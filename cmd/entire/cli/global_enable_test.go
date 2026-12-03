@@ -583,6 +583,24 @@ func TestDisable_GlobalOnlyRepo(t *testing.T) {
 	assert.False(t, s.Enabled)
 }
 
+// A second `entire disable` in a repository a `repos` entry already turned off
+// says so, naming the entry, and writes nothing in the worktree.
+func TestDisable_AlreadyOffByReposEntry(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	if out, err := runRepoCmd(t, "disable"); err != nil {
+		t.Fatalf("first disable: %v\n%s", err, out)
+	}
+	settings.ClearOriginKeyCache()
+
+	out, err := runRepoCmd(t, "disable")
+	if err != nil {
+		t.Fatalf("second disable: %v\n%s", err, out)
+	}
+	assert.Contains(t, out, `already off here: turned off by "gh/acme/widgets"`)
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+}
+
 // `entire disable --project` in a global-only repository writes the committed
 // file and still keeps the local file out of git, but does not print the
 // "stays on elsewhere" line: that line is only for the local-file path.
@@ -831,7 +849,7 @@ func TestGlobal_ReplacingAnEditedCopySaysUpdated(t *testing.T) {
 	require.NoError(t, os.WriteFile(extension, []byte(edited), 0o644))
 	_, _, _, out, err = runGlobalCmd(t, false, `{"global_enable": true}`, "version")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "updated its Pi hooks in")
+	assert.Contains(t, out, "updated Entire's Pi hooks in")
 }
 
 // After `entire disable` in a repository on only through global enable, the
