@@ -1,0 +1,226 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/search"
+)
+
+// trailRow builds a trail result through the wire format: parent Trail 42
+// with one matched Change, as entire-search returns it.
+func trailRow(t *testing.T) search.Result {
+	t.Helper()
+	raw := `{"type":"trail","data":{
+	  "projectTrail":{"id":"01JTRAIL0000000000000000AA","number":42,"title":"Token refresh redesign","body":"long body","bodyTruncated":false},
+	  "changes":[{"id":"01JCHANGE000000000000000BB","number":7,"title":"cli: refresh tokens early","htmlUrl":"https://entire.io/t/42/7",
+	    "status":"open","branch":"alice/refresh","base":"main","headSha":"abc123","mergedAt":null,
+	    "author":{"accountId":"acct1","login":"alice"},"org":"entireio","repo":"cli","provider":"github","repoId":"01JREPO",
+	    "createdAt":"2026-11-30T10:00:00Z","filesTouched":["internal/auth/token.go"],"filesTouchedComplete":true,
+	    "commitShas":["abc123"],"checkpointIds":["a1b2c3d4e5f6"],"linksComplete":true,
+	    "matchedSections":[{"section":"decisions","snippet":"refresh at\n80% of lifetime","score":0.9}],
+	    "searchMeta":{"matchType":"both","score":0.8,"tier":1}}],
+	  "changesComplete":false},
+	  "searchMeta":{"matchType":"both","score":0.8,"tier":1}}`
+	var r search.Result
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		t.Fatalf("building trail row: %v", err)
+	}
+	return r
+}
+
+func trailCount(n int) *int { return &n }
+
+// TestWriteSearchCompactJSON_TrailHit is the ticket's done-when: a compact
+// trail hit shows the parent title, Change number, status, matched section,
+// and files touched, grouped under the parent Trail.
+func TestWriteSearchCompactJSON_TrailHit(t *testing.T) {
+	t.Parallel()
+	resp := &search.Response{
+		Results:  []search.Result{trailRow(t)},
+		Total:    1,
+		Counts:   &search.TypeCounts{Trails: trailCount(1)},
+		Grouping: "page",
+	}
+	var buf bytes.Buffer
+	if err := writeSearchCompactJSON(&buf, resp, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Grouping string `json:"grouping"`
+		Counts   struct {
+			Trails *int `json:"trails"`
+		} `json:"counts"`
+		Results []struct {
+			ID    string `json:"id"`
+			Type  string `json:"type"`
+			Title string `json:"title"`
+			Repo  string `json:"repo"`
+			Trail *struct {
+				Number  int    `json:"number"`
+				Title   string `json:"title"`
+				Changes []struct {
+					Number          int    `json:"number"`
+					Status          string `json:"status"`
+					Repo            string `json:"repo"`
+					URL             string `json:"url"`
+					MatchedSections []struct {
+						Section string `json:"section"`
+						Snippet string `json:"snippet"`
+					} `json:"matchedSections"`
+					FilesTouched []string `json:"filesTouched"`
+				} `json:"changes"`
+			} `json:"trail"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("compact output is not JSON: %v\n%s", err, buf.String())
+	}
+	if out.Grouping != "page" || out.Counts.Trails == nil || *out.Counts.Trails != 1 {
+		t.Errorf("grouping=%q counts.trails=%v, want page and 1", out.Grouping, out.Counts.Trails)
+	}
+	if len(out.Results) != 1 || out.Results[0].Trail == nil {
+		t.Fatalf("want one trail hit with a trail object:\n%s", buf.String())
+	}
+	hit := out.Results[0]
+	if hit.Type != "trail" || hit.ID != "01JTRAIL0000000000000000AA" || hit.Title != "Token refresh redesign" || hit.Repo != "entireio/cli" {
+		t.Errorf("hit header = %+v", hit)
+	}
+	if hit.Trail.Number != 42 || hit.Trail.Title != "Token refresh redesign" || len(hit.Trail.Changes) != 1 {
+		t.Fatalf("parent = %+v", hit.Trail)
+	}
+	c := hit.Trail.Changes[0]
+	if c.Number != 7 || c.Status != "open" || c.Repo != "entireio/cli" || c.URL != "https://entire.io/t/42/7" {
+		t.Errorf("change = %+v", c)
+	}
+	if len(c.MatchedSections) != 1 || c.MatchedSections[0].Section != "decisions" || c.MatchedSections[0].Snippet != "refresh at 80% of lifetime" {
+		t.Errorf("matched sections = %+v, want decisions with a one-line snippet", c.MatchedSections)
+	}
+	if len(c.FilesTouched) != 1 || c.FilesTouched[0] != "internal/auth/token.go" {
+		t.Errorf("files touched = %v", c.FilesTouched)
+	}
+	// The parent body is detail, not a compact field.
+	if strings.Contains(buf.String(), "long body") {
+		t.Errorf("compact output carries the parent body:\n%s", buf.String())
+	}
+}
+
+// TestWriteSearchJSON_TrailHitKeepsGroupedShape: full --json passes the
+// grouped payload through, with linked commits and checkpoints as references.
+func TestWriteSearchJSON_TrailHitKeepsGroupedShape(t *testing.T) {
+	t.Parallel()
+	resp := &search.Response{Results: []search.Result{trailRow(t)}, Total: 1, Grouping: "page"}
+	var buf bytes.Buffer
+	if err := writeSearchJSON(&buf, resp, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"grouping": "page"`,
+		`"type": "trail"`,
+		`"projectTrail": {`,
+		`"number": 42`,
+		`"changesComplete": false`,
+		`"commitShas": [`,
+		`"checkpointIds": [`,
+		`"section": "decisions"`,
+		`"internal/auth/token.go"`,
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("--json output missing %s:\n%s", want, buf.String())
+		}
+	}
+}
+
+// TestMergeSemanticV4Responses_TrailsFacet: trail rows are a capped, counted
+// facet, and a served trails page marks grouping and a lower-bound count.
+func TestMergeSemanticV4Responses_TrailsFacet(t *testing.T) {
+	t.Parallel()
+	page := &search.Response{
+		Results:  []search.Result{trailRow(t), trailRow(t), v4Ckpt("c1", 1, search.Meta{Score: 0.5})},
+		Grouping: "page",
+	}
+	resp, err := mergeSemanticV4Responses(context.Background(), 1, 1, []cellCallResult[*search.Response]{v4CellOK(page)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Grouping != "page" || resp.Counts.Trails == nil || *resp.Counts.Trails != 1 {
+		t.Errorf("grouping=%q trails=%v, want page and 1 (capped at limit)", resp.Grouping, resp.Counts.Trails)
+	}
+	if !resp.TruncatedTypes["trails"] || !resp.CountsLowerBound["trails"] {
+		t.Errorf("truncated=%v lowerBound=%v, want trails in both", resp.TruncatedTypes, resp.CountsLowerBound)
+	}
+	if resp.Partial {
+		t.Error("partial set with every cell serving trails")
+	}
+}
+
+// TestMergeSemanticV4Responses_TrailsOff: a server with trail search off is a
+// clear error when trails was all that was asked, and a warning plus partial
+// when other types still came back. No trails count is invented.
+func TestMergeSemanticV4Responses_TrailsOff(t *testing.T) {
+	t.Parallel()
+
+	t.Run("every cell refused trails", func(t *testing.T) {
+		t.Parallel()
+		_, err := mergeSemanticV4Responses(context.Background(), 0, 1, []cellCallResult[*search.Response]{
+			v4CellErr(search.ErrTrailSearchUnavailable),
+		})
+		if err == nil || !strings.Contains(err.Error(), "trail search is not enabled") {
+			t.Fatalf("err = %v, want the trail-search-off message", err)
+		}
+		if strings.Contains(err.Error(), "region") {
+			t.Errorf("trails-off must not read as a region outage: %v", err)
+		}
+	})
+
+	t.Run("cell dropped trails from a mixed list", func(t *testing.T) {
+		t.Parallel()
+		page := &search.Response{Results: []search.Result{v4Ckpt("c1", 1, search.Meta{Score: 0.5})}, TrailsUnavailable: true}
+		resp, err := mergeSemanticV4Responses(context.Background(), 0, 1, []cellCallResult[*search.Response]{v4CellOK(page)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Results) != 1 || !resp.Partial || resp.Grouping != "" || resp.Counts.Trails != nil {
+			t.Errorf("results=%d partial=%v grouping=%q trails=%v", len(resp.Results), resp.Partial, resp.Grouping, resp.Counts.Trails)
+		}
+		if len(resp.Warnings) != 1 || !strings.Contains(resp.Warnings[0], "trail search is not enabled in 1 region") {
+			t.Errorf("warnings = %v", resp.Warnings)
+		}
+	})
+}
+
+// TestSearchCmd_TrailFlagValidation: trail-only flags need --types trails,
+// --types values are checked, and none of them mix with --code. All fail
+// before any auth or network call.
+func TestSearchCmd_TrailFlagValidation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"file-path without trails", []string{"--file-path", "a.go"}, "--file-path needs --types to include trails"},
+		{"trail-status without trails", []string{"--types", "commits", "--trail-status", "open"}, "--trail-status needs --types to include trails"},
+		{"trail without trails", []string{"--trail", "42"}, "--trail needs --types to include trails"},
+		{"exclude-self without trails", []string{"--exclude-self"}, "--exclude-self needs --types to include trails"},
+		{"several named", []string{"--trail", "42", "--exclude-self"}, "--trail, --exclude-self needs --types to include trails"},
+		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
+		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := NewRootCmd()
+			root.SetOut(&bytes.Buffer{})
+			root.SetErr(&bytes.Buffer{})
+			root.SetArgs(append([]string{"search", "--json", "q"}, tc.args...))
+			err := root.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

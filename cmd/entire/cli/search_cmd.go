@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +39,11 @@ func newSearchCmd() *cobra.Command { //nolint:maintidx // command wiring is inhe
 		repoFlags        []string
 		allReposFlag     bool
 		insecureHTTPAuth bool
+		typesFlag        []string
+		filePathFlags    []string
+		trailStatusFlags []string
+		trailFlag        string
+		excludeSelfFlag  bool
 	)
 
 	cmd := &cobra.Command{
@@ -67,8 +73,15 @@ cannot be resolved in another repo. This is unrelated to this command's
 --repo filter below.
 
 CLI queries also support inline filters like author:<name>, date:<week|month>,
-branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
-		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search --code \"parseToken\"",
+branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.
+
+Trails are searched only when --types names trails. A trail hit is grouped by
+its parent Trail within the returned page and lists the matched Changes with
+their number, status, matched sections, and files touched; commits,
+checkpoints, and sessions stay separate results. --file-path, --trail-status,
+--trail, and --exclude-self filter trail results and need --types to include
+trails.`,
+		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --types trails --file-path internal/auth/token.go --exclude-self --compact\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -85,6 +98,29 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 				jsonOutput = true // compact is a JSON shape
 			}
 
+			types, err := search.NormalizeTypes(typesFlag)
+			if err != nil {
+				return fmt.Errorf("validating --types: %w", err)
+			}
+			// Trail-only filters without trails in --types: refused, like the
+			// search service refuses them, so a filter is never silently
+			// dropped and read as "no match".
+			var trailOnly []string
+			for _, f := range []struct {
+				set  bool
+				name string
+			}{
+				{len(typesFlag) > 0, "--types"},
+				{len(filePathFlags) > 0, "--file-path"},
+				{len(trailStatusFlags) > 0, "--trail-status"},
+				{trailFlag != "", "--trail"},
+				{excludeSelfFlag, "--exclude-self"},
+			} {
+				if f.set {
+					trailOnly = append(trailOnly, f.name)
+				}
+			}
+
 			if codeFlag {
 				// Reject flags that only apply to checkpoint search.
 				for _, pair := range []struct{ flag, name string }{
@@ -95,6 +131,9 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 					if pair.flag != "" {
 						return fmt.Errorf("%s cannot be used with --code", pair.name)
 					}
+				}
+				if len(trailOnly) > 0 {
+					return fmt.Errorf("%s cannot be used with --code", trailOnly[0])
 				}
 				if cmd.Flags().Changed("page") {
 					return errors.New("--page cannot be used with --code")
@@ -154,6 +193,12 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 			// Extract inline filters (author:, date:, branch:, repo:) from query args.
 			// Keep the raw query for code search (which preserves author:/date:/branch:
 			// as literal text via extractInlineRepoFilters).
+			if !slices.Contains(types, search.TypesTrails) {
+				if filters := slices.DeleteFunc(trailOnly, func(f string) bool { return f == "--types" }); len(filters) > 0 {
+					return fmt.Errorf("%s needs --types to include trails", strings.Join(filters, ", "))
+				}
+			}
+
 			rawQuery := query
 			parsed := search.ParseSearchInput(query)
 			query = parsed.Query
@@ -185,7 +230,8 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 			// Mirror search.Config.HasFilters (incl. --all-repos) so an empty
 			// query with only filters isn't rejected here. This guard runs
 			// before git/auth, so it can't call searchCfg.HasFilters() directly.
-			hasFilters := authorFlag != "" || dateFlag != "" || branchFlag != "" || len(repos) > 0 || allRepos
+			hasFilters := authorFlag != "" || dateFlag != "" || branchFlag != "" || len(repos) > 0 || allRepos ||
+				len(filePathFlags) > 0 || len(trailStatusFlags) > 0 || trailFlag != "" || excludeSelfFlag
 
 			// Fast-fail: no query + non-interactive mode = error (before auth/git checks)
 			if query == "" && !hasFilters && (jsonOutput || !isTerminal || IsAccessibleMode()) {
@@ -219,6 +265,12 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 				Author:   authorFlag,
 				Date:     dateFlag,
 				Branch:   branchFlag,
+
+				Types:         types,
+				FilePaths:     filePathFlags,
+				TrailStatuses: trailStatusFlags,
+				Trail:         trailFlag,
+				ExcludeSelf:   excludeSelfFlag,
 			}
 
 			// Use wildcard query when only filters are provided
@@ -322,10 +374,18 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 	cmd.Flags().StringVar(&branchFlag, "branch", "", "Filter by branch name")
 	cmd.Flags().StringSliceVar(&repoFlags, "repo", nil, "Filter by repository (gh/owner/repo, et/proj/repo, owner/repo, ULID, or *); repeatable and comma-separated for multiple repos")
 	cmd.Flags().BoolVar(&allReposFlag, "all-repos", false, "Search all accessible repos instead of just the current one")
+	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Trails are returned only when named")
+	cmd.Flags().StringSliceVar(&filePathFlags, "file-path", nil, "Trail results only: Changes that touched this repo-relative path; repeatable (needs --types trails)")
+	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Trail results only: Change status (draft, open, closed, merged); repeatable (needs --types trails)")
+	cmd.Flags().StringVar(&trailFlag, "trail", "", "Trail results only: a project Trail number, or a Trail or Change ID (needs --types trails)")
+	cmd.Flags().BoolVar(&excludeSelfFlag, "exclude-self", false, "Trail results only: leave out your own Changes (needs --types trails)")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 
 	cmd.RegisterFlagCompletionFunc("date", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) { //nolint:errcheck,gosec // only fails if the flag isn't defined; defined directly above
 		return []string{"week", "month"}, cobra.ShellCompDirectiveNoFileComp
+	})
+	cmd.RegisterFlagCompletionFunc("trail-status", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) { //nolint:errcheck,gosec // only fails if the flag isn't defined; defined directly above
+		return search.TrailStatuses, cobra.ShellCompDirectiveNoFileComp
 	})
 	cmd.RegisterFlagCompletionFunc("repo", completeRepoFlag) //nolint:errcheck,gosec // only fails if the flag isn't defined; defined directly above
 
@@ -1048,6 +1108,9 @@ func writeSearchJSON(w io.Writer, resp *search.Response, limit, page int) error 
 		TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
 		CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
 		Reranked           *bool           `json:"reranked,omitempty"`
+		// Grouping is "page" when trail results were served: a Trail's
+		// Changes are grouped under it within the returned page only.
+		Grouping string `json:"grouping,omitempty"`
 	}{
 		Results:            pageResults,
 		Total:              total,
@@ -1061,6 +1124,7 @@ func writeSearchJSON(w io.Writer, resp *search.Response, limit, page int) error 
 		TruncatedTypes:     resp.TruncatedTypes,
 		CountsLowerBound:   resp.CountsLowerBound,
 		Reranked:           resp.Reranked,
+		Grouping:           resp.Grouping,
 	}
 	data, err := jsonutil.MarshalIndentWithNewline(out, "", "  ")
 	if err != nil {
@@ -1096,6 +1160,72 @@ type compactSearchHit struct {
 	// prompt head) — it's what lets an agent pick which hit to explain.
 	Snippet   string `json:"snippet,omitempty"`
 	MatchType string `json:"matchType,omitempty"`
+	// Trail carries a trail hit's grouped shape; absent on other types.
+	Trail *compactTrail `json:"trail,omitempty"`
+}
+
+// compactTrail is a trail hit in --compact output: the parent Trail (absent
+// for a Change with no parent) and its matched Changes on this page.
+type compactTrail struct {
+	Number  int                  `json:"number,omitempty"`
+	Title   string               `json:"title,omitempty"`
+	Changes []compactTrailChange `json:"changes"`
+}
+
+// compactTrailChange is one matched Change of a compact trail hit.
+type compactTrailChange struct {
+	Number          int                   `json:"number"`
+	Title           string                `json:"title,omitempty"`
+	Status          string                `json:"status"`
+	Repo            string                `json:"repo,omitempty"`
+	Branch          string                `json:"branch,omitempty"`
+	Author          string                `json:"author,omitempty"`
+	URL             string                `json:"url,omitempty"`
+	MatchedSections []compactTrailSection `json:"matchedSections,omitempty"`
+	FilesTouched    []string              `json:"filesTouched,omitempty"`
+	// FilesTouchedComplete is false when the server capped FilesTouched.
+	FilesTouchedComplete bool `json:"filesTouchedComplete"`
+}
+
+// compactTrailSection is one matched section of a Change, snippet truncated.
+type compactTrailSection struct {
+	Section string `json:"section"`
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// newCompactTrail trims a trail result for --compact. Server text (titles,
+// snippets) is flattened to one line and truncated like every compact title.
+func newCompactTrail(t *search.TrailResult) *compactTrail {
+	out := &compactTrail{Changes: make([]compactTrailChange, 0, len(t.Changes))}
+	if p := t.ProjectTrail; p != nil {
+		out.Number = p.Number
+		out.Title = truncateOneLine(p.Title, compactTitleMaxLen)
+	}
+	for _, c := range t.Changes {
+		repo := c.Repo
+		if c.Org != "" && repo != "" {
+			repo = c.Org + "/" + repo
+		}
+		change := compactTrailChange{
+			Number:               c.Number,
+			Title:                truncateOneLine(c.Title, compactTitleMaxLen),
+			Status:               c.Status,
+			Repo:                 repo,
+			Branch:               c.Branch,
+			Author:               c.Author.Login,
+			URL:                  c.HTMLURL,
+			FilesTouched:         c.FilesTouched,
+			FilesTouchedComplete: c.FilesTouchedComplete,
+		}
+		for _, sec := range c.MatchedSections {
+			change.MatchedSections = append(change.MatchedSections, compactTrailSection{
+				Section: sec.Section,
+				Snippet: truncateOneLine(sec.Snippet, compactTitleMaxLen),
+			})
+		}
+		out.Changes = append(out.Changes, change)
+	}
+	return out
 }
 
 // compactSnippet drops a truncated snippet that duplicates the truncated
@@ -1147,6 +1277,9 @@ func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int)
 		if r.Checkpoint != nil {
 			hit.FilesTouched = r.Checkpoint.FilesTouched
 		}
+		if r.Trail != nil {
+			hit.Trail = newCompactTrail(r.Trail)
+		}
 		hits = append(hits, hit)
 	}
 
@@ -1165,6 +1298,9 @@ func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int)
 		TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
 		CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
 		Reranked           *bool           `json:"reranked,omitempty"`
+		// Grouping is "page" when trail results were served: a Trail's
+		// Changes are grouped under it within the returned page only.
+		Grouping string `json:"grouping,omitempty"`
 	}{
 		Results:            hits,
 		Total:              total,
@@ -1178,6 +1314,7 @@ func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int)
 		TruncatedTypes:     resp.TruncatedTypes,
 		CountsLowerBound:   resp.CountsLowerBound,
 		Reranked:           resp.Reranked,
+		Grouping:           resp.Grouping,
 	}
 	data, err := jsonutil.MarshalIndentWithNewline(out, "", "  ")
 	if err != nil {

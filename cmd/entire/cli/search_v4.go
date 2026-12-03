@@ -384,7 +384,7 @@ type semanticCellPage struct {
 // it can't serve the search yet: its gateway has no query-serve route, or the
 // cluster catalog doesn't expose the placement's jurisdiction at all (a cell
 // mid-onboarding). Neither is worth warning the user about on every search.
-func classifySemanticCells(ctx context.Context, results []cellCallResult[*search.Response]) (pages []semanticCellPage, failed []string, lastErr error) {
+func classifySemanticCells(ctx context.Context, results []cellCallResult[*search.Response]) (pages []semanticCellPage, failed, trailsOff []string, lastErr error) {
 	var skipped, unmatched []string
 	var skipErrs []error
 	var unmatchedErr error
@@ -393,6 +393,11 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 		case errors.Is(r.err, search.ErrCellUnavailable), errors.Is(r.err, auth.ErrNoCellForJurisdiction):
 			skipped = append(skipped, r.group.label())
 			skipErrs = append(skipErrs, r.err)
+		case errors.Is(r.err, search.ErrTrailSearchUnavailable):
+			// The cell answered but refused a types list whose only known
+			// entry was trails: trail search is off there. Not a failure to
+			// retry or warn about as a region outage.
+			trailsOff = append(trailsOff, r.group.label())
 		case errors.Is(r.err, search.ErrRepoFilterUnmatched):
 			// The cell answered; the repo filter just matched nothing there.
 			// Quiet like a skip when another cell has results, but if NO cell
@@ -404,6 +409,9 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 			failed = append(failed, r.group.label())
 		case r.value != nil:
 			pages = append(pages, semanticCellPage{body: r.value})
+			if r.value.TrailsUnavailable {
+				trailsOff = append(trailsOff, r.group.label())
+			}
 		}
 	}
 	if len(skipped) > 0 {
@@ -416,6 +424,8 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 	}
 	if len(pages) == 0 && lastErr == nil {
 		switch {
+		case len(trailsOff) > 0:
+			lastErr = errTrailSearchUnavailable
 		case len(unmatched) > 0:
 			// Takes priority over the region message: a cell answering proves
 			// its region serves semantic search.
@@ -430,8 +440,12 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 			lastErr = &hintError{msg: errNoRegionAvailable.Error(), errs: skipErrs}
 		}
 	}
-	return pages, failed, lastErr
+	return pages, failed, trailsOff, lastErr
 }
+
+// errTrailSearchUnavailable is returned when every answering cell has trail
+// search off and trails was the only type asked for.
+var errTrailSearchUnavailable = errors.New("trail search is not enabled on the search service yet; search other types by leaving trails out of --types")
 
 // errNoRepoAvailable is returned when at least one cell answered but none
 // matched the repo filter. A typo'd name or missing access cannot reach this
@@ -567,6 +581,7 @@ const (
 	facetCommits     = "commits"
 	facetPRs         = "prs"
 	facetSessions    = "sessions"
+	facetTrails      = "trails"
 )
 
 // semanticFacetOf maps a wire result type to its counts/truncation facet name
@@ -584,6 +599,8 @@ func semanticFacetOf(typ string) (string, bool) {
 		return facetPRs, true
 	case search.TypeSession:
 		return facetSessions, true
+	case search.TypeTrail:
+		return facetTrails, true
 	}
 	return "", false
 }
@@ -618,8 +635,12 @@ func capSemanticPerType(merged []search.Result, limit int) ([]search.Result, map
 // merged list — the BFF's per-type contract (ENT-1363): counts describe
 // exactly what the caller can see, never the cells' corpus-count passes,
 // with counts_lower_bound marking the facets whose lists were capped.
-func deriveSemanticCounts(merged []search.Result) (int, *search.TypeCounts) {
+//
+// The trails count is set only when trailsServed (some cell grouped trails),
+// so a response without trails keeps its shape, as query-serve's does.
+func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *search.TypeCounts) {
 	counts := &search.TypeCounts{}
+	trails := 0
 	for _, r := range merged {
 		switch r.Type {
 		case search.TypeRepo:
@@ -632,7 +653,12 @@ func deriveSemanticCounts(merged []search.Result) (int, *search.TypeCounts) {
 			counts.PRs++
 		case search.TypeSession:
 			counts.Sessions++
+		case search.TypeTrail:
+			trails++
 		}
+	}
+	if trailsServed {
+		counts.Trails = &trails
 	}
 	return len(merged), counts
 }
@@ -670,7 +696,7 @@ func deriveSemanticCounts(merged []search.Result) (int, *search.TypeCounts) {
 // interleaving is meaningful. All-cells-failed is an error; a partial failure
 // is noted in Warnings (and the flags) and the surviving cells are merged.
 func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []cellCallResult[*search.Response]) (*search.Response, error) {
-	pages, failed, lastErr := classifySemanticCells(ctx, results)
+	pages, failed, trailsOff, lastErr := classifySemanticCells(ctx, results)
 	if len(pages) == 0 {
 		if lastErr != nil {
 			return nil, fmt.Errorf("semantic search: %w", lastErr)
@@ -685,6 +711,16 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 		logging.Debug(ctx, "semantic search: partial failure; results may be incomplete",
 			"succeeded", len(pages), "total", len(results), "failed_cells", failed)
 		warnings = append(warnings, fmt.Sprintf("search failed in %d of %d regions; results may be incomplete", len(failed), len(pages)+len(failed)))
+	}
+	if len(trailsOff) > 0 {
+		logging.Debug(ctx, "semantic search: trail search off", "cells", trailsOff)
+		warnings = append(warnings, fmt.Sprintf("trail search is not enabled in %d region(s); trail results from there are missing", len(trailsOff)))
+	}
+	trailsServed := false
+	for _, p := range pages {
+		if p.body.Grouping != "" {
+			trailsServed = true
+		}
 	}
 
 	merged := rankSemanticResults(pages)
@@ -701,7 +737,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 		merged = []search.Result{}
 	}
 
-	total, counts := deriveSemanticCounts(merged)
+	total, counts := deriveSemanticCounts(merged, trailsServed)
 	resp := &search.Response{
 		Results:  merged,
 		Total:    total,
@@ -715,6 +751,15 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 		for facet := range truncatedTypes {
 			resp.CountsLowerBound[facet] = true
 		}
+	}
+	if trailsServed {
+		// Trails are grouped within the returned page only, and query-serve
+		// counts them from its ranked set: always a lower bound.
+		resp.Grouping = "page"
+		if resp.CountsLowerBound == nil {
+			resp.CountsLowerBound = map[string]bool{}
+		}
+		resp.CountsLowerBound[facetTrails] = true
 	}
 
 	anyRerankedField, anyReranked, allReranked := false, false, true
@@ -737,7 +782,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 			allReranked = false
 		}
 	}
-	if len(failed) > 0 || resp.Truncated {
+	if len(failed) > 0 || len(trailsOff) > 0 || resp.Truncated {
 		resp.Partial = true
 		resp.CoverageIncomplete = true
 	}
