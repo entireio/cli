@@ -153,7 +153,9 @@ func TestTurnStart_GlobalEnableDoesNotSetUpADisabledRepository(t *testing.T) {
 
 // A turn-start is skipped as a second install's repeat only where a second
 // install can fire: a user-level hook (--scope=user) or an agent that sends
-// a turn ID. Claude Code is covered by TestTurnStartMayRepeat_ClaudeCode.
+// a turn ID. Claude Code and Codex answer for themselves
+// (agent.PromptRepeatReporter): see TestTurnStartMayRepeat_ClaudeCode and
+// codex's TestPromptHookMayFireTwice_WhileUserHooksStayActive.
 func TestTurnStartMayRepeat(t *testing.T) {
 	t.Parallel()
 	userCtx := withUserScopeHook(context.Background(), true)
@@ -163,8 +165,8 @@ func TestTurnStartMayRepeat(t *testing.T) {
 		turnID string
 		want   bool
 	}{
-		"codex project":         {ctx: context.Background(), agent: mustAgent(t, agent.AgentNameCodex)},
-		"codex user-level":      {ctx: userCtx, agent: mustAgent(t, agent.AgentNameCodex), want: true},
+		"pi project":            {ctx: context.Background(), agent: mustAgent(t, agent.AgentNamePi)},
+		"pi user-level":         {ctx: userCtx, agent: mustAgent(t, agent.AgentNamePi), want: true},
 		"opencode with turn ID": {ctx: context.Background(), agent: mustAgent(t, agent.AgentNameOpenCode), turnID: "msg-1", want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
