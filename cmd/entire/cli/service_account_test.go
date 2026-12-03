@@ -295,6 +295,24 @@ func TestSAListGetDelete(t *testing.T) {
 		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
 	})
 
+	// By svc_ ID the project comes from one GetProject; when that read fails
+	// the command still succeeds, dashing PROJECT and saying why on stderr.
+	t.Run("get by ID shows the project reference", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", saTestID)
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
+	})
+	t.Run("get by ID when the project cannot be read", func(t *testing.T) {
+		f, srv := newSAFakeCore(t)
+		f.fail("GET /api/v1/projects/"+saTestProjectID, http.StatusForbidden, "permission denied", "")
+		stdout, stderr, err := runCoreCmd(t, newServiceAccountCmd, srv.URL, "get", saTestID)
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +-$`, stdout)
+		require.NotContains(t, stdout, saTestProjectID)
+		require.Contains(t, stderr, "Warning: could not read the service account's project")
+	})
+
 	t.Run("get by et/project/name", func(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "get", "et/acme/ci")

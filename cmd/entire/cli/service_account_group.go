@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -55,14 +56,20 @@ func saRow(sa coreapi.ServiceAccount, project string) []string {
 	return []string{sa.AccountId, sa.Name, orDash(project), sa.Status}
 }
 
-// saProjectRef is the reference of the project with this ID, or "" when it
-// cannot be read: the table dashes rather than print the ID.
-func saProjectRef(ctx context.Context, c *coreapi.Client, projectID string) string {
+// saProjectRef is the reference of the service account's project. An account
+// found by <project>/<name> already carries it; one found by svc_ ID costs a
+// GetProject. When that read fails the table dashes rather than print the
+// ID, and the reason goes to errW.
+func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRef, projectID string) string {
+	if i := strings.LastIndex(r.Name, "/"); i > 0 {
+		return r.Name[:i]
+	}
 	if projectID == "" {
 		return ""
 	}
 	p, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: projectID})
 	if err != nil {
+		fmt.Fprintf(errW, "Warning: could not read the service account's project: %v\n", renderCoreError(err))
 		return ""
 	}
 	return projectRef(*p)
