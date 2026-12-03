@@ -98,7 +98,7 @@ func TestGlobalEnable_LaterCodexInstallSaysToApprove(t *testing.T) {
 	homes := isolateAgentUserHomes(t)
 	require.NoError(t, os.MkdirAll(homes.codex, 0o750))
 	_, stderr := runVersionWithUserFlag(t, `{"global_enable": true}`)
-	assert.Contains(t, stderr, "added its Codex hooks to "+filepath.Join(homes.codex, "hooks.json"))
+	assert.Contains(t, stderr, "added Entire's Codex hooks to "+filepath.Join(homes.codex, "hooks.json"))
 	assert.Contains(t, stderr, "open /hooks in Codex")
 }
 

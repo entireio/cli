@@ -390,9 +390,9 @@ func ensureGlobalEnableHooks(cmd *cobra.Command) {
 			logging.Debug(ctx, "global enable: could not install user-level hooks",
 				slog.String("agent", string(installer.Name())), slog.String("error", result.err.Error()))
 		case result.Changed > 0 && result.Updated:
-			fmt.Fprintf(cmd.ErrOrStderr(), "Entire is enabled for all your repositories; updated its %s hooks in %s\n", installer.Type(), result.Path)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Global enable is on; updated Entire's %s hooks in %s\n", installer.Type(), result.Path)
 		case result.Changed > 0:
-			fmt.Fprintf(cmd.ErrOrStderr(), "Entire is enabled for all your repositories; added its %s hooks to %s\n", installer.Type(), result.Path)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Global enable is on; added Entire's %s hooks to %s\n", installer.Type(), result.Path)
 		}
 		// Hooks added here, after `enable --global`, still need whatever the
 		// agent asks of them (Codex: approval in /hooks), so say so here too.
