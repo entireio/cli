@@ -253,15 +253,9 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	for name, raw := range o.repos {
 		group, depth := repoKeyFolder, 0
 		var ok bool
-		switch {
-		case usersettings.IsFolderKey(name) && usersettings.PathIsRoot(name, worktreeRoot):
-			// A path to this worktree written with a trailing slash was an
-			// exact-path entry before folder rules existed; it keeps that
-			// rank, so an origin entry cannot override it.
-			group, ok = repoKeyExactPath, true
-		case usersettings.IsFolderKey(name):
+		if usersettings.IsFolderKey(name) && !usersettings.PathIsRoot(name, worktreeRoot) {
 			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
-		default:
+		} else {
 			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
 		}
 		if !ok {
@@ -392,7 +386,14 @@ func repoKeyMatches(ctx context.Context, key string, originKeys []string, worktr
 // repoKeyMatchGroup is repoKeyMatches plus which group a matching key is in.
 func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, worktreeRoot string) (repoKeyGroup, bool) {
 	if usersettings.IsFolderKey(key) {
-		// A folder rule names no single repository; repoMatches handles it.
+		// A path to this worktree written with a trailing slash was an
+		// exact-path entry before folder rules existed; it keeps that rank, for
+		// reading and for writing, so an origin entry cannot override it.
+		if usersettings.PathIsRoot(key, worktreeRoot) {
+			return repoKeyExactPath, true
+		}
+		// Any other folder rule names no single repository; repoMatches
+		// handles it.
 		return repoKeyFolder, false
 	}
 	if IsPathKey(key) {
