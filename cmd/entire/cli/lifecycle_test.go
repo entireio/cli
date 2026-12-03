@@ -2117,6 +2117,8 @@ func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 		"not what this prompt asks",
 		"fold the new direction into the earlier goal",
 		"need no new intent",
+		"plain words only",
+		"no backticks, $, quotes or backslashes",
 	} {
 		require.Contains(t, sessionIntentInjection, want)
 	}

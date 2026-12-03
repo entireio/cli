@@ -544,7 +544,8 @@ const sessionIntentInjection = "Entire session intent: keep a one-line statement
 	transcriptlib.SessionIntentMarker + " <session goal>\"` as a command on its own, " +
 	"describing the session as a whole: fold the new direction into the earlier goal rather than replacing it with this prompt's task. " +
 	"Follow-up steps, side questions, fixes, tests, reviews and commits belong to the current goal and need no new intent. " +
-	"One line, at most 200 characters, the goal rather than progress, no secrets. Do not mention it in your reply."
+	"One line of plain words only (no backticks, $, quotes or backslashes, which the shell would run or change), " +
+	"at most 200 characters, the goal rather than progress, no secrets. Do not mention it in your reply."
 
 // contextInjectionText joins the parts of one turn's injection.
 func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
