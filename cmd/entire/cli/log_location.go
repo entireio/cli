@@ -19,8 +19,7 @@ import (
 // tree. It is keyed by the worktree's path, readable by its folder name.
 // "" means the repository keeps its log in .entire/logs.
 func globalOnlyLogDir(ctx context.Context, worktreeRoot string) string {
-	s, err := LoadEntireSettings(ctx)
-	if err != nil || !s.EnabledOnlyByGlobal() {
+	if !onOnlyByGlobal(ctx) {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(worktreeRoot))
