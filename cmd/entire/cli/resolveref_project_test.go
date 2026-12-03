@@ -318,9 +318,11 @@ func TestProjectList_NameTakesReference(t *testing.T) {
 	assert.Regexp(t, `(?m)^gh/acme +- +org +acme +us$`, out)
 
 	// With --org, the project is kept only when that org owns it.
-	out, _, err = runCoreCmd(t, newProjectCmd, srv.URL, "list", "--name", "gh/acme", "--org", ulidOrgAcme)
-	require.NoError(t, err)
-	assert.Regexp(t, `(?m)^gh/acme +- +org +acme +us$`, out)
+	for _, org := range []string{ulidOrgAcme, strings.ToLower(ulidOrgAcme)} {
+		out, _, err = runCoreCmd(t, newProjectCmd, srv.URL, "list", "--name", "gh/acme", "--org", org)
+		require.NoError(t, err)
+		assert.Regexp(t, `(?m)^gh/acme +- +org +acme +us$`, out, org)
+	}
 	out, _, err = runCoreCmd(t, newProjectCmd, srv.URL, "list", "--name", "gh/acme", "--org", ulidOrgGlobex)
 	require.NoError(t, err)
 	assert.Contains(t, out, "No projects found")

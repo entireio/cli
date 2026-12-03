@@ -336,7 +336,8 @@ func listProjectsByReference(ctx context.Context, c *coreapi.Client, ref, org st
 		if err != nil {
 			return nil, err
 		}
-		if p.OwnerType != coreapi.ProjectOwnerTypeOrg || p.OwnerId != orgID {
+		// ULIDs compare case-insensitively: a typed org ID keeps its case.
+		if p.OwnerType != coreapi.ProjectOwnerTypeOrg || !strings.EqualFold(p.OwnerId, orgID) {
 			return nil, nil
 		}
 	}
