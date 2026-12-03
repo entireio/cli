@@ -145,19 +145,24 @@ func normalizeSessionIntent(text string) (string, bool) {
 // (; & | < > ( ) or a newline), an expansion ($ or a backtick outside single
 // quotes), an unquoted glob, brace or tilde (* ? [ { ~), an unquoted #
 // starting a word (comment), an unquoted = or } starting a word (zsh expands
-// =cmd to the command's path and fails on a lone }), an unquoted line
-// continuation, or an unterminated quote.
+// =cmd to the command's path and fails on a lone }), or an unterminated quote.
+//
+// A word must also be one piece: all unquoted, or one quoted string. An
+// unquoted backslash or a word joined from several pieces (ACME-""1234) would
+// yield text that never appears whole in the command, so a redactor that
+// scanned the command would not have seen it.
 func splitPlainShellWords(command string) ([]string, bool) {
 	var (
 		words   []string
 		word    strings.Builder
 		inWord  bool
+		quoted  bool
 		runes   = []rune(strings.TrimSpace(command))
 		endWord = func() {
 			if inWord {
 				words = append(words, word.String())
 				word.Reset()
-				inWord = false
+				inWord, quoted = false, false
 			}
 		}
 	)
@@ -166,31 +171,30 @@ func splitPlainShellWords(command string) ([]string, bool) {
 		switch {
 		case r == ' ' || r == '\t':
 			endWord()
-		case strings.ContainsRune(";&|<>()\n$`*?[{~", r):
+		case strings.ContainsRune(";&|<>()\n$`*?[{~\\", r):
 			return nil, false
 		case !inWord && (r == '#' || r == '=' || r == '}'):
 			return nil, false
-		case r == '\\':
-			if i+1 >= len(runes) || runes[i+1] == '\n' {
-				return nil, false
-			}
-			i++
-			word.WriteRune(runes[i])
-			inWord = true
 		case r == '\'':
 			end := indexRune(runes, i+1, '\'')
-			if end < 0 {
+			if inWord || end < 0 {
 				return nil, false
 			}
 			word.WriteString(string(runes[i+1 : end]))
-			i, inWord = end, true
+			i, inWord, quoted = end, true, true
 		case r == '"':
+			if inWord {
+				return nil, false
+			}
 			end, ok := readDoubleQuoted(runes, i+1, &word)
 			if !ok {
 				return nil, false
 			}
-			i, inWord = end, true
+			i, inWord, quoted = end, true, true
 		default:
+			if quoted {
+				return nil, false
+			}
 			word.WriteRune(r)
 			inWord = true
 		}

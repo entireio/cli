@@ -452,18 +452,18 @@ func TestUpdateCommitted_RegeneratesCompactTranscript(t *testing.T) {
 	}
 }
 
-// A session intent is rebuilt from a shell command by removing its quoting, so
-// text the redactor saw in pieces can come back whole. It mutates
+// A session intent is rebuilt from a shell command with its runs of whitespace
+// collapsed, so text the redactor saw apart can come back joined. It mutates
 // process-global redaction config, so it cannot run in parallel.
 func TestWriteCommitted_CompactTranscriptRedactsSessionIntent(t *testing.T) {
 	redact.ConfigureCustomRules(redact.CustomRulesConfig{
-		Inline: map[string]string{"acme-id": `ACME-[0-9]{4}`},
+		Inline: map[string]string{"acme-id": `ACME [0-9]{4}`},
 	})
 	t.Cleanup(func() { redact.ConfigureCustomRules(redact.CustomRulesConfig{}) })
 
 	raw := strings.Join([]string{
 		`{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-		`{"type":"assistant","uuid":"a1","timestamp":"2026-01-01T00:00:01Z","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo \"Entire-Session-Intent: Ship ACME-\"\"1234 today\""}}],"usage":{"input_tokens":5,"output_tokens":7}}}`,
+		`{"type":"assistant","uuid":"a1","timestamp":"2026-01-01T00:00:01Z","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo \"Entire-Session-Intent: Ship ACME  1234 today\""}}],"usage":{"input_tokens":5,"output_tokens":7}}}`,
 	}, "\n") + "\n"
 	redacted, err := redact.JSONLBytes([]byte(raw))
 	if err != nil {
@@ -493,7 +493,7 @@ func TestWriteCommitted_CompactTranscriptRedactsSessionIntent(t *testing.T) {
 	if !strings.Contains(compactContent, `"type":"session_intent"`) {
 		t.Fatalf("compact transcript has no session_intent block:\n%s", compactContent)
 	}
-	if strings.Contains(compactContent, "ACME-1234") {
+	if strings.Contains(compactContent, "ACME 1234") {
 		t.Errorf("compact transcript holds text a custom rule redacts:\n%s", compactContent)
 	}
 }

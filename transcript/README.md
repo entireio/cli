@@ -100,11 +100,14 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   redirected, or with an argument the shell would expand (`$`, a backtick, an
   unquoted `*`, `?`, `[`, `{` or `~`, or an unquoted `#`, `=` or `}` starting a word) is
   not an intent. Neither is an echo with a flag (`-n`, `-e`, `-E`) or with a
-  backslash left in its text, because shells disagree on what those print. An
+  backslash left in its text, because shells disagree on what those print. A
+  word must be one piece, all unquoted or one quoted string: an unquoted
+  backslash or a word joined from several pieces (`ACME-""1234`) is not an
+  intent, so each word of `text` appears whole in the command. An
   argument vector is either `echo` with its arguments or a shell (`sh`,
   `bash`, `zsh`, `dash` or `ksh`, bare or as a path) with `-c` or `-lc` and a
-  script. `text` is the command with its shell quoting removed, so it can hold
-  text that redaction of the command did not match: redact a line that has a
+  script. `text` still has its whitespace collapsed, so it can hold text
+  that redaction of the command did not match: redact a line that has a
   `session_intent` block again before storing it. The latest block in a transcript is the session's current
   intent; `SessionIntents` lists them in order.
 - Any other block type is passed through verbatim. Thinking blocks are dropped
