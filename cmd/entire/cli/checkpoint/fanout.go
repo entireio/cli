@@ -55,6 +55,10 @@ func (s *fanoutStore) ReadSessionMetadata(ctx context.Context, checkpointID id.C
 	return s.primary.ReadSessionMetadata(ctx, checkpointID, sessionIndex) //nolint:wrapcheck // pure delegation to primary
 }
 
+func (s *fanoutStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	return s.primary.ReadSessionsMetadata(ctx, checkpointID) //nolint:wrapcheck // pure delegation to primary
+}
+
 func (s *fanoutStore) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	return s.primary.ReadSessionPrompts(ctx, checkpointID, sessionIndex) //nolint:wrapcheck // pure delegation to primary
 }
