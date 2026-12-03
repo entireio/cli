@@ -2,10 +2,13 @@ package checkpoint
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/go-git/go-git/v6/config"
@@ -13,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v6/x/plugin"
 	"github.com/go-git/x/plugin/objectsigner/auto"
 	programsigner "github.com/go-git/x/plugin/objectsigner/program"
+	gossh "golang.org/x/crypto/ssh"
 	sshagent "golang.org/x/crypto/ssh/agent"
 )
 
@@ -55,11 +59,127 @@ func loadObjectSignerFromConfigs(ctx context.Context, sysCfg, globalCfg *config.
 		SSHAgent:   connectSSHAgent(ctx),
 	})
 	if err != nil {
+		if fallback, ok := loadAgentKeygenSigner(ctx, merged); ok {
+			return fallback, true
+		}
+
 		logging.Debug(ctx, "failed to create object signer", slog.String("error", err.Error()))
 		return nil, false
 	}
 
 	return signer, true
+}
+
+// loadAgentKeygenSigner signs through ssh-keygen and the SSH agent when the
+// configured SSH key is of a type golang.org/x/crypto/ssh cannot parse, such
+// as OpenSSH 10.6's ssh-mldsa44-ed25519. The in-process signer has to parse
+// user.signingKey to pick the agent key, so it refuses such keys even though
+// the agent could sign with them. Git signs through ssh-keygen, so this does
+// the same.
+//
+// It only ever signs through the agent: the key is passed as a key:: literal,
+// which makes the program signer add -U. Without -U, ssh-keygen falls back to
+// loading the private key and can prompt for its passphrase on the terminal,
+// which would block a hook. Keys x/crypto can parse never reach ssh-keygen, so
+// their in-process failures (e.g. a key missing from the agent) stay as they
+// were.
+func loadAgentKeygenSigner(ctx context.Context, merged config.Config) (plugin.Signer, bool) {
+	if auto.Format(merged.GPG.Format) != auto.FormatSSH {
+		return nil, false
+	}
+
+	literal, keyType, ok := agentKeyLiteral(merged.User.SigningKey)
+	if !ok {
+		return nil, false
+	}
+
+	//nolint:dogsled // only the error matters: whether x/crypto knows this key type
+	if _, _, _, _, err := gossh.ParseAuthorizedKey([]byte(literal)); err == nil {
+		return nil, false
+	}
+
+	signer, err := programsigner.New(
+		programsigner.FormatSSH,
+		defaultSignProgram(programsigner.FormatSSH),
+		"key::"+literal,
+	)
+	if err != nil {
+		logging.Warn(
+			ctx,
+			"cannot sign checkpoints: SSH key type needs ssh-keygen",
+			slog.String("key_type", keyType),
+			slog.String("error", err.Error()),
+		)
+		return nil, false
+	}
+
+	logging.Debug(ctx, "signing through ssh-keygen and the SSH agent", slog.String("key_type", keyType))
+
+	return signer, true
+}
+
+// agentKeyLiteral returns the "<type> <base64>" form of an SSH user.signingKey
+// that names a public key: a key:: literal, Git's deprecated bare "ssh-…"
+// literal, or a path to a .pub file. It reports false for anything else,
+// including a private key path, and for a value whose base64 blob does not
+// carry the type it is labelled with.
+func agentKeyLiteral(signingKey string) (literal, keyType string, ok bool) {
+	var line string
+	switch {
+	case strings.HasPrefix(signingKey, "key::"):
+		line = strings.TrimPrefix(signingKey, "key::")
+	case strings.HasPrefix(signingKey, "ssh-") && strings.ContainsAny(signingKey, " \t"):
+		line = signingKey
+	case strings.HasSuffix(signingKey, ".pub"):
+		path, err := expandHomePrefix(signingKey)
+		if err != nil {
+			return "", "", false
+		}
+		// The path comes from global or system git config only, and the
+		// in-process signer has just read the same file.
+		data, err := os.ReadFile(path) //nolint:gosec // user's own signing key path
+		if err != nil {
+			return "", "", false
+		}
+		line, _, _ = strings.Cut(string(data), "\n")
+	default:
+		return "", "", false
+	}
+
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return "", "", false
+	}
+
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil {
+		return "", "", false
+	}
+
+	var wire struct {
+		Name string
+		Rest []byte `ssh:"rest"`
+	}
+	if err := gossh.Unmarshal(blob, &wire); err != nil || wire.Name != fields[0] {
+		return "", "", false
+	}
+
+	return fields[0] + " " + fields[1], fields[0], true
+}
+
+// expandHomePrefix expands a leading ~/ the way the in-process signer does.
+func expandHomePrefix(path string) (string, error) {
+	rest, ok := strings.CutPrefix(path, "~/")
+	if !ok {
+		return path, nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("expanding ~/ in signing key path: %w", err)
+	}
+
+	return filepath.Join(home, rest), nil
 }
 
 func loadCustomProgramSigner(ctx context.Context, sysCfg, globalCfg *config.Config, merged config.Config) (plugin.Signer, bool) {
