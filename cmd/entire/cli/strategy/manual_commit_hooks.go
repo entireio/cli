@@ -736,7 +736,15 @@ func (s *ManualCommitStrategy) inheritSquashedCheckpointTrailers(ctx context.Con
 	if len(inherited) == 0 {
 		return nil
 	}
-	if touched, err := squashTouchesStagedPath(ctx, squashed); err != nil || !touched {
+	touched, err := squashTouchesStagedPath(ctx, squashed)
+	if err != nil {
+		stripInheritedCheckpointTrailers(commitMsgFile, inherited)
+		logging.Warn(logCtx, "prepare-commit-msg: could not read staged paths to check the squash message; not inheriting its trailers",
+			slog.String("source", source),
+			slog.String("error", err.Error()))
+		return nil
+	}
+	if !touched {
 		stripInheritedCheckpointTrailers(commitMsgFile, inherited)
 		logging.Debug(logCtx, "prepare-commit-msg: ignored stale squash message whose commits changed none of the staged paths",
 			slog.String("source", source),
