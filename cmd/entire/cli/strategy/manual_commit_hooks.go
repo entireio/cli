@@ -38,6 +38,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/cmd/entire/cli/transcript/imageextract"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/perf"
 	"github.com/entireio/cli/redact"
@@ -523,6 +524,8 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 		return nil
 	}
 	findSessionsSpan.End()
+	// Recorded with the trailer, so post-commit keeps these sessions.
+	ctx = withLinkedSessions(ctx, linkedSessionIDs(sessions))
 
 	// Fast path: skip content detection for mid-turn agent commits. A session
 	// whose agent provably did not make this commit is left to content
@@ -999,6 +1002,7 @@ func (s *ManualCommitStrategy) stampFreshCheckpointForAmend(ctx context.Context,
 	if err != nil || len(sessions) == 0 {
 		return
 	}
+	ctx = withLinkedSessions(ctx, linkedSessionIDs(sessions))
 	withContent := s.filterSessionsWithNewContent(ctx, repo, sessions, redo{}, newCommitProvenance(ctx, sessions))
 	if len(withContent) == 0 {
 		return
@@ -1507,6 +1511,10 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	}
 
 	// Condense into the trailer prepare stamped, never into an inherited one.
+	// The sessions prepare linked are taken before its stamps: prepare records
+	// them after the stamp, so a later commit's prepare racing this hook can
+	// lose its stamp here, as before, but never keep its stamp without them.
+	linkedByStamp := takeStampedSessions(ctx)
 	ids, stamped, redone, moved := linkedTrailersOf(ctx, commit)
 	agentStamps := takeAgentStamps(ctx)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
@@ -1522,7 +1530,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 		return nil
 	}
 	if targetPreexisting {
-		ctx = withPreexistingTarget(ctx)
+		ctx = withPreexistingTarget(ctx, checkpointID)
 	}
 	if slices.Contains(moved, checkpointID) {
 		ctx = withRecordedCommitLink(ctx, head.Hash().String())
@@ -1539,7 +1547,10 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 
 	// Union of worktree and identity matching — must resolve the same way
 	// PrepareCommitMsg did, or the stamped trailer and the condensed session
-	// diverge (a dangling trailer).
+	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
+	// for this trailer, however long the prompt or editor took in between, and
+	// for an existing target the session that owns it (ownsPreexistingTarget).
+	ctx = withLinkedSessions(ctx, linkedByStamp[checkpointID])
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
 	findSessionsSpan.RecordError(err)
 	findSessionsSpan.End()
@@ -2577,7 +2588,12 @@ func (s *ManualCommitStrategy) sessionHasNewContent(ctx context.Context, repo *g
 	var hasTranscriptGrowth bool
 	switch {
 	case state.CheckpointTranscriptSize > 0:
-		hasTranscriptGrowth = transcriptBlobSize > state.CheckpointTranscriptSize
+		// A stored transcript smaller than the baseline means the two are not
+		// in the same coordinate (the baseline predates a sanitizer that now
+		// removes more, or the transcript was rewritten), so the sizes cannot
+		// prove there is no new content. Assume growth, as for a legacy
+		// session; the next condensation re-bases the baseline.
+		hasTranscriptGrowth = transcriptBlobSize != state.CheckpointTranscriptSize
 	case state.CheckpointTranscriptStart > 0:
 		// Legacy session: condensed at least once (has line count) but no size tracking.
 		// Cannot safely compare sizes — conservatively assume growth so condensation
@@ -3356,8 +3372,22 @@ func explicitlyIncomplete(complete *bool) bool {
 	return complete != nil && !*complete
 }
 
-// InitializeSession creates session state for a new session or updates an existing one.
-// This implements the optional SessionInitializer interface.
+// StartedTurn is what InitializeSession recorded for the turn that is
+// starting. A zero TurnID means this call recorded no turn: the state could not
+// be written (InitializeSession also returns the error), the session was
+// adopted away from this source, or its state vanished between creation and
+// the turn-start update (ErrStateNotFound, which InitializeSession swallows and
+// returns with a nil error).
+type StartedTurn struct {
+	// TurnID is the ID generated for this turn and saved as SessionState.TurnID.
+	TurnID string
+	// AgentType is the session's owner after this turn start's corrections;
+	// empty when no owner is known.
+	AgentType types.AgentType
+}
+
+// InitializeSession creates session state for a new session or updates an
+// existing one, starting a new turn, and reports that turn.
 // Called during UserPromptSubmit to allow git hooks to detect active sessions.
 //
 // If the session already exists and HEAD has moved (e.g., user committed), updates
@@ -3367,12 +3397,16 @@ func explicitlyIncomplete(complete *bool) bool {
 // transcriptPath is the path to the live transcript file (for mid-session commit detection).
 // userPrompt is the user's prompt text (stored truncated as LastPrompt for display).
 // model is the LLM model identifier (e.g., "claude-sonnet-4-20250514"); empty if unknown.
-func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) error {
+//
+// The returned StartedTurn is read from the state as saved, never from an
+// earlier turn: a caller that tags the turn (the context-injection anchor)
+// must not carry the previous turn's ID when this one failed to save.
+func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, userPrompt string, model string) (StartedTurn, error) {
 	// Concurrent calls for the same session_id are accepted; convergence on
 	// AgentType is via correctSessionAgentType on the next turn.
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to open git repository: %w", err)
+		return StartedTurn{}, fmt.Errorf("failed to open git repository: %w", err)
 	}
 	defer repo.Close()
 
@@ -3390,6 +3424,7 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 	// the initialize-new-session branch.
 	var remember string
 	var homeAgentType types.AgentType
+	var started StartedTurn
 	turnStartErr := MutateSessionStateOnSaved(ctx, sessionID, func(state *SessionState) error {
 		if state.BaseCommit == "" {
 			return errPartialState
@@ -3440,6 +3475,10 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 		if transcriptPath != "" && state.TranscriptPath != transcriptPath {
 			state.TranscriptPath = transcriptPath
 		}
+		// Read before the turn's calls: a transcript rewritten since the last
+		// reading (a resume restoring an older copy) still reads lower than
+		// the session's total, which is how the ledger tells it apart.
+		ObserveTokenLedger(ctx, state)
 		remember = updateSessionAgentHome(ctx, state)
 		homeAgentType = state.AgentType
 		captureSessionOwner(state)
@@ -3457,22 +3496,26 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 
 		state.LastCheckpointID = ""
 		state.TurnCheckpointIDs = nil
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 		return nil
 	}, func() { rememberAgentHome(ctx, homeAgentType, remember) })
 	if turnStartErr == nil {
-		return nil
+		return started, nil
 	}
 	if !errors.Is(turnStartErr, ErrStateNotFound) && !errors.Is(turnStartErr, errPartialState) {
-		return fmt.Errorf("failed to update session state: %w", turnStartErr)
+		return StartedTurn{}, fmt.Errorf("failed to update session state: %w", turnStartErr)
 	}
 
 	// Initialize new session (or repair a partial state). The MutateSessionState
 	// call below reloads the freshly-persisted state under lock and runs the
 	// turn-start mutations on top of it.
 	if err := s.initializeSession(ctx, repo, sessionID, resolvedAgentType, transcriptPath, userPrompt, model); err != nil {
-		return fmt.Errorf("failed to initialize session: %w", err)
+		return StartedTurn{}, fmt.Errorf("failed to initialize session: %w", err)
 	}
 
+	// initializeSession generated this turn's ID, unless a concurrent turn
+	// start won the race and saved its own; either way the saved one is the
+	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
 		if transErr := TransitionAndLog(ctx, state, session.EventTurnStart, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "hooks"), "turn start transition failed",
@@ -3481,15 +3524,16 @@ func (s *ManualCommitStrategy) InitializeSession(ctx context.Context, sessionID 
 		}
 		captureSessionBranch(repo, state)
 		captureSessionOwner(state)
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 		return nil
 	})
 	if mutErr != nil && !errors.Is(mutErr, ErrStateNotFound) {
-		return fmt.Errorf("failed to save session state: %w", mutErr)
+		return StartedTurn{}, fmt.Errorf("failed to save session state: %w", mutErr)
 	}
 
 	logging.Info(logging.WithComponent(ctx, "hooks"), "initialized session",
 		slog.String("session_id", sessionID))
-	return nil
+	return started, nil
 }
 
 // captureSessionBranch records the branch HEAD currently points at into the
@@ -3794,6 +3838,63 @@ func precomputeTranscriptBlobsForFinalize(ctx context.Context, repo *git.Reposit
 	return precomputed
 }
 
+// prepareFinalizeImages applies the image step of the stored-copy pipeline to
+// the sanitized full-session transcript at finalize: drop when
+// redaction.drop_images is on, else externalize when that is on. It returns
+// the transcript to redact, the assets to store with it, and whether assets a
+// previous write stored must be kept when this pass produced none.
+func prepareFinalizeImages(
+	ctx, logCtx context.Context,
+	ag agent.Agent,
+	state *SessionState,
+	transcript []byte,
+) (out []byte, finalizeAssets []checkpoint.TranscriptAsset, preserveAssets bool) {
+	if settings.IsImageDropEnabled(ctx) {
+		// Nothing to preserve: assets an earlier write stored must go when the
+		// transcript is rewritten.
+		return imageextract.DropImages(transcript), nil, false
+	}
+
+	// Externalize inline images BEFORE redaction, mirroring CondenseSession, so the
+	// finalized (authoritative, full-session) transcript keeps its placeholders and
+	// matching assets instead of re-inlining what condensation lifted out. Opt-in;
+	// a no-codec agent or a transcript with no images is a no-op.
+	// Whether externalization actually RAN at finalize. When it did not (flag
+	// off here even though it may have been on at condensation — e.g. an
+	// ENTIRE_EXTERNALIZE_IMAGES env override not inherited by the hook
+	// process, or settings toggled mid-session), an empty finalizeAssets means
+	// "extraction didn't run", NOT "the transcript has no images" — clearing
+	// the previously-stored assets would permanently lose them (the re-inlined
+	// base64 is destroyed by redaction below).
+	externalizationRan := false
+	if settings.IsImageExternalizationEnabled(ctx) {
+		rewritten, assets, exErr := extractSessionImages(state.AgentType, transcript)
+		if exErr != nil {
+			logging.Warn(logCtx, "finalize: image externalization failed; leaving transcript inline",
+				slog.String("session_id", state.SessionID),
+				slog.String("error", exErr.Error()),
+			)
+		} else {
+			transcript = rewritten
+			finalizeAssets = assets
+			externalizationRan = true
+		}
+	}
+	// Re-capture sidecar images (e.g. Cursor's SQLite store) so a finalize that
+	// rewrites the transcript re-writes them too. When the full transcript differs
+	// from the stored (mid-turn) one, writeAssets clears the whole assets/ folder
+	// and re-writes only these assets — omitting the sidecar images here would drop
+	// what CondenseSession captured. Content-hash names make this idempotent with
+	// condensation's write; when the transcript is unchanged, writeAssets is not
+	// called and condensation's assets are left intact.
+	finalizeAssets = append(finalizeAssets, sidecarSessionImages(ctx, logCtx, ag, state)...)
+	// Sidecar capture is best-effort: a transient miss here (sqlite3 locked/timed
+	// out) yields no assets. For a sidecar-capable agent, preserve the assets a
+	// prior condensation stored rather than letting an empty set clear them.
+	_, sidecarCapable := agent.AsSidecarImageProvider(ag)
+	return transcript, finalizeAssets, sidecarCapable || !externalizationRan
+}
+
 // redactFinalizedTranscript redacts the finalized full-session transcript,
 // delegating to redactSessionTranscript so finalize and post-commit condensation
 // share one pipeline. That sharing is load-bearing, not tidiness: both store the
@@ -3975,44 +4076,7 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 	// Run the regex-only pipeline over the transcript — OPF runs later in
 	// the pre-push rewrite path, which re-redacts these regex-only blobs
 	// and produces OPF-applied (9-layer) commits before the push goes out.
-	// Externalize inline images BEFORE redaction, mirroring CondenseSession, so the
-	// finalized (authoritative, full-session) transcript keeps its placeholders and
-	// matching assets instead of re-inlining what condensation lifted out. Opt-in;
-	// a no-codec agent or a transcript with no images is a no-op.
-	var finalizeAssets []checkpoint.TranscriptAsset
-	// Whether externalization actually RAN at finalize. When it did not (flag
-	// off here even though it may have been on at condensation — e.g. an
-	// ENTIRE_EXTERNALIZE_IMAGES env override not inherited by the hook
-	// process, or settings toggled mid-session), an empty finalizeAssets means
-	// "extraction didn't run", NOT "the transcript has no images" — clearing
-	// the previously-stored assets would permanently lose them (the re-inlined
-	// base64 is destroyed by redaction below).
-	externalizationRan := false
-	if settings.IsImageExternalizationEnabled(ctx) {
-		rewritten, assets, exErr := extractSessionImages(state.AgentType, fullTranscript)
-		if exErr != nil {
-			logging.Warn(logCtx, "finalize: image externalization failed; leaving transcript inline",
-				slog.String("session_id", state.SessionID),
-				slog.String("error", exErr.Error()),
-			)
-		} else {
-			fullTranscript = rewritten
-			finalizeAssets = assets
-			externalizationRan = true
-		}
-	}
-	// Re-capture sidecar images (e.g. Cursor's SQLite store) so a finalize that
-	// rewrites the transcript re-writes them too. When the full transcript differs
-	// from the stored (mid-turn) one, writeAssets clears the whole assets/ folder
-	// and re-writes only these assets — omitting the sidecar images here would drop
-	// what CondenseSession captured. Content-hash names make this idempotent with
-	// condensation's write; when the transcript is unchanged, writeAssets is not
-	// called and condensation's assets are left intact.
-	finalizeAssets = append(finalizeAssets, sidecarSessionImages(ctx, logCtx, ag, state)...)
-	// Sidecar capture is best-effort: a transient miss here (sqlite3 locked/timed
-	// out) yields no assets. For a sidecar-capable agent, preserve the assets a
-	// prior condensation stored rather than letting an empty set clear them.
-	_, sidecarCapable := agent.AsSidecarImageProvider(ag)
+	fullTranscript, finalizeAssets, preserveAssets := prepareFinalizeImages(ctx, logCtx, ag, state, fullTranscript)
 
 	redactedTranscript, redactOK := redactFinalizedTranscript(logCtx, repo, state.SessionID, fullTranscript)
 	if !redactOK {
@@ -4061,7 +4125,7 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		SessionID:               state.SessionID,
 		Transcript:              redactedTranscript,
 		Assets:                  finalizeAssets,
-		PreserveAssetsWhenEmpty: sidecarCapable || !externalizationRan,
+		PreserveAssetsWhenEmpty: preserveAssets,
 		Prompts:                 prompts,
 		Agent:                   state.AgentType,
 		SkillEvents:             skillEvents,

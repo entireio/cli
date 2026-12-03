@@ -30,6 +30,7 @@ var (
 	_ agent.ToolInvocationScanner  = (*ClaudeCodeAgent)(nil)
 	_ agent.HookResponseWriter     = (*ClaudeCodeAgent)(nil)
 	_ agent.ContextInjector        = (*ClaudeCodeAgent)(nil)
+	_ agent.TurnAnchorInjector     = (*ClaudeCodeAgent)(nil)
 	_ agent.TaskTranscriptMatcher  = (*ClaudeCodeAgent)(nil)
 )
 
@@ -58,6 +59,11 @@ func (c *ClaudeCodeAgent) RenderContextInjection(inj agent.ContextInjection) ([]
 	}
 	return out, nil
 }
+
+// StoresInjectedContext reports that Claude Code stores each injection in its
+// transcript as an `attachment` entry of type `hook_additional_context`, so the
+// per-turn anchor can be found again in the session log.
+func (c *ClaudeCodeAgent) StoresInjectedContext() bool { return true }
 
 // HookNames returns the hook verbs Claude Code supports.
 // These become subcommands: entire hooks claude-code <verb>

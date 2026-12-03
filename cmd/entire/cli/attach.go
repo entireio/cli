@@ -220,8 +220,7 @@ func runAttachSurfaceReviewErrors(cmd *cobra.Command, sessionID string, agentNam
 	err := runAttach(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), sessionID, agentName, opts)
 	if err != nil && opts.Review {
 		cmd.SilenceUsage = true
-		fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-		return NewSilentError(err)
+		return printSilentError(cmd.ErrOrStderr(), err)
 	}
 	return err
 }
@@ -389,13 +388,13 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	}
 
 	_, redactSpan := perf.Start(ctx, "redact_transcript")
-	redactedTranscript, redactErr := redact.JSONLBytes(transcriptData)
+	redactedTranscript, redactErr := redact.JSONLBytes(cpkg.DropImagesIfEnabled(ctx, transcriptData))
 	redactSpan.End()
 	if redactErr != nil {
 		return fmt.Errorf("failed to redact transcript: %w", redactErr)
 	}
 
-	writeOpts := attachWriteOptions(ctx, plan, checkpointID, isExistingCheckpoint, sessionID, ag, redactedTranscript, meta, window, author, tokenUsage, opts, reviewSkills)
+	writeOpts := attachWriteOptions(ctx, plan, checkpointID, isExistingCheckpoint, sessionID, ag, redactedTranscript, meta, window, author, tokenUsage, existingState, opts, reviewSkills)
 
 	// ReservedSession routes by the checkpoint ID's backend, as condensation
 	// does: appending to an existing ULID checkpoint under the git-branch
@@ -508,7 +507,7 @@ func resolveAttachCheckpoint(ctx, logCtx context.Context, repo *git.Repository, 
 
 // attachWriteOptions is the checkpoint write for one attach: the session's
 // turns in window, and a recorded link when plan names a pushed commit.
-func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID id.CheckpointID, isExistingCheckpoint bool, sessionID string, ag agent.Agent, transcript redact.RedactedBytes, meta transcriptMetadata, window attachTranscriptWindow, author *GitAuthor, tokenUsage *agent.TokenUsage, opts attachOptions, reviewSkills []string) cpkg.WriteOptions {
+func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID id.CheckpointID, isExistingCheckpoint bool, sessionID string, ag agent.Agent, transcript redact.RedactedBytes, meta transcriptMetadata, window attachTranscriptWindow, author *GitAuthor, tokenUsage *agent.TokenUsage, existingState *session.State, opts attachOptions, reviewSkills []string) cpkg.WriteOptions {
 	writeOpts := cpkg.WriteOptions{
 		CheckpointID:              checkpointID,
 		SessionID:                 sessionID,
@@ -522,6 +521,8 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		Agent:                     ag.Type(),
 		Model:                     meta.Model,
 		TokenUsage:                tokenUsage,
+		// attachTokens read the ledger into existingState.
+		SessionTokenUsage: strategy.SessionTokenUsage(existingState),
 	}
 	if plan.mode == attachRecordLink && !isExistingCheckpoint {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: plan.target.Hash.String(), Repo: attachLinkRepo(ctx, plan.holder)}}
@@ -1117,14 +1118,26 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	// The checkpoint lives in the first of its storage refs that exists here:
 	// a hex checkpoint on the git-refs primary may be on its own ref or on the
 	// metadata branch.
-	var ref string
-	var local []byte
+	var ref, local string
 	for _, candidate := range checkpointStorageRefsFor(cfg, checkpointID) {
-		if !isCheckpointRef(candidate) {
-			candidate = "refs/heads/" + candidate
+		if isCheckpointRef(candidate) {
+			// A case-insensitive clone stores the ref under its lowercase shard,
+			// which the canonical name stops resolving to once git packs it.
+			// An unreadable ref fails the check rather than falling through to
+			// the metadata branch, as pre-push treats it as unpushable.
+			tip, found, tipErr := strategy.CheckpointRefTip(ctx, checkpointID)
+			if tipErr != nil {
+				return fmt.Errorf("read checkpoint ref %s: %w", candidate, tipErr)
+			}
+			if found {
+				ref, local = candidate, tip.String()
+				break
+			}
+			continue
 		}
+		candidate = "refs/heads/" + candidate
 		if out, revErr := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", candidate).Output(); revErr == nil {
-			ref, local = candidate, out
+			ref, local = candidate, string(out)
 			break
 		}
 	}
@@ -1139,7 +1152,7 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	if fields := strings.Fields(string(out)); len(fields) > 0 {
 		remoteHash = fields[0]
 	}
-	if remoteHash != strings.TrimSpace(string(local)) {
+	if remoteHash != strings.TrimSpace(local) {
 		return fmt.Errorf("the remote's %s is not the checkpoint just written (push skipped or rejected)", ref)
 	}
 	return nil
@@ -1225,12 +1238,15 @@ func checkpointHasSessionMetadata(ctx context.Context, repo *git.Repository, ref
 	if summary == nil {
 		return false, nil
 	}
-	for i := range summary.Sessions {
-		metadata, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			return false, fmt.Errorf("read session %d metadata: %w", i, err)
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		return false, fmt.Errorf("read session metadata: %w", err)
+	}
+	for i, session := range sessions {
+		if session.Err != nil {
+			return false, fmt.Errorf("read session %d metadata: %w", i, session.Err)
 		}
-		if metadata != nil && metadata.SessionID == sessionID {
+		if metadata := session.Metadata; metadata != nil && metadata.SessionID == sessionID {
 			return true, nil
 		}
 	}
@@ -1331,12 +1347,12 @@ func fetchLegacyCheckpointRef(ctx context.Context, repo *git.Repository, checkpo
 	if err != nil {
 		return repo, fmt.Errorf("resolve checkpoint ref for %s: %w", checkpointID, err)
 	}
-	_, err = repo.Reference(refName, true)
-	switch {
-	case err == nil:
-		return repo, nil
-	case !errors.Is(err, plumbing.ErrReferenceNotFound):
+	exists, err := cpkg.LocalRefExists(repo, checkpointID)
+	if err != nil {
 		return repo, fmt.Errorf("resolve checkpoint ref %s: %w", refName, err)
+	}
+	if exists {
+		return repo, nil
 	}
 	freshRepo, err := refreshCheckpoint(ctx, checkpointID, true)
 	switch {
@@ -1508,18 +1524,37 @@ func saveAttachSessionState(ctx context.Context, repo *git.Repository, existingS
 	}
 
 	now := time.Now()
-	state := existingState
-	// A trailer rewrite remaps stored state to the new commits; start from
-	// that rather than the copy loaded before it.
-	if fresh, loadErr := stateStore.Load(ctx, sessionID); loadErr == nil && fresh != nil {
-		state = fresh
+
+	// A trailer rewrite remaps stored state to the new commits, and hooks may
+	// have moved it on while attach waited: update the state on disk under the
+	// session lock, so a concurrent hook's write is neither lost nor lost to.
+	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
+		applyAttachSessionState(ctx, state, now, repo, existingState, agentType, transcriptPath, agentHome, checkpointID, meta, sessionUsage, tokenPos, transcriptEnd, opts, reviewSkills, seedBase)
+		return nil
+	})
+	if mutErr == nil {
+		return nil
 	}
+	if !errors.Is(mutErr, strategy.ErrStateNotFound) {
+		return fmt.Errorf("failed to save session state: %w", mutErr)
+	}
+	state := existingState
 	if state == nil {
 		state = &session.State{
 			SessionID: sessionID,
 			StartedAt: now,
 		}
 	}
+	applyAttachSessionState(ctx, state, now, repo, existingState, agentType, transcriptPath, agentHome, checkpointID, meta, sessionUsage, tokenPos, transcriptEnd, opts, reviewSkills, seedBase)
+	if err := stateStore.Save(ctx, state); err != nil {
+		return fmt.Errorf("failed to save session state: %w", err)
+	}
+	return nil
+}
+
+// applyAttachSessionState updates state, the session's state as stored now,
+// with what attach read and checkpointed.
+func applyAttachSessionState(ctx context.Context, state *session.State, now time.Time, repo *git.Repository, existingState *session.State, agentType types.AgentType, transcriptPath, agentHome string, checkpointID id.CheckpointID, meta transcriptMetadata, sessionUsage *agent.TokenUsage, tokenPos, transcriptEnd int, opts attachOptions, reviewSkills []string, seedBase bool) {
 	// Read before the display offset below moves: TokenStart falls back to it
 	// for state written before the token offset existed.
 	tokenStartOnDisk := state.TokenStart()
@@ -1587,6 +1622,20 @@ func saveAttachSessionState(ctx context.Context, repo *git.Repository, existingS
 		lastCheckpointRead = existingState.LastCheckpointID
 	}
 	switch {
+	case existingState != nil && existingState.TokenLedger.IsActive():
+		// The checkpoint stored what attach's reading of the ledger had grown
+		// by. Mark exactly that as checkpointed: the ledger on disk may have
+		// read further since (a Stop while attach waited), and those tokens
+		// are in no checkpoint yet.
+		read := existingState.TokenLedger
+		if !state.TokenLedger.IsActive() {
+			// Attach's reading activated the ledger; hooks have not yet.
+			state.TokenLedger = read.Clone()
+			state.CheckpointTokenUsage = nil
+		}
+		state.TokenLedger.MarkCheckpointedUpTo(read)
+		strategy.ConsumeAttachTokenWindow(state, tokenPos)
+		state.TokenUsage = state.TokenLedger.Total()
 	case tokenStartOnDisk != countedFrom,
 		!reflect.DeepEqual(pendingOnDisk, pendingRead),
 		!reflect.DeepEqual(pendingChildOnDisk, pendingChildRead),
@@ -1594,31 +1643,7 @@ func saveAttachSessionState(ctx context.Context, repo *git.Repository, existingS
 		logging.Warn(ctx, "attach: session tokens changed while attach was waiting; leaving token state as the hooks set it",
 			slog.Int("counted_from", countedFrom), slog.Int("token_start", tokenStartOnDisk))
 	default:
-		if state.Phase.IsActive() && !noStopComing {
-			// The running turn's Stop adds its tokens from turn start, including
-			// those before this attach, so the whole-transcript total would count
-			// them twice. Keep the hooks' total; take only the cumulative subagent
-			// total, which the re-baseline below must cover. An agent that exited
-			// or went quiet mid-turn sends no Stop, so its session takes the
-			// whole-transcript total below instead.
-			if sessionUsage != nil && sessionUsage.SubagentTokens != nil {
-				total := agent.TokenUsage{}
-				if state.TokenUsage != nil {
-					total = *state.TokenUsage
-				}
-				total.SubagentTokens = sessionUsage.SubagentTokens
-				total.SubagentTokensComplete = sessionUsage.SubagentTokensComplete
-				state.TokenUsage = &total
-			}
-		} else if sessionUsage != nil {
-			// Without a cumulative subagent total of its own, keep the one hooks
-			// recorded so the re-baseline doesn't drop it.
-			if sessionUsage.SubagentTokens == nil && state.TokenUsage != nil {
-				sessionUsage.SubagentTokens = state.TokenUsage.SubagentTokens
-				sessionUsage.SubagentTokensComplete = state.TokenUsage.SubagentTokensComplete
-			}
-			state.TokenUsage = sessionUsage
-		}
+		applyAttachTokenTotal(state, sessionUsage, noStopComing)
 		strategy.ConsumeAttachTokenWindow(state, tokenPos)
 	}
 	if opts.Review {
@@ -1626,11 +1651,36 @@ func saveAttachSessionState(ctx context.Context, repo *git.Repository, existingS
 		state.ReviewSkills = reviewSkills
 		state.ReviewPrompt = reviewPromptForAttach(meta, opts)
 	}
+}
 
-	if err := stateStore.Save(ctx, state); err != nil {
-		return fmt.Errorf("failed to save session state: %w", err)
+// applyAttachTokenTotal sets the session's token total from attach's whole-
+// transcript reading, when the hooks left token state as attach read it.
+func applyAttachTokenTotal(state *session.State, sessionUsage *agent.TokenUsage, noStopComing bool) {
+	if state.Phase.IsActive() && !noStopComing {
+		// The running turn's Stop adds its tokens from turn start, including
+		// those before this attach, so the whole-transcript total would count
+		// them twice. Keep the hooks' total; take only the cumulative subagent
+		// total, which the re-baseline below must cover. An agent that exited
+		// or went quiet mid-turn sends no Stop, so its session takes the
+		// whole-transcript total below instead.
+		if sessionUsage != nil && sessionUsage.SubagentTokens != nil {
+			total := agent.TokenUsage{}
+			if state.TokenUsage != nil {
+				total = *state.TokenUsage
+			}
+			total.SubagentTokens = sessionUsage.SubagentTokens
+			total.SubagentTokensComplete = sessionUsage.SubagentTokensComplete
+			state.TokenUsage = &total
+		}
+	} else if sessionUsage != nil {
+		// Without a cumulative subagent total of its own, keep the one hooks
+		// recorded so the re-baseline doesn't drop it.
+		if sessionUsage.SubagentTokens == nil && state.TokenUsage != nil {
+			sessionUsage.SubagentTokens = state.TokenUsage.SubagentTokens
+			sessionUsage.SubagentTokensComplete = state.TokenUsage.SubagentTokensComplete
+		}
+		state.TokenUsage = sessionUsage
 	}
-	return nil
 }
 
 func reviewPromptForAttach(meta transcriptMetadata, opts attachOptions) string {
