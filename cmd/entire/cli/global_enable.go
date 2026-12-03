@@ -94,7 +94,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	// is already on.
 	ruleErr := chooseRecordingRule(cmd, orgs, yes)
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
-		reportUserHookInstall(cmd, installer, result)
+		reportUserHookInstall(cmd, installer, result, yes)
 	})
 	writeGlobalEnableCoverage(ctx, w)
 	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
@@ -273,8 +273,9 @@ func userHookInstallers() []agent.UserHookInstaller {
 }
 
 // reportUserHookInstall reports one agent's user-level hook install for `entire
-// enable --global` and says what happened.
-func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller, result userHookInstallResult) {
+// enable --global` and says what happened, offering to approve hooks the
+// agent runs only once approved (see approveUserHooks).
+func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller, result userHookInstallResult, yes bool) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	name := string(installer.Type())
@@ -293,8 +294,41 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 	default:
 		fmt.Fprintf(w, "%s's user-level config already has Entire's hooks: %s\n", name, result.Path)
 	}
+	approveUserHooks(cmd, installer, yes)
 	for _, note := range installer.InspectUserHooks(ctx).Notes {
 		fmt.Fprintf(w, "  %s\n", note)
+	}
+}
+
+// approveUserHooks offers to approve Entire's user-level hooks in an agent that
+// runs them only once approved (Codex). --yes approves them and warns that it
+// did, since nobody chose that explicitly. Declining, or having no terminal to
+// ask in, is not a blocker: the agent's note says how to approve them later.
+func approveUserHooks(cmd *cobra.Command, installer agent.UserHookInstaller, yes bool) {
+	ctx := cmd.Context()
+	approver, ok := agent.AsUserHookApprover(installer)
+	if !ok || !approver.UserHooksAwaitApproval(ctx) {
+		return
+	}
+	name := string(installer.Type())
+	if !yes {
+		if !interactive.CanPromptInteractively() {
+			return
+		}
+		approved, err := confirmPrompt(cmd, "Hook approval", fmt.Sprintf("Approve Entire's %s hooks in %s now?", name, name),
+			name+" runs these hooks only after you approve them. You can also approve them later in /hooks.", nil)
+		if err != nil || !approved {
+			return
+		}
+	}
+	path, err := approver.ApproveUserHooks(ctx)
+	switch {
+	case err != nil:
+		fmt.Fprintf(cmd.ErrOrStderr(), "Could not approve Entire's %s hooks: %v\n", name, err)
+	case yes:
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --yes also approved Entire's %s hooks in %s (%s); review them in /hooks in %s.\n", name, name, path, name)
+	default:
+		fmt.Fprintf(cmd.OutOrStdout(), "Approved Entire's %s hooks in %s (%s).\n", name, name, path)
 	}
 }
 
@@ -525,6 +559,11 @@ func ensureGlobalEnableHooks(cmd *cobra.Command) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Entire is enabled for all your repositories; updated its %s hooks in %s\n", installer.Type(), result.Path)
 		case result.Changed > 0:
 			fmt.Fprintf(cmd.ErrOrStderr(), "Entire is enabled for all your repositories; added its %s hooks to %s\n", installer.Type(), result.Path)
+		}
+		if result.err == nil && result.Changed > 0 {
+			for _, note := range installer.InspectUserHooks(ctx).Notes {
+				fmt.Fprintf(cmd.ErrOrStderr(), "  %s\n", note)
+			}
 		}
 	})
 }

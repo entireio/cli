@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 )
 
 func init() {
@@ -368,7 +370,7 @@ func seedCodexHome(home, projectDir string) error {
 	// trusted_hash entry in the user's config. Compute the hashes the same
 	// way Codex does and pre-trust them — without this, every hook in
 	// .codex/hooks.json sits as Untrusted and our hooks never fire under e2e.
-	trustState, err := codexHookTrustState(projectDir)
+	trustState, err := codex.HookTrustTOML(filepath.Join(projectDir, ".codex", codex.HooksFileName))
 	if err != nil {
 		return fmt.Errorf("compute hook trust state: %w", err)
 	}

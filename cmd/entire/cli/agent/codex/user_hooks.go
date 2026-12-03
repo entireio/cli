@@ -3,11 +3,13 @@ package codex
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 )
 
 var _ agent.UserHookInstaller = (*CodexAgent)(nil)
@@ -78,7 +80,18 @@ func (c *CodexAgent) EnsureUserHooks(ctx context.Context, wanted func(context.Co
 	if err != nil {
 		return agent.UserHookInstall{}, err
 	}
-	return file.Ensure(ctx, wanted) //nolint:wrapcheck // names the file or its lock
+	// Rewriting the hooks changes their hashes, so Codex would stop running
+	// them; re-approve only when Entire approved them before, never a user's
+	// own approval.
+	reapprove := userHooksApprovedByEntire(file.Path)
+	install, err := file.Ensure(ctx, wanted)
+	if err == nil && install.Changed > 0 && reapprove {
+		if _, approveErr := c.ApproveUserHooks(ctx); approveErr != nil {
+			logging.Warn(ctx, "codex: could not re-approve Entire's rewritten user-level hooks",
+				slog.String("error", approveErr.Error()))
+		}
+	}
+	return install, err //nolint:wrapcheck // names the file or its lock
 }
 
 // RemoveUserHooks implements agent.UserHookInstaller.
