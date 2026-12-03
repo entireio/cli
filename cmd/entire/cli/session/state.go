@@ -203,6 +203,9 @@ type State struct {
 	//   - Shared across all checkpoints within the same turn
 	//   - Used to correlate related checkpoints when a turn's work spans multiple commits
 	//   - Persists until the next InitializeSession call generates a new one
+	//   - Injected into the agent's context at turn start as the turn anchor
+	//     (agent.FormatTurnAnchor), which ties this turn's place in the
+	//     agent's session log to checkpoints recording the same turn_id
 	TurnID string `json:"turn_id,omitempty"`
 
 	// TurnCheckpointIDs tracks all checkpoint IDs condensed during the current turn.
@@ -220,7 +223,7 @@ type State struct {
 	LastInteractionTime *time.Time `json:"last_interaction_time,omitempty"`
 
 	// CaptureDegradedAt records when the session's most recent turn degraded
-	// capture: a bounded capture operation exceeded its budget, or turn-end
+	// capture: a status scan failed or exceeded its budget, or turn-end
 	// finalize left checkpoints with their provisional transcripts. Set at turn
 	// end, cleared by the next healthy turn, and surfaced by `entire status`.
 	CaptureDegradedAt *time.Time `json:"capture_degraded_at,omitempty"`

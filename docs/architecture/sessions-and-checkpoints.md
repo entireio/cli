@@ -170,6 +170,20 @@ are cleared until Codex verifies the rollout again. A cleared task falls back to
 the Claude-layout lookup (`agent-<id>.jsonl`) and, for Codex, the verified
 inventory; a cleared Droid Worker transcript is not recovered.
 
+#### Turn anchors
+
+At every turn start, agents that store injected context in their transcript (`agent.TurnAnchorInjector`: Claude Code, Codex, Pi) receive a one-line anchor in the model context. Its purpose is to let a later reader of the agent's own session log find where each turn starts and join it to checkpoints, which record the same `turn_id`:
+
+```
+<entire-anchor v="1" session="claude-code:6f1d0c2e-9b7a-4c1e-8d2f-0a1b2c3d4e5f" turn="a1b2c3d4e5f6"/>
+```
+
+`session` is `<agent name>:<agent session ID>`, built from the hook that fired: `ag.Name()` and the session ID from its payload. Session state is keyed by the agent session ID alone; the agent name only keeps sessions of different agents apart for a reader of the anchor, and nothing looks state up by the combined value. `turn` is the `TurnID` session state saved for the turn that is starting; `InitializeSession` reports it from the saved state, so a turn start that saved nothing (state write failed, source session adopted away) sends no anchor rather than the previous turn's ID. The attributes are in a fixed order and their values are limited to ASCII letters, digits, `.`, `_` and `-` (plus the one `:` in `session`), so a parser can match the line exactly with no unescaping; values outside that set produce no anchor. `v` changes only for a change a v1 parser would misread, and parsers must keep accepting every version, because old anchors stay in stored logs.
+
+The anchor goes out on every turn of every session, including review and investigate sessions, which skip Entire's pointer text. A hook writes one payload, so on a turn that also carries the pointer text the anchor is its first line, followed by a blank line and the pointer. It is skipped when the session belongs to another agent than the one whose hook fired (a forwarded hook, such as Cursor running Claude Code's hooks). That check knows the owner only once session state records it: a forwarded Claude Code hook that fires first on a new Cursor session with no transcript path labels that turn `claude-code:<cursor session id>` until Cursor's own hook corrects the owner. It does no harm, because Cursor's log is never read for anchors. Injection is best-effort and never fails the hook.
+
+Where the anchor lands: Claude Code stores it as an `attachment` of type `hook_additional_context`, Codex as a developer message, Pi as a `custom_message` of type `entire-context`. Only the agent's own transcript holds it reliably: Claude Code's `TranscriptSanitizer` blanks `hook_additional_context` content in every stored copy (`.entire/metadata/<session>/full.jsonl`, checkpoints), and the root `transcript` module's compaction drops attachment entries and Codex developer messages. Nothing reads anchors yet.
+
 #### Commit-to-session linking
 
 The commit hooks (prepare-commit-msg / post-commit) resolve which sessions a
@@ -220,7 +234,9 @@ and turn-end pruning drops it.
 A worktree other than the home records only transcript-named files, never
 the rest of its status, so someone else's uncommitted work there is never
 claimed. One turn is one step and carries its tokens once, however many
-worktrees it touched.
+worktrees it touched. The step is counted at the first worktree that records
+files, so one that records none (its files are gone, or it gets no record,
+like an unregistered checkout) leaves the count to the next.
 
 At commit time a session is judged by its record of the committing worktree
 (`enterWorktreeView`): that entry stands in for the home's files, hashes and
@@ -320,9 +336,14 @@ commit.
   (`stampedTrailer`) only when prepare recorded stamping it: each ID it stamps
   (one it generates, or a session's reserved one) goes into
   `entire-stamped-trailers.json` in the per-worktree git dir until the next
-  post-commit, which consumes it. The trailer an amend restores names an
+  post-commit, which consumes it. Beside it, `entire-stamped-sessions.json`
+  records the sessions prepare linked for each stamped ID, and post-commit
+  keeps them when it matches sessions again (`withLinkedSessions`): one that
+  looks idle by then, after a long prompt or editor wait, is still condensed
+  into the trailer prepare wrote. The trailer an amend restores names an
   existing checkpoint and is not recorded: post-commit condenses into it for
-  its owner without a stamp, and a record a cancelled amend left would let a
+  its owner without a stamp, keeping that owner however idle it looks
+  (`ownsPreexistingTarget`), and a record a cancelled amend left would let a
   later commit naming it skip its own trailer. Prepare writes a trailer only once
   its stamp is recorded (`recordStampedTrailer`). A draft that already names
   another ID (pasted into `-m`, `-F` or a template) gets prepare's own trailer
@@ -490,6 +511,10 @@ own transcript, but the copy it stores goes through the agent's optional
 in `lifecycle.go`, before `.entire/metadata/<session>/full.jsonl` is written). Codex
 implements it to strip encrypted reasoning payloads and compaction blobs, which are
 bound to the originating session and cannot be replayed out of a checkpoint.
+Claude Code, Codex and Pi also implement it to blank the text they attach to their
+model requests (system prompt, instruction files, memory notes), which comes from
+outside the conversation. A blanked record keeps its line, type, ids, hashes and file paths;
+see [Security and privacy](../security-and-privacy.md#what-entire-leaves-out-text-the-agent-attaches-to-its-requests).
 
 Sanitization always runs before redaction, but the paths differ in whether image externalization happens at all:
 
@@ -501,13 +526,16 @@ Sanitization always runs before redaction, but the paths differ in whether image
 
 **Image externalization runs only on the committed paths** (condensation and finalize). Assets and the `assets/manifest.json` index exist only under committed checkpoints.
 
+With `redaction.drop_images` on, the externalize step is replaced by a drop on every path that writes a transcript into a git object: each image becomes a 1x1 placeholder image and no assets are written. See [Dropping images](../security-and-privacy.md#dropping-images).
+
 Where all three steps run, each must precede the next. Sanitizing first avoids
 externalizing images out of items that are about to be discarded — that would store
 an asset whose referencing transcript line disappears moments later — and avoids
 redacting megabytes of ciphertext only to throw it away; base64 is the pathological
 input for the entropy layer, so a large Codex rollout otherwise costs tens of seconds
-per Stop *and* per commit. Externalizing before redaction is required because base64
-is high-entropy and redaction would otherwise flag and destroy it.
+per Stop *and* per commit. Externalizing before redaction is required because redaction
+would otherwise destroy base64 it does not recognize as a whole-string image, such as
+a data URI inside a longer string.
 
 The sanitize transform is idempotent, so a downstream write path can call it without
 knowing whether an upstream path already did (`checkpoint.sanitizeForAgentType` is
@@ -1216,7 +1244,7 @@ Strategies determine checkpoint timing and type:
 
 Each `PendingCheckpoint` includes `SessionID` and `SessionPrompt` to help identify which checkpoint belongs to which session when multiple sessions are interleaved.
 
-`checkpoint list --pending` lists work that is not a checkpoint yet, plus resume points. Turn-end work has no identity until a commit condenses it, so the listing leads with a **preview of the next checkpoint** (`ManualCommitStrategy.PreviewNextCheckpoint`): one entry per session in this worktree with pending work (`State.HasPendingWork`; fully condensed ended sessions are left out, as PostCommit skips them), showing the turns since the last checkpoint (`StepCount`), the files touched, its task records, and the prompts since the last checkpoint (prompt.txt, then the agent's transcript extractor from `CheckpointTranscriptStart`). The preview reads session state and local metadata only; it never prepares a transcript. In `--json` a preview is an id-less element with `"is_next_checkpoint": true` and a `next_checkpoint` object; the command help documents the shape.
+`checkpoint list --pending` lists work that is not a checkpoint yet, plus resume points. Turn-end work has no identity until a commit condenses it, so the listing leads with a **preview of the next checkpoint** (`ManualCommitStrategy.PreviewNextCheckpoint`): one entry per session in this worktree with pending work (`State.HasPendingWork`; fully condensed ended sessions are left out, as PostCommit skips them, and so are a sibling worktree's sessions idle beyond `recentSessionWindow` that recorded no edits here, which commit linking drops), showing the turns since the last checkpoint (`StepCount`), the files touched, its task records, and the prompts since the last checkpoint (prompt.txt, then the agent's transcript extractor from `CheckpointTranscriptStart`). The preview reads session state and local metadata only; it never prepares a transcript. In `--json` a preview is an id-less element with `"is_next_checkpoint": true` and a `next_checkpoint` object; the command help documents the shape.
 
 After the preview, a `PendingCheckpoint` row is one of two things:
 

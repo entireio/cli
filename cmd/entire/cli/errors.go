@@ -7,6 +7,10 @@ import (
 
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
+	"io"
+ // duplicate
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
+	"github.com/entireio/cli/internal/coreapi"
 )
 
 // RenderUserFacingError cleans an error for display: it drops the
@@ -18,6 +22,11 @@ import (
 // It also augments headless/container keyring failures (e.g. missing DBus
 // Secret Service) with actionable guidance pointing the user to the file
 // token store (#3058).
+// It also strips terminal controls from the message. Errors name stored
+// session IDs, branches and paths, and carry server messages, any of which can
+// hold escape sequences; tuiutil.SanitizeTerminalText keeps the line breaks
+// and tabs of multi-line errors. The result still unwraps to err, so
+// errors.Is/As keep matching.
 //
 // It exists as a named function because there is more than one place the CLI
 // turns an error into text, and they can't share one: main.go prints the error
@@ -63,6 +72,17 @@ func withKeyringUnavailableHint(err error) error {
 		err, tokenstore.BackendEnvVar, tokenstore.ConfigFilePath(), tokenstore.FileBackendPath(), tokenstore.PathEnvVar)
 }
 
+// renderedError is an error whose message was sanitized for the terminal. It
+// unwraps to the original so callers can still match the chain.
+type renderedError struct {
+	msg string
+	err error
+}
+
+func (e *renderedError) Error() string { return e.msg }
+
+func (e *renderedError) Unwrap() error { return e.err }
+
 // SilentError wraps an error to signal that the error message has already been
 // printed to the user. main.go checks for this type to avoid duplicate output.
 type SilentError struct {
@@ -84,7 +104,27 @@ func (e *SilentError) AlreadyPrinted() bool {
 
 // NewSilentError creates a SilentError wrapping the given error.
 // Use this when you've already printed a user-friendly error message
-// and don't want main.go to print the error again.
+// and don't want main.go to print the error again. When that message carries
+// anything not written in the source (an error, a session ID, a branch, a
+// path, server text), print it with printSilentError or printSilentErrorf
+// instead, so it passes the same terminal filter as an error main.go prints.
 func NewSilentError(err error) *SilentError {
 	return &SilentError{Err: err}
+}
+
+// printSilentError writes err's message on its own line to w and returns err
+// as a SilentError. It is the self-printed counterpart of returning err to
+// main.go: the message gets the RenderUserFacingError terminal filter.
+func printSilentError(w io.Writer, err error) error {
+	return printSilentErrorf(w, err, "%s\n", err.Error())
+}
+
+// printSilentErrorf writes a formatted message to w and returns err as a
+// SilentError. Use it when the printed text differs from the error the
+// command returns. The whole formatted message is filtered, so a message
+// with deliberate styling must not go through it: the filter would strip the
+// color escapes too. Sanitize such a message's values before styling them.
+func printSilentErrorf(w io.Writer, err error, format string, args ...any) error {
+	tuiutil.FprintfTerminalText(w, format, args...)
+	return NewSilentError(err)
 }

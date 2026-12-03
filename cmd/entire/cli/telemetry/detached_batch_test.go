@@ -113,6 +113,33 @@ func TestTrackSkillInvocationsDetached_NoInvocationsNoSend(t *testing.T) {
 	}
 }
 
+func TestTrackPluginInstallsDetached_BatchesIntoOneSend(t *testing.T) {
+	sends := captureSends(t)
+
+	TrackPluginInstallsDetached([]PluginInstall{
+		{Name: "investigate", Version: "v1.0.0", Method: "index"},
+		{Name: "graph", Version: "v0.3.0", Method: "dependency"},
+	}, true, "1.2.3")
+
+	if len(*sends) != 1 {
+		t.Fatalf("spawned %d detached sends, want 1", len(*sends))
+	}
+	if got := eventsIn(t, *sends); got != 2 {
+		t.Errorf("sent %d events, want 2", got)
+	}
+}
+
+func TestTrackPluginInstallsDetached_EnvOptOutSendsNothing(t *testing.T) {
+	t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "1")
+	sends := captureSends(t)
+
+	TrackPluginInstallsDetached([]PluginInstall{{Name: "graph", Method: "index"}}, true, "1.2.3")
+
+	if len(*sends) != 0 {
+		t.Errorf("spawned %d sends despite the env opt-out, want 0", len(*sends))
+	}
+}
+
 func TestDecodeEventPayloads(t *testing.T) {
 	t.Parallel()
 

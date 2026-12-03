@@ -3096,7 +3096,7 @@ func (blockingCellCore) ListRepos(ctx context.Context, _ coreapi.ListReposParams
 //
 // The hang is injected at the cell-target resolver (newCellCoreClient) rather
 // than at a blackholed ENTIRE_API_BASE_URL listener as this test used to:
-// resolveRepoCellTarget (cell_target.go) no longer falls back to a live
+// resolveRepoCellPlacement (cell_target.go) no longer falls back to a live
 // network dial when it can't resolve the repo's processing placement — a
 // resolution failure is now a fast, direct error — so a blackholed data-API
 // host would never be dialed at all and this test would pass for the wrong
@@ -3144,8 +3144,8 @@ func TestRunTrailEnablementRefresh_NotOnboardedSavesDisabledCache(t *testing.T) 
 	runGitInDir(t, ".", "remote", "add", "origin", "https://github.com/entirehq/example.git")
 
 	prevClient := trailRefreshAPIClient
-	trailRefreshAPIClient = func(context.Context, bool, string, string, string) (*api.Client, error) {
-		return nil, fmt.Errorf("resolve the Entire cell for entirehq/example: %w", errRepoNotOnboarded)
+	trailRefreshAPIClient = func(context.Context, bool, string, string, string) (*api.Client, string, error) {
+		return nil, "", fmt.Errorf("resolve the Entire cell for entirehq/example: %w", errRepoNotOnboarded)
 	}
 	t.Cleanup(func() { trailRefreshAPIClient = prevClient })
 
@@ -3207,8 +3207,8 @@ func TestNewRefreshTrailEnablementCmd_APIFailureExitsZero(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	prevClient := trailRefreshAPIClient
-	trailRefreshAPIClient = func(context.Context, bool, string, string, string) (*api.Client, error) {
-		return api.NewClientWithBaseURL("test-token", srv.URL), nil
+	trailRefreshAPIClient = func(context.Context, bool, string, string, string) (*api.Client, string, error) {
+		return api.NewClientWithBaseURL("test-token", srv.URL), "repo-placement-id", nil
 	}
 	t.Cleanup(func() { trailRefreshAPIClient = prevClient })
 

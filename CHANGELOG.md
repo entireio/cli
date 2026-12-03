@@ -5,6 +5,147 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.13.6] - 2026-12-02
+
+### Added
+
+- PII redaction covers more formats: `pii.phone` redacts international numbers (`+` followed by a country code other than `1`, 9 to 15 digits in all, such as `+44 20 7946 0958`), and `pii.address` redacts Italian, Spanish, French and German street lines (`Via Roma 12`, `Calle Mayor 5`, `12 rue de la Paix`, `Hauptstraße 12`). Before this, only North American numbers and US-style addresses were matched ([#3065](https://github.com/entireio/cli/pull/3065), [#3066](https://github.com/entireio/cli/pull/3066))
+- `redaction.images` setting is read: `"inline"` (the default), `"externalize"` or `"drop"`, one key for the choices `externalize_images` and `drop_images` make today. A file that sets both takes the stricter choice, and `drop` in either settings file still wins. Note: CLIs released before this one reject a settings file that contains `images`, so keep using `drop_images` and `externalize_images` for now ([#3262](https://github.com/entireio/cli/pull/3262))
+- `entire agent-help` names installed plugins that offer agent guidance (`agent_help: true` in `entire-plugin.yml`), such as `entire agent-help stream`. A plugin is named only when `entire <name>` actually runs its installed release binary, so built-ins, other `entire-<name>` binaries earlier on PATH and local `--force` installs are left out. `--json` is unchanged ([#3244](https://github.com/entireio/cli/pull/3244), [#3250](https://github.com/entireio/cli/pull/3250))
+- `entire stream` offers to install the entire-stream plugin when it is missing, like `entire graph`, `entire brain`, `entire investigate` and `entire rsl` ([#3087](https://github.com/entireio/cli/pull/3087))
+
+### Changed
+
+- The experimental `entire experts` command is removed ([#3269](https://github.com/entireio/cli/pull/3269))
+- With telemetry enabled, completed plugin installs and upgrades send a `cli_plugin_installed` event (plugin name, install method and version), and `cli_plugin_executed` now fires and carries the plugin's version. Only plugins marked official are reported; third-party plugin names, URLs, paths and arguments are never sent, and versions are sent only in canonical semver form ([#3253](https://github.com/entireio/cli/pull/3253))
+
+### Fixed
+
+- A commit from a worktree with no session of its own no longer links a session that has been idle for more than 15 minutes in a sibling worktree. Every such commit used to condense that session's whole transcript, which in the report read 5 GB per commit, froze the workstation and left dangling trailers when the hook was killed. A commit that sits in the editor past the window keeps the sessions `prepare-commit-msg` linked, and an amend still reaches its checkpoint ([#3230](https://github.com/entireio/cli/pull/3230))
+- Codex's SessionStart hook runs on native Windows instead of failing every session: it used a `cmd.exe` line that PowerShell, Codex's default session shell, cannot parse. `entire status` and `entire doctor` flag the old hook; run `entire agent add codex` to rewrite it. Note: on native Windows, Codex no longer warns at session start when the Entire CLI is missing ([#3122](https://github.com/entireio/cli/pull/3122))
+- PII inside markdown underscore emphasis is redacted (`_10.0.0.5_`, `__jane.doe@example.com__`, `_123 Main St_`), as it already was inside `*…*` and `**…**`. snake_case identifiers such as `file_10.0.0.5` are still left alone, and custom PII patterns still see the raw text ([#3261](https://github.com/entireio/cli/pull/3261))
+- `entire repo clone`, `repo remote add` and the other `/et/` ref commands accept the repository names `repo create` already allowed: underscores, a leading dot (`.github`) and up to 100 characters. The `repo create` folder-name suggestion keeps underscores ([#3270](https://github.com/entireio/cli/pull/3270))
+- Writes to checkpoints whose session folders have gaps (0, 2, 3) no longer fail or overwrite another session's folder, and reading every session of a checkpoint parses its metadata once (about 4x faster on a 61-session checkpoint) ([#3264](https://github.com/entireio/cli/pull/3264))
+- Case-insensitive filesystems: `entire session attach`'s post-push check finds a packed checkpoint ref under its lowercase shard, a loose ref that hides a packed ref of the other spelling is read the way git reads it, and the pre-push refusal of a held checkpoint names the spelling that holds the refused commit ([#3263](https://github.com/entireio/cli/pull/3263), [#3266](https://github.com/entireio/cli/pull/3266), [#3267](https://github.com/entireio/cli/pull/3267))
+- `git-remote-entire` fetches from a server that offers neither `multi_ack` nor side-band no longer fail with `bad pack header`. entire.com always offers both, so its fetches were not affected ([#3135](https://github.com/entireio/cli/pull/3135))
+
+### Housekeeping
+
+- `transcript` library: `Options.Format` names a transcript's native format instead of detecting it, so an external agent forked from a built-in one can reuse its converter; Codex exec results wrapped in an `{"output","metadata":{"exit_code"}}` envelope are unwrapped, with a non-zero exit code becoming an error result; a malformed Pi content block is skipped instead of dropping the whole message ([#3198](https://github.com/entireio/cli/pull/3198))
+- Checkpoint package: a source guard keeps local checkpoint ref lookups off the bare canonical ref name, which only breaks on case-insensitive filesystems ([#3265](https://github.com/entireio/cli/pull/3265))
+- Control-plane E2E waits for a new native repository to appear in the repository listing ([#3251](https://github.com/entireio/cli/pull/3251))
+- Dependency updates: go-git and go-billy v6 to latest main, betterleaks v1.10.1, bubbletea v2.2.0, posthog-go v1.44.1, `golang.org/x/crypto` v0.59.0 and `golang.org/x/net` v0.63.0, plus GitHub Actions bumps (codeql-action, setup-go, create-github-app-token, configure-aws-credentials, slack-github-action) ([#3207](https://github.com/entireio/cli/pull/3207), [#3197](https://github.com/entireio/cli/pull/3197), [#3041](https://github.com/entireio/cli/pull/3041), [#3187](https://github.com/entireio/cli/pull/3187), [#3196](https://github.com/entireio/cli/pull/3196), [#3254](https://github.com/entireio/cli/pull/3254), [#3209](https://github.com/entireio/cli/pull/3209))
+
+### Thanks
+
+Thanks to @Beehtrix for redacting international phone numbers and European street lines, for reporting and fixing `git-remote-entire` fetches without side-band, and for the first half of the idle sibling-worktree fix! Thanks to @lcv-leo for reporting the multi-GB condense on every commit from another worktree and for the patch the fix built on, and to @rennf93 for reporting the phone and address gaps and designing their fixes!
+
+## [0.13.5] - 2026-11-27
+
+### Added
+
+- Invitations: `org|project|repo grant add` let Core invite an account outside the parent scope instead of granting it access directly. An invited account prints `✓ Invited … No access until they accept` with the expiry date, and `--json` emits the invitation. A picker run continues past grantees Core refuses, names each reason, and ends with a granted / invited / refused tally. New `project invite list|revoke` and `repo invite list|revoke`; `org invite revoke` takes `--id`, `org invite send` takes `--account <provider:handle>`, and invitation tables show `INVITEE` instead of `EMAIL` ([#3165](https://github.com/entireio/cli/pull/3165))
+- `https://entire.com/...` and `entire.com/...` URLs copied from the web app are accepted wherever a repo ref is typed: `repo clone`, `view`, `edit`, `delete`, `visibility`, `protection`, `default-branch`, `repo grant`, the `repo mirror` verbs, `repo remote`, `repo invite`, `service-account grant --repo` and `explain --repo`. Refs still have to name their forge, and `https://github.com/...` is still refused ([#3220](https://github.com/entireio/cli/pull/3220))
+- `entire --help` lists installed plugins with their descriptions under "Plugin Commands:". A plugin is listed only when it has a description, its `bin/` entry is its installed binary, and its name does not shadow a built-in command. `entire plugin upgrade` backfills the description for plugins installed before this release ([#3208](https://github.com/entireio/cli/pull/3208))
+- `entire trail show` prints a `Review: draft` or `ready for review` line for each change with an approvals gate, and `--json` carries `readyForReview` ([#3086](https://github.com/entireio/cli/pull/3086))
+
+### Changed
+
+- Project and repository `grant list` tables show one row per grantee: ROLE is the strongest effective role and SOURCE lists every contributing source, weaker ones with their own role (`project:dogfooding, direct (reader)`). `--json` still returns one element per source row ([#3227](https://github.com/entireio/cli/pull/3227))
+- On case-insensitive filesystems (the macOS and Windows defaults), checkpoint refs are stored locally under their lowercase shard directory, so a checkpoint can no longer end up with a ref under each spelling. Existing refs are renamed at the end of every pre-push and by `entire doctor`; remotes keep the canonical ref names. Under the `manual` push policy, pre-push now guards both refs of a checkpoint whose two spellings diverged ([#3193](https://github.com/entireio/cli/pull/3193), [#3194](https://github.com/entireio/cli/pull/3194))
+- On Unix, a plugin that received Ctrl-C from the terminal is no longer killed after 5s; it decides when to exit, so a slow wind-down (such as closing a live session) can finish. Forwarded SIGTERM/SIGHUP still kill after 5s, and a second Ctrl-C still forces the plugin to quit ([#3211](https://github.com/entireio/cli/pull/3211))
+- `repo delete`, `org delete`, `project delete` and `service-account delete` show a spinner on stderr while the server works, including the `--cascade` wait. Stdout output is unchanged ([#3240](https://github.com/entireio/cli/pull/3240))
+- `entire trail stack` shows Entire-native stacks as well as GitHub pull request stacks. Each row leads with the trail ref and a fixed-width status, then the title, with `(PR #N)` appended when the change has a pull request; in `--json`, `pr_number` is null for a change without one ([#3222](https://github.com/entireio/cli/pull/3222))
+
+### Fixed
+
+- Checkpoint and session metadata (session IDs, agents, models, branches, prompts, skill labels), which anyone who can push to a repository can write, is stripped of terminal escape sequences, control characters and bidi controls before it is printed. A crafted value could previously overwrite a collaborator's clipboard (OSC 52), show a disguised hyperlink or redraw the screen when they ran a read-only command such as `entire checkpoint tokens`. Covers `checkpoint tokens`, `session tokens`, `blame`, `why`, `status`, `session list|info|stop|adopt`, `doctor`, `clean`, the resume commands, error messages, and the ~45 commands that print their own error before exiting. `--json` output is unchanged ([#3221](https://github.com/entireio/cli/pull/3221), [#3231](https://github.com/entireio/cli/pull/3231))
+- Pushes no longer fail with "prek's Git shim is installed in migration mode" when Entire's hooks are chained with [prek](https://github.com/j178/prek). Entire now chains through prek's shim the way it chains through pre-commit's, and repairs an earlier layout that ran Entire's hook twice per push. Run `entire enable` once to rewrite installed hooks ([#3028](https://github.com/entireio/cli/pull/3028))
+- Multi-agent `entire review` no longer sits on "Final judge is consolidating..." until a key is pressed, and no longer leaves the terminal in raw mode after exit. The `Ctrl+O: drill in` hint now stays visible while the judge runs ([#3201](https://github.com/entireio/cli/pull/3201), [#3214](https://github.com/entireio/cli/pull/3214))
+- Images Codex generates are externalized under `redaction.externalize_images`, and the rest of the generated-image record (including `revised_prompt`) is redacted instead of skipped ([#3151](https://github.com/entireio/cli/pull/3151))
+- `entire checkpoint explain` no longer fails, or drops the last session, on checkpoints whose session folders have gaps ([#3206](https://github.com/entireio/cli/pull/3206))
+- Any turn-end `git status` failure marks capture as degraded, not only a time-budget breach, and `entire status` says whether the scan failed or ran out of time ([#3205](https://github.com/entireio/cli/pull/3205))
+
+### Housekeeping
+
+- `transcript` library: a streaming Codex rollout adapter and `CodexItemRolloutDecided`, so a live reader folds the same records as `Convert` ([#2953](https://github.com/entireio/cli/pull/2953))
+- E2E tests resume sessions restored from `drop_images` checkpoints for Claude Code, Codex, Pi and OpenCode ([#3153](https://github.com/entireio/cli/pull/3153))
+
+### Thanks
+
+Thanks to @Stavin13 for privately reporting that checkpoint metadata could inject terminal escape sequences through `checkpoint tokens` and `session tokens`, and for sending a fix with a regression test!
+
+## [0.13.4] - 2026-11-13
+
+### Added
+
+- `redaction.drop_images` setting (opt-in, off by default) keeps images out of checkpoints. Each image in a stored transcript is replaced with a 1x1 placeholder of the same type, on every storing path, including `entire session attach` and `entire import`. It covers Claude Code (including images read with the Read tool), Codex (including generated images and data URIs inside longer strings), Pi and OpenCode. Cursor's images are not captured. It is on when either settings file sets it, and it overrides `externalize_images`. Existing checkpoints are not changed. Note: older CLI versions reject a settings file that contains `drop_images` and write no checkpoints, so commit the setting only after the whole team has upgraded ([#3147](https://github.com/entireio/cli/pull/3147))
+
+### Changed
+
+- `entire repo mirror add`: if `--timeout` expires while the initial clone is still processing, the row reads `still syncing`, the command points to `entire repo view <repo>` and exits 0, like `--no-wait`. A keyring or token failure at the deadline still fails and is not reported as `still syncing` ([#3150](https://github.com/entireio/cli/pull/3150), [#3158](https://github.com/entireio/cli/pull/3158))
+
+### Fixed
+
+- The pre-push hook no longer panics on every push in a repository that has `extensions.worktreeConfig` and a `config.worktree` file. This was a regression in 0.13.3. Opening a bare repository with a `config.worktree` no longer panics either ([#3157](https://github.com/entireio/cli/pull/3157))
+
+### Thanks
+
+Thanks to @MuskanPaliwal for the opt-in `redaction.drop_images` setting that keeps images out of checkpoints, and for fixing the pre-push panic in repositories with a `config.worktree`!
+
+## [0.13.3] - 2026-11-12
+
+### Added
+
+- `entire project agent setup` and `entire project agent serve` run a project's review agents on your own machine. `setup`, run as a project admin, binds a service account (existing, or created with `--name`) to the project's self-hosted environment and grants it read access to the current repository; it never creates secrets. `serve`, run with that account's secret in `ENTIRE_TOKEN`, polls for jobs and runs Claude Code reviews in the foreground (`--once`, `--poll-interval`). A Core outage or throttling during the token exchange is retried, while a refused secret stops `serve` ([#3118](https://github.com/entireio/cli/pull/3118), [#3146](https://github.com/entireio/cli/pull/3146))
+- Codex tool results in checkpoint transcripts carry `exitCode` for commands, `declined` for commands and file changes the user declined (their `status` stays `"error"`), and `cwd` for commands and file changes ([#3067](https://github.com/entireio/cli/pull/3067))
+
+### Changed
+
+- Checkpoints blank selected injected request text: Claude Code's recorded request logs, system prompt, loaded instruction files and memory notes; Codex's recorded base instructions and loaded user/repository instructions; and Pi's `project_context` section. Each record and the line count are kept. Pi's other system-message sections and Codex's built-in model-switch instructions remain stored. Claude Code attachments are blanked too, including `session_context`, which carried the developer's email, except queued prompts, shared files and IDE context ([#3145](https://github.com/entireio/cli/pull/3145))
+- On Windows, hook commands find `entire` on PATH only, not in the working directory. Run `entire enable --agent <agent>` in each repository to update installed hooks ([#3075](https://github.com/entireio/cli/pull/3075))
+- `entire enable` offers to commit only the configuration files this run changed. Files that already had uncommitted changes are listed for review and never committed, and `--local` only lists ([#3144](https://github.com/entireio/cli/pull/3144))
+- Plugins and signals: the signal Entire receives is forwarded as is (SIGTERM stays SIGTERM), SIGHUP is handled so closing the terminal winds a plugin down, and a second Ctrl-C gives a plugin up to 5s to finish before it is killed. A plugin that exits 0 after Ctrl-C keeps exit 0, and a signal ignored at startup stays ignored, so `nohup entire <plugin>` works. Plugin authors: see `docs/architecture/external-commands.md` ([#3074](https://github.com/entireio/cli/pull/3074), [#3117](https://github.com/entireio/cli/pull/3117))
+
+### Fixed
+
+- Plugins on Windows: `entire plugin upgrade` works while the plugin is running instead of failing with `Access is denied`, and Ctrl-C no longer fails with `exec: canceling Cmd: not supported by windows`. On every platform, a failed install rolls back to the previous version instead of recording the new one, and concurrent installs, upgrades and removals of one plugin wait for each other ([#3074](https://github.com/entireio/cli/pull/3074), [#3117](https://github.com/entireio/cli/pull/3117))
+- Entire works in a checkout whose `.git` directory shares another repository's objects and refs through a `commondir` file without being registered under `worktrees/`, as container launchers create them. Session start, `entire checkpoint list` and the commit hooks failed there with `validate linked-worktree registration`, and commits got no `Entire-Checkpoint` trailer. Note: files a session started in another checkout changes in such a checkout are not recorded; its tokens are. A turn spanning several worktrees also counts its step correctly when the first worktree recorded no files ([#3108](https://github.com/entireio/cli/pull/3108), [#3141](https://github.com/entireio/cli/pull/3141))
+- A checkpoint whose ref sits under the other-case spelling of its shard directory, which a case-insensitive filesystem can produce, is found after `git gc` packs refs (`entire checkpoint explain <id>` failed), extended instead of forked by later writes, listed once, and fetched from a remote that only has that spelling ([#2484](https://github.com/entireio/cli/pull/2484))
+- Images pasted into Codex are kept intact in checkpoints instead of being corrupted by redaction. They are stored unredacted, as images from other agents already are ([#2963](https://github.com/entireio/cli/pull/2963))
+- When Entire backs up an existing git hook by copying (filesystems without hard links, or taking a hook back from pre-commit or another hook manager), the copy keeps the hook's permissions, so a hook switched off with `chmod -x` stays off and a `0600` hook stays private ([#3072](https://github.com/entireio/cli/pull/3072))
+- Pi sessions keep being captured after `/reload`, `/new` and `/resume`, and a hook that exits before reading its input no longer crashes Pi. A committed `.pi/extensions/entire/index.ts` needs regenerating; `entire doctor` reports it as outdated ([#2950](https://github.com/entireio/cli/pull/2950))
+
+### Housekeeping
+
+- Go 1.27.4 and dependency updates, including betterleaks v1.10.0 ([#3114](https://github.com/entireio/cli/pull/3114))
+- Core API: project trails resolve through `/project-resolver`, repository-scoped trail requests use the repository-ID Change routes, and legacy Buildkite routes are dropped from the vendored Core spec ([#3136](https://github.com/entireio/cli/pull/3136), [#3123](https://github.com/entireio/cli/pull/3123), [#3026](https://github.com/entireio/cli/pull/3026))
+- Tests and cleanup: `entire doctor` bundle redaction of custom rules in settings JSON, the OpenCode 2 E2E seed test, and a `repo default-branch` constructor rename ([#3119](https://github.com/entireio/cli/pull/3119), [#3115](https://github.com/entireio/cli/pull/3115), [#2943](https://github.com/entireio/cli/pull/2943))
+
+### Thanks
+
+Thanks to @Beehtrix for keeping hook permissions on copied backups, for reporting how Windows hook commands looked up programs, adding exit codes, declined markers and working directories to Codex tool results, and keeping Pi capture alive across `/reload`, `/new` and `/resume`!
+
+## [0.13.2] - 2026-11-10
+
+### Added
+
+- `entire service-account secret create`, `list` and `delete` manage a service account's secrets. `create` prints only the secret on stdout so it redirects cleanly into a file or secret store; `--expires-in-days` takes 1 to 365 and otherwise Core's 90-day default applies. An `ENTIRE_TOKEN` starting with `ent_svc_` is exchanged for the service account's short-lived token, cached and renewed near expiry, including in `git-remote-entire` ([#3020](https://github.com/entireio/cli/pull/3020))
+- Each release also ships `git-remote-entire` on its own as a `git-remote-entire-<os>-<arch>` archive. The `entire_*` archive, Homebrew and Scoop still ship both binaries ([#3019](https://github.com/entireio/cli/pull/3019))
+- `entire rsl` offers to install the entire-rsl plugin when it is missing, like `entire graph`, `entire brain` and `entire investigate` ([#3076](https://github.com/entireio/cli/pull/3076))
+
+### Changed
+
+- Session and checkpoint tokens are counted from each agent's own running total instead of by slicing transcripts, for sessions started by this version with Claude Code, Codex, Copilot CLI, OpenCode, Pi, Factory Droid or Antigravity. Turns without file changes are no longer missed, and a repeated Stop, a commit in the middle of a turn or Copilot's cache no longer count twice. Checkpoint metadata adds `session_token_usage`, the session's total at that checkpoint ([#2782](https://github.com/entireio/cli/pull/2782))
+- Repository-scoped `entire trail create` and `entire trail update` are removed; assignees and editable descriptions live on project trails, whose `create` and `update` are unchanged. Repository-scoped trail output and `--json` no longer include assignees or the aggregate comment and unresolved counts ([#3089](https://github.com/entireio/cli/pull/3089))
+- OpenCode checkpoints: a tool still pending or running is no longer written as failed, an assistant message with only usage writes `"content":null` instead of `"content":[]`, and a raw OpenCode 2 export converts in full. Live OpenCode views hide messages you undid, as OpenCode does ([#3064](https://github.com/entireio/cli/pull/3064))
+
+### Fixed
+
+- Antigravity IDE and Antigravity 2.0 app sessions are captured: transcripts under `~/.gemini/antigravity/brain` and `~/.gemini/antigravity-ide/brain` are accepted, so a turn end no longer fails with `transcript file not found` and `entire session attach` finds those conversations ([#3061](https://github.com/entireio/cli/pull/3061))
+- `entire api` fills `{repo_id}` with the repository's processing placement and routes `--to cell` requests whose path contains `{repo_id}` to that placement's cell, except for `/me` paths or when `--jurisdiction` or a direct cell override selects the cell. `entire recap`'s repository scope uses the same lookup ([#2857](https://github.com/entireio/cli/pull/2857))
+- `install.sh` verifies the archive against its exact line in `checksums.txt` instead of a suffix match that could pick the wrong archive ([#3019](https://github.com/entireio/cli/pull/3019))
+
 ## [0.13.1] - 2026-11-06
 
 ### Added
