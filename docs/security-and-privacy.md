@@ -576,8 +576,8 @@ repositories under your home directory (a few levels deep, skipping hidden
 folders and symbolic links) and installs Entire's git hooks, and nothing else,
 in each one your recording rule records, so a session started outside any
 repository links the commits its agent makes there. A repository the rule
-turns off, one outside your organizations, and one that tracks its hooks
-folder are never touched. Such a session's commits get a checkpoint holding
+turns off, one outside your organizations, and one whose hooks folder is
+tracked or shared by a global `core.hooksPath` are never touched. Such a session's commits get a checkpoint holding
 its transcript in the repository it committed in, redacted like any other.
 That transcript is the whole session so far, as in every checkpoint, so when
 the session also worked in other repositories, its prompts and output about

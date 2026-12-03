@@ -896,19 +896,38 @@ func InstallGitHooksInDir(ctx context.Context, repoDir string) (int, error) {
 	return installGitHooksIn(ctx, hooksDir, true, false, false)
 }
 
-// HooksDirTrackedInDir is HooksDirInWorktree for the repository whose
-// working tree is repoDir.
-func HooksDirTrackedInDir(ctx context.Context, repoDir string) bool {
+// HooksDirSharedInDir reports whether the repository whose working tree is
+// repoDir keeps its active hooks outside its git directory: a tracked folder
+// such as .githooks/, or a global core.hooksPath every repository on the
+// machine shares. Installing there reaches beyond this repository.
+func HooksDirSharedInDir(ctx context.Context, repoDir string) bool {
 	hooksDir, err := getHooksDirInPath(ctx, repoDir)
 	if err != nil {
-		return false
+		return true
 	}
 	meta, err := gitrepo.ResolveWorktreeMetadata(repoDir)
 	if err != nil {
-		return false
+		return true
 	}
-	hooksDir, worktree, commonDir := resolvedPath(hooksDir), resolvedPath(repoDir), resolvedPath(meta.CommonDir)
-	return paths.IsSubpath(worktree, hooksDir) && !paths.IsSubpath(commonDir, hooksDir)
+	return !paths.IsSubpath(resolvedExistingPath(meta.CommonDir), resolvedExistingPath(hooksDir))
+}
+
+// resolvedExistingPath is resolvedPath for a path that may not exist yet (a
+// fresh repository has no hooks folder): it resolves the closest existing
+// ancestor and appends the rest, so both sides of a comparison are spelled
+// alike (macOS /var vs /private/var).
+func resolvedExistingPath(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for dir := p; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
 }
 
 func installGitHooksIn(ctx context.Context, hooksDir string, silent, absolutePath, onlyStale bool) (int, error) {

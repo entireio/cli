@@ -48,7 +48,7 @@ func TestFindGitRepos_BoundedAndNoSymlinks(t *testing.T) {
 
 // enable --global installs Entire's git hooks, and only them, in the
 // repositories the recording rule records: never in one it turns off, one
-// outside the org rule, or one that tracks its hooks folder.
+// outside the org rule, or one whose hooks folder is tracked or shared.
 func TestEnableGlobal_InstallsHooksInRecordedRepos(t *testing.T) {
 	home := t.TempDir()
 	inOrg := newScanRepo(t, home, "work/in-org", "https://github.com/acme/in-org.git")
@@ -59,6 +59,11 @@ func TestEnableGlobal_InstallsHooksInRecordedRepos(t *testing.T) {
 	cmd.Dir = tracked
 	require.NoError(t, cmd.Run())
 	require.NoError(t, os.MkdirAll(filepath.Join(tracked, ".githooks"), 0o755))
+	shared := newScanRepo(t, home, "work/shared", "https://github.com/acme/shared.git")
+	sharedHooks := t.TempDir()
+	cmd = exec.CommandContext(t.Context(), "git", "config", "core.hooksPath", sharedHooks)
+	cmd.Dir = shared
+	require.NoError(t, cmd.Run())
 
 	// runGlobalCmd with no command only sets up the user settings and
 	// agent homes; the runs below share them.
@@ -71,14 +76,17 @@ func TestEnableGlobal_InstallsHooksInRecordedRepos(t *testing.T) {
 	require.NoError(t, err, out)
 
 	assert.True(t, strategy.IsGitHookInstalledInDir(t.Context(), inOrg), "recorded repository has no hooks")
-	for _, dir := range []string{turnedOff, otherOrg, tracked} {
+	for _, dir := range []string{turnedOff, otherOrg, tracked, shared} {
 		assert.False(t, strategy.IsGitHookInstalledInDir(t.Context(), dir), "%s got hooks", dir)
 	}
 	for _, dir := range []string{inOrg, turnedOff, otherOrg, tracked} {
 		assert.NoDirExists(t, filepath.Join(dir, ".entire"), "%s got .entire", dir)
 	}
 	assert.Contains(t, out, "Installed Entire's git hooks in 1 repository")
-	assert.Contains(t, out, "Left 1 repository alone")
+	assert.Contains(t, out, "Left 2 repositories alone")
+	entries, err := os.ReadDir(sharedHooks)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "hooks written into a shared hooks folder")
 
 	// Running it again installs nothing new.
 	out, err = runRoot("enable", "--global", "--yes")

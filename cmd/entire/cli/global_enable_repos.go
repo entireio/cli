@@ -93,7 +93,7 @@ func isGitWorktree(entries []os.DirEntry) bool {
 // repoHookInstall is what installRepoHooks did.
 type repoHookInstall struct {
 	installed []string // repositories whose hooks it installed or updated
-	tracked   []string // recorded repositories it left alone: they track their hooks folder
+	shared    []string // recorded repositories it left alone: their hooks folder is tracked or shared
 	truncated bool
 }
 
@@ -102,9 +102,10 @@ type repoHookInstall struct {
 // user's repos and folder entries), so a session started outside any
 // repository links the commits its agent makes in them. Only the hooks are
 // written; the rest of a repository's setup still happens the first time an
-// agent or `entire` runs there. A repository that tracks its hooks folder is
-// left alone, as on that first run. Repositories the rule turns off are
-// never touched.
+// agent or `entire` runs there. A repository whose hooks folder lies outside
+// its git directory (tracked, or a global core.hooksPath that would carry the
+// hooks into every repository) is left alone. Repositories the rule turns off
+// are never touched.
 func installRepoHooks(ctx context.Context, base string) repoHookInstall {
 	var result repoHookInstall
 	repos, truncated := findGitRepos(base)
@@ -114,8 +115,8 @@ func installRepoHooks(ctx context.Context, base string) repoHookInstall {
 		if err != nil || !s.Enabled {
 			continue
 		}
-		if s.EnabledOnlyByGlobal() && strategy.HooksDirTrackedInDir(ctx, repo) {
-			result.tracked = append(result.tracked, repo)
+		if strategy.HooksDirSharedInDir(ctx, repo) {
+			result.shared = append(result.shared, repo)
 			continue
 		}
 		if strategy.IsGitHookInstalledInDir(ctx, repo) {
@@ -140,13 +141,9 @@ func reportRepoHookInstall(w io.Writer, base string, r repoHookInstall) {
 	default:
 		fmt.Fprintf(w, "Entire's git hooks are already in every recorded repository under %s.\n", displayHomePath(base))
 	}
-	if n := len(r.tracked); n > 0 {
-		verb := "keeps"
-		if n != 1 {
-			verb = "keep"
-		}
-		fmt.Fprintf(w, "Left %s alone that %s its git hooks in a tracked folder; run `entire enable` in one to install them.\n",
-			plural(n, "repository", "repositories"), verb)
+	if n := len(r.shared); n > 0 {
+		fmt.Fprintf(w, "Left %s alone whose git hooks folder is outside the repository (tracked, or set by core.hooksPath); run `entire enable` in one to install them there.\n",
+			plural(n, "repository", "repositories"))
 	}
 	if r.truncated {
 		fmt.Fprintf(w, "Stopped looking for repositories after %d folders; repositories it did not reach get the hooks the first time an agent runs in them.\n", repoScanMaxDirs)

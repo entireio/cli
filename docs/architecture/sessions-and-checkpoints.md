@@ -539,7 +539,9 @@ other repository's own git hooks; nothing scans for it later.
   the home directory (bounded depth and count, no hidden folders, no symbolic
   links; `findGitRepos`) and installs Entire's git hooks, and nothing else, in
   each one the recording rule records (`installRepoHooks`,
-  `strategy.InstallGitHooksInDir`), except one that tracks its hooks folder.
+  `strategy.InstallGitHooksInDir`), except one whose hooks folder lies outside
+  its git directory: tracked, or a global `core.hooksPath` shared by every
+  repository (`strategy.HooksDirSharedInDir`).
   Repositories the rule turns off are never touched.
 - **Gap**: a repository that never had Entire's git hooks (not found by that
   scan, no session there and no `entire enable`) has nothing to run at commit
