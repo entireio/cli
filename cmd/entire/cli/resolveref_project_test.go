@@ -498,6 +498,20 @@ func TestRepoCreateOutput_ProjectRef(t *testing.T) {
 	assert.NotContains(t, string(b), "projectRef")
 }
 
+// A bare name that names no Entire project may be a GitHub owner: the miss
+// offers gh/<name>. An et/<name> miss does not.
+func TestResolveProjectRef_BareMissSuggestsGitHubOwner(t *testing.T) {
+	t.Parallel()
+	notFound := func(w http.ResponseWriter, _ *http.Request) { writeNotFoundProblem(t, w) }
+	c, _ := resolveTestClient(t, notFound)
+	_, err := resolveProjectRef(context.Background(), c, "entireio")
+	require.EqualError(t, err, `no Entire project named "entireio"; for the GitHub owner entireio use gh/entireio (the REF column of 'entire project list' shows every reference)`)
+	require.ErrorIs(t, err, errNamedRefNotFound)
+
+	_, err = resolveProjectRef(context.Background(), c, "et/entireio")
+	require.EqualError(t, err, `no project named "entireio" (run `+"`entire project list`"+` to see references)`)
+}
+
 // A project with no reference gets no ref key, rather than an empty one.
 func TestProjectWireJSON_NoRef(t *testing.T) {
 	t.Parallel()

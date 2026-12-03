@@ -369,7 +369,22 @@ func resolveParsedProject(ctx context.Context, c projectRefClient, p controlPlan
 	case p.isID():
 		return resolveProjectByID(ctx, c, p.value)
 	}
-	return resolveProjectByName(ctx, c, p.value)
+	project, err := resolveProjectByName(ctx, c, p.value)
+	if p.forge == "" && errors.Is(err, errNamedRefNotFound) {
+		return coreapi.Project{}, bareProjectMissError(p.value)
+	}
+	return project, err
+}
+
+// bareProjectMissError is a bare name that names no Entire project: it may be
+// a GitHub owner, which is gh/<owner>, so both references are offered.
+func bareProjectMissError(name string) error {
+	if _, _, err := parseTrailProjectRef(mirrorCloneForge + "/" + name); err != nil {
+		return noProjectNamedErr(name)
+	}
+	return &namedRefNotFoundError{message: fmt.Sprintf(
+		"no Entire project named %q; for the GitHub owner %s use %s/%s (the REF column of 'entire project list' shows every reference)",
+		name, name, mirrorCloneForge, name)}
 }
 
 // projectResolved names a project the server returned.

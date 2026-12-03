@@ -20,6 +20,7 @@ import (
 
 type projectTrailCoreClient interface {
 	ResolveProject(ctx context.Context, params coreapi.ResolveProjectParams) (*coreapi.ResolveProjectOutputBody, error)
+	GetProject(ctx context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error)
 	ListClusters(ctx context.Context) (*coreapi.ListClustersOutputBody, error)
 }
 
@@ -57,6 +58,51 @@ type projectTrailCurrentChange struct {
 
 func projectTrailBasePath(host, project string) string {
 	return "/api/v1/" + url.PathEscape(host) + "/" + url.PathEscape(strings.ToLower(project)) + "/trails"
+}
+
+// parseTrailProjectFlag reads a --project value: et/<name> or gh/<owner>, or
+// a project ID. An ID is looked up once for its reference, which routes the
+// request, and is pinned on the command's context: every later resolution of
+// that reference must answer with the same project (checkTrailProjectPin), so
+// a reference reassigned in between cannot redirect the command.
+func parseTrailProjectFlag(cmd *cobra.Command, ref string) (string, string, error) {
+	if !looksLikeULID(ref) {
+		return parseTrailProjectRef(ref)
+	}
+	core, err := newProjectTrailCoreClient()
+	if err != nil {
+		return "", "", fmt.Errorf("project control plane: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), requiredCellResolveTimeout)
+	defer cancel()
+	p, err := core.GetProject(ctx, coreapi.GetProjectParams{ProjectId: strings.ToUpper(ref)})
+	switch {
+	case isCoreNotFound(err):
+		return "", "", &namedRefNotFoundError{message: fmt.Sprintf("project %s does not exist or is not visible to your login", ref)}
+	case coreapi.APIErrorStatus(err) == http.StatusForbidden:
+		return "", "", fmt.Errorf("your login does not have access to project %s", ref)
+	case err != nil:
+		return "", "", fmt.Errorf("get project: %w", err)
+	}
+	host, project, err := parseTrailProjectRef(projectRef(*p))
+	if err != nil || !looksLikeULID(p.ID) {
+		return "", "", fmt.Errorf("project %s has no et/ or gh/ reference to route by", ref)
+	}
+	cmd.SetContext(context.WithValue(cmd.Context(), trailProjectPinKey{}, p.ID))
+	return host, project, nil
+}
+
+// trailProjectPinKey holds the project ID a --project ID pinned.
+type trailProjectPinKey struct{}
+
+// checkTrailProjectPin fails when --project was an ID and got names another
+// project.
+func checkTrailProjectPin(ctx context.Context, got string) error {
+	pin, _ := ctx.Value(trailProjectPinKey{}).(string) //nolint:errcheck // absent means no pin
+	if pin != "" && !strings.EqualFold(pin, got) {
+		return fmt.Errorf("--project %s no longer resolves to that project; nothing was done", pin)
+	}
+	return nil
 }
 
 func projectTrailProjectFlag(cmd *cobra.Command) string {
@@ -257,6 +303,9 @@ func resolveProjectTrailRoute(ctx context.Context, core projectTrailCoreClient, 
 	if string(resolved.Reference.Host) != host || !strings.EqualFold(resolved.Reference.Project, project) {
 		return nil, nil, errors.New("core returned a different project reference")
 	}
+	if err := checkTrailProjectPin(ctx, resolved.Project.ID); err != nil {
+		return nil, nil, err
+	}
 	target, err := projectTrailTargetForReference(api.TrailParentReference{
 		ProjectID: resolved.Project.ID, Host: string(resolved.Reference.Host), Project: resolved.Reference.Project,
 	})
@@ -298,7 +347,7 @@ func projectTrailResolvedCellTarget(apiURL, cell, jurisdiction string) (*auth.Ce
 
 func resolveTrailProjectReference(cmd *cobra.Command) (string, string, error) {
 	if ref := projectTrailProjectFlag(cmd); ref != "" {
-		return parseTrailProjectRef(ref)
+		return parseTrailProjectFlag(cmd, ref)
 	}
 	host, owner, _, err := resolveTrailRepoOrRemote(cmd.Context(), trailRepoFlag(cmd))
 	return host, owner, err
@@ -308,7 +357,7 @@ func resolveTrailProjectReference(cmd *cobra.Command) (string, string, error) {
 // repository namespace: a repo's own project is the default collection.
 func trailProjectReferenceOr(cmd *cobra.Command, host, project string) (string, string, error) {
 	if ref := projectTrailProjectFlag(cmd); ref != "" {
-		return parseTrailProjectRef(ref)
+		return parseTrailProjectFlag(cmd, ref)
 	}
 	return host, project, nil
 }
@@ -451,12 +500,15 @@ func openTrailParentTarget(cmd *cobra.Command, change *api.TrailResource, repo s
 	}
 	parent := *change.Parent
 	if ref := projectTrailProjectFlag(cmd); ref != "" {
-		host, project, err := parseTrailProjectRef(ref)
+		host, project, err := parseTrailProjectFlag(cmd, ref)
 		if err != nil {
 			return nil, err
 		}
 		if parent.Host != host || !strings.EqualFold(parent.Project, project) {
 			return nil, errors.New("branch's parent does not belong to --project")
+		}
+		if err := checkTrailProjectPin(cmd.Context(), parent.ProjectID); err != nil {
+			return nil, err
 		}
 	}
 	core, err := newProjectTrailCoreClient()

@@ -712,8 +712,13 @@ always runnable in every build.
   always a name, even one shaped like a ULID; `gh/<owner>` resolves through
   Core's project resolver to the owner's mirror project. Control-plane
   commands still accept a bare name or a project ULID from older scripts,
-  silently and unadvertised; trail and agent commands refuse both
-  (`bareProjectRefError`). Three places refuse a GitHub owner's project:
+  silently and unadvertised; a bare name that misses offers `gh/<name>`
+  (`bareProjectMissError`). Trail and agent `--project` refuse a bare name
+  (`bareProjectRefError`) but take a project ULID (`parseTrailProjectFlag`):
+  it is looked up once for the reference that routes the request, and pinned,
+  so every later resolution (Core's resolver, a parent reference, a
+  repository's owning project, a saved worker connection) must answer with
+  that ID or the command stops (`checkTrailProjectPin`). Three places refuse a GitHub owner's project:
   repo-scoped `--project gh/` (a mirror repo has no name route, and reading
   `gh/acme` as a name would resolve `/et/acme/<repo>`); `project delete` in
   any form, a ULID looked up first (`resolveProjectRefNamed`), since Entire
