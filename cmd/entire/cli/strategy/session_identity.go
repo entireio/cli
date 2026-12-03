@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/opencode"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 )
@@ -88,6 +90,17 @@ func (s *ManualCommitStrategy) worktreeSessionsForCommit(ctx context.Context, al
 	sessions, ambiguous, fromFallback = s.findSessionsForWorktreeFromStates(ctx, allStates, worktreePath)
 	if fromFallback {
 		sessions = withoutIdleSessions(ctx, worktreePath, sessions)
+		// A native move makes the sibling fallback's home-relative paths
+		// ambiguous. Work recorded here and actual committer identity both
+		// have their own matching paths.
+		sessions = slices.DeleteFunc(slices.Clone(sessions), func(state *SessionState) bool {
+			if state.AgentType != agent.AgentTypeOpenCode || hasWorktreeEntry(ctx, state, worktreePath) {
+				return false
+			}
+			view := *state
+			path, err := resolveTranscriptPath(&view)
+			return err == nil && opencode.HasRecordedMove(path)
+		})
 	}
 	return sessions, ambiguous, fromFallback
 }
