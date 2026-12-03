@@ -111,24 +111,6 @@ func AsUserHookInstaller(ag Agent) (UserHookInstaller, bool) {
 	return builtinCapability[UserHookInstaller](ag)
 }
 
-// UserHookApprover is implemented by agents that run user-level hooks only
-// after the user approves them in the agent (Codex), and lets Entire record
-// that approval when the user asks it to.
-type UserHookApprover interface {
-	// UserHooksAwaitApproval reports whether any of Entire's user-level hooks
-	// will not run until approved.
-	UserHooksAwaitApproval(ctx context.Context) bool
-	// ApproveUserHooks approves Entire's user-level hooks in the agent's
-	// config and returns the file it wrote.
-	ApproveUserHooks(ctx context.Context) (string, error)
-}
-
-// AsUserHookApprover returns the agent as UserHookApprover if it implements
-// it. Built-in only, like UserHookInstaller.
-func AsUserHookApprover(ag Agent) (UserHookApprover, bool) {
-	return builtinCapability[UserHookApprover](ag)
-}
-
 // PromptRepeatReporter is implemented by agents that can tell for themselves
 // whether Entire's prompt hook may fire twice for one prompt (an agent that
 // runs a command present in both its user and project config once, unless

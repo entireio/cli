@@ -60,7 +60,6 @@ type CapabilityDeclarer interface {
 //   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
 //   - UsageCounterSource (refuses CapabilityDeclarer agents)
-//   - UserHookApprover
 //   - UserHookInstaller
 //
 // Their As* helpers resolve through builtinCapability, or through
