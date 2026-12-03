@@ -1259,9 +1259,9 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 // redactSessionIntents redacts the lines of a compact transcript that can
 // hold a session intent block, which the compactor adds only to a line with
 // the marker. It builds an intent from a command's text with runs of
-// whitespace collapsed and quote escapes removed, so text the redactor saw
-// apart ("ACME  1234") can come back joined after the transcript was redacted.
-// Every other line is left as it was redacted before compaction.
+// whitespace collapsed, so text the redactor saw apart ("ACME  1234") can come
+// back joined after the transcript was redacted. Every other line is left as
+// it was redacted before compaction.
 func redactSessionIntents(compacted []byte) ([]byte, error) {
 	marker := []byte(transcriptlib.SessionIntentMarker)
 	if !bytes.Contains(compacted, marker) {
