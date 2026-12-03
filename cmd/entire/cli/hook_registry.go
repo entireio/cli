@@ -86,9 +86,11 @@ func getHookType(hookName string) string {
 
 // ensureHookGitignore makes sure .entire/.gitignore is in place before a hook
 // in a set-up repository writes logs or session metadata under .entire. Only
-// TurnStart's EnsureSetup wrote it before, so a hook that reached a repository
-// set up only through global enable without a prior prompt there (a Stop after
-// the agent moved into it) left .entire/logs and .entire/metadata untracked.
+// TurnStart's EnsureSetup wrote it before, so a hook that reached the
+// repository without a prior prompt there (a Stop in another worktree of it)
+// left .entire/metadata untracked. In a repository on only through global
+// enable it runs only for a session tracked there (see
+// skipsUntrackedGlobalOnlySession): a session from elsewhere writes nothing.
 // EnsureEntireGitignore reads one small file and writes only when an entry is
 // missing, so running it on every hook is cheap and idempotent. A failure is
 // logged: it must not block the agent or the commit.
@@ -149,7 +151,11 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	if !setUp {
 		return nil
 	}
-	ensureHookGitignore(cmd.Context())
+	// A repository on only through global enable gets it from the lifecycle
+	// dispatcher instead, once the event shows the session is tracked there.
+	if !onOnlyByGlobal(cmd.Context()) {
+		ensureHookGitignore(cmd.Context())
+	}
 
 	if userScopeStepsAside(cmd, agentName) {
 		logging.Debug(cmd.Context(), "user-level hook stepping aside for the project install",
