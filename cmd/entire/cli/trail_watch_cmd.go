@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 
 	"github.com/spf13/cobra"
 )
@@ -118,7 +119,7 @@ type trailWatchSubject struct {
 	// StopLabel names the Change in the stop line, e.g. "cli/1909".
 	StopLabel string
 	// KnownStatus is merged or closed if the Change finished before watch started.
-	KnownStatus string
+	KnownStatus trail.Status
 }
 
 func trailWatchSubjectFor(target trailReviewTarget) trailWatchSubject {
@@ -135,12 +136,12 @@ func trailWatchSubjectFor(target trailReviewTarget) trailWatchSubject {
 	}
 }
 
-func finishedChangeStatus(work api.TrailResource) string {
-	switch {
-	case work.MergedAt != nil || work.Status == changeStatusMerged:
-		return changeStatusMerged
-	case work.Status == changeStatusClosed:
-		return changeStatusClosed
+func finishedChangeStatus(work api.TrailResource) trail.Status {
+	switch status := trail.Status(work.Status); {
+	case work.MergedAt != nil || status == trail.StatusMerged:
+		return trail.StatusMerged
+	case status == trail.StatusClosed:
+		return trail.StatusClosed
 	default:
 		return ""
 	}
