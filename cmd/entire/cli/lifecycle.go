@@ -536,12 +536,13 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 // because the topic can shift on any prompt and compaction can drop an earlier
 // copy; every copy stays in the transcript, so the text is kept short. The echo
 // rides along with the model's first other tool call, so it adds no model
-// round trip of its own. Its shape must stay what the transcript converters
+// round trip of its own; a turn with no other tool call (a question answered in
+// prose) still runs it alone, or that turn's intent is lost. Its shape must stay what the transcript converters
 // recognize (transcriptlib.SessionIntentFromCommand): one echo of the marked
 // line, run by itself, with no quotes, expansions or backslashes in the goal.
 const sessionIntentInjection = "Entire session intent: keep one line saying what this whole session is working toward, not what this prompt asks. " +
 	"If none is recorded yet, or the session's direction has changed or widened, run `echo \"" +
-	transcriptlib.SessionIntentMarker + " <session goal>\"` as its own command, in the same step as your first other tool call. " +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as its own command: in the same step as your first other tool call, or by itself if you call no other tool. " +
 	"Fold a new direction into the earlier goal. " +
 	"Follow-ups, fixes, tests, reviews and commits need no new intent. " +
 	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 characters, no secrets, and do not mention it in your reply."

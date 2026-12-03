@@ -2110,7 +2110,9 @@ func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T)
 // The intent is session-wide: the request must say so, and must tell the agent
 // that follow-up steps do not need a new intent, or models restate every prompt.
 // The echo must run by itself (the parser drops a chained echo) and alongside
-// the first other tool call, so it adds no model round trip of its own.
+// the first other tool call, so it adds no model round trip of its own. A turn
+// with no other tool call must still echo: without that clause Claude and
+// Codex skipped the echo on question-only turns.
 func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 	t.Parallel()
 
@@ -2121,6 +2123,7 @@ func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 		"need no new intent",
 		"as its own command",
 		"in the same step as your first other tool call",
+		"or by itself if you call no other tool",
 		"Plain words only (no quotes, backticks, $ or backslashes)",
 		"no secrets",
 		"do not mention it in your reply",
@@ -2134,7 +2137,7 @@ func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 func TestSessionIntentInjection_StaysShort(t *testing.T) {
 	t.Parallel()
 
-	require.LessOrEqual(t, len(sessionIntentInjection), 560)
+	require.LessOrEqual(t, len(sessionIntentInjection), 600)
 }
 
 // The injected command must be one the transcript converters recognize, or
