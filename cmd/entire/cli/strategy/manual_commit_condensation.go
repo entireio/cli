@@ -829,8 +829,12 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	if err != nil {
 		return nil, err
 	}
-	if skipped := skipIfPostRedactionEmpty(logCtx, redactedTranscript, sessionData, state, checkpointID); skipped != nil {
-		return skipped, nil
+	// A trailer the fast path stamped for this session is already in the
+	// commit, so its checkpoint is written even when nothing is left to store.
+	if !stampedFor {
+		if skipped := skipIfPostRedactionEmpty(logCtx, redactedTranscript, sessionData, state, checkpointID); skipped != nil {
+			return skipped, nil
+		}
 	}
 
 	// Telemetry-only search probe, computed exactly once for every result this
@@ -2325,7 +2329,7 @@ func openSessionCondensationRepository(ctx context.Context, state *SessionState)
 		// The metadata resolver validates any linked-worktree registration the
 		// Git directory claims. Compare the validated common directories
 		// without spawning git under the lock.
-		if err == nil && sameDir(currentMetadata.CommonDir, sessionMetadata.CommonDir) {
+		if err == nil && gitrepo.SameRepository(currentMetadata, sessionMetadata) {
 			var repo *git.Repository
 			repo, err = gitrepo.OpenPath(state.WorktreePath)
 			if err == nil {

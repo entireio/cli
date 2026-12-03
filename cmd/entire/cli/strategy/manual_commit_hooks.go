@@ -1514,9 +1514,8 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// The sessions prepare linked are taken before its stamps: prepare records
 	// them after the stamp, so a later commit's prepare racing this hook can
 	// lose its stamp here, as before, but never keep its stamp without them.
-	linkedByStamp := takeStampedSessions(ctx)
+	linkedByStamp, agentStamps := takeStampRecords(ctx)
 	ids, stamped, redone, moved := linkedTrailersOf(ctx, commit)
-	agentStamps := takeAgentStamps(ctx)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
 

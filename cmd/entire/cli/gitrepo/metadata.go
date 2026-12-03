@@ -330,3 +330,18 @@ func metadataDirectoriesIdentifySameFile(a, b string) (bool, error) {
 	}
 	return os.SameFile(aInfo, bInfo), nil
 }
+
+// SameRepository reports whether two worktrees' metadata name the same
+// repository: their common directories are the same directory once symlinks
+// are resolved. Registration is not consulted; the common directory alone
+// establishes the repository's identity.
+func SameRepository(a, b WorktreeMetadata) bool {
+	return canonicalDir(a.CommonDir) == canonicalDir(b.CommonDir)
+}
+
+func canonicalDir(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}

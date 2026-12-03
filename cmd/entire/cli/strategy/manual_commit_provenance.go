@@ -309,6 +309,12 @@ const stampedSessionsFile = "entire-stamped-sessions.json"
 type stampedSessions struct {
 	CheckpointID id.CheckpointID `json:"checkpoint_id"`
 	SessionIDs   []string        `json:"session_ids"`
+	// AgentStamp is the one session the agent-commit fast path
+	// (addTrailerForAgentCommit) stamped this trailer for. That session made
+	// the commit by the fast path's own selection, so post-commit writes its
+	// checkpoint even without a transcript or recorded files
+	// (agentStampedFor). Older CLIs ignore the field.
+	AgentStamp string `json:"agent_stamp,omitempty"`
 }
 
 // recordStampedSessions records the sessions ctx marks as linked for cpID,
@@ -345,17 +351,30 @@ func writeStampedSessions(ctx context.Context, entry stampedSessions) error {
 // trailer it stamped since the last post-commit, by checkpoint ID, and
 // consumes the record.
 func takeStampedSessions(ctx context.Context) map[id.CheckpointID][]string {
+	linked, _ := takeStampRecords(ctx)
+	return linked
+}
+
+// takeStampRecords is takeStampedSessions that also returns, by checkpoint ID,
+// the session the agent-commit fast path stamped each trailer for.
+func takeStampRecords(ctx context.Context) (linked map[id.CheckpointID][]string, agentStamps map[id.CheckpointID]string) {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	entries := readStampedSessionsIn(root)
 	_ = osroot.RemoveNoSymlinks(root, stampedSessionsFile) //nolint:errcheck // absent when prepare stamped nothing
-	linked := make(map[id.CheckpointID][]string, len(entries))
+	linked = make(map[id.CheckpointID][]string, len(entries))
+	agentStamps = make(map[id.CheckpointID]string)
 	for _, e := range entries {
-		linked[e.CheckpointID] = e.SessionIDs
+		if len(e.SessionIDs) > 0 {
+			linked[e.CheckpointID] = e.SessionIDs
+		}
+		if e.AgentStamp != "" {
+			agentStamps[e.CheckpointID] = e.AgentStamp
+		}
 	}
-	return linked
+	return linked, agentStamps
 }
 
 func readStampedSessionsIn(root *os.Root) []stampedSessions {
@@ -420,56 +439,30 @@ func readStampedTrailersIn(root *os.Root) []id.CheckpointID {
 	return stamped
 }
 
-// agentStampsFile records, for each trailer the agent-commit fast path
-// stamped (addTrailerForAgentCommit), the one session it stamped it for. That
-// session made the commit by the fast path's own selection, so post-commit
-// writes its checkpoint even without a transcript or recorded files
-// (agentStampedFor). It is a separate file from stampedTrailersFile, so a CLI
-// that predates it reads the stamped IDs unchanged. Consumed with them.
-const agentStampsFile = "entire-agent-stamps.json"
-
-// recordAgentStamp records that the fast path stamped cpID for sessionID.
+// recordAgentStamp records, in cpID's stampedSessionsFile entry, that the fast
+// path stamped cpID for sessionID. Prepare writes it after the stamp, and
+// post-commit takes the entry before the stamps, like the linked sessions.
 // Best-effort: without the record post-commit applies the ordinary gates.
 func recordAgentStamp(ctx context.Context, cpID id.CheckpointID, sessionID string) {
-	root, err := perWorktreeGitRoot(ctx)
-	if err != nil {
-		return
-	}
-	stamps := readAgentStampsIn(root)
-	stamps[cpID] = sessionID
-	data, err := json.Marshal(stamps)
-	if err == nil {
-		err = jsonutil.WriteFileAtomicIn(root, agentStampsFile, data, 0o600)
-	}
+	err := func() error {
+		root, err := perWorktreeGitRoot(ctx)
+		if err != nil {
+			return err
+		}
+		entry := stampedSessions{CheckpointID: cpID}
+		for _, e := range readStampedSessionsIn(root) {
+			if e.CheckpointID == cpID {
+				entry = e
+			}
+		}
+		entry.AgentStamp = sessionID
+		return writeStampedSessions(ctx, entry)
+	}()
 	if err != nil {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "prepare-commit-msg: could not record the agent stamp",
 			slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
-}
-
-// takeAgentStamps returns the fast path's stamps since the last post-commit
-// and consumes the record.
-func takeAgentStamps(ctx context.Context) map[id.CheckpointID]string {
-	root, err := perWorktreeGitRoot(ctx)
-	if err != nil {
-		return nil
-	}
-	stamps := readAgentStampsIn(root)
-	_ = osroot.RemoveNoSymlinks(root, agentStampsFile) //nolint:errcheck // absent when the fast path stamped nothing
-	return stamps
-}
-
-func readAgentStampsIn(root *os.Root) map[id.CheckpointID]string {
-	stamps := map[id.CheckpointID]string{}
-	data, err := osroot.ReadFileNoFollow(root, agentStampsFile)
-	if err != nil {
-		return stamps
-	}
-	if json.Unmarshal(data, &stamps) != nil {
-		return map[id.CheckpointID]string{}
-	}
-	return stamps
 }
 
 type agentStampKey struct{}

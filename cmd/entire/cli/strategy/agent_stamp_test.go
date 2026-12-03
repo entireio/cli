@@ -27,16 +27,19 @@ func TestAgentStamps_RecordAndTake(t *testing.T) {
 	recordAgentStamp(ctx, first, "sess-1")
 	recordAgentStamp(ctx, second, "sess-2")
 
-	assert.Equal(t, map[id.CheckpointID]string{first: "sess-1", second: "sess-2"}, takeAgentStamps(ctx))
-	assert.Empty(t, takeAgentStamps(ctx), "taking consumes the record")
+	_, stamps := takeStampRecords(ctx)
+	assert.Equal(t, map[id.CheckpointID]string{first: "sess-1", second: "sess-2"}, stamps)
+	_, stamps = takeStampRecords(ctx)
+	assert.Empty(t, stamps, "taking consumes the record")
 }
 
 func TestAgentStamps_UnreadableRecordIsEmpty(t *testing.T) {
 	dir := setupGitRepo(t)
 	t.Chdir(dir)
-	testutil.WriteFile(t, filepath.Join(dir, ".git"), agentStampsFile, "not json")
+	testutil.WriteFile(t, filepath.Join(dir, ".git"), stampedSessionsFile, "not json")
 
-	assert.Empty(t, takeAgentStamps(context.Background()))
+	_, stamps := takeStampRecords(context.Background())
+	assert.Empty(t, stamps)
 }
 
 func TestAgentStampedFor(t *testing.T) {
@@ -80,6 +83,14 @@ func TestCondenseSession_AgentStampedSessionWithoutTranscript(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, result.Skipped)
 		assert.Equal(t, []string{"test.txt"}, result.FilesTouched)
+	})
+	t.Run("stamped, only Entire metadata committed", func(t *testing.T) {
+		// Nothing is left to store after filtering, but the trailer is already
+		// in the commit, so the checkpoint is still written.
+		ctx := withAgentStamp(context.Background(), cpID, "stamped-meta")
+		result, err := s.CondenseSession(ctx, repo, cpID, newState("stamped-meta"), map[string]struct{}{".entire/settings.json": {}})
+		require.NoError(t, err)
+		assert.False(t, result.Skipped)
 	})
 	t.Run("stamped for another session", func(t *testing.T) {
 		// The other session made the commit; this one has no evidence of
