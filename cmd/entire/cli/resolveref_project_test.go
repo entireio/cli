@@ -309,6 +309,24 @@ func TestProjectDelete_MirrorRefused(t *testing.T) {
 }
 
 // Not parallel: runCoreCmd swaps the package-level core client.
+// project list --name takes the reference REF prints, and a reference that
+// matches nothing is an empty list, as a name that matches nothing is.
+func TestProjectList_NameTakesReference(t *testing.T) {
+	srv := mirrorProjectServer(t)
+	out, _, err := runCoreCmd(t, newProjectCmd, srv.URL, "list", "--name", "gh/acme")
+	require.NoError(t, err)
+	assert.Regexp(t, `(?m)^gh/acme +- +org +acme +us$`, out)
+
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeNotFoundProblem(t, w)
+	}))
+	t.Cleanup(srv.Close)
+	out, _, err = runCoreCmd(t, newProjectCmd, srv.URL, "list", "--name", "et/nope")
+	require.NoError(t, err)
+	assert.Contains(t, out, "No projects found")
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
 // A project ID is looked up for delete, so its success line names the
 // project by reference rather than echoing the ID.
 func TestProjectDelete_ByIDNamesTheReference(t *testing.T) {

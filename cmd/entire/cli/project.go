@@ -305,23 +305,40 @@ func newProjectListCmd() *cobra.Command {
 					})
 				}
 				if name != "" {
-					out, err := c.ListProjects(ctx, coreapi.ListProjectsParams{Name: coreapi.NewOptString(name)})
-					if err != nil {
-						if isCoreNotFound(err) {
-							return nil, nil
-						}
-						return nil, err
-					}
-					return toProjectList(out.Project), nil
+					return listProjectsByName(ctx, c, name)
 				}
 				return listAllProjects(ctx, c)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "Filter by exact project name")
+	cmd.Flags().StringVar(&name, "name", "", "Show one project: et/<name>, gh/<owner>, or an exact name")
 	cmd.Flags().StringVar(&org, "org", "", "List projects owned by this org (name or ULID)")
 	addJSONFlag(cmd)
 	return cmd
+}
+
+// listProjectsByName is `project list --name`: the one project a reference
+// (et/<name> or gh/<owner>, as REF prints it) or an exact name names, or
+// none.
+func listProjectsByName(ctx context.Context, c *coreapi.Client, name string) ([]coreapi.Project, error) {
+	if strings.Contains(name, "/") {
+		p, err := resolveProject(ctx, c, name)
+		if errors.Is(err, errNamedRefNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []coreapi.Project{p}, nil
+	}
+	out, err := c.ListProjects(ctx, coreapi.ListProjectsParams{Name: coreapi.NewOptString(name)})
+	if err != nil {
+		if isCoreNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return toProjectList(out.Project), nil
 }
 
 // listAllProjects pages through every project the caller can see.

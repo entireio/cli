@@ -157,7 +157,7 @@ func parseSAPath(ref string) (project, name string, err error) {
 	}
 	project, name, ok := strings.Cut(rest, "/")
 	if !ok || project == "" || name == "" {
-		return "", "", fmt.Errorf("service account %q: use svc_<id> or <project>/<name>", ref)
+		return "", "", fmt.Errorf("service account %q: use svc_<id>, et/<project>/<name>, or gh/<owner>/<name>", ref)
 	}
 	return prefix + project, name, nil
 }

@@ -427,7 +427,7 @@ func TestResolveSARef_Grammar(t *testing.T) {
 		t.Run(ref, func(t *testing.T) {
 			t.Parallel()
 			_, err := resolveSARef(t.Context(), nil, ref)
-			require.ErrorContains(t, err, "use svc_<id> or <project>/<name>")
+			require.ErrorContains(t, err, "use svc_<id>, et/<project>/<name>, or gh/<owner>/<name>")
 		})
 	}
 

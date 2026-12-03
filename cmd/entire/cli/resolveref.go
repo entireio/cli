@@ -704,7 +704,7 @@ func noProjectNamedErr(name string) error {
 }
 
 func noRepoNamedErr(name string) error {
-	msg := fmt.Sprintf("no repo named %q in that project (run `entire repo list --project <project>` to see names, or pass a ULID)", name)
+	msg := fmt.Sprintf("no repo named %q in that project (run `entire repo list --project et/<project>` to see names)", name)
 	return &namedRefNotFoundError{message: msg + gitSuffixMissHint(name)}
 }
 

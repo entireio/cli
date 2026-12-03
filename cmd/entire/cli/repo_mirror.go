@@ -1184,7 +1184,12 @@ func runRepoMirrorListPage(cmd *cobra.Command, o repoMirrorListOpts, headers []s
 		if err != nil {
 			return err
 		}
-		return renderCoreListPage(cmd, "No repos found.", headers, cells, rows, next)
+		empty := "No repos found."
+		if next != "" {
+			// The filters ran over this page only; later pages may match.
+			empty = "No repos on this page."
+		}
+		return renderCoreListPage(cmd, empty, headers, cells, rows, next)
 	})
 }
 
@@ -1235,10 +1240,16 @@ func runRepoMirrorListWalk(cmd *cobra.Command, o repoMirrorListOpts, headers []s
 			// Deliberate client behavior with an escape hatch, and a script
 			// acting on silently partial data is the worst outcome — so it
 			// prints for --json too (stderr never corrupts the stdout JSON).
-			fmt.Fprintf(cmd.ErrOrStderr(),
-				"Note: the repo directory has more entries; results were computed from the first %d fetched.\n"+
-					"All filters and --sort are local to that window — pass --all to fetch the complete directory.\n",
-				len(repos))
+			if o.repoList {
+				fmt.Fprintf(cmd.ErrOrStderr(),
+					"Note: you can see more repositories; showing those in the first %d directory entries fetched — pass --all to fetch everything.\n",
+					len(repos))
+			} else {
+				fmt.Fprintf(cmd.ErrOrStderr(),
+					"Note: the repo directory has more entries; results were computed from the first %d fetched.\n"+
+						"All filters and --sort are local to that window — pass --all to fetch the complete directory.\n",
+					len(repos))
+			}
 		}
 		if truncated {
 			warnRepoDirTruncated(cmd)

@@ -1076,6 +1076,24 @@ func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
 	require.NotContains(t, stdout, "acme/pending", "repo mirror list lists clone sources only")
 }
 
+// A page that holds only onboarding candidates is not the end of the list:
+// it says so, and the resume cursor still prints.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectEmptyPage(t *testing.T) {
+	serveRepoListPaged(t, []coreapi.ListReposOutputBody{
+		{
+			Repos:         []coreapi.RepoIndexEntry{candidateEntry("acme/marketing", "public", coreapi.RepoCandidateAccessAdmin, true)},
+			NextPageToken: coreapi.NewOptString("p2"),
+		},
+		{Repos: []coreapi.RepoIndexEntry{onboardedEntry("acme/web", "private", "us")}},
+	}, []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}})
+	stdout, stderr, err := execRepoListRaw(t, "--page-size", "1")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "No repos on this page.")
+	require.Contains(t, stderr, "--page-token p2")
+}
+
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoList_NoProjectEmpty(t *testing.T) {
 	serveRepoList(t, []coreapi.RepoIndexEntry{
