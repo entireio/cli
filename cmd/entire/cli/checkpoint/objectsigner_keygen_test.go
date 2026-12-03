@@ -68,6 +68,9 @@ func TestAgentKeyLiteral(t *testing.T) {
 	writeTestFile(t, pubPath, hybrid+" me@laptop\n")
 	privPath := filepath.Join(dir, "id_mldsa44_ed25519")
 	writeTestFile(t, privPath, "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+	// A comment that runs past the read cap: only the key line is needed.
+	longCommentPath := filepath.Join(dir, "long_comment.pub")
+	writeTestFile(t, longCommentPath, hybrid+strings.Repeat(" w", maxPublicKeyFileRead)+"\n")
 
 	typeName, b64, _ := strings.Cut(hybrid, " ")
 	mislabelled := "ssh-ed25519 " + b64
@@ -80,6 +83,8 @@ func TestAgentKeyLiteral(t *testing.T) {
 		{"key:: literal with comment", "key::" + hybrid + " me@laptop", hybrid},
 		{"bare ssh- literal", hybrid + " me@laptop", hybrid},
 		{".pub path", pubPath, hybrid},
+		{".pub with a comment longer than the read cap", longCommentPath, hybrid},
+		{"tab-separated key:: literal", "key::\t" + typeName + "\t" + b64 + "\tme@laptop", hybrid},
 		{"private key path", privPath, ""},
 		{"missing .pub file", filepath.Join(dir, "missing.pub"), ""},
 		{"empty", "", ""},
@@ -102,6 +107,27 @@ func TestAgentKeyLiteral(t *testing.T) {
 				t.Fatalf("agentKeyLiteral() = %q, %q, %v; want %q, %q, true", got, gotType, ok, tc.want, typeName)
 			}
 		})
+	}
+}
+
+func TestCutField(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in, field, rest string
+		ok              bool
+	}{
+		{"a b c", "a", " b c", true},
+		{"  \ta\tb", "a", "\tb", true},
+		{"a", "a", "", true},
+		{"", "", "", false},
+		{" \t ", "", "", false},
+	}
+	for _, tc := range tests {
+		field, rest, ok := cutField(tc.in)
+		if field != tc.field || rest != tc.rest || ok != tc.ok {
+			t.Errorf("cutField(%q) = %q, %q, %v; want %q, %q, %v", tc.in, field, rest, ok, tc.field, tc.rest, tc.ok)
+		}
 	}
 }
 

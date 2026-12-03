@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/go-git/go-git/v6/config"
@@ -135,9 +137,7 @@ func agentKeyLiteral(signingKey string) (literal, keyType string, ok bool) {
 		if err != nil {
 			return "", "", false
 		}
-		// The path comes from global or system git config only, and the
-		// in-process signer has just read the same file.
-		data, err := os.ReadFile(path) //nolint:gosec // user's own signing key path
+		data, err := readKeyFileHead(path)
 		if err != nil {
 			return "", "", false
 		}
@@ -146,12 +146,17 @@ func agentKeyLiteral(signingKey string) (literal, keyType string, ok bool) {
 		return "", "", false
 	}
 
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
+	// Take only the type and blob: the comment after them can be any length.
+	keyType, rest, ok := cutField(line)
+	if !ok {
+		return "", "", false
+	}
+	b64, _, ok := cutField(rest)
+	if !ok {
 		return "", "", false
 	}
 
-	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	blob, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return "", "", false
 	}
@@ -160,11 +165,48 @@ func agentKeyLiteral(signingKey string) (literal, keyType string, ok bool) {
 		Name string
 		Rest []byte `ssh:"rest"`
 	}
-	if err := gossh.Unmarshal(blob, &wire); err != nil || wire.Name != fields[0] {
+	if err := gossh.Unmarshal(blob, &wire); err != nil || wire.Name != keyType {
 		return "", "", false
 	}
 
-	return fields[0] + " " + fields[1], fields[0], true
+	return keyType + " " + b64, keyType, true
+}
+
+// maxPublicKeyFileRead bounds how much of a .pub file agentKeyLiteral reads.
+// Only the first line matters, and the largest OpenSSH public key line is a
+// few KiB, so a key line never reaches it.
+const maxPublicKeyFileRead = 64 << 10
+
+// readKeyFileHead reads at most maxPublicKeyFileRead bytes of path.
+func readKeyFileHead(path string) ([]byte, error) {
+	// The path comes from global or system git config only, and the
+	// in-process signer has just read the same file.
+	f, err := os.Open(path) //nolint:gosec // user's own signing key path
+	if err != nil {
+		return nil, fmt.Errorf("opening signing key: %w", err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxPublicKeyFileRead))
+	if err != nil {
+		return nil, fmt.Errorf("reading signing key: %w", err)
+	}
+
+	return data, nil
+}
+
+// cutField returns the first whitespace-separated field of s and what follows
+// it. Unlike strings.Fields it does not split the rest of s.
+func cutField(s string) (field, rest string, ok bool) {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	if s == "" {
+		return "", "", false
+	}
+	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		return s[:i], s[i:], true
+	}
+
+	return s, "", true
 }
 
 // expandHomePrefix expands a leading ~/ the way the in-process signer does.
