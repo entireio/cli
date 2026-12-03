@@ -86,6 +86,12 @@ func (m MergedUserFile) Ensure(ctx context.Context, wanted func(context.Context)
 	})
 }
 
+// Locked runs fn under the lock that every user-level hook write takes, for
+// a related file the agent keeps beside this one (Codex's hook approvals).
+func (m MergedUserFile) Locked(ctx context.Context, fn func() error) error {
+	return m.state.locked(ctx, m.Path, func(*userHookRecord) error { return fn() })
+}
+
 // Remove strips Entire's hooks under the lock, keeping everything else, and
 // reports whether there were any. A file Entire created that holds nothing
 // else is deleted rather than left as {}.

@@ -101,6 +101,9 @@ func (c *CodexAgent) RemoveUserHooks(ctx context.Context) (bool, string, error) 
 		return false, "", err
 	}
 	removed, err := file.Remove(ctx)
+	if err == nil {
+		err = file.Locked(ctx, func() error { return dropEntireApprovals(file.Path) })
+	}
 	return removed, file.Path, err //nolint:wrapcheck // names the file or its lock
 }
 

@@ -103,3 +103,34 @@ func TestHookTrustTOML_CoversEveryInstalledEvent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, empty)
 }
+
+// Removing the user-level hooks also drops the approvals Entire wrote for
+// them, so a later enable asks again; the user's own approvals stay.
+func TestRemoveUserHooks_DropsEntiresApprovals(t *testing.T) {
+	home := userCodexHome(t)
+	ag := &CodexAgent{}
+	ctx := context.Background()
+	_, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+	configPath := filepath.Join(home, "config.toml")
+	const users = "[hooks.state.\"/elsewhere/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:ab\"\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(users), 0o600))
+	_, err = ag.ApproveUserHooks(ctx)
+	require.NoError(t, err)
+
+	_, _, err = ag.RemoveUserHooks(ctx)
+	require.NoError(t, err)
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), entireApprovalMarker)
+	assert.Contains(t, string(data), users)
+}
+
+// An indented table header after Entire's approval ends that table: replacing
+// the approval keeps the section that follows.
+func TestDropTrustTables_StopsAtAnIndentedHeader(t *testing.T) {
+	t.Parallel()
+	text := "[hooks.state.\"/h/hooks.json:stop:0:0\"]\n# approved by entire\ntrusted_hash = \"sha256:ab\"\n  [profiles.work]\n  model = \"x\"\n"
+	got := dropTrustTables(text, func(string, string) bool { return true })
+	assert.Equal(t, "  [profiles.work]\n  model = \"x\"\n", got)
+}
