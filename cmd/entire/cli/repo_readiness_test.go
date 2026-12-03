@@ -207,7 +207,7 @@ func TestRepoView_BeforeThePrimaryIsPlaced(t *testing.T) {
 		var row repoDirRow
 		require.NoError(t, json.Unmarshal([]byte(out), &row))
 		require.Equal(t, "/et/acme/web", row.Repo)
-		require.Equal(t, "acme", row.Project, "the resolved full name is the only place the project NAME appears")
+		require.Equal(t, "et/acme", row.Project, "the project's reference, from the resolved full name")
 		require.Empty(t, row.Placements)
 	})
 }
@@ -348,7 +348,8 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 		var got map[string]any
 		require.NoError(t, json.Unmarshal([]byte(out), &got))
 		// The four the spec guarantees besides id, which the row shape dropped.
-		require.Equal(t, testProjectULID, got["owningProjectId"], "a ULID, where .project carries the mutable name")
+		require.NotContains(t, got, "owningProjectId", "project IDs are internal; .project carries the reference")
+		require.Equal(t, "et/acme", got["project"])
 		require.Equal(t, "entire", got["provider"])
 		require.Equal(t, "web", got["name"])
 		require.Equal(t, map[string]any{"canManage": true, "canPush": true, "canPull": false}, got["capabilities"],
@@ -734,7 +735,7 @@ func TestRepoCreateReadinessResults(t *testing.T) {
 					var obj map[string]any
 					require.NoError(t, json.Unmarshal([]byte(out), &obj))
 					require.Equal(t, "tok-abc", obj["commitToken"])
-					require.Equal(t, testProjectULID, obj["owningProjectId"])
+					require.NotContains(t, obj, "owningProjectId", "project IDs are internal")
 					require.Equal(t, testDeleteULID, obj["id"])
 					expectedState := tc.initial
 					if tc.polls > 0 && tc.pollStatus == 0 && !tc.mismatched {

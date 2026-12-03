@@ -32,7 +32,7 @@ func newServiceAccountCmd() *cobra.Command {
 			"without a stored secret. Anywhere else, create a secret and set it as " +
 			"ENTIRE_TOKEN.\n\n" +
 			"Commands address a service account by its svc_ ID or as <project>/<name>, " +
-			"where <project> may also be written et/<project>.",
+			"where <project> is et/<name> or gh/<owner>.",
 	}
 	addControlPlaneFlags(cmd)
 	cmd.AddCommand(
@@ -98,9 +98,7 @@ func resolveSARef(ctx context.Context, c *coreapi.Client, ref string) (saRef, er
 	if err != nil {
 		return saRef{}, err
 	}
-	if proj.Name != "" {
-		project = proj.Name
-	}
+	project = proj.display(project)
 	// Names are unique per project, case-sensitive.
 	for _, sa := range accounts {
 		if sa.Name == name {
@@ -122,7 +120,7 @@ func canonicalPrefixedULID(prefix, s string) (string, bool) {
 }
 
 // parseSAPath splits <project>/<name>, where the project may also be written
-// et/<project> (or gh/<owner>, which resolveProjectRefResolved then refuses).
+// et/<project> or gh/<owner>.
 // "et" and "gh" cannot be project names (names are at least three characters).
 func parseSAPath(ref string) (project, name string, err error) {
 	prefix, rest := "", ref

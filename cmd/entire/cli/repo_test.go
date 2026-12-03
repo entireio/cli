@@ -127,7 +127,7 @@ func TestRepoCreateOutput_StampsRemote(t *testing.T) {
 		ClusterHost:     coreapi.NewOptString("aws-us-east-2.entire.io"),
 		Path:            coreapi.NewOptString("acme/web"),
 	}
-	out, err := repoCreateOutput(repo)
+	out, err := repoCreateOutput(repo, "")
 	if err != nil {
 		t.Fatalf("repoCreateOutput() error = %v", err)
 	}
@@ -168,7 +168,7 @@ func TestRepoCreateOutput_PreservesServerProvidedRemote(t *testing.T) {
 			"remote": jx.Raw(`"` + serverRemote + `"`),
 		},
 	}
-	out, err := repoCreateOutput(repo)
+	out, err := repoCreateOutput(repo, "")
 	if err != nil {
 		t.Fatalf("repoCreateOutput() error = %v", err)
 	}
@@ -190,7 +190,7 @@ func TestRepoCreateOutput_NilRepoErrors(t *testing.T) {
 	// Defends the contract rather than a real path (the caller only passes a
 	// repo after a nil-error create): a nil pointer must return an error, not
 	// panic on the later dereference.
-	if _, err := repoCreateOutput(nil); err == nil {
+	if _, err := repoCreateOutput(nil, ""); err == nil {
 		t.Fatal("expected an error for a nil repo, got nil")
 	}
 }
@@ -205,7 +205,7 @@ func TestRepoCreateOutput_OmitsRemoteWhenUnresolvable(t *testing.T) {
 		OwningProjectId: "01KS6KFJR2XS6PZ188MVYE07AP",
 		ClusterHost:     coreapi.NewOptString("aws-us-east-2.entire.io"),
 	}
-	out, err := repoCreateOutput(repo)
+	out, err := repoCreateOutput(repo, "")
 	if err != nil {
 		t.Fatalf("repoCreateOutput() error = %v", err)
 	}
@@ -672,12 +672,6 @@ func TestRepoList_ProjectFlag(t *testing.T) {
 		require.Contains(t, stdout, "r-0000")
 	})
 
-	t.Run("no --project is refused", func(t *testing.T) {
-		serveProjectRepos(t, nil)
-		_, _, err := execRepoListRaw(t)
-		require.ErrorContains(t, err, `required flag(s) "project" not set`)
-	})
-
 	t.Run("a positional project is refused", func(t *testing.T) {
 		serveProjectRepos(t, nil)
 		_, _, err := execRepoListRaw(t, testProjectULID)
@@ -777,12 +771,13 @@ func TestRepoList_PageMode(t *testing.T) {
 		stdout, _, err := execRepoList(t, "--json", "--page-size", "2")
 		require.NoError(t, err)
 		var envelope struct {
-			Items         []coreapi.Repo `json:"items"`
-			NextPageToken string         `json:"nextPageToken"`
+			Items         []map[string]any `json:"items"`
+			NextPageToken string           `json:"nextPageToken"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
 		require.Len(t, envelope.Items, 2)
 		require.Equal(t, "p2", envelope.NextPageToken)
+		require.NotContains(t, envelope.Items[0], "owningProjectId", "project IDs are internal")
 	})
 
 	t.Run("page mode excludes the walk flags", func(t *testing.T) {
@@ -1023,4 +1018,24 @@ func TestRepoDelete_GitSuffixResolvesToTheSuffixFreeRepo(t *testing.T) {
 	require.Contains(t, stdout, victimPath, "the confirmation names what the server resolved")
 	require.NotContains(t, stdout, victimID, "the path names the repo; its ULID stays internal")
 	require.NotContains(t, stdout, strangerID)
+}
+
+// TestRepoList_NoProjectListsEverything pins `repo list` without --project:
+// the repo directory's existing repositories, native and mirrored, with
+// onboarding candidates and their ACCESS column left out.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectListsEverything(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	recCh := serveRepoList(t, []coreapi.RepoIndexEntry{
+		onboardedEntry("acme/web", "private", "us"),
+		candidateEntry("acme/marketing", "public", coreapi.RepoCandidateAccessAdmin, true),
+	}, clusters, false)
+	stdout, _, err := execRepoListRaw(t)
+	require.NoError(t, err)
+	rec := <-recCh
+	require.Equal(t, "all", rec.query.Get("scope"))
+	require.Contains(t, stdout, "/gh/acme/web")
+	require.NotContains(t, stdout, "acme/marketing", "a candidate is not a repository yet")
+	require.NotContains(t, stdout, "ACCESS")
 }

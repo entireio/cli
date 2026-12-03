@@ -325,9 +325,13 @@ func TestProjectCreate_CompleteFlagsJSON(t *testing.T) {
 	newProjectCoreFixture(t)
 	out, err := execProjectCreate(t, "widgets", "--owner", "acme", "--region", "eu", "--json")
 	require.NoError(t, err)
-	var got coreapi.CreatedProject
+	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	assert.Equal(t, "eu", got.Region)
+	assert.Equal(t, "eu", got["region"])
+	// Project IDs are internal: the object names the project by reference.
+	assert.Equal(t, "et/widgets", got["ref"])
+	assert.NotContains(t, got, "id")
+	assert.NotContains(t, got, "ownerId")
 }
 
 // Without a terminal a missing name or owner is refused before any request.
@@ -660,9 +664,9 @@ func TestProjectCreate_WizardUnderJSONPrintsOnlyTheObject(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, prompted, "--json is not a reason to refuse the wizard")
 	require.NotNil(t, fake.created)
-	var got coreapi.CreatedProject
+	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &got), "stdout is the JSON object and nothing else")
-	assert.Equal(t, "widgets", got.Name)
+	assert.Equal(t, "widgets", got["name"])
 }
 
 // The name argument is trimmed before either path runs, so the direct path

@@ -1091,6 +1091,14 @@ func runRepoMirrorList(cmd *cobra.Command, o repoMirrorListOpts) error {
 	st := newStatusStyles(cmd.OutOrStdout())
 	headers := styledHeaders(st, columnHeaders(repoDirColumns))
 	cells := repoDirCellsStyled(st)
+	if o.filters.mirroredOnly {
+		// ACCESS describes onboarding candidates only, which this view
+		// drops, so it would dash on every row (`repo list` leaves it out
+		// for the same reason).
+		headers = headers[:len(headers)-1]
+		withAccess := cells
+		cells = func(r repoDirRow) []string { c := withAccess(r); return c[:len(c)-1] }
+	}
 	// The client-side pipeline is shared by both modes: every filter and the
 	// sort run over whatever rows the server round-trip(s) yielded — the
 	// fetched window in walk mode, one page in page mode. listedAny records

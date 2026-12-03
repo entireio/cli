@@ -706,13 +706,23 @@ always runnable in every build.
   path form, `--project` is checked for agreement: a name compares
   case-insensitively before any request, a ULID against the resolved repo's
   owning project at the cost of one `GetRepo`.
-  Every control-plane project input (positional or `--project`) also takes
-  `et/<name>`, the form trail commands take (`parseControlPlaneProject`).
-  It is always a name, even one shaped like a ULID. `gh/<owner>` is refused
-  (`mirrorProjectRefError`): a GitHub owner's mirror project holds no native
-  repositories, grants, invitations or service accounts, and `repo list` points
-  at `entire repo mirror list --owner` instead. `project get` alone takes it,
-  through Core's project resolver. Error text quotes `--project` as typed.
+  Every project input (positional, `--project`, or the project half of a
+  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`,
+  the forms trail commands take (`parseControlPlaneProject`). `et/<name>` is
+  always a name, even one shaped like a ULID; `gh/<owner>` resolves through
+  Core's project resolver to the owner's mirror project. Control-plane
+  commands still accept a bare name or a project ULID from older scripts,
+  silently and unadvertised; trail and agent commands refuse both
+  (`bareProjectRefError`). Two places refuse `gh/`: repo-scoped `--project`
+  (a mirror repo has no name route, and reading `gh/acme` as a name would
+  resolve `/et/acme/<repo>`), and `project delete` (Entire manages mirror
+  projects). Other writes on a mirror project are left to Core. Error text
+  quotes `--project` as typed.
+  Project IDs are internal and are not printed: tables show REF
+  (`projectRef`), `--json` replaces `id`/`ownerId`/`owningProjectId` with the
+  project's `ref` or `project` reference, and success messages name the
+  project by reference (`resolvedRef.Ref`). A mirror project's server name
+  (`gh:mirrors:<owner ID>`) is internal too: NAME dashes and `--json` omits it.
   Native names are validated client-side against the server's own rules
   (`nativeProjectRe`/`nativeRepoRe`, mirroring `normalizeName` in entiredb
   `core/resource/project_name.go`); those bounds are server parity only and buy

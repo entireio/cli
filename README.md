@@ -62,7 +62,7 @@ entire repo mirror add                          # wizard: pick repos and cluster
 entire repo clone /gh/<owner>/<repo> --nearest
 
 entire project create                           # wizard: owner, name, region
-entire repo create <name> --project <project>
+entire repo create <name> --project et/<project>
 entire repo clone /et/<project>/<name>
 ```
 
@@ -82,7 +82,7 @@ Entire hosts Git repositories on clusters in several regions, so agents can clon
 
 - **Region** — where an organization's or project's data stays: a jurisdiction such as `us` or `eu`, set with `--region` when you create it.
 - **Cluster** — an Entire Git host, such as `aws-eu-central-1.entire.io`. `entire cluster list` shows them; a repository can have copies on several.
-- **Project** — holds Entire-native repositories and belongs to an organization or a personal account. Repository and project commands take its name (`--project acme` or `--project et/acme`); Trail commands take `et/<project>`, and treat a GitHub owner as the project for its mirrors (`gh/<owner>`).
+- **Project** — holds repositories and belongs to an organization or a personal account. Every command names it the same way: `et/<project>` for an Entire project, `gh/<owner>` for a GitHub owner's mirrored repositories. `entire project list` shows each project's reference, and `entire repo list --project et/acme` (or `gh/acme`) lists its repositories; `entire repo list` alone lists every repository you can see.
 - **Mirror** — a copy of a repository on one cluster. GitHub repositories are mirrored from their GitHub upstream, and native repositories can be mirrored to more clusters. `entire repo mirror` manages both.
 
 Repository references name their forge: `/et/<project>/<repo>` for an Entire-native repository, `/gh/<owner>/<repo>` for a GitHub mirror, or a full `entire://<cluster>/…` clone URL.

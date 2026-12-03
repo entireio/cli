@@ -1043,11 +1043,11 @@ var orgGrantTarget = grantTarget[coreapi.OrgMemberListItem]{
 }
 
 // projectGrantTarget is project access: roles reader/writer/admin, required,
-// on a project addressed by name, et/<name>, or ULID.
+// on a project addressed as et/<name> or gh/<owner>.
 var projectGrantTarget = grantTarget[coreapi.ProjectGrant]{
 	noun:       "project",
-	refUsage:   "name, et/<name>, or ULID",
-	exampleRef: "widgets",
+	refUsage:   "et/<name> or gh/<owner>",
+	exampleRef: "et/widgets",
 	roles:      accessRoles,
 	leastRole:  leastAccessRole,
 	outsider:   "neither a member of the owning org nor granted on the project",

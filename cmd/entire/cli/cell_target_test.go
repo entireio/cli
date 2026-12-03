@@ -147,6 +147,10 @@ func (f *fakeCellCore) ListProjects(context.Context, coreapi.ListProjectsParams)
 	return nil, errProjectLookupRan
 }
 
+func (f *fakeCellCore) ResolveProject(context.Context, coreapi.ResolveProjectParams) (*coreapi.ResolveProjectOutputBody, error) {
+	return nil, errProjectLookupRan
+}
+
 func (f *fakeCellCore) ListProjectRepos(context.Context, coreapi.ListProjectReposParams) (*coreapi.ListProjectReposOutputBody, error) {
 	return nil, errProjectLookupRan
 }

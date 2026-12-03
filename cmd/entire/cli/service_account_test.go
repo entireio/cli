@@ -231,7 +231,7 @@ func TestSACreate(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "create", "acme", "ci")
 		require.NoError(t, err)
-		require.Contains(t, out, "✓ Created service account acme/ci ("+saTestID+")")
+		require.Contains(t, out, "✓ Created service account et/acme/ci ("+saTestID+")")
 		require.Contains(t, out, "Next: entire service-account grant "+saTestID+" --repo <repo> --role writer")
 		require.JSONEq(t, `{"project_id":"`+saTestProjectID+`","name":"ci"}`, f.body(route))
 	})
@@ -253,10 +253,10 @@ func TestSACreate(t *testing.T) {
 		typ    string
 		want   string
 	}{
-		{"typed name in use", http.StatusConflict, "name already in use in project", saProblemNameInUse, "service account acme/ci already exists"},
-		{"typed quota", http.StatusConflict, "service account limit reached", saProblemQuota, "owner of project acme reached its service account limit"},
+		{"typed name in use", http.StatusConflict, "name already in use in project", saProblemNameInUse, "service account et/acme/ci already exists"},
+		{"typed quota", http.StatusConflict, "service account limit reached", saProblemQuota, "owner of project et/acme reached its service account limit"},
 		{"untyped 409 keeps core's prose", http.StatusConflict, "name already in use in project", "", "name already in use in project"},
-		{"403 names the project", http.StatusForbidden, "permission denied", "", "you need manage access to project acme"},
+		{"403 names the project", http.StatusForbidden, "permission denied", "", "you need manage access to project et/acme"},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,7 +302,7 @@ func TestSAListGetDelete(t *testing.T) {
 	t.Run("get misses an unknown name", func(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		_, err := runSA(t, srv.URL, "get", "acme/deploy")
-		require.EqualError(t, err, `no service account "deploy" in project acme`)
+		require.EqualError(t, err, `no service account "deploy" in project et/acme`)
 	})
 
 	t.Run("delete with --force", func(t *testing.T) {

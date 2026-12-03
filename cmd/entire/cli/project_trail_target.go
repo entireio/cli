@@ -68,7 +68,10 @@ func projectTrailProjectFlag(cmd *cobra.Command) string {
 // and et/acme must not resolve through the same by-name project lookup.
 func parseTrailProjectRef(ref string) (string, string, error) {
 	host, project, ok := strings.Cut(ref, "/")
-	if !ok || (host != mirrorCloneForge && host != nativeCloneForge) || project == "" || strings.ContainsAny(project, "/\\?#%") || project == "." || project == ".." {
+	if !ok {
+		return "", "", bareProjectRefError(ref)
+	}
+	if (host != mirrorCloneForge && host != nativeCloneForge) || project == "" || strings.ContainsAny(project, "/\\?#%") || project == "." || project == ".." {
 		return "", "", fmt.Errorf("invalid project %q: use gh/<owner> or et/<project>", ref)
 	}
 	for _, c := range project {
@@ -77,6 +80,26 @@ func parseTrailProjectRef(ref string) (string, string, error) {
 		}
 	}
 	return host, strings.ToLower(project), nil
+}
+
+// bareProjectRefError explains a project given without its et/ or gh/
+// prefix. A pasted project ID (the CLI no longer shows them) or a GitHub
+// mirror project's internal name points at the REF column; a plain name gets
+// both references it could mean, because et/<x> and gh/<x> are different
+// projects and guessing could put a trail in someone else's.
+func bareProjectRefError(ref string) error {
+	const where = "the REF column of 'entire project list'"
+	switch {
+	case looksLikeULID(ref):
+		return fmt.Errorf("invalid project %q: project IDs are not accepted here; use the project's et/<name> or gh/<owner> reference (%s)", ref, where)
+	case isMirrorProjectName(ref):
+		return fmt.Errorf("invalid project %q: that is a GitHub owner's project's internal name; use gh/<owner> (%s)", ref, where)
+	}
+	if _, _, err := parseTrailProjectRef(nativeCloneForge + "/" + ref); err != nil {
+		return fmt.Errorf("invalid project %q: use gh/<owner> or et/<project>", ref)
+	}
+	return fmt.Errorf("invalid project %q: use %s/%s for the Entire project named %s, or %s/%s for the GitHub owner %s (%s)",
+		ref, nativeCloneForge, ref, ref, mirrorCloneForge, ref, ref, where)
 }
 
 // projectTrailCellTarget never falls back to a repo or jurisdiction-default
@@ -424,7 +447,7 @@ func resolveBranchProjectTrail(cmd *cobra.Command, branch string) (_ *projectTra
 // repo is the repository the work was found in, and access its client.
 func openTrailParentTarget(cmd *cobra.Command, change *api.TrailResource, repo string, access trailRepoAccess, subject string) (*projectTrailTarget, error) {
 	if change == nil || change.Parent == nil || !looksLikeULID(change.Parent.ID) {
-		return nil, fmt.Errorf("%s has no discoverable project trail; pass a project trail ID with --project (a missing parent may be inaccessible or unresolved)", subject)
+		return nil, fmt.Errorf("%s has no discoverable project trail; pass the project trail's ID or number as the trail argument, with --project naming its project (a missing parent may be inaccessible or unresolved)", subject)
 	}
 	parent := *change.Parent
 	if ref := projectTrailProjectFlag(cmd); ref != "" {

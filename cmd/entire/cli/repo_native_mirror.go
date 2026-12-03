@@ -576,7 +576,8 @@ func nativeRepoViewCoords(repo *coreapi.Repo, clusters []coreapi.Cluster) (repoI
 //
 // Nothing else overwrites a server value: `repo`/`private` are this view's
 // spellings of `path`/`visibility` under the keys `mirror list --json` uses,
-// `project` is the project NAME where the record carries only its ULID, and
+// `project` is the project's et/<name> reference in place of the record's
+// owningProjectId (project IDs are internal, so that one key is dropped), and
 // `status` comes from reads the record knows nothing about.
 func nativeRepoViewJSON(repo *coreapi.Repo, row repoDirRow, repoID, apiURL string) (map[string]json.RawMessage, error) {
 	obj, err := wireObject(repo)
@@ -612,6 +613,7 @@ func nativeRepoViewJSON(repo *coreapi.Repo, row repoDirRow, repoID, apiURL strin
 	if row.Private != nil {
 		fields["private"] = *row.Private
 	}
+	delete(obj, "owningProjectId")
 	if row.Project != "" {
 		fields["project"] = row.Project
 	}
@@ -761,13 +763,15 @@ func nativeRepoDetailRow(name string, repo *coreapi.Repo, mirrors []coreapi.Nati
 		p.Removing = m.DesiredState == coreapi.NativeMirrorPlacementDesiredStateDeleted
 		placements = append(placements, p)
 	}
-	// The project's NAME comes out of the repo's own path, which already spells
-	// it — the repo record carries only the owning project's ULID, and resolving
-	// that to a name would cost a round trip to print something the path in the
-	// row above already shows.
+	// The project's et/<name> reference comes out of the repo's own path,
+	// which already spells the name — the repo record carries only the owning
+	// project's ULID, which is internal, and resolving it would cost a round
+	// trip to print something the path in the row above already shows.
 	project, _, perr := parseNativeCloneRef(name)
 	if perr != nil {
 		project = ""
+	} else {
+		project = nativeCloneForge + "/" + strings.ToLower(project)
 	}
 	return repoDirRow{
 		Repo:    name,
