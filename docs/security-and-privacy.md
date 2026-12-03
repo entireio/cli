@@ -210,6 +210,12 @@ Teams can add their own regex patterns via `custom_patterns`. Each key is a labe
 
 If a custom pattern itself reveals sensitive structure (e.g. an internal ID format), put it in `.entire/settings.local.json` (gitignored) instead of `.entire/settings.json`.
 
+### Session intent (opt-in)
+
+With `"session_intent": true` in `.entire/settings.json` or `.entire/settings.local.json` (off by default), Entire adds a short instruction to every prompt of a normal agent session, through the same context injection that carries the `entire agent-help` pointer. The intent states what the whole session is working toward, not what the latest prompt asks. The instruction asks the agent to run `echo "Entire-Session-Intent: <session goal>"` when the session has no intent yet, or when its overall direction changes or widens, folding the new direction into the earlier goal: one line, at most 200 characters, no secrets. Follow-up steps such as fixes, tests and commits need no new intent. Review and investigate sessions are not asked. Only agents with context injection (Claude Code, Codex, OpenCode, Pi) receive the instruction.
+
+The echo is an ordinary tool call, so the intent is stored in the transcript and redacted like the rest of it. When Entire converts a transcript, it adds a `session_intent` block after that call (see the [transcript format](../transcript/README.md)), so the intent reaches checkpoints and live session streams without a separate upload. The parser accepts only words that appear whole in the command, so a value split across quotes (`ACME-""1234`) is not recorded. The block still collapses runs of whitespace, which can join pieces that redaction saw apart, so in a checkpoint's compact transcript each line that holds an intent is redacted again after the block is added. That second pass covers checkpoints only: a service that converts an already redacted live stream has to redact the block itself. The instruction text is fixed by the CLI; settings cannot change it.
+
 ### Local copies of transcript content
 
 Two local copies of transcript content are never redacted and never reach the remote:

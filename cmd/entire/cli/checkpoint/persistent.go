@@ -40,6 +40,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/perf"
 	"github.com/entireio/cli/redact"
+	transcriptlib "github.com/entireio/cli/transcript"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -1213,6 +1214,9 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 			StartLine:  startLine,
 		})
 	}
+	if err == nil && !usedAgent {
+		compacted, err = redactSessionIntents(compacted)
+	}
 	if err != nil {
 		compactSpan.RecordError(err)
 		logging.Warn(compactCtx, "compact transcript generation failed, skipping transcript.jsonl",
@@ -1250,6 +1254,31 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 		Hash: blobHash,
 	}
 	return &boundary
+}
+
+// redactSessionIntents redacts the lines of a compact transcript that can
+// hold a session intent block, which the compactor adds only to a line with
+// the marker. It builds an intent from a command's text with runs of
+// whitespace collapsed, so text the redactor saw apart ("ACME  1234") can come
+// back joined after the transcript was redacted. Every other line is left as
+// it was redacted before compaction.
+func redactSessionIntents(compacted []byte) ([]byte, error) {
+	marker := []byte(transcriptlib.SessionIntentMarker)
+	if !bytes.Contains(compacted, marker) {
+		return compacted, nil
+	}
+	lines := bytes.SplitAfter(compacted, []byte("\n"))
+	for i, line := range lines {
+		if !bytes.Contains(line, marker) {
+			continue
+		}
+		redacted, err := redact.JSONLBytes(line)
+		if err != nil {
+			return nil, fmt.Errorf("redact session intents: %w", err)
+		}
+		lines[i] = redacted.Bytes()
+	}
+	return bytes.Join(lines, nil), nil
 }
 
 // NormalizeFilesTouched returns files deduplicated, sorted, and normalized to

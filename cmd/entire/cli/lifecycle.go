@@ -33,9 +33,11 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/perf"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // eventBypassesAgentOwnershipCheck reports whether an event must run
@@ -526,6 +528,37 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 	return strings.TrimSpace(b.String())
 }
 
+// sessionIntentInjection asks the agent to keep its session intent current.
+// The intent describes the whole session, the topic its prompts add up to, not
+// the latest prompt's task: models otherwise restate each prompt ("Explain git
+// rebase", "Commit the script"), which says nothing about what the session is
+// for. With session_intent on it goes out on every prompt of a normal session,
+// because the topic can shift on any prompt and compaction can drop an earlier
+// copy. Most prompts are steps toward the existing topic, so most turns cost
+// these tokens and no tool call. The echo shape must stay what the transcript
+// converters recognize (transcriptlib.SessionIntentFromCommand): one echo of
+// the marked line, run by itself.
+const sessionIntentInjection = "Entire session intent: keep a one-line statement of what this whole session is working toward, " +
+	"across all of its prompts, not what this prompt asks. " +
+	"If none is recorded yet, or the session's overall direction has changed or widened, first run `echo \"" +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as a command on its own, " +
+	"describing the session as a whole: fold the new direction into the earlier goal rather than replacing it with this prompt's task. " +
+	"Follow-up steps, side questions, fixes, tests, reviews and commits belong to the current goal and need no new intent. " +
+	"One line of plain words only (no backticks, $, quotes or backslashes, which the shell would run or change), " +
+	"at most 200 characters, the goal rather than progress, no secrets. Do not mention it in your reply."
+
+// contextInjectionText joins the parts of one turn's injection.
+func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
+	text := entireContextInjection(scope, base, trails)
+	if !intent {
+		return text
+	}
+	if text == "" {
+		return sessionIntentInjection
+	}
+	return text + " " + sessionIntentInjection
+}
+
 // contextInjectionEnabledLine opens the base text and names the auto-detected
 // repo, or omits it when the scope is missing or unsafe to embed.
 func contextInjectionEnabledLine(scope trailEnablementScope) string {
@@ -554,8 +587,9 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 //     the turn that is starting (turn), so a later reader can place this turn
 //     in the session log; no anchor is sent when this turn start recorded no
 //     turn ID.
-//   - Entire's pointer text goes out once per normal session (see
-//     contextInjectionPointerText).
+//   - Entire's pointer text goes out once per normal session, and with
+//     session_intent on the session intent request joins every turn of a
+//     normal session (see contextInjectionPointerText).
 //
 // Best-effort: an injection failure never fails the hook.
 func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event, turn strategy.StartedTurn) {
@@ -637,9 +671,10 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 // turn, or "" when none is due. The base text goes out on the first normal turn
 // of every session; the trails paragraph joins it once the clone-local cache
 // says trails are enabled for the repo, which may be a later turn (the
-// SessionStart refresh is detached). Review/investigate sessions get none. The
-// decision is persisted before the text is returned, so a failed save leaves a
-// later turn free to retry rather than injecting twice.
+// SessionStart refresh is detached). With session_intent on, the session intent
+// request joins every turn of a normal session. Review/investigate sessions get
+// none. The decision is persisted before the text is returned, so a failed save
+// leaves a later turn free to retry rather than injecting twice.
 func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
 	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
@@ -650,7 +685,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 			slog.String("error", scopeErr.Error()))
 		return ""
 	}
-	var injectBase, injectTrails bool
+	var injectBase, injectTrails, normalSession bool
 	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
 		// Review/investigate sessions are task-specific and don't need the
 		// pointer; skip without marking anything so normal sessions keep the
@@ -658,6 +693,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 		if state.Kind != "" {
 			return strategy.ErrMutationSkip
 		}
+		normalSession = true
 		// A session that decided trails before the base text existed already
 		// got its one injection.
 		injectBase = !state.ContextInjectionBaseDone && !state.ContextInjectionDecided
@@ -681,10 +717,11 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	}
 	// Only inject after the state mutation was persisted. A skipped mutation
 	// leaves both flags false; a failed save leaves a later turn free to retry.
-	if mutErr != nil || (!injectBase && !injectTrails) {
+	// The intent request needs no state, only a normal session.
+	if mutErr != nil {
 		return ""
 	}
-	return entireContextInjection(scope, injectBase, injectTrails)
+	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the

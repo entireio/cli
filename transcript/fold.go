@@ -139,6 +139,9 @@ func (f *Folder) line(m *message) ([]byte, bool) {
 	if m.usage != nil && m.role == TypeAssistant {
 		applyCallUsage(&line, m.usage)
 	}
+	if m.role == TypeAssistant {
+		content = annotateSessionIntents(content)
+	}
 	line.Content = content
 	b, err := json.Marshal(line)
 	if err != nil {

@@ -217,6 +217,16 @@ type EntireSettings struct {
 	// should include a vercel.json that disables deployments for Entire branches.
 	Vercel bool `json:"vercel,omitempty"`
 
+	// SessionIntent asks every agent session to keep a one-line session intent:
+	// what the whole session is working toward, not the latest prompt. When
+	// true, each prompt's model-context injection tells the agent to run
+	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
+	// yet or its overall direction changes or widens; the
+	// transcript converters turn that call into a session_intent block.
+	// Defaults to false. Either settings layer may turn it on: the injected
+	// text is fixed by the CLI, never taken from settings.
+	SessionIntent bool `json:"session_intent,omitempty"`
+
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
 	// "unset" -- falls back to the per-run --summary-timeout-seconds flag
@@ -1516,6 +1526,9 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {
 		return err
 	}
+	if err := mergeRawBool(raw, "session_intent", &settings.SessionIntent); err != nil {
+		return err
+	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
 		return err
 	}
@@ -2418,6 +2431,17 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 		return !boolVal // disabled = !push_sessions
 	}
 	return false
+}
+
+// IsSessionIntentEnabled reports whether agent sessions are asked to publish
+// their session intent (session_intent). Off by default and when settings
+// cannot be loaded.
+func IsSessionIntentEnabled(ctx context.Context) bool {
+	s, err := Load(ctx)
+	if err != nil {
+		return false
+	}
+	return s.SessionIntent
 }
 
 // IsExternalAgentsEnabled checks if external agent discovery is enabled in settings.
