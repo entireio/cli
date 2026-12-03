@@ -67,6 +67,13 @@ func (s *ManualCommitStrategy) listCheckpoints(ctx context.Context) ([]Checkpoin
 type condenseOpts struct {
 	repoDir string // Worktree root of the committing worktree (home-worktree check)
 
+	// homeless is set for a session started outside any repository whose
+	// agent made this commit (see writeHomelessCheckpoint): the checkpoint
+	// credits the commit's files, carries this marker, and stores no token
+	// usage, since the session has no state to scope it by and each of its
+	// commits would count the whole session again.
+	homeless *cpkg.CrossRepoMarker
+
 	// recordedBranch overrides HEAD for ID-based salvage, including an empty
 	// branch recorded at detached HEAD. Commit-driven condensation keeps HEAD.
 	recordedBranch *string
@@ -798,6 +805,9 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	} else {
 		resolveCondensedTokenUsage(ctx, ag, state, sessionData)
 	}
+	if o.homeless != nil {
+		sessionData.TokenUsage = nil
+	}
 
 	// Backfill the model from the transcript for agents that don't report it via
 	// hooks (e.g., Pi records message.model but its hook events carry no model
@@ -813,7 +823,11 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 		return skipped, nil
 	}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	if o.homeless != nil {
+		sessionData.FilesTouched = committedFilesExcludingMetadata(committedFiles)
+	} else {
+		filterFilesTouched(sessionData, committedFiles, state)
+	}
 
 	// sessionData.Transcript is left as the raw transcript; only the sanitized,
 	// externalized, redacted copy is stored.
@@ -867,6 +881,9 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	)
 	if o.recordedBranch != nil {
 		writeOpts.Branch = *o.recordedBranch
+	}
+	if o.homeless != nil {
+		writeOpts.CrossRepo = o.homeless
 	}
 	if commitSHA, ok := recordedCommitLink(ctx); ok {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: commitSHA}}

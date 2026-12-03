@@ -176,6 +176,9 @@ func runGlobalCmdAs(t *testing.T, withClaude bool, userSettings, agentVar string
 	}
 	repo = t.TempDir()
 	testutil.InitRepo(t, repo)
+	// enable --global looks for repositories under the home directory and
+	// installs git hooks in them: never the developer's.
+	isolateHome(t, t.TempDir())
 	t.Setenv(userdirs.EnvConfigDir, entireDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	if os.Getenv("CODEX_HOME") == "" { // a test may have set the homes up itself
@@ -1007,4 +1010,11 @@ func TestDescribeRepoKeys(t *testing.T) {
 	assert.Equal(t, "every worktree of ~/src/widgets", describeRepoKeys([]string{"~/src/widgets"}))
 	assert.Equal(t, "every clone of github.com/acme/widgets and every worktree of /src/widgets",
 		describeRepoKeys([]string{"gh/acme/widgets", "/src/widgets"}))
+}
+
+// isolateHome points the home directory at home for this test.
+func isolateHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 }

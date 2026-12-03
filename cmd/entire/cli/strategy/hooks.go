@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -178,6 +179,9 @@ func getGitDirInPath(ctx context.Context, dir string) (string, error) {
 func getHooksDirInPath(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-path", "hooks")
 	cmd.Dir = dir
+	// Another repository than the one a hook runs for: an inherited GIT_DIR
+	// would answer for that one.
+	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	output, err := cmd.Output()
 	if err != nil {
 		return "", errors.New("not a git repository")
@@ -876,7 +880,56 @@ func installGitHooks(ctx context.Context, silent, absolutePath, onlyStale bool) 
 	if err != nil {
 		return 0, err
 	}
+	return installGitHooksIn(ctx, hooksDir, silent, absolutePath, onlyStale)
+}
 
+// InstallGitHooksInDir installs Entire's git hooks, and only them, in the
+// repository at repoDir without depending on the working directory: no
+// .entire directory, settings or checkpoint ref. `entire enable --global`
+// uses it for the repositories it finds, so a session started outside any
+// repository links the commits its agent makes in them.
+func InstallGitHooksInDir(ctx context.Context, repoDir string) (int, error) {
+	hooksDir, err := getHooksDirInPath(ctx, repoDir)
+	if err != nil {
+		return 0, err
+	}
+	return installGitHooksIn(ctx, hooksDir, true, false, false)
+}
+
+// HooksDirTrackedInDir is HooksDirInWorktree for the repository at repoDir.
+func HooksDirTrackedInDir(ctx context.Context, repoDir string) bool {
+	hooksDir, err := getHooksDirInPath(ctx, repoDir)
+	if err != nil {
+		return false
+	}
+	out, err := gitOutputInDir(ctx, repoDir, "rev-parse", "--show-toplevel", "--git-common-dir")
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 {
+		return false
+	}
+	worktree, commonDir := lines[0], lines[1]
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(repoDir, commonDir)
+	}
+	hooksDir, worktree, commonDir = resolvedPath(hooksDir), resolvedPath(worktree), resolvedPath(filepath.Clean(commonDir))
+	return paths.IsSubpath(worktree, hooksDir) && !paths.IsSubpath(commonDir, hooksDir)
+}
+
+func gitOutputInDir(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return string(out), nil
+}
+
+func installGitHooksIn(ctx context.Context, hooksDir string, silent, absolutePath, onlyStale bool) (int, error) {
 	info, statErr := os.Stat(hooksDir)
 	notDir := statErr == nil && !info.IsDir()
 	// ENOTDIR: a path component of hooksDir is itself a non-directory

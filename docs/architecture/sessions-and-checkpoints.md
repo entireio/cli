@@ -513,9 +513,33 @@ other repository's own git hooks; nothing scans for it later.
   written. Repository names come from `publicRepoKey`: the normalized origin,
   else the directory name, never a local path. `entire checkpoint explain`
   shows the marker and where the session's log lives.
-- **Gap**: a repository that never had Entire's git hooks (no session there and
-  no `entire enable`) has nothing to run at commit time, so its commits are not
-  linked until it has hooks.
+- **Sessions started outside any repository**: with `global_enable` on, an
+  agent hook outside a git repository does not exit at once
+  (`executeAgentHook`) but records the session's pointer with no worktree and
+  its transcript path (`strategy.RecordHomelessSession`); session end marks it
+  ended, and an ended pointer links nothing. Only the agent's hooks write it;
+  commit hooks only read it. The transcript must lie in its agent's session
+  store (`agent.ActiveHomeHolding`, regular file, checked again at commit), so
+  agents without a home layout (OpenCode, Cursor) record no transcript and
+  their commits are not linked. A commit by such a session gets a normal
+  checkpoint in the committing repository (`writeHomelessCheckpoint`, through
+  `CondenseSession` with a transient state, so sanitizing and redaction
+  apply): the transcript so far, the commit's files, a `CrossRepoMarker` with
+  an empty `HomeRepo`, and no token usage, since each commit would count the
+  whole session again. One agent or IDE process can run several sessions, so
+  for an agent that publishes its session ID (`agent.CallerSessionIdentifier`)
+  the commit's caller-session variable must name the session; ancestry alone
+  does not link it. Platforms without process introspection (Windows) record
+  nothing.
+- **Hooks up front**: `entire enable --global` looks for git repositories under
+  the home directory (bounded depth and count, no hidden folders, no symbolic
+  links; `findGitRepos`) and installs Entire's git hooks, and nothing else, in
+  each one the recording rule records (`installRepoHooks`,
+  `strategy.InstallGitHooksInDir`), except one that tracks its hooks folder.
+  Repositories the rule turns off are never touched.
+- **Gap**: a repository that never had Entire's git hooks (not found by that
+  scan, no session there and no `entire enable`) has nothing to run at commit
+  time, so its commits are not linked until it has hooks.
 
 ### Turn-End State
 
