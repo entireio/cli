@@ -209,8 +209,9 @@ func TestEnableGlobalWithCheckpointBackend_KeepsOtherPreferences(t *testing.T) {
 	newCheckpointBackendRepo(t)
 	writeUserSettingsFile(t, `{"preferences":{"log_level":"debug"}}`)
 
-	_, err := EnableGlobalWithCheckpointBackend(t.Context(), "git-refs")
+	path, err := EnableGlobalWithCheckpointBackend(t.Context(), "git-refs")
 	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName), path)
 	assert.Equal(t, "git-refs", UserCheckpointBackend(t.Context()))
 	data, err := os.ReadFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName))
 	require.NoError(t, err)
