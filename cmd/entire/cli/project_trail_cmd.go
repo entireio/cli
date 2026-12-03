@@ -218,7 +218,7 @@ func printProjectTrail(cmd *cobra.Command, item api.ProjectTrail, current *proje
 
 // printProjectTrailDetails renders the human project `trail show` view in the
 // legacy view's style: a yellow title, indented fields with aligned yellow
-// labels, colored statuses, then the changes and the description.
+// labels, colored statuses, then the changes and the intent.
 func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []projectTrailChangeJSON) {
 	styles := newStatusStyles(w)
 	label := func(s string) string { return styles.render(styles.yellow, s) }
@@ -316,7 +316,7 @@ func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []proj
 	}
 	printProjectTrailChangeGates(w, styles, label, changes)
 	if item.Body != "" {
-		fmt.Fprintf(w, "\n%s\n%s\n", label("Description:"), tuiutil.SanitizeTerminalText(item.Body))
+		fmt.Fprintf(w, "\n%s\n%s\n", label("Intent:"), tuiutil.SanitizeTerminalText(item.Body))
 	}
 }
 
@@ -413,14 +413,24 @@ func validProjectTrailStatus(status string) bool {
 	return status == string(trail.StatusOpen) || status == string(trail.StatusClosed)
 }
 
+const (
+	projectTrailIntentFlag = "intent"
+	projectTrailBodyFlag   = "body" // Hidden compatibility spelling.
+)
+
 type projectTrailFields struct {
-	Title, Body, Status, Type, Priority string
-	Assignees                           []string
+	Title, Intent, Status, Type, Priority string
+	Assignees                             []string
 }
 
 func (f *projectTrailFields) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.Title, "title", "", "Trail title")
-	cmd.Flags().StringVar(&f.Body, "body", "", "Trail description (--body= clears it on update)")
+	cmd.Flags().StringVar(&f.Intent, projectTrailIntentFlag, "", "Trail intent (--intent= clears it on update)")
+	cmd.Flags().StringVar(&f.Intent, projectTrailBodyFlag, "", "Compatibility alias for --intent")
+	if err := cmd.Flags().MarkHidden(projectTrailBodyFlag); err != nil {
+		panic(fmt.Sprintf("hide body flag: %v", err))
+	}
+	cmd.MarkFlagsMutuallyExclusive(projectTrailIntentFlag, projectTrailBodyFlag)
 	cmd.Flags().StringVar(&f.Status, "status", "", "Lifecycle status (open, closed)")
 	cmd.Flags().StringVar(&f.Type, "type", "", fmt.Sprintf("Type (%s)", formatValidTypes()))
 	cmd.Flags().StringVar(&f.Priority, "priority", "", fmt.Sprintf("Priority (%s)", formatValidPriorities()))
@@ -508,12 +518,15 @@ func newProjectTrailUpdateCmd() *cobra.Command {
 // line, so an omitted flag leaves that field as it is.
 func projectTrailUpdatePatch(cmd *cobra.Command, fields *projectTrailFields) api.ProjectTrailUpdateRequest {
 	var patch api.ProjectTrailUpdateRequest
+	if cmd.Flags().Changed(projectTrailIntentFlag) || cmd.Flags().Changed(projectTrailBodyFlag) {
+		patch.Body = &fields.Intent
+	}
 	for _, field := range []struct {
 		name  string
 		value *string
 		dest  **string
 	}{
-		{"title", &fields.Title, &patch.Title}, {"body", &fields.Body, &patch.Body},
+		{"title", &fields.Title, &patch.Title},
 		{"status", &fields.Status, &patch.Status}, {"type", &fields.Type, &patch.Type}, {"priority", &fields.Priority, &patch.Priority},
 	} {
 		if cmd.Flags().Changed(field.name) {
@@ -619,7 +632,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 				return err
 			}
 			request := api.ProjectTrailCreateRequest{
-				Title: fields.Title, Body: fields.Body, Status: fields.Status,
+				Title: fields.Title, Body: fields.Intent, Status: fields.Status,
 				Type: fields.Type, Priority: fields.Priority, Assignees: unionAssignees(fields.Assignees, addAssignees),
 			}
 			var current string
