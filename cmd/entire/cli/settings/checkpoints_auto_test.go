@@ -233,6 +233,22 @@ func TestEnableGlobalWithCheckpointBackend_FailureWritesNothing(t *testing.T) {
 	assert.JSONEq(t, original, string(data))
 }
 
+// A preferences block holding a setting Entire rejects is dropped whole when
+// read, so a backend written into it would be ignored: the write is refused
+// and global enable stays off.
+func TestEnableGlobalWithCheckpointBackend_RefusesABlockReadingWouldDrop(t *testing.T) {
+	newCheckpointBackendRepo(t)
+	const original = `{"preferences":{"summary_timeout_seconds":-1}}`
+	writeUserSettingsFile(t, original)
+
+	_, err := EnableGlobalWithCheckpointBackend(t.Context(), "git-refs")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "preferences")
+	data, readErr := os.ReadFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName))
+	require.NoError(t, readErr)
+	assert.JSONEq(t, original, string(data))
+}
+
 // The first automatic decision wins: a later claim with a different answer
 // adopts it instead of replacing it.
 func TestClaimCheckpointBackendDecision_FirstWins(t *testing.T) {

@@ -203,6 +203,11 @@ func EnableGlobalWithCheckpointBackend(ctx context.Context, backendType string) 
 		if err != nil {
 			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)
 		}
+		// Reading drops a block that fails to decode as a whole, so the
+		// backend written into it would be silently ignored.
+		if _, err := decodeUserPreferences(out); err != nil {
+			return fmt.Errorf("%s in your user settings has a setting Entire rejects (%w); fix it before choosing a checkpoint backend", userPreferencesBlock, err)
+		}
 		blocks[userPreferencesBlock] = out
 		blocks[usersettings.GlobalEnableKey] = json.RawMessage("true")
 		return nil
