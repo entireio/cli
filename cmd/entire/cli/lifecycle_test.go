@@ -2056,6 +2056,24 @@ func TestHandleLifecycleTurnStart_SessionIntentInjectedEveryTurn(t *testing.T) {
 	}
 }
 
+// An agent that stores turn anchors gets both in one payload: the anchor on
+// its own first line, then the intent request.
+func TestHandleLifecycleTurnStart_SessionIntentFollowsTurnAnchor(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-session-intent-with-anchor"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), false))
+	writeSessionIntentSetting(t, true)
+	ag := newMockTurnAnchorAgent()
+
+	runContextInjectionTurnWith(t, ag, sessionID)
+	second := runContextInjectionTurnWith(t, ag, sessionID)
+	require.Len(t, *ag.injected, 2)
+	require.Equal(t,
+		expectedTurnAnchor(t, ag, sessionID, second.TurnID)+"\n\n"+sessionIntentInjection,
+		(*ag.injected)[1])
+}
+
 func TestHandleLifecycleTurnStart_SessionIntentOffByDefault(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir().
 	sessionID := "test-session-intent-off"
@@ -3191,7 +3209,7 @@ func (blockingCellCore) ListRepos(ctx context.Context, _ coreapi.ListReposParams
 //
 // The hang is injected at the cell-target resolver (newCellCoreClient) rather
 // than at a blackholed ENTIRE_API_BASE_URL listener as this test used to:
-// resolveRepoCellTarget (cell_target.go) no longer falls back to a live
+// resolveRepoCellPlacement (cell_target.go) no longer falls back to a live
 // network dial when it can't resolve the repo's processing placement — a
 // resolution failure is now a fast, direct error — so a blackholed data-API
 // host would never be dialed at all and this test would pass for the wrong
