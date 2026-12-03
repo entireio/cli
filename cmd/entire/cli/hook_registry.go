@@ -124,14 +124,8 @@ func ensureGitHookGitignore(ctx context.Context) {
 // an inherited one: the shared per-agent command deliberately defines no hook, so
 // anything else attached to it (Antigravity's title-tee) is not stamped either.
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
-	// Outside a git repository only global enable records anything: the
-	// session's pointer, so commits its agent makes in recorded repositories
-	// link to it. Otherwise skip silently - hooks shouldn't prevent the agent
-	// from working.
+	// Skip silently if not in a git repository - hooks shouldn't prevent the agent from working
 	if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
-		if settings.UserTierEnablesEverywhere(cmd.Context()) {
-			recordHomelessHook(cmd, agentName, hookName)
-		}
 		return nil
 	}
 
@@ -321,31 +315,4 @@ func withUserScopeHook(ctx context.Context, user bool) context.Context {
 func isUserScopeHook(ctx context.Context) bool {
 	user, _ := ctx.Value(userScopeHookKey{}).(bool) //nolint:errcheck // absent means project scope
 	return user
-}
-
-// recordHomelessHook records a session running outside any repository from
-// one of its agent's hooks (strategy.RecordHomelessSession). Best effort: a
-// hook that cannot be parsed records nothing.
-func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName string) {
-	ctx := logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
-	ag, err := agent.Get(agentName)
-	if err != nil {
-		return
-	}
-	handler, ok := agent.AsHookSupport(ag)
-	if !ok {
-		return
-	}
-	event, err := handler.ParseHookEvent(ctx, hookName, cmd.InOrStdin())
-	if err != nil || event == nil {
-		return
-	}
-	switch event.Type {
-	case agent.SessionStart, agent.TurnStart, agent.TurnEnd, agent.Compaction:
-		strategy.RecordHomelessSession(ctx, ag.Type(), event.SessionID, event.SessionRef, false)
-	case agent.SessionEnd:
-		strategy.RecordHomelessSession(ctx, ag.Type(), event.SessionID, event.SessionRef, true)
-	case agent.SubagentStart, agent.SubagentEnd, agent.ModelUpdate, agent.ToolUse:
-		// Subagents run in the parent's process and session; nothing to record.
-	}
 }

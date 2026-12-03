@@ -571,23 +571,6 @@ that checkpoints push with your git pushes. The first push from a clone that
 delivers checkpoints prints a one-time notice naming the remote (never a URL)
 and pointing at `entire disable`; it does not hold or prompt.
 
-**Git hooks in your repositories.** `entire enable --global` looks for git
-repositories under your home directory (a few levels deep, skipping hidden
-folders and symbolic links) and installs Entire's git hooks, and nothing else,
-in each one your recording rule records, so a session started outside any
-repository links the commits its agent makes there. A repository the rule
-turns off, one outside your organizations, and one whose hooks folder is
-tracked or shared by a global `core.hooksPath` are never touched. Such a session's commits get a checkpoint holding
-its transcript in the repository it committed in, redacted like any other.
-That transcript is the whole session so far, as in every checkpoint, so when
-the session also worked in other repositories, its prompts and output about
-them are pushed with this repository's checkpoints too. Redaction removes
-secrets, not that content. Start sessions inside a repository, or turn a
-repository off with `entire disable`, to keep another repository's work off
-its checkpoints. Only agents that publish their session ID to the commands
-they run (Claude Code, Codex, Pi, Copilot CLI and others) link these commits;
-for the rest the commit is not linked.
-
 **Precedence.**
 
 - A committed `"enabled": false` in `.entire/settings.json` keeps Entire off.

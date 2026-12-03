@@ -97,10 +97,6 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result, yes)
 	})
-	// After the rule is saved: it decides which repositories get hooks.
-	if home, err := os.UserHomeDir(); err == nil {
-		reportRepoHookInstall(w, home, installRepoHooks(ctx, home))
-	}
 	writeGlobalEnableCoverage(ctx, w)
 	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
 	return ruleErr

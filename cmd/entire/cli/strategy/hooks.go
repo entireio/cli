@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
-	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -179,9 +178,6 @@ func getGitDirInPath(ctx context.Context, dir string) (string, error) {
 func getHooksDirInPath(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-path", "hooks")
 	cmd.Dir = dir
-	// Another repository than the one a hook runs for: an inherited GIT_DIR
-	// would answer for that one.
-	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	output, err := cmd.Output()
 	if err != nil {
 		return "", errors.New("not a git repository")
@@ -880,57 +876,7 @@ func installGitHooks(ctx context.Context, silent, absolutePath, onlyStale bool) 
 	if err != nil {
 		return 0, err
 	}
-	return installGitHooksIn(ctx, hooksDir, silent, absolutePath, onlyStale)
-}
 
-// InstallGitHooksInDir installs Entire's git hooks, and only them, in the
-// repository at repoDir without depending on the working directory: no
-// .entire directory, settings or checkpoint ref. `entire enable --global`
-// uses it for the repositories it finds, so a session started outside any
-// repository links the commits its agent makes in them.
-func InstallGitHooksInDir(ctx context.Context, repoDir string) (int, error) {
-	hooksDir, err := getHooksDirInPath(ctx, repoDir)
-	if err != nil {
-		return 0, err
-	}
-	return installGitHooksIn(ctx, hooksDir, true, false, false)
-}
-
-// HooksDirSharedInDir reports whether the repository whose working tree is
-// repoDir keeps its active hooks outside its git directory: a tracked folder
-// such as .githooks/, or a global core.hooksPath every repository on the
-// machine shares. Installing there reaches beyond this repository.
-func HooksDirSharedInDir(ctx context.Context, repoDir string) bool {
-	hooksDir, err := getHooksDirInPath(ctx, repoDir)
-	if err != nil {
-		return true
-	}
-	meta, err := gitrepo.ResolveWorktreeMetadata(repoDir)
-	if err != nil {
-		return true
-	}
-	return !paths.IsSubpath(resolvedExistingPath(meta.CommonDir), resolvedExistingPath(hooksDir))
-}
-
-// resolvedExistingPath is resolvedPath for a path that may not exist yet (a
-// fresh repository has no hooks folder): it resolves the closest existing
-// ancestor and appends the rest, so both sides of a comparison are spelled
-// alike (macOS /var vs /private/var).
-func resolvedExistingPath(p string) string {
-	p = filepath.Clean(p)
-	rest := ""
-	for dir := p; ; dir = filepath.Dir(dir) {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(resolved, rest)
-		}
-		if parent := filepath.Dir(dir); parent == dir {
-			return p
-		}
-		rest = filepath.Join(filepath.Base(dir), rest)
-	}
-}
-
-func installGitHooksIn(ctx context.Context, hooksDir string, silent, absolutePath, onlyStale bool) (int, error) {
 	info, statErr := os.Stat(hooksDir)
 	notDir := statErr == nil && !info.IsDir()
 	// ENOTDIR: a path component of hooksDir is itself a non-directory
