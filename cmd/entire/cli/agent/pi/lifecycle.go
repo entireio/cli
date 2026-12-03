@@ -40,8 +40,17 @@ func (a *PiAgent) HookNames() []string {
 	}
 }
 
-// Compile-time assertion that Pi can inject context into the model.
-var _ agent.ContextInjector = (*PiAgent)(nil)
+// Compile-time assertions that Pi can inject context into the model and
+// stores what it injects.
+var (
+	_ agent.ContextInjector    = (*PiAgent)(nil)
+	_ agent.TurnAnchorInjector = (*PiAgent)(nil)
+)
+
+// StoresInjectedContext reports that Pi stores each injection in the session
+// as a `custom_message` of type `entire-context`, so the per-turn anchor can be
+// found again in the session log.
+func (a *PiAgent) StoresInjectedContext() bool { return true }
 
 // InjectionEvent reports that Pi injects model context at TurnStart
 // (before_agent_start) — the only Pi event where the embedded extension can

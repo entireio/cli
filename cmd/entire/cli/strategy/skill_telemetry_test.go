@@ -109,7 +109,7 @@ func TestEmitSkillInvocationTelemetry_RunsOutsideTheSessionGate(t *testing.T) {
 	writeTelemetrySettings(t, "true")
 
 	sessionID := "sess-gate-scope"
-	require.NoError(t, (&ManualCommitStrategy{}).InitializeSession(
+	require.NoError(t, (&ManualCommitStrategy{}).startTurn(
 		t.Context(), sessionID, agent.AgentTypeClaudeCode, "", "prompt", ""))
 
 	const emitterMark = "written-by-emitter"
@@ -154,7 +154,7 @@ func TestMutateSessionStateOnSaved_SkipRunsNoEffect(t *testing.T) {
 	writeTelemetrySettings(t, "true")
 
 	sessionID := "sess-skip-report"
-	require.NoError(t, (&ManualCommitStrategy{}).InitializeSession(
+	require.NoError(t, (&ManualCommitStrategy{}).startTurn(
 		t.Context(), sessionID, agent.AgentTypeClaudeCode, "", "prompt", ""))
 
 	effects := 0
@@ -195,7 +195,7 @@ func TestMutateSessionStateOnSaved_NestedEffectHeldForTheOuterFrame(t *testing.T
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sessionID := "sess-nested-" + strings.ReplaceAll(tt.name, " ", "-")
-			require.NoError(t, (&ManualCommitStrategy{}).InitializeSession(
+			require.NoError(t, (&ManualCommitStrategy{}).startTurn(
 				t.Context(), sessionID, agent.AgentTypeClaudeCode, "", "prompt", ""))
 
 			var effects []string
@@ -235,7 +235,7 @@ func TestMutateSessionStateOnSaved_PanicDiscardsQueuedEffects(t *testing.T) {
 	writeTelemetrySettings(t, "true")
 
 	sessionID := "sess-panic-discard"
-	require.NoError(t, (&ManualCommitStrategy{}).InitializeSession(
+	require.NoError(t, (&ManualCommitStrategy{}).startTurn(
 		t.Context(), sessionID, agent.AgentTypeClaudeCode, "", "prompt", ""))
 
 	effects := 0
@@ -277,7 +277,7 @@ func TestMutateSessionStateOnSaved_NestedEffectDoesNotLeakToTheNextFrame(t *test
 	writeTelemetrySettings(t, "true")
 
 	sessionID := "sess-nested-no-leak"
-	require.NoError(t, (&ManualCommitStrategy{}).InitializeSession(
+	require.NoError(t, (&ManualCommitStrategy{}).startTurn(
 		t.Context(), sessionID, agent.AgentTypeClaudeCode, "", "prompt", ""))
 
 	nestedRuns := 0
@@ -305,7 +305,7 @@ func TestMutateSessionStateOnSaved_PanickingEffectDoesNotSkipTheRest(t *testing.
 	writeTelemetrySettings(t, "true")
 
 	sessionID := "sess-effect-panic"
-	require.NoError(t, (&ManualCommitStrategy{}).InitializeSession(
+	require.NoError(t, (&ManualCommitStrategy{}).startTurn(
 		t.Context(), sessionID, agent.AgentTypeClaudeCode, "", "prompt", ""))
 
 	var effects []string

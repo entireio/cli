@@ -76,6 +76,7 @@ type codexPayload struct {
 	Input     string          `json:"input"`
 	CallID    string          `json:"call_id"`
 	Output    string          `json:"output"`
+	Namespace string          `json:"namespace"`
 }
 
 // codexCall accumulates the items of one model call. Its usage arrives with
@@ -87,10 +88,11 @@ type codexCall struct {
 	usage *CallUsage
 }
 
-// codexEntry is one output line: a user line, or an assistant call rendered
-// once the whole transcript has been read so late tool outputs can land.
+// codexEntry is one output line: a user or anchor line, or an assistant call
+// rendered once the whole transcript has been read so late tool outputs can
+// land.
 type codexEntry struct {
-	user transcriptLine
+	line transcriptLine
 	call *codexCall
 }
 
@@ -98,6 +100,8 @@ type codexToolSlot struct {
 	call       *codexCall
 	block      map[string]json.RawMessage
 	outputType string
+	name       string
+	namespace  string
 }
 
 type codexConverter struct {
@@ -240,8 +244,11 @@ func (c *codexConverter) responseItem(cl codexLine) {
 	switch typ {
 	case codexTypeFunctionCallOutput, codexTypeCustomToolCallOutput:
 		if slot, ok := c.tools[callID]; ok && slot.outputType == typ {
-			output := codexToolOutputText(cl.Payload, typ)
-			slot.block["result"] = buildToolResult(toolResultEntry{output: output, agentID: c.subagents[callID]})
+			entry := toolResultEntry{output: codexToolOutputText(cl.Payload, typ), agentID: c.subagents[callID]}
+			if typ == codexTypeFunctionCallOutput && isCodexBuiltinTool(slot.name, slot.namespace) {
+				unwrapCodexExecOutput(&entry)
+			}
+			slot.block["result"] = buildToolResult(entry)
 			if !c.snapshots && c.open == slot.call {
 				c.open = nil
 			}
@@ -257,6 +264,17 @@ func (c *codexConverter) responseItem(cl codexLine) {
 		return
 	}
 	switch {
+	case p.Type == transcriptTypeMessage && p.Role == codexRoleDeveloper:
+		// An anchor comes right after the user message, before the call it
+		// starts opens, so it leaves the open call as it is.
+		if a, id, ok := codexTurnAnchor(cl.Payload); ok {
+			line := c.base
+			line.Type = TypeAnchor
+			line.TS = codexTSJSON(cl.ts())
+			line.ID = id
+			line.Content = anchorContent(a)
+			c.entries = append(c.entries, codexEntry{line: line})
+		}
 	case p.Type == transcriptTypeMessage && p.Role == TypeUser:
 		c.user(cl.ts(), codexUserText(p.Content))
 	case p.Type == transcriptTypeMessage && p.Role == TypeAssistant:
@@ -287,7 +305,7 @@ func (c *codexConverter) toolCall(ts string, p codexPayload, block map[string]js
 	call := c.openCall(ts)
 	call.tools = append(call.tools, block)
 	if p.CallID != "" {
-		c.tools[p.CallID] = codexToolSlot{call: call, block: block, outputType: outputType}
+		c.tools[p.CallID] = codexToolSlot{call: call, block: block, outputType: outputType, name: p.Name, namespace: p.Namespace}
 	}
 }
 
@@ -304,7 +322,7 @@ func (c *codexConverter) user(ts, text string) {
 	line.TS = codexTSJSON(ts)
 	line.Content = contentJSON
 	c.open = nil
-	c.entries = append(c.entries, codexEntry{user: line})
+	c.entries = append(c.entries, codexEntry{line: line})
 }
 
 // renderEntries renders each entry to its output line, or to nothing for an
@@ -313,7 +331,7 @@ func (c *codexConverter) renderEntries() [][]byte {
 	out := make([][]byte, len(c.entries))
 	for i, e := range c.entries {
 		if e.call == nil {
-			appendLine(&out[i], e.user)
+			appendLine(&out[i], e.line)
 			continue
 		}
 		call := e.call
@@ -411,6 +429,39 @@ func isCodexTokenCountLine(cl codexLine) bool {
 	return json.Unmarshal(cl.Payload, &p) == nil && p.Type == "token_count"
 }
 
+// codexRoleDeveloper is the role of the messages Codex adds to the model's
+// context itself, among them the context a hook returned.
+const codexRoleDeveloper = "developer"
+
+// codexTurnAnchor reads the turn anchor from a response_item payload: a
+// developer message, the form in which Codex stores the context a hook added,
+// with an input_text part that starts with an anchor; the first such part
+// wins, as with Claude Code's content strings. It also returns the message's
+// ID, empty when it has none.
+func codexTurnAnchor(payload json.RawMessage) (TurnAnchor, string, bool) {
+	var p struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		ID      string `json:"id"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(payload, &p) != nil || p.Type != transcriptTypeMessage || p.Role != codexRoleDeveloper {
+		return TurnAnchor{}, "", false
+	}
+	for _, part := range p.Content {
+		if part.Type != "input_text" {
+			continue
+		}
+		if a, ok := ParseTurnAnchor(part.Text); ok {
+			return a, p.ID, true
+		}
+	}
+	return TurnAnchor{}, "", false
+}
+
 // codexUserText extracts the actual user prompt text from a Codex user message,
 // dropping system-injected content (AGENTS.md, environment_context, permissions,
 // turn_aborted, etc.).
@@ -490,6 +541,45 @@ func codexToolUseBlock(p codexPayload) map[string]json.RawMessage {
 	}
 
 	return block
+}
+
+// isCodexBuiltinTool reports whether a function call is one of the agent's
+// own tools rather than an MCP or other namespaced tool. Codex names MCP tools
+// "server__tool" (later "mcp__server__tool"), and newer versions put the
+// server in a separate namespace ("mcp__server") next to a bare name. Those
+// tools return their own schemas, so their output is never read as a Codex
+// exec envelope.
+func isCodexBuiltinTool(name, namespace string) bool {
+	return namespace == "" && !strings.Contains(name, "__")
+}
+
+// unwrapCodexExecOutput reads the exit code out of the JSON envelope older
+// Codex shell tools (and forks built on them, such as Sarvam Code, which wrap
+// every built-in tool's result) write as a function_call_output:
+// {"output":"...","metadata":{"exit_code":N,...}}. The envelope's output
+// becomes the result's output, and a non-zero exit code marks the call failed.
+// Only an object whose keys are exactly "output" (a string) and "metadata"
+// (an object with an integer "exit_code"), matched case-sensitively, is
+// unwrapped; any other output is left as it is.
+func unwrapCodexExecOutput(entry *toolResultEntry) {
+	if !strings.HasPrefix(entry.output, "{") {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(entry.output), &fields) != nil || len(fields) != 2 {
+		return
+	}
+	var output *string
+	var metadata map[string]json.RawMessage
+	var exitCode *int
+	if json.Unmarshal(fields["output"], &output) != nil || output == nil ||
+		json.Unmarshal(fields["metadata"], &metadata) != nil ||
+		json.Unmarshal(metadata["exit_code"], &exitCode) != nil || exitCode == nil {
+		return
+	}
+	entry.output = *output
+	entry.exitCode = exitCode
+	entry.isError = *exitCode != 0
 }
 
 // codexToolOutputText extracts the output text from a tool call output payload.

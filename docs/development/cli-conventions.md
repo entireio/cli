@@ -184,7 +184,7 @@ always runnable in every build.
   account that does carry a display name grows the row like any other. In JSON
   the field is `display_name`, not `name`: `sessions[].name` in the same
   envelope is a session's name, and one document must not spell two subjects
-  the same way — it also matches `entire experts` and /me's own `displayName`.
+  the same way — it also matches /me's own `displayName`.
   It is uncollapsed, as `--json` never applies a text-view collapse.
   The same mapping runs in reverse wherever a grantee is typed:
   `/identity/handles` resolves only the stored `google-<subject id>`, so
@@ -614,9 +614,8 @@ always runnable in every build.
   a mirror is named. Both are recognised only to name the ref they should have
   been. The URL names its forge like any other ref, so `entire.com/foo/bar` is
   refused with the usual hint (see the namesquatting guard below). The URL
-  spelling covers the typed repo refs of the commands named here only: `trail`,
-  `search` and `experts` `--repo` and the org and project grant refs do not
-  take it.
+  spelling covers the typed repo refs of the commands named here only: `trail`
+  and `search` `--repo`, and the org and project grant refs, do not take it.
 
   A typed ref is canonicalized **once, at the command's typed argument**
   (`newTypedRef`, over `canonicalizeRepoRef`), before anything dispatches on its
@@ -660,7 +659,7 @@ always runnable in every build.
   *intent* —
   lookups are already unambiguous because native rows are stored prefixed in the
   same `full_name` index (`et/<project>/<repo>`), which is why the bare-pair
-  `--repo` filters on `search`/`experts`/`explain` cannot cross namespaces
+  `--repo` filters on `search`/`explain` cannot cross namespaces
   either.
   The native `/et/<project>/<repo>` path is **not** clone-only: it is the
   `path` the API returns, and `resolveRepoRef` accepts it for every command
@@ -738,7 +737,7 @@ always runnable in every build.
   A trailing `.git` is **never part of a repo name**, on either backend
   (`gitDirSuffix` documents the mechanics). One rule, three mechanics. Every ref
   parser drops it on the way in — `parseNativeCloneRef`, `parseMirrorCloneRef`,
-  `parseTrailRepoShape`, `parseExpertsRepo`, `parseEntireCloneURL`, and
+  `parseTrailRepoShape`, `parseEntireCloneURL`, and
   `gitremote.splitOwnerRepo` for a remote read back from git config; the one
   deliberate exception is a bare name under `--project`, which is a name and not
   a path, so `resolveRepoRef` looks it up verbatim and names the suffix in its
@@ -973,7 +972,7 @@ browser URLs keep their separate routing conventions.
 Experimental commands (gated by the build version as described above — visible
 and grouped under "Experimental commands:" in developer/nightly builds, hidden
 in stable releases, always runnable): `tokens`, `import`, `review`,
-`blame`, `why`, and `experts`.
+`blame`, and `why`.
 `tokens` is also advertised through `entire labs`.
 
 Top-level lifecycle and standalone commands: `enable`, `disable`, `status`,
@@ -1026,7 +1025,10 @@ with a token.
 `agent-help` renders machine-readable, agent-facing usage live from the Cobra
 command tree (so it always matches the installed binary): bare prints a curated
 "when to use entire" map; `agent-help <command>` drills into one command's
-current flags; `--json` emits structured output. It is the single source of
+current flags; `--json` emits structured output. Bare text also names the
+installed plugins that declare agent guidance (`entire agent-help <plugin>`
+runs a plugin's own; see
+[external commands](../architecture/external-commands.md#agent-help)). It is the single source of
 truth the first-turn context injection and the `--agent-help-skill` skill point
 agents at, instead of enumerating a surface that goes stale.
 
@@ -1208,8 +1210,6 @@ Existing good patterns:
   include a `view: ...` hint naming the detail command.
 - `entire repo clone /gh/...` prompts only when several clusters are possible;
   without a TTY it asks for `--cluster`.
-- `entire experts --tui` is safe because the TUI is opt-in and non-TTY output
-  falls back to deterministic plain text.
 - `entire explain --no-pager` is the local pattern for avoiding pager-only long
   text output.
 - `entire status --json`, `entire agent-help --json`, `entire sessions list --json`,

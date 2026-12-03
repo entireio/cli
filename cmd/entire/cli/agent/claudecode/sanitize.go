@@ -3,9 +3,11 @@ package claudecode
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 var _ agent.TranscriptSanitizer = (*ClaudeCodeAgent)(nil)
@@ -21,6 +23,7 @@ const (
 	recordTypeAttachment      = "attachment"
 	attachmentPromptSnapshot  = "prompt_snapshot"
 	attachmentInstructions    = "instructions"
+	attachmentHookContext     = "hook_additional_context"
 
 	// attachmentBlankedPromptSnapshot replaces a blanked snapshot's kind. Claude
 	// Code reuses a recorded prompt_snapshot verbatim on resume, even an empty
@@ -178,6 +181,8 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 		}
 		rendered := blankContentOfEach(record, "rendered")
 		return files || rendered
+	case attachmentHookContext:
+		return blankHookContext(record, attachment)
 	default:
 		blanked := blankAllText(attachment)
 		if blanked {
@@ -190,6 +195,67 @@ func blankAttachment(record map[string]json.RawMessage) bool {
 		rendered := blankContentOfEach(record, "rendered")
 		return blanked || rendered
 	}
+}
+
+// blankHookContext blanks hook output like any other attachment kind, except
+// the turn anchor Entire puts on the first line of the context it injects:
+// that line is what ties the turn in the stored transcript to session state
+// (transcriptlib.ParseTurnAnchor), and it carries only IDs.
+//
+// blankAllText also empties the anchors restored after it, so it reports a
+// change on every pass; only a result that differs from the stored attachment
+// is one, or every stored transcript would be rewritten each time it is
+// sanitized again.
+func blankHookContext(record, attachment map[string]json.RawMessage) bool {
+	anchors := turnAnchorLines(attachment["content"])
+	blanked := blankAllText(attachment)
+	if anchors != nil {
+		attachment["content"] = anchors
+	}
+	if blanked {
+		encoded, err := jsonutil.MarshalWithNoHTMLEscape(attachment)
+		if err != nil {
+			return false
+		}
+		if sameJSONBytes(record["attachment"], encoded) {
+			blanked = false
+		} else {
+			record["attachment"] = encoded
+		}
+	}
+	rendered := blankContentOfEach(record, "rendered")
+	return blanked || rendered
+}
+
+// turnAnchorLines returns a hook context's content cut down to its turn
+// anchors: the first line of each content string that starts with one, as a
+// JSON array of strings. nil when no string starts with an anchor.
+func turnAnchorLines(content json.RawMessage) json.RawMessage {
+	var anchors []string
+	for _, text := range transcriptlib.ClaudeHookContextTexts(content) {
+		if _, ok := transcriptlib.ParseTurnAnchor(text); ok {
+			first, _, _ := strings.Cut(text, "\n")
+			anchors = append(anchors, strings.TrimSuffix(first, "\r"))
+		}
+	}
+	if anchors == nil {
+		return nil
+	}
+	encoded, err := jsonutil.MarshalWithNoHTMLEscape(anchors)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+// sameJSONBytes reports whether a and b are the same JSON text once
+// insignificant whitespace is removed.
+func sameJSONBytes(a, b json.RawMessage) bool {
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return false
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
 // blankAllText empties every string and array in object, at any depth, except

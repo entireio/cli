@@ -473,6 +473,8 @@ func TestRepoCreate_SuggestsANameTheServerWouldAccept(t *testing.T) {
 		{name: "uppercase is folded", in: "WEB.git", want: "web"},
 		{name: "uppercase name and suffix", in: "WEB.GIT", want: "web"},
 		{name: "mixed case dotted name", in: "Trails.EL.GIT", want: "trails.el"},
+		{name: "underscore survives the fold", in: "WEB_1.git", want: "web_1"},
+		{name: "leading dot", in: ".GitHub.git", want: ".github"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serveRepoCreate(t)
@@ -482,12 +484,11 @@ func TestRepoCreate_SuggestsANameTheServerWouldAccept(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ name, in string }{
-		{name: "underscore survives the fold", in: "WEB_1.git"},
 		{name: "consecutive dots", in: "widgets..git"},
 		{name: "trailing dash once the suffix goes", in: "widgets-.git"},
 		{name: "a raw ULID is not a name", in: rawULID + ".git"},
 		{name: "a lowercased raw ULID is still one", in: strings.ToLower(rawULID) + ".GIT"},
-		{name: "too long by one", in: strings.Repeat("a", 65) + ".git"},
+		{name: "too long by one", in: strings.Repeat("a", 101) + ".git"},
 		{name: "the suffix alone", in: ".git"},
 		// A doubled suffix is the case the shape checks alone cannot catch:
 		// nativeRepoRe allows interior dots, so "widgets.git" looks like a
