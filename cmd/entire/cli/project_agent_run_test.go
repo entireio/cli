@@ -189,6 +189,24 @@ func TestProjectAgentRunShow_WebOpensTheRunsPage(t *testing.T) {
 	}
 }
 
+func TestProjectAgentRunShow_WebUpperCasesALowercaseRunID(t *testing.T) {
+	// Serial: sets ENTIRE_WEB_BASE_URL and replaces the project agent target
+	// and the webOpenURL seam. The web app's runs page ignores a runId that is
+	// not an uppercase ULID and lists every run instead, so a lowercase ID
+	// typed by hand is sent, and opened, in the form Core issues.
+	t.Setenv(api.WebBaseURLEnvVar, "https://web.example")
+	want := "https://web.example/gh/acme/-/agents/runs?runId=" + agentRunTestID
+	opened := stubWebOpenURL(t, nil)
+	requests := stubProjectAgentRuns(t, func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(agentRunTestJSON(agentRunTestID, "succeeded")))
+	})
+	out, _, err := executeProjectAgent(t, "run", "show", strings.ToLower(agentRunTestID), "--web")
+	require.NoError(t, err)
+	assert.Equal(t, want+"\n", out)
+	assert.Equal(t, []string{want}, *opened)
+	assert.Equal(t, []agentRunRequest{{Method: http.MethodGet, Path: agentTestBase + "/runs/" + agentRunTestID}}, *requests)
+}
+
 func TestProjectAgentRunShow_WebStillRefusesAnUnreadableRun(t *testing.T) {
 	// Serial: sets ENTIRE_WEB_BASE_URL and replaces the project agent target
 	// and the webOpenURL seam.

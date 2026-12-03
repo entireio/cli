@@ -1,10 +1,7 @@
 package cli
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
@@ -26,12 +23,7 @@ and its result. --json prints the whole run, including its findings and events.
 			if webRequested(cmd) {
 				return openProjectAgentRunInWeb(cmd, args)
 			}
-			return projectAgentRunAction(cmd, args, func(ctx context.Context, t *projectAgentTarget, id string, out *json.RawMessage) error {
-				if err := t.client.ProjectConfigRequest(ctx, http.MethodGet, t.runPath(id), nil, nil, out); err != nil {
-					return fmt.Errorf("read run %s: %w", id, err)
-				}
-				return nil
-			}, printProjectAgentRun)
+			return projectAgentRunAction(cmd, args, readProjectAgentRun, printProjectAgentRun)
 		},
 	}
 	addJSONFlag(cmd)
@@ -43,17 +35,12 @@ and its result. --json prints the whole run, including its findings and events.
 // usual, so an unknown run errors before anything opens, then opens the run
 // on its project's agent-runs page.
 func openProjectAgentRunInWeb(cmd *cobra.Command, args []string) error {
-	cmd.SilenceUsage = true
-	id, err := projectAgentRunArg(args)
+	t, id, err := projectAgentRunTarget(cmd, args)
 	if err != nil {
 		return err
 	}
-	t, err := resolveProjectAgentTarget(cmd)
-	if err != nil {
+	if err := readProjectAgentRun(cmd.Context(), t, id, nil); err != nil {
 		return err
-	}
-	if err := t.client.ProjectConfigRequest(cmd.Context(), http.MethodGet, t.runPath(id), nil, nil, nil); err != nil {
-		return fmt.Errorf("read run %s: %w", id, err)
 	}
 	base, err := auth.WebBaseURL()
 	if err != nil {
@@ -64,6 +51,8 @@ func openProjectAgentRunInWeb(cmd *cobra.Command, args []string) error {
 
 // projectAgentRunWebURL is a run's page in the web app: the project's agent
 // runs page, <web-origin>/<host>/<project>/-/agents/runs, selecting the run.
+// It is the link the web app's own AgentOutputLink builds for a run; the page
+// keeps runId only when it is an uppercase ULID (see projectAgentRunArg).
 func projectAgentRunWebURL(base, host, project, runID string) string {
 	return strings.TrimRight(base, "/") + "/" + url.PathEscape(host) + "/" + url.PathEscape(project) +
 		"/-/agents/runs?" + url.Values{"runId": {runID}}.Encode()
