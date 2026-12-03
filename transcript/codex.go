@@ -88,10 +88,11 @@ type codexCall struct {
 	usage *CallUsage
 }
 
-// codexEntry is one output line: a user line, or an assistant call rendered
-// once the whole transcript has been read so late tool outputs can land.
+// codexEntry is one output line: a user or anchor line, or an assistant call
+// rendered once the whole transcript has been read so late tool outputs can
+// land.
 type codexEntry struct {
-	user transcriptLine
+	line transcriptLine
 	call *codexCall
 }
 
@@ -263,6 +264,17 @@ func (c *codexConverter) responseItem(cl codexLine) {
 		return
 	}
 	switch {
+	case p.Type == transcriptTypeMessage && p.Role == codexRoleDeveloper:
+		// An anchor comes right after the user message, before the call it
+		// starts opens, so it leaves the open call as it is.
+		if a, id, ok := codexTurnAnchor(cl.Payload); ok {
+			line := c.base
+			line.Type = TypeAnchor
+			line.TS = codexTSJSON(cl.ts())
+			line.ID = id
+			line.Content = anchorContent(a)
+			c.entries = append(c.entries, codexEntry{line: line})
+		}
 	case p.Type == transcriptTypeMessage && p.Role == TypeUser:
 		c.user(cl.ts(), codexUserText(p.Content))
 	case p.Type == transcriptTypeMessage && p.Role == TypeAssistant:
@@ -310,7 +322,7 @@ func (c *codexConverter) user(ts, text string) {
 	line.TS = codexTSJSON(ts)
 	line.Content = contentJSON
 	c.open = nil
-	c.entries = append(c.entries, codexEntry{user: line})
+	c.entries = append(c.entries, codexEntry{line: line})
 }
 
 // renderEntries renders each entry to its output line, or to nothing for an
@@ -319,7 +331,7 @@ func (c *codexConverter) renderEntries() [][]byte {
 	out := make([][]byte, len(c.entries))
 	for i, e := range c.entries {
 		if e.call == nil {
-			appendLine(&out[i], e.user)
+			appendLine(&out[i], e.line)
 			continue
 		}
 		call := e.call
@@ -415,6 +427,39 @@ func isCodexTokenCountLine(cl codexLine) bool {
 		Type string `json:"type"`
 	}
 	return json.Unmarshal(cl.Payload, &p) == nil && p.Type == "token_count"
+}
+
+// codexRoleDeveloper is the role of the messages Codex adds to the model's
+// context itself, among them the context a hook returned.
+const codexRoleDeveloper = "developer"
+
+// codexTurnAnchor reads the turn anchor from a response_item payload: a
+// developer message, the form in which Codex stores the context a hook added,
+// with an input_text part that starts with an anchor; the first such part
+// wins, as with Claude Code's content strings. It also returns the message's
+// ID, empty when it has none.
+func codexTurnAnchor(payload json.RawMessage) (TurnAnchor, string, bool) {
+	var p struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		ID      string `json:"id"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(payload, &p) != nil || p.Type != transcriptTypeMessage || p.Role != codexRoleDeveloper {
+		return TurnAnchor{}, "", false
+	}
+	for _, part := range p.Content {
+		if part.Type != "input_text" {
+			continue
+		}
+		if a, ok := ParseTurnAnchor(part.Text); ok {
+			return a, p.ID, true
+		}
+	}
+	return TurnAnchor{}, "", false
 }
 
 // codexUserText extracts the actual user prompt text from a Codex user message,

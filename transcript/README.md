@@ -19,7 +19,7 @@ One JSON object per line, each line terminated by `\n`.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `v` | int | yes | Always `1`. |
-| `type` | string | yes | `user` or `assistant`. |
+| `type` | string | yes | `user` or `assistant`, or `anchor` for a turn anchor line (see Turn anchors). Readers skip types they do not know. |
 | `agent` | string | no | The CLI agent registry name (`claude-code`, `codex`, `copilot-cli`, `cursor`, `factoryai-droid`, `opencode`, `pi`, `antigravity`); otherwise the agent type string, e.g. for external agents. An open set. |
 | `cli_version` | string | no | Version of the producer that wrote the line. The name is historical. |
 | `ts` | string | no | Source timestamp where available, normally RFC 3339. May be omitted or empty when the native transcript has no timestamp. The generic JSONL converter copies source timestamps verbatim, so a non-string value can occur; readers ignore it. |
@@ -109,6 +109,8 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   that redaction of the command did not match: redact a line that has a
   `session_intent` block again before storing it. The latest block in a transcript is the session's current
   intent; `SessionIntents` lists them in order.
+- Anchor: `{"type": "anchor", "session": string, "turn": string}`, the one
+  block of an anchor line (see Turn anchors).
 - Any other block type is passed through verbatim. Thinking blocks are dropped
   by the converters.
 
@@ -149,6 +151,30 @@ was running (shown failed), a fallback time, and the turn's working
 directory (`TurnCWD`, shown on a file change's result as the stored line
 shows its `turn_context` cwd). Usage is not part of it:
 a stream attaches each call's usage itself, as an `OpUsage` record.
+
+### Turn anchors
+
+An anchor line marks where a turn starts in the agent's own session log and names it:
+
+```json
+{"v":1,"agent":"claude-code","cli_version":"0.13.6","type":"anchor","ts":"2026-11-29T10:00:00Z","id":"<native id>","content":[{"type":"anchor","session":"claude-code:<agent session id>","turn":"a1b2c3d4e5f6"}]}
+```
+
+`session` is `<agent name>:<agent session ID>` (the CLI keys session state by the agent session ID alone), and `turn` is the turn ID the CLI generated for the turn, the value checkpoint metadata records as `turn_id`. Both are made only of ASCII letters, digits, `.`, `_` and `-` (with the one `:` in `session`), and each value (agent name, agent session ID, turn ID) is 1 to 128 characters long (`MaxTurnAnchorTokenLen`); anything longer is neither written nor read. An anchor line has no model or token fields. `id` is the ID the agent gave the entry that held the anchor, when it has one; `ts` is that entry's timestamp.
+
+At the start of every turn the CLI injects the anchor text into the agent's context as the first line of the text it injects (`FormatTurnAnchor` writes it, `ParseTurnAnchor` reads it):
+
+```
+<entire-anchor v="1" session="claude-code:<agent session id>" turn="a1b2c3d4e5f6"/>
+```
+
+The agent stores that context in its session log right after the turn's user message, and converting the log turns it into an anchor line at the same place, so an anchor line normally follows the user line of the turn it names. That is not guaranteed: an anchor can follow an assistant fragment, and a slice that starts at `StartLine` can begin with one. Readers tie an anchor to its turn by `turn`, never by position. Only context that starts with the anchor counts: an anchor anywhere else (a prompt, a file, another hook's output, a later line) is not one. The converters read it from:
+
+- Claude Code: an `attachment` entry of type `hook_additional_context`, from any of its content strings. `id` is the entry's `uuid`. Claude Code only; Cursor and Droid lines are never read for anchors.
+- Codex: a `response_item` message with role `developer`, from any of its `input_text` parts, on both the item path and the `response_item` path. `id` is the message's `id`. App-server notifications (`CodexNotificationRecords`) carry none: the context is not an item.
+- Pi: a `custom_message` entry of custom type `entire-context`. `id` is the entry's `id`. It is kept or dropped with the active branch, like a message, but it never decides the branch: on the live path it is sent once a message below it joins the branch, normally the turn's first assistant message.
+
+`Line.Anchor` returns an anchor line's `TurnAnchor`. Readers that do not know anchor lines skip them as an unknown `type`.
 
 ### Evolution rules
 
@@ -333,16 +359,17 @@ One JSON object per record. An omitted field and a zero-length one mean the same
 
 | Field | Type | Ops | Notes |
 | --- | --- | --- | --- |
-| `op` | string | all | `message`, `append`, `result`, `usage` or `drop`. |
+| `op` | string | all | `message`, `append`, `result`, `usage`, `drop` or `anchor`. |
 | `id` | string | all | The fold key: unique and stable within a session. Required. |
-| `sourceId` | string | `message` | The agent's own message ID, printed as the line's `id`. Differs from `id` when the agent reuses an ID for a later, separate message. |
+| `sourceId` | string | `message`, `anchor` | The agent's own message ID, printed as the line's `id`. Differs from `id` when the agent reuses an ID for a later, separate message. |
 | `role` | string | `message` | `user` or `assistant`; becomes the line's `type`. Required on `message`. |
-| `ts` | any JSON | `message`, `append` | Copied to the line's `ts` verbatim. An `append` without `ts` clears the timestamp. |
+| `ts` | any JSON | `message`, `append`, `anchor` | Copied to the line's `ts` verbatim. An `append` without `ts` clears the timestamp. |
 | `content` | any JSON | `message`, `append` | Normally an array of blocks. `message` replaces the content; `append` adds the blocks of an array and ignores anything else. Appending to content that is not an array discards that content, since it has no blocks. |
 | `toolUseId` | string | `result` | The `tool_use` block to target, searching from the end. Empty targets the last `tool_use` block. |
 | `result` | object | `result` | The tool result object described under Blocks. Required on `result`. |
 | `usage` | object | `message`, `append`, `usage` | Optional per-call snapshot (`model`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `cacheWrite5mTokens`, `cacheWrite1hTokens`, `reasoningTokens`). When present it replaces the message's whole snapshot, and the line's usage fields come from it instead of `inputTokens`/`outputTokens`. |
 | `inputTokens`, `outputTokens` | int | `message`, `append`, `usage` | A non-zero value replaces the previous one; agents report cumulative usage. |
+| `anchor` | object | `anchor` | The turn anchor, `{"session": string, "turn": string}` (see Turn anchors). Required, with both values in the anchor's character set and length limit. |
 
 What each op does to the message `id` names:
 
@@ -351,10 +378,11 @@ What each op does to the message `id` names:
 - `result` sets the result of one `tool_use` block. Nothing changes when the content is not an array, when one of its blocks is not an object, or when no block matches.
 - `usage` updates token counts and, when it carries `usage`, the per-call snapshot.
 - `drop` hides the message.
+- `anchor` creates a turn anchor, or restates one: source ID, timestamp and anchor are replaced, and a dropped anchor is restored. It folds to an anchor line. `drop` hides an anchor and `message` turns it into a message; `append`, `result` and `usage` leave it as it is. An `anchor` on the ID of a user or assistant message, from this batch or an earlier one, is rejected: agents store the anchor in an entry of its own.
 
-Every op except `message` must target a message created earlier, in this batch or a previous one.
+Every op except `message` and `anchor` must target a message created earlier, in this batch or a previous one.
 
-Compatibility: new optional fields may be added, and readers ignore fields they do not know. A new op is a breaking change: `Apply` rejects a batch containing an op it does not know.
+Compatibility: new optional fields may be added, and readers ignore fields they do not know. `Apply` rejects a batch containing an op it does not know, so a new op reaches a consumer only once that consumer folds with a `Folder` that knows it, or keeps unknown records out of its fold. `anchor` is such an op, added after the others. The minimum consumer that accepts it is entire-api with change 1054 (trail 4614): its live ingest stores records with an op or role it does not know verbatim and leaves them out of its fold. Producers send `anchor` records only to consumers at or past that point.
 
 ### Incremental folding
 
