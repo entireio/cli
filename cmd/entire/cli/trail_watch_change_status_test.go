@@ -120,8 +120,8 @@ func TestWatchFollowKeepsGoingAfterMerge(t *testing.T) {
 func TestWatchStopLineNamesTheOutcome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ to, want string }{
-		{"merged", "● trail #7 (gh/o/r, id trl_1) merged, watch stopped. Pass --follow to keep watching.\n"},
-		{"closed", "● trail #7 (gh/o/r, id trl_1) closed without merging, watch stopped. Pass --follow to keep watching.\n"},
+		{"merged", "● r/7 merged, watch stopped. Pass --follow to keep watching.\n"},
+		{"closed", "● r/7 closed without merging, watch stopped. Pass --follow to keep watching.\n"},
 	} {
 		t.Run(tc.to, func(t *testing.T) {
 			t.Parallel()
@@ -138,7 +138,7 @@ func TestWatchStopLineNamesTheOutcome(t *testing.T) {
 			cmd.SetOut(&out)
 			cmd.SetErr(&errOut)
 
-			err := runTrailWatchResolved(cmd, client, "trl_1", "trail #7 (gh/o/r, id trl_1)", trailWatchOptions{})
+			err := runTrailWatchResolved(cmd, client, trailWatchSubject{TrailID: "trl_1", Description: "trail #7 (gh/o/r, id trl_1)", StopLabel: "r/7"}, trailWatchOptions{})
 			require.NoError(t, err)
 			require.Contains(t, errOut.String(), tc.want)
 		})
@@ -184,9 +184,49 @@ func TestWatchStopsOnMergeAfterReconnect(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
 
-	require.NoError(t, runTrailWatchResolved(cmd, client, "trl_1", "trail #7", trailWatchOptions{}))
+	require.NoError(t, runTrailWatchResolved(cmd, client, trailWatchSubject{TrailID: "trl_1", Description: "trail #7", StopLabel: "trail #7"}, trailWatchOptions{}))
 	require.Equal(t, 2, requests, "the replayed close was reopened, so watch reconnects")
 	require.Equal(t, []string{"", "2"}, lastEventIDs)
 	require.True(t, strings.HasSuffix(out.String(), "change merged (open → merged, head 3f9c2a1b)\n"), "got %q", out.String())
 	require.Contains(t, errOut.String(), "● trail #7 merged, watch stopped.")
+}
+
+func TestWatchStopsForChangeThatFinishedBeforeStatusEvents(t *testing.T) {
+	t.Parallel()
+	reason, out := streamFramesTracking(t, []string{
+		readyFrame(2),
+		gateFrame(1),
+		gateFrame(2),
+		reconnectFrame,
+	}, &changeStatusTracker{status: changeStatusMerged})
+	require.Equal(t, streamCloseFinished, reason)
+	require.Equal(t, 2, strings.Count(out, "gate.updated"), "the replay prints before watch stops")
+}
+
+func TestWatchKnownCloseIsOverriddenByReplayedReopen(t *testing.T) {
+	t.Parallel()
+	reason, _ := streamFramesTracking(t, []string{
+		readyFrame(1),
+		statusFrame(1, "closed", "open"),
+		reconnectFrame,
+	}, &changeStatusTracker{status: changeStatusClosed})
+	require.Equal(t, streamCloseReconnect, reason)
+}
+
+func TestTrailWatchSubjectFor(t *testing.T) {
+	t.Parallel()
+	merged := time.Now()
+	change := trailWatchSubjectFor(trailReviewTarget{
+		Host: "gh", Owner: "entireio", Repo: "cli",
+		Trail: api.TrailResource{ID: "trl_c", Number: 1909, Branch: "b", MergedAt: &merged, Parent: &api.TrailParentReference{ID: "trl_p", Number: 3034}},
+	})
+	require.Equal(t, "cli/1909", change.StopLabel)
+	require.Equal(t, changeStatusMerged, change.KnownStatus)
+
+	plain := trailWatchSubjectFor(trailReviewTarget{
+		Host: "gh", Owner: "entireio", Repo: "cli",
+		Trail: api.TrailResource{ID: "trl_x", Number: 12, Status: "open"},
+	})
+	require.Equal(t, plain.Description, plain.StopLabel)
+	require.Empty(t, plain.KnownStatus)
 }

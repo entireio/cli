@@ -108,7 +108,42 @@ func runTrailReviewWatch(cmd *cobra.Command, mode *trailMode, selector string, o
 	if err != nil {
 		return err
 	}
-	return runTrailWatchResolved(cmd, client, target.Trail.ID, trailWatchTargetDescription(target), opts)
+	return runTrailWatchResolved(cmd, client, trailWatchSubjectFor(target), opts)
+}
+
+// trailWatchSubject is what watch streams and how it names it.
+type trailWatchSubject struct {
+	TrailID     string
+	Description string
+	// StopLabel names the Change in the stop line, e.g. "cli/1909".
+	StopLabel string
+	// KnownStatus is merged or closed if the Change finished before watch started.
+	KnownStatus string
+}
+
+func trailWatchSubjectFor(target trailReviewTarget) trailWatchSubject {
+	description := trailWatchTargetDescription(target)
+	stopLabel := description
+	if target.Trail.Parent != nil && target.Trail.Number > 0 {
+		stopLabel = fmt.Sprintf("%s/%d", target.Repo, target.Trail.Number)
+	}
+	return trailWatchSubject{
+		TrailID:     target.Trail.ID,
+		Description: description,
+		StopLabel:   stopLabel,
+		KnownStatus: finishedChangeStatus(target.Trail),
+	}
+}
+
+func finishedChangeStatus(work api.TrailResource) string {
+	switch {
+	case work.MergedAt != nil || work.Status == changeStatusMerged:
+		return changeStatusMerged
+	case work.Status == changeStatusClosed:
+		return changeStatusClosed
+	default:
+		return ""
+	}
 }
 
 // trailWatchTargetDescription labels the stream: the trail, plus the branch
@@ -122,19 +157,19 @@ func trailWatchTargetDescription(target trailReviewTarget) string {
 	return description
 }
 
-func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, description string, opts trailWatchOptions) error {
+func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, subject trailWatchSubject, opts trailWatchOptions) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	errW := cmd.ErrOrStderr()
-	streamPath := reviewEventsPath(trailID)
+	streamPath := reviewEventsPath(subject.TrailID)
 
-	fmt.Fprintf(errW, "Watching %s — Ctrl+C to stop\n", description)
+	fmt.Fprintf(errW, "Watching %s — Ctrl+C to stop\n", subject.Description)
 
 	backoff := reconnectBackoffInitial
 	lastEventID := ""
 	var status *changeStatusTracker
 	if !opts.Follow {
-		status = &changeStatusTracker{}
+		status = &changeStatusTracker{status: subject.KnownStatus}
 	}
 
 	for {
@@ -149,7 +184,7 @@ func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, desc
 		}
 
 		if closeReason == streamCloseFinished {
-			fmt.Fprintf(errW, "● %s %s, watch stopped. Pass --follow to keep watching.\n", description, status.finishedPhrase())
+			fmt.Fprintf(errW, "● %s %s, watch stopped. Pass --follow to keep watching.\n", subject.StopLabel, status.finishedPhrase())
 			return nil
 		}
 
