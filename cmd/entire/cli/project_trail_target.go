@@ -19,8 +19,8 @@ import (
 )
 
 type projectTrailCoreClient interface {
+	projectGetter
 	ResolveProject(ctx context.Context, params coreapi.ResolveProjectParams) (*coreapi.ResolveProjectOutputBody, error)
-	GetProject(ctx context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error)
 	ListClusters(ctx context.Context) (*coreapi.ListClustersOutputBody, error)
 }
 
@@ -75,16 +75,11 @@ func parseTrailProjectFlag(cmd *cobra.Command, ref string) (string, string, erro
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), requiredCellResolveTimeout)
 	defer cancel()
-	p, err := core.GetProject(ctx, coreapi.GetProjectParams{ProjectId: strings.ToUpper(ref)})
-	switch {
-	case isCoreNotFound(err):
-		return "", "", &namedRefNotFoundError{message: fmt.Sprintf("project %s does not exist or is not visible to your login", ref)}
-	case coreapi.APIErrorStatus(err) == http.StatusForbidden:
-		return "", "", fmt.Errorf("your login does not have access to project %s", ref)
-	case err != nil:
-		return "", "", fmt.Errorf("get project: %w", err)
+	p, err := resolveProjectByID(ctx, core, strings.ToUpper(ref), "project "+ref)
+	if err != nil {
+		return "", "", err
 	}
-	host, project, err := parseTrailProjectRef(projectRef(*p))
+	host, project, err := parseTrailProjectRef(projectRef(p))
 	if err != nil || !looksLikeULID(p.ID) {
 		return "", "", fmt.Errorf("project %s has no et/ or gh/ reference to route by", ref)
 	}
@@ -152,15 +147,14 @@ func parseTrailProjectRef(ref string) (string, string, error) {
 // both references it could mean, because et/<x> and gh/<x> are different
 // projects and guessing could put a trail in someone else's.
 func bareProjectRefError(ref string) error {
-	const where = "the REF column of 'entire project list'"
 	if isMirrorProjectName(ref) {
-		return fmt.Errorf("invalid project %q: that is a GitHub owner's project's internal name; use gh/<owner> (%s)", ref, where)
+		return fmt.Errorf("invalid project %q: that is a GitHub owner's project's internal name; use gh/<owner> (%s)", ref, projectRefsWhere)
 	}
-	if _, _, err := parseTrailProjectRef(nativeCloneForge + "/" + ref); err != nil {
+	if !validBareProjectName(ref) {
 		return invalidProjectRefError(ref)
 	}
 	return fmt.Errorf("invalid project %q: use %s/%s for the Entire project named %s, or %s/%s for the GitHub owner %s (%s)",
-		ref, nativeCloneForge, ref, ref, mirrorCloneForge, ref, ref, where)
+		ref, nativeCloneForge, ref, ref, mirrorCloneForge, ref, ref, projectRefsWhere)
 }
 
 // projectTrailCellTarget never falls back to a repo or jurisdiction-default

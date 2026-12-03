@@ -86,10 +86,7 @@ func TestControlPlaneDelete_Wiring(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/"+testDeleteULID {
 			return false
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := printJSON(w, &coreapi.Project{ID: testDeleteULID, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg}); err != nil {
-			t.Errorf("encode: %v", err)
-		}
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: testDeleteULID, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg})
 		return true
 	}
 
@@ -110,6 +107,9 @@ func TestControlPlaneDelete_Wiring(t *testing.T) {
 			require.Equal(t, http.MethodDelete, gotMethod)
 			require.Equal(t, tc.wantPath, gotPath)
 			require.Contains(t, out, "✓ Deleted "+tc.noun+" "+tc.wantLabel)
+			if tc.wantLabel != testDeleteULID {
+				require.NotContains(t, out, testDeleteULID, "a project is named by reference, not its ID")
+			}
 			require.Empty(t, errOut, "no explicit ErrOrStderr writes expected")
 		})
 

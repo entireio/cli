@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,9 +58,7 @@ func projectByNameHandler(t *testing.T, gotName *string) http.HandlerFunc {
 			return
 		}
 		*gotName = r.URL.Query().Get("name")
-		if err := printJSON(w, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{ID: ulidProjectWidgets, Name: *gotName, OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})}); err != nil {
-			t.Errorf("encode: %v", err)
-		}
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{ID: ulidProjectWidgets, Name: *gotName, OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})})
 	}
 }
 
@@ -108,9 +105,7 @@ func mirrorResolverHandler(t *testing.T, ref coreapi.ProjectReference) http.Hand
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		if err := printJSON(w, &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: ref}); err != nil {
-			t.Errorf("encode: %v", err)
-		}
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: ref})
 	}
 }
 
@@ -139,9 +134,7 @@ func TestResolveProjectRef_MirrorErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c, _ := resolveTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(tt.status)
-				_, _ = fmt.Fprintf(w, `{"status":%d}`, tt.status)
+				writeCoreProblem(t, w, tt.status, "refused")
 			})
 			_, err := resolveProjectRef(context.Background(), c, "gh/acme")
 			require.EqualError(t, err, tt.wantErr)
@@ -241,7 +234,6 @@ func TestParseSAPath_ProjectReference(t *testing.T) {
 func mirrorProjectServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodGet {
 			// Only lookups: a refusal must stop before any write.
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -266,9 +258,7 @@ func mirrorProjectServer(t *testing.T) *httptest.Server {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		if err := printJSON(w, body); err != nil {
-			t.Errorf("encode: %v", err)
-		}
+		writeJSONResponse(t, w, http.StatusOK, body)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -337,35 +327,6 @@ func TestProjectList_NameTakesReference(t *testing.T) {
 }
 
 // Not parallel: runCoreCmd swaps the package-level core client.
-// A project ID is looked up for delete, so its success line names the
-// project by reference rather than echoing the ID.
-func TestProjectDelete_ByIDNamesTheReference(t *testing.T) {
-	native := coreapi.Project{ID: ulidProjectWidgets, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us"}
-	var deleted bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/projects/" + ulidProjectWidgets:
-			if err := printJSON(w, &native); err != nil {
-				t.Errorf("encode: %v", err)
-			}
-		case "DELETE /api/v1/projects/" + ulidProjectWidgets:
-			deleted = true
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	out, errOut, err := runCoreCmd(t, newProjectCmd, srv.URL, "delete", ulidProjectWidgets, "--force")
-	require.NoError(t, err)
-	assert.True(t, deleted)
-	assert.Contains(t, out+errOut, "et/widgets")
-	assertNoInternalIDs(t, out+errOut)
-}
-
-// Not parallel: runCoreCmd swaps the package-level core client.
 // project list shows each project by its reference: lowercased et/<name> for
 // an Entire project, gh/<owner> for a GitHub owner's, and "-" where Core named
 // no owner, never the internal name or an ID. --json keeps the record whole
@@ -379,10 +340,7 @@ func TestProjectList_References(t *testing.T) {
 		ownerless,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if err := printJSON(w, &coreapi.ListProjectsOutputBody{Projects: projects}); err != nil {
-			t.Errorf("encode: %v", err)
-		}
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Projects: projects})
 	}))
 	t.Cleanup(srv.Close)
 

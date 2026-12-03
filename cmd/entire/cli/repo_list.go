@@ -8,13 +8,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// repoListPaging is `repo list`'s walk and page flags.
-type repoListPaging struct {
-	limit, pageSize int
-	pageToken       string
-	all, noPager    bool
-}
-
 const repoListProjectEmpty = "No repositories found in this project."
 
 // repoListProject is one `repo list --project` run: the project as resolved
@@ -32,7 +25,7 @@ type repoListProject struct {
 // through the project's own repo listing, which the server pages, so
 // --project gh/<owner> pages like an Entire project rather than filtering
 // the whole repo directory.
-func runRepoListProject(cmd *cobra.Command, projectRef string, o repoListPaging) error {
+func runRepoListProject(cmd *cobra.Command, projectRef string, o repoMirrorListOpts) error {
 	// The row func is built here, where the real writer decides color.
 	l := &repoListProject{ref: projectRef}
 	st := newStatusStyles(cmd.OutOrStdout())
@@ -77,7 +70,7 @@ func (l *repoListProject) fetch(ctx context.Context, c *coreapi.Client, cursor s
 }
 
 // page is the single-page cursor passthrough (--page-size/--page-token).
-func (l *repoListProject) page(ctx context.Context, cmd *cobra.Command, c *coreapi.Client, o repoListPaging) error {
+func (l *repoListProject) page(ctx context.Context, cmd *cobra.Command, c *coreapi.Client, o repoMirrorListOpts) error {
 	if err := l.resolve(ctx, c); err != nil {
 		return err
 	}
@@ -98,7 +91,7 @@ func (l *repoListProject) page(ctx context.Context, cmd *cobra.Command, c *corea
 // walk is the default bounded cursor walk. Rows render in server order with
 // no local filters or sort, so --limit bounds the fetch directly; without it
 // the default budget bounds the walk instead.
-func (l *repoListProject) walk(ctx context.Context, cmd *cobra.Command, c *coreapi.Client, o repoListPaging) ([]coreapi.Repo, error) {
+func (l *repoListProject) walk(ctx context.Context, cmd *cobra.Command, c *coreapi.Client, o repoMirrorListOpts) ([]coreapi.Repo, error) {
 	if err := l.resolve(ctx, c); err != nil {
 		return nil, err
 	}

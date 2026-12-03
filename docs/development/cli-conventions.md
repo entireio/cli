@@ -707,31 +707,19 @@ always runnable in every build.
   case-insensitively before any request, a ULID against the resolved repo's
   owning project at the cost of one `GetRepo`.
   Every project input (positional, `--project`, or the project half of a
-  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`,
-  the forms trail commands take (`parseControlPlaneProject`). `et/<name>` is
-  always a name, even one shaped like a ULID; `gh/<owner>` resolves through
-  Core's project resolver to the owner's mirror project. Control-plane
-  commands still accept a bare name or a project ULID from older scripts,
-  silently and unadvertised; a bare name that misses offers `gh/<name>`
-  (`bareProjectMissError`). Trail and agent `--project` refuse a bare name
-  (`bareProjectRefError`) but take a project ULID (`parseTrailProjectFlag`):
-  it is looked up once for the reference that routes the request, and pinned,
-  so every later resolution (Core's resolver, a parent reference, a
-  repository's owning project, a saved worker connection) must answer with
-  that ID or the command stops (`checkTrailProjectPin`). Three places refuse a GitHub owner's project:
-  repo-scoped `--project gh/` (a mirror repo has no name route, and reading
-  `gh/acme` as a name would resolve `/et/acme/<repo>`); `project delete` in
-  any form, a ULID looked up first (`resolveProjectRefNamed`), since Entire
-  manages mirror projects; and `repo create` by reference or name (a ULID is
-  left to Core, which refuses it). Other writes on a mirror project are left
-  to Core. Error text quotes `--project` as typed.
-  Project IDs are internal and are not shown to people: tables show REF
-  (`projectRef`) and the owner's name, help and errors name only the two
-  reference forms, and success messages name the project by reference
-  (`resolvedRef.Ref`). A mirror project's server name (`gh:mirrors:<owner
-  ID>`) dashes in NAME. `--json` keeps the server's record whole, as
-  everywhere, and adds the reference: `ref` on a project, `projectRef` on a
-  repo from `repo list --project` or `repo create`.
+  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`.
+  `et/<name>` is always a name, even one shaped like a ULID; `gh/<owner>`
+  resolves through Core's project resolver. Control-plane commands also take
+  a bare name or project ULID, unadvertised; a bare name that misses offers
+  `gh/<name>`. Trail and agent `--project` refuse a bare name but take a
+  project ULID, pinned: every later resolution of the project must return
+  that ID or the command stops before reading or writing. A GitHub owner's
+  project is refused by repo-scoped `--project`, by `project delete` in any
+  form, and by `repo create` (a ULID is left to Core, which refuses it);
+  other writes are left to Core. Project IDs are not shown to people: tables
+  show REF and the owner's name, messages name the reference, and `--json`
+  keeps the server's record whole and adds `ref` (project) or `projectRef`
+  (repo).
   Native names are validated client-side against the server's own rules
   (`nativeProjectRe`/`nativeRepoRe`, mirroring `normalizeName` in entiredb
   `core/resource/project_name.go`); those bounds are server parity only and buy

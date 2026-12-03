@@ -65,8 +65,8 @@ Selectors are project-local numbers or trail ULIDs, or `<repo>/<number>` for one
   Server pagination tokens pass through unchanged. A numeric selector is one
   `GET /{host}/{project}/trails/{number}` (the detail route accepts a
   project-local number); later requests use the returned ULID. JSON preserves counts, groups, jurisdiction, and capabilities.
-- `--project` takes `gh/<owner>` or `et/<project>` only; see the project
-  input contract in [CLI conventions](../development/cli-conventions.md).
+- `--project` follows the project input contract in
+  [CLI conventions](../development/cli-conventions.md).
 - Explicit selectors normally resolve through Core `/project-resolver/{forge_prefix}/{project}`.
   Creation and `link` instead use the destination repository's placement and
   ownership, so repo-only writers need no project inspection. Branch discovery

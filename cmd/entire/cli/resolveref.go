@@ -53,8 +53,8 @@ const (
 // callers resolve a native /et/<project>/<repo> identity with the same client
 // they use to locate its home cell.
 type projectRefClient interface {
+	projectGetter
 	ListProjects(ctx context.Context, params coreapi.ListProjectsParams) (*coreapi.ListProjectsOutputBody, error)
-	GetProject(ctx context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error)
 	ResolveProject(ctx context.Context, params coreapi.ResolveProjectParams) (*coreapi.ResolveProjectOutputBody, error)
 }
 
@@ -303,8 +303,17 @@ func parseControlPlaneProject(ref string) (controlPlaneProject, error) {
 	return controlPlaneProject{raw: ref, value: value, forge: forge}, nil
 }
 
+// projectRefsWhere is where a user finds every project's reference.
+const projectRefsWhere = "the REF column of 'entire project list'"
+
 func invalidProjectRefError(ref string) error {
-	return fmt.Errorf("invalid project %q: use %s/<name> or %s/<owner> (the REF column of 'entire project list')", ref, nativeCloneForge, mirrorCloneForge)
+	return fmt.Errorf("invalid project %q: use %s/<name> or %s/<owner> (%s)", ref, nativeCloneForge, mirrorCloneForge, projectRefsWhere)
+}
+
+// validBareProjectName reports whether name is a valid et/ or gh/ value.
+func validBareProjectName(name string) bool {
+	_, _, err := parseTrailProjectRef(nativeCloneForge + "/" + name)
+	return err == nil
 }
 
 // resolveProjectRefResolved resolves a project reference to its ULID, with
@@ -367,7 +376,8 @@ func resolveParsedProject(ctx context.Context, c projectRefClient, p controlPlan
 	case p.isMirror():
 		return resolveMirrorProject(ctx, c, p)
 	case p.isID():
-		return resolveProjectByID(ctx, c, p.value)
+		// The ID is not echoed: some callers resolve IDs the user never typed.
+		return resolveProjectByID(ctx, c, p.value, "that project")
 	}
 	project, err := resolveProjectByName(ctx, c, p.value)
 	if p.forge == "" && errors.Is(err, errNamedRefNotFound) {
@@ -379,12 +389,12 @@ func resolveParsedProject(ctx context.Context, c projectRefClient, p controlPlan
 // bareProjectMissError is a bare name that names no Entire project: it may be
 // a GitHub owner, which is gh/<owner>, so both references are offered.
 func bareProjectMissError(name string) error {
-	if _, _, err := parseTrailProjectRef(mirrorCloneForge + "/" + name); err != nil {
+	if !validBareProjectName(name) {
 		return noProjectNamedErr(name)
 	}
 	return &namedRefNotFoundError{message: fmt.Sprintf(
-		"no Entire project named %q; for the GitHub owner %s use %s/%s (the REF column of 'entire project list' shows every reference)",
-		name, name, mirrorCloneForge, name)}
+		"no Entire project named %q; for the GitHub owner %s use %s/%s (%s shows every reference)",
+		name, name, mirrorCloneForge, name, projectRefsWhere)}
 }
 
 // projectResolved names a project the server returned.
@@ -392,16 +402,22 @@ func projectResolved(p coreapi.Project) resolvedRef {
 	return resolvedRef{ID: p.ID, Name: p.Name, Ref: projectRef(p), Mirror: isMirrorProjectName(p.Name)}
 }
 
-func resolveProjectByID(ctx context.Context, c projectRefClient, id string) (coreapi.Project, error) {
+// projectGetter is the one lookup resolveProjectByID needs, which the
+// control-plane and trail core clients both have.
+type projectGetter interface {
+	GetProject(ctx context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error)
+}
+
+// resolveProjectByID reads a project by ID; label names it in errors.
+func resolveProjectByID(ctx context.Context, c projectGetter, id, label string) (coreapi.Project, error) {
 	project, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: id})
 	switch {
 	case err == nil:
 		return *project, nil
 	case isCoreNotFound(err):
-		// The ID is not echoed: callers resolve IDs the user never typed.
-		return coreapi.Project{}, &namedRefNotFoundError{message: "that project does not exist or is not visible to your login"}
+		return coreapi.Project{}, &namedRefNotFoundError{message: label + " does not exist or is not visible to your login"}
 	case coreapi.APIErrorStatus(err) == http.StatusForbidden:
-		return coreapi.Project{}, errors.New("your login does not have access to that project")
+		return coreapi.Project{}, errors.New("your login does not have access to " + label)
 	}
 	return coreapi.Project{}, fmt.Errorf("get project: %w", err)
 }

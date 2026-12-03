@@ -77,15 +77,7 @@ func projectWireJSON(v any, p coreapi.Project) (map[string]json.RawMessage, erro
 }
 
 func projectListJSON(projects []coreapi.Project) (any, error) {
-	out := make([]map[string]json.RawMessage, 0, len(projects))
-	for i := range projects {
-		obj, err := projectWireJSON(&projects[i], projects[i])
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, obj)
-	}
-	return out, nil
+	return mergeSynthesizedEach(projects, "ref", projectRef)
 }
 
 func newProjectCreateCmd() *cobra.Command {

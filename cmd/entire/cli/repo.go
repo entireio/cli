@@ -108,23 +108,10 @@ func repoRowStyled(st statusStyles, project *resolvedRef) func(coreapi.Repo) []s
 	}
 }
 
-// repoWireJSON is a repo's --json object, the wire object plus its owning
-// project's reference as projectRef. v is a pointer to a generated repo type,
-// whose marshaler wireObject uses.
-func repoWireJSON(v any, projectRef string) (map[string]json.RawMessage, error) {
-	return mergeSynthesizedField(v, "projectRef", func() string { return projectRef })
-}
-
+// repoListJSON is repos' --json: each wire object plus its owning project's
+// reference as projectRef.
 func repoListJSON(repos []coreapi.Repo, projectRef string) ([]map[string]json.RawMessage, error) {
-	out := make([]map[string]json.RawMessage, 0, len(repos))
-	for i := range repos {
-		obj, err := repoWireJSON(&repos[i], projectRef)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, obj)
-	}
-	return out, nil
+	return mergeSynthesizedEach(repos, "projectRef", func(coreapi.Repo) string { return projectRef })
 }
 
 // repoRemoteURL synthesizes the entire:// clone/remote URL for a repo from
@@ -162,18 +149,11 @@ func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 	if project, _, err := parseNativeCloneRef(ref); err == nil {
 		projectRef = nativeCloneForge + "/" + strings.ToLower(project)
 	}
-	obj, err := repoWireJSON(r, projectRef)
+	obj, err := mergeSynthesizedField(r, "projectRef", func() string { return projectRef })
 	if err != nil {
 		return nil, err
 	}
-	if remote := repoRemoteURL(*r); remote != "" {
-		if _, ok := obj["remote"]; !ok {
-			if err := putJSONField(obj, "remote", remote); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return obj, nil
+	return mergeSynthesizedField(obj, "remote", func() string { return repoRemoteURL(*r) })
 }
 
 // resolveRepoCreateProject resolves repo create's --project. A GitHub
@@ -409,17 +389,14 @@ func newRepoListCmd() *cobra.Command {
 			return validatePageSize(cmd, pageSize)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if project == "" {
-				// The repo directory already merges both forges; drop the
-				// onboarding candidates, which are not repositories yet.
-				return runRepoMirrorList(cmd, repoMirrorListOpts{
-					filters: repoDirLocalFilters{mirroredOnly: true},
-					forge:   forgeFilterAll,
-					limit:   limit, pageSize: pageSize, pageToken: pageToken,
-					noPager: noPager, all: all, repoList: true,
-				})
+			o := repoMirrorListOpts{limit: limit, pageSize: pageSize, pageToken: pageToken, noPager: noPager, all: all}
+			if project != "" {
+				return runRepoListProject(cmd, project, o)
 			}
-			return runRepoListProject(cmd, project, repoListPaging{limit: limit, pageSize: pageSize, pageToken: pageToken, all: all, noPager: noPager})
+			// The repo directory already merges both forges; drop the
+			// onboarding candidates, which are not repositories yet.
+			o.filters, o.forge, o.repoList = repoDirLocalFilters{mirroredOnly: true}, forgeFilterAll, true
+			return runRepoMirrorList(cmd, o)
 		},
 	}
 	cmd.Flags().StringVar(&project, projectFlagName, "", "Project to list: et/<name> or gh/<owner> (default: every repository you can see)")
