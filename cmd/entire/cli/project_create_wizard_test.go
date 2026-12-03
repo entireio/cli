@@ -328,10 +328,8 @@ func TestProjectCreate_CompleteFlagsJSON(t *testing.T) {
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Equal(t, "eu", got["region"])
-	// Project IDs are internal: the object names the project by reference.
+	// The server's record plus the reference commands take.
 	assert.Equal(t, "et/widgets", got["ref"])
-	assert.NotContains(t, got, "id")
-	assert.NotContains(t, got, "ownerId")
 }
 
 // Without a terminal a missing name or owner is refused before any request.

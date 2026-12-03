@@ -189,9 +189,7 @@ func runCoreList[T any](cmd *cobra.Command, empty string, headers []string, row 
 // the very string the server sent under another name, printing both says one
 // value twice (see mirrorCollaboratorJSON, which renames `accountId` to the
 // `granteeId` its sibling listing uses). Dropping a value outright is not the
-// same thing, and is not allowed, with one exception: project IDs are
-// internal, so a project's id/ownerId/owningProjectId give way to its et/ or
-// gh/ reference (projectWireJSON, repoWireJSON).
+// same thing, and is not allowed.
 type listView[T any] struct {
 	table  func(items []T) (headers []string, row func(T) []string)
 	toJSON func(items []T) (any, error)

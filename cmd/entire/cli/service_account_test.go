@@ -159,6 +159,8 @@ func (f *saFakeCore) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONResponse(t, w, http.StatusOK, nativeResolution("acme/web", saTestRepoID))
+	case "GET /api/v1/projects/" + saTestProjectID:
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg})
 	case "GET " + saBase:
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListServiceAccountsOutputBody{ServiceAccounts: f.accounts})
 	case "POST " + saBase:
@@ -289,14 +291,15 @@ func TestSAListGetDelete(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "get", "acme/ci")
 		require.NoError(t, err)
-		require.Contains(t, out, saTestProjectID)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
+		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
 	})
 
 	t.Run("get by et/project/name", func(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "get", "et/acme/ci")
 		require.NoError(t, err)
-		require.Contains(t, out, saTestProjectID)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
 	})
 
 	t.Run("get misses an unknown name", func(t *testing.T) {

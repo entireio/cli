@@ -777,7 +777,7 @@ func TestRepoList_PageMode(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
 		require.Len(t, envelope.Items, 2)
 		require.Equal(t, "p2", envelope.NextPageToken)
-		require.NotContains(t, envelope.Items[0], "owningProjectId", "project IDs are internal")
+		require.Contains(t, envelope.Items[0], "owningProjectId", "--json keeps the server's record whole")
 	})
 
 	t.Run("page mode excludes the walk flags", func(t *testing.T) {

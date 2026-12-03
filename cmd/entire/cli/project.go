@@ -68,25 +68,11 @@ func projectRef(p coreapi.Project) string {
 	return strings.ToLower(ref)
 }
 
-// projectWireJSON is a project's --json object: the wire object with its
-// internal IDs (id, ownerId) replaced by ref, and, for a mirror project, its
-// internal name left out. v is a *coreapi.Project or *coreapi.CreatedProject.
+// projectWireJSON is a project's --json object: the wire object, which
+// --json keeps whole as everywhere, plus the project's ref. v is a
+// *coreapi.Project or *coreapi.CreatedProject.
 func projectWireJSON(v any, p coreapi.Project) (map[string]json.RawMessage, error) {
-	obj, err := wireObject(v)
-	if err != nil {
-		return nil, err
-	}
-	delete(obj, "id")
-	delete(obj, "ownerId")
-	if isMirrorProjectName(p.Name) {
-		delete(obj, "name")
-	}
-	if ref := projectRef(p); ref != "" {
-		if err := putJSONField(obj, "ref", ref); err != nil {
-			return nil, err
-		}
-	}
-	return obj, nil
+	return mergeSynthesizedField(v, "ref", func() string { return projectRef(p) })
 }
 
 func projectListJSON(projects []coreapi.Project) (any, error) {

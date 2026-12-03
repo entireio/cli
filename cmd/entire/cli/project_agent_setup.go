@@ -124,7 +124,7 @@ func setupProjectAgent(cmd *cobra.Command, c *coreapi.Client, t *projectAgentTar
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "No credentials were created. Next: entire service-account secret create %s\nThen set ENTIRE_TOKEN to the secret and run entire project agent serve --project %s.\n", sa.ID, t.label())
 	if jsonRequested(cmd) {
-		return printJSON(cmd.OutOrStdout(), map[string]string{"service_account_id": sa.ID, "environment_id": envID, "project": t.label()})
+		return printJSON(cmd.OutOrStdout(), map[string]string{"service_account_id": sa.ID, "environment_id": envID, "project_id": t.projectID})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Configured %s for %s.\n", sa.ID, t.label())
 	return nil

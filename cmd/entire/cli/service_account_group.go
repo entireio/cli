@@ -49,8 +49,23 @@ var (
 	saListColumns = []string{"ID", colHeaderName, colHeaderStatus}
 )
 
-func saRow(sa coreapi.ServiceAccount) []string {
-	return []string{sa.AccountId, sa.Name, orDash(sa.ProjectID.Or("")), sa.Status}
+// saRow renders a service account; project is its project's et/ or gh/
+// reference (project IDs are internal and not shown).
+func saRow(sa coreapi.ServiceAccount, project string) []string {
+	return []string{sa.AccountId, sa.Name, orDash(project), sa.Status}
+}
+
+// saProjectRef is the reference of the project with this ID, or "" when it
+// cannot be read: the table dashes rather than print the ID.
+func saProjectRef(ctx context.Context, c *coreapi.Client, projectID string) string {
+	if projectID == "" {
+		return ""
+	}
+	p, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: projectID})
+	if err != nil {
+		return ""
+	}
+	return projectRef(*p)
 }
 
 func saListRow(sa coreapi.ServiceAccountWithGrants) []string {

@@ -108,22 +108,11 @@ func repoRowStyled(st statusStyles, project *resolvedRef) func(coreapi.Repo) []s
 	}
 }
 
-// repoWireJSON is a repo's --json object with its owning project's ULID
-// (owningProjectId) replaced by the project's reference: project IDs are
-// internal. v is a pointer to a generated repo type, whose marshaler
-// wireObject uses.
+// repoWireJSON is a repo's --json object, the wire object plus its owning
+// project's reference as projectRef. v is a pointer to a generated repo type,
+// whose marshaler wireObject uses.
 func repoWireJSON(v any, projectRef string) (map[string]json.RawMessage, error) {
-	obj, err := wireObject(v)
-	if err != nil {
-		return nil, err
-	}
-	delete(obj, "owningProjectId")
-	if projectRef != "" {
-		if err := putJSONField(obj, "project", projectRef); err != nil {
-			return nil, err
-		}
-	}
-	return obj, nil
+	return mergeSynthesizedField(v, "projectRef", func() string { return projectRef })
 }
 
 func repoListJSON(repos []coreapi.Repo, projectRef string) ([]map[string]json.RawMessage, error) {
@@ -163,8 +152,8 @@ func repoRemoteURL(r coreapi.Repo) string {
 // is omitted when the clone coordinates aren't resolvable yet rather than
 // emitted half-formed.
 //
-// ref is the repo's /et/<project>/<repo> path when known: its project's et/
-// reference replaces owningProjectId, the project's internal ID.
+// ref is the repo's /et/<project>/<repo> path when known, from which the
+// project's et/ reference is added as projectRef.
 func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 	if r == nil {
 		return nil, errors.New("nil repo")
@@ -185,6 +174,17 @@ func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 		}
 	}
 	return obj, nil
+}
+
+// resolveRepoCreateProject resolves repo create's --project. A GitHub
+// owner's project holds its mirrors only; Entire repositories go in an
+// Entire project.
+func resolveRepoCreateProject(ctx context.Context, c *coreapi.Client, ref string) (resolvedRef, error) {
+	project, err := resolveProjectRefResolved(ctx, c, ref)
+	if err == nil && project.Mirror {
+		return resolvedRef{}, fmt.Errorf("%s is a GitHub owner's project; create the repository in an Entire project (--project %s/<name>)", project.Ref, nativeCloneForge)
+	}
+	return project, err
 }
 
 // parseObjectFormat maps the CLI flag value to the wire enum, rejecting
@@ -354,7 +354,7 @@ and recovery instructions go to stderr.`,
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				ctx, cancel := context.WithTimeout(ctx, waitTimeout)
 				defer cancel()
-				project, err := resolveProjectRefResolved(ctx, c, projectRef)
+				project, err := resolveRepoCreateProject(ctx, c, projectRef)
 				if err != nil {
 					return err
 				}

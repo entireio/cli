@@ -282,11 +282,8 @@ func TestProjectGet_MirrorReference(t *testing.T) {
 	var obj map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &obj))
 	assert.Equal(t, "gh/acme", obj["ref"])
-	assert.Equal(t, "acme", obj["ownerName"])
-	for _, k := range []string{"id", "ownerId", "name"} {
-		assert.NotContains(t, obj, k)
-	}
-	assertNoInternalIDs(t, out)
+	// --json keeps the server's record whole, as everywhere.
+	assert.Equal(t, ulidProjectWidgets, obj["id"])
 }
 
 // Not parallel: runCoreCmd swaps the package-level core client.
@@ -314,9 +311,8 @@ func TestRepoList_MirrorProject(t *testing.T) {
 	} {
 		out, _, err = runCoreCmd(t, newRepoCmd, srv.URL, args...)
 		require.NoError(t, err, args)
-		assert.Contains(t, out, `"project": "gh/acme"`, args)
-		assert.NotContains(t, out, "owningProjectId", args)
-		assert.NotContains(t, out, ulidProjectWidgets, args)
+		assert.Contains(t, out, `"projectRef": "gh/acme"`, args)
+		assert.Contains(t, out, `"owningProjectId"`, "--json keeps the server's record whole")
 	}
 }
 
@@ -345,4 +341,24 @@ func TestParseTrailProjectRef_BareValue(t *testing.T) {
 			assert.NotContains(t, err.Error(), "et/"+tt.ref)
 		}
 	}
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
+// A GitHub owner's project holds its mirrors only; repo create refuses it
+// before creating anything.
+func TestRepoCreate_MirrorProjectRefused(t *testing.T) {
+	srv := mirrorProjectServer(t)
+	_, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "create", "web", "--project", "gh/acme", "--no-wait")
+	require.EqualError(t, err, "gh/acme is a GitHub owner's project; create the repository in an Entire project (--project et/<name>)")
+}
+
+// A project with no reference gets no ref key, rather than an empty one.
+func TestProjectWireJSON_NoRef(t *testing.T) {
+	t.Parallel()
+	p := mirrorProject
+	p.OwnerName = coreapi.OptString{}
+	obj, err := projectWireJSON(&p, p)
+	require.NoError(t, err)
+	assert.Contains(t, obj, "id")
+	assert.NotContains(t, obj, "ref")
 }

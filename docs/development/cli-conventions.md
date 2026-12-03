@@ -718,11 +718,13 @@ always runnable in every build.
   resolve `/et/acme/<repo>`), and `project delete` (Entire manages mirror
   projects). Other writes on a mirror project are left to Core. Error text
   quotes `--project` as typed.
-  Project IDs are internal and are not printed: tables show REF
-  (`projectRef`), `--json` replaces `id`/`ownerId`/`owningProjectId` with the
-  project's `ref` or `project` reference, and success messages name the
-  project by reference (`resolvedRef.Ref`). A mirror project's server name
-  (`gh:mirrors:<owner ID>`) is internal too: NAME dashes and `--json` omits it.
+  Project IDs are internal and are not shown to people: tables show REF
+  (`projectRef`) and the owner's name, help and errors name only the two
+  reference forms, and success messages name the project by reference
+  (`resolvedRef.Ref`). A mirror project's server name (`gh:mirrors:<owner
+  ID>`) dashes in NAME. `--json` keeps the server's record whole, as
+  everywhere, and adds the reference: `ref` on a project, `projectRef` on a
+  repo from `repo list --project` or `repo create`.
   Native names are validated client-side against the server's own rules
   (`nativeProjectRe`/`nativeRepoRe`, mirroring `normalizeName` in entiredb
   `core/resource/project_name.go`); those bounds are server parity only and buy
