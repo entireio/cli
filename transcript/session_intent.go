@@ -147,8 +147,8 @@ func normalizeSessionIntent(text string) (string, bool) {
 // starting a word (comment), an unquoted = or } starting a word (zsh expands
 // =cmd to the command's path and fails on a lone }), or an unterminated quote.
 //
-// A word must also be one piece: all unquoted, or one quoted string. An
-// unquoted backslash or a word joined from several pieces (ACME-""1234) would
+// A word must also be one piece: all unquoted, or one quoted string. A
+// backslash escape or a word joined from several pieces (ACME-""1234) would
 // yield text that never appears whole in the command, so a redactor that
 // scanned the command would not have seen it.
 func splitPlainShellWords(command string) ([]string, bool) {
@@ -204,25 +204,16 @@ func splitPlainShellWords(command string) ([]string, bool) {
 }
 
 // readDoubleQuoted appends the double-quoted text starting at runes[start] to
-// word and returns the index of the closing quote. A backslash escapes only $,
-// `, ", \ and a newline, as in the shell; an unescaped $ or backtick would
-// expand, so it fails.
+// word and returns the index of the closing quote. An unescaped $ or backtick
+// would expand, and a backslash would drop itself or a newline and leave text
+// that is not in the command, so all three fail.
 func readDoubleQuoted(runes []rune, start int, word *strings.Builder) (int, bool) {
 	for i := start; i < len(runes); i++ {
 		switch r := runes[i]; r {
 		case '"':
 			return i, true
-		case '$', '`':
+		case '$', '`', '\\':
 			return 0, false
-		case '\\':
-			if i+1 < len(runes) && strings.ContainsRune("$`\"\\\n", runes[i+1]) {
-				i++
-				if runes[i] != '\n' {
-					word.WriteRune(runes[i])
-				}
-				continue
-			}
-			word.WriteRune(r)
 		default:
 			word.WriteRune(r)
 		}
