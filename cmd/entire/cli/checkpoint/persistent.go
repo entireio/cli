@@ -667,11 +667,16 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 	// An overwrite of an existing session slot keeps the line attribution an
 	// older CLI recorded for it (opaque, never recomputed); see
 	// Metadata.LegacyInitialAttribution.
+	// It also keeps a recorded previous checkpoint: the session's checkpoint
+	// list can only have grown since, so its last entry no longer names what
+	// came before this one.
 	var legacyInitialAttribution, legacyPromptAttributions json.RawMessage
+	previousCheckpointID := opts.PreviousCheckpointID
 	if entry, ok := entries[checkpointSubtreePath(sessionDir, paths.MetadataFileName)]; ok {
 		if existing, readErr := s.readMetadataFromBlob(entry.Hash); readErr == nil {
 			legacyInitialAttribution = existing.LegacyInitialAttribution
 			legacyPromptAttributions = existing.LegacyPromptAttributions
+			previousCheckpointID = KeepPreviousCheckpointID(existing.PreviousCheckpointID, opts.PreviousCheckpointID)
 		}
 	}
 
@@ -752,6 +757,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		Agent:                       opts.Agent,
 		Model:                       opts.Model,
 		TurnID:                      opts.TurnID,
+		PreviousCheckpointID:        previousCheckpointID,
 		TranscriptIdentifierAtStart: opts.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   opts.CheckpointTranscriptStart,
 		TranscriptLinesAtStart:      opts.CheckpointTranscriptStart, //nolint:staticcheck // deliberate: written so older CLIs can still read the metadata
@@ -3308,6 +3314,16 @@ func unionLinkedCommits(existing, added []LinkedCommit) []LinkedCommit {
 		}
 	}
 	return out
+}
+
+// KeepPreviousCheckpointID returns the previous checkpoint a rewrite of an
+// existing session slot stores: the one already stored when it recorded one,
+// otherwise the one the rewrite brings. See Metadata.PreviousCheckpointID.
+func KeepPreviousCheckpointID(stored, written *id.CheckpointID) *id.CheckpointID {
+	if stored != nil {
+		return stored
+	}
+	return written
 }
 
 // CheckpointsLinkedTo returns the IDs of the listed checkpoints whose

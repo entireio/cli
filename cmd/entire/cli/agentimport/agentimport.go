@@ -307,7 +307,9 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		// Computed lazily so a fully-skipped or dry-run file pays nothing.
 		var red redact.RedactedBytes
 		redacted := false
-		var lastCID id.CheckpointID
+		// Every turn's checkpoint, in order, skipped ones included: the
+		// session's checkpoint list, and each checkpoint's previous one.
+		var cids []id.CheckpointID
 		for turnIndex, turn := range turns {
 			// Ctrl-C must stop the import, and per turn rather than per session:
 			// one session can carry hundreds of turns, each a checkpoint write.
@@ -321,7 +323,11 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 			if cidErr != nil {
 				return res, cidErr
 			}
-			lastCID = cid
+			previous := id.EmptyCheckpointID
+			if len(cids) > 0 {
+				previous = cids[len(cids)-1]
+			}
+			cids = append(cids, cid)
 			if exists {
 				res.TurnsSkipped++
 				opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
@@ -350,7 +356,7 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 				logging.Debug(ctx, "import: turn anchor fell back",
 					"sessionID", sf.SessionID, "turnUUID", turn.UUID, "candidates", len(turn.CommitSHAs))
 			}
-			if err := writeTurn(ctx, stores, imp, cid, sf, red, turn, anchor, authorName, authorEmail); err != nil {
+			if err := writeTurn(ctx, stores, imp, cid, previous, sf, red, turn, anchor, authorName, authorEmail); err != nil {
 				return res, err
 			}
 			existing[cid.String()] = true
@@ -362,7 +368,7 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		// the read-only checkpoints above are the primary artifact, so a
 		// state-write failure must not abort the import.
 		if !opts.DryRun {
-			if serr := writeSessionState(ctx, imp, sf, turns, lastCID, opts.RepoRoot); serr != nil {
+			if serr := writeSessionState(ctx, imp, sf, turns, cids, opts.RepoRoot); serr != nil {
 				// Warn, not Debug: the user-visible symptom is an imported
 				// session missing from `entire sessions list` after a
 				// successful-looking import. Not aborting is correct (the
@@ -382,8 +388,8 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 // later commit-SHA link purely additive. It never clobbers a live or
 // manually-attached session that happens to share the ID. The store is scoped
 // to repoRoot — the repo being imported into — never the process CWD.
-func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, lastCheckpointID id.CheckpointID, repoRoot string) error {
-	if len(turns) == 0 {
+func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, checkpointIDs []id.CheckpointID, repoRoot string) error {
+	if len(turns) == 0 || len(checkpointIDs) == 0 {
 		return nil
 	}
 	store, err := session.NewStateStoreForWorktree(ctx, repoRoot)
@@ -439,7 +445,10 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 		StepCount:           len(turns),
 		TokenUsage:          tokens,
 		LastPrompt:          session.TruncatePromptForStorage(turns[len(turns)-1].Prompt),
-		LastCheckpointID:    lastCheckpointID,
+		LastCheckpointID:    checkpointIDs[len(checkpointIDs)-1],
+		// Import splits the whole transcript, so the list is the session's
+		// complete checkpoint history.
+		CheckpointIDs: checkpointIDs,
 	}
 	if err := store.Save(ctx, state); err != nil {
 		return fmt.Errorf("save imported session state %s: %w", sf.SessionID, err)
@@ -447,7 +456,7 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 	return nil
 }
 
-func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid id.CheckpointID, sf SessionFile, red redact.RedactedBytes, turn Turn, anchorCommitSHA, authorName, authorEmail string) error {
+func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid, previous id.CheckpointID, sf SessionFile, red redact.RedactedBytes, turn Turn, anchorCommitSHA, authorName, authorEmail string) error {
 	if err := stores.Persistent.Write(ctx, cp.Session(cp.WriteOptions{
 		CheckpointID:              cid,
 		SessionID:                 sf.SessionID,
@@ -460,6 +469,7 @@ func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid id.Chec
 		Prompts:                   []string{turn.Prompt},
 		CheckpointsCount:          1,
 		CheckpointTranscriptStart: turn.LineStart,
+		PreviousCheckpointID:      &previous,
 		TokenUsage:                turn.Tokens,
 		CommitSHA:                 anchorCommitSHA,
 		AuthorName:                authorName,

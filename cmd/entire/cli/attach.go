@@ -522,7 +522,8 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		Model:                     meta.Model,
 		TokenUsage:                tokenUsage,
 		// attachTokens read the ledger into existingState.
-		SessionTokenUsage: strategy.SessionTokenUsage(existingState),
+		SessionTokenUsage:    strategy.SessionTokenUsage(existingState),
+		PreviousCheckpointID: attachPreviousCheckpointID(existingState, checkpointID),
 	}
 	if plan.mode == attachRecordLink && !isExistingCheckpoint {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: plan.target.Hash.String(), Repo: attachLinkRepo(ctx, plan.holder)}}
@@ -534,6 +535,17 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		writeOpts.HasReview = true
 	}
 	return writeOpts
+}
+
+// attachPreviousCheckpointID is the checkpoint metadata's previous checkpoint
+// for this session: from its checkpoint list when it has state here. Without
+// state, attach creates it with a list that starts at this checkpoint, so
+// this is the session's first.
+func attachPreviousCheckpointID(existingState *session.State, checkpointID id.CheckpointID) *id.CheckpointID {
+	if existingState == nil {
+		return new(id.EmptyCheckpointID)
+	}
+	return new(existingState.PreviousCheckpointIDFor(checkpointID))
 }
 
 // attachTranscriptWindow is the part of a session's transcript one attach
@@ -1583,6 +1595,7 @@ func applyAttachSessionState(ctx context.Context, state *session.State, now time
 	state.AgentType = agentType
 	state.TranscriptPath = transcriptPath
 	state.LastCheckpointID = checkpointID
+	state.RecordCheckpointID(checkpointID)
 	// Only transition to Ended if the session is not already active — avoid
 	// breaking an ongoing session whose BaseCommit has just been restored above.
 	// An ended session's next attach starts after these turns. A running

@@ -753,6 +753,11 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	adopted.PendingTaskAttachments = nil
 	adopted.LastCheckpointID = id.EmptyCheckpointID
 	adopted.ClearCondensationAttempt()
+	// CheckpointIDs is kept: they are the agent
+	// session's history, not bookkeeping for this worktree, and nothing
+	// operates on the checkpoints they name. Adoption continues the same
+	// session, so its next checkpoint follows the source's last one, even when
+	// that checkpoint is stored in another repository.
 	// Token accounting continues from the source's last checkpoint, unlike the
 	// transcript window above: the retired source never condenses again, so
 	// tokens it used but never checkpointed (TokenTranscriptStart, pending
@@ -782,6 +787,7 @@ func cloneAdoptSourceState(source *session.State) session.State {
 	adopted.LastInteractionTime = cloneTimePtr(source.LastInteractionTime)
 	adopted.ReviewSkills = slices.Clone(source.ReviewSkills)
 	adopted.TurnCheckpointIDs = slices.Clone(source.TurnCheckpointIDs)
+	adopted.CheckpointIDs = slices.Clone(source.CheckpointIDs)
 	adopted.UntrackedFilesAtStart = slices.Clone(source.UntrackedFilesAtStart)
 	adopted.FilesTouched = slices.Clone(source.FilesTouched)
 	adopted.TouchedFileHashes = maps.Clone(source.TouchedFileHashes)

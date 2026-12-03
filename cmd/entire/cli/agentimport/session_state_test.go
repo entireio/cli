@@ -13,6 +13,8 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	cp "github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -123,7 +125,7 @@ func TestWriteSessionState_CreatesListableImportedState(t *testing.T) {
 		{UUID: "b", Prompt: "latest prompt", Model: "claude-x", CreatedAt: ended, Tokens: &types.TokenUsage{InputTokens: 3, OutputTokens: 2}},
 	}
 
-	if err := writeSessionState(ctx, fakeImporter{}, sf, turns, DeriveCheckpointID(sf.SessionID, "b"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, turns, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a"), DeriveCheckpointID(sf.SessionID, "b")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -160,7 +162,7 @@ func TestWriteSessionState_CollapsesAndTruncatesLastPrompt(t *testing.T) {
 
 	longPrompt := "please   fix\n\n\tthe   login   bug " + strings.Repeat("x", 300)
 	sf := SessionFile{Path: "session.jsonl", SessionID: "claude-long-prompt-session"}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: longPrompt, CreatedAt: time.Now()}}, DeriveCheckpointID(sf.SessionID, "a"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: longPrompt, CreatedAt: time.Now()}}, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -190,7 +192,7 @@ func TestWriteSessionState_DoesNotClobberLiveSession(t *testing.T) {
 	}
 
 	sf := SessionFile{Path: "session.jsonl", SessionID: sid}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, DeriveCheckpointID(sf.SessionID, "a"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -206,7 +208,7 @@ func TestWriteSessionState_SurvivesListingWhenOld(t *testing.T) {
 
 	old := time.Now().Add(-30 * 24 * time.Hour) // 30 days > 7-day stale threshold
 	sf := SessionFile{Path: "session.jsonl", SessionID: "claude-old-session"}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: old}}, DeriveCheckpointID(sf.SessionID, "a"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: old}}, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -228,4 +230,73 @@ func sessionTokenTotal(s *session.State) int {
 	}
 	return s.TokenUsage.InputTokens + s.TokenUsage.OutputTokens +
 		s.TokenUsage.CacheCreationTokens + s.TokenUsage.CacheReadTokens
+}
+
+// Import writes a session's turns in order, so each turn's checkpoint records
+// the turn before it as its previous checkpoint (the first records ""), and
+// the imported state lists them all as a complete history. A re-import that
+// adds a turn chains it to the last existing one.
+func TestRun_RecordsCheckpointHistory(t *testing.T) {
+	dir := importRepo(t)
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	transcript := filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	ctx := context.Background()
+	const sid = "claude-history-session"
+	base := time.Now().Add(-time.Hour)
+	turns := []Turn{
+		{UUID: "a", Prompt: "one", CreatedAt: base},
+		{UUID: "b", Prompt: "two", CreatedAt: base.Add(time.Minute)},
+	}
+	run := func(turns []Turn) {
+		t.Helper()
+		imp := runFakeImporter{files: []SessionFile{{Path: transcript, SessionID: sid}}, turns: turns}
+		if _, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	}
+	previousOf := func(cid id.CheckpointID) *id.CheckpointID {
+		t.Helper()
+		stores, err := cp.Open(ctx, repo, cp.OpenOptions{})
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		meta, err := stores.Persistent.ReadSessionMetadata(ctx, cid, 0)
+		if err != nil {
+			t.Fatalf("read %s: %v", cid, err)
+		}
+		return meta.PreviousCheckpointID
+	}
+
+	run(turns)
+	st := loadState(t, sid)
+	if len(st.CheckpointIDs) != 2 {
+		t.Fatalf("imported state lists %v, want both turns", st.CheckpointIDs)
+	}
+	if st.LastCheckpointID != st.CheckpointIDs[1] {
+		t.Errorf("LastCheckpointID = %s, want the last turn's %s", st.LastCheckpointID, st.CheckpointIDs[1])
+	}
+	if prev := previousOf(st.CheckpointIDs[0]); prev == nil || !prev.IsEmpty() {
+		t.Errorf("first turn's previous checkpoint = %v, want recorded empty", prev)
+	}
+	if prev := previousOf(st.CheckpointIDs[1]); prev == nil || *prev != st.CheckpointIDs[0] {
+		t.Errorf("second turn's previous checkpoint = %v, want %s", prev, st.CheckpointIDs[0])
+	}
+
+	run(append(turns, Turn{UUID: "c", Prompt: "three", CreatedAt: base.Add(2 * time.Minute)}))
+	st = loadState(t, sid)
+	if len(st.CheckpointIDs) != 3 {
+		t.Fatalf("re-imported state lists %v, want three turns", st.CheckpointIDs)
+	}
+	if prev := previousOf(st.CheckpointIDs[2]); prev == nil || *prev != st.CheckpointIDs[1] {
+		t.Errorf("added turn's previous checkpoint = %v, want %s", prev, st.CheckpointIDs[1])
+	}
 }

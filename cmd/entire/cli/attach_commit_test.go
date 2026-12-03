@@ -986,6 +986,37 @@ func TestAttachCommit_SessionCanBeAttachedToASecondCommit(t *testing.T) {
 	if !strings.Contains(out.String(), "1 turn") {
 		t.Errorf("second checkpoint should record only the new turn:\n%s", out.String())
 	}
+
+	// Attach keeps the session's checkpoint history like condensation does:
+	// it created the state, so the first checkpoint is the session's first.
+	state, err := loadAttachState(t, sessionID)
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	if !slices.Equal(state.CheckpointIDs, []checkpointid.CheckpointID{first, second}) {
+		t.Fatalf("CheckpointIDs = %v, want [%s %s]", state.CheckpointIDs, first, second)
+	}
+	if prev := attachedPrevious(t, first); prev == nil || !prev.IsEmpty() {
+		t.Errorf("first checkpoint's previous = %v, want recorded empty", prev)
+	}
+	if prev := attachedPrevious(t, second); prev == nil || *prev != first {
+		t.Errorf("second checkpoint's previous = %v, want %s", prev, first)
+	}
+}
+
+// attachedPrevious reads the previous checkpoint recorded for the only
+// session of cpID.
+func attachedPrevious(t *testing.T, cpID checkpointid.CheckpointID) *checkpointid.CheckpointID {
+	t.Helper()
+	repo, err := git.PlainOpen(mustGetwd(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := cpkg.NewGitStore(repo, cpkg.DefaultV1Refs()).ReadSessionMetadata(context.Background(), cpID, 0)
+	if err != nil {
+		t.Fatalf("read %s: %v", cpID, err)
+	}
+	return meta.PreviousCheckpointID
 }
 
 // A pushed HEAD that already carries a checkpoint is joined, never rewritten.

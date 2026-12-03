@@ -89,6 +89,20 @@ func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, ses
 	// No skill telemetry: the events are never marked persisted (state is not
 	// saved), so emitting here would count them again on every snapshot.
 
+	// The one change a snapshot does save: the session's checkpoint history
+	// (State.CheckpointIDs), so the next checkpoint records the snapshot as its
+	// previous one and the session's checkpoint list includes it. A failure
+	// only leaves the snapshot out of that list; the checkpoint exists.
+	if recErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
+		state.RecordCheckpointID(result.CheckpointID)
+		return nil
+	}); recErr != nil {
+		logging.Warn(logCtx, "snapshot checkpoint not recorded in session checkpoint list",
+			slog.String("session_id", sessionID),
+			slog.String("checkpoint_id", result.CheckpointID.String()),
+			slog.String("error", recErr.Error()))
+	}
+
 	logging.Info(logCtx, "snapshot checkpoint created",
 		slog.String("session_id", sessionID),
 		slog.String("checkpoint_id", result.CheckpointID.String()),
