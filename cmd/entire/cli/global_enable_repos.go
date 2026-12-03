@@ -115,11 +115,13 @@ func installRepoHooks(ctx context.Context, base string) repoHookInstall {
 		if err != nil || !s.Enabled {
 			continue
 		}
-		if strategy.HooksDirSharedInDir(ctx, repo) {
-			result.shared = append(result.shared, repo)
+		// Already installed (`entire enable` there, wherever its hooks
+		// folder is): nothing to do or report.
+		if strategy.IsGitHookInstalledInDir(ctx, repo) {
 			continue
 		}
-		if strategy.IsGitHookInstalledInDir(ctx, repo) {
+		if strategy.HooksDirSharedInDir(ctx, repo) {
+			result.shared = append(result.shared, repo)
 			continue
 		}
 		if _, err := strategy.InstallGitHooksInDir(ctx, repo); err != nil {
