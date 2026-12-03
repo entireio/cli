@@ -59,6 +59,21 @@ func TestSetRepoEnabled_UpdatesEveryMatchingEntry(t *testing.T) {
 	}}`, readUserSettings(t))
 }
 
+// An entry holding a setting Entire rejects is dropped whole when read, so a
+// flag written into it would be ignored. The write is refused, naming the
+// entry, and the file is left unchanged.
+func TestSetRepoEnabled_RefusesAnEntryReadingWouldDrop(t *testing.T) {
+	root := newNeverEnabledRepo(t)
+	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	before := `{"repos": {"gh/acme/widgets": {"summary_timeout_seconds": -1}}}`
+	writeUserSettings(t, before)
+
+	_, err := SetRepoEnabled(t.Context(), root, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `repos["gh/acme/widgets"]`)
+	assert.JSONEq(t, before, readUserSettings(t))
+}
+
 // A repository with no origin is keyed by its main worktree's path, even when
 // the flag is set from a linked worktree, so the entry reaches every worktree.
 func TestSetRepoEnabled_KeysByMainWorktreeWithoutOrigin(t *testing.T) {
