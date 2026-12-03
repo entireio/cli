@@ -108,6 +108,11 @@ func setRepoEntryField(repos map[string]json.RawMessage, name, field string, val
 	if err != nil {
 		return fmt.Errorf("encoding %s[%q]: %w", userReposBlock, name, err)
 	}
+	// Reading drops an entry that fails to decode as a whole (see
+	// repoMatches), so a flag written into one would be silently ignored.
+	if _, err := decodeUserPreferences(out); err != nil {
+		return fmt.Errorf("%s[%q] in your user settings has a setting Entire rejects (%w); fix it before changing %s", userReposBlock, name, err, field)
+	}
 	repos[name] = out
 	return nil
 }
