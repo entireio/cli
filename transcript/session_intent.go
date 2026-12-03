@@ -143,9 +143,10 @@ func normalizeSessionIntent(text string) (string, bool) {
 // would, for commands made of literal words only. It returns false for
 // anything the shell would do more with: an unquoted operator or redirection
 // (; & | < > ( ) or a newline), an expansion ($ or a backtick outside single
-// quotes), an unquoted glob, brace or tilde (* ? [ { ~), an unquoted #
-// starting a word (comment), an unquoted = or } starting a word (zsh expands
-// =cmd to the command's path and fails on a lone }), or an unterminated quote.
+// quotes), an unquoted glob, brace or tilde (* ? [ { } ~), an unquoted # or ^
+// (a comment, or a glob operator under zsh's extendedglob), an unquoted =
+// starting a word (zsh expands =cmd to the command's path), or an
+// unterminated quote.
 //
 // A word must also be one piece: all unquoted, or one quoted string. A
 // backslash escape or a word joined from several pieces (ACME-""1234) would
@@ -171,9 +172,9 @@ func splitPlainShellWords(command string) ([]string, bool) {
 		switch {
 		case r == ' ' || r == '\t':
 			endWord()
-		case strings.ContainsRune(";&|<>()\n$`*?[{~\\", r):
+		case strings.ContainsRune(";&|<>()\n$`*?[{}~#^\\", r):
 			return nil, false
-		case !inWord && (r == '#' || r == '=' || r == '}'):
+		case !inWord && r == '=':
 			return nil, false
 		case r == '\'':
 			end := indexRune(runes, i+1, '\'')
