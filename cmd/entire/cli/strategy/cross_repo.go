@@ -214,9 +214,9 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 		}
 		// A session with no home has nothing like ownedByRepoSession to
 		// keep a commit from another session of the same process (an IDE
-		// running several chats) off it, so an agent that publishes its
-		// session ID must name this one.
-		return p.Worktree != "" || !publishesSessionID(p.AgentType) || slices.Contains(ev.envSessionIDs, p.SessionID)
+		// running several chats, whose pointers overwrite each other) off
+		// it, so its agent must publish its session ID and name this one.
+		return p.Worktree != "" || (publishesSessionID(p.AgentType) && slices.Contains(ev.envSessionIDs, p.SessionID))
 	}
 	if p := uniqueSession(pointers, func(p crossRepoPointer) bool {
 		return isAncestor(p) && slices.Contains(ev.envSessionIDs, p.SessionID)
@@ -231,7 +231,7 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 func publishesSessionID(agentType types.AgentType) bool {
 	ag, err := agent.GetByAgentType(agentType)
 	if err != nil {
-		return true // unknown: demand the strongest evidence
+		return false
 	}
 	_, ok := agent.AsCallerSessionIdentifier(ag)
 	return ok
@@ -332,6 +332,11 @@ func resolveCrossRepoSession(ctx context.Context, p *crossRepoPointer) *crossRep
 		return nil
 	}
 	if p.Worktree == "" {
+		// Without a transcript in its agent's store there is nothing to
+		// write, and a stamped commit would name a checkpoint never stored.
+		if !transcriptInAgentStore(p.AgentType, p.Transcript) {
+			return nil
+		}
 		return &crossRepoSession{pointer: *p}
 	}
 	home := loadPointerHome(ctx, p)

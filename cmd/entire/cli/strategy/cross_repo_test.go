@@ -37,7 +37,7 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB, Worktree: "/repos/b"}
 	both := map[proclive.Identity]int{ownerA: 1, ownerB: 0}
 	// Sessions started outside any repository (no worktree): Claude Code
-	// publishes its session ID, OpenCode does not.
+	// publishes its session ID, OpenCode does not, so it never links.
 	homelessClaude := crossRepoPointer{SessionID: "hc", Owner: ownerA, AgentType: agent.AgentTypeClaudeCode}
 	homelessOpenCode := crossRepoPointer{SessionID: "ho", Owner: ownerA, AgentType: agent.AgentTypeOpenCode}
 	ended := crossRepoPointer{SessionID: "se", Owner: ownerA, Worktree: "/repos/a", Ended: true}
@@ -59,10 +59,10 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 		"ended session links nothing":            {[]crossRepoPointer{ended}, evidence([]string{"se"}, onlyA), ""},
 		// One IDE or agent process can run several sessions: ancestry alone
 		// cannot tell which one made the commit.
-		"homeless session needs its session ID":   {[]crossRepoPointer{homelessClaude}, evidence(nil, onlyA), ""},
-		"homeless session named by env links":     {[]crossRepoPointer{homelessClaude}, evidence([]string{"hc"}, onlyA), "hc"},
-		"homeless env naming another session":     {[]crossRepoPointer{homelessClaude}, evidence([]string{"other"}, onlyA), ""},
-		"homeless agent without session ID links": {[]crossRepoPointer{homelessOpenCode}, evidence(nil, onlyA), "ho"},
+		"homeless session needs its session ID":         {[]crossRepoPointer{homelessClaude}, evidence(nil, onlyA), ""},
+		"homeless session named by env links":           {[]crossRepoPointer{homelessClaude}, evidence([]string{"hc"}, onlyA), "hc"},
+		"homeless env naming another session":           {[]crossRepoPointer{homelessClaude}, evidence([]string{"other"}, onlyA), ""},
+		"homeless agent without session ID is unlinked": {[]crossRepoPointer{homelessOpenCode}, evidence([]string{"ho"}, onlyA), ""},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -140,16 +140,32 @@ func TestPublicRepoKey_NeverALocalPath(t *testing.T) {
 }
 
 // A session started outside any repository has no home to load: it must
-// resolve without reaching loadPointerHome, which rejects an empty worktree.
-func TestResolveCrossRepoSession_HomelessSkipsHomeLoad(t *testing.T) {
-	t.Parallel()
-	p := &crossRepoPointer{SessionID: "hc", Owner: ownerA, AgentType: agent.AgentTypeClaudeCode}
+// resolve without reaching loadPointerHome, which rejects an empty worktree,
+// and only with a transcript in its agent's session store.
+func TestResolveCrossRepoSession_Homeless(t *testing.T) {
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	transcript := filepath.Join(claudeDir, "projects", "-work", "hc.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &crossRepoPointer{SessionID: "hc", Owner: ownerA, AgentType: agent.AgentTypeClaudeCode, Transcript: transcript}
 	got := resolveCrossRepoSession(t.Context(), p)
 	if got == nil || got.home != nil || got.sessionID() != "hc" {
 		t.Fatalf("resolveCrossRepoSession = %+v, want a homeless session hc", got)
 	}
-	p.Ended = true
-	if got := resolveCrossRepoSession(t.Context(), p); got != nil {
-		t.Fatalf("an ended session resolved: %+v", got)
+	for name, mutate := range map[string]func(*crossRepoPointer){
+		"ended":                func(p *crossRepoPointer) { p.Ended = true },
+		"no transcript":        func(p *crossRepoPointer) { p.Transcript = "" },
+		"transcript elsewhere": func(p *crossRepoPointer) { p.Transcript = filepath.Join(t.TempDir(), "x.jsonl") },
+	} {
+		q := *p
+		mutate(&q)
+		if got := resolveCrossRepoSession(t.Context(), &q); got != nil {
+			t.Errorf("%s: resolved %+v", name, got)
+		}
 	}
 }

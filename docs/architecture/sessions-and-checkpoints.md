@@ -529,7 +529,11 @@ other repository's own git hooks; nothing scans for it later.
   whole session again. One agent or IDE process can run several sessions, so
   for an agent that publishes its session ID (`agent.CallerSessionIdentifier`)
   the commit's caller-session variable must name the session; ancestry alone
-  does not link it. Platforms without process introspection (Windows) record
+  does not link it, and agents that publish none are never linked this way. A
+  pointer without a transcript in the agent's store resolves to nothing, so no
+  trailer names a checkpoint that cannot be written. The stored transcript is
+  the whole session so far, which can include work in other repositories;
+  `docs/security-and-privacy.md` says so. Platforms without process introspection (Windows) record
   nothing.
 - **Hooks up front**: `entire enable --global` looks for git repositories under
   the home directory (bounded depth and count, no hidden folders, no symbolic

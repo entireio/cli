@@ -896,37 +896,19 @@ func InstallGitHooksInDir(ctx context.Context, repoDir string) (int, error) {
 	return installGitHooksIn(ctx, hooksDir, true, false, false)
 }
 
-// HooksDirTrackedInDir is HooksDirInWorktree for the repository at repoDir.
+// HooksDirTrackedInDir is HooksDirInWorktree for the repository whose
+// working tree is repoDir.
 func HooksDirTrackedInDir(ctx context.Context, repoDir string) bool {
 	hooksDir, err := getHooksDirInPath(ctx, repoDir)
 	if err != nil {
 		return false
 	}
-	out, err := gitOutputInDir(ctx, repoDir, "rev-parse", "--show-toplevel", "--git-common-dir")
+	meta, err := gitrepo.ResolveWorktreeMetadata(repoDir)
 	if err != nil {
 		return false
 	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 2 {
-		return false
-	}
-	worktree, commonDir := lines[0], lines[1]
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(repoDir, commonDir)
-	}
-	hooksDir, worktree, commonDir = resolvedPath(hooksDir), resolvedPath(worktree), resolvedPath(filepath.Clean(commonDir))
+	hooksDir, worktree, commonDir := resolvedPath(hooksDir), resolvedPath(repoDir), resolvedPath(meta.CommonDir)
 	return paths.IsSubpath(worktree, hooksDir) && !paths.IsSubpath(commonDir, hooksDir)
-}
-
-func gitOutputInDir(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-	}
-	return string(out), nil
 }
 
 func installGitHooksIn(ctx context.Context, hooksDir string, silent, absolutePath, onlyStale bool) (int, error) {

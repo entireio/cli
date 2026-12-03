@@ -579,6 +579,14 @@ repository links the commits its agent makes there. A repository the rule
 turns off, one outside your organizations, and one that tracks its hooks
 folder are never touched. Such a session's commits get a checkpoint holding
 its transcript in the repository it committed in, redacted like any other.
+That transcript is the whole session so far, as in every checkpoint, so when
+the session also worked in other repositories, its prompts and output about
+them are pushed with this repository's checkpoints too. Redaction removes
+secrets, not that content. Start sessions inside a repository, or turn a
+repository off with `entire disable`, to keep another repository's work off
+its checkpoints. Only agents that publish their session ID to the commands
+they run (Claude Code, Codex, Pi, Copilot CLI and others) link these commits;
+for the rest the commit is not linked.
 
 **Precedence.**
 
