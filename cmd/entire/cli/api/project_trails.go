@@ -56,31 +56,6 @@ type ProjectTrail struct {
 	IsPossiblyPartial  bool            `json:"isPossiblyPartial,omitempty"`
 }
 
-// UnmarshalJSON accepts intent from newer cells without changing the CLI's
-// JSON output. An explicit empty intent wins over a stale legacy body.
-func (t *ProjectTrail) UnmarshalJSON(data []byte) error {
-	type fields ProjectTrail
-	wire := struct {
-		*fields
-
-		Intent *string `json:"intent"`
-	}{fields: (*fields)(t)}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return fmt.Errorf("decode project trail fields: %w", err)
-	}
-	t.Body = ProjectTrailIntentText(wire.Intent, t.Body)
-	return nil
-}
-
-// ProjectTrailIntentText picks the canonical narrative from a cell response.
-// A nil intent means the cell did not supply it; an empty string is intentional.
-func ProjectTrailIntentText(intent *string, body string) string {
-	if intent != nil {
-		return *intent
-	}
-	return body
-}
-
 type ChangeSummary struct {
 	ID           string `json:"id"`
 	RepositoryID string `json:"repositoryId"`

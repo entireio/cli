@@ -42,7 +42,6 @@ type myProjectTrailCellItem struct {
 	URL                string         `json:"url"`
 	Title              string         `json:"title"`
 	Body               string         `json:"body"`
-	Intent             *string        `json:"intent"`
 	Status             string         `json:"status"`
 	Phase              string         `json:"phase"`
 	Type               string         `json:"type"`
@@ -97,8 +96,7 @@ type myProjectTrail struct {
 func (c myProjectTrailCellItem) toMyProjectTrail() myProjectTrail {
 	t := myProjectTrail{
 		ProjectTrail: api.ProjectTrail{
-			ID: c.ID, Number: c.Number, URL: c.URL, Title: c.Title, Status: c.Status,
-			Body:     api.ProjectTrailIntentText(c.Intent, c.Body),
+			ID: c.ID, Number: c.Number, URL: c.URL, Title: c.Title, Body: c.Body, Status: c.Status,
 			Metadata: c.Metadata, Type: c.Type, Priority: c.Priority, Assignees: c.Assignees,
 			AssigneeAccountIDs: c.AssigneeAccountIDs, RepositoryIDs: c.RepositoryIDs, AuthorAccountID: c.AuthorAccountID,
 			CreatedAt: c.CreatedAt, ClosedAt: c.ClosedAt, IsPossiblyPartial: c.IsPossiblyPartial,

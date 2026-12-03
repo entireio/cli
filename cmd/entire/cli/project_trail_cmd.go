@@ -134,15 +134,11 @@ func readTrailChangeState(ctx context.Context, access *trailRepoAccess, number i
 	return state, nil
 }
 
-// projectTrailJSONFields omits the API decoder so it cannot shadow Changes
-// when decoding the CLI's enriched JSON shape.
-type projectTrailJSONFields api.ProjectTrail
-
 // projectTrailJSON is a project trail as `--json` prints it: each change
 // gains its page inside the trail, and the change the trail was reached
 // through is marked current. URL stays the whole trail's page.
 type projectTrailJSON struct {
-	projectTrailJSONFields
+	api.ProjectTrail
 
 	Changes []projectTrailChangeJSON `json:"changes,omitempty"`
 }
@@ -193,7 +189,7 @@ func projectTrailChangeURL(trailURL, selector string) string {
 // changes' mergeability snapshots by change ID; nil when the command does
 // not read gates.
 func printProjectTrail(cmd *cobra.Command, item api.ProjectTrail, current *projectTrailCurrentChange, gates map[string]trailChangeState) error {
-	out := projectTrailJSON{projectTrailJSONFields: projectTrailJSONFields(item), Changes: mapSlice(item.Changes, func(c api.ChangeSummary) projectTrailChangeJSON {
+	out := projectTrailJSON{ProjectTrail: item, Changes: mapSlice(item.Changes, func(c api.ChangeSummary) projectTrailChangeJSON {
 		entry := projectTrailChangeJSON{ChangeSummary: c}
 		named := c
 		if current != nil && c.ID == current.ID {
