@@ -54,7 +54,9 @@ func webRequested(cmd *cobra.Command) bool {
 // A browser is for the person at the keyboard: when an agent runs the command
 // (review.DetectAgentSession, the check that guards trail comment writes), the
 // URL is printed and nothing is opened, so an agent cannot pop windows on the
-// user's desktop and gets the link as its result.
+// user's desktop and gets the link as its result. A stderr note says so, for
+// the person who ran the command through an agent's shell and expected a
+// browser; stdout still holds only the URL.
 //
 // rawURL may be server-supplied, so nothing is printed or opened until it has
 // been checked: it must be valid UTF-8 with only printable runes (no control
@@ -64,16 +66,24 @@ func webRequested(cmd *cobra.Command) bool {
 // What is printed and opened is the parsed URL re-serialized, not the input;
 // its query is the server's own, with only raw spaces percent-encoded.
 func openInWeb(cmd *cobra.Command, rawURL string) error {
+	return openInWebOn(cmd, rawURL, "")
+}
+
+// openInWebOn is openInWeb for a link the CLI built for a known Entire site's
+// web app (auth.WebOrigin), which may not be the active login's: rawURL must
+// be on siteOrigin instead. An empty siteOrigin is the active login's origin.
+func openInWebOn(cmd *cobra.Command, rawURL, siteOrigin string) error {
 	if rawURL == "" {
 		return errors.New("no web page is available for this resource")
 	}
-	target, err := validatedWebURL(rawURL)
+	target, err := validatedWebURL(rawURL, siteOrigin)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), target)
 	if caller := review.DetectAgentSession(); caller != "" {
 		logging.Debug(cmd.Context(), "not opening a browser for an agent caller", "caller", caller)
+		fmt.Fprintln(cmd.ErrOrStderr(), "Detected an active agent session; returning the URL instead of opening the browser.")
 		return nil
 	}
 	if err := webOpenURL(cmd.Context(), target); err != nil {
@@ -84,12 +94,16 @@ func openInWeb(cmd *cobra.Command, rawURL string) error {
 }
 
 // validatedWebURL returns rawURL re-serialized once it is known to be safe to
-// print and open; see openInWeb for the rules. Any URL text in an error goes
-// through webErrorText, since the input is untrusted.
-func validatedWebURL(rawURL string) (string, error) {
-	origin, overridden, err := webAppOrigin()
-	if err != nil {
-		return "", err
+// print and open; see openInWeb for the rules. A non-empty siteOrigin replaces
+// the active login's origin, and is matched exactly. Any URL text in an error
+// goes through webErrorText, since the input is untrusted.
+func validatedWebURL(rawURL, siteOrigin string) (string, error) {
+	origin, exact := api.NormalizeOriginURL(siteOrigin), true
+	if siteOrigin == "" {
+		var err error
+		if origin, exact, err = webAppOrigin(); err != nil {
+			return "", err
+		}
 	}
 	shown := webErrorText(rawURL)
 	if !utf8.ValidString(rawURL) || strings.ContainsFunc(rawURL, isUnsafeURLRune) {
@@ -109,7 +123,7 @@ func validatedWebURL(rawURL string) (string, error) {
 	}
 	// Both sides are normalized, so host case and an explicit default port
 	// (https://entire.com:443) do not make the same origin compare unequal.
-	localDev := !overridden && sameLoopbackSite(u, origin)
+	localDev := !exact && sameLoopbackSite(u, origin)
 	if api.NormalizeOriginURL(u.Scheme+"://"+u.Host) != origin && !localDev {
 		return "", fmt.Errorf("refusing to open %s: it is not on the Entire web app origin %s (set %s to use another web origin)",
 			shown, webErrorText(origin), api.WebBaseURLEnvVar)

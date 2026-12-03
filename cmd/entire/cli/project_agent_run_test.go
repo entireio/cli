@@ -164,7 +164,7 @@ func TestProjectAgentRunWebURL_PassesTheOriginCheckUnchanged(t *testing.T) {
 		{"et", "a/b c", "x&y=z #1"},
 	} {
 		built := projectAgentRunWebURL(base, tc.host, tc.project, tc.runID)
-		got, err := validatedWebURL(built)
+		got, err := validatedWebURL(built, "")
 		require.NoError(t, err, built)
 		assert.Equal(t, built, got)
 	}

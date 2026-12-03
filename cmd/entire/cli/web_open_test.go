@@ -328,6 +328,43 @@ func TestRepoView_Web(t *testing.T) {
 	})
 }
 
+// An entire:// clone URL opens on its cluster's Entire site, not the active
+// login's: a partial.to clone URL must not land on a same-named entire.com
+// repo. Not parallel: clears ENTIRE_WEB_BASE_URL and swaps the webOpenURL and
+// activeCoreClient seams.
+func TestRepoView_WebCloneURLOpensOnItsSite(t *testing.T) {
+	t.Setenv(api.WebBaseURLEnvVar, "")
+	for name, tc := range map[string]struct{ ref, want string }{
+		"partial.to cluster": {"entire://aws-us-east-2.partial.to/et/acme/web", "https://partial.to/et/acme/web"},
+		"entire.io cluster":  {"entire://aws-us-east-2.entire.io/gh/acme/web.git", "https://entire.com/gh/acme/web"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opened := stubWebOpenURL(t, nil)
+			stdout, stderr, err := runRepoViewWeb(t, tc.ref, "--web")
+			require.NoError(t, err)
+			require.Equal(t, tc.want+"\n", stdout)
+			require.Empty(t, stderr)
+			require.Equal(t, []string{tc.want}, *opened)
+		})
+	}
+}
+
+// A site origin replaces the active login's origin and is matched exactly:
+// neither another host nor the loopback-port allowance gets through.
+// Not parallel: sets ENTIRE_WEB_BASE_URL.
+func TestValidatedWebURL_SiteOrigin(t *testing.T) {
+	t.Setenv(api.WebBaseURLEnvVar, "https://entire.com")
+	got, err := validatedWebURL("https://partial.to/et/acme/web", "https://partial.to")
+	require.NoError(t, err)
+	require.Equal(t, "https://partial.to/et/acme/web", got)
+
+	_, err = validatedWebURL("https://entire.com/et/acme/web", "https://partial.to")
+	require.ErrorContains(t, err, "not on the Entire web app origin https://partial.to")
+
+	_, err = validatedWebURL("http://localhost:3000/et/acme/web", "http://localhost:8080")
+	require.ErrorContains(t, err, "not on the Entire web app origin")
+}
+
 // The query is the server's: nothing is dropped, reordered or rewritten, so
 // the page opened is the page linked.
 func TestOpenInWeb_KeepsTheQuery(t *testing.T) {
@@ -387,8 +424,8 @@ func TestOpenInWeb_AgentCallerOnlyPrints(t *testing.T) {
 			cmd, stdout, stderr := newWebOpenTestCmd("https://web.example/gh/acme/web")
 			cmd.SetArgs([]string{"--web"})
 			require.NoError(t, cmd.ExecuteContext(t.Context()))
-			require.Equal(t, "https://web.example/gh/acme/web\n", stdout.String())
-			require.Empty(t, stderr.String())
+			require.Equal(t, "https://web.example/gh/acme/web\n", stdout.String(), "stdout holds only the URL")
+			require.Equal(t, "Detected an active agent session; returning the URL instead of opening the browser.\n", stderr.String())
 			require.Empty(t, *opened)
 		})
 	}
