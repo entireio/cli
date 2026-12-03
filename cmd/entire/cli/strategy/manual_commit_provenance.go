@@ -325,21 +325,31 @@ func recordStampedSessions(ctx context.Context, cpID id.CheckpointID) {
 	if len(sessionIDs) == 0 {
 		return
 	}
-	if err := writeStampedSessions(ctx, stampedSessions{CheckpointID: cpID, SessionIDs: sessionIDs}); err != nil {
+	if err := updateStampedSessions(ctx, cpID, func(e *stampedSessions) {
+		*e = stampedSessions{CheckpointID: cpID, SessionIDs: sessionIDs}
+	}); err != nil {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "prepare-commit-msg: could not record the sessions linked to the trailer",
 			slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
 }
 
-func writeStampedSessions(ctx context.Context, entry stampedSessions) error {
+// updateStampedSessions applies update to cpID's stampedSessionsFile entry (a
+// new one when absent) in a single read-modify-write.
+func updateStampedSessions(ctx context.Context, cpID id.CheckpointID, update func(*stampedSessions)) error {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
 		return err
 	}
+	entry := stampedSessions{CheckpointID: cpID}
 	entries := slices.DeleteFunc(readStampedSessionsIn(root), func(e stampedSessions) bool {
-		return e.CheckpointID == entry.CheckpointID
+		if e.CheckpointID == cpID {
+			entry = e
+			return true
+		}
+		return false
 	})
+	update(&entry)
 	data, err := json.Marshal(append(entries, entry))
 	if err != nil {
 		return fmt.Errorf("encode stamped sessions: %w", err)
@@ -439,21 +449,7 @@ func readStampedTrailersIn(root *os.Root) []id.CheckpointID {
 // post-commit takes the entry before the stamps, like the linked sessions.
 // Best-effort: without the record post-commit applies the ordinary gates.
 func recordAgentStamp(ctx context.Context, cpID id.CheckpointID, sessionID string) {
-	err := func() error {
-		root, err := perWorktreeGitRoot(ctx)
-		if err != nil {
-			return err
-		}
-		entry := stampedSessions{CheckpointID: cpID}
-		for _, e := range readStampedSessionsIn(root) {
-			if e.CheckpointID == cpID {
-				entry = e
-			}
-		}
-		entry.AgentStamp = sessionID
-		return writeStampedSessions(ctx, entry)
-	}()
-	if err != nil {
+	if err := updateStampedSessions(ctx, cpID, func(e *stampedSessions) { e.AgentStamp = sessionID }); err != nil {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "prepare-commit-msg: could not record the agent stamp",
 			slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))

@@ -315,8 +315,7 @@ func sessionRefRepoRoot(ctx context.Context, sessionRef, sessionID string) strin
 	if err != nil {
 		return current // cannot prove the same repository; keep today's root
 	}
-	got, err := gitrepo.ResolveWorktreeMetadata(candidate)
-	if err != nil || !paths.SameDir(want.CommonDir, got.CommonDir) {
+	if same, err := gitrepo.SameRepositoryAs(want, candidate); err != nil || !same {
 		return current // not a worktree of this repository
 	}
 	return candidate

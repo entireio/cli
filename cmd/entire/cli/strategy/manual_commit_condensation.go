@@ -2325,11 +2325,11 @@ func openSessionCondensationRepository(ctx context.Context, state *SessionState)
 		if err != nil {
 			return nil, fmt.Errorf("resolve current repository metadata: %w", err)
 		}
-		sessionMetadata, err := gitrepo.ResolveWorktreeMetadata(state.WorktreePath)
 		// The metadata resolver validates any linked-worktree registration the
 		// Git directory claims. Compare the validated common directories
 		// without spawning git under the lock.
-		if err == nil && sameDir(currentMetadata.CommonDir, sessionMetadata.CommonDir) {
+		same, err := gitrepo.SameRepositoryAs(currentMetadata, state.WorktreePath)
+		if err == nil && same {
 			var repo *git.Repository
 			repo, err = gitrepo.OpenPath(state.WorktreePath)
 			if err == nil {

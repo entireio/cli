@@ -39,16 +39,16 @@ func SplitEditsByWorktree(ctx context.Context, hookRoot string, edited []string)
 	trees := make([]worktree, 0, len(registered))
 	for _, p := range registered {
 		if filepath.IsAbs(p) {
-			trees = append(trees, worktree{printed: p, resolved: resolveExisting(p)})
+			trees = append(trees, worktree{printed: p, resolved: paths.ResolveExisting(p)})
 		}
 	}
-	hook := resolveExisting(hookRoot)
+	hook := paths.ResolveExisting(hookRoot)
 	byTree := map[string][]string{}
 	for _, path := range edited {
 		if !filepath.IsAbs(path) {
 			continue // relative to the hook's tree, which records its own files
 		}
-		resolved := resolveExisting(path)
+		resolved := paths.ResolveExisting(path)
 		var owner worktree
 		ownerRel := ""
 		for _, tree := range trees {
@@ -114,7 +114,7 @@ func pruneRemovedWorktrees(ctx context.Context, sessionID, hookRoot string, list
 				// Can't tell which entry this worktree is: prune nothing.
 				return ErrMutationSkip
 			}
-			live[session.WorktreeKey(id)] = resolveExisting(p)
+			live[session.WorktreeKey(id)] = paths.ResolveExisting(p)
 		}
 		changed := false
 		for key, work := range state.OtherWorktrees {
@@ -147,13 +147,6 @@ func pruneRemovedWorktrees(ctx context.Context, sessionID, hookRoot string, list
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
-
-// sameDir and resolveExisting are the paths package's directory-identity
-// rule, shared with code outside this package.
-var (
-	sameDir         = paths.SameDir
-	resolveExisting = paths.ResolveExisting
-)
 
 // inGitOrEntireDir reports whether rel is inside a worktree's .git or .entire,
 // which no commit carries and git status never reports.
