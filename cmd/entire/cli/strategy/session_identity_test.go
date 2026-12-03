@@ -644,10 +644,20 @@ func TestClaimIsLive(t *testing.T) {
 		state *SessionState
 		want  bool
 	}{
-		{"no owner, active", &SessionState{Phase: session.PhaseActive}, true},
 		{"no owner, idle", &SessionState{Phase: session.PhaseIdle}, false},
-		{"unknown liveness, active", &SessionState{Phase: session.PhaseActive, Owner: &proclive.Identity{}}, true},
 	}
+	// Only a platform that cannot introspect processes credits an active
+	// session without a live owner; elsewhere an unrecorded owner or unknown
+	// liveness earns nothing.
+	unsupported := !proclive.Supported()
+	cases = append(cases, []struct {
+		name  string
+		state *SessionState
+		want  bool
+	}{
+		{"no owner, active", &SessionState{Phase: session.PhaseActive}, unsupported},
+		{"unknown liveness, active", &SessionState{Phase: session.PhaseActive, Owner: &proclive.Identity{}}, unsupported},
+	}...)
 	if self, ok := proclive.IdentityOf(os.Getpid()); ok {
 		cases = append(cases, struct {
 			name  string

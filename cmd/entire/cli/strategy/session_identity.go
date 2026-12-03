@@ -303,8 +303,8 @@ type commitProvenance struct {
 // newCommitProvenance judges each session on positive evidence only.
 //
 // Agent-made: an agent's caller-session variable names one of the listed
-// sessions and claimIsLive holds for it: its owner is alive, or, with no
-// owner recorded or liveness unknown, the session is ACTIVE (checked before the ancestry
+// sessions and claimIsLive holds for it: its owner is alive, or, on a
+// platform that cannot introspect processes, the session is ACTIVE (checked before the ancestry
 // walk, so it holds when the walk fails or is truncated), or the session's
 // recorded owner is in a complete ancestry walk. Nested agents (codex exec run
 // by Claude) export both variables, so both sessions count. OpenCode exports
@@ -322,10 +322,9 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 	// evidence the commit runs under that agent even when its recorded owner
 	// is not in the walk (hooks spawned by a different long-lived process
 	// than the one running commands). A stale variable inherited by a later
-	// process must not credit an ended session, so a live owner counts, and
-	// where no owner is recorded or liveness is unknown (Windows cannot
-	// introspect processes) an active session counts. An owner proven dead
-	// never does.
+	// process must not credit an ended session, so only a live owner counts,
+	// except on platforms that cannot introspect processes (Windows), where an
+	// active session counts.
 	claimed := make(map[string]bool)
 	for _, c := range agent.CallerSessionCandidates() {
 		claimed[c.SessionID] = true
@@ -357,20 +356,15 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 }
 
 // claimIsLive reports whether a caller-session claim on state may earn
-// credit: its owner is alive, or, when the owner is unrecorded or its liveness
-// unknown, the session is still active.
+// credit: its recorded owner is alive. Only where the platform cannot
+// introspect processes (Windows), so no owner is ever recorded, does an
+// active session count instead. An unrecorded owner or unknown liveness on a
+// platform that can introspect earns nothing.
 func claimIsLive(state *SessionState) bool {
-	if state.Owner == nil {
+	if !proclive.Supported() {
 		return state.Phase.IsActive()
 	}
-	switch proclive.Check(*state.Owner) {
-	case proclive.LivenessAlive:
-		return true
-	case proclive.LivenessUnknown:
-		return state.Phase.IsActive()
-	case proclive.LivenessDead:
-	}
-	return false
+	return state.Owner != nil && proclive.Check(*state.Owner) == proclive.LivenessAlive
 }
 
 // judgeByAncestry records an unclaimed session with an owner as agent-made

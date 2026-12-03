@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -96,9 +97,10 @@ func TestAgentCommitMidTurn_CreditsBaselineFile(t *testing.T) {
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
 }
 
-// With no owner recorded (Windows cannot introspect processes), a claim on
-// an ACTIVE session still credits its agent's commit.
-func TestAgentCommitMidTurn_ClaimWithoutOwnerCreditsBaselineFile(t *testing.T) {
+// With no owner recorded, a claim on an ACTIVE session credits its agent's
+// commit only where the platform cannot introspect processes (Windows). On a
+// platform that can, an unrecorded owner is no evidence and earns nothing.
+func TestAgentCommitMidTurn_ClaimWithoutOwner(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
 	sess := activeSessionWithBaselineFile(t, env)
@@ -107,6 +109,10 @@ func TestAgentCommitMidTurn_ClaimWithoutOwnerCreditsBaselineFile(t *testing.T) {
 
 	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
 
+	if proclive.Supported() {
+		requireSessionFiles(t, env, sess.ID, agentFile)
+		return
+	}
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
 }
 

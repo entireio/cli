@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -138,6 +139,24 @@ func TestInheritedMarker_IgnoresAStaleSquashMessage(t *testing.T) {
 	recordInheritedTrailers(ctx, nil)
 	_, _, squash := takeInheritedMarker(ctx, parent)
 	require.False(t, squash, "a stale SQUASH_MSG does not make an unrelated commit a squash")
+}
+
+// A SQUASH_MSG naming commits this clone cannot resolve cannot be checked
+// against the staged paths, so the commit counts as a squash: withholding
+// credit is the safe side.
+//
+// Not parallel: changes CWD.
+func TestInheritedMarker_UncheckableSquashCountsAsSquash(t *testing.T) {
+	dir := wholeCommitCreditFixture(t)
+	ctx := withGitDir(t.Context())
+	parent := testutil.GetHeadHash(t, dir)
+	squashMsg := "Squashed commit of the following:\n\ncommit " + strings.Repeat("ab", 20) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "SQUASH_MSG"), []byte(squashMsg), 0o600))
+	testutil.WriteFile(t, dir, "staged.txt", "x\n")
+	testutil.RunGit(t, dir, "add", "staged.txt")
+	recordInheritedTrailers(ctx, nil)
+	_, _, squash := takeInheritedMarker(ctx, parent)
+	require.True(t, squash, "a squash that cannot be checked withholds credit")
 }
 
 // git removes SQUASH_MSG before post-commit runs, so prepare-commit-msg

@@ -736,7 +736,7 @@ func (s *ManualCommitStrategy) inheritSquashedCheckpointTrailers(ctx context.Con
 	if len(inherited) == 0 {
 		return nil
 	}
-	if !squashTouchesStagedPath(ctx, squashed) {
+	if touched, err := squashTouchesStagedPath(ctx, squashed); err != nil || !touched {
 		stripInheritedCheckpointTrailers(commitMsgFile, inherited)
 		logging.Debug(logCtx, "prepare-commit-msg: ignored stale squash message whose commits changed none of the staged paths",
 			slog.String("source", source),
@@ -820,16 +820,20 @@ func squashedCheckpoints(ctx context.Context, squashed []*object.Commit) []id.Ch
 // abandoned, so the file alone is not proof that the current staged work
 // belongs to those commits; matching paths rather than content keeps a squash
 // whose files were touched up before committing.
-func squashTouchesStagedPath(ctx context.Context, squashed []*object.Commit) bool {
+// An error means the staged paths could not be read, so the answer is unknown.
+func squashTouchesStagedPath(ctx context.Context, squashed []*object.Commit) (bool, error) {
 	files, err := getStagedFiles(ctx)
-	if err != nil || len(files) == 0 {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if len(files) == 0 {
+		return false, nil
 	}
 	staged := make(map[string]bool, len(files))
 	for _, f := range files {
 		staged[f] = true
 	}
-	return slices.ContainsFunc(squashed, func(commit *object.Commit) bool { return commitChangesAnyPath(commit, staged) })
+	return slices.ContainsFunc(squashed, func(commit *object.Commit) bool { return commitChangesAnyPath(commit, staged) }), nil
 }
 
 // commitChangesAnyPath reports whether c changed one of wanted relative to its
