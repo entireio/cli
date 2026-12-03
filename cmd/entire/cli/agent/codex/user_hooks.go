@@ -10,7 +10,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
-var _ agent.UserHookInstaller = (*CodexAgent)(nil)
+var (
+	_ agent.UserHookInstaller    = (*CodexAgent)(nil)
+	_ agent.PromptRepeatReporter = (*CodexAgent)(nil)
+)
 
 // userHooksVersion is the Entire hook version of the user-level hooks,
 // stamped into their --scope value. Bump it when what the user-level install
@@ -165,6 +168,30 @@ func userHookLabelsAndVersion(document *hooksDocument) ([]string, int) {
 		}
 	}
 	return labels, version
+}
+
+// PromptHookMayFireTwice implements agent.PromptRepeatReporter. Codex loads
+// both the user-level and the project hooks.json, so Entire's prompt hook
+// runs twice for one prompt when both carry Entire's hooks and the user-level
+// ones do not step aside (ProjectHooksSupersede): for example the project's
+// prompt hook is approved but another project hook is not. Codex sends no
+// turn ID, so the second run is recognised only as a repeat.
+func (c *CodexAgent) PromptHookMayFireTwice(ctx context.Context) bool {
+	file, err := userHooksFile(ctx)
+	if err != nil {
+		return false
+	}
+	if state := file.Inspect().State; state != agent.UserHooksCurrent && state != agent.UserHooksOutdated {
+		return false
+	}
+	discovery := ResolveHookDiscovery(ctx)
+	if discovery.State != HookDiscoveryResolved || !discovery.ProjectLayerExists() {
+		return false
+	}
+	if inspectDiscoveredHookConfigLightweight(discovery.DiscoveredHooks).State != HookFileEntire {
+		return false
+	}
+	return !c.ProjectHooksSupersede(ctx)
 }
 
 // ProjectHooksSupersede implements agent.UserHookInstaller. Codex loads both
