@@ -313,6 +313,14 @@ func TestSAListGetDelete(t *testing.T) {
 		require.Contains(t, stderr, "Warning: could not read the service account's project")
 	})
 
+	t.Run("get by projectULID/name shows the reference, not the ID", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", saTestProjectID+"/ci")
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
+		require.NotContains(t, out, saTestProjectID)
+	})
+
 	t.Run("get by et/project/name", func(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "get", "et/acme/ci")

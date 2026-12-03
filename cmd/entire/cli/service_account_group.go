@@ -57,12 +57,12 @@ func saRow(sa coreapi.ServiceAccount, project string) []string {
 }
 
 // saProjectRef is the reference of the service account's project. An account
-// found by <project>/<name> already carries it; one found by svc_ ID costs a
-// GetProject. When that read fails the table dashes rather than print the
+// found by <project>/<name> usually carries it already; otherwise (svc_ ID, or
+// a project ULID passed through) it costs a GetProject. When that read fails the table dashes rather than print the
 // ID, and the reason goes to errW.
 func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRef, projectID string) string {
-	if i := strings.LastIndex(r.Name, "/"); i > 0 {
-		return r.Name[:i]
+	if r.ProjectRef != "" {
+		return r.ProjectRef
 	}
 	if projectID == "" {
 		return ""
@@ -85,6 +85,9 @@ type saRef struct {
 	// Name is <project>/<name>; empty for IDs.
 	Name      string
 	ProjectID string
+	// ProjectRef is the project's et/ or gh/ reference when the lookup
+	// produced one; empty for IDs and a project ULID passed through.
+	ProjectRef string
 	// record is set for a typed ID.
 	record *coreapi.ServiceAccount
 }
@@ -124,7 +127,7 @@ func resolveSARef(ctx context.Context, c *coreapi.Client, ref string) (saRef, er
 	// Names are unique per project, case-sensitive.
 	for _, sa := range accounts {
 		if sa.Name == name {
-			return saRef{ID: sa.AccountId, Name: project + "/" + sa.Name, ProjectID: proj.ID}, nil
+			return saRef{ID: sa.AccountId, Name: project + "/" + sa.Name, ProjectID: proj.ID, ProjectRef: proj.Ref}, nil
 		}
 	}
 	return saRef{}, fmt.Errorf("no service account %q in project %s", name, project)
