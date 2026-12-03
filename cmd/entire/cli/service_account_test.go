@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -438,4 +440,19 @@ func TestResolveSARef_Grammar(t *testing.T) {
 		require.Equal(t, "acme", project)
 		require.Equal(t, "ci/nightly", name)
 	})
+}
+
+// A cancelled command fails rather than printing the table with the project
+// dashed: the lookup fallback is for lookup failures only.
+func TestSAProjectRef_CancelledFails(t *testing.T) {
+	t.Parallel()
+	_, srv := newSAFakeCore(t)
+	c, err := coreapi.NewWithBearer(srv.URL, "tok")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var errW bytes.Buffer
+	_, err = saProjectRef(ctx, c, &errW, saRef{ID: saTestID}, saTestProjectID)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, errW.String())
 }

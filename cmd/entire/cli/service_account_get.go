@@ -28,7 +28,11 @@ func newSAGetCmd() *cobra.Command {
 				if jsonRequested(cmd) {
 					return printJSON(cmd.OutOrStdout(), sa)
 				}
-				return printFields(cmd.OutOrStdout(), saColumns, saRow(*sa, saProjectRef(ctx, c, cmd.ErrOrStderr(), r, sa.ProjectID.Or(""))))
+				project, err := saProjectRef(ctx, c, cmd.ErrOrStderr(), r, sa.ProjectID.Or(""))
+				if err != nil {
+					return err
+				}
+				return printFields(cmd.OutOrStdout(), saColumns, saRow(*sa, project))
 			})
 		},
 	}

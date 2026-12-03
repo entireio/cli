@@ -59,20 +59,23 @@ func saRow(sa coreapi.ServiceAccount, project string) []string {
 // saProjectRef is the reference of the service account's project. An account
 // found by <project>/<name> carries it already; one found by svc_ ID costs a
 // project lookup. When that fails the table dashes rather than print the ID,
-// and the reason goes to errW.
-func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRef, projectID string) string {
+// and the reason goes to errW; a cancelled command still fails.
+func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRef, projectID string) (string, error) {
 	if r.ProjectRef != "" {
-		return r.ProjectRef
+		return r.ProjectRef, nil
 	}
 	if projectID == "" {
-		return ""
+		return "", nil
 	}
 	p, err := resolveProjectRefNamed(ctx, c, projectID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		fmt.Fprintf(errW, "Warning: could not read the project of service account %s: %v\n", r.ID, renderCoreError(err))
-		return ""
+		return "", nil
 	}
-	return p.Ref
+	return p.Ref, nil
 }
 
 func saListRow(sa coreapi.ServiceAccountWithGrants) []string {
