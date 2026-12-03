@@ -144,9 +144,9 @@ func normalizeSessionIntent(text string) (string, bool) {
 // anything the shell would do more with: an unquoted operator or redirection
 // (; & | < > ( ) or a newline), an expansion ($ or a backtick outside single
 // quotes), an unquoted glob, brace or tilde (* ? [ { ~), an unquoted #
-// starting a word (comment), an unquoted = starting a word (zsh expands =cmd
-// to the command's path), an unquoted line continuation, or an unterminated
-// quote.
+// starting a word (comment), an unquoted = or } starting a word (zsh expands
+// =cmd to the command's path and fails on a lone }), an unquoted line
+// continuation, or an unterminated quote.
 func splitPlainShellWords(command string) ([]string, bool) {
 	var (
 		words   []string
@@ -168,7 +168,7 @@ func splitPlainShellWords(command string) ([]string, bool) {
 			endWord()
 		case strings.ContainsRune(";&|<>()\n$`*?[{~", r):
 			return nil, false
-		case !inWord && (r == '#' || r == '='):
+		case !inWord && (r == '#' || r == '=' || r == '}'):
 			return nil, false
 		case r == '\\':
 			if i+1 >= len(runes) || runes[i+1] == '\n' {
