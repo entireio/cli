@@ -35,7 +35,7 @@ func wholeCommitCreditAtHead(t *testing.T, dir string) map[string]struct{} {
 	commit, err := repo.CommitObject(plumbing.NewHash(testutil.GetHeadHash(t, dir)))
 	require.NoError(t, err)
 	committed := filesChangedInCommit(t.Context(), dir, commit, nil, nil)
-	return wholeCommitCreditFiles(withGitDir(t.Context()), dir, commit, committed)
+	return wholeCommitCreditFiles(withGitDir(t.Context()), dir, commit, committed, func() []string { return nil })
 }
 
 func commitFile(t *testing.T, dir, name string) {
@@ -57,6 +57,27 @@ func TestWholeCommitCreditFiles_AmendAndOrdinaryCommit(t *testing.T) {
 
 	commitFile(t, dir, "c.txt")
 	require.Equal(t, map[string]struct{}{"c.txt": {}}, wholeCommitCreditAtHead(t, dir))
+}
+
+// Not parallel: changes CWD.
+func TestWholeCommitCreditFiles_AmendKeepsPriorCheckpointFiles(t *testing.T) {
+	dir := wholeCommitCreditFixture(t)
+	commitFile(t, dir, "a.txt")
+	testutil.WriteFile(t, dir, "b.txt", "b\n")
+	testutil.RunGit(t, dir, "add", "b.txt")
+	testutil.RunGit(t, dir, "commit", "-q", "--amend", "--no-edit")
+
+	repo, err := OpenRepository(t.Context())
+	require.NoError(t, err)
+	defer repo.Close()
+	commit, err := repo.CommitObject(plumbing.NewHash(testutil.GetHeadHash(t, dir)))
+	require.NoError(t, err)
+	committed := filesChangedInCommit(t.Context(), dir, commit, nil, nil)
+	got := wholeCommitCreditFiles(withGitDir(t.Context()), dir, commit, committed, func() []string {
+		return []string{"a.txt", "gone.txt"}
+	})
+	require.Equal(t, map[string]struct{}{"a.txt": {}, "b.txt": {}}, got,
+		"the checkpoint's earlier files still in the commit stay credited")
 }
 
 // Not parallel: changes CWD.

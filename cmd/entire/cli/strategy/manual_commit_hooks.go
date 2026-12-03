@@ -1240,9 +1240,11 @@ func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.C
 // (including one finished by hand after a conflict) or revert, which git records in HEAD's reflog but leaves no marker for
 // post-commit (merges, rebases and squashes are excluded before this). An
 // amend credits only the files it changed in the amended commit; the rest are
-// the pre-amend commit's work. git's own amend, cherry-pick and revert always
+// the pre-amend commit's work. Because the amend rewrites the same checkpoint,
+// priorFiles supplies what the session already credited there, and those still
+// in the commit are kept. git's own amend, cherry-pick and revert always
 // write HEAD's reflog, so a commit with no entry is treated as ordinary.
-func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.Commit, committed map[string]struct{}) map[string]struct{} {
+func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.Commit, committed map[string]struct{}, priorFiles func() []string) map[string]struct{} {
 	entries := headReflog(ctx)
 	if len(entries) == 0 || !entries[0].newHash.Equal(commit.Hash) {
 		return committed // no reflog entry (a client that writes none): an ordinary commit
@@ -1262,6 +1264,11 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 				credited[f] = struct{}{}
 			}
 		}
+		for _, f := range priorFiles() {
+			if _, ok := committed[f]; ok {
+				credited[f] = struct{}{}
+			}
+		}
 		return credited
 	case strings.HasPrefix(latest.msg, "commit (cherry-pick)"):
 		// A conflicted cherry-pick finished with `git commit`: git has removed
@@ -1272,6 +1279,26 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 	default:
 		return nil
 	}
+}
+
+// checkpointSessionFiles returns the files_touched sessionID already has in
+// checkpointID, or nil when the checkpoint or session is not stored yet.
+func (s *ManualCommitStrategy) checkpointSessionFiles(ctx context.Context, repo *git.Repository, checkpointID id.CheckpointID, sessionID string) []string {
+	store, err := s.getPersistentStore(ctx, repo)
+	if err != nil {
+		return nil
+	}
+	summary, err := store.Read(ctx, checkpointID)
+	if err != nil || summary == nil {
+		return nil
+	}
+	for i := range summary.Sessions {
+		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
+		if err == nil && meta != nil && meta.SessionID == sessionID {
+			return meta.FilesTouched
+		}
+	}
+	return nil
 }
 
 // shouldCondenseWithOverlapCheck returns true if the session should be condensed
@@ -2057,7 +2084,9 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 
 	var agentCommitFiles map[string]struct{}
 	if isAgentOwnCommit(origin, state, commit, transitionCtx.IsRebaseInProgress) {
-		agentCommitFiles = wholeCommitCreditFiles(ctx, repoDir, commit, committedFileSet)
+		agentCommitFiles = wholeCommitCreditFiles(ctx, repoDir, commit, committedFileSet, func() []string {
+			return s.checkpointSessionFiles(ctx, repo, checkpointID, state.SessionID)
+		})
 	}
 
 	// Run the state machine transition with handler for strategy-specific actions.

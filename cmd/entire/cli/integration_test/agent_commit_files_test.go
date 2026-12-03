@@ -181,30 +181,51 @@ func TestAgentMergeCommitMidTurn_KeepsRecordedFiles(t *testing.T) {
 
 	testutil.RunGit(t, env.RepoDir, "merge", "--no-ff", "--no-commit", "side")
 	env.GitAdd(agentFile, baselineFile)
-	gitCommitMergeWithHooksAsAgent(t, env, "merge side")
+	gitCommitWithHooksAsAgentCLI(t, env, "merge side", "message")
 	require.Equal(t, 2, env.GetBranchTipParentCount(featureBranch), "HEAD must be a merge commit")
 
 	requireSessionFiles(t, env, sess.ID, agentFile)
 }
 
-// gitCommitMergeWithHooksAsAgent concludes an in-progress merge with real git
-// (go-git cannot), running the hooks as an agent's `git commit -m` would.
-func gitCommitMergeWithHooksAsAgent(t *testing.T, env *TestEnv, message string) {
+// gitCommitWithHooksAsAgentCLI commits with real git (go-git cannot conclude
+// a merge, and writes no reflog for an amend), running the hooks as an agent's
+// `git commit` would. source is prepare-commit-msg's source argument(s), and
+// gitArgs are extra `git commit` flags such as --amend.
+func gitCommitWithHooksAsAgentCLI(t *testing.T, env *TestEnv, message string, source string, gitArgs ...string) {
 	t.Helper()
 	msgFile := env.commitMsgFile()
 	require.NoError(t, os.WriteFile(msgFile, []byte(message), 0o644))
-	prep := env.prepareCommitMsgCmd(false, msgFile, "message")
+	prep := env.prepareCommitMsgCmd(false, append([]string{msgFile}, strings.Fields(source)...)...)
 	prep.Env = append(prep.Env, gitNoEditorEnv)
 	if out, err := prep.CombinedOutput(); err != nil {
 		t.Logf("prepare-commit-msg output: %s", out)
 	}
-	testutil.RunGit(t, env.RepoDir, "commit", "--no-verify", "-F", msgFile)
+	testutil.RunGit(t, env.RepoDir, append([]string{"commit", "--no-verify", "-F", msgFile}, gitArgs...)...)
 	post := exec.CommandContext(t.Context(), getTestBinary(), "hooks", "git", "post-commit")
 	post.Dir = env.RepoDir
 	post.Env = env.gitHookEnv()
 	if out, err := post.CombinedOutput(); err != nil {
 		t.Logf("post-commit output: %s", out)
 	}
+}
+
+// An amend rewrites the same checkpoint, so the files the session's commit
+// already credited stay alongside those the amend adds.
+func TestAgentAmendMidTurn_KeepsEarlierCreditedFiles(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	sess := activeSessionWithBaselineFile(t, env)
+	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
+
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "agent commit", "message")
+	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
+
+	env.WriteFile("amend.js", "amended\n")
+	env.GitAdd("amend.js")
+	gitCommitWithHooksAsAgentCLI(t, env, env.GetCommitMessage(env.GetHeadHash()), "commit HEAD", "--amend")
+
+	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile, "amend.js")
 }
 
 func TestAgentCommitMidTurn_ConcurrentSessionNotCredited(t *testing.T) {
