@@ -217,6 +217,16 @@ type EntireSettings struct {
 	// should include a vercel.json that disables deployments for Entire branches.
 	Vercel bool `json:"vercel,omitempty"`
 
+	// SessionIntent asks every agent session to keep a one-line session intent:
+	// what the whole session is working toward, not the latest prompt. When
+	// true, each prompt's model-context injection tells the agent to run
+	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
+	// yet or its overall direction changes or widens; the
+	// transcript converters turn that call into a session_intent block.
+	// Defaults to false. Either settings layer may turn it on: the injected
+	// text is fixed by the CLI, never taken from settings.
+	SessionIntent bool `json:"session_intent,omitempty"`
+
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
 	// "unset" -- falls back to the per-run --summary-timeout-seconds flag
@@ -381,15 +391,19 @@ type RedactionSettings struct {
 	// new behavior on it.
 	OpenAIPrivacyFilter *OPFSettings `json:"openai_privacy_filter,omitempty"`
 
-	// ExternalizeImages opts into lifting inline base64 images out of transcripts
-	// into the checkpoint's assets/ store (off by default). Restore re-injects
-	// them regardless of this flag.
+	// Images selects how stored transcripts handle images: inline (the
+	// default), externalize into the checkpoint's assets/ store, or drop
+	// (replace each image with a 1x1 placeholder). ImageMode.UnmarshalJSON
+	// rejects any value but those three, so an empty Images means the key was
+	// absent. Use ImageMode for the effective value.
+	Images ImageMode `json:"images,omitempty"`
+
+	// ExternalizeImages is the older form of Images: "externalize". Still read,
+	// since committed settings use it.
 	ExternalizeImages bool `json:"externalize_images,omitempty"`
 
-	// DropImages opts into replacing every image in a stored transcript with a
-	// 1x1 placeholder image, so no image reaches the repository (off by
-	// default). On when either settings file enables it, and it takes
-	// precedence over ExternalizeImages.
+	// DropImages is the older form of Images: "drop". Still read, since
+	// committed settings use it.
 	DropImages bool `json:"drop_images,omitempty"`
 
 	// Betterleaks toggles the betterleaks scanner engine (layer 2 of the
@@ -1512,6 +1526,9 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {
 		return err
 	}
+	if err := mergeRawBool(raw, "session_intent", &settings.SessionIntent); err != nil {
+		return err
+	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
 		return err
 	}
@@ -1717,21 +1734,18 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 			return err
 		}
 	}
-	if extRaw, ok := raw["externalize_images"]; ok {
-		var v bool
-		if err := json.Unmarshal(extRaw, &v); err != nil {
-			return fmt.Errorf("parsing redaction.externalize_images: %w", err)
-		}
-		dst.ExternalizeImages = v
+	localImages, declared, err := imageModeFromRaw(raw)
+	if err != nil {
+		return err
 	}
-	if dropRaw, ok := raw["drop_images"]; ok {
-		var v bool
-		if err := json.Unmarshal(dropRaw, &v); err != nil {
-			return fmt.Errorf("parsing redaction.drop_images: %w", err)
-		}
-		// An override can turn the drop on but never off: a local file must
-		// not store images the committed settings keep out of the repository.
-		dst.DropImages = dst.DropImages || v
+	if declared {
+		// The merged mode goes into the old keys, not Images: callers save
+		// merged settings back to a file, and older CLIs reject one that
+		// contains "images".
+		merged := mergeImageModes(dst.ImageMode(), localImages)
+		dst.Images = ""
+		dst.DropImages = merged == ImagesDrop
+		dst.ExternalizeImages = merged == ImagesExternalize
 	}
 
 	// Scanner engine selection affects everyone who reads the repo's
@@ -2001,33 +2015,141 @@ func IsSummarizeEnabled(ctx context.Context) bool {
 	return settings.IsSummarizeEnabled()
 }
 
+// ImageMode is how stored transcripts handle images (redaction.images).
+type ImageMode string
+
+const (
+	// ImagesInline keeps images in the transcript. The default.
+	ImagesInline ImageMode = "inline"
+	// ImagesExternalize lifts inline base64 images into the checkpoint's
+	// assets/ store. Restore re-injects them.
+	ImagesExternalize ImageMode = "externalize"
+	// ImagesDrop replaces every image with a 1x1 placeholder, so no image
+	// reaches the repository.
+	ImagesDrop ImageMode = "drop"
+)
+
+// imageModeStrictness orders modes so that a file setting both the new key and
+// an old one resolves to the stricter.
+var imageModeStrictness = map[ImageMode]int{ImagesInline: 0, ImagesExternalize: 1, ImagesDrop: 2}
+
+func stricterImageMode(a, b ImageMode) ImageMode {
+	if imageModeStrictness[b] > imageModeStrictness[a] {
+		return b
+	}
+	return a
+}
+
+// UnmarshalJSON accepts only the three modes. encoding/json calls it only for
+// a key that is present, including an explicit null, so rejecting null and ""
+// here keeps them from reading as unset.
+func (m *ImageMode) UnmarshalJSON(data []byte) error {
+	var v string
+	if err := json.Unmarshal(data, &v); err == nil {
+		if _, ok := imageModeStrictness[ImageMode(v)]; ok {
+			*m = ImageMode(v)
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid redaction.images value %s: must be %q, %q or %q", data, ImagesInline, ImagesExternalize, ImagesDrop)
+}
+
+// ImageMode returns the effective image mode: the strictest of images,
+// externalize_images and drop_images. On merged settings the merge has
+// already folded the local file's choice into the old keys.
+func (r *RedactionSettings) ImageMode() ImageMode {
+	if r == nil {
+		return ImagesInline
+	}
+	mode := ImagesInline
+	if r.Images != "" {
+		mode = r.Images
+	}
+	if r.ExternalizeImages {
+		mode = stricterImageMode(mode, ImagesExternalize)
+	}
+	if r.DropImages {
+		mode = ImagesDrop
+	}
+	return mode
+}
+
+// imageModeFromRaw resolves the image mode a local redaction block chooses.
+// declared is false when it chooses none, so the project mode stands.
+// "externalize_images": false chooses inline, as it always overrode the
+// project value; "drop_images": false chooses nothing, since it never could.
+func imageModeFromRaw(raw map[string]json.RawMessage) (mode ImageMode, declared bool, err error) {
+	mode = ImagesInline
+	if imagesRaw, ok := raw["images"]; ok {
+		var v ImageMode
+		if err := json.Unmarshal(imagesRaw, &v); err != nil {
+			return "", false, fmt.Errorf("parsing local settings: %w", err)
+		}
+		mode, declared = v, true
+	}
+	if extRaw, ok := raw["externalize_images"]; ok {
+		var v bool
+		if err := json.Unmarshal(extRaw, &v); err != nil {
+			return "", false, fmt.Errorf("parsing redaction.externalize_images: %w", err)
+		}
+		declared = true
+		if v {
+			mode = stricterImageMode(mode, ImagesExternalize)
+		}
+	}
+	if dropRaw, ok := raw["drop_images"]; ok {
+		var v bool
+		if err := json.Unmarshal(dropRaw, &v); err != nil {
+			return "", false, fmt.Errorf("parsing redaction.drop_images: %w", err)
+		}
+		if v {
+			mode, declared = ImagesDrop, true
+		}
+	}
+	return mode, declared, nil
+}
+
+// mergeImageModes combines the project and local modes. Drop in either file
+// wins: a local file must not store images the committed settings keep out of
+// the repository. Otherwise the local file overrides.
+func mergeImageModes(project, local ImageMode) ImageMode {
+	if project == ImagesDrop {
+		return ImagesDrop
+	}
+	return local
+}
+
 // IsImageExternalizationEnabled reports whether inline base64 images should be
-// lifted out of transcripts into the checkpoint asset store. Opt-in via
-// redaction.externalize_images, or the ENTIRE_EXTERNALIZE_IMAGES=1 env override
-// (handy for testing/rollout). Off by default.
+// lifted out of transcripts into the checkpoint asset store: redaction.images
+// is "externalize", or the ENTIRE_EXTERNALIZE_IMAGES=1 env override (handy for
+// testing/rollout). Off by default.
 //
 // Always off while image dropping is on: a dropped image must not be stored as
 // an asset either.
 func IsImageExternalizationEnabled(ctx context.Context) bool {
-	requested := false
+	envRequested := false
 	if v := os.Getenv("ENTIRE_EXTERNALIZE_IMAGES"); v == "1" || v == "true" {
-		requested = true
-	} else if s, err := Load(ctx); err == nil {
-		requested = s.Redaction != nil && s.Redaction.ExternalizeImages
+		envRequested = true
 	}
-	if requested && IsImageDropEnabled(ctx) {
-		warnExternalizeIgnoredOnce.Do(func() {
-			logging.Warn(ctx, "redaction.externalize_images is ignored while redaction.drop_images is on")
-		})
+	if IsImageDropEnabled(ctx) {
+		if envRequested {
+			warnExternalizeIgnoredOnce.Do(func() {
+				logging.Warn(ctx, "ENTIRE_EXTERNALIZE_IMAGES is ignored while redaction.images is drop")
+			})
+		}
 		return false
 	}
-	return requested
+	if envRequested {
+		return true
+	}
+	s, err := Load(ctx)
+	return err == nil && s.Redaction.ImageMode() == ImagesExternalize
 }
 
 var warnExternalizeIgnoredOnce sync.Once
 
 // IsImageDropEnabled reports whether images are replaced with a placeholder in
-// stored transcripts (redaction.drop_images, off by default). Settings that
+// stored transcripts (redaction.images "drop", off by default). Settings that
 // fail to load count as enabled when either file declares a redaction block,
 // since that block could hold the setting.
 func IsImageDropEnabled(ctx context.Context) bool {
@@ -2035,7 +2157,7 @@ func IsImageDropEnabled(ctx context.Context) bool {
 	if err != nil {
 		return DeclaresRedaction(ctx)
 	}
-	return s.Redaction != nil && s.Redaction.DropImages
+	return s.Redaction.ImageMode() == ImagesDrop
 }
 
 // DeclaresRedaction reports whether either settings file has a top-level
@@ -2309,6 +2431,17 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 		return !boolVal // disabled = !push_sessions
 	}
 	return false
+}
+
+// IsSessionIntentEnabled reports whether agent sessions are asked to publish
+// their session intent (session_intent). Off by default and when settings
+// cannot be loaded.
+func IsSessionIntentEnabled(ctx context.Context) bool {
+	s, err := Load(ctx)
+	if err != nil {
+		return false
+	}
+	return s.SessionIntent
 }
 
 // IsExternalAgentsEnabled checks if external agent discovery is enabled in settings.

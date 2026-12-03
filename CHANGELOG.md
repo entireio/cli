@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.13.6] - 2026-12-02
+
+### Added
+
+- PII redaction covers more formats: `pii.phone` redacts international numbers (`+` followed by a country code other than `1`, 9 to 15 digits in all, such as `+44 20 7946 0958`), and `pii.address` redacts Italian, Spanish, French and German street lines (`Via Roma 12`, `Calle Mayor 5`, `12 rue de la Paix`, `Hauptstraße 12`). Before this, only North American numbers and US-style addresses were matched ([#3065](https://github.com/entireio/cli/pull/3065), [#3066](https://github.com/entireio/cli/pull/3066))
+- `redaction.images` setting is read: `"inline"` (the default), `"externalize"` or `"drop"`, one key for the choices `externalize_images` and `drop_images` make today. A file that sets both takes the stricter choice, and `drop` in either settings file still wins. Note: CLIs released before this one reject a settings file that contains `images`, so keep using `drop_images` and `externalize_images` for now ([#3262](https://github.com/entireio/cli/pull/3262))
+- `entire agent-help` names installed plugins that offer agent guidance (`agent_help: true` in `entire-plugin.yml`), such as `entire agent-help stream`. A plugin is named only when `entire <name>` actually runs its installed release binary, so built-ins, other `entire-<name>` binaries earlier on PATH and local `--force` installs are left out. `--json` is unchanged ([#3244](https://github.com/entireio/cli/pull/3244), [#3250](https://github.com/entireio/cli/pull/3250))
+- `entire stream` offers to install the entire-stream plugin when it is missing, like `entire graph`, `entire brain`, `entire investigate` and `entire rsl` ([#3087](https://github.com/entireio/cli/pull/3087))
+
+### Changed
+
+- The experimental `entire experts` command is removed ([#3269](https://github.com/entireio/cli/pull/3269))
+- With telemetry enabled, completed plugin installs and upgrades send a `cli_plugin_installed` event (plugin name, install method and version), and `cli_plugin_executed` now fires and carries the plugin's version. Only plugins marked official are reported; third-party plugin names, URLs, paths and arguments are never sent, and versions are sent only in canonical semver form ([#3253](https://github.com/entireio/cli/pull/3253))
+
+### Fixed
+
+- A commit from a worktree with no session of its own no longer links a session that has been idle for more than 15 minutes in a sibling worktree. Every such commit used to condense that session's whole transcript, which in the report read 5 GB per commit, froze the workstation and left dangling trailers when the hook was killed. A commit that sits in the editor past the window keeps the sessions `prepare-commit-msg` linked, and an amend still reaches its checkpoint ([#3230](https://github.com/entireio/cli/pull/3230))
+- Codex's SessionStart hook runs on native Windows instead of failing every session: it used a `cmd.exe` line that PowerShell, Codex's default session shell, cannot parse. `entire status` and `entire doctor` flag the old hook; run `entire agent add codex` to rewrite it. Note: on native Windows, Codex no longer warns at session start when the Entire CLI is missing ([#3122](https://github.com/entireio/cli/pull/3122))
+- PII inside markdown underscore emphasis is redacted (`_10.0.0.5_`, `__jane.doe@example.com__`, `_123 Main St_`), as it already was inside `*…*` and `**…**`. snake_case identifiers such as `file_10.0.0.5` are still left alone, and custom PII patterns still see the raw text ([#3261](https://github.com/entireio/cli/pull/3261))
+- `entire repo clone`, `repo remote add` and the other `/et/` ref commands accept the repository names `repo create` already allowed: underscores, a leading dot (`.github`) and up to 100 characters. The `repo create` folder-name suggestion keeps underscores ([#3270](https://github.com/entireio/cli/pull/3270))
+- Writes to checkpoints whose session folders have gaps (0, 2, 3) no longer fail or overwrite another session's folder, and reading every session of a checkpoint parses its metadata once (about 4x faster on a 61-session checkpoint) ([#3264](https://github.com/entireio/cli/pull/3264))
+- Case-insensitive filesystems: `entire session attach`'s post-push check finds a packed checkpoint ref under its lowercase shard, a loose ref that hides a packed ref of the other spelling is read the way git reads it, and the pre-push refusal of a held checkpoint names the spelling that holds the refused commit ([#3263](https://github.com/entireio/cli/pull/3263), [#3266](https://github.com/entireio/cli/pull/3266), [#3267](https://github.com/entireio/cli/pull/3267))
+- `git-remote-entire` fetches from a server that offers neither `multi_ack` nor side-band no longer fail with `bad pack header`. entire.com always offers both, so its fetches were not affected ([#3135](https://github.com/entireio/cli/pull/3135))
+
+### Housekeeping
+
+- `transcript` library: `Options.Format` names a transcript's native format instead of detecting it, so an external agent forked from a built-in one can reuse its converter; Codex exec results wrapped in an `{"output","metadata":{"exit_code"}}` envelope are unwrapped, with a non-zero exit code becoming an error result; a malformed Pi content block is skipped instead of dropping the whole message ([#3198](https://github.com/entireio/cli/pull/3198))
+- Checkpoint package: a source guard keeps local checkpoint ref lookups off the bare canonical ref name, which only breaks on case-insensitive filesystems ([#3265](https://github.com/entireio/cli/pull/3265))
+- Control-plane E2E waits for a new native repository to appear in the repository listing ([#3251](https://github.com/entireio/cli/pull/3251))
+- Dependency updates: go-git and go-billy v6 to latest main, betterleaks v1.10.1, bubbletea v2.2.0, posthog-go v1.44.1, `golang.org/x/crypto` v0.59.0 and `golang.org/x/net` v0.63.0, plus GitHub Actions bumps (codeql-action, setup-go, create-github-app-token, configure-aws-credentials, slack-github-action) ([#3207](https://github.com/entireio/cli/pull/3207), [#3197](https://github.com/entireio/cli/pull/3197), [#3041](https://github.com/entireio/cli/pull/3041), [#3187](https://github.com/entireio/cli/pull/3187), [#3196](https://github.com/entireio/cli/pull/3196), [#3254](https://github.com/entireio/cli/pull/3254), [#3209](https://github.com/entireio/cli/pull/3209))
+
+### Thanks
+
+Thanks to @Beehtrix for redacting international phone numbers and European street lines, for reporting and fixing `git-remote-entire` fetches without side-band, and for the first half of the idle sibling-worktree fix! Thanks to @lcv-leo for reporting the multi-GB condense on every commit from another worktree and for the patch the fix built on, and to @rennf93 for reporting the phone and address gaps and designing their fixes!
+
 ## [0.13.5] - 2026-11-27
 
 ### Added

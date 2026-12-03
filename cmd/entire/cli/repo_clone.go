@@ -86,10 +86,11 @@ const nativeCloneForge = gitremote.ForgeNative
 //
 //   - project: 3–32 characters of letters, digits and '-', no leading or
 //     trailing '-'
-//   - repo: 1–64 characters, additionally allowing an interior '.' (so
-//     "entire-trails.el" is a name), no leading or trailing '.' or '-', and no
-//     consecutive dots — that last rule is checked separately in
-//     parseNativeCloneRef, since RE2 has no negative lookahead
+//   - repo: 1–100 characters, additionally allowing '.' and '_' (so
+//     "entire-trails.el", "advent_of_code" and ".github" are names, matching
+//     GitHub's repo names since entiredb #5699), no leading or trailing '-',
+//     no trailing '.', and no consecutive dots — that last rule is checked
+//     separately in parseNativeCloneRef, since RE2 has no negative lookahead
 //
 // Uppercase is accepted even though the server rejects it when a name is
 // CREATED, because both lookups the native path performs fold case (the project
@@ -98,7 +99,7 @@ const nativeCloneForge = gitremote.ForgeNative
 //
 // Matching the server's whole shape rather than just its charset is what keeps
 // a ref the server can never match from costing a control-plane round trip:
-// `paul/..`, `paul/.foo`, `paul/foo.` and `paul/-x` are all refused locally.
+// `paul/..`, `paul/foo.` and `paul/-x` are all refused locally.
 //
 // The bounds are server parity and nothing more. They used to carry a second
 // job — the 3-character project minimum was what made the removed
@@ -108,11 +109,13 @@ const nativeCloneForge = gitremote.ForgeNative
 //
 // Drift is one-directional, which is why the messages above phrase a failure as
 // what the server accepts rather than as a rule of ours: if the server tightens
-// we are merely lax, but if it loosens (2-char projects, underscores) we refuse
-// a ref that would resolve, and only a ULID or a full entire:// URL gets past.
+// we are merely lax, but if it loosens we refuse a ref that would resolve, and
+// only a ULID or a full entire:// URL gets past. `repo create` does not run
+// this check, so a loosening the server ships first yields repos it creates
+// but no /et/ path command can name: update this alongside the server rule.
 var (
 	nativeProjectRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{1,30}[A-Za-z0-9]$`)
-	nativeRepoRe    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9])?$`)
+	nativeRepoRe    = regexp.MustCompile(`^(?:[A-Za-z0-9_]|[A-Za-z0-9._][A-Za-z0-9._-]{0,98}[A-Za-z0-9_])$`)
 )
 
 // parseNativeCloneRef turns a native clone ref — `/et/<project>/<repo>`,
@@ -146,7 +149,7 @@ func parseNativeCloneRef(ref string) (project, repo string, err error) {
 		return "", "", fmt.Errorf("project %q is not a name the server accepts: 3-32 characters of letters, digits and '-', not starting or ending with '-'", project)
 	}
 	if !nativeRepoRe.MatchString(repo) || strings.Contains(repo, "..") {
-		return "", "", fmt.Errorf("repo %q is not a name the server accepts: 1-64 characters of letters, digits, '.' and '-', not starting or ending with '.' or '-', and with no consecutive dots", repo)
+		return "", "", fmt.Errorf("repo %q is not a name the server accepts: 1-100 characters of letters, digits, '.', '_' and '-', not starting or ending with '-', not ending with '.', and with no consecutive dots", repo)
 	}
 	return project, repo, nil
 }

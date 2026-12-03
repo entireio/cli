@@ -1143,14 +1143,26 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	// The checkpoint lives in the first of its storage refs that exists here:
 	// a hex checkpoint on the git-refs primary may be on its own ref or on the
 	// metadata branch.
-	var ref string
-	var local []byte
+	var ref, local string
 	for _, candidate := range checkpointStorageRefsFor(cfg, checkpointID) {
-		if !isCheckpointRef(candidate) {
-			candidate = "refs/heads/" + candidate
+		if isCheckpointRef(candidate) {
+			// A case-insensitive clone stores the ref under its lowercase shard,
+			// which the canonical name stops resolving to once git packs it.
+			// An unreadable ref fails the check rather than falling through to
+			// the metadata branch, as pre-push treats it as unpushable.
+			tip, found, tipErr := strategy.CheckpointRefTip(ctx, checkpointID)
+			if tipErr != nil {
+				return fmt.Errorf("read checkpoint ref %s: %w", candidate, tipErr)
+			}
+			if found {
+				ref, local = candidate, tip.String()
+				break
+			}
+			continue
 		}
+		candidate = "refs/heads/" + candidate
 		if out, revErr := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", candidate).Output(); revErr == nil {
-			ref, local = candidate, out
+			ref, local = candidate, string(out)
 			break
 		}
 	}
@@ -1165,7 +1177,7 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	if fields := strings.Fields(string(out)); len(fields) > 0 {
 		remoteHash = fields[0]
 	}
-	if remoteHash != strings.TrimSpace(string(local)) {
+	if remoteHash != strings.TrimSpace(local) {
 		return fmt.Errorf("the remote's %s is not the checkpoint just written (push skipped or rejected)", ref)
 	}
 	return nil
@@ -1251,12 +1263,15 @@ func checkpointHasSessionMetadata(ctx context.Context, repo *git.Repository, ref
 	if summary == nil {
 		return false, nil
 	}
-	for i := range summary.Sessions {
-		metadata, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			return false, fmt.Errorf("read session %d metadata: %w", i, err)
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		return false, fmt.Errorf("read session metadata: %w", err)
+	}
+	for i, session := range sessions {
+		if session.Err != nil {
+			return false, fmt.Errorf("read session %d metadata: %w", i, session.Err)
 		}
-		if metadata != nil && metadata.SessionID == sessionID {
+		if metadata := session.Metadata; metadata != nil && metadata.SessionID == sessionID {
 			return true, nil
 		}
 	}
