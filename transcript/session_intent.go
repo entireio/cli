@@ -248,7 +248,7 @@ func annotateSessionIntents(content json.RawMessage) json.RawMessage {
 	if json.Unmarshal(content, &blocks) != nil {
 		return content
 	}
-	out := make([]json.RawMessage, 0, len(blocks)+1)
+	out := make([]json.RawMessage, 0, len(blocks))
 	added := false
 	for i, raw := range blocks {
 		out = append(out, raw)
