@@ -132,6 +132,32 @@ func TestRemoveUserHooks_RemovesOnlyEntireHooks(t *testing.T) {
 	}
 }
 
+// The metadata deny rule is retired from project files only: at user level
+// it is the user's own rule, so install and removal both keep it.
+func TestUserHooks_KeepTheUsersDenyRule(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
+	t.Chdir(t.TempDir())
+	existing := `{"permissions":{"deny":["` + agent.MetadataDenyRule + `"]}}`
+	if err := os.WriteFile(filepath.Join(userDir, ClaudeSettingsFileName), []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRuleKept := func(stage string) {
+		t.Helper()
+		if raw := readUserClaudeSettings(t, userDir); !strings.Contains(string(raw["permissions"]), agent.MetadataDenyRule) {
+			t.Errorf("%s dropped the user's deny rule: %s", stage, raw["permissions"])
+		}
+	}
+	if _, _, err := ensureUserHooks(t); err != nil {
+		t.Fatal(err)
+	}
+	assertRuleKept("install")
+	if _, _, err := (&ClaudeCodeAgent{}).RemoveUserHooks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertRuleKept("removal")
+}
+
 // The user-level hook version is stamped into the commands' --scope and
 // Entire's own record; inspect reads it back.
 func TestEnsureUserHooks_RecordsTheVersion(t *testing.T) {
