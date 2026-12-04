@@ -1249,8 +1249,9 @@ func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.C
 
 // wholeCommitCreditFiles returns the committed files an agent's own commit
 // (isAgentOwnCommit) credits to its session, or nil for a cherry-pick
-// (including one finished by hand after a conflict) or revert, which git records in HEAD's reflog but leaves no marker for
-// post-commit (merges, rebases and squashes are excluded before this). An
+// (including one finished by hand after a conflict), a revert, or a commit or
+// amend right after a reset that moved HEAD (a `reset --soft HEAD~N` squash),
+// which git records in HEAD's reflog but leaves no marker for post-commit (merges, rebases and squashes are excluded before this). An
 // amend credits only the files it changed in the amended commit; the rest are
 // the pre-amend commit's work. Because the amend rewrites the same checkpoint,
 // priorFiles supplies what the session already credited there, and those still
@@ -1262,6 +1263,12 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 		return committed // no reflog entry (a client that writes none): an ordinary commit
 	}
 	latest := entries[0]
+	if len(entries) > 1 && strings.HasPrefix(entries[1].msg, "reset: moving to") &&
+		entries[1].oldHash != entries[1].newHash && strings.HasPrefix(latest.msg, "commit") {
+		// `git reset --soft HEAD~N && git commit [--amend]` squashes the
+		// replaced commits, which may hold a human's work.
+		return nil
+	}
 	switch {
 	case strings.HasPrefix(latest.msg, "commit (amend)"):
 		amended, err := gitops.DiffTreeFiles(ctx, repoDir, latest.oldHash.String(), commit.Hash.String())
@@ -1287,12 +1294,6 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 		// CHERRY_PICK_HEAD by post-commit, so only the reflog tells.
 		return nil
 	case strings.HasPrefix(latest.msg, "commit"):
-		if len(entries) > 1 && strings.HasPrefix(entries[1].msg, "reset: moving to") &&
-			entries[1].oldHash != entries[1].newHash {
-			// `git reset --soft HEAD~N && git commit` squashes the N replaced
-			// commits, which may hold a human's work, into a plain commit.
-			return nil
-		}
 		return committed
 	default:
 		return nil

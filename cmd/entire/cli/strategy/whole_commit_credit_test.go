@@ -103,6 +103,11 @@ func TestWholeCommitCreditFiles_SoftResetSquashEarnsNothing(t *testing.T) {
 	testutil.RunGit(t, dir, "commit", "-q", "-m", "squash")
 	require.Nil(t, wholeCommitCreditAtHead(t, dir), "a soft-reset squash carries the replaced commits' work")
 
+	commitFile(t, dir, "human2.txt")
+	testutil.RunGit(t, dir, "reset", "-q", "--soft", "HEAD~1")
+	testutil.RunGit(t, dir, "commit", "-q", "--amend", "--no-edit")
+	require.Nil(t, wholeCommitCreditAtHead(t, dir), "an amend folding a soft reset carries the dropped commit's work")
+
 	testutil.WriteFile(t, dir, "unstaged.txt", "u\n")
 	testutil.RunGit(t, dir, "add", "unstaged.txt")
 	testutil.RunGit(t, dir, "reset", "-q")
