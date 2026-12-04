@@ -83,7 +83,8 @@ type trailMergeStub struct {
 	mergeStatus  int
 	mergeBody    string
 	// stack is the /stack read's "stack" value; empty means no stack.
-	stack string
+	stack            string
+	stackUnavailable bool
 	// onStack runs while the server handles the /stack read.
 	onStack    func()
 	stackReads int
@@ -137,7 +138,12 @@ func (s *trailMergeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if stack == "" {
 			stack = "null"
 		}
-		_, _ = fmt.Fprint(w, `{"stack":`+stack+`}`)
+		if err := json.NewEncoder(w).Encode(struct {
+			Stack       json.RawMessage `json:"stack"`
+			Unavailable bool            `json:"unavailable,omitempty"`
+		}{Stack: json.RawMessage(stack), Unavailable: s.stackUnavailable}); err != nil {
+			s.t.Errorf("encode stack response: %v", err)
+		}
 	case "POST " + trailMergeRepoPath + "/merge":
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -1064,14 +1070,17 @@ func TestTrailMerge_BottomOfStackPrintsNoStackLine(t *testing.T) {
 // The server merges the trails beneath whatever the CLI could read, so an
 // unreadable stack is said, not hidden. Not parallel: replaces client constructors.
 func TestTrailMerge_UnreadableStackIsReported(t *testing.T) {
-	for name, stack := range map[string]string{
-		"no current member":         `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`,
-		"a failed lookup":           "null,\"unavailable\":true",
-		"a member with no trail":    `{"position":2,"size":2,"pull_requests":[{"pr_number":41},{"trail_number":7,"current":true}]}`,
-		"a member that cannot read": `{"position":2,"size":2,"pull_requests":["?",{"trail_number":7,"current":true}]}`,
+	for name, tc := range map[string]struct {
+		stack       string
+		unavailable bool
+	}{
+		"no current member":         {stack: `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`},
+		"a failed lookup":           {unavailable: true},
+		"a member with no trail":    {stack: `{"position":2,"size":2,"pull_requests":[{"pr_number":41},{"trail_number":7,"current":true}]}`},
+		"a member that cannot read": {stack: `{"position":2,"size":2,"pull_requests":["?",{"trail_number":7,"current":true}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`, stack: stack}
+			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`, stack: tc.stack, stackUnavailable: tc.unavailable}
 			out, err := runTrailMergeTest(t, stub, "et/acme/widget")
 
 			require.NoError(t, err)
@@ -1098,7 +1107,7 @@ func TestMergeResolvedTrail_InterruptDuringStackReadStops(t *testing.T) {
 	found := &api.TrailResource{Number: 7, Branch: "feature/example", Base: "trunk"}
 
 	err := mergeResolvedTrail(ctx, io.Discard, io.Discard, api.NewClientWithBaseURL("token", srv.URL), trailMergeTestRepoID,
-		found, legacyTrailMergeRef(7), trailMergeOptions{DryRun: true, Stack: true})
+		found, legacyTrailMergeRef(7), trailMergeOptions{DryRun: true, ReadStack: true})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, stub.mergePosts())
