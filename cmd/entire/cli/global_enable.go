@@ -425,6 +425,7 @@ func userSettingsWritable(cmd *cobra.Command) error {
 const globalEnableDisclosure = "With global enable on, Entire records your coding agent sessions (Claude Code, Codex, Pi and OpenCode) " +
 	"in every git repository you work in, not just ones you ran `entire enable` in. " +
 	"Its session checkpoints are pushed with your git pushes, as in any repository you enabled, and may later leave this machine without a commit as your Entire settings allow. " +
+	"When a session starts in a repository, Entire asks the Entire API whether that repository uses Trails, sending its host, owner and name. " +
 	"Run `entire disable` in a repository to stop it there, or `entire disable --global` to turn this off."
 
 // confirmGlobalEnable asks the developer to agree to disclosure. --yes

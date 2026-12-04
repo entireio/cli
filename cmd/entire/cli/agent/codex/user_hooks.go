@@ -44,10 +44,40 @@ func userHooksPath() (string, error) {
 	return filepath.Join(home, HooksFileName), nil
 }
 
-func userHookCommand(ctx context.Context) func(managedHook) string {
-	windows := agent.UseWindowsProductionHooks(ctx)
+// userHookCommand picks the command form for the user-level hooks. A file
+// that already carries every hook in one form keeps it without re-running the
+// Windows sh probe: a slow or failed probe would otherwise flip the form,
+// rewrite every command, and make Codex ask for approval again.
+func userHookCommand(ctx context.Context, existing []byte, exists bool) func(managedHook) string {
 	prefix := userHookCommandPrefix()
-	return func(h managedHook) string { return h.wrap(prefix+h.verb, windows) }
+	formFor := func(windows bool) func(managedHook) string {
+		return func(h managedHook) string { return h.wrap(prefix+h.verb, windows) }
+	}
+	if exists {
+		for _, windows := range []bool{false, true} {
+			if allHooksInstalled(existing, formFor(windows)) {
+				return formFor(windows)
+			}
+		}
+	}
+	return formFor(agent.UseWindowsProductionHooks(ctx))
+}
+
+// allHooksInstalled reports whether data holds every managed hook as
+// commandFor writes it.
+func allHooksInstalled(data []byte, commandFor func(managedHook) string) bool {
+	document, err := decodeHooksDocument("", data)
+	if err != nil {
+		return false
+	}
+	for _, h := range managedHooks {
+		var groups []MatcherGroup
+		if parseHookType(document.rawHooks, h.event, &groups) != nil ||
+			!hookCommandExists(groups, commandFor(h), h.timeout) {
+			return false
+		}
+	}
+	return true
 }
 
 // userHooksFile is the user-level hooks.json, merged with the project
@@ -57,7 +87,6 @@ func userHooksFile(ctx context.Context) (agent.MergedUserFile, error) {
 	if err != nil {
 		return agent.MergedUserFile{}, err
 	}
-	commandFor := userHookCommand(ctx)
 	return agent.MergedUserFile{
 		Path:     path,
 		MaxBytes: maxHooksFileBytes,
@@ -68,7 +97,7 @@ func userHooksFile(ctx context.Context) (agent.MergedUserFile, error) {
 			return err != nil || len(entireHookLabels(document)) > 0
 		},
 		Merge: func(data []byte, exists bool) ([]byte, int, error) {
-			return mergeEntireHooks(data, exists, false, commandFor)
+			return mergeEntireHooks(data, exists, false, userHookCommand(ctx, data, exists))
 		},
 		Strip: stripEntireHooks,
 	}, nil

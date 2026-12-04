@@ -446,11 +446,12 @@ func reportGlobalEnableGitHookInstall(ctx context.Context) {
 // asked for. A failure is logged: it must not block the prompt.
 //
 // A repository on only through global enable whose hooks directory is a
-// tracked folder in the worktree (core.hooksPath=.githooks) is left alone:
-// installing would edit files the repository shares. A one-line notice, shown
+// tracked folder in the worktree (core.hooksPath=.githooks) or shared beyond it
+// (a global core.hooksPath) is left alone: installing would edit files the
+// repository shares, or hook every repository on the machine. A one-line notice, shown
 // once per clone, says how to install them instead.
 func ensureTurnStartSetup(ctx, logCtx context.Context) {
-	mayInstall := !globalOnlyWithTrackedHooksDir(ctx)
+	mayInstall := !globalOnlyWithSharedHooksDir(ctx)
 	installed, err := strategy.EnsureSetupReport(ctx, mayInstall)
 	if err != nil {
 		logging.Warn(logCtx, "failed to ensure strategy setup",
@@ -461,15 +462,21 @@ func ensureTurnStartSetup(ctx, logCtx context.Context) {
 		reportGlobalEnableGitHookInstall(logCtx)
 	}
 	if !mayInstall && !strategy.IsGitHookInstalled(ctx) && strategy.ClaimTrackedHooksNotice(ctx) {
-		fmt.Fprintln(os.Stderr, "[entire] Git hooks not installed: this repository keeps its hooks in a tracked folder. Run `entire enable` here to install them.")
-		logging.Info(logCtx, "global enable: left git hooks uninstalled in a tracked hooks directory")
+		where := "keeps its hooks in a tracked folder"
+		if !strategy.HooksDirInWorktree(ctx) {
+			where = "uses a hooks directory outside it (core.hooksPath), shared beyond this repository"
+		}
+		fmt.Fprintf(os.Stderr, "[entire] Git hooks not installed: this repository %s. Run `entire enable` here to install them.\n", where)
+		logging.Info(logCtx, "global enable: left git hooks uninstalled in a hooks directory outside the git directory")
 	}
 }
 
-// globalOnlyWithTrackedHooksDir reports a repository on only through global
-// enable whose active hooks directory lies in its working tree.
-func globalOnlyWithTrackedHooksDir(ctx context.Context) bool {
-	return onOnlyByGlobal(ctx) && strategy.HooksDirInWorktree(ctx)
+// globalOnlyWithSharedHooksDir reports a repository on only through global
+// enable whose active hooks directory lies outside its git directory: tracked
+// in its working tree, or shared beyond it (a global core.hooksPath that
+// every repository runs, and that `disable --global` would not clean up).
+func globalOnlyWithSharedHooksDir(ctx context.Context) bool {
+	return onOnlyByGlobal(ctx) && strategy.HooksDirOutsideGitDir(ctx)
 }
 
 // onOnlyByGlobal reports a repository on only through global enable: the user
