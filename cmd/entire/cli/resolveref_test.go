@@ -245,8 +245,8 @@ func TestResolveProjectRef(t *testing.T) {
 			}
 		})
 		_, err := resolveProjectRef(context.Background(), c, "nope")
-		if err == nil || !strings.Contains(err.Error(), "no project named") {
-			t.Errorf("resolveProjectRef unknown name: err = %v, want a \"no project named\" error", err)
+		if err == nil || !strings.Contains(err.Error(), `no Entire project named "nope"`) {
+			t.Errorf("resolveProjectRef unknown name: err = %v, want a \"no Entire project named\" error", err)
 		}
 	})
 }
