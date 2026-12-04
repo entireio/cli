@@ -226,6 +226,41 @@ func TestIsSetUpAny_CountsOnlyAReposEntryThatSetsEnabled(t *testing.T) {
 	}
 }
 
+// A local settings file sets the repository up only when it claims it with
+// `enabled` (what `entire enable --local` writes) and is honored. Keys Entire
+// writes there on its own, such as commit_linking, must not keep a repository
+// set up after global enable is turned off.
+func TestIsSetUpAny_LocalFileCountsOnlyWithEnabled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		local     string
+		track     bool
+		wantSetUp bool
+	}{
+		"commit_linking only": {local: `{"commit_linking": "always"}`},
+		"log_level only":      {local: `{"log_level": "debug"}`},
+		"enable --local":      {local: `{"enabled": true}`, wantSetUp: true},
+		"disable --local":     {local: `{"enabled": false}`, wantSetUp: true},
+		"tracked enabled":     {local: `{"enabled": true}`, track: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			testutil.InitRepo(t, root)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			t.Cleanup(ClearOriginKeyCache)
+			t.Chdir(root)
+			writeUserSettings(t, `{"global_enable": false}`)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, ".entire"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, EntireSettingsLocalFile), []byte(tc.local), 0o644))
+			if tc.track {
+				testutil.RunGit(t, root, "add", "-f", EntireSettingsLocalFile)
+			}
+
+			assert.Equal(t, tc.wantSetUp, IsSetUpAny(t.Context()))
+			assert.True(t, IsSetUpLocal(t.Context()), "IsSetUpLocal still reports the file")
+		})
+	}
+}
+
 // A machine-wide checkpoint_remote would route every repository's transcripts
 // to one store, and the user tier vouches for its own destination's ownership,
 // so it is read only from a repos entry.

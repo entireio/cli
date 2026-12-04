@@ -2003,22 +2003,36 @@ func IsSetUpLocal(ctx context.Context) bool {
 // IsSetUpAndEnabled's doc comment describes for `enable --local`, reached by
 // adding a worktree instead of by checking the wrong file.
 //
-// Ordered cheapest first. The two Lstat calls answer for every repository with
-// an .entire directory without reading the user file at all, so the added cost
-// falls only on repositories that have no local settings to find — where the
-// alternative is being wrong.
+// The local file counts only when it claims the repository (see
+// localClaimsSetUp): Entire writes keys such as commit_linking there on its
+// own in a repository on only through global enable, and that file must not
+// keep the repository "set up" once global enable is off.
 func IsSetUpAny(ctx context.Context) bool {
-	if IsSetUp(ctx) || IsSetUpLocal(ctx) {
+	if IsSetUp(ctx) {
 		return true
 	}
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		// No resolvable worktree means nothing to match a repos entry
-		// against. Reporting "not set up" here matches what the two file
-		// checks above already did on the same failure.
+		// No resolvable worktree means nothing to match a repos entry or a
+		// local file against.
 		return false
 	}
-	return UserTierConfiguresRepo(ctx, root)
+	return localClaimsSetUp(ctx, root) || UserTierConfiguresRepo(ctx, root)
+}
+
+// localClaimsSetUp reports whether .entire/settings.local.json is present,
+// honored (not rejected as tracked, the rule Load applies), and carries an
+// `enabled` key, which `entire enable` and `entire disable` write.
+func localClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	_, localPath := worktreeSettingsPaths(worktreeRoot)
+	data, err := readConfined(localPath)
+	if err != nil {
+		return false
+	}
+	if classifyLocalSettings(ctx, localPath) == localTracked {
+		return false
+	}
+	return localSetsEnabled(data)
 }
 
 // entireFileExists reports whether name exists directly under .entire. Lstat,
