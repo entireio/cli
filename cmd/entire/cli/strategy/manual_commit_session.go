@@ -924,6 +924,7 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			if state.UntrackedFilesAtStart == nil {
 				state.UntrackedFilesAtStart = untrackedFiles
 			}
+
 			// This is a repair, not an authoritative SessionStart inventory.
 			// Keep the ledger and token data but retain conservative coverage
 			// markers.

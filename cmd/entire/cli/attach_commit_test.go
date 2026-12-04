@@ -24,6 +24,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -1418,5 +1419,59 @@ func TestAttachCommit_RemoteBranchNameCannotWriteLocalRefs(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+}
+
+// Attach reads the session's previous checkpoint from its state as stored when
+// it writes, under the session lock, not from the state it loaded before the
+// confirmation prompt: a checkpoint a hook added meanwhile is the previous one,
+// and the attached checkpoint is listed after it.
+func TestWriteAttachCheckpoint_FollowsTheStateAsStoredNow(t *testing.T) {
+	setupAttachTestRepo(t)
+	ctx := context.Background()
+	const sessionID = "attach-history-now"
+	earlier := checkpointid.MustCheckpointID("0a0b0c0d0e0f")
+	addedWhileWaiting := checkpointid.MustCheckpointID("1a1b1c1d1e1f")
+	attached := checkpointid.MustCheckpointID("2a2b2c2d2e2f")
+
+	stateStore, err := session.NewStateStore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateStore.Save(ctx, &session.State{
+		SessionID:     sessionID,
+		StartedAt:     time.Now(),
+		CheckpointIDs: []checkpointid.CheckpointID{earlier, addedWhileWaiting},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := git.PlainOpen(mustGetwd(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpts := cpkg.WriteOptions{
+		CheckpointID: attached,
+		SessionID:    sessionID,
+		Strategy:     "manual-commit",
+		Transcript:   redact.AlreadyRedacted([]byte(`{"type":"user","message":"hi"}` + "\n")),
+		Agent:        agent.AgentTypeClaudeCode,
+		AuthorName:   "Test",
+		AuthorEmail:  "test@example.com",
+		// What the state loaded before the prompt said.
+		PreviousCheckpointID: &earlier,
+	}
+	if err := writeAttachCheckpoint(ctx, cpkg.NewGitStore(repo, cpkg.DefaultV1Refs()), sessionID, attached, writeOpts); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if prev := attachedPrevious(t, attached); prev == nil || *prev != addedWhileWaiting {
+		t.Errorf("previous checkpoint = %v, want %s", prev, addedWhileWaiting)
+	}
+	state, err := loadAttachState(t, sessionID)
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	if want := []checkpointid.CheckpointID{earlier, addedWhileWaiting, attached}; !slices.Equal(state.CheckpointIDs, want) {
+		t.Errorf("CheckpointIDs = %v, want %v", state.CheckpointIDs, want)
 	}
 }

@@ -307,9 +307,12 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		// Computed lazily so a fully-skipped or dry-run file pays nothing.
 		var red redact.RedactedBytes
 		redacted := false
-		// Every turn's checkpoint, in order, skipped ones included: the
-		// session's checkpoint list, and each checkpoint's previous one.
-		var cids []id.CheckpointID
+		// The session's checkpoint list: what its state already lists (an
+		// earlier import, and checkpoints added since, by attach for example),
+		// then every turn's checkpoint in order, skipped ones included. A turn
+		// already listed keeps its place; a new one follows the list's last
+		// entry.
+		history := session.State{CheckpointIDs: existingCheckpointHistory(ctx, opts.RepoRoot, sf.SessionID)}
 		for turnIndex, turn := range turns {
 			// Ctrl-C must stop the import, and per turn rather than per session:
 			// one session can carry hundreds of turns, each a checkpoint write.
@@ -323,11 +326,8 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 			if cidErr != nil {
 				return res, cidErr
 			}
-			previous := id.EmptyCheckpointID
-			if len(cids) > 0 {
-				previous = cids[len(cids)-1]
-			}
-			cids = append(cids, cid)
+			previous := history.PreviousCheckpointIDFor(cid)
+			history.RecordCheckpointID(cid)
 			if exists {
 				res.TurnsSkipped++
 				opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
@@ -368,7 +368,7 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		// the read-only checkpoints above are the primary artifact, so a
 		// state-write failure must not abort the import.
 		if !opts.DryRun {
-			if serr := writeSessionState(ctx, imp, sf, turns, cids, opts.RepoRoot); serr != nil {
+			if serr := writeSessionState(ctx, imp, sf, turns, history.CheckpointIDs, opts.RepoRoot); serr != nil {
 				// Warn, not Debug: the user-visible symptom is an imported
 				// session missing from `entire sessions list` after a
 				// successful-looking import. Not aborting is correct (the
@@ -379,6 +379,20 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		}
 	}
 	return res, nil
+}
+
+// existingCheckpointHistory is the checkpoint list of the session's state in
+// this repository, or nil when it has none or it cannot be read.
+func existingCheckpointHistory(ctx context.Context, repoRoot, sessionID string) []id.CheckpointID {
+	store, err := session.NewStateStoreForWorktree(ctx, repoRoot)
+	if err != nil {
+		return nil
+	}
+	state, err := store.Load(ctx, sessionID)
+	if err != nil || state == nil {
+		return nil
+	}
+	return state.CheckpointIDs
 }
 
 // writeSessionState upserts a local session.State so an imported session shows
@@ -446,8 +460,7 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 		TokenUsage:          tokens,
 		LastPrompt:          session.TruncatePromptForStorage(turns[len(turns)-1].Prompt),
 		LastCheckpointID:    checkpointIDs[len(checkpointIDs)-1],
-		// Import splits the whole transcript, so the list is the session's
-		// complete checkpoint history.
+		// The imported turns merged into the list the state already had.
 		CheckpointIDs: checkpointIDs,
 	}
 	if err := store.Save(ctx, state); err != nil {

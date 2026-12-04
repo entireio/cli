@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -291,12 +292,25 @@ func TestRun_RecordsCheckpointHistory(t *testing.T) {
 		t.Errorf("second turn's previous checkpoint = %v, want %s", prev, st.CheckpointIDs[0])
 	}
 
+	// A checkpoint added to the session since (attach, say) stays listed
+	// across a re-import, and a newly imported turn follows it.
+	attached := id.MustCheckpointID("c0c0c0c0c0c0")
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	st.RecordCheckpointID(attached)
+	if err := store.Save(ctx, st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	imported := slices.Clone(st.CheckpointIDs[:2])
+
 	run(append(turns, Turn{UUID: "c", Prompt: "three", CreatedAt: base.Add(2 * time.Minute)}))
 	st = loadState(t, sid)
-	if len(st.CheckpointIDs) != 3 {
-		t.Fatalf("re-imported state lists %v, want three turns", st.CheckpointIDs)
+	if len(st.CheckpointIDs) != 4 || !slices.Equal(st.CheckpointIDs[:3], append(imported, attached)) {
+		t.Fatalf("re-imported state lists %v, want %v, %s, then the new turn", st.CheckpointIDs, imported, attached)
 	}
-	if prev := previousOf(st.CheckpointIDs[2]); prev == nil || *prev != st.CheckpointIDs[1] {
-		t.Errorf("added turn's previous checkpoint = %v, want %s", prev, st.CheckpointIDs[1])
+	if prev := previousOf(st.CheckpointIDs[3]); prev == nil || *prev != attached {
+		t.Errorf("added turn's previous checkpoint = %v, want %s", prev, attached)
 	}
 }
