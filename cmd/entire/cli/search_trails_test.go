@@ -211,7 +211,6 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 		{"several named", []string{"--file-path", "a.go", "--trail-status", "open"}, "--file-path, --trail-status needs --types to include trails"},
 		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
 		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
-		// Removed (ENT-4578): a Trail ID goes in the query instead.
 		{"--trail is gone", []string{"--types", "trails", "--trail", "42"}, "unknown flag: --trail"},
 		{"--exclude-self is gone", []string{"--types", "trails", "--exclude-self"}, "unknown flag: --exclude-self"},
 	}
@@ -227,29 +226,6 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 				t.Errorf("err = %v, want containing %q", err, tc.want)
 			}
 		})
-	}
-}
-
-// TestSearchCmd_HelpPointsTrailLookupsAtTheQuery: --trail and --exclude-self
-// were removed (ENT-4578); help says to paste the Trail ID into the query.
-func TestSearchCmd_HelpPointsTrailLookupsAtTheQuery(t *testing.T) {
-	t.Parallel()
-	root := NewRootCmd()
-	var buf bytes.Buffer
-	root.SetOut(&buf)
-	root.SetErr(&buf)
-	root.SetArgs([]string{"search", "-h"})
-	if err := root.Execute(); err != nil {
-		t.Fatalf("help: %v", err)
-	}
-	help := buf.String()
-	for _, gone := range []string{"--trail ", "--trail,", "--exclude-self"} {
-		if strings.Contains(help, gone) {
-			t.Errorf("help still mentions %q:\n%s", gone, help)
-		}
-	}
-	if !strings.Contains(help, "put its Trail ID") {
-		t.Errorf("help does not say to put a Trail ID in the query:\n%s", help)
 	}
 }
 

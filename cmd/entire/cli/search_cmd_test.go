@@ -83,6 +83,14 @@ func TestSearchCmd_HelpMentionsRepoFlagAndInlineFilters(t *testing.T) {
 	if !strings.Contains(help, "repo:*") {
 		t.Fatalf("help missing repo:* inline example:\n%s", help)
 	}
+	if !strings.Contains(help, "put its Trail ID") {
+		t.Fatalf("help does not say to put a Trail ID in the query:\n%s", help)
+	}
+	for _, gone := range []string{"--trail ", "--trail,", "--exclude-self"} {
+		if strings.Contains(help, gone) {
+			t.Fatalf("help still mentions %q:\n%s", gone, help)
+		}
+	}
 }
 
 func TestWriteSearchJSON_ZeroLimitFallsBackToDefaultPageSize(t *testing.T) {
