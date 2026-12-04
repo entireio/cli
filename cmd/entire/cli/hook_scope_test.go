@@ -56,17 +56,17 @@ func TestUserScopeStepsAside_CodexFollowsTheTrustedProjectInstall(t *testing.T) 
 	t.Chdir(repo)
 
 	userScope := codex.UserScopePrefix + "1"
-	assert.False(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex), "no project install")
+	assert.False(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex, "session-start"), "no project install")
 
 	_, err := (&codex.CodexAgent{}).InstallHooks(context.Background(), false)
 	require.NoError(t, err)
-	assert.False(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex), "project hooks not approved")
+	assert.False(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex, "session-start"), "project hooks not approved")
 
 	discovered := codex.ResolveHookDiscovery(context.Background()).DiscoveredHooks.Path()
 	require.NoError(t, os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(codexApprovalRecords(t, discovered)), 0o600))
 
-	assert.True(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex), "approved project hooks take over")
-	assert.False(t, userScopeStepsAside(scopedHookCmd(t, ""), agent.AgentNameCodex), "a project hook never steps aside")
+	assert.True(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex, "session-start"), "approved project hooks take over")
+	assert.False(t, userScopeStepsAside(scopedHookCmd(t, ""), agent.AgentNameCodex, "session-start"), "a project hook never steps aside")
 }
 
 // With global enable on, every agent's hooks run in every directory the

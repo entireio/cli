@@ -84,7 +84,7 @@ func TestGlobalEnable_FlagOnInstallsUserLevelClaudeHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("user-level Claude settings not written: %v", err)
 	}
-	if !strings.Contains(string(data), "entire hooks claude-code stop") {
+	if !strings.Contains(string(data), "entire hooks claude-code --scope=user/v2 stop") {
 		t.Errorf("user-level Claude settings lack Entire's hooks:\n%s", data)
 	}
 	if !strings.Contains(stderr, filepath.Join(claudeDir, "settings.json")) {
@@ -222,7 +222,7 @@ func TestEnableGlobal_WritesTheFlagAndInstallsHooks(t *testing.T) {
 	assert.JSONEq(t, `{"preferences": {"telemetry": false}, "global_enable": true}`, readUserSettingsFile(t, entireDir))
 
 	hooks, readErr := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
-	if readErr != nil || !strings.Contains(string(hooks), "entire hooks claude-code stop") {
+	if readErr != nil || !strings.Contains(string(hooks), "entire hooks claude-code --scope=user/v2 stop") {
 		t.Errorf("Claude user-level hooks not installed (err=%v):\n%s", readErr, hooks)
 	}
 	if !strings.Contains(out, filepath.Join(claudeDir, "settings.json")) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,11 +35,11 @@ func readUserClaudeSettings(t *testing.T, dir string) map[string]json.RawMessage
 	return raw
 }
 
-// The hooks land in the user file Claude Code reads for every project, and the
-// command strings are byte-identical to what `entire enable` writes into a
-// project — Claude Code deduplicates identical commands, which is what keeps a
-// repository that also has project hooks from firing each one twice.
-func TestEnsureUserHooks_WritesTheSameHooksEnableWrites(t *testing.T) {
+// The hooks land in the user file Claude Code reads for every project. They
+// are the hooks `entire enable` writes into a project, each command carrying
+// --scope=user/v<N> after `claude-code` so it can step aside for the project
+// install (Claude Code would otherwise run both).
+func TestEnsureUserHooks_WritesScopedProjectHooks(t *testing.T) {
 	userDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
 	repo := t.TempDir()
@@ -60,8 +61,9 @@ func TestEnsureUserHooks_WritesTheSameHooksEnableWrites(t *testing.T) {
 
 	user := readUserClaudeSettings(t, userDir)
 	project := readUserClaudeSettings(t, filepath.Join(repo, ".claude"))
-	if string(user["hooks"]) != string(project["hooks"]) {
-		t.Errorf("user hooks differ from project hooks\nuser:    %s\nproject: %s", user["hooks"], project["hooks"])
+	scope := "claude-code --scope=" + UserScopePrefix + strconv.Itoa(userHooksVersion) + " "
+	if want := strings.ReplaceAll(string(project["hooks"]), "claude-code ", scope); string(user["hooks"]) != want {
+		t.Errorf("user hooks are not the scoped project hooks\nuser: %s\nwant: %s", user["hooks"], want)
 	}
 }
 
@@ -130,10 +132,9 @@ func TestRemoveUserHooks_RemovesOnlyEntireHooks(t *testing.T) {
 	}
 }
 
-// The user-level hook version lives in Entire's own record, never in the hook
-// commands, which stay byte-identical to the project ones (see
-// TestEnsureUserHooks_WritesTheSameHooksEnableWrites); inspect reads it back.
-func TestEnsureUserHooks_RecordsTheVersionOutsideTheCommands(t *testing.T) {
+// The user-level hook version is stamped into the commands' --scope and
+// Entire's own record; inspect reads it back.
+func TestEnsureUserHooks_RecordsTheVersion(t *testing.T) {
 	userDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
@@ -141,13 +142,6 @@ func TestEnsureUserHooks_RecordsTheVersionOutsideTheCommands(t *testing.T) {
 
 	if _, err := ag.EnsureUserHooks(context.Background(), nil); err != nil {
 		t.Fatalf("EnsureUserHooks() error = %v", err)
-	}
-	data, err := os.ReadFile(filepath.Join(userDir, ClaudeSettingsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "--scope") || strings.Contains(string(data), "user/v") {
-		t.Errorf("user-level commands carry a version:\n%s", data)
 	}
 	report := ag.InspectUserHooks(context.Background())
 	if report.State != agent.UserHooksCurrent || report.Version != userHooksVersion {
@@ -159,6 +153,62 @@ func TestEnsureUserHooks_RecordsTheVersionOutsideTheCommands(t *testing.T) {
 	}
 	if got := ag.InspectUserHooks(context.Background()).Version; got != 0 {
 		t.Errorf("version after removal = %d, want 0", got)
+	}
+}
+
+// A user-level hook steps aside per event: only where the project's shared or
+// local settings carry an Entire hook (any command version) for that event.
+// ProjectHooksSupersede, which status reports, needs every event covered.
+func TestProjectHookSupersedesVerb(t *testing.T) {
+	older := "entire hooks claude-code user-prompt-submit"
+	for name, tc := range map[string]struct {
+		file, command string
+		verb          string
+		want          bool
+	}{
+		"shared file covers the event":     {ClaudeSettingsFileName, older, HookNameUserPromptSubmit, true},
+		"local file covers the event":      {"settings.local.json", older, HookNameUserPromptSubmit, true},
+		"another event is not covered":     {ClaudeSettingsFileName, older, HookNameStop, false},
+		"a non-Entire hook does not count": {ClaudeSettingsFileName, "echo hi", HookNameUserPromptSubmit, false},
+		"no project file":                  {"", "", HookNameUserPromptSubmit, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			repo := t.TempDir()
+			testutil.InitRepo(t, repo)
+			t.Chdir(repo)
+			if tc.file != "" {
+				writeClaudeSettings(t, filepath.Join(repo, ".claude"), tc.command)
+				if tc.file != ClaudeSettingsFileName {
+					if err := os.Rename(filepath.Join(repo, ".claude", ClaudeSettingsFileName), filepath.Join(repo, ".claude", tc.file)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			ag := &ClaudeCodeAgent{}
+			if got := ag.ProjectHookSupersedesVerb(context.Background(), tc.verb); got != tc.want {
+				t.Errorf("ProjectHookSupersedesVerb(%q) = %v, want %v", tc.verb, got, tc.want)
+			}
+			if ag.ProjectHooksSupersede(context.Background()) {
+				t.Error("ProjectHooksSupersede() = true with only one event covered")
+			}
+		})
+	}
+}
+
+// With a full project install every event is covered, so status reports the
+// project hooks as taking over.
+func TestProjectHooksSupersede_FullInstall(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if !ag.ProjectHooksSupersede(context.Background()) {
+		t.Error("ProjectHooksSupersede() = false with a full project install")
 	}
 }
 
@@ -186,9 +236,11 @@ func writeClaudeSettings(t *testing.T, dir, command string) {
 
 // Claude Code runs a command in both its user and project settings once only
 // when the two are byte-identical, so a prompt can fire Entire twice only
-// when both files carry Entire's UserPromptSubmit hook and they differ.
+// when both files carry Entire's UserPromptSubmit hook and they differ, and
+// the user-level one predates --scope (a scoped one steps aside instead).
 func TestPromptHookMayFireTwice(t *testing.T) {
 	current := agent.WrapProductionSilentHookCommand("entire hooks claude-code user-prompt-submit")
+	scoped := agent.WrapProductionSilentHookCommand(userHookCommandPrefix() + HookNameUserPromptSubmit)
 	const older = "entire hooks claude-code user-prompt-submit"
 	for name, tc := range map[string]struct {
 		user, project string
@@ -199,6 +251,7 @@ func TestPromptHookMayFireTwice(t *testing.T) {
 		"only the user-level copy":  {current, "", false},
 		"only the project copy":     {"", older, false},
 		"project hook not Entire's": {current, "echo hi", false},
+		"scoped user-level command": {scoped, current, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			userDir := t.TempDir()

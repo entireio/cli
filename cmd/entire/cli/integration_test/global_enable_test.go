@@ -83,7 +83,7 @@ func TestGlobalEnable_NeverEnabledRepoIsTracked(t *testing.T) {
 	// Any foreground command installs the user-level hooks; hook calls don't.
 	env.RunCLI("version")
 	userHooks, err := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
-	if err != nil || !strings.Contains(string(userHooks), "entire hooks claude-code stop") {
+	if err != nil || !strings.Contains(string(userHooks), "entire hooks claude-code --scope=user/v2 stop") {
 		t.Errorf("entire version did not install user-level Claude hooks (err=%v):\n%s", err, userHooks)
 	}
 

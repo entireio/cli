@@ -111,10 +111,24 @@ func AsUserHookInstaller(ag Agent) (UserHookInstaller, bool) {
 	return builtinCapability[UserHookInstaller](ag)
 }
 
+// EventHookSuperseder is implemented by a UserHookInstaller whose project
+// install can take over one event at a time, so the user-level hook for verb
+// steps aside only when the project config has Entire's hook for that event.
+// When implemented, `entire hooks <agent> --scope=user` asks it instead of
+// ProjectHooksSupersede.
+type EventHookSuperseder interface {
+	ProjectHookSupersedesVerb(ctx context.Context, verb string) bool
+}
+
+// AsEventHookSuperseder returns the agent as EventHookSuperseder if it
+// implements it. Built-in only.
+func AsEventHookSuperseder(ag Agent) (EventHookSuperseder, bool) {
+	return builtinCapability[EventHookSuperseder](ag)
+}
+
 // PromptRepeatReporter is implemented by agents that can tell for themselves
-// whether Entire's prompt hook may fire twice for one prompt (an agent that
-// runs a command present in both its user and project config once, unless
-// the two differ). Its answer replaces the generic turn-start repeat check.
+// whether Entire's prompt hook may fire twice for one prompt. Its answer
+// replaces the generic turn-start repeat check.
 type PromptRepeatReporter interface {
 	PromptHookMayFireTwice(ctx context.Context) bool
 }
