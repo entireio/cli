@@ -224,6 +224,9 @@ trails.`,
 			if len(repos) == 1 && repos[0] == search.AllReposFilter {
 				allRepos = true
 			}
+			if err := validateTrailNumberScope(trailFlag, allRepos, repos); err != nil {
+				return err
+			}
 
 			w := cmd.OutOrStdout()
 			isTerminal := interactive.IsTerminalWriter(w)
@@ -375,9 +378,9 @@ trails.`,
 	cmd.Flags().StringSliceVar(&repoFlags, "repo", nil, "Filter by repository (gh/owner/repo, et/proj/repo, owner/repo, ULID, or *); repeatable and comma-separated for multiple repos")
 	cmd.Flags().BoolVar(&allReposFlag, "all-repos", false, "Search all accessible repos instead of just the current one")
 	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Trails are returned only when named")
-	cmd.Flags().StringSliceVar(&filePathFlags, "file-path", nil, "Trail results only: Changes that touched this repo-relative path; repeatable (needs --types trails)")
+	cmd.Flags().StringSliceVar(&filePathFlags, "file-path", nil, "Trail results only: Changes that touched this repo-relative file path; for a directory use dir/* (a bare directory matches nothing); repeatable (needs --types trails)")
 	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Trail results only: Change status (draft, open, closed, merged); repeatable (needs --types trails)")
-	cmd.Flags().StringVar(&trailFlag, "trail", "", "Trail results only: a project Trail number, or a Trail or Change ID (needs --types trails)")
+	cmd.Flags().StringVar(&trailFlag, "trail", "", "Trail results only: a Trail or Change ID, or a project Trail number when searching one repo (needs --types trails)")
 	cmd.Flags().BoolVar(&excludeSelfFlag, "exclude-self", false, "Trail results only: leave out your own Changes (needs --types trails)")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 
@@ -483,6 +486,19 @@ func hasAllReposFilter(repos []string) bool {
 }
 
 // filterRepoWildcards returns repos with AllReposFilter entries removed.
+// validateTrailNumberScope refuses a --trail project Trail number when the
+// search spans more than one repo. Trail numbers are unique only within a
+// project, so across repos the same number can name several unrelated Trails.
+func validateTrailNumberScope(trail string, allRepos bool, repos []string) error {
+	if trail == "" || strings.Trim(trail, "0123456789") != "" {
+		return nil
+	}
+	if allRepos || len(repos) > 1 {
+		return fmt.Errorf("--trail %s is a project Trail number and can match a different Trail in each project; search one repo with --repo, or pass the Trail ID", trail)
+	}
+	return nil
+}
+
 func filterRepoWildcards(repos []string) []string {
 	var out []string
 	for _, r := range repos {

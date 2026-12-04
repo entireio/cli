@@ -209,6 +209,7 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 		{"several named", []string{"--trail", "42", "--exclude-self"}, "--trail, --exclude-self needs --types to include trails"},
 		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
 		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
+		{"trail number across all repos", []string{"--types", "trails", "--trail", "42", "--all-repos"}, "--trail 42 is a project Trail number"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +221,38 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 			err := root.Execute()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestValidateTrailNumberScope: a project Trail number is unique only within
+// its project, so it is refused for any search spanning more than one repo.
+// IDs are unique everywhere and always pass.
+func TestValidateTrailNumberScope(t *testing.T) {
+	t.Parallel()
+	const id = "01M59B0ZQRHB7PSRFX3YDH5SM9"
+	cases := []struct {
+		name     string
+		trail    string
+		allRepos bool
+		repos    []string
+		wantErr  bool
+	}{
+		{"no trail", "", true, nil, false},
+		{"number, current repo", "42", false, nil, false},
+		{"number, one repo", "42", false, []string{"gh/acme/app"}, false},
+		{"number, all repos", "42", true, nil, true},
+		{"number, two repos", "42", false, []string{"gh/acme/app", "gh/acme/api"}, true},
+		{"ID, all repos", id, true, nil, false},
+		{"ID, two repos", id, false, []string{"gh/acme/app", "gh/acme/api"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := validateTrailNumberScope(tc.trail, tc.allRepos, tc.repos)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
 	}
