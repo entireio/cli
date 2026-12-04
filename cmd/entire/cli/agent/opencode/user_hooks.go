@@ -60,7 +60,9 @@ func (userPluginSource) UserFile() (agent.GeneratedUserFile, error) {
 
 // ProjectCopySupersedes implements agent.ProjectCopySuperseder: the
 // user-level plugin steps aside on every OpenCode for a project plugin that
-// exports setup (OpenCode 1 also accepts one without).
+// exports setup. Status cannot tell which OpenCode runs, so it does not claim
+// the takeover OpenCode 1 alone also makes for an older copy without setup
+// or one in the legacy plugins directory.
 func (a *OpenCodeAgent) ProjectCopySupersedes(ctx context.Context) bool {
 	cfg, err := pluginConfig(ctx)
 	if err != nil {
