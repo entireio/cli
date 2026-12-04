@@ -66,11 +66,54 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
 	}
 
+	if err := recordGlobalTelemetryChoice(cmd, yes); err != nil {
+		return err
+	}
+
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
 	writeGlobalEnableCoverage(ctx, w)
 	return nil
+}
+
+// recordGlobalTelemetryChoice asks the telemetry question `entire enable`
+// asks, once, and saves the answer to the user settings file's preferences so
+// it applies in every repository. An answer already there is never asked
+// again; --yes or no terminal asks nothing and saves nothing.
+func recordGlobalTelemetryChoice(cmd *cobra.Command, yes bool) error {
+	ctx := cmd.Context()
+	w := cmd.OutOrStdout()
+	if settings.UserPreferenceSet(ctx, settings.UserPreferenceTelemetry) {
+		return nil
+	}
+	if yes || !interactive.CanPromptInteractively() {
+		fmt.Fprintf(w, "Telemetry was not asked about; set preferences.%s in %s to choose for every repo.\n",
+			settings.UserPreferenceTelemetry, usersettings.Path())
+		return nil
+	}
+	var choice EntireSettings
+	if err := promptGlobalTelemetry(&choice); err != nil {
+		return fmt.Errorf("telemetry consent: %w", err)
+	}
+	path, _, err := settings.SetUserPreference(ctx, settings.UserPreferenceTelemetry, choice.Telemetry, true)
+	if err != nil {
+		return err //nolint:wrapcheck // usersettings names the file and the reason
+	}
+	printUserPreferenceSaved(w, path)
+	return nil
+}
+
+// promptGlobalTelemetry is `entire enable`'s telemetry question; a variable
+// so tests can answer it.
+var promptGlobalTelemetry = func(choice *EntireSettings) error {
+	return promptTelemetryConsent(choice, true)
+}
+
+// printUserPreferenceSaved says where a choice saved to the user preferences
+// went and that it is machine-wide.
+func printUserPreferenceSaved(w io.Writer, path string) {
+	fmt.Fprintf(w, "Saved to %s; applies to every repo. Change it in that file.\n", path)
 }
 
 // userHookInstallResult is one agent's EnsureUserHooks outcome.

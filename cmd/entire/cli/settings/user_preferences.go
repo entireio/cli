@@ -699,3 +699,68 @@ func localSetsEnabled(localData []byte) bool {
 	_, ok := raw["enabled"]
 	return ok
 }
+
+// Preference keys `entire enable --global` and the first summary-provider
+// choice in a repository that is on only through global enable record in the
+// user settings file's preferences block, so they apply in every repository.
+const (
+	UserPreferenceTelemetry         = "telemetry"
+	UserPreferenceSummaryGeneration = "summary_generation"
+)
+
+// UserPreferenceSet reports whether the user settings file's preferences
+// block sets key to a non-null value. An unreadable file reads as unset.
+func UserPreferenceSet(ctx context.Context, key string) bool {
+	us, err := usersettings.Load(ctx)
+	if err != nil {
+		return false
+	}
+	raw, ok := us.Block(userPreferencesBlock)
+	if !ok || usersettings.IsJSONNull(raw) {
+		return false
+	}
+	var prefs map[string]json.RawMessage
+	if json.Unmarshal(raw, &prefs) != nil {
+		return false
+	}
+	value, ok := prefs[key]
+	return ok && !usersettings.IsJSONNull(value)
+}
+
+// SetUserPreference writes key into the user settings file's preferences
+// block, keeping every other key and block, and returns the file's path. With
+// overwrite false an existing value is kept and written reports false: only
+// the user's own answer may replace a value they already set. The result must
+// still pass the preferences allowlist, so no key outside it can be written.
+func SetUserPreference(ctx context.Context, key string, value any, overwrite bool) (path string, written bool, err error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", false, fmt.Errorf("encoding %s: %w", key, err)
+	}
+	path, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
+		prefs := map[string]json.RawMessage{}
+		if raw, ok := blocks[userPreferencesBlock]; ok && !usersettings.IsJSONNull(raw) {
+			if err := json.Unmarshal(raw, &prefs); err != nil {
+				return fmt.Errorf("%s: %w", userPreferencesBlock, err)
+			}
+		}
+		if existing, ok := prefs[key]; ok && !usersettings.IsJSONNull(existing) && !overwrite {
+			return nil
+		}
+		prefs[key] = encoded
+		out, err := json.Marshal(prefs)
+		if err != nil {
+			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)
+		}
+		if _, err := decodeUserPreferences(out); err != nil {
+			return fmt.Errorf("%s: %w", userPreferencesBlock, err)
+		}
+		blocks[userPreferencesBlock] = out
+		written = true
+		return nil
+	})
+	if err != nil {
+		return path, false, err //nolint:wrapcheck // usersettings names the file and the reason
+	}
+	return path, written, nil
+}
