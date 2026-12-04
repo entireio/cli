@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/storer"
+	"github.com/go-git/go-git/v6/storage/memory"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,4 +143,76 @@ func readGitCatFileTrace(t *testing.T, tracePath string) []string {
 	trace, err := os.ReadFile(tracePath)
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSuffix(string(trace), "\n"), "\n")
+}
+
+// TestFetchingTreeFileClassifiesFetchFailures pins which File failures are
+// reported as unavailable checkpoint data. A caller's own cancellation says
+// nothing about whether a remote has the blob, so it must surface unchanged;
+// a blob still unreadable after a fetch that reported success is unavailable.
+// Not parallel: blobs are read through `git cat-file` in the working directory.
+func TestFetchingTreeFileClassifiesFetchFailures(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	t.Chdir(repoDir)
+
+	st := memory.NewStorage()
+	missing := plumbing.NewHash("1111111111111111111111111111111111111111")
+	encoded := st.NewEncodedObject()
+	require.NoError(t, (&object.Tree{Entries: []object.TreeEntry{
+		{Name: "metadata.json", Mode: filemode.Regular, Hash: missing},
+	}}).Encode(encoded))
+	treeHash, err := st.SetEncodedObject(encoded)
+	require.NoError(t, err)
+	tree, err := object.GetTree(st, treeHash)
+	require.NoError(t, err)
+
+	t.Run("caller cancellation is returned unchanged", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		fetching := NewFetchingTree(ctx, tree, st, func(ctx context.Context, _ []plumbing.Hash) error {
+			return ctx.Err()
+		})
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
+	t.Run("caller cancellation with no fetcher is returned unchanged", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		fetching := NewFetchingTree(ctx, tree, st, nil)
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
+	t.Run("caller cancellation after a successful fetch is returned unchanged", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		fetching := NewFetchingTree(ctx, tree, st, func(context.Context, []plumbing.Hash) error {
+			cancel()
+			return nil
+		})
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
+	t.Run("no fetcher is unavailable", func(t *testing.T) {
+		fetching := NewFetchingTree(t.Context(), tree, st, nil)
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
+	t.Run("blob still unreadable after a successful fetch is unavailable", func(t *testing.T) {
+		fetching := NewFetchingTree(t.Context(), tree, st, func(context.Context, []plumbing.Hash) error {
+			return nil
+		})
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
 }
