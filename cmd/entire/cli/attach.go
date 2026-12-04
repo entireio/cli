@@ -396,11 +396,7 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 
 	writeOpts := attachWriteOptions(ctx, plan, checkpointID, isExistingCheckpoint, sessionID, ag, redactedTranscript, meta, window, author, tokenUsage, existingState, opts, reviewSkills)
 
-	// ReservedSession routes by the checkpoint ID's backend, as condensation
-	// does: appending to an existing ULID checkpoint under the git-branch
-	// primary must land in its ref, not on the v1 branch where reads never
-	// look for a ULID. A freshly minted ID already matches the primary.
-	if err := cp.store.Write(ctx, cpkg.ReservedSession(writeOpts)); err != nil {
+	if err := writeAttachCheckpoint(logCtx, cp.store, sessionID, checkpointID, writeOpts); err != nil {
 		return fmt.Errorf("failed to write checkpoint: %w", withLegacyDivergedFix(err))
 	}
 
@@ -534,6 +530,51 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		writeOpts.HasReview = true
 	}
 	return writeOpts
+}
+
+// writeAttachCheckpoint writes the attach checkpoint. ReservedSession routes by
+// the checkpoint ID's backend, as condensation does: appending to an existing
+// ULID checkpoint under the git-branch primary must land in its ref, not on
+// the v1 branch where reads never look for a ULID. A freshly minted ID
+// already matches the primary.
+//
+// When the session has state here, the write runs under its session lock
+// together with adding the checkpoint to its history (State.CheckpointIDs):
+// the previous checkpoint is read from the state as it is now, not as it was
+// before the confirmation prompt, and no hook can add a checkpoint between
+// reading it and recording this one. Without state, attach creates it
+// afterwards with a list that starts at this checkpoint, so this is the
+// session's first.
+func writeAttachCheckpoint(ctx context.Context, store cpkg.PersistentStore, sessionID string, checkpointID id.CheckpointID, writeOpts cpkg.WriteOptions) error {
+	var written bool
+	var writeErr error
+	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
+		writeOpts.PreviousCheckpointID = new(state.PreviousCheckpointIDFor(checkpointID))
+		if writeErr = store.Write(ctx, cpkg.ReservedSession(writeOpts)); writeErr != nil {
+			return strategy.ErrMutationSkip
+		}
+		written = true
+		state.RecordCheckpointID(checkpointID)
+		return nil
+	})
+	switch {
+	case writeErr != nil:
+		return writeErr //nolint:wrapcheck // the caller wraps it
+	case errors.Is(mutErr, strategy.ErrStateNotFound):
+		writeOpts.PreviousCheckpointID = new(id.EmptyCheckpointID)
+		return store.Write(ctx, cpkg.ReservedSession(writeOpts)) //nolint:wrapcheck // the caller wraps it
+	case mutErr != nil && written:
+		// The checkpoint exists; saveAttachSessionState records it in the
+		// history again when it saves the session.
+		logging.Warn(ctx, "attach checkpoint not recorded in session checkpoint list",
+			slog.String("session_id", sessionID),
+			slog.String("checkpoint_id", checkpointID.String()),
+			slog.String("error", mutErr.Error()))
+		return nil
+	case mutErr != nil:
+		return fmt.Errorf("load session state: %w", mutErr)
+	}
+	return nil
 }
 
 // attachTranscriptWindow is the part of a session's transcript one attach
@@ -1583,6 +1624,7 @@ func applyAttachSessionState(ctx context.Context, state *session.State, now time
 	state.AgentType = agentType
 	state.TranscriptPath = transcriptPath
 	state.LastCheckpointID = checkpointID
+	state.RecordCheckpointID(checkpointID)
 	// Only transition to Ended if the session is not already active — avoid
 	// breaking an ongoing session whose BaseCommit has just been restored above.
 	// An ended session's next attach starts after these turns. A running

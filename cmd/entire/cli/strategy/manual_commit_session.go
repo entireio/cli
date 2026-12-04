@@ -900,37 +900,13 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			// recorded task content and accounting before the parent session
 			// initializes, so a fresh replacement would silently discard
 			// durable child state.
+			repairPartialSessionState(existing, state)
 			state = existing
-			state.CLIVersion = versioninfo.Version
-			state.BaseCommit = headHash
-			state.WorktreePath = worktreePath
-			state.WorktreeID = worktreeID
-			state.WorktreeIncarnation = worktreeIncarnation
-			if state.StartedAt.IsZero() {
-				state.StartedAt = now
-			}
-			state.LastInteractionTime = &now
-			state.TurnID = turnID.String()
-			state.AgentType = agentType
-			if model != "" {
-				state.ModelName = model
-			}
-			if transcriptPath != "" {
-				state.TranscriptPath = transcriptPath
-			}
-			if userPrompt != "" {
-				state.LastPrompt = truncatePromptForStorage(userPrompt)
-			}
-			if state.UntrackedFilesAtStart == nil {
-				state.UntrackedFilesAtStart = untrackedFiles
-			}
-
-			// This is a repair, not an authoritative SessionStart inventory.
-			// Keep the ledger and token data but retain conservative coverage
-			// markers.
-			incomplete := false
-			state.SubagentInventoryComplete = &incomplete
-			state.SubagentTokensBaselineComplete = &incomplete
+		} else if existing != nil {
+			// The fresh state replaces this one (an imported session now
+			// resumed, say), but the checkpoints the session already has stay
+			// its history, so its next checkpoint follows them.
+			state.CheckpointIDs = existing.CheckpointIDs
 		}
 		remember := updateSessionAgentHome(ctx, state)
 		return remember, s.saveSessionState(ctx, state)
@@ -940,6 +916,42 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 	}
 	rememberAgentHome(ctx, state.AgentType, remember)
 	return nil
+}
+
+// repairPartialSessionState completes partial, a base-less state, from fresh,
+// the state turn start would otherwise save in its place: it takes fresh's
+// base, worktree and turn, and its model, transcript and prompt when they are
+// known, and keeps everything partial already recorded.
+func repairPartialSessionState(partial, fresh *SessionState) {
+	partial.CLIVersion = fresh.CLIVersion
+	partial.BaseCommit = fresh.BaseCommit
+	partial.WorktreePath = fresh.WorktreePath
+	partial.WorktreeID = fresh.WorktreeID
+	partial.WorktreeIncarnation = fresh.WorktreeIncarnation
+	if partial.StartedAt.IsZero() {
+		partial.StartedAt = fresh.StartedAt
+	}
+	partial.LastInteractionTime = fresh.LastInteractionTime
+	partial.TurnID = fresh.TurnID
+	partial.AgentType = fresh.AgentType
+	if fresh.ModelName != "" {
+		partial.ModelName = fresh.ModelName
+	}
+	if fresh.TranscriptPath != "" {
+		partial.TranscriptPath = fresh.TranscriptPath
+	}
+	if fresh.LastPrompt != "" {
+		partial.LastPrompt = fresh.LastPrompt
+	}
+	if partial.UntrackedFilesAtStart == nil {
+		partial.UntrackedFilesAtStart = fresh.UntrackedFilesAtStart
+	}
+
+	// This is a repair, not an authoritative SessionStart inventory. Keep the
+	// ledger and token data but retain conservative coverage markers.
+	incomplete := false
+	partial.SubagentInventoryComplete = &incomplete
+	partial.SubagentTokensBaselineComplete = &incomplete
 }
 
 // updateSessionAgentHome sets state.AgentHome for state.AgentType and

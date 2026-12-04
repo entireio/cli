@@ -24,6 +24,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -986,6 +987,37 @@ func TestAttachCommit_SessionCanBeAttachedToASecondCommit(t *testing.T) {
 	if !strings.Contains(out.String(), "1 turn") {
 		t.Errorf("second checkpoint should record only the new turn:\n%s", out.String())
 	}
+
+	// Attach keeps the session's checkpoint history like condensation does:
+	// it created the state, so the first checkpoint is the session's first.
+	state, err := loadAttachState(t, sessionID)
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	if !slices.Equal(state.CheckpointIDs, []checkpointid.CheckpointID{first, second}) {
+		t.Fatalf("CheckpointIDs = %v, want [%s %s]", state.CheckpointIDs, first, second)
+	}
+	if prev := attachedPrevious(t, first); prev == nil || !prev.IsEmpty() {
+		t.Errorf("first checkpoint's previous = %v, want recorded empty", prev)
+	}
+	if prev := attachedPrevious(t, second); prev == nil || *prev != first {
+		t.Errorf("second checkpoint's previous = %v, want %s", prev, first)
+	}
+}
+
+// attachedPrevious reads the previous checkpoint recorded for the only
+// session of cpID.
+func attachedPrevious(t *testing.T, cpID checkpointid.CheckpointID) *checkpointid.CheckpointID {
+	t.Helper()
+	repo, err := git.PlainOpen(mustGetwd(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := cpkg.NewGitStore(repo, cpkg.DefaultV1Refs()).ReadSessionMetadata(context.Background(), cpID, 0)
+	if err != nil {
+		t.Fatalf("read %s: %v", cpID, err)
+	}
+	return meta.PreviousCheckpointID
 }
 
 // A pushed HEAD that already carries a checkpoint is joined, never rewritten.
@@ -1387,5 +1419,59 @@ func TestAttachCommit_RemoteBranchNameCannotWriteLocalRefs(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+}
+
+// Attach reads the session's previous checkpoint from its state as stored when
+// it writes, under the session lock, not from the state it loaded before the
+// confirmation prompt: a checkpoint a hook added meanwhile is the previous one,
+// and the attached checkpoint is listed after it.
+func TestWriteAttachCheckpoint_FollowsTheStateAsStoredNow(t *testing.T) {
+	setupAttachTestRepo(t)
+	ctx := context.Background()
+	const sessionID = "attach-history-now"
+	earlier := checkpointid.MustCheckpointID("0a0b0c0d0e0f")
+	addedWhileWaiting := checkpointid.MustCheckpointID("1a1b1c1d1e1f")
+	attached := checkpointid.MustCheckpointID("2a2b2c2d2e2f")
+
+	stateStore, err := session.NewStateStore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateStore.Save(ctx, &session.State{
+		SessionID:     sessionID,
+		StartedAt:     time.Now(),
+		CheckpointIDs: []checkpointid.CheckpointID{earlier, addedWhileWaiting},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := git.PlainOpen(mustGetwd(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpts := cpkg.WriteOptions{
+		CheckpointID: attached,
+		SessionID:    sessionID,
+		Strategy:     "manual-commit",
+		Transcript:   redact.AlreadyRedacted([]byte(`{"type":"user","message":"hi"}` + "\n")),
+		Agent:        agent.AgentTypeClaudeCode,
+		AuthorName:   "Test",
+		AuthorEmail:  "test@example.com",
+		// What the state loaded before the prompt said.
+		PreviousCheckpointID: &earlier,
+	}
+	if err := writeAttachCheckpoint(ctx, cpkg.NewGitStore(repo, cpkg.DefaultV1Refs()), sessionID, attached, writeOpts); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if prev := attachedPrevious(t, attached); prev == nil || *prev != addedWhileWaiting {
+		t.Errorf("previous checkpoint = %v, want %s", prev, addedWhileWaiting)
+	}
+	state, err := loadAttachState(t, sessionID)
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	if want := []checkpointid.CheckpointID{earlier, addedWhileWaiting, attached}; !slices.Equal(state.CheckpointIDs, want) {
+		t.Errorf("CheckpointIDs = %v, want %v", state.CheckpointIDs, want)
 	}
 }
