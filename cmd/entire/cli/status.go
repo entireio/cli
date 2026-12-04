@@ -277,6 +277,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
+		writeSessionIntentLine(&b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -328,6 +329,17 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  Secret scanners · "))
 	b.WriteString(strings.Join(parts, ", "))
+}
+
+// writeSessionIntentLine says when session_intent is on, so users who see their
+// agent echo an Entire-Session-Intent line can find out why.
+func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+	if !s.SessionIntent {
+		return
+	}
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  Session intent · "))
+	b.WriteString("on")
 }
 
 // formatSettingsStatus formats a settings status line with source prefix.

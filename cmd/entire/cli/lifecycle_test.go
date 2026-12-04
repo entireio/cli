@@ -2109,19 +2109,40 @@ func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T)
 
 // The intent is session-wide: the request must say so, and must tell the agent
 // that follow-up steps do not need a new intent, or models restate every prompt.
+// The echo must run by itself (the parser drops a chained echo) and alongside
+// the first other tool call, so it adds no model round trip of its own. A turn
+// with no other tool call must still echo: without that clause Claude and
+// Codex skipped the echo on question-only turns.
 func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 	t.Parallel()
 
 	for _, want := range []string{
 		"whole session",
 		"not what this prompt asks",
-		"fold the new direction into the earlier goal",
+		"Fold a new direction into the earlier goal",
 		"need no new intent",
-		"plain words only",
-		"no backticks, $, quotes or backslashes",
+		"as its own command",
+		"in the same step as your first other tool call",
+		"or by itself if you call no other tool",
+		"Plain words only (no quotes, backticks, $ or backslashes)",
+		"no secrets",
+		"do not mention it in your reply",
 	} {
 		require.Contains(t, sessionIntentInjection, want)
 	}
+}
+
+// maxSessionIntentInjectionLen caps the per-prompt instruction: the trimmed
+// text's length plus a little room for wording fixes. The text was 770
+// characters before it was trimmed; raise this only on purpose.
+const maxSessionIntentInjectionLen = 600
+
+// The request goes out on every prompt and stays in the transcript, so its
+// length is paid again on every later model request.
+func TestSessionIntentInjection_StaysShort(t *testing.T) {
+	t.Parallel()
+
+	require.LessOrEqual(t, len(sessionIntentInjection), maxSessionIntentInjectionLen)
 }
 
 // The injected command must be one the transcript converters recognize, or

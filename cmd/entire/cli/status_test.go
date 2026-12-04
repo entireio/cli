@@ -1438,6 +1438,39 @@ func TestRunStatus_ScannerSelectionLine(t *testing.T) {
 	}
 }
 
+// With session_intent on, status says so: the agent's echo of the intent shows
+// in the user's terminal, and status is where they look to see why.
+func TestRunStatus_SessionIntentLine(t *testing.T) {
+	tests := []struct {
+		name        string
+		settings    string
+		detailed    bool
+		wantPresent bool
+	}{
+		{name: "on, short", settings: `{"enabled": true, "session_intent": true}`, wantPresent: true},
+		{name: "on, detailed", settings: `{"enabled": true, "session_intent": true}`, detailed: true, wantPresent: true},
+		{name: "off, short", settings: testSettingsEnabled, wantPresent: false},
+		{name: "on but Entire disabled", settings: `{"enabled": false, "session_intent": true}`, wantPresent: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, tc.detailed, false); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+
+			output := stdout.String()
+			if got := strings.Contains(output, "Session intent · on"); got != tc.wantPresent {
+				t.Errorf("output contains %q = %v, want %v; output: %s", "Session intent · on", got, tc.wantPresent, output)
+			}
+		})
+	}
+}
+
 func TestRunStatus_EnabledNoAgentsHidesHooksLine(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)
