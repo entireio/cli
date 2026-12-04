@@ -2132,12 +2132,17 @@ func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 	}
 }
 
+// maxSessionIntentInjectionLen caps the per-prompt instruction: the trimmed
+// text's length plus a little room for wording fixes. The text was 770
+// characters before it was trimmed; raise this only on purpose.
+const maxSessionIntentInjectionLen = 600
+
 // The request goes out on every prompt and stays in the transcript, so its
 // length is paid again on every later model request.
 func TestSessionIntentInjection_StaysShort(t *testing.T) {
 	t.Parallel()
 
-	require.LessOrEqual(t, len(sessionIntentInjection), 600)
+	require.LessOrEqual(t, len(sessionIntentInjection), maxSessionIntentInjectionLen)
 }
 
 // The injected command must be one the transcript converters recognize, or
