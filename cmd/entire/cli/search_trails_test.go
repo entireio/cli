@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,11 +12,12 @@ import (
 )
 
 // trailRow builds a trail result through the wire format: parent Trail 42
-// with one matched Change, as entire-search returns it.
+// with one matched Change, as entire-search returns it. The Trail is closed
+// while its Change is open: the two statuses are separate (ENT-4576).
 func trailRow(t *testing.T) search.Result {
 	t.Helper()
 	raw := `{"type":"trail","data":{
-	  "projectTrail":{"id":"01JTRAIL0000000000000000AA","number":42,"title":"Token refresh redesign","body":"long body","bodyTruncated":false},
+	  "projectTrail":{"id":"01JTRAIL0000000000000000AA","number":42,"title":"Token refresh redesign","status":"closed","body":"long body","bodyTruncated":false},
 	  "changes":[{"id":"01JCHANGE000000000000000BB","number":7,"title":"cli: refresh tokens early","htmlUrl":"https://entire.io/t/42/7",
 	    "status":"open","branch":"alice/refresh","base":"main","headSha":"abc123","mergedAt":null,
 	    "author":{"accountId":"acct1","login":"alice"},"org":"entireio","repo":"cli","provider":"github","repoId":"01JREPO",
@@ -62,6 +64,7 @@ func TestWriteSearchCompactJSON_TrailHit(t *testing.T) {
 			Trail *struct {
 				Number  int    `json:"number"`
 				Title   string `json:"title"`
+				Status  string `json:"status"`
 				Changes []struct {
 					Number          int    `json:"number"`
 					Status          string `json:"status"`
@@ -89,7 +92,7 @@ func TestWriteSearchCompactJSON_TrailHit(t *testing.T) {
 	if hit.Type != "trail" || hit.ID != "01JTRAIL0000000000000000AA" || hit.Title != "Token refresh redesign" || hit.Repo != "entireio/cli" {
 		t.Errorf("hit header = %+v", hit)
 	}
-	if hit.Trail.Number != 42 || hit.Trail.Title != "Token refresh redesign" || len(hit.Trail.Changes) != 1 {
+	if hit.Trail.Number != 42 || hit.Trail.Title != "Token refresh redesign" || hit.Trail.Status != "closed" || len(hit.Trail.Changes) != 1 {
 		t.Fatalf("parent = %+v", hit.Trail)
 	}
 	c := hit.Trail.Changes[0]
@@ -122,6 +125,7 @@ func TestWriteSearchJSON_TrailHitKeepsGroupedShape(t *testing.T) {
 		`"type": "trail"`,
 		`"projectTrail": {`,
 		`"number": 42`,
+		`"status": "closed"`,
 		`"changesComplete": false`,
 		`"commitShas": [`,
 		`"checkpointIds": [`,
@@ -255,5 +259,21 @@ func TestValidateTrailNumberScope(t *testing.T) {
 				t.Errorf("err = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// --trail-status filters on the parent Trail's status, which is open or
+// closed; a Change's draft or merged is not a Trail status (ENT-4576).
+func TestSearchCmd_TrailStatusIsTheTrailStatus(t *testing.T) {
+	t.Parallel()
+	if !slices.Equal(search.TrailStatuses, []string{"open", "closed"}) {
+		t.Errorf("completion values = %v, want the Trail statuses open, closed", search.TrailStatuses)
+	}
+	flag := newSearchCmd().Flags().Lookup("trail-status")
+	if flag == nil {
+		t.Fatal("no --trail-status flag")
+	}
+	if !strings.Contains(flag.Usage, "parent Trail's status") || !strings.Contains(flag.Usage, "open, closed") || strings.Contains(flag.Usage, "merged") {
+		t.Errorf("--trail-status help = %q, want it to name the parent Trail's status and its values", flag.Usage)
 	}
 }

@@ -18,7 +18,7 @@ import (
 const trailRowJSON = `{
   "type": "trail",
   "data": {
-    "projectTrail": {"id": "01JTRAIL0000000000000000AA", "number": 42, "title": "Token refresh redesign", "body": "", "bodyTruncated": false},
+    "projectTrail": {"id": "01JTRAIL0000000000000000AA", "number": 42, "title": "Token refresh redesign", "status": "closed", "body": "", "bodyTruncated": false},
     "changes": [{
       "id": "01JCHANGE000000000000000BB", "number": 7, "title": "cli: refresh tokens early",
       "htmlUrl": "https://entire.io/t/42/7", "status": "open", "branch": "alice/refresh", "base": "main",
@@ -64,7 +64,7 @@ func TestCellV4_TrailParams(t *testing.T) {
 	}{
 		{"types", Config{Types: []string{"trails", "commits"}}, "types", []string{"trails,commits"}},
 		{"file_path", Config{Types: trails, FilePaths: []string{"a.go", "dir/b.go"}}, "file_path", []string{"a.go", "dir/b.go"}},
-		{"trail_status", Config{Types: trails, TrailStatuses: []string{"draft", "merged"}}, "trail_status", []string{"draft", "merged"}},
+		{"trail_status", Config{Types: trails, TrailStatuses: []string{"open", "closed"}}, "trail_status", []string{"open", "closed"}},
 		{"trail", Config{Types: trails, Trail: "42"}, "trail", []string{"42"}},
 		{"exclude_self", Config{Types: trails, ExcludeSelf: true}, "exclude_self", []string{"true"}},
 	}
@@ -190,7 +190,7 @@ func TestResult_TrailRoundTripAndAccessors(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := back.Trail.Changes[0]
-	if back.Trail.ProjectTrail.Number != 42 || c.Number != 7 || c.Status != "open" ||
+	if back.Trail.ProjectTrail.Number != 42 || back.Trail.ProjectTrail.Status != "closed" || c.Number != 7 || c.Status != "open" ||
 		c.MatchedSections[0].Section != "decisions" || !slices.Equal(c.CheckpointIDs, []string{"a1b2c3d4e5f6"}) {
 		t.Errorf("round trip lost the grouped shape: %s", out)
 	}

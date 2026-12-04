@@ -166,8 +166,11 @@ type SessionResult struct {
 
 // TrailRef is a Trail result's parent project Trail.
 type TrailRef struct {
-	ID            string `json:"id"`
-	Number        int    `json:"number"`
+	ID     string `json:"id"`
+	Number int    `json:"number"`
+	// Status is the Trail's own status (open or closed), which
+	// --trail-status filters on. Each Change carries its own.
+	Status        string `json:"status,omitempty"`
 	Title         string `json:"title"`
 	Body          string `json:"body"`
 	BodyTruncated bool   `json:"bodyTruncated"`
@@ -686,7 +689,7 @@ type Config struct {
 	Types []string
 	// Trail-only filters; the server refuses them unless Types names trails.
 	FilePaths     []string // trail Changes that touched any of these repo-relative paths
-	TrailStatuses []string // draft, open, closed, merged
+	TrailStatuses []string // parent Trail status: open, closed
 	Trail         string   // project Trail number, or a Trail or Change ULID
 	ExcludeSelf   bool     // drop the caller's own Changes
 }

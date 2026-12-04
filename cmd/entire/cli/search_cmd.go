@@ -80,7 +80,8 @@ its parent Trail within the returned page and lists the matched Changes with
 their number, status, matched sections, and files touched; commits,
 checkpoints, and sessions stay separate results. --file-path, --trail-status,
 --trail, and --exclude-self filter trail results and need --types to include
-trails.`,
+trails. --trail-status matches the parent Trail's status (open or closed),
+not its Changes'.`,
 		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --types trails --file-path internal/auth/token.go --exclude-self --compact\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -379,7 +380,7 @@ trails.`,
 	cmd.Flags().BoolVar(&allReposFlag, "all-repos", false, "Search all accessible repos instead of just the current one")
 	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Trails are returned only when named")
 	cmd.Flags().StringSliceVar(&filePathFlags, "file-path", nil, "Trail results only: Changes that touched this repo-relative file path; for a directory use dir/* (a bare directory matches nothing); repeatable (needs --types trails)")
-	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Trail results only: Change status (draft, open, closed, merged); repeatable (needs --types trails)")
+	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Trail results only: the parent Trail's status (open, closed), not its Changes'; repeatable (needs --types trails)")
 	cmd.Flags().StringVar(&trailFlag, "trail", "", "Trail results only: a Trail or Change ID, or a project Trail number when searching one repo (needs --types trails)")
 	cmd.Flags().BoolVar(&excludeSelfFlag, "exclude-self", false, "Trail results only: leave out your own Changes (needs --types trails)")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
@@ -1185,6 +1186,7 @@ type compactSearchHit struct {
 type compactTrail struct {
 	Number  int                  `json:"number,omitempty"`
 	Title   string               `json:"title,omitempty"`
+	Status  string               `json:"status,omitempty"` // the Trail's; each Change has its own
 	Changes []compactTrailChange `json:"changes"`
 }
 
@@ -1216,6 +1218,7 @@ func newCompactTrail(t *search.TrailResult) *compactTrail {
 	if p := t.ProjectTrail; p != nil {
 		out.Number = p.Number
 		out.Title = truncateOneLine(p.Title, compactTitleMaxLen)
+		out.Status = p.Status
 	}
 	for _, c := range t.Changes {
 		repo := c.Repo
