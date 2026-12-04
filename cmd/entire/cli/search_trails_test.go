@@ -12,8 +12,7 @@ import (
 )
 
 // trailRow builds a trail result through the wire format: parent Trail 42
-// with one matched Change, as entire-search returns it. The Trail is closed
-// while its Change is open: the two statuses are separate (ENT-4576).
+// with one matched Change, as entire-search returns it.
 func trailRow(t *testing.T) search.Result {
 	t.Helper()
 	raw := `{"type":"trail","data":{
@@ -262,8 +261,6 @@ func TestValidateTrailNumberScope(t *testing.T) {
 	}
 }
 
-// --trail-status filters on the parent Trail's status, which is open or
-// closed; a Change's draft or merged is not a Trail status (ENT-4576).
 func TestSearchCmd_TrailStatusIsTheTrailStatus(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(search.TrailStatuses, []string{"open", "closed"}) {

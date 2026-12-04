@@ -168,8 +168,7 @@ type SessionResult struct {
 type TrailRef struct {
 	ID     string `json:"id"`
 	Number int    `json:"number"`
-	// Status is the Trail's own status (open or closed), which
-	// --trail-status filters on. Each Change carries its own.
+	// Status is the Trail's own status, open or closed; see TrailStatuses.
 	Status        string `json:"status,omitempty"`
 	Title         string `json:"title"`
 	Body          string `json:"body"`

@@ -1186,7 +1186,7 @@ type compactSearchHit struct {
 type compactTrail struct {
 	Number  int                  `json:"number,omitempty"`
 	Title   string               `json:"title,omitempty"`
-	Status  string               `json:"status,omitempty"` // the Trail's; each Change has its own
+	Status  string               `json:"status,omitempty"`
 	Changes []compactTrailChange `json:"changes"`
 }
 
