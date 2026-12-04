@@ -28,6 +28,7 @@ type CapabilityDeclarer interface {
 //   - ChildSessionSubagents
 //   - ContextInjector
 //   - EffectiveHookDiagnostics
+//   - EventHookSuperseder
 //   - HomeLayoutProvider
 //   - HomeScopedInventoryExtractor
 //   - HookConfigLocator
@@ -40,6 +41,7 @@ type CapabilityDeclarer interface {
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
 //   - PermissionConfigOwner
+//   - ProjectCopySuperseder
 //   - PromptRepeatReporter
 //   - ProtectedFilesProvider
 //   - RequiredHooksReporter

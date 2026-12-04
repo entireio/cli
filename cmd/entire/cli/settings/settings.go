@@ -125,6 +125,7 @@ type EntireSettings struct {
 	// keys were set aside because of it. Unexported so they never serialize.
 	// See EnabledOnlyByGlobal.
 	enabledOnlyByGlobal                 bool
+	unclaimedByDeveloper                bool
 	committedKeysIgnoredForGlobalEnable []string
 	// notRecordedReason is why the developer's own settings leave this
 	// repository unrecorded (their org rule, or a `repos` entry or folder
@@ -841,9 +842,13 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	repoRoot := worktreeRootOfSettingsFile(settingsFileAbs)
 	repoMatches := overlay.repoMatches(ctx, repoRoot)
 	repoPrefs := matchPreferences(repoMatches)
-	globalOnly := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
+	// unclaimed: global enable is on and the developer never claimed this
+	// repository through a repos entry or an honored local file. Decided
+	// without the committed file, which anyone who can push may write.
+	unclaimed := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
+	settings.unclaimedByDeveloper = unclaimed
 	var orgExcluded string
-	if globalOnly {
+	if unclaimed {
 		orgExcluded = overlay.orgRuleExcludes(ctx, repoRoot)
 	}
 	if reason := orgExcluded; reason != "" {
@@ -852,8 +857,11 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		// decided before it.
 		settings.Enabled = false
 		settings.notRecordedReason = reason
-	} else if globalOnly {
-		settings.enabledOnlyByGlobal = true
+	} else if unclaimed {
+		// A committed `enabled: true` is the repository asking to be tracked,
+		// so the repository reads as normally enabled; the keys that act on
+		// the developer's behalf are still withheld below.
+		settings.enabledOnlyByGlobal = !committedSetsEnabledTrue(settingsFileAbs)
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",
@@ -2016,22 +2024,36 @@ func IsSetUpLocal(ctx context.Context) bool {
 // IsSetUpAndEnabled's doc comment describes for `enable --local`, reached by
 // adding a worktree instead of by checking the wrong file.
 //
-// Ordered cheapest first. The two Lstat calls answer for every repository with
-// an .entire directory without reading the user file at all, so the added cost
-// falls only on repositories that have no local settings to find — where the
-// alternative is being wrong.
+// The local file counts only when it claims the repository (see
+// localClaimsSetUp): Entire writes keys such as commit_linking there on its
+// own in a repository on only through global enable, and that file must not
+// keep the repository "set up" once global enable is off.
 func IsSetUpAny(ctx context.Context) bool {
-	if IsSetUp(ctx) || IsSetUpLocal(ctx) {
+	if IsSetUp(ctx) {
 		return true
 	}
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		// No resolvable worktree means nothing to match a repos entry
-		// against. Reporting "not set up" here matches what the two file
-		// checks above already did on the same failure.
+		// No resolvable worktree means nothing to match a repos entry or a
+		// local file against.
 		return false
 	}
-	return UserTierConfiguresRepo(ctx, root)
+	return localClaimsSetUp(ctx, root) || UserTierConfiguresRepo(ctx, root)
+}
+
+// localClaimsSetUp reports whether .entire/settings.local.json is present,
+// honored (not rejected as tracked, the rule Load applies), and carries an
+// `enabled` key, which `entire enable` and `entire disable` write.
+func localClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	_, localPath := worktreeSettingsPaths(worktreeRoot)
+	data, err := readConfined(localPath)
+	if err != nil {
+		return false
+	}
+	if classifyLocalSettings(ctx, localPath) == localTracked {
+		return false
+	}
+	return localSetsEnabled(data)
 }
 
 // entireFileExists reports whether name exists directly under .entire. Lstat,

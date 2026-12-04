@@ -515,9 +515,11 @@ so they are never named; external agents only where `external_agents` is on.
 
 **Project overrides global.** Where a repository has its own Entire install for
 an agent, that install and the repository's settings decide; the user-level
-copy does nothing there. Claude Code runs a hook present in both its user and
-project settings once, since the commands are byte-identical. Codex, Pi and
-OpenCode load both copies, so the user-level one steps aside: Codex's hook
+copy does nothing there. Every agent loads both copies, so the user-level one
+steps aside: Claude Code's hook command carries `--scope=user/v<N>` and exits,
+per event, when the project's `.claude/settings.json` or
+`.claude/settings.local.json` has an Entire hook (any CLI version) for that
+event; Codex's hook
 command carries `--scope=user/v<N>` and exits when the hooks file Codex
 discovers for the checkout is Entire's and approved (unapproved project hooks
 do not run, so the user-level ones must); Pi's extension does nothing when
@@ -530,17 +532,16 @@ there, so the user-level plugin does. An older project copy otherwise wins, and
 `doctor` and `status` report it (see Versions). Each check is fresh,
 per event or per load. A prompt that still reaches Entire twice is recorded
 once where a second install can fire it (a user-level `--scope=user` hook, an
-agent that sends a turn ID, or Claude Code with project prompt hooks whose
-command differs from the user-level one, as an older CLI wrote): the second
+agent that sends a turn ID, or Claude Code with user-level hooks from before
+`--scope` and project prompt hooks whose command differs from them): the second
 turn-start for the same session, prompt and agent turn ID, while that turn is
 running and within a minute, is skipped. Otherwise Claude Code is not
-deduplicated this way: it runs one identical command once itself, so the same
-prompt again is the developer's.
+deduplicated this way, so the same prompt again is the developer's.
 
 **Versions.** Each user-level entry point records an Entire hook version
-(Codex, Pi and OpenCode in the file itself; Claude Code in Entire's record of
-its user-level files, `user-hooks.json` under the user config directory, so its
-commands stay identical to the project ones). Every `entire` command run with
+(Codex, Pi and OpenCode in the file itself; Claude Code in its commands'
+`--scope` and in Entire's record of its user-level files, `user-hooks.json`
+under the user config directory). Every `entire` command run with
 global enable on rewrites an outdated user-level copy. `entire doctor` reports
 each agent's user-level hooks; a repository's own hooks that are out of date
 are reported as before, with `entire agent add <agent>` to update them.

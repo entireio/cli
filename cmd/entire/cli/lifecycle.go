@@ -380,11 +380,11 @@ func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCo
 // turnStartMayRepeat reports whether this turn-start may be a second Entire
 // install firing for a prompt already handled, so a repeat is skipped: a
 // user-level hook, or an agent that sends a turn ID to tell prompts apart.
-// An agent.PromptRepeatReporter answers for itself: Claude Code runs one
-// identical hook command once itself, so there only a
-// project UserPromptSubmit command that differs from the user-level one (an
-// older CLI's) can fire twice; otherwise the same prompt again (say, after a
-// missed Stop) is the developer's.
+// An agent.PromptRepeatReporter answers for itself: for Claude Code only
+// user-level hooks from before --scope (which never step aside) beside a
+// project UserPromptSubmit command that differs from them can fire twice;
+// otherwise the same prompt again (say, after a missed Stop) is the
+// developer's.
 func turnStartMayRepeat(ctx context.Context, ag agent.Agent, event *agent.Event) bool {
 	if reporter, ok := agent.AsPromptRepeatReporter(ag); ok {
 		return reporter.PromptHookMayFireTwice(ctx)
@@ -473,10 +473,11 @@ func globalOnlyWithTrackedHooksDir(ctx context.Context) bool {
 }
 
 // onOnlyByGlobal reports a repository on only through global enable: the user
-// never ran `entire enable` there. A settings read error counts as false.
+// never claimed it (see settings.UnclaimedByDeveloper; a committed
+// `enabled: true` does not count). A settings read error counts as false.
 func onOnlyByGlobal(ctx context.Context) bool {
 	s, err := LoadEntireSettings(ctx)
-	return err == nil && s.EnabledOnlyByGlobal()
+	return err == nil && s.UnclaimedByDeveloper()
 }
 
 // skipsUntrackedGlobalOnlySession reports an event that must leave a repository

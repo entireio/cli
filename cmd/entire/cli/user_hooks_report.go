@@ -86,7 +86,7 @@ func resolveStatusAgents(ctx context.Context) statusAgents {
 	return statusAgents{
 		project:   agentDisplayNames(scopes.project),
 		userLevel: agentDisplayNames(scopes.userLevel),
-		shadowed:  agentDisplayNames(scopes.shadowed()),
+		shadowed:  agentDisplayNames(scopes.shadowed(ctx)),
 	}
 }
 
@@ -97,11 +97,24 @@ type agentHookScopes struct {
 }
 
 // shadowed lists the agents with user-level hooks whose project hooks here
-// take over from them.
-func (s agentHookScopes) shadowed() []types.AgentName {
+// take over from them: the agent's own ProjectHooksSupersede (or, for a
+// generated file that steps aside itself, ProjectCopySupersedes), the predicate
+// its user-level hooks step aside on, not merely a project install existing
+// (a Claude Code project install missing some events leaves the user-level
+// hooks running for those).
+func (s agentHookScopes) shadowed(ctx context.Context) []types.AgentName {
 	var shadowed []types.AgentName
 	for _, name := range s.userLevel {
-		if slices.Contains(s.project, name) {
+		if !slices.Contains(s.project, name) {
+			continue
+		}
+		ag, err := agent.Get(name)
+		if err != nil {
+			continue
+		}
+		if installer, ok := agent.AsUserHookInstaller(ag); ok && installer.ProjectHooksSupersede(ctx) {
+			shadowed = append(shadowed, name)
+		} else if copier, ok := agent.AsProjectCopySuperseder(ag); ok && copier.ProjectCopySupersedes(ctx) {
 			shadowed = append(shadowed, name)
 		}
 	}

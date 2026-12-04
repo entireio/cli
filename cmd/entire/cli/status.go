@@ -194,11 +194,12 @@ func writeRefusedAgentHomes(w io.Writer) {
 }
 
 // writeCommittedKeysIgnoredForGlobalEnable names the committed settings a
-// repository enabled only through global enable does not apply. Without it a
+// repository the developer never claimed (on through global enable) does not
+// apply. Without it a
 // setting the user can read in .entire/settings.json is silently inert.
 func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
 	if keys := s.CommittedKeysIgnoredForGlobalEnable(); len(keys) > 0 {
-		fmt.Fprintf(w, "  ignoring %s from %s: this repository is enabled only through global enable (run 'entire enable' here to use them)\n",
+		fmt.Fprintf(w, "  ignoring %s from %s: you have not enabled this repository yourself (run 'entire enable' here to use them)\n",
 			strings.Join(keys, ", "), EntireSettingsFile)
 	}
 }

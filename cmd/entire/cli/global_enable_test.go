@@ -84,7 +84,7 @@ func TestGlobalEnable_FlagOnInstallsUserLevelClaudeHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("user-level Claude settings not written: %v", err)
 	}
-	if !strings.Contains(string(data), "entire hooks claude-code stop") {
+	if !strings.Contains(string(data), "entire hooks claude-code --scope=user/v2 stop") {
 		t.Errorf("user-level Claude settings lack Entire's hooks:\n%s", data)
 	}
 	if !strings.Contains(stderr, filepath.Join(claudeDir, "settings.json")) {
@@ -222,7 +222,7 @@ func TestEnableGlobal_WritesTheFlagAndInstallsHooks(t *testing.T) {
 	assert.JSONEq(t, `{"preferences": {"telemetry": false}, "global_enable": true}`, readUserSettingsFile(t, entireDir))
 
 	hooks, readErr := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
-	if readErr != nil || !strings.Contains(string(hooks), "entire hooks claude-code stop") {
+	if readErr != nil || !strings.Contains(string(hooks), "entire hooks claude-code --scope=user/v2 stop") {
 		t.Errorf("Claude user-level hooks not installed (err=%v):\n%s", readErr, hooks)
 	}
 	if !strings.Contains(out, filepath.Join(claudeDir, "settings.json")) {
@@ -416,6 +416,7 @@ func TestEnableGlobal_PromptAnswers(t *testing.T) {
 				return promptTerminal{in: strings.NewReader(tc.answer), out: &terminal}, nil
 			}
 			t.Cleanup(func() { openPromptTerminal = prev })
+			answerGlobalTelemetry(t, false)
 
 			entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
 			if err != nil {
@@ -424,7 +425,7 @@ func TestEnableGlobal_PromptAnswers(t *testing.T) {
 			assert.Contains(t, terminal.String(), "records your coding agent sessions")
 			assert.Contains(t, terminal.String(), "pushed with your git pushes")
 			if tc.want {
-				assert.JSONEq(t, `{"global_enable": true}`, readUserSettingsFile(t, entireDir))
+				assert.JSONEq(t, `{"global_enable": true, "preferences": {"telemetry": false}}`, readUserSettingsFile(t, entireDir))
 			} else {
 				assert.NoFileExists(t, filepath.Join(entireDir, usersettings.FileName))
 			}
@@ -977,4 +978,51 @@ func TestDescribeRepoKeys(t *testing.T) {
 	assert.Equal(t, "every worktree of ~/src/widgets", describeRepoKeys([]string{"~/src/widgets"}))
 	assert.Equal(t, "every clone of github.com/acme/widgets and every worktree of /src/widgets",
 		describeRepoKeys([]string{"gh/acme/widgets", "/src/widgets"}))
+}
+
+// answerGlobalTelemetry answers enable --global's telemetry question with
+// consent and returns how many times it was asked.
+func answerGlobalTelemetry(t *testing.T, consent bool) *int {
+	t.Helper()
+	asked := 0
+	prev := promptGlobalTelemetry
+	promptGlobalTelemetry = func(choice *EntireSettings) error {
+		asked++
+		choice.Telemetry = &consent
+		return nil
+	}
+	t.Cleanup(func() { promptGlobalTelemetry = prev })
+	return &asked
+}
+
+// enable --global asks the telemetry question in a terminal and saves the
+// answer to the user preferences; --yes asks nothing, saves nothing, and says
+// where to set it; an answer already there is not asked again.
+func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
+	t.Run("terminal answer saved", func(t *testing.T) {
+		t.Setenv(interactive.EnvTestTTY, "1")
+		asked := answerGlobalTelemetry(t, true)
+		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "other": {"k": 1}}`, "enable", "--global", "--all")
+		require.NoError(t, err, out)
+		assert.Equal(t, 1, *asked)
+		assert.JSONEq(t, `{"global_enable": true, "other": {"k": 1}, "preferences": {"telemetry": true}}`, readUserSettingsFile(t, entireDir))
+		assert.Contains(t, out, "Saved to "+filepath.Join(entireDir, usersettings.FileName)+"; applies to every repo.")
+	})
+	t.Run("yes saves nothing", func(t *testing.T) {
+		asked := answerGlobalTelemetry(t, true)
+		entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global", "--yes")
+		require.NoError(t, err, out)
+		assert.Zero(t, *asked)
+		assert.JSONEq(t, `{"global_enable": true}`, readUserSettingsFile(t, entireDir))
+		assert.Contains(t, out, "set preferences.telemetry in "+filepath.Join(entireDir, usersettings.FileName))
+	})
+	t.Run("existing value not asked again", func(t *testing.T) {
+		t.Setenv(interactive.EnvTestTTY, "1")
+		asked := answerGlobalTelemetry(t, true)
+		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "preferences": {"telemetry": false}}`, "enable", "--global", "--all")
+		require.NoError(t, err, out)
+		assert.Zero(t, *asked)
+		assert.JSONEq(t, `{"global_enable": true, "preferences": {"telemetry": false}}`, readUserSettingsFile(t, entireDir))
+		assert.NotContains(t, out, "Saved to")
+	})
 }
