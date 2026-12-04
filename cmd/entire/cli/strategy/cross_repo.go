@@ -361,9 +361,14 @@ func (s *ManualCommitStrategy) prepareCrossRepoCommitMsg(ctx context.Context, co
 
 // stampedCrossRepoHome returns the home of the session prepare-commit-msg
 // stamped the commit for as homed in another repository, from the sessions it
-// recorded with the stamp, or nil.
+// recorded with the stamp, or nil. A session with state in this repository
+// was stamped by the normal path (its pointer may name another repository
+// only because a later turn started there), so it is not cross-repo here.
 func stampedCrossRepoHome(ctx context.Context, stampedSessionIDs []string) *crossRepoHome {
 	if len(stampedSessionIDs) != 1 || !settings.UserTierEnablesEverywhere(ctx) {
+		return nil
+	}
+	if hasLiveLocalSession(ctx, stampedSessionIDs[0]) {
 		return nil
 	}
 	for _, p := range readCrossRepoPointers() {
@@ -372,6 +377,21 @@ func stampedCrossRepoHome(ctx context.Context, stampedSessionIDs []string) *cros
 		}
 	}
 	return nil
+}
+
+// hasLiveLocalSession reports whether this repository holds a live (not
+// stale) state for sessionID, read without deleting anything. An unreadable
+// store counts as one: the normal path then handles the commit.
+func hasLiveLocalSession(ctx context.Context, sessionID string) bool {
+	store, err := session.NewStateStore(ctx)
+	if err != nil {
+		return true
+	}
+	state, err := store.LoadReadOnly(ctx, sessionID)
+	if err != nil {
+		return true
+	}
+	return state != nil && !state.IsStale()
 }
 
 // postCommitCrossRepo writes the marker for the session prepareCrossRepoCommitMsg
