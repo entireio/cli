@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -283,11 +284,28 @@ func NormalizeOrigin(rawURL string) string {
 	if err != nil || info == nil || info.Owner == "" || info.Repo == "" {
 		return ""
 	}
+	if !plainPathSegments(info.Owner + "/" + info.Repo) {
+		return ""
+	}
 	prefix, ok := forgePrefix(info)
 	if !ok {
 		return ""
 	}
 	return strings.ToLower(prefix + "/" + info.Owner + "/" + info.Repo)
+}
+
+// plainPathSegments reports whether every segment of an owner/repo path names
+// itself: not empty, "." or "..", and no "/" once percent-decoded. A remote
+// like host/myorg/../evil/x would otherwise key under myorg while git talks
+// to evil.
+func plainPathSegments(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		decoded, err := url.PathUnescape(seg)
+		if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\") {
+			return false
+		}
+	}
+	return true
 }
 
 // OriginKeys returns the normalized origin keys for a worktree, derived from
