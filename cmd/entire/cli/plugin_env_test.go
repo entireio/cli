@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -172,4 +173,17 @@ func splitKV(kv string) (key, value string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// On Windows, where variable names ignore case, an agent's session ID
+// passes whatever its case, as the allowlist's names do.
+func TestPluginEnv_CallerSessionIDsIgnoreCaseOnWindows(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != windowsGOOS {
+		t.Skip("variable names are case-sensitive here")
+	}
+	got := envNames(pluginEnv([]string{"Codex_Session_Id=r", "Path=C:\\bin"}))
+	if !slices.Contains(got, "Codex_Session_Id") {
+		t.Fatalf("Codex_Session_Id filtered out: %v", got)
+	}
 }

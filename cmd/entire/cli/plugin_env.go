@@ -112,7 +112,10 @@ func isPluginEnvAllowed(name string, userExact map[string]struct{}, userPrefixes
 	if _, ok := pluginEnvAllowed[name]; ok {
 		return true
 	}
-	if slices.Contains(callerSessionEnv, name) {
+	if slices.ContainsFunc(callerSessionEnv, func(n string) bool {
+		// Case-insensitive on Windows, like the allowlist above.
+		return n == name || (runtime.GOOS == windowsGOOS && strings.EqualFold(n, name))
+	}) {
 		return true
 	}
 	if runtime.GOOS == windowsGOOS {
