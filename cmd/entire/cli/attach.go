@@ -559,7 +559,7 @@ func writeAttachCheckpoint(ctx context.Context, store cpkg.PersistentStore, sess
 	})
 	switch {
 	case writeErr != nil:
-		return writeErr
+		return writeErr //nolint:wrapcheck // the caller wraps it
 	case errors.Is(mutErr, strategy.ErrStateNotFound):
 		writeOpts.PreviousCheckpointID = new(id.EmptyCheckpointID)
 		return store.Write(ctx, cpkg.ReservedSession(writeOpts)) //nolint:wrapcheck // the caller wraps it
