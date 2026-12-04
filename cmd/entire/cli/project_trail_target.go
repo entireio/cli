@@ -123,9 +123,20 @@ func projectTrailProjectFlag(cmd *cobra.Command) string {
 	return strings.TrimSpace(v)
 }
 
+// trimForgeSlash drops the leading / of /et/... or /gh/..., the form repo
+// references print, so a project or service account copied from one parses.
+func trimForgeSlash(ref string) string {
+	if strings.HasPrefix(ref, "/"+nativeCloneForge+"/") || strings.HasPrefix(ref, "/"+mirrorCloneForge+"/") {
+		return ref[1:]
+	}
+	return ref
+}
+
 // Project references always declare their namespace. In particular gh/acme
 // and et/acme must not resolve through the same by-name project lookup.
+// A leading / is optional, as for repo references.
 func parseTrailProjectRef(ref string) (string, string, error) {
+	ref = trimForgeSlash(ref)
 	host, project, ok := strings.Cut(ref, "/")
 	if !ok {
 		return "", "", bareProjectRefError(ref)

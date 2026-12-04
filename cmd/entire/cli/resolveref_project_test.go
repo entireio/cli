@@ -29,6 +29,10 @@ func TestParseControlPlaneProject(t *testing.T) {
 		{"et/widgets", controlPlaneProject{raw: "et/widgets", value: "widgets", forge: "et"}, ""},
 		{"et/" + ulidShapedName, controlPlaneProject{raw: "et/" + ulidShapedName, value: ulidShapedName, forge: "et"}, ""},
 		{"gh/acme", controlPlaneProject{raw: "gh/acme", value: "acme", forge: "gh"}, ""},
+		// A leading / is optional, as repo references print it.
+		{"/et/widgets", controlPlaneProject{raw: "/et/widgets", value: "widgets", forge: "et"}, ""},
+		{"/gh/acme", controlPlaneProject{raw: "/gh/acme", value: "acme", forge: "gh"}, ""},
+		{"/widgets", controlPlaneProject{}, "use et/<name> or gh/<owner>"},
 		{"et/", controlPlaneProject{}, "use et/<name> or gh/<owner>"},
 		{"et/a/b", controlPlaneProject{}, "use et/<name> or gh/<owner>"},
 		{"gl/acme", controlPlaneProject{}, "use et/<name> or gh/<owner>"},
@@ -219,6 +223,8 @@ func TestParseSAPath_ProjectReference(t *testing.T) {
 		{"widgets/ci", "widgets", "ci"},
 		{"et/widgets/ci", "et/widgets", "ci"},
 		{"gh/acme/ci", "gh/acme", "ci"},
+		{"/et/widgets/ci", "et/widgets", "ci"},
+		{"/gh/acme/ci", "gh/acme", "ci"},
 	} {
 		project, name, err := parseSAPath(tt.ref)
 		require.NoError(t, err, tt.ref)
@@ -475,4 +481,22 @@ func TestProjectWireJSON_NoRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, obj, "id")
 	assert.NotContains(t, obj, "ref")
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
+// A positional project and --project both take the leading-/ form repo
+// references print, and resolve it like the bare form.
+func TestProjectReference_LeadingSlash(t *testing.T) {
+	srv := mirrorProjectServer(t)
+	out, _, err := runCoreCmd(t, newProjectCmd, srv.URL, "get", "/gh/acme")
+	require.NoError(t, err)
+	assert.Regexp(t, `(?m)^REF +gh/acme$`, out)
+
+	out, _, err = runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "/gh/acme")
+	require.NoError(t, err)
+	assert.Contains(t, out, "/gh/acme/web")
+
+	host, project, err := parseTrailProjectRef("/gh/acme")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gh", "acme"}, []string{host, project})
 }

@@ -933,6 +933,9 @@ type repoDirLocalFilters struct {
 	privateSet, private                  bool
 	mirroredOnly, availableOnly          bool
 	sortSpec                             string
+	// serverOrder skips the sort: `repo list` page mode keeps the server's
+	// order, so pages join up and match the --project path.
+	serverOrder bool
 }
 
 // applyRepoDirLocal runs the client-side filter/sort pipeline
@@ -993,6 +996,9 @@ func applyRepoDirLocal(f repoDirLocalFilters, rows []repoDirRow) ([]repoDirRow, 
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool {
 			return r.Private == nil || *r.Private != f.private
 		})
+	}
+	if f.serverOrder {
+		return rows, nil
 	}
 	if err := sortRepoDir(rows, f.sortSpec); err != nil {
 		return nil, err

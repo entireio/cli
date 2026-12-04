@@ -151,9 +151,9 @@ func canonicalPrefixedULID(prefix, s string) (string, bool) {
 // et/<project> or gh/<owner>.
 // "et" and "gh" cannot be project names (names are at least three characters).
 func parseSAPath(ref string) (project, name string, err error) {
-	prefix, rest := "", ref
+	prefix, rest := "", trimForgeSlash(ref)
 	for _, forge := range []string{nativeCloneForge, mirrorCloneForge} {
-		if r, ok := strings.CutPrefix(ref, forge+"/"); ok {
+		if r, ok := strings.CutPrefix(rest, forge+"/"); ok {
 			prefix, rest = forge+"/", r
 			break
 		}

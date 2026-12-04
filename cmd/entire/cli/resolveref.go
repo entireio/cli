@@ -293,7 +293,7 @@ func (p controlPlaneProject) isMirror() bool { return p.forge == mirrorCloneForg
 // older scripts pass. The value keeps the case typed: the server matches
 // names as it was given them.
 func parseControlPlaneProject(ref string) (controlPlaneProject, error) {
-	forge, value, ok := strings.Cut(ref, "/")
+	forge, value, ok := strings.Cut(trimForgeSlash(ref), "/")
 	if !ok {
 		return controlPlaneProject{raw: ref, value: ref}, nil
 	}

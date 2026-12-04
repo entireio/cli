@@ -395,7 +395,7 @@ func newRepoListCmd() *cobra.Command {
 			}
 			// The repo directory already merges both forges; drop the
 			// onboarding candidates, which are not repositories yet.
-			o.filters, o.forge, o.repoList = repoDirLocalFilters{mirroredOnly: true}, forgeFilterAll, true
+			o.filters, o.forge, o.repoList = repoDirLocalFilters{mirroredOnly: true, serverOrder: pageModeRequested(cmd)}, forgeFilterAll, true
 			return runRepoMirrorList(cmd, o)
 		},
 	}

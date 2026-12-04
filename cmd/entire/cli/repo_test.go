@@ -1076,6 +1076,26 @@ func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
 	require.NotContains(t, stdout, "acme/pending", "repo mirror list lists clone sources only")
 }
 
+// Page mode keeps the server's order, as the --project path does, so pages
+// join up whatever the page size; walk mode still sorts by name.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectPageKeepsServerOrder(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	entries := func() []coreapi.RepoIndexEntry {
+		return []coreapi.RepoIndexEntry{onboardedEntry("zeta/web", "private", "us"), onboardedEntry("alpha/web", "private", "us")}
+	}
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err := execRepoListRaw(t, "--page-size", "10")
+	require.NoError(t, err)
+	require.Less(t, strings.Index(stdout, "/gh/zeta/web"), strings.Index(stdout, "/gh/alpha/web"))
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err = execRepoListRaw(t)
+	require.NoError(t, err)
+	require.Less(t, strings.Index(stdout, "/gh/alpha/web"), strings.Index(stdout, "/gh/zeta/web"))
+}
+
 // A page that holds only onboarding candidates is not the end of the list:
 // it says so, and the resume cursor still prints.
 //

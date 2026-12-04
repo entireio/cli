@@ -78,8 +78,8 @@ func newSAGrantCmd() *cobra.Command {
 		Long: "Grants the service account a role on one repo or on its own project. " +
 			"Core refuses a repo or project outside the service account's project. " +
 			"Granting again changes the role.",
-		Example: "  entire service-account grant acme/ci --repo web --role writer\n" +
-			"  entire service-account grant acme/ci --project acme --role reader",
+		Example: "  entire service-account grant et/acme/ci --repo web --role writer\n" +
+			"  entire service-account grant et/acme/ci --project et/acme --role reader",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true

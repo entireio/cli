@@ -707,7 +707,8 @@ always runnable in every build.
   case-insensitively before any request, a ULID against the resolved repo's
   owning project at the cost of one `GetRepo`.
   Every project input (positional, `--project`, or the project half of a
-  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`.
+  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`,
+  with an optional leading `/` as repo references print it.
   `et/<name>` is always a name, even one shaped like a ULID; `gh/<owner>`
   resolves through Core's project resolver. Control-plane commands also take
   a bare name or project ULID, unadvertised; a bare name that misses offers
