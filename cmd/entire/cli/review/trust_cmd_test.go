@@ -255,3 +255,29 @@ func TestRunReview_RefNamedLikeDefaultBranchDoesNotSkipGate(t *testing.T) {
 		})
 	}
 }
+
+// Without Entire enabled the review is refused before the trust gate asks
+// for approval, and for a reviewer that isn't isolated too.
+func TestRunReview_DisabledRepoRefusedBeforeTrustGate(t *testing.T) {
+	_, deps, _ := setupForeignBranchRepo(t)
+	testutil.WriteFile(t, ".", ".entire/settings.json", `{"enabled":false}`)
+	inspected := false
+	deps.InspectTrust = func(context.Context, review.TrustSource, []review.TrustAgent) (review.TrustInventory, error) {
+		inspected = true
+		return review.TrustInventory{}, nil
+	}
+	cmd := review.NewCommand(deps)
+	errBuf := &bytes.Buffer{}
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(errBuf)
+	cmd.SetArgs([]string{"general"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected an error without Entire enabled")
+	}
+	if inspected {
+		t.Error("trust gate ran before the enable check")
+	}
+	if !strings.Contains(errBuf.String(), "run `entire enable` first") {
+		t.Errorf("stderr: %s", errBuf.String())
+	}
+}
