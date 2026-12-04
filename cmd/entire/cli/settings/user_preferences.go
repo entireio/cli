@@ -577,10 +577,11 @@ func decodeGlobalEnable(us *usersettings.UserSettings) (bool, error) {
 // EnabledOnlyByGlobal reports whether this repository is on only because of
 // `global_enable`: the developer never enabled it here. That is, no matching
 // `repos` entry that sets `enabled` and no honored settings.local.json
-// carrying `enabled`. The
-// committed settings.json never counts — whoever can push to the repository
-// can write it — and neither do the other keys Entire writes to the local file
-// on its own (commit_linking and the like).
+// carrying `enabled`, and no committed `"enabled": true`. A committed
+// enabled:true makes the repository read as normally enabled, but does not
+// count as the developer's claim for the keys ignoreCommittedForGlobalOnly
+// withholds. The other keys Entire writes to the local file on its own
+// (commit_linking and the like) never count.
 //
 // A `repos` entry that sets `enabled` claims every clone and worktree, which
 // is what `entire enable` and `entire disable` write in such a repository; a
@@ -590,8 +591,8 @@ func (s *EntireSettings) EnabledOnlyByGlobal() bool {
 }
 
 // CommittedKeysIgnoredForGlobalEnable names the keys of the committed
-// settings.json that Load set aside because the repository is enabled only
-// through global_enable, or nil. See ignoreCommittedForGlobalOnly.
+// settings.json that Load set aside because the developer never claimed the
+// repository (global_enable on, no repos entry or local `enabled`), or nil. See ignoreCommittedForGlobalOnly.
 func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 	if s == nil {
 		return nil
@@ -607,7 +608,12 @@ func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 // only turns something off. Redaction is kept as committed: it chooses how
 // transcripts are scrubbed, and a secret scanner stays on whatever it says
 // (validateScannerSettings), so a repository may, say, swap betterleaks for
-// goredact for speed. checkpoint_remote has its own ownership gate.
+// goredact for speed. checkpoint_remote is withheld too: it decides where
+// this developer's transcripts are pushed.
+//
+// Applies whenever the developer never claimed the repository, including
+// when the committed file sets `enabled: true` (which only changes how the
+// repository is labelled, see EnabledOnlyByGlobal).
 //
 // Called with only the committed layer (and clone preferences, which set none
 // of these) applied, so the developer's own layers still apply on top.
@@ -629,6 +635,10 @@ func ignoreCommittedForGlobalOnly(settings *EntireSettings) []string {
 		settings.Telemetry = nil
 		ignored = append(ignored, "telemetry")
 	}
+	if _, ok := settings.StrategyOptions["checkpoint_remote"]; ok {
+		delete(settings.StrategyOptions, "checkpoint_remote")
+		ignored = append(ignored, "strategy_options.checkpoint_remote")
+	}
 	return ignored
 }
 
@@ -642,6 +652,24 @@ func reposSetEnabled(repoPrefs []*UserPreferences) bool {
 		}
 	}
 	return false
+}
+
+// committedSetsEnabledTrue reports whether the committed settings file itself
+// carries `"enabled": true`. Read raw, since the merged Enabled defaults to
+// true for a file that omits the key. An unreadable file reports false; the
+// load that follows reports it.
+func committedSetsEnabledTrue(settingsFileAbs string) bool {
+	data, err := readConfined(settingsFileAbs)
+	if err != nil {
+		return false
+	}
+	var raw struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return false
+	}
+	return raw.Enabled != nil && *raw.Enabled
 }
 
 // localSetsEnabled reports whether an honored local settings file carries an

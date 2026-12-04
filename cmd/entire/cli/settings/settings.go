@@ -835,8 +835,15 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 
 	overlay := loadUserOverlay(ctx)
 	repoPrefs := overlay.repoPreferences(ctx, worktreeRootOfSettingsFile(settingsFileAbs))
-	if overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData) {
-		settings.enabledOnlyByGlobal = true
+	// unclaimed: global enable is on and the developer never claimed this
+	// repository through a repos entry or an honored local file. Decided
+	// without the committed file, which anyone who can push may write.
+	unclaimed := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
+	if unclaimed {
+		// A committed `enabled: true` is the repository asking to be tracked,
+		// so the repository reads as normally enabled; the keys that act on
+		// the developer's behalf are still withheld below.
+		settings.enabledOnlyByGlobal = !committedSetsEnabledTrue(settingsFileAbs)
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",
