@@ -208,12 +208,12 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 	}{
 		{"file-path without trails", []string{"--file-path", "a.go"}, "--file-path needs --types to include trails"},
 		{"trail-status without trails", []string{"--types", "commits", "--trail-status", "open"}, "--trail-status needs --types to include trails"},
-		{"trail without trails", []string{"--trail", "42"}, "--trail needs --types to include trails"},
-		{"exclude-self without trails", []string{"--exclude-self"}, "--exclude-self needs --types to include trails"},
-		{"several named", []string{"--trail", "42", "--exclude-self"}, "--trail, --exclude-self needs --types to include trails"},
+		{"several named", []string{"--file-path", "a.go", "--trail-status", "open"}, "--file-path, --trail-status needs --types to include trails"},
 		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
 		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
-		{"trail number across all repos", []string{"--types", "trails", "--trail", "42", "--all-repos"}, "--trail 42 is a project Trail number"},
+		// Removed (ENT-4578): a Trail ID goes in the query instead.
+		{"--trail is gone", []string{"--types", "trails", "--trail", "42"}, "unknown flag: --trail"},
+		{"--exclude-self is gone", []string{"--types", "trails", "--exclude-self"}, "unknown flag: --exclude-self"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,35 +230,26 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 	}
 }
 
-// TestValidateTrailNumberScope: a project Trail number is unique only within
-// its project, so it is refused for any search spanning more than one repo.
-// IDs are unique everywhere and always pass.
-func TestValidateTrailNumberScope(t *testing.T) {
+// TestSearchCmd_HelpPointsTrailLookupsAtTheQuery: --trail and --exclude-self
+// were removed (ENT-4578); help says to paste the Trail ID into the query.
+func TestSearchCmd_HelpPointsTrailLookupsAtTheQuery(t *testing.T) {
 	t.Parallel()
-	const id = "01M59B0ZQRHB7PSRFX3YDH5SM9"
-	cases := []struct {
-		name     string
-		trail    string
-		allRepos bool
-		repos    []string
-		wantErr  bool
-	}{
-		{"no trail", "", true, nil, false},
-		{"number, current repo", "42", false, nil, false},
-		{"number, one repo", "42", false, []string{"gh/acme/app"}, false},
-		{"number, all repos", "42", true, nil, true},
-		{"number, two repos", "42", false, []string{"gh/acme/app", "gh/acme/api"}, true},
-		{"ID, all repos", id, true, nil, false},
-		{"ID, two repos", id, false, []string{"gh/acme/app", "gh/acme/api"}, false},
+	root := NewRootCmd()
+	var buf bytes.Buffer
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	root.SetArgs([]string{"search", "-h"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("help: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateTrailNumberScope(tc.trail, tc.allRepos, tc.repos)
-			if (err != nil) != tc.wantErr {
-				t.Errorf("err = %v, wantErr %v", err, tc.wantErr)
-			}
-		})
+	help := buf.String()
+	for _, gone := range []string{"--trail ", "--trail,", "--exclude-self"} {
+		if strings.Contains(help, gone) {
+			t.Errorf("help still mentions %q:\n%s", gone, help)
+		}
+	}
+	if !strings.Contains(help, "put its Trail ID") {
+		t.Errorf("help does not say to put a Trail ID in the query:\n%s", help)
 	}
 }
 
