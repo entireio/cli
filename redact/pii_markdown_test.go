@@ -71,7 +71,7 @@ func TestDetectPII_MarkdownUnderscoreEmphasis(t *testing.T) {
 		{"IPv6", "_fe80::1_", "_[REDACTED_IP]_"},
 		{"US address", "_123 Main St_", "_[REDACTED_ADDRESS]_"},
 		{"US address in strong emphasis", "__123 Main Street__", "__[REDACTED_ADDRESS]__"},
-		{"US address and city", "_123 Main St, Springfield_", "_[REDACTED_ADDRESS], Springfield_"},
+		{"US address and city", "_123 Main St, Springfield_", "_[REDACTED_ADDRESS]_"},
 		{"French street line", "_12 rue de la Paix_", "_[REDACTED_ADDRESS]_"},
 		{"Italian street line in strong emphasis", "__Via Roma 12__", "__[REDACTED_ADDRESS]__"},
 		{"German street line", "_Hauptstraße 12_", "_[REDACTED_ADDRESS]_"},
