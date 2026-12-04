@@ -206,7 +206,7 @@ func (a *OpenCodeAgent) LiveSubagentModifiedFiles(ctx context.Context, childID, 
 	if err != nil || session == nil {
 		return nil, err
 	}
-	return modifiedFilesFromMessages(completedToolParts(session.Messages), 0), nil
+	return attributedFilesFromMessages(completedToolParts(session.Messages)), nil
 }
 
 // completedToolParts returns msgs with only finished tool parts. A live

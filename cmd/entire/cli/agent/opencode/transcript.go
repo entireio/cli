@@ -1,10 +1,12 @@
 package opencode
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -69,6 +71,11 @@ func SliceFromMessage(data []byte, startMessageIndex int) ([]byte, error) {
 		Messages: session.Messages[startMessageIndex:],
 	}
 
+	// The sliced view historically omitted retained native messages. Keep
+	// those in the full cache and native resume payload only.
+	for i := range scoped.Messages {
+		scoped.Messages[i].Info.Native = nil
+	}
 	out, err := json.Marshal(scoped)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal scoped session: %w", err)
@@ -104,7 +111,171 @@ func (a *OpenCodeAgent) ExtractModifiedFilesFromOffset(_ context.Context, path s
 		return nil, 0, nil
 	}
 
-	return modifiedFilesFromMessages(session.Messages, startOffset), len(session.Messages), nil
+	startOffset = max(startOffset, 0)
+	if !slices.ContainsFunc(session.Messages, func(message ExportMessage) bool { return message.Info.Native != nil }) {
+		return modifiedFilesFromMessages(session.Messages, startOffset), len(session.Messages), nil
+	}
+	return attributedFilesFromMessages(session.Messages[min(startOffset, len(session.Messages)):]), len(session.Messages), nil
+}
+
+// HasRecordedMove reports whether the cached native history contains a move
+// marker. An incomplete marker still makes sibling fallback ambiguous. Compatibility paths and the session header carry
+// no evidence of a move.
+func HasRecordedMove(path string) bool {
+	session, err := parseExportSessionFromFile(path)
+	if err != nil || session == nil {
+		return false
+	}
+	for _, message := range session.Messages {
+		if message.Info.Native == nil {
+			continue
+		}
+		for _, raw := range *message.Info.Native {
+			var move struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(raw, &move) == nil && move.Type == "location-switched" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// attributedFilesFromMessages uses native evidence for V2. The absolute
+// paths in the compatibility projection may have been derived from the
+// session header after a move or import.
+func attributedFilesFromMessages(messages []ExportMessage) []string {
+	var files []string
+	for _, message := range messages {
+		if message.Info.Native == nil {
+			files = append(files, modifiedFilesFromMessages([]ExportMessage{message}, 0)...)
+			continue
+		}
+		for _, raw := range *message.Info.Native {
+			files = append(files, nativeModifiedFiles(raw)...)
+		}
+	}
+	seen := make(map[string]bool, len(files))
+	return slices.DeleteFunc(files, func(path string) bool {
+		duplicate := seen[path]
+		seen[path] = true
+		return duplicate
+	})
+}
+
+type nativeEditState struct {
+	Status string `json:"status"`
+	Input  struct {
+		Path      string `json:"path"`
+		FilePath  string `json:"filePath"`
+		PatchText string `json:"patchText"`
+	} `json:"input"`
+	Metadata struct {
+		Directory string `json:"entire.executionDirectory"`
+		FilePath  string `json:"filepath"`
+		FileDiff  struct {
+			File string `json:"file"`
+		} `json:"filediff"`
+		Files []struct {
+			File     string `json:"file"`
+			FilePath string `json:"filePath"`
+			Patch    string `json:"patch"`
+		} `json:"files"`
+	} `json:"metadata"`
+}
+
+func nativeModifiedFiles(raw json.RawMessage) []string {
+	var message struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type  string          `json:"type"`
+			Name  string          `json:"name"`
+			State json.RawMessage `json:"state"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &message) != nil || message.Type != roleAssistant {
+		return nil
+	}
+	var files []string
+	for _, tool := range message.Content {
+		if tool.Type != partTypeTool {
+			continue
+		}
+		switch tool.Name {
+		case toolWrite, toolEdit, toolMultiedit, toolPatch, toolApplyPatch:
+		default:
+			continue
+		}
+		var state nativeEditState
+		if json.Unmarshal(tool.State, &state) != nil || state.Status != "completed" {
+			continue
+		}
+		switch tool.Name {
+		case toolWrite, toolEdit, toolMultiedit:
+			path := cmp.Or(
+				nativeEditPath(state.Input.Path, state.Metadata.Directory),
+				nativeEditPath(state.Input.FilePath, ""),
+				nativeEditPath(state.Metadata.FilePath, ""),
+				nativeEditPath(state.Metadata.FileDiff.File, ""),
+			)
+			if path != "" {
+				files = append(files, path)
+			}
+		case toolPatch, toolApplyPatch:
+			files = append(files, nativePatchFiles(&state)...)
+		}
+	}
+	return files
+}
+
+func nativePatchFiles(state *nativeEditState) []string {
+	var files []string
+	if len(state.Metadata.Files) == 0 {
+		if path := nativeEditPath(state.Input.FilePath, ""); path != "" {
+			files = append(files, path)
+		}
+	}
+	for _, file := range state.Metadata.Files {
+		path := cmp.Or(nativeEditPath(file.FilePath, ""), nativeEditPath(file.File, state.Metadata.Directory))
+		if path == "" && state.Input.PatchText != "" &&
+			!strings.Contains(state.Input.PatchText, "*** Move to:") {
+			path = nativePatchPath(file.File, file.Patch)
+		}
+		if path != "" {
+			files = append(files, path)
+		}
+	}
+	return files
+}
+
+func nativeEditPath(path, directory string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	if filepath.IsAbs(directory) && filepath.IsLocal(filepath.FromSlash(path)) {
+		return filepath.Join(directory, filepath.FromSlash(path))
+	}
+	return ""
+}
+
+// A patch header can corroborate a relative file when its old and new
+// names agree with the metadata entry. A rename can describe two distinct
+// paths and needs execution-location evidence instead.
+func nativePatchPath(file, patch string) string {
+	first, rest, _ := strings.Cut(patch, "\n")
+	path, indexed := strings.CutPrefix(first, "Index: ")
+	if !indexed || !filepath.IsAbs(path) || !filepath.IsLocal(filepath.FromSlash(file)) ||
+		!strings.HasSuffix(filepath.ToSlash(filepath.Clean(path)), "/"+filepath.ToSlash(filepath.Clean(file))) {
+		return ""
+	}
+	_, rest, _ = strings.Cut(rest, "\n")
+	old, rest, _ := strings.Cut(rest, "\n")
+	next, _, _ := strings.Cut(rest, "\n")
+	if old == "--- "+path && next == "+++ "+path {
+		return filepath.Clean(path)
+	}
+	return ""
 }
 
 // modifiedFilesFromMessages collects unique file paths touched by
