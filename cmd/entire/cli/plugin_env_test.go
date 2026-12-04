@@ -63,6 +63,16 @@ func TestPluginEnv(t *testing.T) {
 			wantHave: []string{"ENTIRE_CLI_VERSION", "ENTIRE_REPO_ROOT", "PATH"},
 		},
 		{
+			name: "coding agents' markers pass, their tokens don't",
+			parent: []string{
+				"CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt",
+				"OPENCODE=1", "OPENCODE_SESSION_ID=ses_x", "PI_CODING_AGENT=true",
+				"CLAUDE_CODE_OAUTH_TOKEN=secret", "CODEX_API_KEY=secret", "OPENCODE_API_KEY=secret",
+			},
+			wantHave: []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "OPENCODE", "OPENCODE_SESSION_ID", "PI_CODING_AGENT"},
+			wantMiss: []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENCODE_API_KEY"},
+		},
+		{
 			name:     "override admits an exact name",
 			parent:   []string{"ENTIRE_PLUGIN_ENV=AWS_PROFILE", "AWS_PROFILE=dev", "AWS_REGION=us-east-1", "PATH=/bin"},
 			wantHave: []string{"AWS_PROFILE", "PATH"},

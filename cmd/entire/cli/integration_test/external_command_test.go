@@ -321,6 +321,48 @@ func TestExternalCommand_EnvFiltered_CredentialsDropped(t *testing.T) {
 	}
 }
 
+// TestExternalCommand_EnvFiltered_AgentMarkersPass asserts that the coding
+// agents' markers reach the plugin through the real binary, so `entire
+// stream <agent>` run by an agent can tell it streams that agent's session,
+// while a token in an agent's namespace stays filtered.
+func TestExternalCommand_EnvFiltered_AgentMarkersPass(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("plugin shell-script harness only runs on Unix")
+	}
+	pluginDir, envFile := writeEnvDumpPlugin(t)
+
+	markers := map[string]string{
+		"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s1",
+		"CODEX_THREAD_ID": "t1", "CODEX_SANDBOX": "seatbelt",
+		"OPENCODE": "1", "OPENCODE_SESSION_ID": "ses_1",
+		"PI_CODING_AGENT": "true",
+	}
+	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "envfilter")
+	cmd.Env = append(pathWith(pluginDir), "CLAUDE_CODE_OAUTH_TOKEN=must-not-leak")
+	for name, value := range markers {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	cmd.Stdout = &bytes.Buffer{}
+	cmd.Stderr = &bytes.Buffer{}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("entire envfilter failed: %v", err)
+	}
+	got, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read env file: %v", err)
+	}
+	envVars := parseEnvLines(t, string(got))
+	for name, want := range markers {
+		if got := envVars[name]; got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if _, ok := envVars["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+		t.Error("CLAUDE_CODE_OAUTH_TOKEN must be filtered out of plugin env")
+	}
+}
+
 // TestExternalCommand_EnvFiltered_OverrideWildcard asserts that
 // ENTIRE_PLUGIN_ENV opens names back up via wildcard, but does not
 // disable filtering for everything else.

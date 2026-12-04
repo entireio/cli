@@ -51,6 +51,16 @@ var pluginEnvAllowed = map[string]struct{}{
 
 	// Documented in CLAUDE.md as the toggle for accessibility mode.
 	"ACCESSIBLE": {},
+
+	// Coding agents' markers in the commands their shell tools run: which
+	// agent runs this, and its session. An agent that runs `entire stream
+	// <agent>` asks to stream the session it runs in; without these the
+	// plugin can't tell, and launches the agent instead. Exact names only:
+	// the agents' namespaces also hold tokens (CLAUDE_CODE_OAUTH_TOKEN).
+	"CLAUDECODE": {}, "CLAUDE_CODE_SESSION_ID": {},
+	"CODEX_THREAD_ID": {}, "CODEX_SANDBOX": {},
+	"OPENCODE": {}, "OPENCODE_SESSION_ID": {},
+	"PI_CODING_AGENT": {},
 }
 
 // pluginEnvPrefixes are namespaces we either own (ENTIRE_*) or that are
