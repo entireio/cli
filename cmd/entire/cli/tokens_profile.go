@@ -153,9 +153,11 @@ func buildTokensProfileReport(ctx context.Context, store checkpoint.PersistentSt
 		}
 
 		summary, err := store.Read(ctx, info.CheckpointID)
-		if err != nil {
+		if err != nil && !errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) {
 			return tokensProfileReport{}, fmt.Errorf("failed to read checkpoint %s: %w", info.CheckpointID, err)
 		}
+		// One checkpoint whose files are missing from this clone must not cost
+		// the profile of every other one, so it counts as missing token data.
 		if summary == nil {
 			report.MissingTokenData++
 			addTokensProfileSignal(signals, "missing-token-data", info.CheckpointID, report.CheckpointsAnalyzed)
