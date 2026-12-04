@@ -250,10 +250,35 @@ func ProjectCopyCheck(marker string) string {
   try {
     const text = readFileSync(path, "utf8")
     if (!text.includes(` + strconv.Quote(marker) + `)) return false
-    return !requireSetup || /^export default[^\n]*\bsetup\b/m.test(text)
+    return !requireSetup || /` + projectCopySetupPattern + `/m.test(text)
   } catch {
     return false
   }
 }
 `
+}
+
+// projectCopySetupPattern matches an OpenCode 2 setup export; ProjectCopyCheck
+// and IsEntireProjectCopy share it so Go and the generated file agree.
+const projectCopySetupPattern = `^export default[^\n]*\bsetup\b`
+
+var projectCopySetupRE = regexp.MustCompile(`(?m)` + projectCopySetupPattern)
+
+// IsEntireProjectCopy is ProjectCopyCheck's Go twin over a project copy's
+// contents: true when the user-level file steps aside for it.
+func IsEntireProjectCopy(text, marker string, requireSetup bool) bool {
+	return strings.Contains(text, marker) && (!requireSetup || projectCopySetupRE.MatchString(text))
+}
+
+// ProjectCopySuperseder is implemented by agents whose user-level generated
+// file steps aside for a project copy (see ProjectCopyCheck). Status uses it
+// where ProjectHooksSupersede is false because no hook command needs to ask.
+type ProjectCopySuperseder interface {
+	ProjectCopySupersedes(ctx context.Context) bool
+}
+
+// AsProjectCopySuperseder returns the agent as ProjectCopySuperseder if it
+// implements it. Built-in only.
+func AsProjectCopySuperseder(ag Agent) (ProjectCopySuperseder, bool) {
+	return builtinCapability[ProjectCopySuperseder](ag)
 }

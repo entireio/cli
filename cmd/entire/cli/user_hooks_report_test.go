@@ -55,6 +55,8 @@ func TestUserLevelHookReport_OlderProjectHooksNameTheWorkingCommand(t *testing.T
 	var status bytes.Buffer
 	require.NoError(t, runStatus(ctx, &status, false, false))
 	assert.NotContains(t, status.String(), "entire enable")
+	assert.Contains(t, status.String(), "Project hooks take over from user-level hooks · Pi",
+		"the user-level extension steps aside for any project copy with the marker")
 
 	data, err := os.ReadFile(project)
 	require.NoError(t, err)

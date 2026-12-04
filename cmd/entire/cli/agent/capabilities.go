@@ -41,6 +41,7 @@ type CapabilityDeclarer interface {
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
 //   - PermissionConfigOwner
+//   - ProjectCopySuperseder
 //   - PromptRepeatReporter
 //   - ProtectedFilesProvider
 //   - RequiredHooksReporter

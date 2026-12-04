@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"context"
 	"path/filepath"
 	"regexp"
 
@@ -36,4 +37,15 @@ func (userExtensionSource) UserFile() (agent.GeneratedUserFile, error) {
 		// a half-removed extension.
 		RemoveDir: true,
 	}, nil
+}
+
+// ProjectCopySupersedes implements agent.ProjectCopySuperseder: the
+// user-level extension steps aside for any project Entire extension.
+func (a *PiAgent) ProjectCopySupersedes(ctx context.Context) bool {
+	cfg, err := extensionConfig(ctx)
+	if err != nil {
+		return false
+	}
+	data, err := cfg.Read()
+	return err == nil && agent.IsEntireProjectCopy(string(data), entireMarker, false)
 }
