@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 func userOpenCodeHome(t *testing.T) string {
@@ -144,4 +145,24 @@ func TestUserLevelPlugin_StepsAsideForTheProjectPlugin(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Status reports the takeover only for a project plugin every OpenCode runs:
+// one exporting setup, which the current project render does.
+func TestProjectCopySupersedes(t *testing.T) {
+	// Not parallel: t.Chdir.
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	ctx := context.Background()
+	ag := &OpenCodeAgent{}
+	assert.False(t, ag.ProjectCopySupersedes(ctx), "no project plugin")
+
+	_, err := ag.InstallHooks(ctx, false)
+	require.NoError(t, err)
+	assert.True(t, ag.ProjectCopySupersedes(ctx))
+
+	project := filepath.Join(repo, ".opencode", "plugin", "entire.ts")
+	require.NoError(t, os.WriteFile(project, []byte("// "+entireMarker+"\nexport const EntirePlugin = async () => ({})\n"), 0o644))
+	assert.False(t, ag.ProjectCopySupersedes(ctx), "OpenCode 2 does not run a copy without setup")
 }
