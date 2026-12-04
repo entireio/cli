@@ -85,7 +85,7 @@ func TestCommittedEnabled_LabelOnlyGuardsStay(t *testing.T) {
 	line := formatSettingsStatusShort(ctx, s, statusStyles{width: 60})
 	assert.NotContains(t, line, "global enable", "status label reads as normally enabled: %q", line)
 
-	assert.True(t, globalOnlyWithTrackedHooksDir(ctx), "tracked hooksPath is still skipped")
+	assert.True(t, globalOnlyWithSharedHooksDir(ctx), "tracked hooksPath is still skipped")
 	worktree, err := paths.WorktreeRoot(ctx)
 	require.NoError(t, err)
 	assert.NotEmpty(t, globalOnlyLogDir(ctx, worktree), "log stays in the user cache")

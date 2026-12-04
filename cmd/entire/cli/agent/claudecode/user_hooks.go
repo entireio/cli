@@ -56,7 +56,7 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 		HasEntire: settingsHaveEntireHooks,
 		Merge: func(data []byte, exists bool) ([]byte, int, error) {
 			f := &memSettingsFile{path: path, data: data, exists: exists}
-			n, err := installHooksIn(f, false, userHookCommandPrefix())
+			n, err := installHooksIn(f, false, userHookCommandPrefix(), false)
 			if err != nil || f.out == nil {
 				return nil, 0, err
 			}
@@ -66,7 +66,7 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 		},
 		Strip: func(data []byte) ([]byte, bool, error) {
 			f := &memSettingsFile{path: path, data: data, exists: true}
-			if err := uninstallHooksIn(f); err != nil || f.out == nil {
+			if err := uninstallHooksIn(f, false); err != nil || f.out == nil {
 				return nil, false, err
 			}
 			return f.out, !bytes.Equal(f.out, data), nil

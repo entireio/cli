@@ -82,7 +82,7 @@ func (c *ClaudeCodeAgent) InstallHooks(ctx context.Context, force bool) (int, er
 	if err != nil {
 		return 0, err
 	}
-	return installHooksIn(cfg, force, projectHookCommandPrefix)
+	return installHooksIn(cfg, force, projectHookCommandPrefix, true)
 }
 
 // claudeSettingsFile is the read/write surface installHooksIn needs, so the
@@ -95,8 +95,10 @@ type claudeSettingsFile interface {
 
 // installHooksIn merges Entire's hooks into cfg. prefix starts every hook
 // command: projectHookCommandPrefix for a project file, the --scope'd user
-// prefix for the user-level one.
-func installHooksIn(cfg claudeSettingsFile, force bool, prefix string) (int, error) {
+// prefix for the user-level one. scrubDenyRule drops the retired metadata deny
+// rule, which only a project install ever wrote; the user-level file leaves
+// permissions alone, since a rule there is the user's own.
+func installHooksIn(cfg claudeSettingsFile, force bool, prefix string, scrubDenyRule bool) (int, error) {
 	rawSettings, rawHooks, rawPermissions, err := loadRawClaudeSettingsForInstall(cfg)
 	if err != nil {
 		return 0, err
@@ -108,9 +110,12 @@ func installHooksIn(cfg claudeSettingsFile, force bool, prefix string) (int, err
 	// plain `entire enable` must drop the retired metadata deny rule, not just
 	// --force. See agent.MetadataDenyRule for why it is retired. Removing it is
 	// the whole reason a normal enable still touches permissions.
-	permissionsChanged, err := agent.RemoveMetadataDenyRule(rawPermissions)
-	if err != nil {
-		return 0, fmt.Errorf("failed to update permissions in %s: %w", cfg.Path(), err)
+	permissionsChanged := false
+	if scrubDenyRule {
+		permissionsChanged, err = agent.RemoveMetadataDenyRule(rawPermissions)
+		if err != nil {
+			return 0, fmt.Errorf("failed to update permissions in %s: %w", cfg.Path(), err)
+		}
 	}
 
 	// staleDropped and timeoutsSet force a write even when nothing was added: a
@@ -536,13 +541,13 @@ func (c *ClaudeCodeAgent) UninstallHooks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return uninstallHooksIn(cfg)
+	return uninstallHooksIn(cfg, true)
 }
 
 // uninstallHooksIn removes Entire's hooks from cfg, keeping everything else;
 // the project file and the user-level one share it, as they share
-// installHooksIn.
-func uninstallHooksIn(cfg claudeSettingsFile) error {
+// installHooksIn, and scrubDenyRule as there.
+func uninstallHooksIn(cfg claudeSettingsFile, scrubDenyRule bool) error {
 	data, err := cfg.Read()
 	if err != nil {
 		// Same split AreHooksInstalled makes: an absent file is an answer, an
@@ -614,7 +619,7 @@ func uninstallHooksIn(cfg claudeSettingsFile) error {
 		}
 	}
 
-	if rawPermissions != nil {
+	if rawPermissions != nil && scrubDenyRule {
 		// Same removal InstallHooks now performs; a marshal failure here leaves
 		// the rule in place, which uninstall reports through the write below
 		// rather than aborting the rest of the hook removal.

@@ -317,17 +317,11 @@ func (u UserConfigFile) Write(data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// Remove deletes the file, or the file a symlink there points at. A missing
-// file is not an error.
+// Remove deletes the file. A symlink there is removed itself, never its
+// target: the target lives in the user's dotfiles, and deleting it would
+// leave the link dangling. A missing file is not an error.
 func (u UserConfigFile) Remove() error {
-	target, err := u.resolve()
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(u.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove %s: %w", u.Path, err)
 	}
 	return nil
