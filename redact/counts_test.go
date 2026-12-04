@@ -249,7 +249,26 @@ func TestCounts_JSONHoldsNoValuesOrRuleText(t *testing.T) {
 
 	var keys map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &keys))
-	require.Subset(t, []string{"replacements", "layers", "custom_rules_active", "pii"}, slices.Collect(maps.Keys(keys)))
+	require.Subset(t, []string{"replacements", "layers", "custom_rules_active", "custom_rules_configured", "pii"}, slices.Collect(maps.Keys(keys)))
+}
+
+// A configuration whose rules never ran must not read like "no custom rules
+// were configured": the custom layer is left out of Layers either way, so the
+// counts are the only place the difference can show.
+func TestCounts_CustomRulesConfiguredRecordedWhenNoneActive(t *testing.T) {
+	resetCustomRulesForTest(t)
+	// An unclosed group: the rule is rejected, so nothing scans.
+	ConfigureCustomRules(CustomRulesConfig{Inline: map[string]string{"broken": "("}})
+
+	got := countsOf(t, textLine(t, "nothing to redact here"))
+	require.Equal(t, 1, got.CustomRulesConfigured)
+	require.Equal(t, 0, got.CustomRulesActive)
+	require.NotContains(t, got.Layers, "custom")
+
+	// The configured count rides along in the stored metadata.
+	data, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"custom_rules_configured":1`)
 }
 
 // Some lines are redacted a second time by the structural fallback; each value

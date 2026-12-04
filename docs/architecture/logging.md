@@ -151,7 +151,7 @@ Logs are tagged with a `component` field indicating the logging source:
 | `checkpoint` | Checkpoint operations (saves, condensation, branch cleanup) |
 | `lifecycle` | Session phase transitions |
 | `session` | Session state reads and writes |
-| `redaction` | Rule loading, regex compile failures, pack sample mismatches, and the load-time `redaction configured` summary — the lines to grep when a custom rule is not matching |
+| `redaction` | Rule loading, regex compile failures, pack sample mismatches, the load-time `redaction configured` summary (with the configured and active rule counts), and the `custom redaction configured with zero active rules` warning — the lines to grep when a custom rule is not matching, or when custom redaction is inert |
 | `migration` | Checkpoint-format migration |
 
 The list is not closed — `grep -rn 'WithComponent(' cmd/ internal/` is the source of truth. Smaller ones in use today: `state`, `resume`, `manual-commit`, `attach`, `cleanup`, `summarize`, `condense-by-id`, `filter-uncommitted`, `trail-refresh`.
