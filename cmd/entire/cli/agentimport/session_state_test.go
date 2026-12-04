@@ -188,18 +188,88 @@ func TestWriteSessionState_DoesNotClobberLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStateStore: %v", err)
 	}
-	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseActive, StartedAt: time.Now()}); err != nil {
+	live := id.MustCheckpointID("1e1e1e1e1e1e")
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseActive, StartedAt: time.Now(), LastCheckpointID: live, CheckpointIDs: []id.CheckpointID{live}}); err != nil {
 		t.Fatalf("seed live state: %v", err)
 	}
 
 	sf := SessionFile{Path: "session.jsonl", SessionID: sid}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
+	merged := []id.CheckpointID{live, DeriveCheckpointID(sf.SessionID, "a")}
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, merged, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
 	got := loadState(t, sid)
-	if got == nil || got.Kind == session.KindImported || got.Phase != session.PhaseActive {
+	if got == nil || got.Kind == session.KindImported || got.Phase != session.PhaseActive || got.LastCheckpointID != live {
 		t.Fatalf("import clobbered a live session: %+v", got)
+	}
+	// The live session's next checkpoint must follow the imported ones.
+	if !slices.Equal(got.CheckpointIDs, merged) {
+		t.Errorf("live session lists %v, want the merged list %v", got.CheckpointIDs, merged)
+	}
+}
+
+// Import builds a session's checkpoint list from its stored state, writes the
+// turns, and saves the list back: all of it under the session's state lock, or
+// a checkpoint attach records meanwhile is dropped from the list. Probed from
+// inside the import: another writer trying to take the lock then must time
+// out.
+func TestRun_ImportsUnderTheSessionLock(t *testing.T) {
+	dir := importRepo(t)
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	transcript := filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	ctx := context.Background()
+	const sid = "claude-lock-session"
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	if err := store.Save(ctx, &session.State{SessionID: sid, Kind: session.KindImported, Phase: session.PhaseEnded, StartedAt: time.Now()}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var probed, otherWriterGotLock bool
+	var probeErr error
+	progress := &Progress{TurnWritten: func(int, int, int) {
+		if probed {
+			return
+		}
+		probed = true
+		// A separate goroutine: the in-process gate is reentrant per goroutine.
+		done := make(chan error, 1)
+		go func() {
+			probeCtx := strategy.WithSessionLockWait(context.Background(), 200*time.Millisecond)
+			done <- strategy.MutateSessionState(probeCtx, sid, func(*strategy.SessionState) error {
+				otherWriterGotLock = true
+				return strategy.ErrMutationSkip
+			})
+		}()
+		probeErr = <-done
+	}}
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "hello", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	if _, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now(), Progress: progress}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !probed {
+		t.Fatal("no turn was written, so the probe proves nothing")
+	}
+	if otherWriterGotLock {
+		t.Error("another writer took the session lock while import was writing")
+	}
+	if probeErr == nil || !strings.Contains(probeErr.Error(), "acquire state lock") {
+		t.Errorf("probe error = %v, want a lock timeout", probeErr)
 	}
 }
 
