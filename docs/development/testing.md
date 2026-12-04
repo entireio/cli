@@ -192,6 +192,13 @@ using `entire` for real while tests run.
   authentication sources; production-resolver tests replace HOME/USERPROFILE,
   agy's config override, and the ADC credential variable before discovery.
   Keychain/file-token carryover tests use fake files, never the real home.
+- **Agent CLIs installed off PATH**: `agent.CLIInstalls` also searches
+  locations agents install their CLI without putting it on PATH
+  (`~/.opencode/bin`, the OpenCode desktop app). Under `go test` it searches
+  none of them unless the test sets them with
+  `agent.UseOffPathCLIInstallsForTesting`, so no in-process test runs the
+  developer's own install. A stub on PATH is still found; set PATH when a
+  test must not find one.
 - **OS keyring**: packages whose tests can reach the zalando keyring need
   `keyring.MockInit()` in `TestMain` (see `cmd/entire/cli/global_test.go`) —
   the `testdirs` fallback does not isolate keyring access in-process.
