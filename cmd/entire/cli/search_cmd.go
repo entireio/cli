@@ -42,8 +42,6 @@ func newSearchCmd() *cobra.Command { //nolint:maintidx // command wiring is inhe
 		typesFlag        []string
 		filePathFlags    []string
 		trailStatusFlags []string
-		trailFlag        string
-		excludeSelfFlag  bool
 	)
 
 	cmd := &cobra.Command{
@@ -78,10 +76,12 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.
 Trails are searched only when --types names trails. A trail hit is grouped by
 its parent Trail within the returned page and lists the matched Changes with
 their number, status, matched sections, and files touched; commits,
-checkpoints, and sessions stay separate results. --file-path, --trail-status,
---trail, and --exclude-self filter trail results and need --types to include
-trails.`,
-		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --types trails --file-path internal/auth/token.go --exclude-self --compact\n  entire search --code \"parseToken\"",
+checkpoints, and sessions stay separate results. --file-path and
+--trail-status filter trail results and need --types to include trails. To
+find one Trail, put its Trail ID (or a Change ID) in the query: it is looked up
+exactly and listed first. A project Trail number such as #166 in the query is
+matched as text.`,
+		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --types trails --file-path internal/auth/token.go --compact\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -113,8 +113,6 @@ trails.`,
 				{len(typesFlag) > 0, "--types"},
 				{len(filePathFlags) > 0, "--file-path"},
 				{len(trailStatusFlags) > 0, "--trail-status"},
-				{trailFlag != "", "--trail"},
-				{excludeSelfFlag, "--exclude-self"},
 			} {
 				if f.set {
 					trailOnly = append(trailOnly, f.name)
@@ -224,9 +222,6 @@ trails.`,
 			if len(repos) == 1 && repos[0] == search.AllReposFilter {
 				allRepos = true
 			}
-			if err := validateTrailNumberScope(trailFlag, allRepos, repos); err != nil {
-				return err
-			}
 
 			w := cmd.OutOrStdout()
 			isTerminal := interactive.IsTerminalWriter(w)
@@ -234,7 +229,7 @@ trails.`,
 			// query with only filters isn't rejected here. This guard runs
 			// before git/auth, so it can't call searchCfg.HasFilters() directly.
 			hasFilters := authorFlag != "" || dateFlag != "" || branchFlag != "" || len(repos) > 0 || allRepos ||
-				len(filePathFlags) > 0 || len(trailStatusFlags) > 0 || trailFlag != "" || excludeSelfFlag
+				len(filePathFlags) > 0 || len(trailStatusFlags) > 0
 
 			// Fast-fail: no query + non-interactive mode = error (before auth/git checks)
 			if query == "" && !hasFilters && (jsonOutput || !isTerminal || IsAccessibleMode()) {
@@ -272,8 +267,6 @@ trails.`,
 				Types:         types,
 				FilePaths:     filePathFlags,
 				TrailStatuses: trailStatusFlags,
-				Trail:         trailFlag,
-				ExcludeSelf:   excludeSelfFlag,
 			}
 
 			// Use wildcard query when only filters are provided
@@ -380,8 +373,6 @@ trails.`,
 	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Trails are returned only when named")
 	cmd.Flags().StringSliceVar(&filePathFlags, "file-path", nil, "Trail results only: Changes that touched this repo-relative file path; for a directory use dir/* (a bare directory matches nothing); repeatable (needs --types trails)")
 	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Trail results only: Change status (draft, open, closed, merged); repeatable (needs --types trails)")
-	cmd.Flags().StringVar(&trailFlag, "trail", "", "Trail results only: a Trail or Change ID, or a project Trail number when searching one repo (needs --types trails)")
-	cmd.Flags().BoolVar(&excludeSelfFlag, "exclude-self", false, "Trail results only: leave out your own Changes (needs --types trails)")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 
 	cmd.RegisterFlagCompletionFunc("date", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) { //nolint:errcheck,gosec // only fails if the flag isn't defined; defined directly above
@@ -486,19 +477,6 @@ func hasAllReposFilter(repos []string) bool {
 }
 
 // filterRepoWildcards returns repos with AllReposFilter entries removed.
-// validateTrailNumberScope refuses a --trail project Trail number when the
-// search spans more than one repo. Trail numbers are unique only within a
-// project, so across repos the same number can name several unrelated Trails.
-func validateTrailNumberScope(trail string, allRepos bool, repos []string) error {
-	if trail == "" || strings.Trim(trail, "0123456789") != "" {
-		return nil
-	}
-	if allRepos || len(repos) > 1 {
-		return fmt.Errorf("--trail %s is a project Trail number and can match a different Trail in each project; search one repo with --repo, or pass the Trail ID", trail)
-	}
-	return nil
-}
-
 func filterRepoWildcards(repos []string) []string {
 	var out []string
 	for _, r := range repos {

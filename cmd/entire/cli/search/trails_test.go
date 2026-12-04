@@ -65,8 +65,6 @@ func TestCellV4_TrailParams(t *testing.T) {
 		{"types", Config{Types: []string{"trails", "commits"}}, "types", []string{"trails,commits"}},
 		{"file_path", Config{Types: trails, FilePaths: []string{"a.go", "dir/b.go"}}, "file_path", []string{"a.go", "dir/b.go"}},
 		{"trail_status", Config{Types: trails, TrailStatuses: []string{"draft", "merged"}}, "trail_status", []string{"draft", "merged"}},
-		{"trail", Config{Types: trails, Trail: "42"}, "trail", []string{"42"}},
-		{"exclude_self", Config{Types: trails, ExcludeSelf: true}, "exclude_self", []string{"true"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

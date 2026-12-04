@@ -687,8 +687,6 @@ type Config struct {
 	// Trail-only filters; the server refuses them unless Types names trails.
 	FilePaths     []string // trail Changes that touched any of these repo-relative paths
 	TrailStatuses []string // draft, open, closed, merged
-	Trail         string   // project Trail number, or a Trail or Change ULID
-	ExcludeSelf   bool     // drop the caller's own Changes
 }
 
 // WantsTrails reports whether the request opts in to trail results.
@@ -698,7 +696,7 @@ func (c Config) WantsTrails() bool {
 
 // hasTrailFilters reports whether any trail-only filter is set.
 func (c Config) hasTrailFilters() bool {
-	return len(c.FilePaths) > 0 || len(c.TrailStatuses) > 0 || c.Trail != "" || c.ExcludeSelf
+	return len(c.FilePaths) > 0 || len(c.TrailStatuses) > 0
 }
 
 // ScopeSlugs resolves the repo scope of a search: the explicit repo filters
@@ -1070,12 +1068,6 @@ func addCommonSearchParams(q url.Values, cfg Config) {
 	}
 	for _, st := range cfg.TrailStatuses {
 		q.Add("trail_status", st)
-	}
-	if cfg.Trail != "" {
-		q.Set("trail", cfg.Trail)
-	}
-	if cfg.ExcludeSelf {
-		q.Set("exclude_self", "true")
 	}
 }
 
