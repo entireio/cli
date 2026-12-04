@@ -96,16 +96,28 @@ func (s *kindRoutingStore) readOrder(checkpointID id.CheckpointID) []PersistentS
 // hit (a non-absent result with no error). A non-final store that reports absent
 // OR errors falls through to the next store, so a transient failure in one
 // backend (e.g. a git-refs on-demand fetch error) does not hide a checkpoint that
-// resolves in the fallback backend. The final store's result is returned as-is
-// (hit, absent, or error), so callers still see the backend's own not-found /
-// error signal when nothing resolved.
+// resolves in the fallback backend. When nothing resolves, the final store's
+// result is returned (hit, absent, or error), except that an absent final store
+// returns the first error an earlier store reported: a checkpoint one backend
+// holds but cannot read is not absent because the fallback lacks it.
 func firstResolved[T any](stores []PersistentStore, read func(PersistentStore) (T, error), absent func(T, error) bool) (T, error) {
 	var v T
-	var err error
+	var err, firstErr error
 	for i, st := range stores {
 		v, err = read(st)
-		if i == len(stores)-1 || (err == nil && !absent(v, err)) {
+		hit := err == nil && !absent(v, err)
+		if hit {
+			return v, nil
+		}
+		if i == len(stores)-1 {
+			if firstErr != nil && absent(v, err) {
+				var zero T
+				return zero, firstErr
+			}
 			return v, err
+		}
+		if firstErr == nil && err != nil && !absent(v, err) {
+			firstErr = err
 		}
 	}
 	return v, err

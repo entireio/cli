@@ -3,6 +3,7 @@ package checkpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -106,6 +107,23 @@ func TestKindRoutingStore_Read(t *testing.T) {
 		got, err := router.Read(ctx, hexID)
 		require.NoError(t, err, "a refs fetch error must not block the branch fallback")
 		require.NotNil(t, got, "hex checkpoint on the branch should resolve even when the refs read errors")
+	})
+
+	t.Run("git-refs primary: a refs read error is not hidden by the branch's absence", func(t *testing.T) {
+		t.Parallel()
+		_, repo, _ := newTestRepo(t)
+		branch := NewGitStore(repo, DefaultV1Refs())
+		failing := readFailingStore{
+			PersistentStore: newGitRefsStore(repo),
+			err:             fmt.Errorf("%w: metadata.json", ErrCheckpointDataUnavailable),
+		}
+
+		router := newKindRoutingStore(failing, branch, failing, BackendTypeGitRefs, nil)
+
+		got, err := router.Read(ctx, hexID)
+		require.ErrorIs(t, err, ErrCheckpointDataUnavailable,
+			"the checkpoint is in refs but unreadable; the branch not having it must not turn that into absence")
+		assert.Nil(t, got)
 	})
 
 	t.Run("a ULID is never read from the branch", func(t *testing.T) {
@@ -630,6 +648,18 @@ func TestKindRoutingStore_GetCheckpointAuthorRoutes(t *testing.T) {
 	got, err := author.GetCheckpointAuthor(ctx, ulidID)
 	require.NoError(t, err)
 	assert.Equal(t, "Test", got.Name, "author of a ULID checkpoint should route to refs")
+}
+
+// readFailingStore reads like its store, except that Read reports err, as when
+// a checkpoint's metadata blob cannot be fetched.
+type readFailingStore struct {
+	PersistentStore
+
+	err error
+}
+
+func (s readFailingStore) Read(context.Context, id.CheckpointID) (*CheckpointSummary, error) {
+	return nil, s.err
 }
 
 // sessionFailingStore reads like its store, except that session failAt carries

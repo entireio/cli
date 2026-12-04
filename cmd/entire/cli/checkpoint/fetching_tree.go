@@ -126,7 +126,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 	}
 
 	if t.fetch == nil {
-		return nil, fmt.Errorf("blob %s not available locally and no fetcher configured", entry.Hash.String()[:12])
+		return nil, fmt.Errorf("%w: %s (blob %s): no fetcher configured", ErrCheckpointDataUnavailable, path, entry.Hash.String()[:12])
 	}
 
 	logging.Debug(t.ctx, "FetchingTree.File: blob missing locally, fetching from remote",
@@ -139,7 +139,12 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 			slog.String("hash", entry.Hash.String()[:12]),
 			slog.String("error", fetchErr.Error()),
 		)
-		return nil, fetchErr
+		if t.ctx.Err() != nil {
+			// The caller gave up; that says nothing about whether a remote
+			// has the blob, so it is not reported as unavailable data.
+			return nil, fetchErr
+		}
+		return nil, fmt.Errorf("%w: %s (blob %s): %w", ErrCheckpointDataUnavailable, path, entry.Hash.String()[:12], fetchErr)
 	}
 
 	if file, err := t.inner.File(path); err == nil {
@@ -150,7 +155,11 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 		slog.String("path", path),
 		slog.String("hash", entry.Hash.String()[:12]),
 	)
-	return t.readFileViaGit(path, entry)
+	file, err := t.readFileViaGit(path, entry)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrCheckpointDataUnavailable, path, err)
+	}
+	return file, nil
 }
 
 // PreFetch walks the tree recursively, identifies blob entries that are missing
