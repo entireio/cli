@@ -2,7 +2,10 @@ package cli
 
 import (
 	"runtime"
+	"slices"
 	"strings"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
 // Plugin process environment is filtered, not inherited wholesale, so that
@@ -51,7 +54,24 @@ var pluginEnvAllowed = map[string]struct{}{
 
 	// Documented in CLAUDE.md as the toggle for accessibility mode.
 	"ACCESSIBLE": {},
+
+	// Coding agents' markers in the commands their shell tools run: which
+	// agent runs this, and its session. An agent that runs `entire stream
+	// <agent>` asks to stream the session it runs in; without these the
+	// plugin can't tell, and launches the agent instead. Exact names only:
+	// the agents' namespaces also hold tokens (CLAUDE_CODE_OAUTH_TOKEN).
+	// The session IDs the CLI itself keys on pass too
+	// (agent.CallerSessionEnvVars, isPluginEnvAllowed).
+	"CLAUDECODE": {}, "CLAUDE_CODE_SESSION_ID": {},
+	"CODEX_THREAD_ID": {}, "CODEX_SANDBOX": {},
+	"OPENCODE": {}, "OPENCODE_SESSION_ID": {},
+	"PI_CODING_AGENT": {},
 }
+
+// callerSessionEnv are the session IDs coding agents publish to the commands
+// they run (CODEX_SESSION_ID, PI_SESSION_ID, ...), which plugins get like the
+// agents' markers in pluginEnvAllowed.
+var callerSessionEnv = agent.CallerSessionEnvVars()
 
 // pluginEnvPrefixes are namespaces we either own (ENTIRE_*) or that are
 // long-standing passthrough conventions (LC_*, XDG_*).
@@ -90,6 +110,12 @@ func pluginEnv(parent []string, extra ...string) []string {
 
 func isPluginEnvAllowed(name string, userExact map[string]struct{}, userPrefixes []string) bool {
 	if _, ok := pluginEnvAllowed[name]; ok {
+		return true
+	}
+	if slices.ContainsFunc(callerSessionEnv, func(n string) bool {
+		// Case-insensitive on Windows, like the allowlist above.
+		return n == name || (runtime.GOOS == windowsGOOS && strings.EqualFold(n, name))
+	}) {
 		return true
 	}
 	if runtime.GOOS == windowsGOOS {
