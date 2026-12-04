@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/search"
+	"github.com/spf13/cobra"
 )
 
 // trailRow builds a trail result through the wire format: parent Trail 42
@@ -263,14 +264,60 @@ func TestValidateTrailNumberScope(t *testing.T) {
 
 func TestSearchCmd_TrailStatusIsTheTrailStatus(t *testing.T) {
 	t.Parallel()
-	if !slices.Equal(search.TrailStatuses, []string{"open", "closed"}) {
-		t.Errorf("completion values = %v, want the Trail statuses open, closed", search.TrailStatuses)
+	cmd := newSearchCmd()
+	complete, ok := cmd.GetFlagCompletionFunc("trail-status")
+	if !ok {
+		t.Fatal("--trail-status has no completion")
 	}
-	flag := newSearchCmd().Flags().Lookup("trail-status")
+	if got, directive := complete(cmd, nil, ""); !slices.Equal(got, []string{"open", "closed"}) || directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("completion = %v (directive %v), want the Trail statuses open, closed", got, directive)
+	}
+	flag := cmd.Flags().Lookup("trail-status")
 	if flag == nil {
 		t.Fatal("no --trail-status flag")
 	}
 	if !strings.Contains(flag.Usage, "parent Trail's status") || !strings.Contains(flag.Usage, "open, closed") || strings.Contains(flag.Usage, "merged") {
 		t.Errorf("--trail-status help = %q, want it to name the parent Trail's status and its values", flag.Usage)
+	}
+}
+
+func TestWriteSearch_TrailWithoutStatusOmitsIt(t *testing.T) {
+	t.Parallel()
+	row := trailRow(t)
+	row.Trail.ProjectTrail.Status = ""
+	resp := &search.Response{Results: []search.Result{row}, Total: 1, Grouping: "page"}
+
+	var compact bytes.Buffer
+	if err := writeSearchCompactJSON(&compact, resp, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Results []struct {
+			Trail map[string]json.RawMessage `json:"trail"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(compact.Bytes(), &c); err != nil || len(c.Results) != 1 || c.Results[0].Trail == nil {
+		t.Fatalf("compact output: %v\n%s", err, compact.String())
+	}
+	if _, has := c.Results[0].Trail["status"]; has {
+		t.Errorf("--compact trail has a status key for a Trail with none: %s", compact.String())
+	}
+
+	var full bytes.Buffer
+	if err := writeSearchJSON(&full, resp, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Results []struct {
+			Data struct {
+				ProjectTrail map[string]json.RawMessage `json:"projectTrail"`
+			} `json:"data"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(full.Bytes(), &f); err != nil || len(f.Results) != 1 || f.Results[0].Data.ProjectTrail == nil {
+		t.Fatalf("json output: %v\n%s", err, full.String())
+	}
+	if _, has := f.Results[0].Data.ProjectTrail["status"]; has {
+		t.Errorf("--json projectTrail has a status key for a Trail with none: %s", full.String())
 	}
 }
