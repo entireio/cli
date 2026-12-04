@@ -125,6 +125,7 @@ type EntireSettings struct {
 	// keys were set aside because of it. Unexported so they never serialize.
 	// See EnabledOnlyByGlobal.
 	enabledOnlyByGlobal                 bool
+	unclaimedByDeveloper                bool
 	committedKeysIgnoredForGlobalEnable []string
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
@@ -839,6 +840,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	// repository through a repos entry or an honored local file. Decided
 	// without the committed file, which anyone who can push may write.
 	unclaimed := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
+	settings.unclaimedByDeveloper = unclaimed
 	if unclaimed {
 		// A committed `enabled: true` is the repository asking to be tracked,
 		// so the repository reads as normally enabled; the keys that act on

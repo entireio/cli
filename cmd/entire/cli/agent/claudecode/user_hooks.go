@@ -139,11 +139,11 @@ func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb st
 }
 
 // projectEntireHookEvents reports which hook events this project's Claude
-// settings (shared and local) carry an Entire hook for. ok is false when
-// there is no project install to defer to: the project file is the user-level
-// one (a repository at the home directory), or neither file could be read.
-// A file that is absent contributes nothing; an unreadable or malformed one
-// is skipped, so the user-level hook keeps running rather than nobody's.
+// settings (shared and local) carry an Entire hook for. ok is false only when
+// the repository root cannot be resolved. A project file that is the
+// user-level one (a repository at the home directory) is skipped, as is one
+// that is absent, unreadable, or malformed: it contributes no events, so the
+// user-level hook keeps running rather than nobody's.
 func projectEntireHookEvents(ctx context.Context) (map[string]bool, bool) {
 	repoRoot, err := resolveInstallRepoRoot(ctx)
 	if err != nil {

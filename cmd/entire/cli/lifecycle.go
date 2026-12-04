@@ -474,10 +474,11 @@ func globalOnlyWithTrackedHooksDir(ctx context.Context) bool {
 }
 
 // onOnlyByGlobal reports a repository on only through global enable: the user
-// never ran `entire enable` there. A settings read error counts as false.
+// never claimed it (see settings.UnclaimedByDeveloper; a committed
+// `enabled: true` does not count). A settings read error counts as false.
 func onOnlyByGlobal(ctx context.Context) bool {
 	s, err := LoadEntireSettings(ctx)
-	return err == nil && s.EnabledOnlyByGlobal()
+	return err == nil && s.UnclaimedByDeveloper()
 }
 
 // skipsUntrackedGlobalOnlySession reports an event that must leave a repository

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -67,6 +68,25 @@ func TestUserScopeStepsAside_CodexFollowsTheTrustedProjectInstall(t *testing.T) 
 
 	assert.True(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameCodex, "session-start"), "approved project hooks take over")
 	assert.False(t, userScopeStepsAside(scopedHookCmd(t, ""), agent.AgentNameCodex, "session-start"), "a project hook never steps aside")
+}
+
+// A Claude Code user-level hook steps aside only for the events the project
+// settings carry an Entire hook for: with only Stop covered, the user-level
+// stop hook defers and its user-prompt-submit hook still runs.
+func TestUserScopeStepsAside_ClaudeCodePerEvent(t *testing.T) {
+	t.Cleanup(osroot.ResetShared)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".claude"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".claude", "settings.json"), []byte(
+		`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}]}}`), 0o600))
+
+	userScope := claudecode.UserScopePrefix + "2"
+	assert.True(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameClaudeCode, claudecode.HookNameStop), "covered event steps aside")
+	assert.False(t, userScopeStepsAside(scopedHookCmd(t, userScope), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit), "uncovered event runs")
+	assert.False(t, userScopeStepsAside(scopedHookCmd(t, ""), agent.AgentNameClaudeCode, claudecode.HookNameStop), "a project hook never steps aside")
 }
 
 // With global enable on, every agent's hooks run in every directory the

@@ -79,6 +79,10 @@ func TestEnabledOnlyByGlobal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := loadGlobalOnlyCase(t, tc.committed, tc.local, tc.trackLocal, tc.user)
 			assert.Equal(t, tc.wantGlobalOnly, s.EnabledOnlyByGlobal(), "EnabledOnlyByGlobal")
+			// A committed enabled:true changes only the label; the developer
+			// still has not claimed the repository.
+			wantUnclaimed := tc.wantGlobalOnly || name == "committed enabled only"
+			assert.Equal(t, wantUnclaimed, s.UnclaimedByDeveloper(), "UnclaimedByDeveloper")
 			assert.Equal(t, tc.wantEnabled, s.Enabled, "Enabled")
 		})
 	}

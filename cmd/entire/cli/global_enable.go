@@ -252,7 +252,7 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 	if err != nil {
 		return false, nil //nolint:nilerr // the regular enable path reports a settings error
 	}
-	onlyByGlobal := s.EnabledOnlyByGlobal()
+	onlyByGlobal := s.UnclaimedByDeveloper()
 	// A local file that turned this worktree off outranks a repos entry; the
 	// regular path rewrites it.
 	off := includeDisabled && !s.Enabled && !scopeExplicitlyDisabled(ctx, false)

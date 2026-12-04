@@ -586,8 +586,21 @@ func decodeGlobalEnable(us *usersettings.UserSettings) (bool, error) {
 // A `repos` entry that sets `enabled` claims every clone and worktree, which
 // is what `entire enable` and `entire disable` write in such a repository; a
 // local file carrying `enabled` claims only its own worktree.
+//
+// It decides only user-facing wording (status label, push notice); safety
+// guards use UnclaimedByDeveloper, which a committed file cannot change.
 func (s *EntireSettings) EnabledOnlyByGlobal() bool {
 	return s != nil && s.enabledOnlyByGlobal
+}
+
+// UnclaimedByDeveloper reports that global enable is on and the developer never
+// claimed this repository (no repos entry or honored local file setting
+// `enabled`, no `entire enable`). Unlike EnabledOnlyByGlobal, a committed
+// `"enabled": true` does not clear it: anyone who can push may write that
+// file, so it must not unlock hook installs, working-tree writes, or the
+// withheld committed keys.
+func (s *EntireSettings) UnclaimedByDeveloper() bool {
+	return s != nil && s.unclaimedByDeveloper
 }
 
 // CommittedKeysIgnoredForGlobalEnable names the keys of the committed

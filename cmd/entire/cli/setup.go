@@ -1743,9 +1743,9 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 	// settings file, is turned off there, so every clone and worktree of it
 	// stays off; the per-worktree local file would leave the others recording.
 	globalOnly := false
-	if s, err := LoadEntireSettings(ctx); err == nil && (s.EnabledOnlyByGlobal() || reposEntryEnablesHere(ctx)) {
+	if s, err := LoadEntireSettings(ctx); err == nil && (s.UnclaimedByDeveloper() || reposEntryEnablesHere(ctx)) {
 		if !useProjectSettings {
-			if err := disableInUserSettings(ctx, w, s.EnabledOnlyByGlobal()); err != nil {
+			if err := disableInUserSettings(ctx, w, s.UnclaimedByDeveloper()); err != nil {
 				return err
 			}
 			// A local file still enabling this worktree outranks the
@@ -1754,7 +1754,7 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 				return nil //nolint:nilerr // the entry is written; a reload failure changes nothing
 			}
 		}
-		globalOnly = s.EnabledOnlyByGlobal()
+		globalOnly = s.UnclaimedByDeveloper()
 	}
 
 	// Already off through a `repos` entry: writing a local file too would add
