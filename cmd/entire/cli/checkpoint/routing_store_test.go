@@ -662,6 +662,36 @@ func (s readFailingStore) Read(context.Context, id.CheckpointID) (*CheckpointSum
 	return nil, s.err
 }
 
+// taskTranscriptFailingStore reads like its store, except that
+// ReadTaskTranscript reports err.
+type taskTranscriptFailingStore struct {
+	PersistentStore
+
+	err error
+}
+
+func (s taskTranscriptFailingStore) ReadTaskTranscript(context.Context, id.CheckpointID, string) ([]byte, error) {
+	return nil, s.err
+}
+
+func TestKindRoutingStore_ReadTaskTranscriptKeepsUnavailableData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// The refs store holds the hex checkpoint but cannot read its data; the
+	// branch never had it. Its absence must not turn that into "not found".
+	hexID := id.MustCheckpointID("a1b2c3d4e5f6")
+	_, repo, _ := newTestRepo(t)
+	failing := taskTranscriptFailingStore{
+		PersistentStore: newGitRefsStore(repo),
+		err:             fmt.Errorf("%w: tasks/toolu_1/transcript.jsonl", ErrCheckpointDataUnavailable),
+	}
+	router := newKindRoutingStore(failing, NewGitStore(repo, DefaultV1Refs()), failing, BackendTypeGitRefs, nil)
+
+	_, err := router.ReadTaskTranscript(ctx, hexID, "toolu_1")
+	require.ErrorIs(t, err, ErrCheckpointDataUnavailable)
+}
+
 // sessionFailingStore reads like its store, except that session failAt carries
 // a read error, as when its metadata blob cannot be fetched.
 type sessionFailingStore struct {

@@ -178,6 +178,35 @@ func TestFetchingTreeFileClassifiesFetchFailures(t *testing.T) {
 		require.NotErrorIs(t, err, ErrCheckpointDataUnavailable)
 	})
 
+	t.Run("caller cancellation with no fetcher is returned unchanged", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		fetching := NewFetchingTree(ctx, tree, st, nil)
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
+	t.Run("caller cancellation after a successful fetch is returned unchanged", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		fetching := NewFetchingTree(ctx, tree, st, func(context.Context, []plumbing.Hash) error {
+			cancel()
+			return nil
+		})
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
+	t.Run("no fetcher is unavailable", func(t *testing.T) {
+		fetching := NewFetchingTree(t.Context(), tree, st, nil)
+
+		_, err := fetching.File("metadata.json")
+		require.ErrorIs(t, err, ErrCheckpointDataUnavailable)
+	})
+
 	t.Run("blob still unreadable after a successful fetch is unavailable", func(t *testing.T) {
 		fetching := NewFetchingTree(t.Context(), tree, st, func(context.Context, []plumbing.Hash) error {
 			return nil

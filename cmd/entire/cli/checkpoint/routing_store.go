@@ -294,7 +294,7 @@ func (s *kindRoutingStore) ReadTaskTranscript(ctx context.Context, checkpointID 
 			}
 			return taskTranscriptResult{transcript: transcript}, readErr //nolint:wrapcheck // in-package store error surfaced verbatim
 		},
-		func(taskTranscriptResult, error) bool { return false },
+		sessionNotFound[taskTranscriptResult],
 	)
 	if err != nil {
 		return nil, err

@@ -20,6 +20,7 @@ type tokensProfileReport struct {
 	CheckpointsAnalyzed      int                           `json:"checkpoints_analyzed"`
 	CheckpointsWithTokenData int                           `json:"checkpoints_with_token_data"`
 	MissingTokenData         int                           `json:"missing_token_data"`
+	CheckpointsUnavailable   int                           `json:"checkpoints_unavailable,omitempty"`
 	MetadataReadWarnings     int                           `json:"metadata_read_warnings,omitempty"`
 	Tokens                   *sessionTokensUsage           `json:"tokens,omitempty"`
 	Signals                  []tokensProfileSignal         `json:"signals,omitempty"`
@@ -153,11 +154,16 @@ func buildTokensProfileReport(ctx context.Context, store checkpoint.PersistentSt
 		}
 
 		summary, err := store.Read(ctx, info.CheckpointID)
-		if err != nil && !errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) {
+		if errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) {
+			// One checkpoint whose files are missing from this clone must not
+			// cost the profile of every other one. It is not a checkpoint
+			// without token usage, so it is counted apart from those.
+			report.CheckpointsUnavailable++
+			continue
+		}
+		if err != nil {
 			return tokensProfileReport{}, fmt.Errorf("failed to read checkpoint %s: %w", info.CheckpointID, err)
 		}
-		// One checkpoint whose files are missing from this clone must not cost
-		// the profile of every other one, so it counts as missing token data.
 		if summary == nil {
 			report.MissingTokenData++
 			addTokensProfileSignal(signals, "missing-token-data", info.CheckpointID, report.CheckpointsAnalyzed)
@@ -360,6 +366,9 @@ func tokensProfileLimitations(report tokensProfileReport) []string {
 	if report.MissingTokenData > 0 {
 		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s did not include token usage.", report.MissingTokenData, tokenPluralSuffix(report.MissingTokenData)))
 	}
+	if report.CheckpointsUnavailable > 0 {
+		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s could not be read: their data is missing from this clone and could not be fetched.", report.CheckpointsUnavailable, tokenPluralSuffix(report.CheckpointsUnavailable)))
+	}
 	if report.MetadataReadWarnings > 0 {
 		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s had incomplete session metadata; profile used root token summaries or readable sessions where available.", report.MetadataReadWarnings, tokenPluralSuffix(report.MetadataReadWarnings)))
 	}
@@ -380,6 +389,9 @@ func writeTokensProfileText(w io.Writer, report tokensProfileReport) {
 	fmt.Fprintf(w, "Checkpoints analyzed: %d\n", report.CheckpointsAnalyzed)
 	fmt.Fprintf(w, "With token data:      %d\n", report.CheckpointsWithTokenData)
 	fmt.Fprintf(w, "Missing token data:   %d\n", report.MissingTokenData)
+	if report.CheckpointsUnavailable > 0 {
+		fmt.Fprintf(w, "Unavailable:          %d\n", report.CheckpointsUnavailable)
+	}
 	if report.MetadataReadWarnings > 0 {
 		fmt.Fprintf(w, "Metadata warnings:    %d\n", report.MetadataReadWarnings)
 	}

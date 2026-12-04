@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -343,9 +344,9 @@ func (s profileReadFailingStore) Read(ctx context.Context, checkpointID id.Check
 
 // TestBuildTokensProfileReport_UnavailableCheckpointData: one checkpoint whose
 // files are missing from the clone and cannot be fetched must not abort the
-// profile of every other checkpoint. It counts as missing token data, as it
-// did when such a read reported the checkpoint absent. Any other read failure
-// still aborts.
+// profile of every other checkpoint. It is counted as unavailable, not as a
+// checkpoint without token usage, so the report names the real cause and does
+// not advise switching agents. Any other read failure still aborts.
 func TestBuildTokensProfileReport_UnavailableCheckpointData(t *testing.T) {
 	repo, _ := runExplainAutoTestRepo(t)
 	ctx := context.Background()
@@ -372,9 +373,29 @@ func TestBuildTokensProfileReport_UnavailableCheckpointData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unavailable checkpoint data aborted the profile: %v", err)
 	}
-	if report.CheckpointsAnalyzed != 2 || report.CheckpointsWithTokenData != 1 || report.MissingTokenData != 1 {
-		t.Fatalf("analyzed=%d with_token_data=%d missing_token_data=%d, want 2, 1, 1",
-			report.CheckpointsAnalyzed, report.CheckpointsWithTokenData, report.MissingTokenData)
+	if report.CheckpointsAnalyzed != 2 || report.CheckpointsWithTokenData != 1 ||
+		report.CheckpointsUnavailable != 1 || report.MissingTokenData != 0 {
+		t.Fatalf("analyzed=%d with_token_data=%d unavailable=%d missing_token_data=%d, want 2, 1, 1, 0",
+			report.CheckpointsAnalyzed, report.CheckpointsWithTokenData, report.CheckpointsUnavailable, report.MissingTokenData)
+	}
+	if got := signalCount(report.Signals, "missing-token-data"); got != 0 {
+		t.Fatalf("missing-token-data signal count = %d, want 0", got)
+	}
+	if !slices.ContainsFunc(report.Limitations, func(l string) bool {
+		return strings.Contains(l, "could not be read: their data is missing from this clone and could not be fetched")
+	}) {
+		t.Fatalf("limitations do not name the unavailable checkpoint: %q", report.Limitations)
+	}
+	for _, rec := range report.Recommendations {
+		if rec.ID == "improve-token-coverage" {
+			t.Fatalf("unavailable data must not produce token-coverage advice: %q", rec.Message)
+		}
+	}
+
+	var text bytes.Buffer
+	writeTokensProfileText(&text, report)
+	if !strings.Contains(text.String(), "Unavailable:          1") {
+		t.Fatalf("text output does not show the unavailable count:\n%s", text.String())
 	}
 
 	_, err = buildTokensProfileReport(ctx, profileReadFailingStore{

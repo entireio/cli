@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -126,7 +127,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 	}
 
 	if t.fetch == nil {
-		return nil, fmt.Errorf("%w: %s (blob %s): no fetcher configured", ErrCheckpointDataUnavailable, path, entry.Hash.String()[:12])
+		return nil, t.unavailable(path, entry.Hash, errors.New("no fetcher configured"))
 	}
 
 	logging.Debug(t.ctx, "FetchingTree.File: blob missing locally, fetching from remote",
@@ -139,12 +140,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 			slog.String("hash", entry.Hash.String()[:12]),
 			slog.String("error", fetchErr.Error()),
 		)
-		if t.ctx.Err() != nil {
-			// The caller gave up; that says nothing about whether a remote
-			// has the blob, so it is not reported as unavailable data.
-			return nil, fetchErr
-		}
-		return nil, fmt.Errorf("%w: %s (blob %s): %w", ErrCheckpointDataUnavailable, path, entry.Hash.String()[:12], fetchErr)
+		return nil, t.unavailable(path, entry.Hash, fetchErr)
 	}
 
 	if file, err := t.inner.File(path); err == nil {
@@ -157,9 +153,23 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 	)
 	file, err := t.readFileViaGit(path, entry)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", ErrCheckpointDataUnavailable, path, err)
+		return nil, t.unavailable(path, entry.Hash, err)
 	}
 	return file, nil
+}
+
+// unavailable reports that path's blob could not be produced. When the
+// caller's context has ended, the failure says nothing about whether the data
+// exists anywhere (the local read or fetch was interrupted), so the
+// cancellation is returned instead of ErrCheckpointDataUnavailable.
+func (t *FetchingTree) unavailable(path string, hash plumbing.Hash, cause error) error {
+	if ctxErr := t.ctx.Err(); ctxErr != nil {
+		if errors.Is(cause, ctxErr) {
+			return cause
+		}
+		return fmt.Errorf("%w: %w", ctxErr, cause)
+	}
+	return fmt.Errorf("%w: %s (blob %s): %w", ErrCheckpointDataUnavailable, path, hash.String()[:12], cause)
 }
 
 // PreFetch walks the tree recursively, identifies blob entries that are missing
