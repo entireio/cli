@@ -17,6 +17,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -1015,4 +1016,25 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 		assert.JSONEq(t, `{"global_enable": true, "preferences": {"telemetry": false}}`, readUserSettingsFile(t, entireDir))
 		assert.NotContains(t, out, "Saved to")
 	})
+}
+
+// Under global enable IsSetUpAny is true everywhere; enabling a repository
+// with no settings file of its own still writes the first-run backend, unless
+// its clone already has the legacy branch or it has settings of its own.
+func TestCheckpointBackendFirstRun_GlobalEnable(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	t.Chdir(repo)
+	paths.ClearWorktreeRootCache()
+	ctx := context.Background()
+	require.True(t, settings.IsSetUpAny(ctx))
+	assert.True(t, checkpointBackendFirstRun(ctx, false), "no settings of its own")
+
+	testutil.RunGit(t, repo, "commit", "--allow-empty", "-m", "init")
+	testutil.RunGit(t, repo, "branch", paths.MetadataBranchName)
+	assert.False(t, checkpointBackendFirstRun(ctx, false), "legacy branch keeps the fallback")
+	testutil.RunGit(t, repo, "branch", "-D", paths.MetadataBranchName)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.json"), []byte(`{"enabled": true}`), 0o600))
+	assert.False(t, checkpointBackendFirstRun(ctx, false), "the repository's own settings decide")
 }

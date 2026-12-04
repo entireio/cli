@@ -1548,7 +1548,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	opts.applyStrategyOptions(settings)
 
-	backend := resolveFirstRunCheckpointBackend(opts, firstRun)
+	backend := resolveFirstRunCheckpointBackend(opts, checkpointBackendFirstRun(ctx, firstRun))
 	if err := applyCheckpointBackendFlag(settings, backend); err != nil {
 		return err
 	}
@@ -1689,6 +1689,27 @@ func resolveFirstRunCheckpointBackend(opts EnableOptions, firstRun bool) string 
 		return firstRunCheckpointBackendDefault()
 	}
 	return ""
+}
+
+// checkpointBackendFirstRun reports whether enable should write the first-run
+// checkpoint backend. Under global enable IsSetUpAny is true in every
+// repository, so firstRun alone would leave a repository explicitly enabled
+// with no settings file of its own on the git-branch fallback. Such a
+// repository counts as first run unless its clone already has the legacy
+// branch (or that cannot be checked), which the fallback keeps using.
+func checkpointBackendFirstRun(ctx context.Context, firstRun bool) bool {
+	if firstRun {
+		return true
+	}
+	if settings.IsSetUp(ctx) || settings.IsSetUpLocal(ctx) {
+		return false
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return false
+	}
+	hasV1, err := settings.LocalV1BranchExists(ctx, root)
+	return err == nil && !hasV1
 }
 
 // firstRunCheckpointBackendDefault is the backend written on first-time
