@@ -45,7 +45,8 @@ func loadGlobalOnlyCase(t *testing.T, committed, local string, trackLocal bool, 
 // result is enabled, and nothing the developer wrote for this repository says
 // so: no matching repos entry that sets `enabled`, and no honored local file
 // carrying `enabled`. A repos entry with only other preferences is not a claim.
-// The committed file never counts — anyone can commit it. Neither do the local
+// A committed enabled:true reads as normally enabled (its other keys are still
+// withheld, see TestGlobalOnly_WithholdsCommittedActingKeys). Neither do the local
 // keys Entire writes on its own (commit_linking and the like), which would
 // otherwise make the first commit prompt read as the developer opting in.
 func TestEnabledOnlyByGlobal(t *testing.T) {
@@ -58,7 +59,8 @@ func TestEnabledOnlyByGlobal(t *testing.T) {
 		wantEnabled      bool
 	}{
 		"no files":                    {user: global, wantGlobalOnly: true, wantEnabled: true},
-		"committed enabled only":      {committed: `{"enabled": true}`, user: global, wantGlobalOnly: true, wantEnabled: true},
+		"committed enabled only":      {committed: `{"enabled": true}`, user: global, wantEnabled: true},
+		"committed without enabled":   {committed: `{"log_level": "debug"}`, user: global, wantGlobalOnly: true, wantEnabled: true},
 		"local enabled true":          {local: `{"enabled": true}`, user: global, wantEnabled: true},
 		"local enabled false":         {local: `{"enabled": false}`, user: global},
 		"local without enabled":       {local: `{"commit_linking": "always"}`, user: global, wantGlobalOnly: true, wantEnabled: true},
@@ -77,6 +79,10 @@ func TestEnabledOnlyByGlobal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := loadGlobalOnlyCase(t, tc.committed, tc.local, tc.trackLocal, tc.user)
 			assert.Equal(t, tc.wantGlobalOnly, s.EnabledOnlyByGlobal(), "EnabledOnlyByGlobal")
+			// A committed enabled:true changes only the label; the developer
+			// still has not claimed the repository.
+			wantUnclaimed := tc.wantGlobalOnly || name == "committed enabled only"
+			assert.Equal(t, wantUnclaimed, s.UnclaimedByDeveloper(), "UnclaimedByDeveloper")
 			assert.Equal(t, tc.wantEnabled, s.Enabled, "Enabled")
 		})
 	}
@@ -84,30 +90,36 @@ func TestEnabledOnlyByGlobal(t *testing.T) {
 
 const committedWithIgnorableKeys = `{
   "enabled": true,
+  "log_level": "debug",
   "telemetry": true,
   "summary_generation": {"provider": "codex", "model": "gpt-5"},
   "summary_timeout_seconds": 30,
-  "strategy_options": {"summarize": {"enabled": true}, "push_sessions": false},
+  "strategy_options": {"summarize": {"enabled": true}, "push_sessions": false,
+    "checkpoint_remote": {"provider": "github", "repo": "acme/checkpoints"}},
   "redaction": {"custom_redactions": {"codename": "falcon-[0-9]+"}}
 }`
 
-// In a repository enabled only through global enable, the committed file must
-// not switch on summarization (which sends transcripts to a model provider)
-// or telemetry on the developer's behalf: they never opted in here. Redaction
-// is untouched — it only ever removes data.
-func TestGlobalOnly_IgnoresCommittedSummarizeAndTelemetry(t *testing.T) {
+// In a repository the developer never claimed (global enable on, no repos
+// entry or local enabled), the committed file's other keys apply, but the
+// ones that act on the developer's behalf (summarization, telemetry, the
+// checkpoint destination) are withheld, even though the committed
+// enabled:true makes the repository read as normally enabled.
+func TestGlobalOnly_WithholdsCommittedActingKeys(t *testing.T) {
 	s := loadGlobalOnlyCase(t, committedWithIgnorableKeys, "", false, `{"global_enable": true}`)
-	require.True(t, s.EnabledOnlyByGlobal())
+	assert.False(t, s.EnabledOnlyByGlobal(), "committed enabled:true reads as normally enabled")
+
+	assert.Equal(t, "debug", s.LogLevel, "other committed keys apply")
+	assert.Equal(t, false, s.StrategyOptions["push_sessions"], "other strategy options still apply")
+	require.NotNil(t, s.Redaction)
+	assert.Equal(t, map[string]string{"codename": "falcon-[0-9]+"}, s.Redaction.CustomRedactions)
 
 	assert.False(t, s.IsSummarizeEnabled())
 	assert.Nil(t, s.SummaryGeneration)
 	assert.Zero(t, s.SummaryTimeoutSeconds)
 	assert.Nil(t, s.Telemetry)
-	assert.Equal(t, false, s.StrategyOptions["push_sessions"], "other strategy options still apply")
-	require.NotNil(t, s.Redaction)
-	assert.Equal(t, map[string]string{"codename": "falcon-[0-9]+"}, s.Redaction.CustomRedactions)
+	assert.Nil(t, s.GetCheckpointRemote())
 	assert.ElementsMatch(t,
-		[]string{"strategy_options.summarize", "summary_generation", "summary_timeout_seconds", "telemetry"},
+		[]string{"strategy_options.summarize", "summary_generation", "summary_timeout_seconds", "telemetry", "strategy_options.checkpoint_remote"},
 		s.CommittedKeysIgnoredForGlobalEnable())
 }
 
@@ -124,7 +136,6 @@ func TestGlobalOnly_KeepsACommittedTelemetryFalse(t *testing.T) {
 func TestGlobalOnly_UserPreferencesStillApply(t *testing.T) {
 	s := loadGlobalOnlyCase(t, committedWithIgnorableKeys, "", false,
 		`{"global_enable": true, "preferences": {"summary_generation": {"provider": "claude-code"}, "telemetry": true}}`)
-	require.True(t, s.EnabledOnlyByGlobal())
 	require.NotNil(t, s.SummaryGeneration)
 	assert.Equal(t, "claude-code", s.SummaryGeneration.Provider)
 	require.NotNil(t, s.Telemetry)

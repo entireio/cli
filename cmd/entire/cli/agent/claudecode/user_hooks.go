@@ -7,24 +7,43 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
-var _ agent.UserHookInstaller = (*ClaudeCodeAgent)(nil)
+var (
+	_ agent.UserHookInstaller   = (*ClaudeCodeAgent)(nil)
+	_ agent.EventHookSuperseder = (*ClaudeCodeAgent)(nil)
+)
 
-// userHooksVersion is the Entire hook version of the user-level hooks. Bump it
-// when what the user-level install writes changes. It is recorded in Entire's
-// own record of its user-level files (`user-hooks.json`), never in the hook
-// commands: Claude Code runs a command present in both its user and project
-// settings once only when the two are identical.
-const userHooksVersion = 1
+// userHooksVersion is the Entire hook version of the user-level hooks,
+// stamped into their --scope value and into Entire's record of its
+// user-level files (`user-hooks.json`). Bump it when what the user-level
+// install writes changes. Version 1 wrote commands byte-identical to the
+// project ones and relied on Claude Code running such a pair once, which
+// fails whenever the two differ (an older project install, say).
+const userHooksVersion = 2
+
+// UserScopePrefix starts the --scope value of every user-level hook command:
+// `entire hooks claude-code --scope=user/v<N> <verb>`, as for Codex. The hooks
+// command reads it to step aside for an event the project install handles.
+const UserScopePrefix = "user/v"
+
+// userHookCommandPrefix starts every hook command in the user-level settings.
+// The flag goes inside the command before it is wrapped, as Codex's does, so
+// the wrapper quotes it like any other argument.
+func userHookCommandPrefix() string {
+	return projectHookCommandPrefix + "--scope=" + UserScopePrefix + strconv.Itoa(userHooksVersion) + " "
+}
 
 // userSettingsFile is the user-level Claude Code settings
 // ($CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json), which
 // Claude Code reads in every project. The merge is the one `entire enable`
-// uses for the project file, so the commands are byte-identical and Claude
-// Code runs a hook present in both files once.
+// uses for the project file, with --scope'd commands, so a hook present in
+// both files runs twice and the user-level copy steps aside per event (see
+// ProjectHookSupersedesVerb).
 func userSettingsFile() (agent.MergedUserFile, error) {
 	path, err := userClaudeSettingsPath()
 	if err != nil {
@@ -37,7 +56,7 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 		HasEntire: settingsHaveEntireHooks,
 		Merge: func(data []byte, exists bool) ([]byte, int, error) {
 			f := &memSettingsFile{path: path, data: data, exists: exists}
-			n, err := installHooksIn(f, false)
+			n, err := installHooksIn(f, false, userHookCommandPrefix())
 			if err != nil || f.out == nil {
 				return nil, 0, err
 			}
@@ -75,18 +94,109 @@ func (c *ClaudeCodeAgent) RemoveUserHooks(ctx context.Context) (bool, string, er
 	return removed, file.Path, err //nolint:wrapcheck // names the file or its lock
 }
 
-// ProjectHooksSupersede implements agent.UserHookInstaller. Claude Code runs a
-// hook command present in both its user and project settings once, so its
-// user-level hooks never need to step aside.
-func (c *ClaudeCodeAgent) ProjectHooksSupersede(context.Context) bool { return false }
+// hookEventByVerb maps each `entire hooks claude-code` verb to the Claude Code
+// hook event Entire installs it under.
+var hookEventByVerb = map[string]string{
+	HookNameSessionStart:     "SessionStart",
+	HookNameSessionEnd:       "SessionEnd",
+	HookNameStop:             "Stop",
+	HookNameStopFailure:      "StopFailure",
+	HookNameSubagentStart:    "SubagentStart",
+	HookNameSubagentStop:     "SubagentStop",
+	HookNameUserPromptSubmit: "UserPromptSubmit",
+	HookNamePreTask:          "PreToolUse",
+	HookNamePostTask:         "PostToolUse",
+	HookNamePostTodo:         "PostToolUse",
+}
+
+// ProjectHooksSupersede implements agent.UserHookInstaller: the project
+// settings take over every event Entire installs (see
+// ProjectHookSupersedesVerb). The hooks command asks per event instead.
+func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
+	hooks, ok := projectEntireHookEvents(ctx)
+	if !ok {
+		return false
+	}
+	for event := range EntireHookCommands() {
+		if !hooks[event] {
+			return false
+		}
+	}
+	return true
+}
+
+// ProjectHookSupersedesVerb implements agent.EventHookSuperseder: the
+// project's .claude/settings.json or .claude/settings.local.json has an Entire
+// hook (any command version) for the event verb runs under, so Claude Code
+// runs that one and the user-level copy must do nothing.
+func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb string) bool {
+	event, known := hookEventByVerb[verb]
+	if !known {
+		return false
+	}
+	hooks, ok := projectEntireHookEvents(ctx)
+	return ok && hooks[event]
+}
+
+// projectEntireHookEvents reports which hook events this project's Claude
+// settings (shared and local) carry an Entire hook for. ok is false only when
+// the repository root cannot be resolved. A project file that is the
+// user-level one (a repository at the home directory) is skipped, as is one
+// that is absent, unreadable, or malformed: it contributes no events, so the
+// user-level hook keeps running rather than nobody's.
+func projectEntireHookEvents(ctx context.Context) (map[string]bool, bool) {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return nil, false
+	}
+	userPath, userErr := userClaudeSettingsPath()
+	events := map[string]bool{}
+	for _, rel := range []string{".claude/" + ClaudeSettingsFileName, ".claude/settings.local.json"} {
+		cfg, err := agent.OpenHookConfig(repoRoot, rel)
+		if err != nil {
+			continue
+		}
+		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
+			continue
+		}
+		data, err := cfg.Read()
+		if err != nil {
+			continue
+		}
+		var settings struct {
+			Hooks map[string]json.RawMessage `json:"hooks"`
+		}
+		if json.Unmarshal(data, &settings) != nil {
+			continue
+		}
+		for event, raw := range settings.Hooks {
+			var matchers []ClaudeHookMatcher
+			if json.Unmarshal(raw, &matchers) == nil && hasEntireHook(matchers) {
+				events[event] = true
+			}
+		}
+	}
+	return events, true
+}
+
+// sameExistingFile reports whether a and b name one existing file.
+func sameExistingFile(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
+}
 
 // PromptHookMayFireTwice implements agent.PromptRepeatReporter: it reports
-// whether Claude Code can run Entire's
-// UserPromptSubmit hook twice for one prompt: the user-level settings carry
-// Entire's hook, and this project's settings carry an Entire UserPromptSubmit
-// command that is not byte-identical to a user-level one (an older CLI's
-// unwrapped command or wrapper, say). Claude Code runs a command present in
-// both files once only when the two match. Unreadable files report false.
+// whether Claude Code can run Entire's UserPromptSubmit hook twice for one
+// prompt. Only user-level hooks older than the --scope'd ones can: those
+// never step aside and relied on Claude Code running a command present in
+// both files once, which holds only when the project's command is
+// byte-identical (not an older CLI's unwrapped command or wrapper, say). A
+// --scope'd user-level hook steps aside for a project install instead.
+// Unreadable files report false.
 func (c *ClaudeCodeAgent) PromptHookMayFireTwice(ctx context.Context) bool {
 	path, err := userClaudeSettingsPath()
 	if err != nil {
@@ -100,7 +210,7 @@ func (c *ClaudeCodeAgent) PromptHookMayFireTwice(ctx context.Context) bool {
 	if json.Unmarshal(data, &user) != nil {
 		return false
 	}
-	userCommands := entireHookCommands(user.Hooks.UserPromptSubmit)
+	userCommands := slices.DeleteFunc(entireHookCommands(user.Hooks.UserPromptSubmit), isScopedUserHookCommand)
 	if len(userCommands) == 0 {
 		return false
 	}
@@ -114,6 +224,12 @@ func (c *ClaudeCodeAgent) PromptHookMayFireTwice(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// isScopedUserHookCommand reports whether command carries --scope=user/v<N>,
+// so its hook steps aside on its own where the project install runs.
+func isScopedUserHookCommand(command string) bool {
+	return strings.Contains(command, " --scope="+UserScopePrefix)
 }
 
 // entireHookCommands lists the Entire hook commands in matchers.

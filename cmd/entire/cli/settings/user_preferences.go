@@ -623,21 +623,35 @@ func decodeGlobalEnable(us *usersettings.UserSettings) (bool, error) {
 // EnabledOnlyByGlobal reports whether this repository is on only because of
 // `global_enable`: the developer never enabled it here. That is, no matching
 // `repos` entry that sets `enabled` and no honored settings.local.json
-// carrying `enabled`. The
-// committed settings.json never counts — whoever can push to the repository
-// can write it — and neither do the other keys Entire writes to the local file
-// on its own (commit_linking and the like).
+// carrying `enabled`, and no committed `"enabled": true`. A committed
+// enabled:true makes the repository read as normally enabled, but does not
+// count as the developer's claim for the keys ignoreCommittedForGlobalOnly
+// withholds. The other keys Entire writes to the local file on its own
+// (commit_linking and the like) never count.
 //
 // A `repos` entry that sets `enabled` claims every clone and worktree, which
 // is what `entire enable` and `entire disable` write in such a repository; a
 // local file carrying `enabled` claims only its own worktree.
+//
+// It decides only user-facing wording (status label, push notice); safety
+// guards use UnclaimedByDeveloper, which a committed file cannot change.
 func (s *EntireSettings) EnabledOnlyByGlobal() bool {
 	return s != nil && s.enabledOnlyByGlobal
 }
 
+// UnclaimedByDeveloper reports that global enable is on and the developer never
+// claimed this repository (no repos entry or honored local file setting
+// `enabled`, no `entire enable`). Unlike EnabledOnlyByGlobal, a committed
+// `"enabled": true` does not clear it: anyone who can push may write that
+// file, so it must not unlock hook installs, working-tree writes, or the
+// withheld committed keys.
+func (s *EntireSettings) UnclaimedByDeveloper() bool {
+	return s != nil && s.unclaimedByDeveloper
+}
+
 // CommittedKeysIgnoredForGlobalEnable names the keys of the committed
-// settings.json that Load set aside because the repository is enabled only
-// through global_enable, or nil. See ignoreCommittedForGlobalOnly.
+// settings.json that Load set aside because the developer never claimed the
+// repository (global_enable on, no repos entry or local `enabled`), or nil. See ignoreCommittedForGlobalOnly.
 func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 	if s == nil {
 		return nil
@@ -653,7 +667,12 @@ func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 // only turns something off. Redaction is kept as committed: it chooses how
 // transcripts are scrubbed, and a secret scanner stays on whatever it says
 // (validateScannerSettings), so a repository may, say, swap betterleaks for
-// goredact for speed. checkpoint_remote has its own ownership gate.
+// goredact for speed. checkpoint_remote is withheld too: it decides where
+// this developer's transcripts are pushed.
+//
+// Applies whenever the developer never claimed the repository, including
+// when the committed file sets `enabled: true` (which only changes how the
+// repository is labelled, see EnabledOnlyByGlobal).
 //
 // Called with only the committed layer (and clone preferences, which set none
 // of these) applied, so the developer's own layers still apply on top.
@@ -675,6 +694,10 @@ func ignoreCommittedForGlobalOnly(settings *EntireSettings) []string {
 		settings.Telemetry = nil
 		ignored = append(ignored, "telemetry")
 	}
+	if _, ok := settings.StrategyOptions["checkpoint_remote"]; ok {
+		delete(settings.StrategyOptions, "checkpoint_remote")
+		ignored = append(ignored, "strategy_options.checkpoint_remote")
+	}
 	return ignored
 }
 
@@ -690,6 +713,24 @@ func reposSetEnabled(repoPrefs []*UserPreferences) bool {
 	return false
 }
 
+// committedSetsEnabledTrue reports whether the committed settings file itself
+// carries `"enabled": true`. Read raw, since the merged Enabled defaults to
+// true for a file that omits the key. An unreadable file reports false; the
+// load that follows reports it.
+func committedSetsEnabledTrue(settingsFileAbs string) bool {
+	data, err := readConfined(settingsFileAbs)
+	if err != nil {
+		return false
+	}
+	var raw struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return false
+	}
+	return raw.Enabled != nil && *raw.Enabled
+}
+
 // localSetsEnabled reports whether an honored local settings file carries an
 // `enabled` key, which is what `entire enable` and `entire disable` write. A
 // file that does not parse is reported by the merge that follows.
@@ -703,4 +744,69 @@ func localSetsEnabled(localData []byte) bool {
 	}
 	_, ok := raw["enabled"]
 	return ok
+}
+
+// Preference keys `entire enable --global` and the first summary-provider
+// choice in a repository that is on only through global enable record in the
+// user settings file's preferences block, so they apply in every repository.
+const (
+	UserPreferenceTelemetry         = "telemetry"
+	UserPreferenceSummaryGeneration = "summary_generation"
+)
+
+// UserPreferenceSet reports whether the user settings file's preferences
+// block sets key to a non-null value. An unreadable file reads as unset.
+func UserPreferenceSet(ctx context.Context, key string) bool {
+	us, err := usersettings.Load(ctx)
+	if err != nil {
+		return false
+	}
+	raw, ok := us.Block(userPreferencesBlock)
+	if !ok || usersettings.IsJSONNull(raw) {
+		return false
+	}
+	var prefs map[string]json.RawMessage
+	if json.Unmarshal(raw, &prefs) != nil {
+		return false
+	}
+	value, ok := prefs[key]
+	return ok && !usersettings.IsJSONNull(value)
+}
+
+// SetUserPreference writes key into the user settings file's preferences
+// block, keeping every other key and block, and returns the file's path. With
+// overwrite false an existing value is kept and written reports false: only
+// the user's own answer may replace a value they already set. The result must
+// still pass the preferences allowlist, so no key outside it can be written.
+func SetUserPreference(ctx context.Context, key string, value any, overwrite bool) (path string, written bool, err error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", false, fmt.Errorf("encoding %s: %w", key, err)
+	}
+	path, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
+		prefs := map[string]json.RawMessage{}
+		if raw, ok := blocks[userPreferencesBlock]; ok && !usersettings.IsJSONNull(raw) {
+			if err := json.Unmarshal(raw, &prefs); err != nil {
+				return fmt.Errorf("%s: %w", userPreferencesBlock, err)
+			}
+		}
+		if existing, ok := prefs[key]; ok && !usersettings.IsJSONNull(existing) && !overwrite {
+			return nil
+		}
+		prefs[key] = encoded
+		out, err := json.Marshal(prefs)
+		if err != nil {
+			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)
+		}
+		if _, err := decodeUserPreferences(out); err != nil {
+			return fmt.Errorf("%s: %w", userPreferencesBlock, err)
+		}
+		blocks[userPreferencesBlock] = out
+		written = true
+		return nil
+	})
+	if err != nil {
+		return path, false, err //nolint:wrapcheck // usersettings names the file and the reason
+	}
+	return path, written, nil
 }

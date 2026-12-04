@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,4 +56,16 @@ func (userPluginSource) UserFile() (agent.GeneratedUserFile, error) {
 		Content: renderPluginFor(true),
 		Version: userVersionPattern,
 	}, nil
+}
+
+// ProjectCopySupersedes implements agent.ProjectCopySuperseder: the
+// user-level plugin steps aside on every OpenCode for a project plugin that
+// exports setup (OpenCode 1 also accepts one without).
+func (a *OpenCodeAgent) ProjectCopySupersedes(ctx context.Context) bool {
+	cfg, err := pluginConfig(ctx)
+	if err != nil {
+		return false
+	}
+	data, err := cfg.Read()
+	return err == nil && agent.IsEntireProjectCopy(string(data), entireMarker, true)
 }

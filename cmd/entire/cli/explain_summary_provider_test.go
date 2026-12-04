@@ -16,8 +16,12 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/summarize"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func rowsContain(rows []explainRow, label, value string) bool {
@@ -865,7 +869,7 @@ func TestPersistSummaryProviderSelection_ExternalFlipsFlagAndReturnsSignal(t *te
 	// Discover so getSummaryAgent returns a wrapped external (the type IsExternal recognizes).
 	discoverSummaryProvidersAlways(ctx)
 
-	flagFlipped, err := persistSummaryProviderSelection(ctx, types.AgentName(providerName), "", selectionByUser)
+	flagFlipped, _, err := persistSummaryProviderSelection(ctx, types.AgentName(providerName), "", selectionByUser)
 	if err != nil {
 		t.Fatalf("persistSummaryProviderSelection() error = %v", err)
 	}
@@ -899,12 +903,15 @@ func TestPersistSummaryProviderSelection_BuiltInDoesNotFlipFlag(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 
-	flagFlipped, err := persistSummaryProviderSelection(ctx, agent.AgentNameClaudeCode, "", selectionByUser)
+	flagFlipped, userPath, err := persistSummaryProviderSelection(ctx, agent.AgentNameClaudeCode, "", selectionByUser)
 	if err != nil {
 		t.Fatalf("persistSummaryProviderSelection() error = %v", err)
 	}
 	if flagFlipped {
 		t.Fatal("expected flagFlipped=false for a built-in provider")
+	}
+	if userPath != "" {
+		t.Fatalf("a repository the developer enabled saved the choice to %s, want settings.local.json", userPath)
 	}
 
 	s, err := settings.LoadFromFile(filepath.Join(tmpDir, ".entire", "settings.local.json"))
@@ -941,7 +948,7 @@ func TestPersistSummaryProviderSelection_ExternalAlreadyEnabledNoSignal(t *testi
 
 	discoverSummaryProvidersAlways(ctx)
 
-	flagFlipped, err := persistSummaryProviderSelection(ctx, types.AgentName(providerName), "", selectionByUser)
+	flagFlipped, _, err := persistSummaryProviderSelection(ctx, types.AgentName(providerName), "", selectionByUser)
 	if err != nil {
 		t.Fatalf("persistSummaryProviderSelection() error = %v", err)
 	}
@@ -1060,7 +1067,7 @@ func TestPersistSummaryProviderSelection_AutoSelectPersistsNothingForAnExternal(
 	t.Setenv("PATH", externalDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	discoverSummaryProvidersAlways(ctx)
 
-	flagFlipped, err := persistSummaryProviderSelection(ctx, types.AgentName(providerName), "", selectionAutomatic)
+	flagFlipped, _, err := persistSummaryProviderSelection(ctx, types.AgentName(providerName), "", selectionAutomatic)
 	if !errors.Is(err, errSelectionNotPersistable) {
 		t.Fatalf("persistSummaryProviderSelection() error = %v, want errSelectionNotPersistable", err)
 	}
@@ -1382,4 +1389,28 @@ func TestSummaryCapableProviderNames_MatchesTheBuiltInAgents(t *testing.T) {
 			"If an agent gained or lost GenerateText, update this list and README's\n"+
 			"\"cannot generate summaries\" note together.", got, want)
 	}
+}
+
+// In a repository on only through global enable, the summary provider choice
+// goes to the user preferences, not .entire/settings.local.json, and an
+// automatic choice never replaces one already there.
+func TestPersistSummaryProviderSelection_GlobalOnlyRepoUsesUserPreferences(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	t.Chdir(repo)
+	ctx := context.Background()
+
+	_, userPath, err := persistSummaryProviderSelection(ctx, agent.AgentNameClaudeCode, "", selectionByUser)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName), userPath)
+	assert.NoFileExists(t, filepath.Join(repo, ".entire", "settings.local.json"))
+	prefs, ok := readJSONFile(t, userPath)["preferences"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{"provider": string(agent.AgentNameClaudeCode)}, prefs["summary_generation"])
+
+	_, userPath, err = persistSummaryProviderSelection(ctx, agent.AgentNameCodex, "", selectionAutomatic)
+	require.NoError(t, err)
+	assert.Empty(t, userPath, "an automatic choice must not replace the user's")
+	prefs, ok = readJSONFile(t, filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName))["preferences"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{"provider": string(agent.AgentNameClaudeCode)}, prefs["summary_generation"])
 }
