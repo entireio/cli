@@ -61,6 +61,7 @@ func TestRecordingPrecedence(t *testing.T) {
 		"org rule records its org":             {user: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, want: true},
 		"org rule leaves other orgs out":       {user: `{"global_enable": true, "record_orgs": ["github.com/other"]}`, reason: "not in your organizations (github.com/other)"},
 		"repo entry beats org rule":            {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {"gh/acme/widgets": {"enabled": true}}}`, want: true},
+		"org rule beats committed on":          {user: `{"global_enable": true, "record_orgs": ["gh/other"]}`, committed: `{"enabled": true}`, reason: "not in your organizations"},
 		"folder on beats org rule":             {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, want: true},
 		"invalid org rule records nothing new": {user: `{"global_enable": true, "record_orgs": ["nope"]}`, reason: "invalid"},
 		"org rule needs global enable":         {user: `{"record_orgs": ["gh/other"], "repos": {"gh/acme/widgets": {"enabled": true}}}`, want: true},
