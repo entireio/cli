@@ -1699,8 +1699,11 @@ func enableCheckpointBackend(ctx context.Context, firstRun bool) string {
 		return cfg.Primary.Type
 	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
 		settings.CheckpointsSourceAutoUnresolved, settings.CheckpointsSourceDefault:
-		// env replaces settings, a file's block already decides, and an
-		// unresolved lookup decides again later.
+		// env replaces settings and a file's block already decides. With the
+		// legacy-branch lookup failed, nothing is written: the new settings
+		// file then leaves the repository on the git-branch fallback, which
+		// cannot hide a team's existing v1 checkpoints the way guessing
+		// git-refs could.
 		return ""
 	}
 	return ""
