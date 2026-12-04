@@ -169,15 +169,15 @@ func WebBaseURL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if web := webOrigin(base); web != "" {
+	if web := WebOrigin(base); web != "" {
 		return web, nil
 	}
 	return strings.TrimRight(base, "/"), nil
 }
 
-// webOrigin maps a data host to its site's web app origin, or "" for loopback
+// WebOrigin maps a data host to its site's web app origin, or "" for loopback
 // and custom hosts.
-func webOrigin(dataBaseURL string) string {
+func WebOrigin(dataBaseURL string) string {
 	switch EntireSite(dataBaseURL) {
 	case siteEntire:
 		return api.DefaultWebBaseURL

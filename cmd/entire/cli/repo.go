@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -480,11 +483,16 @@ func newRepoViewCmd() *cobra.Command {
 			"context's login server.\n\n" +
 			"A native repo's state is read authoritatively, so the primary's STATUS " +
 			"says whether it is usable. Pass --authoritative to fail rather than " +
-			"dash that cell when the server cannot answer.",
+			"dash that cell when the server cannot answer.\n\n" +
+			"--web prints the repository's page in the Entire web app and opens it in " +
+			"the browser instead of showing the repository; nothing is looked up. An " +
+			"entire:// URL opens on the web app of its cluster's Entire site; every " +
+			"other form opens on the active login's web origin.",
 		Example: "  entire repo view --json\n" +
 			"  entire repo view /et/acme/web\n" +
 			"  entire repo view /gh/octocat/hello-world\n" +
 			"  entire repo view /et/acme/web --json\n" +
+			"  entire repo view /gh/octocat/hello-world --web\n" +
 			"  entire repo view entire://aws-us-east-2.entire.io/et/acme/web",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -510,6 +518,9 @@ func newRepoViewCmd() *cobra.Command {
 				if err != nil {
 					return badRepoRefErr(err)
 				}
+				if webRequested(cmd) {
+					return openRepoInWeb(cmd, target, clusterHost, authoritative)
+				}
 				if target.forge == nativeCloneForge {
 					return tr.wrapErr(runNativeRepoView(cmd, target.qualified(), clusterHost, authoritative))
 				}
@@ -528,6 +539,9 @@ func newRepoViewCmd() *cobra.Command {
 			if err != nil {
 				return tr.wrapErr(err)
 			}
+			if webRequested(cmd) {
+				return openRepoInWeb(cmd, target, "", authoritative)
+			}
 			if target.forge == mirrorCloneForge {
 				warnFlagsGitHubViewIgnores(cmd, authoritative)
 				return runRepoMirrorViewByName(cmd, target.owner+"/"+target.repo, "")
@@ -537,7 +551,49 @@ func newRepoViewCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&authoritative, "authoritative", false, "Fail if the server cannot confirm provisioning state")
 	addJSONFlag(cmd)
+	addWebFlag(cmd)
 	return cmd
+}
+
+// repoWebURL builds the browser URL of a repository's page in the Entire web
+// app: <web-origin>/<forge>/<owner>/<repo>, where forge is the path token
+// ("gh" or "et") and owner is the GitHub owner or the Entire project.
+//
+// The route is inferred, not read from the web app: it is the prefix every
+// other link the CLI builds shares (trailWebURL's
+// /<forge>/<owner>/<repo>/trails/<n>, expertsSessionURL's
+// /gh/<owner>/<repo>/session/<id>). Segments are path-escaped so a name can
+// never add a path segment or a query.
+func repoWebURL(base, forge, owner, repo string) string {
+	return strings.TrimRight(base, "/") + "/" +
+		url.PathEscape(forge) + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+}
+
+// openRepoInWeb serves `repo view --web`: it opens the repo's web page without
+// reading the repo from the control plane, so it works for a repo the CLI
+// cannot resolve. clusterHost is the cluster an entire:// clone URL named, or
+// "" for any other ref.
+//
+// The page is on the web app of the site that holds the repo. A cluster on a
+// known Entire site (entire.io, partial.to) belongs to that site's web app
+// whichever login is active, so a clone URL from another federation opens
+// there rather than at a same-named repo on the active login's site.
+// ENTIRE_WEB_BASE_URL still wins, and every other ref, or a cluster on a
+// custom host, uses the active login's web origin.
+func openRepoInWeb(cmd *cobra.Command, target mirrorRepoRef, clusterHost string, authoritative bool) error {
+	if authoritative {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Note: --authoritative is ignored with --web; the repository is opened in the browser, not read.")
+	}
+	if _, overridden := api.WebBaseURLOverride(); !overridden && clusterHost != "" {
+		if site := auth.WebOrigin("https://" + clusterHost); site != "" {
+			return openInWebOn(cmd, repoWebURL(site, target.forge, target.owner, target.repo), site)
+		}
+	}
+	base, err := auth.WebBaseURL()
+	if err != nil {
+		return fmt.Errorf("resolve the Entire web app URL: %w", err)
+	}
+	return openInWeb(cmd, repoWebURL(base, target.forge, target.owner, target.repo))
 }
 
 // Keep Entire clone URLs intact so the normal view path selects the login
