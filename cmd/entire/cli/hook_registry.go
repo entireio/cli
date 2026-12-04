@@ -157,7 +157,7 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 		ensureHookGitignore(cmd.Context())
 	}
 
-	if userScopeStepsAside(cmd, agentName) {
+	if userScopeStepsAside(cmd, agentName, hookName) {
 		logging.Debug(cmd.Context(), "user-level hook stepping aside for the project install",
 			slog.String("agent", string(agentName)), slog.String("hook", hookName))
 		return nil
@@ -253,7 +253,7 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			if !settings.IsSetUpAndEnabled(cmd.Context()) {
 				return
 			}
-			if userScopeStepsAside(cmd, agentName) {
+			if userScopeStepsAside(cmd, agentName, hookName) {
 				return
 			}
 			// SetContext hands the session-stamped context straight to this
@@ -277,10 +277,11 @@ type userScopeSteppedAsideKey struct{}
 
 // userScopeStepsAside reports whether this hook invocation comes from the
 // agent's user-level config while the checkout has its own Entire install
-// for the agent, which then handles the event alone. The check is fresh per
+// for the agent (for this event, where the agent reports per event), which
+// then handles the event alone. The check is fresh per
 // event and stateless, so a project install added or removed mid-session
 // takes effect at the next event.
-func userScopeStepsAside(cmd *cobra.Command, agentName types.AgentName) bool {
+func userScopeStepsAside(cmd *cobra.Command, agentName types.AgentName, hookName string) bool {
 	ctx := cmd.Context()
 	if cached, ok := ctx.Value(userScopeSteppedAsideKey{}).(bool); ok {
 		return cached
@@ -288,7 +289,9 @@ func userScopeStepsAside(cmd *cobra.Command, agentName types.AgentName) bool {
 	stepAside := false
 	if hookScopeIsUser(cmd) {
 		if ag, err := agent.Get(agentName); err == nil {
-			if installer, ok := agent.AsUserHookInstaller(ag); ok {
+			if perEvent, ok := agent.AsEventHookSuperseder(ag); ok {
+				stepAside = perEvent.ProjectHookSupersedesVerb(ctx, hookName)
+			} else if installer, ok := agent.AsUserHookInstaller(ag); ok {
 				stepAside = installer.ProjectHooksSupersede(ctx)
 			}
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
@@ -60,4 +61,32 @@ func TestNewLogger_GlobalOnlyRepoLogsOutsideTheWorktree(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A committed `"enabled": true` in a repository the developer never claimed
+// changes only the label: the status line reads as normally enabled, but the
+// safety guards still treat the repository as on only through global enable.
+// Anyone who can push may write that file.
+func TestCommittedEnabled_LabelOnlyGuardsStay(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	t.Setenv(userdirs.EnvCacheHome, t.TempDir())
+	t.Chdir(repo)
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.json"), []byte(`{"enabled": true}`), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".githooks"), 0o750))
+	testutil.RunGit(t, repo, "config", "core.hooksPath", ".githooks")
+	paths.ClearWorktreeRootCache()
+	ctx := context.Background()
+
+	s, err := LoadEntireSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, s.Enabled)
+	assert.False(t, s.EnabledOnlyByGlobal())
+	line := formatSettingsStatusShort(ctx, s, statusStyles{width: 60})
+	assert.NotContains(t, line, "global enable", "status label reads as normally enabled: %q", line)
+
+	assert.True(t, globalOnlyWithTrackedHooksDir(ctx), "tracked hooksPath is still skipped")
+	worktree, err := paths.WorktreeRoot(ctx)
+	require.NoError(t, err)
+	assert.NotEmpty(t, globalOnlyLogDir(ctx, worktree), "log stays in the user cache")
 }

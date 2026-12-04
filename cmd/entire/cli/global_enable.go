@@ -86,6 +86,12 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 
 	reportGlobalCheckpointBackend(ctx, w, backendType, path)
 
+	// A warning, not a failure: global_enable is already written, and the
+	// hooks below must still be installed.
+	if err := recordGlobalTelemetryChoice(cmd, yes); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: telemetry choice not saved: %v\n", err)
+	}
+
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
@@ -110,6 +116,45 @@ func reportGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType
 		return
 	}
 	fmt.Fprintln(w, "Repositories with no .entire settings file keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
+}
+
+// recordGlobalTelemetryChoice asks the telemetry question `entire enable`
+// asks, once, and saves the answer to the user settings file's preferences so
+// it applies in every repository. An answer already there is never asked
+// again; --yes or no terminal asks nothing and saves nothing.
+func recordGlobalTelemetryChoice(cmd *cobra.Command, yes bool) error {
+	ctx := cmd.Context()
+	w := cmd.OutOrStdout()
+	if settings.UserPreferenceSet(ctx, settings.UserPreferenceTelemetry) {
+		return nil
+	}
+	if yes || !interactive.CanPromptInteractively() {
+		fmt.Fprintf(w, "Telemetry was not asked about; set preferences.%s in %s to choose for every repo.\n",
+			settings.UserPreferenceTelemetry, usersettings.Path())
+		return nil
+	}
+	var choice EntireSettings
+	if err := promptGlobalTelemetry(&choice); err != nil {
+		return fmt.Errorf("telemetry consent: %w", err)
+	}
+	path, _, err := settings.SetUserPreference(ctx, settings.UserPreferenceTelemetry, choice.Telemetry, true)
+	if err != nil {
+		return err //nolint:wrapcheck // usersettings names the file and the reason
+	}
+	printUserPreferenceSaved(w, path)
+	return nil
+}
+
+// promptGlobalTelemetry is `entire enable`'s telemetry question; a variable
+// so tests can answer it.
+var promptGlobalTelemetry = func(choice *EntireSettings) error {
+	return promptTelemetryConsent(choice, true)
+}
+
+// printUserPreferenceSaved says where a choice saved to the user preferences
+// went and that it is machine-wide.
+func printUserPreferenceSaved(w io.Writer, path string) {
+	fmt.Fprintf(w, "Saved to %s; applies to every repo. Change it in that file.\n", path)
 }
 
 // userHookInstallResult is one agent's EnsureUserHooks outcome.
@@ -291,7 +336,7 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 	if err != nil {
 		return false, nil //nolint:nilerr // the regular enable path reports a settings error
 	}
-	onlyByGlobal := s.EnabledOnlyByGlobal()
+	onlyByGlobal := s.UnclaimedByDeveloper()
 	// A local file that turned this worktree off outranks a repos entry; the
 	// regular path rewrites it.
 	off := includeDisabled && !s.Enabled && !scopeExplicitlyDisabled(ctx, false)

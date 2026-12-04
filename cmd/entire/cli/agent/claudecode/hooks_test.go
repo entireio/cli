@@ -862,7 +862,7 @@ func TestInstallHooks_KeepsUserHooksEntireCannotModel(t *testing.T) {
 			t.Parallel()
 			rawHooks := map[string]json.RawMessage{"Stop": json.RawMessage(`[` + tt.matcher + `]`)}
 
-			installHookEntries(rawHooks, false)
+			installHookEntries(rawHooks, false, projectHookCommandPrefix)
 
 			var stop []map[string]any
 			require.NoError(t, json.Unmarshal(rawHooks["Stop"], &stop))
