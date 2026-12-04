@@ -499,6 +499,9 @@ does. From then on, Entire records those agents' sessions in every git
 repository you work in, not only the ones you ran `entire enable` in. Recorded
 sessions and checkpoints may leave the machine as your settings allow: today
 with your git pushes, later possibly without a commit.
+A session start in any such repository also asks the Entire API, in the
+background, whether the repository uses Trails, sending its forge, owner and
+name (the same lookup an enabled repository makes); the answer is cached.
 Codex runs user-level hooks only after you approve them in `/hooks`; `entire
 enable --global`, the Codex session-start notice and `entire doctor` say so.
 Outside any git repository the hooks do nothing.

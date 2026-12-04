@@ -388,6 +388,27 @@ func TestGeneratedUserFile_KeepsASymlinkedDirectory(t *testing.T) {
 	assert.DirExists(t, dotfiles)
 }
 
+// A file that is a symlink into a dotfiles checkout loses only the link on
+// removal; the target in the dotfiles checkout is never deleted.
+func TestGeneratedUserFile_RemoveKeepsASymlinkTarget(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	file := testGeneratedFile(home)
+	ctx := context.Background()
+	_, err := file.Ensure(ctx, nil)
+	require.NoError(t, err)
+	// The user moves the generated file into a dotfiles checkout and links it.
+	target := filepath.Join(t.TempDir(), "dotfile")
+	require.NoError(t, os.Rename(file.Path, target))
+	require.NoError(t, os.Symlink(target, file.Path))
+	removed, err := file.Remove(ctx)
+	require.NoError(t, err)
+	assert.True(t, removed)
+	_, err = os.Lstat(file.Path)
+	require.ErrorIs(t, err, fs.ErrNotExist, "the link was kept")
+	assert.FileExists(t, target, "the dotfiles target was deleted")
+}
+
 // testState keeps Entire's user-level state in dir instead of the Entire
 // user config directory.
 func testState(dir string) userHookState {

@@ -68,6 +68,32 @@ func TestEnsureUserHooks_InstallsScopedCommandsIdempotently(t *testing.T) {
 	assert.Contains(t, report.Notes[0], "/hooks")
 }
 
+// On Windows, an installed file keeps its command form: a later sh probe that
+// fails (or is slow) neither runs nor rewrites the hooks, which would make
+// Codex ask for approval again.
+func TestEnsureUserHooks_KeepsInstalledFormWhenProbeFlips(t *testing.T) {
+	home := userCodexHome(t)
+	probes := 0
+	works := true
+	withCodexHookEnvironmentFunc(t, "windows", func(context.Context, string) bool {
+		probes++
+		return works
+	})
+	ag := &CodexAgent{}
+	_, err := ag.EnsureUserHooks(context.Background(), nil)
+	require.NoError(t, err)
+	before := readUserHooksJSON(t, home)
+	probed := probes
+	require.Positive(t, probed)
+
+	works = false
+	install, err := ag.EnsureUserHooks(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Zero(t, install.Changed)
+	assert.Equal(t, before, readUserHooksJSON(t, home))
+	assert.Equal(t, probed, probes, "the probe ran again for an installed file")
+}
+
 // Removal takes out exactly Entire's hooks and keeps the user's own.
 func TestRemoveUserHooks_KeepsTheUsersHooks(t *testing.T) {
 	home := userCodexHome(t)
