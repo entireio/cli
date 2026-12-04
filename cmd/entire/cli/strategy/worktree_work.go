@@ -26,7 +26,7 @@ import (
 // (dropped once empty). Call leave before the state is saved.
 func enterWorktreeView(ctx context.Context, state *SessionState, root string) (leave func(), ok bool) {
 	if root == "" || state.WorktreePath == "" || len(state.OtherWorktrees) == 0 ||
-		isSessionHomeWorktree(root, state) || sameDir(root, state.WorktreePath) {
+		isSessionHomeWorktree(root, state) || paths.SameDir(root, state.WorktreePath) {
 		return nil, false
 	}
 	worktreeID, err := paths.GetWorktreeID(root)
@@ -82,7 +82,7 @@ func enterWorktreeView(ctx context.Context, state *SessionState, root string) (l
 // hasWorktreeEntry reports whether state recorded edits in the worktree at
 // root other than its home, while root is the worktree they were made in.
 func hasWorktreeEntry(ctx context.Context, state *SessionState, root string) bool {
-	if len(state.OtherWorktrees) == 0 || state.WorktreePath == "" || isSessionHomeWorktree(root, state) || sameDir(root, state.WorktreePath) {
+	if len(state.OtherWorktrees) == 0 || state.WorktreePath == "" || isSessionHomeWorktree(root, state) || paths.SameDir(root, state.WorktreePath) {
 		return false
 	}
 	worktreeID, err := paths.GetWorktreeID(root)
@@ -111,7 +111,7 @@ func overlapsFiles(files []string, set map[string]struct{}) bool {
 // a worktree re-added at its home path (reconcileWorktreePathForResumedTurn).
 // A home moved mid-turn, after turn start, is homeMovedTo's case.
 func homedAt(state *SessionState, root string) bool {
-	return state.WorktreePath == "" || isSessionHomeWorktree(root, state) || sameDir(root, state.WorktreePath)
+	return state.WorktreePath == "" || isSessionHomeWorktree(root, state) || paths.SameDir(root, state.WorktreePath)
 }
 
 // homeMovedTo reports whether root is state's linked home moved there
