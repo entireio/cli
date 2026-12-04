@@ -307,21 +307,36 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		// Redact the session transcript once and reuse it for every turn's
 		// checkpoint (each turn stores the full session transcript with its own
 		// CheckpointTranscriptStart). Redacting per turn would be O(turns).
-		// Computed lazily so a fully-skipped or dry-run file pays nothing.
+		// Only when a turn will be written, so a fully-skipped or dry-run file
+		// pays nothing, and before the session's state lock is taken, so the
+		// lock is held for the checkpoint writes alone.
 		var red redact.RedactedBytes
-		redacted := false
+		if !opts.DryRun && anyTurnToWrite(sf.SessionID, turns, stores.PrimaryIsRefs(), existing) {
+			// Sanitize before redacting, like every other path that stores a
+			// transcript. Import reads raw third-party rollouts, so for Codex
+			// sessions this is where the encrypted payloads would otherwise be
+			// handed to the redaction layers — which then scan megabytes of
+			// base64 ciphertext only for the store to discard it.
+			r, rerr := redact.JSONLBytes(cp.DropImagesIfEnabled(ctx, cp.SanitizeTranscriptForAgentType(imp.AgentType(), full)))
+			if rerr != nil {
+				return res, fmt.Errorf("redact %s transcript: %w", sf.SessionID, rerr)
+			}
+			red = r
+		}
 		// importTurns writes the session's turns and builds its checkpoint
 		// list: what history already lists (an earlier import, and checkpoints
 		// added since, by attach for example), then every turn's checkpoint in
 		// order, skipped ones included. A turn already listed keeps its place;
-		// a new one follows the list's last entry.
+		// a new one follows the list's last entry. processed counts the turns
+		// done, so a failed turn and those after it stay out of the list.
+		processed := 0
 		importTurns := func(history *session.State) error {
 			for turnIndex, turn := range turns {
 				// Ctrl-C must stop the import, and per turn rather than per session:
 				// one session can carry hundreds of turns, each a checkpoint write.
 				// The store guards its create path too, but only this stops the
-				// per-turn work leading up to it (reading, splitting, redacting),
-				// and it is the only brake at all under DryRun, which never writes.
+				// per-turn work leading up to it, and it is the only brake at all
+				// under DryRun, which never writes.
 				if err := ctx.Err(); err != nil {
 					return err //nolint:wrapcheck // propagate context cancellation
 				}
@@ -330,41 +345,28 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 					return cidErr
 				}
 				previous := history.PreviousCheckpointIDFor(cid)
-				history.RecordCheckpointID(cid)
-				if exists {
+				switch {
+				case exists:
 					res.TurnsSkipped++
 					opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
-					continue
-				}
-				if opts.DryRun {
+				case opts.DryRun:
 					res.TurnsImported++ // counts what would import
 					opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
-					continue
-				}
-				if !redacted {
-					// Sanitize before redacting, like every other path that stores a
-					// transcript. Import reads raw third-party rollouts, so for Codex
-					// sessions this is where the encrypted payloads would otherwise be
-					// handed to the redaction layers — which then scan megabytes of
-					// base64 ciphertext only for the store to discard it.
-					r, rerr := redact.JSONLBytes(cp.DropImagesIfEnabled(ctx, cp.SanitizeTranscriptForAgentType(imp.AgentType(), full)))
-					if rerr != nil {
-						return fmt.Errorf("redact %s transcript: %w", sf.SessionID, rerr)
+				default:
+					anchor, fromCandidate := anchorResolver.resolve(ctx, turn.CommitSHAs)
+					if len(turn.CommitSHAs) > 0 && !fromCandidate {
+						logging.Debug(ctx, "import: turn anchor fell back",
+							"sessionID", sf.SessionID, "turnUUID", turn.UUID, "candidates", len(turn.CommitSHAs))
 					}
-					red = r
-					redacted = true
+					if err := writeTurn(ctx, stores, imp, cid, previous, sf, red, turn, anchor, authorName, authorEmail); err != nil {
+						return err
+					}
+					existing[cid.String()] = true
+					res.TurnsImported++
+					opts.Progress.turnWritten(sessionIndex, turnIndex, len(turns))
 				}
-				anchor, fromCandidate := anchorResolver.resolve(ctx, turn.CommitSHAs)
-				if len(turn.CommitSHAs) > 0 && !fromCandidate {
-					logging.Debug(ctx, "import: turn anchor fell back",
-						"sessionID", sf.SessionID, "turnUUID", turn.UUID, "candidates", len(turn.CommitSHAs))
-				}
-				if err := writeTurn(ctx, stores, imp, cid, previous, sf, red, turn, anchor, authorName, authorEmail); err != nil {
-					return err
-				}
-				existing[cid.String()] = true
-				res.TurnsImported++
-				opts.Progress.turnWritten(sessionIndex, turnIndex, len(turns))
+				history.RecordCheckpointID(cid)
+				processed++
 			}
 			return nil
 		}
@@ -377,19 +379,16 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 			}
 			continue
 		}
-		// Under the session's state lock, so a checkpoint another process
-		// records meanwhile (attach, a commit's condensation) cannot fall
-		// between a turn's predecessor and its place in the list, or be
-		// dropped when the merged list is saved.
-		if err := withSessionStateLock(ctx, opts.RepoRoot, sf.SessionID, func() error {
+		importSession := func() error {
 			history := session.State{CheckpointIDs: existingCheckpointHistory(ctx, opts.RepoRoot, sf.SessionID)}
-			if err := importTurns(&history); err != nil {
-				return err
-			}
-			// Track A: surface this session in `entire session list`.
-			// Best-effort — the read-only checkpoints above are the primary
-			// artifact, so a state-write failure must not abort the import.
-			if serr := writeSessionState(ctx, imp, sf, turns, history.CheckpointIDs, opts.RepoRoot); serr != nil {
+			importErr := importTurns(&history)
+			// Track A: surface this session in `entire session list`, also when
+			// a turn failed: the turns written before it are the session's
+			// checkpoints, and its list must name them. Best-effort — the
+			// read-only checkpoints are the primary artifact, so a state-write
+			// failure must not abort the import. Not canceled with ctx: a
+			// Ctrl-C stops the turns, not the record of those written.
+			if serr := writeSessionState(context.WithoutCancel(ctx), imp, sf, turns[:processed], history.CheckpointIDs, opts.RepoRoot); serr != nil {
 				// Warn, not Debug: the user-visible symptom is an imported
 				// session missing from `entire sessions list` after a
 				// successful-looking import. Not aborting is correct (the
@@ -397,12 +396,40 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 				logging.Warn(ctx, "import: failed to write imported session state; session will not appear in 'entire sessions list'",
 					"sessionID", sf.SessionID, "error", serr.Error())
 			}
-			return nil
-		}); err != nil {
+			return importErr
+		}
+		// Under the session's state lock, so a checkpoint another process
+		// records meanwhile (attach, a commit's condensation) cannot fall
+		// between a turn's predecessor and its place in the list, or be
+		// dropped when the merged list is saved. A lock that cannot be taken
+		// costs that guarantee, not the import.
+		locked := false
+		err := withSessionStateLock(ctx, opts.RepoRoot, sf.SessionID, func() error {
+			locked = true
+			return importSession()
+		})
+		if err != nil && !locked {
+			logging.Warn(ctx, "import: could not take the session state lock; importing without it",
+				"sessionID", sf.SessionID, "error", err.Error())
+			err = importSession()
+		}
+		if err != nil {
 			return res, err
 		}
 	}
 	return res, nil
+}
+
+// anyTurnToWrite reports whether import would write one of turns: one whose
+// checkpoint does not exist yet. A turn whose ID cannot be derived counts, so
+// the import loop reports the error.
+func anyTurnToWrite(sessionID string, turns []Turn, ulids bool, existing map[string]bool) bool {
+	for _, turn := range turns {
+		if _, exists, err := turnCheckpointID(sessionID, turn, ulids, existing); err != nil || !exists {
+			return true
+		}
+	}
+	return false
 }
 
 // withSessionStateLock runs fn holding the session's state lock in the

@@ -384,3 +384,74 @@ func TestRun_RecordsCheckpointHistory(t *testing.T) {
 		t.Errorf("added turn's previous checkpoint = %v, want %s", prev, attached)
 	}
 }
+
+// importFixture is a repo with one commit and a transcript file for Run.
+func importFixture(t *testing.T) (dir, transcript string, repo *git.Repository) {
+	t.Helper()
+	dir = importRepo(t)
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	transcript = filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	return dir, transcript, repo
+}
+
+// An import stopped after some turns were written still lists those turns in
+// the session's state, and not the ones it never wrote.
+func TestRun_StoppedImportListsTheTurnsItWrote(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const sid = "claude-stopped-session"
+	base := time.Now().Add(-time.Hour)
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{
+			{UUID: "a", Prompt: "one", CreatedAt: base},
+			{UUID: "b", Prompt: "two", CreatedAt: base.Add(time.Minute)},
+		},
+	}
+	stopAfterFirst := &Progress{TurnWritten: func(int, int, int) { cancel() }}
+	if _, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now(), Progress: stopAfterFirst}); err == nil {
+		t.Fatal("Run: want the cancellation error")
+	}
+
+	st := loadState(t, sid)
+	if st == nil {
+		t.Fatal("the stopped import wrote no session state")
+	}
+	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a")}; !slices.Equal(st.CheckpointIDs, want) {
+		t.Errorf("state lists %v, want only the written turn %v", st.CheckpointIDs, want)
+	}
+}
+
+// A session state lock that cannot be taken costs import its guarantee
+// against concurrent writers, not the import itself.
+func TestRun_ImportsWithoutTheLockWhenItCannotBeTaken(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx := context.Background()
+	// A file where the lock directory belongs: no lock can be created.
+	testutil.WriteFile(t, dir, filepath.Join(".git", strategy.SessionLockDirName), "not a directory")
+	const sid = "claude-no-lock-session"
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "hello", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.TurnsImported != 1 {
+		t.Errorf("imported %d turns, want 1", res.TurnsImported)
+	}
+	if st := loadState(t, sid); st == nil || len(st.CheckpointIDs) != 1 {
+		t.Errorf("state = %+v, want the imported session listing its turn", st)
+	}
+}

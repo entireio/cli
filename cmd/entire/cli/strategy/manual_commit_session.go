@@ -931,6 +931,11 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			incomplete := false
 			state.SubagentInventoryComplete = &incomplete
 			state.SubagentTokensBaselineComplete = &incomplete
+		} else if existing != nil {
+			// The fresh state replaces this one (an imported session now
+			// resumed, say), but the checkpoints the session already has stay
+			// its history, so its next checkpoint follows them.
+			state.CheckpointIDs = existing.CheckpointIDs
 		}
 		remember := updateSessionAgentHome(ctx, state)
 		return remember, s.saveSessionState(ctx, state)

@@ -129,6 +129,33 @@ func TestCheckpointHistory_SurvivesTurnsAndCarryForward(t *testing.T) {
 	requirePrevious(t, sessionMetadataFor(t, repo, cp3, sessionID), cp2)
 }
 
+// A state without a base commit (an imported session, or a remnant) is
+// replaced when the session starts a turn here; the replacement keeps the
+// checkpoints the session already has, so its next one follows them.
+func TestCheckpointHistory_TurnStartOnBaseLessStateKeepsTheList(t *testing.T) {
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+	ctx := context.Background()
+	s := &ManualCommitStrategy{}
+	const sessionID = "2026-12-04-imported-then-resumed"
+	imported := []id.CheckpointID{id.MustCheckpointID("0a0a0a0a0a0a"), id.MustCheckpointID("0b0b0b0b0b0b")}
+	require.NoError(t, s.saveSessionState(ctx, &SessionState{
+		SessionID:     sessionID,
+		Kind:          session.KindImported,
+		Phase:         session.PhaseEnded,
+		AgentType:     agent.AgentTypeClaudeCode,
+		StartedAt:     time.Now().Add(-time.Hour),
+		CheckpointIDs: imported,
+	}))
+
+	_, err := s.InitializeSession(ctx, sessionID, agent.AgentTypeClaudeCode, "", "resumed prompt", "")
+	require.NoError(t, err)
+	state, err := s.loadSessionState(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotEmpty(t, state.BaseCommit, "premise: turn start replaced the base-less state")
+	require.Equal(t, imported, state.CheckpointIDs)
+}
+
 // TestCheckpointHistory_RewriteKeepsPositionAndStoredPrevious condenses into
 // a checkpoint the session already holds, after a later one (an amend
 // restoring an old trailer, a rewrite, a retry): the ID keeps its first
