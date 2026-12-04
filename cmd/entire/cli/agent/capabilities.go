@@ -28,6 +28,7 @@ type CapabilityDeclarer interface {
 //   - ChildSessionSubagents
 //   - ContextInjector
 //   - EffectiveHookDiagnostics
+//   - EventHookSuperseder
 //   - HomeLayoutProvider
 //   - HomeScopedInventoryExtractor
 //   - HookConfigLocator
