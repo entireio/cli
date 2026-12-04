@@ -1548,7 +1548,10 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	opts.applyStrategyOptions(settings)
 
-	backend := resolveFirstRunCheckpointBackend(opts, checkpointBackendFirstRun(ctx, firstRun))
+	backend := opts.CheckpointBackend
+	if backend == "" {
+		backend = enableCheckpointBackend(ctx, firstRun)
+	}
 	if err := applyCheckpointBackendFlag(settings, backend); err != nil {
 		return err
 	}
@@ -1672,44 +1675,35 @@ func printEnabledStatus(ctx context.Context, w io.Writer, opts EnableOptions) er
 	return nil
 }
 
-// resolveFirstRunCheckpointBackend decides the checkpoint storage backend
-// the setup flow writes. An explicit --checkpoint-backend always wins;
-// otherwise a first run takes the git-refs default silently (branch remains
-// selectable via --checkpoint-backend branch). The choice is written
-// explicitly into the new settings file, and the config-less runtime
-// fallback stays git-branch so existing repos are untouched. The default is
-// empty — write nothing — while ENTIRE_CHECKPOINTS_PRIMARY is active
-// (firstRunCheckpointBackendDefault returns ""): the env fully replaces
-// settings, so persisting a default would only write diverging config.
-func resolveFirstRunCheckpointBackend(opts EnableOptions, firstRun bool) string {
-	if opts.CheckpointBackend != "" {
-		return opts.CheckpointBackend
-	}
+// enableCheckpointBackend is the backend enable writes when no
+// --checkpoint-backend is given: the git-refs default on a first run, and,
+// in a repository with no settings file of its own (global enable makes
+// IsSetUpAny true everywhere), the backend already in effect from the user
+// preference or the clone's automatic decision. Creating the settings file
+// would otherwise drop those layers and leave the repository on the
+// git-branch fallback. Empty writes nothing.
+func enableCheckpointBackend(ctx context.Context, firstRun bool) string {
 	if firstRun {
 		return firstRunCheckpointBackendDefault()
 	}
-	return ""
-}
-
-// checkpointBackendFirstRun reports whether enable should write the first-run
-// checkpoint backend. Under global enable IsSetUpAny is true in every
-// repository, so firstRun alone would leave a repository explicitly enabled
-// with no settings file of its own on the git-branch fallback. Such a
-// repository counts as first run unless its clone already has the legacy
-// branch (or that cannot be checked), which the fallback keeps using.
-func checkpointBackendFirstRun(ctx context.Context, firstRun bool) bool {
-	if firstRun {
-		return true
-	}
 	if settings.IsSetUp(ctx) || settings.IsSetUpLocal(ctx) {
-		return false
+		return ""
 	}
-	root, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		return false
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	if err != nil || cfg == nil {
+		return ""
 	}
-	hasV1, err := settings.LocalV1BranchExists(ctx, root)
-	return err == nil && !hasV1
+	switch source {
+	case settings.CheckpointsSourceUser, settings.CheckpointsSourceAuto,
+		settings.CheckpointsSourceAutoV1Branch, settings.CheckpointsSourceAutoUndecided:
+		return cfg.Primary.Type
+	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
+		settings.CheckpointsSourceAutoUnresolved, settings.CheckpointsSourceDefault:
+		// env replaces settings, a file's block already decides, and an
+		// unresolved lookup decides again later.
+		return ""
+	}
+	return ""
 }
 
 // firstRunCheckpointBackendDefault is the backend written on first-time
@@ -2426,11 +2420,10 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	opts.applyStrategyOptions(targetSettings)
 
-	// Checkpoint storage backend: an explicit --checkpoint-backend wins; first
-	// runs otherwise get the git-refs backend written explicitly, matching the
-	// interactive setup path (runEnableInteractive).
-	if opts.CheckpointBackend == "" && firstRun {
-		opts.CheckpointBackend = firstRunCheckpointBackendDefault()
+	// Checkpoint storage backend: an explicit --checkpoint-backend wins;
+	// otherwise the same choice as the interactive path (runEnableInteractive).
+	if opts.CheckpointBackend == "" {
+		opts.CheckpointBackend = enableCheckpointBackend(ctx, firstRun)
 	}
 	if err := applyCheckpointBackendFlag(targetSettings, opts.CheckpointBackend); err != nil {
 		return err

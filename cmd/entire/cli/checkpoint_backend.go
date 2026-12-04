@@ -27,7 +27,7 @@ const (
 //
 // It names refs as the default rather than merely "recommended", because that is
 // what a first-time `entire enable` writes, with no prompt (see
-// resolveFirstRunCheckpointBackend). branch is labelled legacy: it is an explicit
+// enableCheckpointBackend). branch is labelled legacy: it is an explicit
 // escape hatch for interoperating with older clients, not a co-equal choice.
 const checkpointBackendFlagUsage = "Checkpoint storage backend: " +
 	checkpointBackendRefsAlias + " (default; one git ref per checkpoint) or " +
