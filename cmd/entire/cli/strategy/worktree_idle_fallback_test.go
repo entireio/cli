@@ -152,6 +152,42 @@ func TestCommitLinking_FallbackKeepsTheOwnerOfAnExistingTarget(t *testing.T) {
 	assert.Empty(t, sessions, "with no existing target, the idle owner is a new link and is dropped")
 }
 
+// The same owner, with a recent session in a third worktree: the candidates
+// span two worktrees, so the fallback judges them by recency before the idle
+// check runs. The owner of the existing target counts as recent there and,
+// with the recent session in another worktree, decides: post-commit condenses
+// the amend's work into the checkpoint its trailer names rather than linking
+// the other worktree's session or declining. Without an existing target, the
+// recent session is linked as before.
+func TestCommitLinking_OwnerOfAnExistingTargetDecidesAcrossWorktrees(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	ctx := context.Background()
+	s := &ManualCommitStrategy{}
+	dayAgo := time.Now().Add(-24 * time.Hour)
+	recent := time.Now().Add(-time.Minute)
+	target := id.MustCheckpointID("a1b2c3d4e5f6")
+	saveSiblingSession(t, s, mainDir, "owner", session.PhaseIdle, &dayAgo)
+	owner, err := s.loadSessionState(ctx, "owner")
+	require.NoError(t, err)
+	owner.LastCheckpointID = target
+	require.NoError(t, s.saveSessionState(ctx, owner))
+	otherDir := filepath.Join(filepath.Dir(linkedDir), "other")
+	createSessionMatchWorktree(t, mainDir, otherDir, "other")
+	t.Cleanup(func() { removeSessionMatchWorktree(mainDir, otherDir) })
+	saveSiblingSession(t, s, otherDir, "recent", session.PhaseIdle, &recent)
+
+	t.Chdir(linkedDir)
+	clearSessionMatchCaches()
+	sessions, err := s.findSessionsForCommitLinking(withPreexistingTarget(ctx, target), linkedDir)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"owner"}, linkedSessionIDs(sessions))
+
+	clearSessionMatchCaches()
+	sessions, err = s.findSessionsForCommitLinking(ctx, linkedDir)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"recent"}, linkedSessionIDs(sessions), "with no existing target, the recent session is linked")
+}
+
 // The `checkpoint list --pending` preview lists the sessions a commit here
 // would link: from a worktree with no session of its own, a sibling session
 // idle beyond the window has pending work but is left out, as commit linking
@@ -278,6 +314,69 @@ func TestCommitHooks_AmendFromSiblingKeepsTheIdleOwner(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, summary)
 			assert.Contains(t, summary.FilesTouched, "more.txt", "the idle owner's new work reaches the existing checkpoint")
+		})
+	}
+}
+
+// A commit from a worktree with no session of its own, with sessions homed in
+// two other worktrees, so the fallback judges the candidates by recency.
+// Prepare links the one recent session and stamps the trailer. The commit can
+// then wait on the TTY prompt or the message editor: by post-commit that
+// session has aged past recentSessionWindow, or the other worktree's session
+// has interacted since. Judged afresh, no session is recent, or two
+// worktrees' sessions are, so the fallback declines and the trailer names a
+// checkpoint that is never written. The session prepare linked counts as
+// recent, and decides when the recent ones span both worktrees.
+func TestCommitHooks_LinkedSiblingSessionCondensesAfterALongWaitAcrossWorktrees(t *testing.T) {
+	now := time.Now()
+	recent := now.Add(-recentSessionWindow + time.Minute)
+	justPast := now.Add(-recentSessionWindow - time.Minute)
+	dayAgo := now.Add(-24 * time.Hour)
+	for _, tt := range []struct {
+		name        string
+		otherAtPost *time.Time
+	}{
+		{name: "aged past the window", otherAtPost: &dayAgo},
+		{name: "the other worktree's session interacted since", otherAtPost: &now},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			homeDir, err := filepath.EvalSymlinks(setupGitRepo(t))
+			require.NoError(t, err, "the recorded home must match git's worktree list")
+			t.Chdir(homeDir)
+			s := NewManualCommitStrategy()
+			setupSessionWithCheckpointAndFile(t, s, homeDir, "sess-sibling", "notes.txt")
+			setLastInteraction := func(id string, last *time.Time) {
+				t.Helper()
+				state, err := s.loadSessionState(ctx, id)
+				require.NoError(t, err)
+				state.Phase = session.PhaseIdle
+				state.LastInteractionTime = last
+				require.NoError(t, s.saveSessionState(ctx, state))
+			}
+			setLastInteraction("sess-sibling", &recent)
+			otherDir := addSiblingWorktree(t, homeDir, "other-wt")
+			saveSiblingSession(t, s, otherDir, "sess-other", session.PhaseIdle, &dayAgo)
+
+			commitDir := addSiblingWorktree(t, homeDir, "commit-wt")
+			t.Chdir(commitDir)
+			testutil.WriteFile(t, commitDir, "notes.txt", "agent content for notes.txt")
+			testutil.GitAdd(t, commitDir, "notes.txt")
+			msg := prepareMessage(t, "add notes\n")
+			cps := checkpointIDs(msg)
+			require.Len(t, cps, 1, "prepare links the one recent session: %q", msg)
+
+			setLastInteraction("sess-sibling", &justPast)
+			setLastInteraction("sess-other", tt.otherAtPost)
+			testutil.GitCommit(t, commitDir, msg)
+			require.NoError(t, NewManualCommitStrategy().PostCommit(ctx))
+
+			state, err := s.loadSessionState(ctx, "sess-sibling")
+			require.NoError(t, err)
+			assert.Equal(t, cps[0], state.LastCheckpointID.String(), "post-commit condenses the session prepare linked")
+			other, err := s.loadSessionState(ctx, "sess-other")
+			require.NoError(t, err)
+			assert.True(t, other.LastCheckpointID.IsEmpty(), "the session prepare did not link is not condensed")
 		})
 	}
 }
