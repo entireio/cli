@@ -41,6 +41,10 @@ func NewAntigravityAgent() agent.Agent {
 
 func (a *AntigravityAgent) Name() types.AgentName { return agent.AgentNameAntigravity }
 func (a *AntigravityAgent) Type() types.AgentType { return agent.AgentTypeAntigravity }
+
+// OwnerHostsUserTerminals: the Antigravity IDE app owns its sessions and also
+// hosts the user's integrated terminals.
+func (a *AntigravityAgent) OwnerHostsUserTerminals() bool { return true }
 func (a *AntigravityAgent) Description() string {
 	return "Antigravity CLI - Google's agentic coding CLI (Gemini CLI successor)"
 }

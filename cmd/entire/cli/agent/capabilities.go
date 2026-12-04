@@ -33,6 +33,7 @@ type CapabilityDeclarer interface {
 //   - HookConfigLocator
 //   - HookFreshness
 //   - HookTimeoutRepairer
+//   - IDEHostedAgent
 //   - InventoryAwareExtractor
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
