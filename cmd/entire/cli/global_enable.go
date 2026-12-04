@@ -66,8 +66,10 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
 	}
 
+	// A warning, not a failure: global_enable is already written, and the
+	// hooks below must still be installed.
 	if err := recordGlobalTelemetryChoice(cmd, yes); err != nil {
-		return err
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: telemetry choice not saved: %v\n", err)
 	}
 
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
