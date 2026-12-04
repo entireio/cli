@@ -1287,6 +1287,12 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 		// CHERRY_PICK_HEAD by post-commit, so only the reflog tells.
 		return nil
 	case strings.HasPrefix(latest.msg, "commit"):
+		if len(entries) > 1 && strings.HasPrefix(entries[1].msg, "reset: moving to") &&
+			entries[1].oldHash != entries[1].newHash {
+			// `git reset --soft HEAD~N && git commit` squashes the N replaced
+			// commits, which may hold a human's work, into a plain commit.
+			return nil
+		}
 		return committed
 	default:
 		return nil

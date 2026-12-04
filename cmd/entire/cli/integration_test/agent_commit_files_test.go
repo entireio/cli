@@ -203,16 +203,14 @@ func gitCommitWithHooksAsAgentCLI(t *testing.T, env *TestEnv, message string, so
 	require.NoError(t, os.WriteFile(msgFile, []byte(message), 0o644))
 	prep := env.prepareCommitMsgCmd(false, append([]string{msgFile}, strings.Fields(source)...)...)
 	prep.Env = append(prep.Env, gitNoEditorEnv)
-	if out, err := prep.CombinedOutput(); err != nil {
-		t.Logf("prepare-commit-msg output: %s", out)
-	}
+	out, err := prep.CombinedOutput()
+	require.NoError(t, err, "prepare-commit-msg: %s", out)
 	testutil.RunGit(t, env.RepoDir, append([]string{"commit", "--no-verify", "-F", msgFile}, gitArgs...)...)
 	post := exec.CommandContext(t.Context(), getTestBinary(), "hooks", "git", "post-commit")
 	post.Dir = env.RepoDir
 	post.Env = env.gitHookEnv()
-	if out, err := post.CombinedOutput(); err != nil {
-		t.Logf("post-commit output: %s", out)
-	}
+	out, err = post.CombinedOutput()
+	require.NoError(t, err, "post-commit: %s", out)
 }
 
 // An amend rewrites the same checkpoint, so the files the session's commit
@@ -229,7 +227,7 @@ func TestAgentAmendMidTurn_KeepsEarlierCreditedFiles(t *testing.T) {
 
 	env.WriteFile("amend.js", "amended\n")
 	env.GitAdd("amend.js")
-	gitCommitWithHooksAsAgentCLI(t, env, env.GetCommitMessage(env.GetHeadHash()), "commit HEAD", "--amend")
+	gitCommitWithHooksAsAgentCLI(t, env, env.GetCommitMessage(env.GetHeadHash()), "commit", "--amend")
 
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile, "amend.js")
 }

@@ -94,6 +94,23 @@ func TestWholeCommitCreditFiles_CherryPickAndRevertEarnNothing(t *testing.T) {
 	require.Nil(t, wholeCommitCreditAtHead(t, dir), "a revert undoes another commit's work")
 }
 
+// Not parallel: changes CWD.
+func TestWholeCommitCreditFiles_SoftResetSquashEarnsNothing(t *testing.T) {
+	dir := wholeCommitCreditFixture(t)
+	commitFile(t, dir, "human.txt")
+	commitFile(t, dir, "agent.txt")
+	testutil.RunGit(t, dir, "reset", "-q", "--soft", "HEAD~2")
+	testutil.RunGit(t, dir, "commit", "-q", "-m", "squash")
+	require.Nil(t, wholeCommitCreditAtHead(t, dir), "a soft-reset squash carries the replaced commits' work")
+
+	testutil.WriteFile(t, dir, "unstaged.txt", "u\n")
+	testutil.RunGit(t, dir, "add", "unstaged.txt")
+	testutil.RunGit(t, dir, "reset", "-q")
+	commitFile(t, dir, "after.txt")
+	require.Equal(t, map[string]struct{}{"after.txt": {}}, wholeCommitCreditAtHead(t, dir),
+		"a reset that did not move HEAD is not a squash")
+}
+
 // A cherry-pick that stopped on a conflict and was finished with a plain
 // `git commit` is logged as "commit (cherry-pick)"; git has removed
 // CHERRY_PICK_HEAD by post-commit, so the reflog is the only sign.
