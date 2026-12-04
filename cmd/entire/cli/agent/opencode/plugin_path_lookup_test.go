@@ -53,7 +53,7 @@ func TestPlugin_WindowsStartsShFromPath(t *testing.T) {
 		{"opencode1", "OPENCODE=1", 2},
 		{"opencode2", "OPENCODE=", 4},
 	} {
-		newWorkdir := func(t *testing.T) (dir, empty, both, exeOnly string) {
+		newWorkdir := func(t *testing.T) (dir, empty, both, exeOnly, comOnly string) {
 			t.Helper()
 			dir = t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "entire.ts"), []byte(renderPlugin()), 0o600); err != nil {
@@ -61,12 +61,13 @@ func TestPlugin_WindowsStartsShFromPath(t *testing.T) {
 			}
 			// sh.com and sh.exe in the working directory and in a relative
 			// entry: what a repository could carry.
-			writeFiles(t, dir, "sh.com", "sh.exe")
-			writeFiles(t, filepath.Join(dir, "rel"), "sh.exe")
-			empty, both, exeOnly = t.TempDir(), t.TempDir(), t.TempDir()
-			writeFiles(t, both, "sh.exe", "sh.com")
-			writeFiles(t, exeOnly, "sh.exe")
-			return dir, empty, both, exeOnly
+			testutil.WriteEmptyFiles(t, dir, "sh.com", "sh.exe")
+			testutil.WriteEmptyFiles(t, filepath.Join(dir, "rel"), "sh.exe")
+			empty, both, exeOnly, comOnly = t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			testutil.WriteEmptyFiles(t, both, "sh.exe", "sh.com")
+			testutil.WriteEmptyFiles(t, exeOnly, "sh.exe")
+			testutil.WriteEmptyFiles(t, comOnly, "sh.com")
+			return dir, empty, both, exeOnly, comOnly
 		}
 		run := func(t *testing.T, dir string, cfg testutil.SpawnLookupConfig) []testutil.SpawnCall {
 			t.Helper()
@@ -76,56 +77,60 @@ func TestPlugin_WindowsStartsShFromPath(t *testing.T) {
 
 		t.Run(api.name+"/windows skips empty and relative entries", func(t *testing.T) {
 			t.Parallel()
-			dir, empty, both, exeOnly := newWorkdir(t)
+			dir, empty, both, exeOnly, _ := newWorkdir(t)
 			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Path: []string{"", ".", "rel", empty, both, exeOnly}})
 			// The driver runs Node, which tries .com before .exe within a
 			// directory.
-			assertStarts(t, calls, api.starts, filepath.Join(both, "sh.com"), "1")
+			testutil.AssertSpawns(t, calls, api.starts, filepath.Join(both, "sh.com"), "1")
 		})
 
 		t.Run(api.name+"/windows looks sh up once per process", func(t *testing.T) {
 			t.Parallel()
-			dir, _, both, exeOnly := newWorkdir(t)
+			dir, _, both, exeOnly, _ := newWorkdir(t)
 			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Path: []string{exeOnly}, PathAfterFirst: []string{both}})
-			assertStarts(t, calls, api.starts, filepath.Join(exeOnly, "sh.exe"), "1")
+			testutil.AssertSpawns(t, calls, api.starts, filepath.Join(exeOnly, "sh.exe"), "1")
 		})
 
 		t.Run(api.name+"/windows without sh on PATH starts nothing", func(t *testing.T) {
 			t.Parallel()
-			dir, empty, _, _ := newWorkdir(t)
+			dir, empty, _, _, _ := newWorkdir(t)
 			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Path: []string{"", ".", "rel", empty}})
-			assertStarts(t, calls, 0, "", "")
+			testutil.AssertSpawns(t, calls, 0, "", "")
+		})
+
+		t.Run(api.name+"/windows under node tries .com in each directory", func(t *testing.T) {
+			t.Parallel()
+			dir, _, _, exeOnly, comOnly := newWorkdir(t)
+			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Path: []string{comOnly, exeOnly}})
+			testutil.AssertSpawns(t, calls, api.starts, filepath.Join(comOnly, "sh.com"), "1")
+		})
+
+		t.Run(api.name+"/windows under bun tries .exe before .com", func(t *testing.T) {
+			t.Parallel()
+			dir, _, both, _, _ := newWorkdir(t)
+			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Bun: true, Path: []string{both}})
+			testutil.AssertSpawns(t, calls, api.starts, filepath.Join(both, "sh.exe"), "1")
+		})
+
+		t.Run(api.name+"/windows under bun tries .com only after all of PATH", func(t *testing.T) {
+			t.Parallel()
+			dir, _, _, exeOnly, comOnly := newWorkdir(t)
+			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Bun: true, Path: []string{comOnly, exeOnly}})
+			testutil.AssertSpawns(t, calls, api.starts, filepath.Join(exeOnly, "sh.exe"), "1")
+		})
+
+		t.Run(api.name+"/windows under bun falls back to .com", func(t *testing.T) {
+			t.Parallel()
+			dir, _, _, _, comOnly := newWorkdir(t)
+			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "win32", Bun: true, Path: []string{"", ".", "rel", comOnly}})
+			testutil.AssertSpawns(t, calls, api.starts, filepath.Join(comOnly, "sh.com"), "1")
 		})
 
 		t.Run(api.name+"/other platforms start sh by name", func(t *testing.T) {
 			t.Parallel()
-			dir, _, both, _ := newWorkdir(t)
+			dir, _, both, _, _ := newWorkdir(t)
 			calls := run(t, dir, testutil.SpawnLookupConfig{Platform: "linux", Path: []string{both}})
-			assertStarts(t, calls, api.starts, "sh", "")
+			testutil.AssertSpawns(t, calls, api.starts, "sh", "")
 		})
-	}
-}
-
-func writeFiles(t *testing.T, dir string, names ...string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func assertStarts(t *testing.T, calls []testutil.SpawnCall, n int, file, pathOnly string) {
-	t.Helper()
-	if len(calls) != n {
-		t.Fatalf("recorded %d starts %+v, want %d", len(calls), calls, n)
-	}
-	for _, c := range calls {
-		if c.File != file || c.PathOnly != pathOnly {
-			t.Errorf("started %q with NoDefaultCurrentDirectoryInExePath=%q, want %q with %q", c.File, c.PathOnly, file, pathOnly)
-		}
 	}
 }

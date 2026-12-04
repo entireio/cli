@@ -23,6 +23,9 @@ type SpawnCall struct {
 type SpawnLookupConfig struct {
 	// Platform replaces process.platform before the module under test loads.
 	Platform string `json:"platform"`
+	// Bun sets process.versions.bun, so code that picks Bun's behaviour by
+	// that property takes it although Node runs the driver.
+	Bun bool `json:"bun,omitempty"`
 	// Path replaces PATH, joined with the host's list separator.
 	Path []string `json:"path"`
 	// PathAfterFirst, when non-nil, replaces PATH again after the first
@@ -72,6 +75,7 @@ cp.spawn = (file, _args, opts) => { recordSpawn(file, opts); return fakeChild() 
 cp.spawnSync = (file, _args, opts) => { recordSpawn(file, opts); return { status: 0, stdout: "", stderr: "" } }
 syncBuiltinESMExports()
 Object.defineProperty(process, "platform", { value: spawnCfg.platform })
+if (spawnCfg.bun) Object.defineProperty(process.versions, "bun", { value: "1.0.0", configurable: true })
 process.env.PATH = spawnCfg.path.join(nodePath.delimiter)
 process.on("exit", () => { process.stdout.write("\nSPAWNS:" + JSON.stringify(spawnCalls) + "\n") })
 `
@@ -80,8 +84,8 @@ process.on("exit", () => { process.stdout.write("\nSPAWNS:" + JSON.stringify(spa
 // preamble that fakes the platform and PATH from cfg and records every program
 // the body starts through node:child_process instead of starting it. args
 // follow the driver path on Node's command line and env is appended to the
-// test's environment, minus NoDefaultCurrentDirectoryInExePath. It skips the test when node is not installed and fails
-// it when the driver exits non-zero.
+// test's environment, minus NoDefaultCurrentDirectoryInExePath. It skips the
+// test when node is not installed and fails it when the driver exits non-zero.
 func RunNodeRecordingSpawns(t *testing.T, dir, driverBody string, cfg SpawnLookupConfig, env []string, args ...string) []SpawnCall {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
@@ -122,6 +126,34 @@ func RunNodeRecordingSpawns(t *testing.T, dir, driverBody string, cfg SpawnLooku
 		t.Fatalf("bad recorded starts in %q: %v", out, err)
 	}
 	return calls
+}
+
+// WriteEmptyFiles creates dir and an empty, executable file in it under each
+// of names, for lookup tests that only need the names to exist.
+func WriteEmptyFiles(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o700); err != nil { //nolint:gosec // stands in for an executable
+			t.Fatal(err)
+		}
+	}
+}
+
+// AssertSpawns fails the test unless calls holds exactly n starts, each of
+// file with NoDefaultCurrentDirectoryInExePath set to pathOnly.
+func AssertSpawns(t *testing.T, calls []SpawnCall, n int, file, pathOnly string) {
+	t.Helper()
+	if len(calls) != n {
+		t.Fatalf("recorded %d starts %+v, want %d", len(calls), calls, n)
+	}
+	for _, c := range calls {
+		if c.File != file || c.PathOnly != pathOnly {
+			t.Errorf("started %q with NoDefaultCurrentDirectoryInExePath=%q, want %q with %q", c.File, c.PathOnly, file, pathOnly)
+		}
+	}
 }
 
 // RecordingEntireScript is an `entire` stand-in for RunNodeWithHookLog: it
