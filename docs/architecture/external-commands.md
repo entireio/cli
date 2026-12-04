@@ -221,7 +221,7 @@ Variables forwarded by default fall into a few categories:
 - **Proxies** — `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lowercase variants)
 - **SSH agent** — `SSH_AUTH_SOCK`, `SSH_CONNECTION`
 - **Windows essentials** — `SYSTEMROOT`, `WINDIR`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `USERPROFILE`, `USERNAME`, `HOMEDRIVE`, `HOMEPATH`, `COMSPEC`, `PATHEXT`
-- **Coding agents' markers** — `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `OPENCODE`, `OPENCODE_SESSION_ID`, `PI_CODING_AGENT`: which agent's shell tool runs the command, and its session, so `entire stream <agent>` run by an agent streams that agent's session instead of launching a new one. Exact names, never the agents' prefixes, which also hold tokens (`CLAUDE_CODE_OAUTH_TOKEN`)
+- **Coding agents' markers** — `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `OPENCODE`, `OPENCODE_SESSION_ID`, `PI_CODING_AGENT`: which agent's shell tool runs the command, and its session, so `entire stream <agent>` run by an agent streams that agent's session instead of launching a new one; and the session IDs the CLI itself keys on (`agent.CallerSessionEnvVars()`: `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION_ID`, `COPILOT_AGENT_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `PI_SESSION_ID`). Exact names, never the agents' prefixes, which also hold tokens (`CLAUDE_CODE_OAUTH_TOKEN`)
 - **Namespace prefixes** — anything starting with `ENTIRE_`, `LC_`, or `XDG_`
 
 The full list lives in `pluginEnvAllowed` and `pluginEnvPrefixes` in `cmd/entire/cli/plugin_env.go`.
