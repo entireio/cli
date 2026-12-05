@@ -25,6 +25,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 )
 
@@ -65,16 +66,6 @@ func sessionLockDeadlineFromContext(ctx context.Context) (time.Time, bool) {
 
 // Session state management functions shared across all strategies.
 // SessionState is stored in .git/entire-sessions/{session_id}.json
-
-// getSessionStateDir returns the path to the session state directory.
-// This is stored in the git common dir so it's shared across all worktrees.
-func getSessionStateDir(ctx context.Context) (string, error) {
-	commonDir, err := GetGitCommonDir(ctx)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(commonDir, session.SessionStateDirName), nil
-}
 
 // openSessionStateRoot creates the session state directory if needed and returns
 // an os.Root scoped to it. Hint/marker files are named from the (already
@@ -191,6 +182,12 @@ func FindMostRecentSessionInCurrentWorktree(ctx context.Context) string {
 	return mostRecentSessionID(sessionStatesForCurrentWorktree(ctx, states))
 }
 
+// sessionStatesForCurrentWorktree returns the sessions recorded as homed in
+// the current worktree, by path alone: it names a session rather than acting
+// on one, so it doesn't consult home markers (homeAt). A session whose home
+// was moved shows here once its next turn starts and follows the move, and
+// one whose home was removed and re-added at the same path still shows here
+// until its agent resumes in it or it ages out.
 func sessionStatesForCurrentWorktree(ctx context.Context, states []*SessionState) []*SessionState {
 	worktreePath, err := paths.WorktreeRoot(ctx)
 	if err != nil || worktreePath == "" {
@@ -278,15 +275,12 @@ func TransitionAndLog(goCtx context.Context, state *SessionState, event session.
 //
 // Why a separate file instead of SessionState?
 //
-// SessionState requires BaseCommit (used for shadow branch naming, checkpoint
+// SessionState requires BaseCommit (used for commit linking, checkpoint
 // writing, doctor classification, etc.) and is only created during TurnStart
 // when the git repo is fully inspected. Some agents report the model on earlier
 // hooks that fire as separate CLI processes before TurnStart:
 //
 //   - Claude Code sends "model" on SessionStart (before any TurnStart)
-//   - Gemini CLI sends "llm_request.model" on BeforeModel (after TurnStart,
-//     so handleLifecycleModelUpdate writes to SessionState directly when it
-//     exists and only falls back to this hint file otherwise)
 //
 // The hint is read by handleLifecycleTurnStart/TurnEnd when event.Model is
 // empty, passed to InitializeSession, and persisted in state.ModelName. After
@@ -523,8 +517,8 @@ func goroutineID() int64 {
 // inner load/save, so all mutations are flushed by the outermost call.
 //
 // fn may hold the lock for slow operations — PostCommit's callback, for
-// example, runs CondenseSession (shadow-branch tree builds, transcript
-// compaction) inside the gate. That's deliberate: PostToolUse must not slip
+// example, runs CondenseSession (transcript redaction and compaction,
+// checkpoint tree builds) inside the gate. That's deliberate: PostToolUse must not slip
 // in mid-condense and revert CheckpointTranscriptStart or files_touched.
 // A concurrent PostToolUse on the same session waits for the commit to
 // finish.
@@ -569,6 +563,10 @@ func runPostSaveEffect(ctx context.Context, effect func()) {
 	}()
 	effect()
 }
+
+// saveMutatedSessionState is the save MutateSessionStateOnSaved performs. It is
+// a variable only so tests can make that save fail; nothing else replaces it.
+var saveMutatedSessionState = SaveSessionState
 
 // MutateSessionStateOnSaved is MutateSessionState plus onSaved, an effect that
 // runs only once the state fn mutated has been durably written — and never
@@ -658,7 +656,7 @@ func MutateSessionStateOnSaved(ctx context.Context, sessionID string, fn func(*S
 		}
 		return err
 	}
-	if err := SaveSessionState(ctx, state); err != nil {
+	if err := saveMutatedSessionState(ctx, state); err != nil {
 		return fmt.Errorf("save session state: %w", err)
 	}
 	// Copied out before the defer clears gate.afterSave, into a fresh slice so
@@ -816,11 +814,12 @@ func RecordFilesTouched(ctx context.Context, sessionID string, modified, added, 
 		return nil
 	}
 	err := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
-		merged := mergeFilesTouched(state.FilesTouched, modified, added, deleted)
-		if slices.Equal(merged, state.FilesTouched) {
+		before := slices.Clone(state.FilesTouched)
+		hashesBefore := len(state.TouchedFileHashes)
+		MergeUnhashedFilesTouched(state, modified, added, deleted)
+		if slices.Equal(before, state.FilesTouched) && hashesBefore == len(state.TouchedFileHashes) {
 			return ErrMutationSkip
 		}
-		state.FilesTouched = merged
 		return nil
 	})
 	if errors.Is(err, ErrStateNotFound) {
@@ -928,7 +927,7 @@ func withLockWaitNotice(sessionID string, errW io.Writer, notifyAfter time.Durat
 		case <-time.After(notifyAfter):
 			if errW != nil {
 				fmt.Fprintf(errW, "Waiting for session %s to release its state lock "+
-					"(a checkpoint condensation can hold it for ~30s; Ctrl-C twice to force quit)...\n", sessionID)
+					"(a checkpoint condensation can hold it for ~30s; Ctrl-C twice to force quit)...\n", tuiutil.SanitizeDisplayLine(sessionID))
 			}
 		}
 	}()
@@ -1032,4 +1031,18 @@ func ClearSessionState(ctx context.Context, sessionID string) error {
 	// sentinels and session IDs aren't reused, so leaving them in place is
 	// harmless. Bulk cleanup happens via RemoveAll on uninstall.
 	return nil
+}
+
+// ApplyTurnTokenUsage records a turn's token usage on state exactly as SaveStep
+// does (applyTurnTokenUsage): into the session total and the pending
+// checkpoint window, with SubagentTokens rescoped against the baseline. It
+// exists for turns that end with no uncommitted changes, where the TurnEnd
+// handler skips SaveStep but the turn's tokens must still be recorded so
+// `entire status` and the next condensation attribute them. The caller applies
+// it inside the MutateSessionState that ends the turn, so the turn's phase
+// decides whether it is still unaccounted. ledgerVersion is the subagent
+// ledger version the usage was computed against (Codex), or nil; a stale one
+// drops the child aggregate, as it does for a step. A nil delta is a no-op.
+func ApplyTurnTokenUsage(state *SessionState, delta *agent.TokenUsage, ledgerVersion *uint64) {
+	applyTurnTokenUsage(state, withoutStaleSubagentSnapshot(delta, ledgerVersion, state))
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 
 	"github.com/spf13/cobra"
 )
@@ -98,12 +100,23 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	}
 
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
+	writeRefusedAgentHomes(w)
 	if s.Enabled {
 		writeActiveSessions(ctx, w, sty)
 	}
 	writeAgentHelpHint(w, sty)
 
 	return nil
+}
+
+// writeRefusedAgentHomes names every agent relocation variable Entire refuses.
+// Printed in the short output too, not only --detailed: the refusal breaks
+// resume and attach for that agent and silently drops it from transcript-owner
+// matching, and nothing else in a default run says so.
+func writeRefusedAgentHomes(w io.Writer) {
+	for _, err := range agent.RefusedRelocationEnvVars() {
+		fmt.Fprintf(w, "  ignoring agent home: %v\n", err)
+	}
 }
 
 // agentHelpCommand is the invocation a coding agent runs to get machine-readable
@@ -128,6 +141,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
+	writeRefusedAgentHomes(w)
 	fmt.Fprintln(w) // blank line
 
 	// Show project settings if it exists
@@ -228,7 +242,10 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 			b.WriteString(strings.Join(displayNames, ", "))
 		}
 
-		// Warn when installed hooks are out of date (read-only; fix is manual).
+		// Warn when installed hooks are out of date. Status stays read-only and
+		// points to doctor rather than `entire enable --force`: doctor repairs
+		// missing hook timeouts in place, while --force rebuilds every Entire hook
+		// and drops the timeouts and fields the user set on them.
 		for _, name := range OutdatedHookAgents(ctx) {
 			ag, err := agent.Get(name)
 			if err != nil {
@@ -236,11 +253,19 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 			}
 			b.WriteString("\n")
 			b.WriteString(sty.render(sty.yellow, "  ! "+string(ag.Type())+" hooks out of date"))
-			b.WriteString(sty.render(sty.dim, " · run 'entire enable --force'"))
+			b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
 		}
 		if warning := codexStatusWarning(inspectCodexHookIssue(ctx)); warning != "" {
 			b.WriteString("\n")
 			b.WriteString(sty.render(sty.yellow, "  ! "+warning))
+		}
+		// Shadow branches older versions left behind hold raw working-tree
+		// snapshots and are no longer removed automatically; surface them so
+		// they are not pushed or kept by accident.
+		if n := legacyShadowBranchCount(ctx); n > 0 {
+			b.WriteString("\n")
+			b.WriteString(sty.render(sty.yellow, "  ! "+pluralCount(n, "legacy shadow branch", "legacy shadow branches")))
+			b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
 		}
 	}
 
@@ -252,6 +277,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
+		writeSessionIntentLine(&b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -303,6 +329,17 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  Secret scanners · "))
 	b.WriteString(strings.Join(parts, ", "))
+}
+
+// writeSessionIntentLine says when session_intent is on, so users who see their
+// agent echo an Entire-Session-Intent line can find out why.
+func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+	if !s.SessionIntent {
+		return
+	}
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  Session intent · "))
+	b.WriteString("on")
 }
 
 // formatSettingsStatus formats a settings status line with source prefix.
@@ -386,12 +423,56 @@ type checkpointSyncInfo struct {
 	// when none, when counting failed, or when the count would be a lie
 	// (dedicated URL mode on the git-branch backend).
 	Unpushed int
+	// PushPolicy is the clone's checkpoint push policy, empty when
+	// PushPolicyErr reports it could not be read: an unreadable policy is
+	// neither value, and git push uploads nothing while it lasts.
+	PushPolicy    settings.CheckpointPushPolicy
+	PushPolicyErr string
 	// IgnoredRemote and IgnoredReason report a configured checkpoint_remote
 	// that the ownership check rejected as inherited with the clone. Both
 	// reads and pushes then fall back to the elected remote, and status is
-	// where a user finds out why — the hooks only log the rejection.
+	// where a user finds out why.
 	IgnoredRemote string
 	IgnoredReason string
+	// IgnoredDisproved marks a rejection where a remote named a different
+	// owner — the fork case, where checkpoints landing on the elected remote is
+	// the intended outcome — so it renders as information, not a warning. False
+	// for an unprovable owner, which only the user can settle.
+	IgnoredDisproved bool
+	// IgnoredReasonIsReadSide marks the push-disabled report, which comes from
+	// the fetch side's verdict rather than ownership, so it names no verdict.
+	IgnoredReasonIsReadSide bool
+	// IgnoredRemedy is the command that claims the ignored store for this
+	// clone, empty only when the configured entry is too malformed to name
+	// one. Carried rather than rebuilt at render time so the text and the
+	// JSON cannot offer different fixes.
+	IgnoredRemedy string
+}
+
+// dedicatedCheckpointStoreInUse reports whether the status line should name
+// the configured checkpoint_remote, asking the side that line describes: the
+// fetch side when pushing is disabled, PushURL otherwise. done means info is
+// already complete and the caller returns it as is: the read probe failed
+// (ReadSourceUnknown), or pre-push withholds checkpoints (Err).
+func dedicatedCheckpointStoreInUse(ctx context.Context, s *EntireSettings, electedName string, info *checkpointSyncInfo) (dedicated, done bool) {
+	if info.PushDisabled {
+		if !resolveDedicatedReadSource(ctx, s, electedName, info) {
+			return false, false
+		}
+		return !info.ReadSourceUnknown, info.ReadSourceUnknown
+	}
+	_, enabled, err := checkpointremote.PushURL(ctx, electedName)
+	if errors.Is(err, checkpointremote.ErrCheckpointRemoteUnroutable) {
+		// Pre-push withholds checkpoints rather than falling soft to the
+		// elected remote, so naming that remote would misstate where they go.
+		info.Err = err.Error()
+		return false, true
+	}
+	// The push side may fall soft to the elected remote because
+	// resolvePushSettings degrades the same way; the read side may not, which
+	// is why resolveDedicatedReadSource distinguishes error from false and
+	// this path does not need to.
+	return err == nil && enabled, false
 }
 
 // resolveDedicatedReadSource records where checkpoint READS land when the
@@ -436,12 +517,27 @@ func resolveDedicatedReadSource(ctx context.Context, s *EntireSettings, lead str
 }
 
 func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpointSyncInfo {
+	return computeCheckpointSyncInfoCounting(ctx, s, countUnpushedCheckpointsForStatus)
+}
+
+// computeCheckpointSyncInfoCounting is computeCheckpointSyncInfo with the
+// unpushed counter supplied, so a caller that already listed the outgoing
+// checkpoints does not list them again.
+func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, countUnpushed func(ctx context.Context, remoteName string) int) checkpointSyncInfo {
 	info := checkpointSyncInfo{PushDisabled: s.IsPushSessionsDisabled()}
+	// Only git-refs delivery reads the policy, so on git-branch it says nothing.
+	if refs, err := primaryBackendIsRefsAfter(ctx, ""); err == nil && refs {
+		if policy, err := settings.LoadCheckpointPushPolicy(ctx); err != nil {
+			info.PushPolicyErr = err.Error()
+		} else {
+			info.PushPolicy = policy
+		}
+	}
 
 	elected, err := strategy.ResolveCheckpointSyncRemote(ctx)
 	if err != nil {
-		// Fail-closed: checkpoint_push_remote names a remote that does not
-		// exist. The pre-push gate is silently skipping checkpoint sync, so
+		// Fail-closed: election could not confirm a usable checkpoint sync
+		// remote. The pre-push gate is silently skipping checkpoint sync, so
 		// status is the user's signal.
 		// Accepted divergence: if a structured checkpoint_remote is also
 		// configured, the gate's dedicated exemption may still sync checkpoint
@@ -484,20 +580,9 @@ func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpoin
 	// Accepted divergence: a real push to a different named remote may derive
 	// PushURL differently than this elected-remote probe does.
 	if cr := s.GetCheckpointRemote(); cr != nil {
-		dedicated := false
-		if info.PushDisabled {
-			if resolveDedicatedReadSource(ctx, s, elected.Name, &info) {
-				if info.ReadSourceUnknown {
-					return info
-				}
-				dedicated = true
-			}
-		} else if _, enabled, purlErr := checkpointremote.PushURL(ctx, elected.Name); purlErr == nil {
-			// The push side may fall soft to the elected remote because
-			// resolvePushSettings degrades the same way; the read side may
-			// not, which is why the helper above distinguishes error from
-			// false and this branch does not need to.
-			dedicated = enabled
+		dedicated, done := dedicatedCheckpointStoreInUse(ctx, s, elected.Name, &info)
+		if done {
+			return info
 		}
 		if dedicated {
 			info.Remote = cr.Repo
@@ -508,7 +593,7 @@ func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpoin
 			// no remote-tracking ref, so it would permanently read "all
 			// unpushed".
 			if cpCfg, cfgErr := settings.LoadCheckpointsConfig(ctx); cfgErr == nil && checkpoint.PrimaryIsRefs(cpCfg) {
-				info.Unpushed = countUnpushedCheckpointsForStatus(ctx, "")
+				info.Unpushed = countUnpushed(ctx, "")
 			}
 			return info
 		}
@@ -516,7 +601,7 @@ func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpoin
 
 	info.Remote = elected.Name
 	info.Source = string(elected.Source)
-	info.Unpushed = countUnpushedCheckpointsForStatus(ctx, elected.Name)
+	info.Unpushed = countUnpushed(ctx, elected.Name)
 	// A configured checkpoint_remote that did not enable above is being
 	// ignored. When the ownership check is what rejected it, say so: this is
 	// the one trust-gate rejection a user otherwise experiences only as
@@ -526,28 +611,29 @@ func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpoin
 	// but a fetch with NO candidate votes on origin alone, so a mismatch that
 	// lives only in the elected remote's push URL shows "not in use" here
 	// even though such a lead-less fetch still resolves the checkpoint remote.
-	if cr := s.GetCheckpointRemote(); cr != nil {
-		if repo, reason, inherited := checkpointremote.InheritedCheckpointRemote(ctx, s, elected.Name); inherited {
-			info.IgnoredRemote = repo
-			info.IgnoredReason = reason
-		} else if info.PushDisabled {
-			// That verdict is ownership only, so it accepts a store the fetch
-			// side declined for another reason (an unparseable origin URL, an
-			// unmappable protocol) — and with pushing disabled the fetch side
-			// is the one that decided the line above. Without this the
-			// configured store is reported by nothing at all, which is the
-			// silent-ignore the warning exists to prevent. Ownership itself
-			// cannot split the two: both vote over origin plus the
-			// candidate's push urls.
-			//
-			// No reason is given: the fetch side returns a verdict and not a
-			// cause, so naming one would be a guess. The causes are logged
-			// where they are decided.
-			info.IgnoredRemote = cr.Repo
-			info.IgnoredReason = "checkpoint reads do not resolve to it (see .entire/logs for the reason)"
-		}
+	// With pushing disabled, reaching here means the fetch side already
+	// declined the store above (resolveDedicatedReadSource returned false).
+	if r, ok := ignoredCheckpointRemote(ctx, s, elected.Name, info.PushDisabled); ok {
+		info.IgnoredRemote = r.Repo
+		info.IgnoredReason = r.Reason
+		info.IgnoredDisproved = r.Verdict == checkpointremote.OwnershipDisproved
+		info.IgnoredReasonIsReadSide = r.ReadSide
+		info.IgnoredRemedy = r.Remedy
 	}
 	return info
+}
+
+// IgnoredVerdict names the ownership verdict behind IgnoredRemote for --json;
+// empty when nothing is ignored or the refusal was not an ownership verdict.
+func (info checkpointSyncInfo) IgnoredVerdict() string {
+	switch {
+	case info.IgnoredRemote == "" || info.IgnoredReasonIsReadSide:
+		return ""
+	case info.IgnoredDisproved:
+		return "disproved"
+	default:
+		return "unprovable"
+	}
 }
 
 // countUnpushedCheckpointsForStatus counts best-effort: status must never fail
@@ -626,14 +712,33 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		b.WriteString(sty.render(sty.dim, " (fallback; nothing was elected)"))
 	}
 	if info.IgnoredRemote != "" {
+		// The repo comes from the committed settings file, so it is stripped
+		// of escape sequences before it reaches the terminal.
+		repo := tuiutil.SanitizeDisplayText(info.IgnoredRemote)
+		line := ignoredCheckpointRemoteSentence(repo, info.IgnoredReason, info.Remote) + " " +
+			ignoredCheckpointRemoteFix(repo, info.IgnoredRemedy)
 		b.WriteString("\n")
-		b.WriteString(sty.render(sty.yellow,
-			"  ! checkpoint_remote "+info.IgnoredRemote+" is not in use: "+info.IgnoredReason+
-				". If this checkpoint repo is yours, set checkpoint_remote in .entire/settings.local.json."))
+		if info.IgnoredDisproved {
+			// Another owner's store: checkpoints on the elected remote is the
+			// intended outcome for a fork, so this is information, not a fault.
+			b.WriteString(sty.render(sty.dim, "  "+line))
+		} else {
+			b.WriteString(sty.render(sty.yellow, "  ! "+line))
+		}
 	}
 	if info.Unpushed > 0 {
+		line := formatUnpushedCheckpointsLine(info)
+		// --outgoing lists the git-refs push queue; git-branch has no
+		// per-checkpoint answer to point at.
+		if cpCfg, cfgErr := settings.LoadCheckpointsConfig(ctx); cfgErr == nil && checkpoint.PrimaryIsRefs(cpCfg) {
+			line += " · see 'entire checkpoint list --outgoing'"
+		}
 		b.WriteString("\n  ")
-		b.WriteString(sty.render(sty.dim, formatUnpushedCheckpointsLine(info)))
+		b.WriteString(sty.render(sty.dim, line))
+	}
+	if info.PushPolicyErr != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! git push uploads no checkpoints until the checkpoint push policy can be read: "+info.PushPolicyErr))
 	}
 }
 
@@ -664,11 +769,20 @@ func formatUnpushedCheckpointsLine(info checkpointSyncInfo) string {
 		}
 		return fmt.Sprintf("%d %s not on %s", info.Unpushed, noun, info.Remote)
 	}
+	manual := info.PushPolicy == settings.CheckpointPushPolicyManual
+	const manualHint = "; upload with 'entire checkpoint push --all'"
 	if info.Source == checkpointSyncSourceDedicated {
-		return fmt.Sprintf("%d %s not yet pushed", info.Unpushed, noun)
+		line := fmt.Sprintf("%d %s not yet pushed", info.Unpushed, noun)
+		if manual {
+			line += manualHint
+		}
+		return line
 	}
-	return fmt.Sprintf("%d %s not yet on %s — %s with your next 'git push %s'",
-		info.Unpushed, noun, info.Remote, pronoun, info.Remote)
+	line := fmt.Sprintf("%d %s not yet on %s", info.Unpushed, noun, info.Remote)
+	if manual {
+		return line + manualHint
+	}
+	return fmt.Sprintf("%s — %s with your next 'git push %s'", line, pronoun, info.Remote)
 }
 
 // timeAgo formats a time as a human-readable relative duration.
@@ -676,19 +790,48 @@ func timeAgo(t time.Time) string {
 	return formatRelativeDuration(time.Since(t))
 }
 
-// formatRelativeDuration renders a positive duration as "just now" / "Xm ago"
-// / "Xh ago" / "Xd ago". Shared between `entire status` and `entire auth list`
-// so the bucket thresholds and labels stay consistent.
+// formatRelativeDuration renders a signed duration relative to now: "just now"
+// near zero, "Xm ago" / "Xh ago" / "Xd ago" / "Xmo ago" in the past, and "in Xm"
+// … "in Xmo" in the future. Shared between `entire status` and `entire auth
+// status` so the bucket thresholds and labels stay consistent.
+//
+// The sign test comes first on purpose: a future duration is negative, so it
+// would otherwise satisfy d < time.Minute and report "just now" for a session
+// that expires in a month.
 func formatRelativeDuration(d time.Duration) string {
-	switch {
-	case d < time.Minute:
+	if d > -time.Minute && d < time.Minute {
+		// Also absorbs the small negative durations that clock skew produces
+		// for a timestamp the server stamped moments ago.
 		return lastUsedJustNow
+	}
+	if d < 0 {
+		return "in " + humanizeDuration(-d)
+	}
+	return humanizeDuration(d) + " ago"
+}
+
+// humanizeDuration renders a positive duration as a single coarse unit. It
+// holds the bucket ladder that formatRelativeDuration wraps with tense, so past
+// and future can never drift apart.
+//
+// Each unit's band starts at 1 — 1m, 1h, 1d, 1mo — which is why days stop at 30
+// rather than running to 60. A wider day band would make the first reachable
+// month "2mo", so a value ticking past the boundary would read 59d then 2mo and
+// look like it had doubled.
+func humanizeDuration(d time.Duration) string {
+	const (
+		day   = 24 * time.Hour
+		month = 30 * day
+	)
+	switch {
 	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < day:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	case d < month:
+		return fmt.Sprintf("%dd", int(d/day))
 	default:
-		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+		return fmt.Sprintf("%dmo", int(d/month))
 	}
 }
 
@@ -711,17 +854,13 @@ func writeActiveSessions(ctx context.Context, w io.Writer, sty statusStyles) {
 		return
 	}
 
-	states, err := store.List(ctx)
+	// ListReadOnly, not List: asking what is happening must not change what is
+	// happening. List deletes stale records as it reads them, and status is the
+	// command people run to look. Cleanup stays with doctor and the sweeper,
+	// which still call List.
+	states, err := store.ListReadOnly(ctx)
 	if err != nil || len(states) == 0 {
 		return
-	}
-
-	// Finalize any non-ended session whose agent process has exited without a
-	// SessionStop hook firing, so it doesn't linger as "active" until the
-	// inactivity timeout. The sweep marks them ended in place, so the filter
-	// below drops them.
-	if n := finalizeExitedSessions(ctx, states, time.Now().Add(interactiveSweepCondenseBudget)); n > 0 {
-		fmt.Fprintln(w, sty.render(sty.dim, fmt.Sprintf("Finalized %d exited session(s) (agent process gone).", n)))
 	}
 
 	// Filter to active sessions only, per session.State.IsEnded — the same rule
@@ -797,28 +936,29 @@ func writeActiveSessions(ctx context.Context, w io.Writer, sty statusStyles) {
 		for _, st := range g.sessions {
 			totalSessions++
 
-			agentLabel := string(st.AgentType)
+			agentLabel := tuiutil.SanitizeDisplayLine(string(st.AgentType))
 			if agentLabel == "" {
 				agentLabel = unknownPlaceholder
 			}
+			sessionID := tuiutil.SanitizeDisplayLine(st.SessionID)
 
 			// Line 1: Agent (model) · sessionID
 			if st.ModelName != "" {
 				fmt.Fprintf(w, "%s %s %s %s\n",
 					sty.render(sty.agent, agentLabel),
-					sty.render(sty.dim, "("+st.ModelName+")"),
+					sty.render(sty.dim, "("+tuiutil.SanitizeDisplayLine(st.ModelName)+")"),
 					sty.render(sty.dim, "·"),
-					st.SessionID)
+					sessionID)
 			} else {
 				fmt.Fprintf(w, "%s %s %s\n",
 					sty.render(sty.agent, agentLabel),
 					sty.render(sty.dim, "·"),
-					st.SessionID)
+					sessionID)
 			}
 
 			// Line 2: > "first prompt" (chevron + quoted, truncated)
 			if st.LastPrompt != "" {
-				prompt := stringutil.TruncateRunes(st.LastPrompt, 60, "...")
+				prompt := stringutil.TruncateRunes(tuiutil.SanitizeDisplayLine(st.LastPrompt), 60, "...")
 				fmt.Fprintf(w, "%s \"%s\"\n", sty.render(sty.dim, ">"), prompt)
 			}
 
@@ -830,7 +970,7 @@ func writeActiveSessions(ctx context.Context, w io.Writer, sty statusStyles) {
 				stats = append(stats, activeTimeDisplay(st.LastInteractionTime))
 			}
 
-			if t := totalTokens(st.TokenUsage); t > 0 {
+			if t := totalTokens(st.TotalTokenUsage()); t > 0 {
 				stats = append(stats, "tokens "+formatTokenCount(t))
 			}
 
@@ -853,7 +993,7 @@ func writeActiveSessions(ctx context.Context, w io.Writer, sty statusStyles) {
 				fmt.Fprintf(w, "%s %s\n", sty.render(sty.yellow, "!"), sty.render(sty.yellow, warning))
 			}
 			if st.CaptureDegradedAt != nil {
-				warning := fmt.Sprintf("capture degraded %s: status scan over budget; new-file detection skipped (see 'entire doctor logs')",
+				warning := fmt.Sprintf("capture degraded %s: a git status scan failed or ran out of time, or a checkpoint finalize did not complete (see 'entire doctor logs')",
 					timeAgo(*st.CaptureDegradedAt))
 				fmt.Fprintf(w, "%s %s\n", sty.render(sty.yellow, "!"), sty.render(sty.yellow, warning))
 			}
@@ -999,9 +1139,6 @@ func computeSessionDivergenceWarnings(
 		}
 
 		if st.BaseCommit == head.commitHash {
-			if st.AttributionBaseCommit != "" && st.AttributionBaseCommit != st.BaseCommit {
-				warnings[st.SessionID] = "attribution base diverged after history movement; figures may be off until next checkpoint"
-			}
 			continue
 		}
 
@@ -1036,9 +1173,17 @@ type statusJSON struct {
 	// `entire status --json` instead of the human footer. Set only on the
 	// success path (mirrors writeAgentHelpHint, which only renders when set up).
 	AgentHelp string `json:"agent_help,omitempty"`
-	// HooksOutdated lists agents whose installed hook config is out of date and
-	// should be refreshed with `entire enable --force`.
+	// HooksOutdated lists agents whose installed hook config is out of date;
+	// `entire doctor` repairs it or names the fix.
 	HooksOutdated []string `json:"hooks_outdated,omitempty"`
+	// LegacyShadowBranches counts the strict-shape entire/<commit>-<worktree>
+	// shadow branches older versions left behind; `entire doctor` reports and
+	// deletes them.
+	LegacyShadowBranches int `json:"legacy_shadow_branches,omitempty"`
+	// RefusedAgentHomes lists agent relocation variables (CLAUDE_CONFIG_DIR,
+	// CODEX_HOME, ...) set to a value Entire refuses, one message per variable.
+	// Resume and attach fail for that agent until it is fixed.
+	RefusedAgentHomes []string `json:"refused_agent_homes,omitempty"`
 	// CodexHooks reports effective discovery/trust warnings separately from
 	// current-checkout installation and freshness semantics.
 	CodexHooks *codexHooksStatusJSON `json:"codex_hooks,omitempty"`
@@ -1056,7 +1201,8 @@ type statusJSON struct {
 	CheckpointPushDisabled bool `json:"checkpoint_push_disabled,omitempty"`
 	// CheckpointSyncRemote is the elected checkpoint sync remote name, or the
 	// org/repo slug in dedicated checkpoint_remote mode. Deliberately not named
-	// checkpoint_remote, which is the existing GitHub-coupled setting.
+	// checkpoint_remote, which is the strategy_options.checkpoint_remote settings
+	// key (a provider + owner/repo object, not a git remote name).
 	CheckpointSyncRemote       string `json:"checkpoint_sync_remote,omitempty"`
 	CheckpointSyncRemoteSource string `json:"checkpoint_sync_remote_source,omitempty"` // config|observed|default|sole|first|dedicated
 	CheckpointSyncError        string `json:"checkpoint_sync_error,omitempty"`         // fail-closed message
@@ -1074,11 +1220,26 @@ type statusJSON struct {
 	// not mean reads fall open to nothing.
 	CheckpointReadFallback string `json:"checkpoint_read_fallback,omitempty"`
 	UnpushedCheckpoints    int    `json:"unpushed_checkpoints,omitempty"`
+	// CheckpointPushPolicy is "automatic" or "manual"; when the policy cannot
+	// be read it is omitted and CheckpointPushPolicyError says why.
+	CheckpointPushPolicy      string `json:"checkpoint_push_policy,omitempty"`
+	CheckpointPushPolicyError string `json:"checkpoint_push_policy_error,omitempty"`
 	// CheckpointRemoteIgnored/-Reason report a configured checkpoint_remote the
 	// ownership check rejected as inherited with the clone (reads and pushes
 	// fall back to the elected remote). Mirrors the text path's warning line.
 	CheckpointRemoteIgnored       string `json:"checkpoint_remote_ignored,omitempty"`
 	CheckpointRemoteIgnoredReason string `json:"checkpoint_remote_ignored_reason,omitempty"`
+	// CheckpointRemoteIgnoredRemedy is the command that claims the ignored
+	// store for this clone. Emitted so an agent reading --json can act on the
+	// rejection rather than only report it; absent when no single command
+	// fixes it.
+	CheckpointRemoteIgnoredRemedy string `json:"checkpoint_remote_ignored_remedy,omitempty"`
+	// CheckpointRemoteIgnoredVerdict says why ownership refused the store:
+	// "disproved" when a remote names a different owner (a fork, where the
+	// fallback is the intended outcome) or "unprovable" when no owner could be
+	// read (only the user can settle it). Absent when the refusal was not an
+	// ownership verdict.
+	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
 	Error          string   `json:"error,omitempty"`
@@ -1110,11 +1271,18 @@ func codexHooksStatusFromIssue(issue *codexHookIssue) *codexHooksStatusJSON {
 }
 
 type sessionBriefJSON struct {
-	Agent  string `json:"agent"`
-	Model  string `json:"model,omitempty"`
-	Status string `json:"status"`
-	// CaptureDegraded reports that a session for this agent last turned with a
-	// status scan over budget, so new-file detection was skipped.
+	Agent string `json:"agent"`
+	// SessionID distinguishes two sessions for the same agent, which the
+	// previous one-entry-per-agent shape could not represent.
+	SessionID string `json:"session_id,omitempty"`
+	// WorktreePath and Branch say WHERE a session is, which is the whole
+	// reason two entries for one agent are distinguishable in practice.
+	WorktreePath string `json:"worktree_path,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Status       string `json:"status"`
+	// CaptureDegraded reports that a session for this agent last turned with
+	// degraded capture (see SessionState.CaptureDegradedAt).
 	CaptureDegraded bool `json:"capture_degraded,omitempty"`
 }
 
@@ -1147,6 +1315,9 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		ActiveSessions: []sessionBriefJSON{},
 		AgentHelp:      agentHelpCommand,
 	}
+	for _, refusal := range agent.RefusedRelocationEnvVars() {
+		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
+	}
 
 	if s.Enabled {
 		if names := InstalledAgentDisplayNames(ctx); len(names) > 0 {
@@ -1158,6 +1329,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		for _, name := range OutdatedHookAgents(ctx) {
 			result.HooksOutdated = append(result.HooksOutdated, string(name))
 		}
+		result.LegacyShadowBranches = legacyShadowBranchCount(ctx)
 		result.CodexHooks = codexHooksStatusFromIssue(inspectCodexHookIssue(ctx))
 
 		// Same computation as the text path (writeCheckpointSyncLines);
@@ -1170,56 +1342,49 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointReadFallback = syncInfo.ReadFallback
 		result.CheckpointReadSourceUnknown = syncInfo.ReadSourceUnknown
 		result.UnpushedCheckpoints = syncInfo.Unpushed
+		result.CheckpointPushPolicy = string(syncInfo.PushPolicy)
+		result.CheckpointPushPolicyError = syncInfo.PushPolicyErr
 		result.CheckpointRemoteIgnored = syncInfo.IgnoredRemote
 		result.CheckpointRemoteIgnoredReason = syncInfo.IgnoredReason
+		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
+		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
 
 		if store, err := session.NewStateStore(ctx); err == nil {
-			if states, err := store.List(ctx); err == nil {
-				// Finalize sessions whose agent has exited (matches the human
-				// status path) so --json doesn't leave them orphaned or
-				// report them under active_sessions.
-				finalizeExitedSessions(ctx, states, time.Now().Add(interactiveSweepCondenseBudget))
-				// Deduplicate by agent: one entry per agent, "active" wins over "idle".
-				type agentEntry struct {
-					brief    sessionBriefJSON
-					isActive bool
-				}
-				byAgent := make(map[string]*agentEntry)
+			// Read-only, and one entry per session. Collapsing by agent hid a
+			// second session for the same agent in another worktree, and the
+			// finalize-on-read this replaces made `status --json` mutate the
+			// state it reports.
+			if states, err := store.ListReadOnly(ctx); err == nil {
 				for _, st := range states {
 					if st.IsEnded() {
 						continue
 					}
-					agent := string(st.AgentType)
-					if agent == "" {
-						agent = unknownPlaceholder
+					agentName := string(st.AgentType)
+					if agentName == "" {
+						agentName = unknownPlaceholder
 					}
-					active := st.Phase == session.PhaseActive
-					if existing, ok := byAgent[agent]; ok {
-						if active && !existing.isActive {
-							existing.brief.Model = st.ModelName
-							existing.brief.Status = sessionStatusLabel(st)
-							existing.isActive = true
-						}
-						// Degradation is sticky across the dedupe: any degraded
-						// session for this agent must not be hidden by a healthy one.
-						existing.brief.CaptureDegraded = existing.brief.CaptureDegraded || st.CaptureDegradedAt != nil
-					} else {
-						byAgent[agent] = &agentEntry{
-							brief: sessionBriefJSON{
-								Agent:           agent,
-								Model:           st.ModelName,
-								Status:          sessionStatusLabel(st),
-								CaptureDegraded: st.CaptureDegradedAt != nil,
-							},
-							isActive: active,
-						}
+					branch := st.Branch
+					if branch == "" && st.WorktreePath != "" {
+						branch = resolveWorktreeBranch(ctx, st.WorktreePath)
 					}
+					result.ActiveSessions = append(result.ActiveSessions, sessionBriefJSON{
+						Agent:           agentName,
+						SessionID:       st.SessionID,
+						WorktreePath:    st.WorktreePath,
+						Branch:          branch,
+						Model:           st.ModelName,
+						Status:          sessionStatusLabel(st),
+						CaptureDegraded: st.CaptureDegradedAt != nil,
+					})
 				}
-				for _, e := range byAgent {
-					result.ActiveSessions = append(result.ActiveSessions, e.brief)
-				}
+				// Agent first so the listing stays grouped and readable;
+				// session ID breaks ties so two sessions for one agent have a
+				// deterministic order.
 				sort.Slice(result.ActiveSessions, func(i, j int) bool {
-					return result.ActiveSessions[i].Agent < result.ActiveSessions[j].Agent
+					if result.ActiveSessions[i].Agent != result.ActiveSessions[j].Agent {
+						return result.ActiveSessions[i].Agent < result.ActiveSessions[j].Agent
+					}
+					return result.ActiveSessions[i].SessionID < result.ActiveSessions[j].SessionID
 				})
 			}
 		}
@@ -1241,4 +1406,14 @@ func sessionStatusLabel(s *session.State) string {
 		return string(s.Phase)
 	}
 	return string(session.PhaseIdle)
+}
+
+// legacyShadowBranchCount returns how many strict-shape legacy shadow branches
+// exist (the ones `entire doctor` reports), or 0 when they cannot be listed.
+func legacyShadowBranchCount(ctx context.Context) int {
+	branches, err := strategy.ListRemovableLegacyShadowBranches(ctx)
+	if err != nil {
+		return 0
+	}
+	return len(branches)
 }

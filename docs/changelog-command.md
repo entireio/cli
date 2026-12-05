@@ -1,7 +1,7 @@
 # Product changelog
 
 `entire changelog` reads the latest five entries from the [Entire product
-changelog](https://entire.io/blog?category=Changelog), which covers all Entire
+changelog](https://entire.com/blog?category=Changelog), which covers all Entire
 products, and the [CLI release changelog](https://github.com/entireio/cli/blob/main/CHANGELOG.md). It works without a login, Git repository, or Entire setup.
 
 ```sh
@@ -45,7 +45,7 @@ With `--only-cli`, only the CLI changelog file is fetched.
 Listing downloads only the selected product posts; a
 search with no matches may download every changelog post. Downloads use at most
 four concurrent post requests, each with a 20-second timeout and a 2 MiB response
-limit. Post URLs and redirects must stay on `https://entire.io/blog/` and name
+limit. Post URLs and redirects must stay on `https://entire.com/blog/` and name
 Markdown files. The CLI feed is fetched from
 `https://raw.githubusercontent.com/entireio/cli/refs/heads/main/CHANGELOG.md`
 with the same timeout and size limit; redirects must retain that exact URL.

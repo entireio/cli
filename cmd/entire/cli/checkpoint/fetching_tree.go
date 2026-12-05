@@ -2,8 +2,8 @@ package checkpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os/exec"
 	"strings"
@@ -91,6 +91,11 @@ func NewFetchingTree(ctx context.Context, tree *object.Tree, s storer.EncodedObj
 	}
 }
 
+// Hash returns the hash of the wrapped tree.
+func (t *FetchingTree) Hash() plumbing.Hash {
+	return t.inner.Hash
+}
+
 // File returns the file at the given path. Resolution order:
 //  1. go-git's storer (fast path, in-memory).
 //  2. `git cat-file -p` against the on-disk object store (handles
@@ -122,7 +127,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 	}
 
 	if t.fetch == nil {
-		return nil, fmt.Errorf("blob %s not available locally and no fetcher configured", entry.Hash.String()[:12])
+		return nil, t.unavailable(path, entry.Hash, errors.New("no fetcher configured"))
 	}
 
 	logging.Debug(t.ctx, "FetchingTree.File: blob missing locally, fetching from remote",
@@ -135,7 +140,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 			slog.String("hash", entry.Hash.String()[:12]),
 			slog.String("error", fetchErr.Error()),
 		)
-		return nil, fetchErr
+		return nil, t.unavailable(path, entry.Hash, fetchErr)
 	}
 
 	if file, err := t.inner.File(path); err == nil {
@@ -146,7 +151,25 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 		slog.String("path", path),
 		slog.String("hash", entry.Hash.String()[:12]),
 	)
-	return t.readFileViaGit(path, entry)
+	file, err := t.readFileViaGit(path, entry)
+	if err != nil {
+		return nil, t.unavailable(path, entry.Hash, err)
+	}
+	return file, nil
+}
+
+// unavailable reports that path's blob could not be produced. When the
+// caller's context has ended, the failure says nothing about whether the data
+// exists anywhere (the local read or fetch was interrupted), so the
+// cancellation is returned instead of ErrCheckpointDataUnavailable.
+func (t *FetchingTree) unavailable(path string, hash plumbing.Hash, cause error) error {
+	if ctxErr := t.ctx.Err(); ctxErr != nil {
+		if errors.Is(cause, ctxErr) {
+			return cause
+		}
+		return fmt.Errorf("%w: %w", ctxErr, cause)
+	}
+	return fmt.Errorf("%w: %s (blob %s): %w", ErrCheckpointDataUnavailable, path, hash.String()[:12], cause)
 }
 
 // PreFetch walks the tree recursively, identifies blob entries that are missing
@@ -343,16 +366,4 @@ func (t *FetchingTree) Tree(path string) (*FetchingTree, error) {
 // RawEntries returns the direct tree entries (no blob reads needed).
 func (t *FetchingTree) RawEntries() []object.TreeEntry {
 	return t.inner.Entries
-}
-
-// FileReader provides read access to files within a git tree.
-// Both *object.Tree and *FetchingTree implement this interface.
-type FileReader interface {
-	File(path string) (*object.File, error)
-}
-
-// FileOpener provides access to a file's content reader.
-// *object.File implements this interface.
-type FileOpener interface {
-	Reader() (io.ReadCloser, error)
 }

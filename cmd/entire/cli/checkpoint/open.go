@@ -24,6 +24,17 @@ type OpenOptions struct {
 	// reads local-only; ignored by the git-branch backend.
 	RefFetcher RefFetchFunc
 
+	// LegacyCopyRefFetcher asks the remote for a pre-switch hex checkpoint's ref
+	// before a write under a git-refs primary copies that checkpoint from the v1
+	// branch into its own ref: copying when another clone already pushed the ref
+	// would fork its history. Like RefFetcher, it reports a ref the remote does
+	// not have with an error wrapping plumbing.ErrReferenceNotFound. nil skips
+	// the question; set it on paths that write to existing checkpoints without
+	// fetching their ref first. A backfill through a store with RefFetcher
+	// already fetches the ref before it reports the checkpoint missing
+	// (refBaseForBackfill), so this matters most for reserved writes.
+	LegacyCopyRefFetcher RefFetchFunc
+
 	// MetadataBranchFetcher is the CLI-level v1-metadata-branch fetcher, used by
 	// the git-branch backend to resolve a metadata branch missing both locally
 	// and on origin (the shape a fresh clone with a dedicated checkpoint_remote
@@ -39,7 +50,7 @@ type OpenOptions struct {
 	RemoteRefLister RemoteRefListFunc
 
 	// Refs overrides the default committed-ref topology. A non-nil value wins,
-	// e.g. attach pins reads to Primary via PrimaryAsRead().
+	// e.g. attach pins reads to Primary via PrimaryAsLocalRead().
 	Refs *PersistentRefs
 
 	// ReadRemotes is the ordered checkpoint read-candidate chain (elected sync
@@ -61,14 +72,14 @@ func PrimaryIsRefs(cfg *settings.CheckpointsConfig) bool {
 	return cfg != nil && cfg.Primary.Type == BackendTypeGitRefs
 }
 
-// Stores is the facade returned by Open: the persistent store plus the git-only
-// ephemeral (shadow-branch) capability and resolved committed-ref topology.
+// Stores is the facade returned by Open: the persistent store plus the
+// resolved committed-ref topology.
 type Stores struct {
 	// Persistent is the committed store that serves permanent reads and writes.
 	Persistent PersistentStore
 
-	ephemeral EphemeralStore
-	refs      PersistentRefs
+	refs          PersistentRefs
+	primaryIsRefs bool
 }
 
 // Open resolves the checkpoint storage topology and constructs the backing
@@ -123,9 +134,9 @@ func Open(ctx context.Context, repo *git.Repository, opts OpenOptions) (*Stores,
 	}
 
 	return &Stores{
-		Persistent: newKindRoutingStore(writer, branchStore, refsStore, primaryType),
-		ephemeral:  newEphemeralStore(repo, refs),
-		refs:       refs,
+		Persistent:    newKindRoutingStore(writer, branchStore, refsStore, primaryType, opts.LegacyCopyRefFetcher),
+		refs:          refs,
+		primaryIsRefs: primaryType == BackendTypeGitRefs,
 	}, nil
 }
 
@@ -220,8 +231,11 @@ func resolveOpenRefs(ctx context.Context, opts OpenOptions) PersistentRefs {
 	return ResolveRefs(ctx)
 }
 
-// Ephemeral returns the git-backed shadow-branch (temporary) store.
-func (s *Stores) Ephemeral() EphemeralStore { return s.ephemeral }
-
 // Refs returns the resolved committed-ref topology.
 func (s *Stores) Refs() PersistentRefs { return s.refs }
+
+// PrimaryIsRefs reports whether these stores write new checkpoints to the git-refs
+// primary, i.e. whether a new checkpoint ID must be a ULID (see
+// GenerateCheckpointID). It reflects the config Open resolved, so a caller that
+// derives its own IDs matches the store it writes to.
+func (s *Stores) PrimaryIsRefs() bool { return s.primaryIsRefs }

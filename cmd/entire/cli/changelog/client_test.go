@@ -15,9 +15,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/internal/entireclient/httpclient"
 )
 
-const testOrigin = "https://entire.io"
+const testOrigin = "https://entire.com"
 const indexDescription = "Published Entire blog posts in Changelog, newest first."
 
 func fixture(t *testing.T, name string) string {
@@ -69,6 +71,9 @@ func TestParseIndex(t *testing.T) {
 		bad          bool
 	}{
 		{name: "empty", source: indexFixture(testOrigin, 0)},
+		{name: "current feed with featured company post", source: "# Blog\n\n## Featured\n\n- [Featured](https://entire.com/blog/company.md) (2026-10-26, Author, Company): Company news\n\n## Changelog\n\n" + strings.Replace(indexFixture(testOrigin, 1), "(2026-09-01)", "(2026-09-01, Author, Changelog)", 1), count: 1, title: "Title 0"},
+		{name: "wrong post category", source: strings.Replace(indexFixture(testOrigin, 1), "(2026-09-01)", "(2026-09-01, Author, Company)", 1), bad: true},
+		{name: "category navigation is not a selected category", source: "# Blog\n\n## Company\n\n[All articles](https://entire.com/blog.md) · [Changelog](https://entire.com/blog.md?category=Changelog)\n\n- [Company](https://entire.com/blog/company.md) (2026-10-26, Author, Company): News\n", bad: true},
 		{name: "punctuation drift", source: strings.Replace(indexFixture(testOrigin, 1), "newest first.", "newest first", 1), count: 1, title: "Title 0"},
 		{name: "description drift", source: strings.Replace(indexFixture(testOrigin, 1), indexDescription, "Latest Entire product updates in **Changelog**.", 1), count: 1, title: "Title 0"},
 		{name: "heading drift", source: strings.Replace(indexFixture(testOrigin, 1), "# Blog", "## Product updates", 1), count: 1, title: "Title 0"},
@@ -79,7 +84,7 @@ func TestParseIndex(t *testing.T) {
 		{name: "CRLF", source: strings.ReplaceAll(indexFixture(testOrigin, 1), "\n", "\r\n"), count: 1, title: "Title 0"},
 		{name: "formatting", source: strings.ReplaceAll(indexFixture(testOrigin, 1), "Title 0", "**Title [日本語]** and `code`"), count: 1, title: "Title [日本語] and code"},
 		{name: "escaped title", source: strings.ReplaceAll(indexFixture(testOrigin, 1), "Title 0", `Title \[one\] &amp; two`), count: 1, title: "Title [one] & two"},
-		{name: "duplicate", source: indexFixture(testOrigin, 1) + "- [Duplicate](https://entire.io/blog/post-00.md) (2026-09-01): Duplicate description\n", count: 1, title: "Title 0"},
+		{name: "duplicate", source: indexFixture(testOrigin, 1) + "- [Duplicate](https://entire.com/blog/post-00.md) (2026-09-01): Duplicate description\n", count: 1, title: "Title 0"},
 		{name: "HTML", source: "<html>Oops</html>", bad: true},
 		{name: "blank", bad: true},
 		{name: "category", source: strings.ReplaceAll(published, "in Changelog", "in Company"), bad: true},
@@ -237,7 +242,7 @@ func TestURLRestrictions(t *testing.T) {
 	t.Parallel()
 	client, err := NewClient(nil, "")
 	require.NoError(t, err)
-	for _, address := range []string{"http://entire.io/blog/a.md", "https://evil.test/blog/a.md", "https://entire.io.evil.test/blog/a.md", "https://entire.io:444/blog/a.md", "https://user:secret@entire.io/blog/a.md", "https://entire.io/blog/a", "https://entire.io/about/a.md", "https://entire.io/blog/../a.md", "https://entire.io/blog/%2e%2e/a.md", "https://entire.io/blog/a.md?x=1", "https://entire.io/blog/a.md#x"} {
+	for _, address := range []string{"http://entire.com/blog/a.md", "https://evil.test/blog/a.md", "https://entire.com.evil.test/blog/a.md", "https://entire.com:444/blog/a.md", "https://user:secret@entire.com/blog/a.md", "https://entire.com/blog/a", "https://entire.com/about/a.md", "https://entire.com/blog/../a.md", "https://entire.com/blog/%2e%2e/a.md", "https://entire.com/blog/a.md?x=1", "https://entire.com/blog/a.md#x"} {
 		t.Run(address, func(t *testing.T) {
 			t.Parallel()
 			_, err := client.parseIndex([]byte(strings.ReplaceAll(indexFixture(testOrigin, 1), testOrigin+"/blog/post-00.md", address)))
@@ -266,6 +271,21 @@ func TestRedirectRestrictions(t *testing.T) {
 			require.Zero(t, received.Load())
 		})
 	}
+}
+
+func TestReadRejectsHTTPSDowngrade(t *testing.T) {
+	t.Parallel()
+	var received atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		http.Redirect(w, r, "http://"+r.Host+r.URL.RequestURI(), http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.Client(), server.URL)
+	require.NoError(t, err)
+	_, err = client.Read(t.Context(), 1, "", false)
+	require.ErrorIs(t, err, httpclient.ErrInsecureRedirect)
+	require.EqualValues(t, 1, received.Load())
 }
 
 func TestReadCancellationAndTimeout(t *testing.T) {

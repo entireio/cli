@@ -15,7 +15,7 @@ import (
 )
 
 // This file is the multi-cell counterpart to cell_target.go: where
-// resolveRepoCellTarget routes ONE repo-scoped call to the cell hosting that
+// resolveRepoCellPlacement routes ONE repo-scoped call to the cell hosting that
 // repo, the helpers here route a query over ALL of the caller's repos — group
 // the repo index by hosting cell, then ask each cell about its own repos and
 // let the caller merge. That mirrors the entire.io BFF's fan-out
@@ -178,7 +178,7 @@ func skippedRepoLabel(r coreapi.RepoIndexEntry) string {
 // cell elected while it is still cloning), the repo drops out of broad
 // search and a pinned search answers no results plus a skip warning, even
 // though the previously ready placement still holds a full index. Trails
-// and experts keep working throughout (they tolerate mid-processing).
+// keep working throughout (they tolerate mid-processing).
 // The ListRepos decoder validates status against the closed enum, so "not
 // ready" here means processing, failed, or suspended; a status this build
 // doesn't know fails the whole index read upstream, never this pick.
@@ -251,7 +251,7 @@ func reportableSkippedRepos(ctx context.Context, pinned bool, queriedCells int, 
 // timeout (bounded by cellResolveTimeout — a hung core must not stall the
 // command) or a missing/incomplete cluster row, the group keeps baseURL ""
 // and falls back to jurisdiction routing — a degraded catalog must not sink
-// the fan-out. Unlike resolveRepoCellTarget, which fails loudly on the same
+// the fan-out. Unlike resolveRepoCellPlacement, which fails loudly on the same
 // class of error for a single repo-scoped read.
 func resolveCellBaseURLs(ctx context.Context, c cellCoreClient, cells []cellGroup) {
 	ctx, cancel := context.WithTimeout(ctx, cellResolveTimeout)
@@ -263,20 +263,10 @@ func resolveCellBaseURLs(ctx context.Context, c cellCoreClient, cells []cellGrou
 		return
 	}
 	bySlug := make(map[string]coreapi.Cluster, len(clusters.Clusters))
-	byJurisdiction := make(map[string]coreapi.Cluster, len(clusters.Clusters))
 	for _, cl := range clusters.Clusters {
 		bySlug[strings.ToLower(strings.TrimSpace(cl.Slug))] = cl
-		// Prefer the default cluster per jurisdiction — matches the auth
-		// layer's resolution when routing by jurisdiction alone. A non-default
-		// cluster is kept only when no default has been seen yet.
-		j := strings.ToLower(strings.TrimSpace(cl.Jurisdiction))
-		if j != "" {
-			existing, exists := byJurisdiction[j]
-			if !exists || (cl.IsDefault && !existing.IsDefault) {
-				byJurisdiction[j] = cl
-			}
-		}
 	}
+	byJurisdiction := defaultClusterByJurisdiction(clusters.Clusters, nil)
 	for i := range cells {
 		cl, ok := bySlug[cells[i].clusterSlug]
 		if !ok && cells[i].cell != "" {
@@ -306,10 +296,10 @@ func resolveCellBaseURLs(ctx context.Context, c cellCoreClient, cells []cellGrou
 				"cluster_slug", cells[i].clusterSlug, "cell", cells[i].cell)
 			continue
 		}
-		// A concrete baseURL needs a jurisdiction to mint the matching token
-		// for — mirroring resolveRepoCellTarget, which refuses a target unless
-		// both are present. Setting baseURL with an unknown jurisdiction would
-		// dial the cell with a home-jurisdiction token.
+		// A concrete baseURL needs its jurisdiction alongside it — mirroring
+		// cellTargetFromCluster, which refuses a target unless both are
+		// present, so a pinned cell is never paired with the caller's home
+		// jurisdiction.
 		jurisdiction := cells[i].jurisdiction
 		if j := strings.ToLower(strings.TrimSpace(cl.Jurisdiction)); j != "" {
 			jurisdiction = j
@@ -363,6 +353,26 @@ func (g cellGroup) cellTarget() *auth.CellTarget {
 	}
 }
 
+// defaultClusterByJurisdiction picks one cluster per lowercased jurisdiction:
+// its default cluster, else the first one seen. With usable nil this matches
+// the auth layer's resolution when routing by jurisdiction alone. usable, when
+// set, leaves out clusters a caller cannot route to, so a jurisdiction falls
+// back to another of its clusters rather than to one it cannot use; the auth
+// layer would not make that choice.
+func defaultClusterByJurisdiction(clusters []coreapi.Cluster, usable func(coreapi.Cluster) bool) map[string]coreapi.Cluster {
+	out := make(map[string]coreapi.Cluster, len(clusters))
+	for _, cl := range clusters {
+		j := strings.ToLower(strings.TrimSpace(cl.Jurisdiction))
+		if j == "" || (usable != nil && !usable(cl)) {
+			continue
+		}
+		if existing, exists := out[j]; !exists || (cl.IsDefault && !existing.IsDefault) {
+			out[j] = cl
+		}
+	}
+	return out
+}
+
 // label names the group in errors and logs: cell, else jurisdiction, else home.
 func (g cellGroup) label() string {
 	switch {
@@ -377,14 +387,14 @@ func (g cellGroup) label() string {
 
 // cellClientBuilder is what fanOutCells needs from the auth layer;
 // *auth.CellClientFactory satisfies it. A seam so fan-out tests don't run the
-// real discovery/exchange stack.
+// real discovery/refresh stack.
 type cellClientBuilder interface {
 	ClientFor(ctx context.Context, target *auth.CellTarget) (*api.Client, error)
 }
 
 // newCellClientBuilder builds the per-operation cell client factory: the
-// subject is resolved once and identity tokens are minted once per
-// jurisdiction, however many cells the fan-out touches. Swapped in tests.
+// login subject is resolved and refreshed once, however many cells the
+// fan-out (or a trail read across repositories) touches. Swapped in tests.
 var newCellClientBuilder = func(ctx context.Context, insecureHTTP bool) (cellClientBuilder, error) {
 	return auth.NewEntireAPICellClientFactory(ctx, insecureHTTP)
 }

@@ -12,19 +12,11 @@ import (
 	"time"
 )
 
-// cleanEnv returns os.Environ() with agent-incompatible variables removed.
-// It strips CLAUDECODE (so Claude Code doesn't refuse to start inside this
-// test runner) and ENTIRE_TEST_TTY (so agents exercise the real TTY detection
-// paths instead of the test override).
+// cleanEnv returns os.Environ() as Claude Code should see it: agentEnv's
+// harness-only variables removed, plus CLAUDECODE so Claude Code doesn't
+// refuse to start inside this test runner.
 func cleanEnv() []string {
-	var env []string
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "CLAUDECODE=") || strings.HasPrefix(e, "ENTIRE_TEST_TTY=") {
-			continue
-		}
-		env = append(env, e)
-	}
-	return env
+	return agentEnv(os.Environ(), "CLAUDECODE")
 }
 
 func init() {
@@ -94,11 +86,14 @@ func (c *Claude) RunPrompt(ctx context.Context, dir string, prompt string, opts 
 	}
 	defer cancel()
 
-	configDir, err := cleanConfigDir()
-	if err != nil {
-		return Output{}, fmt.Errorf("create clean config dir: %w", err)
+	configDir := cfg.Home
+	if configDir == "" {
+		configDir, err = cleanConfigDir()
+		if err != nil {
+			return Output{}, fmt.Errorf("create clean config dir: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(configDir) }()
 	}
-	defer func() { _ = os.RemoveAll(configDir) }()
 
 	env := append(cleanEnv(),
 		"ACCESSIBLE=1",
@@ -114,6 +109,10 @@ func (c *Claude) RunPrompt(ctx context.Context, dir string, prompt string, opts 
 
 	args := []string{"-p", prompt, "--model", cfg.Model, "--dangerously-skip-permissions"}
 	displayArgs := []string{"-p", fmt.Sprintf("%q", prompt), "--model", cfg.Model, "--dangerously-skip-permissions"}
+	if cfg.ResumeSessionID != "" {
+		args = append(args, "--resume", cfg.ResumeSessionID)
+		displayArgs = append(displayArgs, "--resume", cfg.ResumeSessionID)
+	}
 	cmd := exec.CommandContext(ctx, c.Binary(), args...)
 	cmd.Dir = dir
 	cmd.Stdin = nil
@@ -144,6 +143,10 @@ func (c *Claude) RunPrompt(ctx context.Context, dir string, prompt string, opts 
 	}, err
 }
 
+func (c *Claude) NewHome(string) (string, error) { return cleanConfigDir() }
+
+func (c *Claude) HomeEnv(home string) []string { return []string{"CLAUDE_CONFIG_DIR=" + home} }
+
 func (c *Claude) StartSession(ctx context.Context, dir string) (Session, error) {
 	if runtime.GOOS == "windows" {
 		return nil, nil //nolint:nilnil // nil session signals "not supported" per Agent interface contract
@@ -169,7 +172,7 @@ func (c *Claude) StartSession(ctx context.Context, dir string) (Session, error) 
 
 	args := append([]string{"env"}, envArgs...)
 	args = append(args, c.Binary(), "--dangerously-skip-permissions")
-	s, err := NewTmuxSession(name, dir, []string{"CLAUDECODE", "ENTIRE_TEST_TTY"}, args[0], args[1:]...)
+	s, err := NewTmuxSession(name, dir, []string{"CLAUDECODE"}, args[0], args[1:]...)
 	if err != nil {
 		_ = os.RemoveAll(configDir)
 		return nil, err

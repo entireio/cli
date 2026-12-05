@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/entireio/cli/internal/entireclient/httpclient"
 )
 
 const (
 	changelogCategory = "Changelog"
-	productionOrigin  = "https://entire.io"
+	productionOrigin  = "https://entire.com"
 	cliChangelogURL   = "https://raw.githubusercontent.com/entireio/cli/refs/heads/main/CHANGELOG.md"
 	maxResponseBytes  = 2 << 20
 	requestTimeout    = 20 * time.Second
@@ -37,14 +39,16 @@ type Entry struct {
 
 // Client owns an unauthenticated HTTP client and its permitted origin.
 type Client struct {
-	http       http.Client
+	http       *http.Client
 	origin     *url.URL
 	releaseURL string
 }
 
 // NewClient defaults to the public product and CLI feeds. A custom origin
 // serves the product index, posts, and /CHANGELOG.md for tests.
-func NewClient(httpClient *http.Client, origin string) (*Client, error) {
+// The injected client supplies only transport and timeout; cookies and redirect
+// callbacks are excluded so all requests follow the changelog's own policy.
+func NewClient(injected *http.Client, origin string) (*Client, error) {
 	if origin == "" {
 		origin = productionOrigin
 	}
@@ -60,23 +64,26 @@ func NewClient(httpClient *http.Client, origin string) (*Client, error) {
 		releaseURL = strings.TrimRight(origin, "/") + "/CHANGELOG.md"
 	}
 	c := &Client{origin: u, releaseURL: releaseURL}
-	if httpClient != nil {
-		c.http = *httpClient
+	var transport http.RoundTripper
+	var timeout time.Duration
+	if injected != nil {
+		transport = injected.Transport
+		timeout = injected.Timeout
 	}
-	c.http.Jar = nil // Never attach cookies, including on redirects.
-	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("too many changelog redirects")
-		}
-		if via[0].URL.String() == c.releaseURL {
-			if req.URL.String() != c.releaseURL {
-				return fmt.Errorf("disallowed changelog URL: %s", req.URL.Redacted())
-			}
-			return nil
-		}
-		return c.validateURL(req.URL, via[0].URL.Path == "/blog.md")
-	}
+	c.http = httpclient.New(httpclient.Options{
+		Transport: transport, Timeout: timeout, CheckRedirect: c.checkRedirect,
+	})
 	return c, nil
+}
+
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if via[0].URL.String() == c.releaseURL {
+		if req.URL.String() != c.releaseURL {
+			return fmt.Errorf("disallowed changelog URL: %s", req.URL.Redacted())
+		}
+		return nil
+	}
+	return c.validateURL(req.URL, via[0].URL.Path == "/blog.md")
 }
 
 func (c *Client) validateURL(u *url.URL, index bool) error {

@@ -21,11 +21,6 @@ var experimentalCommands = []experimentalCommandInfo{
 		Summary:     "Run a multi-agent review against the current branch",
 	},
 	{
-		CommandPath: []string{"investigate"},
-		Invocation:  "entire investigate",
-		Summary:     "Run a multi-agent investigation against a topic, issue, or seed doc",
-	},
-	{
 		CommandPath: []string{"import", "claude-code"},
 		Invocation:  "entire import claude-code",
 		Summary:     "Import existing Claude Code transcripts as local, read-only history",
@@ -54,11 +49,6 @@ var experimentalCommands = []experimentalCommandInfo{
 		CommandPath: []string{"why"},
 		Invocation:  "entire why",
 		Summary:     "Show why a line exists (commit, checkpoint, prompt, session)",
-	},
-	{
-		CommandPath: []string{"experts"},
-		Invocation:  "entire experts",
-		Summary:     "Show agent, skill, and tool provenance for files or topics",
 	},
 }
 
@@ -101,13 +91,11 @@ Available experimental commands:
 ` + renderExperimentalCommands(experimentalCommands) + `
 Try:
   entire review --help
-  entire investigate --help
   entire tokens --help
   entire tokens profile --help
   entire session tokens --help
   entire blame --help
   entire why --help
-  entire experts --help
 `
 }
 

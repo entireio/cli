@@ -12,7 +12,7 @@ import (
 // TestRenderDataAPIAuthError_DistinguishesCallerContextFromWrappedDeadline
 // guards against a regression where any error chain merely satisfying
 // errors.Is(err, context.DeadlineExceeded) was treated as the caller's own
-// context firing. resolveRepoCellTarget runs under its own internal
+// context firing. resolveRepoCellPlacement runs under its own internal
 // context.WithTimeout, so its timeout error still satisfies that errors.Is
 // check even when the caller's context is perfectly live — silencing on that
 // basis alone would print nothing for a slow-but-reachable control plane
@@ -86,7 +86,7 @@ func TestRenderDataAPIAuthError_NotOnboardedPrintsOneActionableLine(t *testing.T
 	if !strings.Contains(out, "not onboarded to Entire") {
 		t.Errorf("stderr = %q, want it to say the repo is not onboarded", out)
 	}
-	if !strings.Contains(out, "entire repo mirror create") {
+	if !strings.Contains(out, "entire repo mirror add") {
 		t.Errorf("stderr = %q, want it to name the command that onboards the repo", out)
 	}
 	// The whole point is that the internal resolution chain does not reach the
@@ -156,7 +156,7 @@ func TestRenderRepoNotOnboarded_IgnoresOtherErrors(t *testing.T) {
 }
 
 // Fallback wording for the callers with no repo to name (the generic data-API
-// gate, and experts' ULID form).
+// gate).
 func TestRenderRepoNotOnboarded_FallsBackWithoutARepo(t *testing.T) {
 	t.Parallel()
 

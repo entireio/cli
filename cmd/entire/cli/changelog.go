@@ -55,7 +55,7 @@ func newChangelogCmdWithClient(client *changelog.Client) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "changelog",
 		Short:   "Read Entire product updates",
-		Long:    "Read full product announcements from entire.io and CLI releases from GitHub, newest first.\nNo login, Git repository, or Entire setup is required.",
+		Long:    "Read full product announcements from entire.com and CLI releases from GitHub, newest first.\nNo login, Git repository, or Entire setup is required.",
 		Example: "  entire changelog\n  entire changelog --limit 10 --json\n  entire changelog search \"git network\"",
 		Args:    cobra.NoArgs,
 		RunE:    run,

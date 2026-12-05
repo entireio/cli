@@ -14,13 +14,16 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
+	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
@@ -37,6 +40,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/perf"
 	"github.com/entireio/cli/redact"
+	transcriptlib "github.com/entireio/cli/transcript"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -215,7 +219,7 @@ func (s *treeWriter) applySessionWrite(ctx context.Context, opts WriteOptions, e
 		return plumbing.ZeroHash, err
 	}
 
-	if err := s.writeTaskRecordEntries(opts, basePath, entries); err != nil {
+	if err := s.writeTaskRecordEntries(opts.Tasks, basePath, entries); err != nil {
 		return plumbing.ZeroHash, err
 	}
 
@@ -226,41 +230,20 @@ func (s *treeWriter) applySessionWrite(ctx context.Context, opts WriteOptions, e
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
 }
 
-// applyAttributionBackfill rewrites the checkpoint root summary's combined
-// attribution on the checkpoint's current subtree, returning the new subtree
-// hash. Returns ErrCheckpointNotFound when the checkpoint has no root summary.
-func (s *treeWriter) applyAttributionBackfill(ctx context.Context, existing *object.Tree, basePath string, combinedAttribution *Attribution) (plumbing.Hash, error) {
+// applyTasksBackfill adds tasks to the checkpoint's current subtree, leaving
+// every session file as stored, and returns the new subtree hash. Returns
+// ErrCheckpointNotFound when the checkpoint has no root summary.
+func (s *treeWriter) applyTasksBackfill(ctx context.Context, existing *object.Tree, basePath string, tasks []TaskPayload) (plumbing.Hash, error) {
 	entries, err := s.flattenExisting(existing, basePath)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
-
-	rootMetadataPath := checkpointSubtreePath(basePath, paths.MetadataFileName)
-	entry, exists := entries[rootMetadataPath]
-	if !exists {
+	if _, exists := entries[checkpointSubtreePath(basePath, paths.MetadataFileName)]; !exists {
 		return plumbing.ZeroHash, ErrCheckpointNotFound
 	}
-
-	summary, err := s.readSummaryFromBlob(entry.Hash)
-	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("failed to read checkpoint summary: %w", err)
+	if err := s.writeTaskRecordEntries(tasks, basePath, entries); err != nil {
+		return plumbing.ZeroHash, err
 	}
-	summary.CombinedAttribution = combinedAttribution
-
-	metadataJSON, err := jsonutil.MarshalIndentWithNewline(summary, "", "  ")
-	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("failed to marshal checkpoint summary: %w", err)
-	}
-	metadataHash, err := CreateBlobFromContent(s.repo, metadataJSON)
-	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("failed to create checkpoint summary blob: %w", err)
-	}
-	entries[rootMetadataPath] = object.TreeEntry{
-		Name: rootMetadataPath,
-		Mode: filemode.Regular,
-		Hash: metadataHash,
-	}
-
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
 }
 
@@ -285,9 +268,11 @@ func (s *treeWriter) applySummaryBackfill(ctx context.Context, existing *object.
 		return plumbing.ZeroHash, "", fmt.Errorf("failed to read checkpoint summary: %w", err)
 	}
 
-	// Find the latest session's metadata path (0-based indexing)
-	latestIndex := len(checkpointSummary.Sessions) - 1
-	sessionMetadataPath := checkpointSubtreePath(basePath, strconv.Itoa(latestIndex), paths.MetadataFileName)
+	latestFolder, err := sessionFolder(checkpointSummary, len(checkpointSummary.Sessions)-1)
+	if err != nil {
+		return plumbing.ZeroHash, "", err
+	}
+	sessionMetadataPath := checkpointSubtreePath(basePath, latestFolder, paths.MetadataFileName)
 	sessionEntry, exists := entries[sessionMetadataPath]
 	if !exists {
 		return plumbing.ZeroHash, "", fmt.Errorf("session metadata not found at %s", sessionMetadataPath)
@@ -344,38 +329,16 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 		return plumbing.ZeroHash, ErrCheckpointNotFound
 	}
 
-	// Find session index matching opts.SessionID
-	sessionIndex := -1
-	var sessionMeta *Metadata
-	for i := range len(checkpointSummary.Sessions) {
-		metaPath := checkpointSubtreePath(basePath, strconv.Itoa(i), paths.MetadataFileName)
-		if metaEntry, metaExists := entries[metaPath]; metaExists {
-			meta, metaErr := s.readMetadataFromBlob(metaEntry.Hash)
-			if metaErr == nil && meta.SessionID == opts.SessionID {
-				sessionIndex = i
-				sessionMeta = meta
-				break
-			}
-		}
+	folders, err := requireSessionFolders(checkpointSummary)
+	if err != nil {
+		return plumbing.ZeroHash, err
 	}
-	if sessionIndex == -1 {
-		// Fall back to latest session; log so mismatches are diagnosable.
-		sessionIndex = len(checkpointSummary.Sessions) - 1
-		logging.Debug(ctx, "backfillTranscript: session ID not found, falling back to latest",
-			slog.String("session_id", opts.SessionID),
-			slog.String("checkpoint_id", string(opts.CheckpointID)),
-			slog.Int("fallback_index", sessionIndex),
-		)
-		metaPath := checkpointSubtreePath(basePath, strconv.Itoa(sessionIndex), paths.MetadataFileName)
-		if metaEntry, metaExists := entries[metaPath]; metaExists {
-			sessionMeta, _ = s.readMetadataFromBlob(metaEntry.Hash) //nolint:errcheck // best-effort; nil meta means start 0
-		}
-	}
-
-	sessionDir := checkpointSubtreePath(basePath, strconv.Itoa(sessionIndex))
+	sessionIndex, sessionMeta := s.findBackfillSession(ctx, opts, basePath, folders, entries)
+	sessionDir := checkpointSubtreePath(basePath, folders[sessionIndex])
 
 	// Replace transcript (full replace, not append).
 	// Transcript is pre-redacted by the caller (enforced by RedactedBytes type).
+	summaryChanged := false
 	if opts.Transcript.Len() > 0 {
 		agentType := opts.Agent
 		startLine := 0
@@ -418,20 +381,44 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 			if sess.CompactTranscript != compactPath || sess.AssetsManifest != manifestPath {
 				sess.CompactTranscript = compactPath
 				sess.AssetsManifest = manifestPath
-				summaryJSON, err := jsonutil.MarshalIndentWithNewline(checkpointSummary, "", "  ")
-				if err != nil {
-					return plumbing.ZeroHash, fmt.Errorf("failed to marshal checkpoint summary: %w", err)
-				}
-				summaryHash, err := CreateBlobFromContent(s.repo, summaryJSON)
-				if err != nil {
-					return plumbing.ZeroHash, fmt.Errorf("failed to create checkpoint summary blob: %w", err)
-				}
-				entries[rootMetadataPath] = object.TreeEntry{
-					Name: rootMetadataPath,
-					Mode: filemode.Regular,
-					Hash: summaryHash,
-				}
+				summaryChanged = true
 			}
+		}
+
+		// The counts follow the stored transcript. Identical bytes keep the
+		// counts already recorded when this write does not know its own.
+		if counts := opts.Transcript.Counts(); rewrote || counts != nil {
+			if err := s.updateSessionMetadata(sessionDir, entries, func(metadata *Metadata) {
+				metadata.Redaction = counts
+			}); err != nil {
+				return plumbing.ZeroHash, fmt.Errorf("failed to update redaction counts: %w", err)
+			}
+			// An unreadable sibling session leaves the total unknown rather
+			// than failing the finalize.
+			_, _, _, redaction, aggErr := s.reaggregateFromEntries(basePath, folders, entries)
+			if aggErr != nil {
+				logging.Debug(ctx, "backfillTranscript: cannot total redaction counts",
+					slog.String("checkpoint_id", string(opts.CheckpointID)),
+					slog.String("error", aggErr.Error()))
+				redaction = nil
+			}
+			checkpointSummary.Redaction = redaction
+			summaryChanged = true
+		}
+	}
+	if summaryChanged {
+		summaryJSON, err := jsonutil.MarshalIndentWithNewline(checkpointSummary, "", "  ")
+		if err != nil {
+			return plumbing.ZeroHash, fmt.Errorf("failed to marshal checkpoint summary: %w", err)
+		}
+		summaryHash, err := CreateBlobFromContent(s.repo, summaryJSON)
+		if err != nil {
+			return plumbing.ZeroHash, fmt.Errorf("failed to create checkpoint summary blob: %w", err)
+		}
+		entries[rootMetadataPath] = object.TreeEntry{
+			Name: rootMetadataPath,
+			Mode: filemode.Regular,
+			Hash: summaryHash,
 		}
 	}
 
@@ -459,7 +446,35 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
 }
 
-// writeTaskRecordEntries materializes each of opts.Tasks into
+// findBackfillSession returns the position of the session with opts.SessionID
+// among folders (sessions[] order) and its metadata. When no session matches it
+// falls back to the latest, whose metadata may be nil.
+func (s *treeWriter) findBackfillSession(ctx context.Context, opts UpdateOptions, basePath string, folders []string, entries map[string]object.TreeEntry) (int, *Metadata) {
+	for i, folder := range folders {
+		metaPath := checkpointSubtreePath(basePath, folder, paths.MetadataFileName)
+		if metaEntry, metaExists := entries[metaPath]; metaExists {
+			meta, metaErr := s.readMetadataFromBlob(metaEntry.Hash)
+			if metaErr == nil && meta.SessionID == opts.SessionID {
+				return i, meta
+			}
+		}
+	}
+	// Fall back to latest session; log so mismatches are diagnosable.
+	latest := len(folders) - 1
+	logging.Debug(ctx, "backfillTranscript: session ID not found, falling back to latest",
+		slog.String("session_id", opts.SessionID),
+		slog.String("checkpoint_id", string(opts.CheckpointID)),
+		slog.Int("fallback_index", latest),
+	)
+	var latestMeta *Metadata
+	metaPath := checkpointSubtreePath(basePath, folders[latest], paths.MetadataFileName)
+	if metaEntry, metaExists := entries[metaPath]; metaExists {
+		latestMeta, _ = s.readMetadataFromBlob(metaEntry.Hash) //nolint:errcheck // best-effort; nil meta means start 0
+	}
+	return latest, latestMeta
+}
+
+// writeTaskRecordEntries materializes each of tasks into
 // tasks/<tool-use-id>/{agent-<agent-id>.jsonl, task.json} inside the
 // checkpoint tree at basePath. Iterates unconditionally — an empty Tasks
 // slice (every session before subagent-work durability landed, and every
@@ -471,8 +486,8 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 // session transcript gets), so this writer does not redact it again. The one
 // thing it does redact is task.json's free-text task_description, which the
 // record carries verbatim — see writeTaskRecordEntry.
-func (s *treeWriter) writeTaskRecordEntries(opts WriteOptions, basePath string, entries map[string]object.TreeEntry) error {
-	for _, task := range opts.Tasks {
+func (s *treeWriter) writeTaskRecordEntries(tasks []TaskPayload, basePath string, entries map[string]object.TreeEntry) error {
+	for _, task := range tasks {
 		if err := validation.ValidateToolUseID(task.ToolUseID); err != nil {
 			return fmt.Errorf("invalid task payload: %w", err)
 		}
@@ -489,14 +504,14 @@ func (s *treeWriter) writeTaskRecordEntries(opts WriteOptions, basePath string, 
 // writeTaskRecordEntry writes one TaskPayload's agent-<agent-id>.jsonl (when
 // its transcript is available) and task.json into entries.
 func (s *treeWriter) writeTaskRecordEntry(task TaskPayload, basePath string, entries map[string]object.TreeEntry) error {
-	taskDir := checkpointSubtreePath(basePath, "tasks", task.ToolUseID)
+	taskDir := checkpointSubtreePath(basePath, taskRecordsDirName, task.ToolUseID)
 
 	if task.Transcript.Len() > 0 {
 		agentBlobHash, err := CreateBlobFromContent(s.repo, task.Transcript.Bytes())
 		if err != nil {
 			return fmt.Errorf("failed to create task transcript blob: %w", err)
 		}
-		agentPath := checkpointSubtreePath(taskDir, "agent-"+task.AgentID+".jsonl")
+		agentPath := checkpointSubtreePath(taskDir, taskTranscriptFileName(task.AgentID))
 		entries[agentPath] = object.TreeEntry{
 			Name: agentPath,
 			Mode: filemode.Regular,
@@ -508,7 +523,7 @@ func (s *treeWriter) writeTaskRecordEntry(task TaskPayload, basePath string, ent
 	// whatever the prompt carried), and task.json is pushed with the checkpoint,
 	// so it goes through the same redactor as the summary fields — see
 	// RedactSummary. The transcript beside it arrives pre-redacted.
-	metadata := taskRecordMetadata{
+	metadata := TaskRecord{
 		ToolUseID:                   task.ToolUseID,
 		AgentID:                     task.AgentID,
 		SubagentType:                task.SubagentType,
@@ -527,13 +542,32 @@ func (s *treeWriter) writeTaskRecordEntry(task TaskPayload, basePath string, ent
 	if err != nil {
 		return fmt.Errorf("failed to create task metadata blob: %w", err)
 	}
-	taskFile := checkpointSubtreePath(taskDir, "task.json")
+	taskFile := checkpointSubtreePath(taskDir, taskRecordFileName)
 	entries[taskFile] = object.TreeEntry{
 		Name: taskFile,
 		Mode: filemode.Regular,
 		Hash: blobHash,
 	}
 	return nil
+}
+
+// checkpointLsTreeCommand returns the `git ls-tree` invocation that shows
+// checkpointID's tree: its ref in the refs store (empty basePath), or its
+// sharded directory on the v1 branch. In the refs store it names the ref that
+// holds the checkpoint, which after a rename to the lowercase shard is not
+// RefName.
+func (s *treeWriter) checkpointLsTreeCommand(checkpointID id.CheckpointID, basePath string) string {
+	if basePath == "" {
+		if refName, err := RefName(checkpointID); err == nil {
+			if s.repo != nil {
+				if stored, _, err := StoredRef(s.repo, nil, refName); err == nil {
+					refName = stored
+				}
+			}
+			return "git ls-tree " + refName.String()
+		}
+	}
+	return fmt.Sprintf("git ls-tree %s %s/", paths.MetadataBranchName, checkpointID.Path())
 }
 
 // writeStandardCheckpointEntries writes session files to numbered subdirectories and
@@ -544,7 +578,7 @@ func (s *treeWriter) writeTaskRecordEntry(task TaskPayload, basePath string, ent
 //	basePath/
 //	├── metadata.json         # CheckpointSummary (aggregated stats)
 //	├── 1/                    # First session
-//	│   ├── metadata.json     # Metadata (session-specific, includes initial_attribution)
+//	│   ├── metadata.json     # Metadata (session-specific)
 //	│   ├── full.jsonl        # Raw agent transcript (CLI resume/explain)
 //	│   ├── transcript.jsonl  # Compact transcript scoped to this checkpoint (pushed; not yet referenced by metadata.json)
 //	│   ├── prompt.txt
@@ -566,36 +600,39 @@ func (s *treeWriter) writeStandardCheckpointEntries(ctx context.Context, opts Wr
 		}
 	}
 
-	// Determine session index: reuse existing slot if session ID matches, otherwise append
-	sessionIndex := s.findSessionIndex(ctx, basePath, existingSummary, entries, opts.SessionID)
+	// Determine session slot: reuse the existing one if session ID matches, otherwise append
+	sessionIndex, folder, err := s.findSessionSlot(ctx, basePath, existingSummary, entries, opts.SessionID)
+	if err != nil {
+		return err
+	}
+	sessionDir := checkpointSubtreePath(basePath, folder)
 
-	// Refuse if slot 0 already holds metadata for a DIFFERENT session ID.
-	// findSessionIndex only returns 0 when existingSummary is nil (fresh write)
-	// or when the summary claims slot 0 belongs to us — either way, the tree
-	// actually holding session-0 metadata for someone else is a corruption /
-	// stale-summary shape. Writing through it would overwrite data we don't
-	// know about. Bail instead of silently clobbering.
+	// Refuse if the target folder already holds metadata for a DIFFERENT
+	// session ID. findSessionSlot reuses a folder only for a matching ID and
+	// appends to a folder that does not exist yet, so this happens only when
+	// existingSummary is nil (fresh write) but the tree holds session data: a
+	// corruption / stale-summary shape. Writing through it would overwrite data
+	// we don't know about. Bail instead of silently clobbering.
 	//
 	// We read and capture BEFORE writeSessionToSubdirectory clears the subtree,
 	// otherwise we'd only ever see our own write.
-	if sessionIndex == 0 {
-		if entry, exists := entries[checkpointSubtreePath(basePath, "0", paths.MetadataFileName)]; exists {
-			if existingMeta, readErr := s.readMetadataFromBlob(entry.Hash); readErr == nil && existingMeta.SessionID != opts.SessionID {
-				logging.Error(ctx, "refusing checkpoint write: session 0 holds a different sessionID",
-					slog.String("checkpoint_id", opts.CheckpointID.String()),
-					slog.String("existing_session_id", existingMeta.SessionID),
-					slog.String("write_session_id", opts.SessionID),
-					slog.Bool("existing_summary_nil", existingSummary == nil))
-				return fmt.Errorf(
-					"refusing to overwrite session 0 of checkpoint %s: existing session ID %q differs from write session ID %q. The checkpoint tree is inconsistent (session 0 belongs to a different session than this write claims). No automated repair exists for this shape — please report it along with the output of `git ls-tree entire/checkpoints/v1 %s/`",
-					opts.CheckpointID, existingMeta.SessionID, opts.SessionID, opts.CheckpointID.Path(),
-				)
-			}
+	if entry, exists := entries[checkpointSubtreePath(sessionDir, paths.MetadataFileName)]; exists {
+		if existingMeta, readErr := s.readMetadataFromBlob(entry.Hash); readErr == nil && existingMeta.SessionID != opts.SessionID {
+			logging.Error(ctx, "refusing checkpoint write: session folder holds a different sessionID",
+				slog.String("checkpoint_id", opts.CheckpointID.String()),
+				slog.Int("session_index", sessionIndex),
+				slog.String("session_folder", folder),
+				slog.String("existing_session_id", existingMeta.SessionID),
+				slog.String("write_session_id", opts.SessionID),
+				slog.Bool("existing_summary_nil", existingSummary == nil))
+			return fmt.Errorf(
+				"refusing to overwrite session %d (folder %s) of checkpoint %s: existing session ID %q differs from write session ID %q. The checkpoint tree is inconsistent (the folder belongs to a different session than this write claims). No automated repair exists for this shape — please report it along with the output of `%s`",
+				sessionIndex, folder, opts.CheckpointID, existingMeta.SessionID, opts.SessionID, s.checkpointLsTreeCommand(opts.CheckpointID, basePath),
+			)
 		}
 	}
 
-	// Write session files to numbered subdirectory
-	sessionDir := checkpointSubtreePath(basePath, strconv.Itoa(sessionIndex))
+	// Write session files to the session's subdirectory
 	sessionFilePaths, err := s.writeSessionToSubdirectory(ctx, opts, sessionDir, entries)
 	if err != nil {
 		return err
@@ -618,27 +655,6 @@ func (s *treeWriter) writeStandardCheckpointEntries(ctx context.Context, opts Wr
 	}
 	sessions[sessionIndex] = sessionFilePaths
 
-	// Tripwire: an unreproduced production report had session 0 silently
-	// replaced with a different sessionID's data. The symptom was
-	// findSessionIndex returning 0 when it should have returned N
-	// (append). That happens if existingSummary is nil — yet the
-	// on-disk tree clearly had session 0's metadata. If we're writing
-	// at sessionIndex=0 while entries has pre-existing session-0
-	// metadata with a DIFFERENT sessionID, that's the exact bug shape.
-	// Loud WARN so we get a log trace instead of only the symptom.
-	if sessionIndex == 0 {
-		path := checkpointSubtreePath(basePath, "0", paths.MetadataFileName)
-		if entry, exists := entries[path]; exists {
-			if existingMeta, readErr := s.readMetadataFromBlob(entry.Hash); readErr == nil && existingMeta.SessionID != opts.SessionID {
-				logging.Warn(ctx, "checkpoint write overwrites session 0 with a different sessionID — potential overwrite regression",
-					slog.String("checkpoint_id", opts.CheckpointID.String()),
-					slog.String("existing_session_id", existingMeta.SessionID),
-					slog.String("write_session_id", opts.SessionID),
-					slog.Bool("existing_summary_nil", existingSummary == nil))
-			}
-		}
-	}
-
 	// Update root metadata.json with CheckpointSummary
 	return s.writeCheckpointSummary(opts, basePath, entries, sessions)
 }
@@ -647,6 +663,17 @@ func (s *treeWriter) writeStandardCheckpointEntries(ctx context.Context, opts Wr
 // Returns the absolute file paths from the git tree root for the sessions map.
 func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteOptions, sessionDir string, entries map[string]object.TreeEntry) (SessionFilePaths, error) {
 	filePaths := SessionFilePaths{}
+
+	// An overwrite of an existing session slot keeps the line attribution an
+	// older CLI recorded for it (opaque, never recomputed); see
+	// Metadata.LegacyInitialAttribution.
+	var legacyInitialAttribution, legacyPromptAttributions json.RawMessage
+	if entry, ok := entries[checkpointSubtreePath(sessionDir, paths.MetadataFileName)]; ok {
+		if existing, readErr := s.readMetadataFromBlob(entry.Hash); readErr == nil {
+			legacyInitialAttribution = existing.LegacyInitialAttribution
+			legacyPromptAttributions = existing.LegacyPromptAttributions
+		}
+	}
 
 	// Clear any existing entries under this session dir so stale files from a
 	// previous write (e.g. prompt.txt) don't persist on overwrite. Match on the
@@ -660,7 +687,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 	// Write transcript. Transcript points at full.jsonl (CLI
 	// resume/explain read it by filename); the compact transcript.jsonl,
 	// when written, is also pushed and pointed at by CompactTranscript.
-	wroteTranscript, compactTranscriptStart, err := s.writeTranscript(ctx, opts, sessionDir, entries)
+	wroteTranscript, compactTranscriptStart, redaction, err := s.writeTranscript(ctx, opts, sessionDir, entries)
 	if err != nil {
 		return filePaths, err
 	}
@@ -711,7 +738,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		)
 	}
 
-	// Write session-level metadata.json (Metadata with all fields including initial_attribution)
+	// Write session-level metadata.json (Metadata with all fields)
 	sessionMetadata := Metadata{
 		CheckpointID:                opts.CheckpointID,
 		SessionID:                   opts.SessionID,
@@ -730,18 +757,20 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		TranscriptLinesAtStart:      opts.CheckpointTranscriptStart, //nolint:staticcheck // deliberate: written so older CLIs can still read the metadata
 		CompactTranscriptStart:      compactTranscriptStart,
 		TokenUsage:                  opts.TokenUsage,
+		SessionTokenUsage:           opts.SessionTokenUsage,
+		Redaction:                   redaction,
 		SkillEventsVersion:          skillEventsVersion(opts.SkillEvents),
 		SkillEvents:                 opts.SkillEvents,
 		SessionMetrics:              opts.SessionMetrics,
-		Attribution:                 opts.Attribution,
-		PromptAttributions:          opts.PromptAttributionsJSON,
 		Summary:                     RedactSummary(opts.Summary),
 		CLIVersion:                  versioninfo.Version,
 		Kind:                        opts.Kind,
 		ReviewSkills:                opts.ReviewSkills,
-		ReviewPrompt:                opts.ReviewPrompt,
+		ReviewPrompt:                redact.String(opts.ReviewPrompt),
 		InvestigateRunID:            opts.InvestigateRunID,
-		InvestigateTopic:            opts.InvestigateTopic,
+		InvestigateTopic:            redact.String(opts.InvestigateTopic),
+		LegacyInitialAttribution:    legacyInitialAttribution,
+		LegacyPromptAttributions:    legacyPromptAttributions,
 	}
 
 	metadataJSON, err := jsonutil.MarshalIndentWithNewline(sessionMetadata, "", "  ")
@@ -766,12 +795,15 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 // writeCheckpointSummary writes the root-level CheckpointSummary with aggregated statistics.
 // sessions is the complete sessions array (already built by the caller).
 func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, entries map[string]object.TreeEntry, sessions []SessionFilePaths) error {
-	checkpointsCount, filesTouched, tokenUsage, err := s.reaggregateFromEntries(basePath, len(sessions), entries)
+	folders, err := requireSessionFolders(&CheckpointSummary{Sessions: sessions})
+	if err != nil {
+		return err
+	}
+	checkpointsCount, filesTouched, tokenUsage, redaction, err := s.reaggregateFromEntries(basePath, folders, entries)
 	if err != nil {
 		return fmt.Errorf("failed to aggregate session stats: %w", err)
 	}
 
-	combinedAttribution := opts.CombinedAttribution
 	hasReview := opts.HasReview
 	hasInvestigation := opts.HasInvestigation
 	// imported is the umbrella flag: true when any session in this checkpoint
@@ -779,13 +811,14 @@ func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, 
 	// session package imports checkpoint, so we can't reference its constant.
 	imported := opts.Kind == "imported"
 	commitSHA := opts.CommitSHA
+	linkedCommits := opts.LinkedCommits
+	var legacyCombinedAttribution json.RawMessage
 	rootMetadataPath := checkpointSubtreePath(basePath, paths.MetadataFileName)
 	if entry, exists := entries[rootMetadataPath]; exists {
 		existingSummary, readErr := s.readSummaryFromBlob(entry.Hash)
 		if readErr == nil {
-			if combinedAttribution == nil {
-				combinedAttribution = existingSummary.CombinedAttribution
-			}
+			// Opaque; see CheckpointSummary.LegacyCombinedAttribution.
+			legacyCombinedAttribution = existingSummary.LegacyCombinedAttribution
 			if !hasReview {
 				hasReview = existingSummary.HasReview
 			}
@@ -801,23 +834,27 @@ func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, 
 			if commitSHA == "" {
 				commitSHA = existingSummary.CommitSHA
 			}
+			linkedCommits = unionLinkedCommits(existingSummary.LinkedCommits, linkedCommits)
 		}
 	}
 
 	summary := CheckpointSummary{
-		CheckpointID:        opts.CheckpointID,
-		CLIVersion:          versioninfo.Version,
-		Strategy:            opts.Strategy,
-		Branch:              opts.Branch,
-		CommitSHA:           commitSHA,
-		CheckpointsCount:    checkpointsCount,
-		FilesTouched:        filesTouched,
-		Sessions:            sessions,
-		TokenUsage:          tokenUsage,
-		CombinedAttribution: combinedAttribution,
-		HasReview:           hasReview,
-		HasInvestigation:    hasInvestigation,
-		Imported:            imported,
+		CheckpointID:     opts.CheckpointID,
+		CLIVersion:       versioninfo.Version,
+		Strategy:         opts.Strategy,
+		Branch:           opts.Branch,
+		CommitSHA:        commitSHA,
+		LinkedCommits:    linkedCommits,
+		CheckpointsCount: checkpointsCount,
+		FilesTouched:     filesTouched,
+		Sessions:         sessions,
+		TokenUsage:       tokenUsage,
+		Redaction:        redaction,
+		HasReview:        hasReview,
+		HasInvestigation: hasInvestigation,
+		Imported:         imported,
+
+		LegacyCombinedAttribution: legacyCombinedAttribution,
 	}
 
 	metadataJSON, err := jsonutil.MarshalIndentWithNewline(summary, "", "  ")
@@ -836,47 +873,22 @@ func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, 
 	return nil
 }
 
-// backfillAttribution updates root-level checkpoint metadata fields that depend
-// on the full set of sessions already written to the checkpoint.
-func (s *GitStore) backfillAttribution(ctx context.Context, checkpointID id.CheckpointID, combinedAttribution *Attribution) error {
-	if err := ctx.Err(); err != nil {
-		return err //nolint:wrapcheck // Propagating context cancellation
-	}
-
-	// Backfills require the branch to exist; a miss must not create it.
-	if err := s.requireSessionsBranch(); err != nil {
-		return err
-	}
-
-	return s.updatePrimaryRef(ctx, func(parentHash, rootTreeHash plumbing.Hash) (plumbing.Hash, error) {
-		existing, err := s.subtreeObjAt(rootTreeHash, checkpointID.Path())
-		if err != nil {
-			return plumbing.ZeroHash, err
-		}
-		checkpointSubtree, err := s.applyAttributionBackfill(ctx, existing, checkpointID.Path()+"/", combinedAttribution)
-		if err != nil {
-			return plumbing.ZeroHash, err
-		}
-
-		newTreeHash, err := s.spliceCheckpointSubtree(rootTreeHash, checkpointID, checkpointSubtree)
-		if err != nil {
-			return plumbing.ZeroHash, err
-		}
-
-		authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
-		commitMsg := fmt.Sprintf("Update checkpoint summary for %s", checkpointID)
-		return CreateCommit(ctx, s.repo, newTreeHash, parentHash, commitMsg, authorName, authorEmail)
-	})
-}
-
-// findSessionIndex returns the index of an existing session with the given ID,
-// or the next available index if not found. This prevents duplicate session entries.
-func (s *treeWriter) findSessionIndex(ctx context.Context, basePath string, existingSummary *CheckpointSummary, entries map[string]object.TreeEntry, sessionID string) int {
+// findSessionSlot returns the position and folder of an existing session with
+// the given ID, or the next position and a new folder if not found. This
+// prevents duplicate session entries. Folders can have gaps (0, 2, 3), so
+// existing ones come from sessions[], and a new session gets the folder after
+// the highest numbered one in the tree rather than its position, which may
+// already be taken.
+func (s *treeWriter) findSessionSlot(ctx context.Context, basePath string, existingSummary *CheckpointSummary, entries map[string]object.TreeEntry, sessionID string) (int, string, error) {
 	if existingSummary == nil {
-		return 0
+		return 0, "0", nil
 	}
-	for i := range len(existingSummary.Sessions) {
-		path := checkpointSubtreePath(basePath, strconv.Itoa(i), paths.MetadataFileName)
+	folders, err := requireSessionFolders(existingSummary)
+	if err != nil {
+		return 0, "", err
+	}
+	for i, folder := range folders {
+		path := checkpointSubtreePath(basePath, folder, paths.MetadataFileName)
 		entry, exists := entries[path]
 		if !exists {
 			continue
@@ -885,41 +897,105 @@ func (s *treeWriter) findSessionIndex(ctx context.Context, basePath string, exis
 		if err != nil {
 			logging.Warn(ctx, "failed to read session metadata during dedup check",
 				slog.Int("session_index", i),
+				slog.String("session_folder", folder),
 				slog.String("session_id", sessionID),
 				slog.String("error", err.Error()),
 			)
 			continue
 		}
 		if meta.SessionID == sessionID {
-			return i
+			return i, folder, nil
 		}
 	}
-	return len(existingSummary.Sessions)
+	return len(folders), nextSessionFolder(basePath, entries), nil
+}
+
+// nextSessionFolder names the folder after the highest numbered session folder
+// under basePath, so an appended session never lands in an existing folder,
+// including one that sessions[] does not list.
+func nextSessionFolder(basePath string, entries map[string]object.TreeEntry) string {
+	prefix := checkpointSubtreePath(basePath)
+	if prefix != "" {
+		prefix += "/"
+	}
+	next := 0
+	for entryPath := range entries {
+		rest, ok := strings.CutPrefix(entryPath, prefix)
+		if !ok {
+			continue
+		}
+		folder, _, isDir := strings.Cut(rest, "/")
+		if !isDir {
+			continue
+		}
+		if n, err := strconv.Atoi(folder); err == nil && n >= next && strconv.Itoa(n) == folder {
+			next = n + 1
+		}
+	}
+	return strconv.Itoa(next)
+}
+
+// requireSessionFolders resolves every sessions[] entry of summary to its
+// folder, and fails on an entry whose metadata path names no folder. Writers
+// use it because they must not guess: a guessed folder can hold another
+// session. Readers use SessionFolders, which marks such an entry "" so the
+// other sessions can still be read.
+func requireSessionFolders(summary *CheckpointSummary) ([]string, error) {
+	folders := make([]string, len(summary.Sessions))
+	for i := range summary.Sessions {
+		folder, err := sessionFolder(summary, i)
+		if err != nil {
+			return nil, err
+		}
+		folders[i] = folder
+	}
+	return folders, nil
 }
 
 // reaggregateFromEntries reads all session metadata from the entries map and
-// reaggregates CheckpointsCount, FilesTouched, and TokenUsage.
-func (s *treeWriter) reaggregateFromEntries(basePath string, sessionCount int, entries map[string]object.TreeEntry) (int, []string, *agent.TokenUsage, error) {
+// reaggregates CheckpointsCount, FilesTouched, TokenUsage, and redaction
+// counts.
+//
+// The redaction total is nil when a session stored a transcript without
+// counts (an older CLI wrote it), since a partial sum would understate it. A
+// session that stored no transcript has nothing to count and adds nothing.
+func (s *treeWriter) reaggregateFromEntries(basePath string, folders []string, entries map[string]object.TreeEntry) (int, []string, *agent.TokenUsage, *redact.Counts, error) {
 	var totalCount int
 	var allFiles []string
 	var totalTokens *agent.TokenUsage
+	var totalRedaction *redact.Counts
+	redactionKnown := true
 
-	for i := range sessionCount {
-		path := checkpointSubtreePath(basePath, strconv.Itoa(i), paths.MetadataFileName)
+	for i, folder := range folders {
+		sessionDir := checkpointSubtreePath(basePath, folder)
+		path := checkpointSubtreePath(sessionDir, paths.MetadataFileName)
 		entry, exists := entries[path]
 		if !exists {
-			return 0, nil, nil, fmt.Errorf("session %d metadata not found at %s", i, path)
+			return 0, nil, nil, nil, fmt.Errorf("session %d metadata not found at %s", i, path)
 		}
 		meta, err := s.readMetadataFromBlob(entry.Hash)
 		if err != nil {
-			return 0, nil, nil, fmt.Errorf("failed to read session %d metadata: %w", i, err)
+			return 0, nil, nil, nil, fmt.Errorf("failed to read session %d metadata: %w", i, err)
 		}
 		totalCount += meta.CheckpointsCount
 		allFiles = mergeFilesTouched(allFiles, meta.FilesTouched)
 		totalTokens = types.AddTokenUsage(totalTokens, meta.TokenUsage)
+		switch {
+		case meta.Redaction == nil:
+			if _, stored := entries[checkpointSubtreePath(sessionDir, paths.TranscriptFileName)]; stored {
+				redactionKnown = false
+			}
+		case totalRedaction == nil:
+			totalRedaction = meta.Redaction
+		default:
+			totalRedaction = totalRedaction.Add(meta.Redaction)
+		}
+	}
+	if !redactionKnown {
+		totalRedaction = nil
 	}
 
-	return totalCount, allFiles, totalTokens, nil
+	return totalCount, allFiles, totalTokens, totalRedaction, nil
 }
 
 func checkpointCreatedAt(opts WriteOptions) time.Time {
@@ -962,7 +1038,7 @@ func (s *treeWriter) readSummaryFromBlob(hash plumbing.Hash) (*CheckpointSummary
 	return readJSONFromBlob[CheckpointSummary](s.repo, hash)
 }
 
-// SanitizeTranscriptForAgentType strips non-portable agent state from a transcript
+// SanitizeTranscriptForAgentType strips what Entire must not keep from a transcript
 // about to be stored (see agent.TranscriptSanitizer). It exists for callers that work
 // from a types.AgentType rather than a live agent.Agent: the store itself, as a
 // last-resort safety net, and `entire import`, which reads raw third-party rollouts
@@ -978,8 +1054,13 @@ func SanitizeTranscriptForAgentType(agentType types.AgentType, data []byte) []by
 	if len(data) == 0 {
 		return data
 	}
-	if agentType == agent.AgentTypeCodex {
+	switch agentType {
+	case agent.AgentTypeCodex:
 		return codex.SanitizePortableTranscript(data)
+	case agent.AgentTypeClaudeCode:
+		return claudecode.SanitizeStoredTranscript(data)
+	case agent.AgentTypePi:
+		return pi.SanitizeStoredTranscript(data)
 	}
 	return data
 }
@@ -987,13 +1068,15 @@ func SanitizeTranscriptForAgentType(agentType types.AgentType, data []byte) []by
 // writeTranscript writes the transcript, compact transcript, and content hash
 // to the checkpoint entries. The compact transcript.jsonl (the full compacted
 // session) is written into the tree and pushed alongside full.jsonl. Returns
-// (wrote, compactStart): wrote is true when a transcript was written (false when
-// empty, nothing written); compactStart is the line offset of this checkpoint's
-// slice within the compact transcript, to record as CompactTranscriptStart, or
-// nil when no compact transcript was produced.
-func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, sessionDir string, entries map[string]object.TreeEntry) (bool, *int, error) {
+// (wrote, compactStart, redaction): wrote is true when a transcript was written
+// (false when empty, nothing written); compactStart is the line offset of this
+// checkpoint's slice within the compact transcript, to record as
+// CompactTranscriptStart, or nil when no compact transcript was produced;
+// redaction is what redacting the written transcript replaced, nil when unknown.
+func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, sessionDir string, entries map[string]object.TreeEntry) (bool, *int, *redact.Counts, error) {
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	transcriptBytes := opts.Transcript.Bytes()
+	redaction := opts.Transcript.Counts()
 
 	// TranscriptPath fallback: data read from disk is an untrusted source,
 	// so we redact it here. The in-memory path (opts.Transcript) is already
@@ -1008,15 +1091,15 @@ func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, ses
 			// Sanitize BEFORE redacting, matching the pipeline order everywhere else:
 			// redaction must not scan ciphertext that sanitization is about to
 			// discard. This is the one path that reaches the store with raw bytes.
-			redacted, redactErr := redact.JSONLBytes(SanitizeTranscriptForAgentType(opts.Agent, rawData))
+			redacted, redactErr := redact.JSONLBytes(DropImagesIfEnabled(ctx, SanitizeTranscriptForAgentType(opts.Agent, rawData)))
 			if redactErr != nil {
-				return false, nil, fmt.Errorf("failed to redact transcript from file: %w", redactErr)
+				return false, nil, nil, fmt.Errorf("failed to redact transcript from file: %w", redactErr)
 			}
-			transcriptBytes = redacted.Bytes()
+			transcriptBytes, redaction = redacted.Bytes(), redacted.Counts()
 		}
 	}
 	if len(transcriptBytes) == 0 {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 
 	// Safety net for in-memory callers that reached the store without sanitizing
@@ -1032,7 +1115,7 @@ func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, ses
 	if err != nil {
 		chunkTranscriptSpan.RecordError(err)
 		chunkTranscriptSpan.End()
-		return false, nil, fmt.Errorf("failed to chunk transcript: %w", err)
+		return false, nil, nil, fmt.Errorf("failed to chunk transcript: %w", err)
 	}
 	chunkTranscriptSpan.End()
 	chunkDuration := time.Since(chunkStart)
@@ -1046,7 +1129,7 @@ func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, ses
 		if err != nil {
 			writeTranscriptBlobsSpan.RecordError(err)
 			writeTranscriptBlobsSpan.End()
-			return false, nil, err
+			return false, nil, nil, err
 		}
 		entries[chunkPath] = object.TreeEntry{
 			Name: chunkPath,
@@ -1065,7 +1148,7 @@ func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, ses
 	if err != nil {
 		contentHashSpan.RecordError(err)
 		contentHashSpan.End()
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	contentHashPath := checkpointSubtreePath(sessionDir, paths.ContentHashFileName)
 	entries[contentHashPath] = object.TreeEntry{
@@ -1092,7 +1175,7 @@ func (s *treeWriter) writeTranscript(ctx context.Context, opts WriteOptions, ses
 		slog.Int("transcript_bytes", len(transcriptBytes)),
 		slog.Int("chunk_count", len(chunks)),
 	)
-	return true, compactStart, nil
+	return true, compactStart, redaction, nil
 }
 
 // compactAgentName resolves the agent slug used in compact transcript lines
@@ -1122,11 +1205,18 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 	compactCtx, compactSpan := perf.Start(ctx, "write_compact_transcript")
 	defer compactSpan.End()
 
-	compacted, boundary, err := transcriptcompact.FullWithBoundary(redact.AlreadyRedacted(transcriptBytes), transcriptcompact.MetadataFields{
-		Agent:      compactAgentName(agentType),
-		CLIVersion: versioninfo.Version,
-		StartLine:  startLine,
-	})
+	compacted, boundary, usedAgent := compactWithAgent(compactCtx, agentType, startLine, transcriptBytes)
+	var err error
+	if !usedAgent {
+		compacted, boundary, err = transcriptcompact.FullWithBoundary(redact.AlreadyRedacted(transcriptBytes), transcriptcompact.MetadataFields{
+			Agent:      compactAgentName(agentType),
+			CLIVersion: versioninfo.Version,
+			StartLine:  startLine,
+		})
+	}
+	if err == nil && !usedAgent {
+		compacted, err = redactSessionIntents(compacted)
+	}
 	if err != nil {
 		compactSpan.RecordError(err)
 		logging.Warn(compactCtx, "compact transcript generation failed, skipping transcript.jsonl",
@@ -1164,6 +1254,31 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 		Hash: blobHash,
 	}
 	return &boundary
+}
+
+// redactSessionIntents redacts the lines of a compact transcript that can
+// hold a session intent block, which the compactor adds only to a line with
+// the marker. It builds an intent from a command's text with runs of
+// whitespace collapsed, so text the redactor saw apart ("ACME  1234") can come
+// back joined after the transcript was redacted. Every other line is left as
+// it was redacted before compaction.
+func redactSessionIntents(compacted []byte) ([]byte, error) {
+	marker := []byte(transcriptlib.SessionIntentMarker)
+	if !bytes.Contains(compacted, marker) {
+		return compacted, nil
+	}
+	lines := bytes.SplitAfter(compacted, []byte("\n"))
+	for i, line := range lines {
+		if !bytes.Contains(line, marker) {
+			continue
+		}
+		redacted, err := redact.JSONLBytes(line)
+		if err != nil {
+			return nil, fmt.Errorf("redact session intents: %w", err)
+		}
+		lines[i] = redacted.Bytes()
+	}
+	return bytes.Join(lines, nil), nil
 }
 
 // NormalizeFilesTouched returns files deduplicated, sorted, and normalized to
@@ -1267,9 +1382,9 @@ func (s *treeWriter) readMetadataFromBlob(hash plumbing.Hash) (*Metadata, error)
 // If CommitSubject is provided, it's included in the body.
 //
 // No task-metadata trailer is written here: the old single-task-per-checkpoint
-// route (Entire-Metadata-Task, still read by the ephemeral shadow-branch
-// listing path) fed it from the now-deleted IsTask/ToolUseID fields, which no
-// producer ever set — this trailer was always absent on real checkpoints.
+// route (Entire-Metadata-Task) fed it from the now-deleted IsTask/ToolUseID
+// fields, which no producer ever set — this trailer was always absent on real
+// checkpoints.
 // opts.Tasks can now name several tasks in one checkpoint, so there is no
 // single path to trailer-point at even in principle.
 func (s *treeWriter) buildCommitMessage(opts WriteOptions) string {
@@ -1287,31 +1402,8 @@ func (s *treeWriter) buildCommitMessage(opts WriteOptions) string {
 	if opts.Agent != "" {
 		fmt.Fprintf(&commitMsg, "%s: %s\n", trailers.AgentTrailerKey, opts.Agent)
 	}
-	if opts.EphemeralBranch != "" {
-		fmt.Fprintf(&commitMsg, "%s: %s\n", trailers.EphemeralBranchTrailerKey, opts.EphemeralBranch)
-	}
 
 	return commitMsg.String()
-}
-
-// taskRecordMetadata is the on-disk shape of a materialized task record's
-// task.json — the durable record of one subagent's work inside a session
-// checkpoint. See TaskPayload for field semantics.
-type taskRecordMetadata struct {
-	ToolUseID       string            `json:"tool_use_id"`
-	AgentID         string            `json:"agent_id,omitempty"`
-	SubagentType    string            `json:"subagent_type,omitempty"`
-	TaskDescription string            `json:"task_description,omitempty"`
-	Files           []string          `json:"files,omitempty"`
-	TokenUsage      *types.TokenUsage `json:"token_usage,omitempty"`
-	// StartedAt/CompletedAt use omitzero (not omitempty, which classic
-	// encoding/json never treats a struct as "empty" for): CompletedAt's
-	// absence from the JSON is exactly what marks the task in flight when
-	// this checkpoint was materialized, so a zero time.Time must actually be
-	// omitted, not serialized as "0001-01-01T00:00:00Z".
-	StartedAt                   time.Time `json:"started_at,omitzero"`
-	CompletedAt                 time.Time `json:"completed_at,omitzero"`
-	TranscriptUnavailableReason string    `json:"transcript_unavailable_reason,omitempty"`
 }
 
 // Read reads a committed checkpoint's summary by ID from the entire/checkpoints/v1 branch.
@@ -1345,16 +1437,29 @@ func (s *GitStore) Read(ctx context.Context, checkpointID id.CheckpointID) (*Che
 // readSummaryFromCheckpointTree reads the root CheckpointSummary from a checkpoint
 // tree (the tree holding metadata.json plus the numbered session dirs). It is
 // shared by the git-branch store (which descends to <shard>/<id>) and the
-// git-refs store (whose ref tree is the checkpoint tree directly). It returns
-// (nil, nil) when metadata.json is absent so callers normalize a missing
-// checkpoint to ErrCheckpointNotFound via the contract.
+// git-refs store (whose ref tree is the checkpoint tree directly).
+//
+// It returns (nil, nil) only when metadata.json is absent from the tree, so
+// callers normalize a missing checkpoint to ErrCheckpointNotFound via the
+// contract. A metadata.json that is listed but cannot be read (its blob could
+// not be fetched) is an error: the checkpoint exists, and reporting it absent
+// sends the user after the wrong cause, while a session lookup would fall back
+// to position and, on gapped session folders, read the wrong session.
 func readSummaryFromCheckpointTree(checkpointTree *FetchingTree) (*CheckpointSummary, error) {
-	// Read root metadata.json as CheckpointSummary (auto-fetches blob if needed)
+	if _, err := checkpointTree.inner.FindEntry(paths.MetadataFileName); err != nil {
+		if errors.Is(err, object.ErrEntryNotFound) {
+			return nil, nil //nolint:nilnil // metadata.json absent
+		}
+		return nil, fmt.Errorf("failed to look up %s: %w", paths.MetadataFileName, err)
+	}
 	metadataFile, err := checkpointTree.File(paths.MetadataFileName)
 	if err != nil {
-		return nil, nil //nolint:nilnil,nilerr // metadata.json not found
+		return nil, fmt.Errorf("failed to read %s: %w", paths.MetadataFileName, err)
 	}
+	return parseSummaryFile(metadataFile)
+}
 
+func parseSummaryFile(metadataFile *object.File) (*CheckpointSummary, error) {
 	content, err := metadataFile.Contents()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read metadata.json: %w", err)
@@ -1380,12 +1485,119 @@ func (s *GitStore) getSessionTree(ctx context.Context, checkpointID id.Checkpoin
 	if err != nil {
 		return nil, ErrCheckpointNotFound
 	}
+	return sessionTreeAt(checkpointTree, sessionIndex)
+}
 
-	sessionTree, err := checkpointTree.Tree(strconv.Itoa(sessionIndex))
+// sessionTreeAt resolves the session at position sessionIndex of the
+// checkpoint's sessions list. Shared by both persistent backends.
+func sessionTreeAt(checkpointTree *FetchingTree, sessionIndex int) (*FetchingTree, error) {
+	summary, err := readSummaryFromCheckpointTree(checkpointTree)
 	if err != nil {
-		return nil, fmt.Errorf("%w: session %d not found: %w", ErrCheckpointNotFound, sessionIndex, err)
+		return nil, err
+	}
+	return sessionTreeIn(checkpointTree, summary, sessionIndex)
+}
+
+// sessionTreeIn is sessionTreeAt for a caller that already parsed the summary.
+func sessionTreeIn(checkpointTree *FetchingTree, summary *CheckpointSummary, sessionIndex int) (*FetchingTree, error) {
+	folder, err := sessionFolder(summary, sessionIndex)
+	if err != nil {
+		return nil, err
+	}
+	sessionTree, err := checkpointTree.Tree(folder)
+	if err != nil {
+		return nil, fmt.Errorf("%w: session %d (folder %s) not found: %w", ErrCheckpointNotFound, sessionIndex, folder, err)
 	}
 	return sessionTree, nil
+}
+
+// sessionFolder names the folder that holds the session at position
+// sessionIndex. Folders can have gaps (some older checkpoints hold 0, 2, 3), so
+// the folder comes from the sessions[] entry's metadata path, not the position.
+// A missing summary or an entry without a metadata path has nothing to follow
+// and falls back to the position.
+func sessionFolder(summary *CheckpointSummary, sessionIndex int) (string, error) {
+	if summary == nil {
+		return strconv.Itoa(sessionIndex), nil
+	}
+	if sessionIndex < 0 || sessionIndex >= len(summary.Sessions) {
+		return "", fmt.Errorf("%w: session %d not found: checkpoint lists %d session(s)", ErrCheckpointNotFound, sessionIndex, len(summary.Sessions))
+	}
+	metadataPath := summary.Sessions[sessionIndex].Metadata
+	if metadataPath == "" {
+		return strconv.Itoa(sessionIndex), nil
+	}
+	folder := path.Base(path.Dir(metadataPath))
+	if path.Base(metadataPath) != paths.MetadataFileName || folder == "." || folder == ".." || folder == "/" {
+		return "", fmt.Errorf("%w: session %d has an invalid metadata path %q", ErrCheckpointNotFound, sessionIndex, metadataPath)
+	}
+	return folder, nil
+}
+
+// SessionFolders names the folder of each session in a committed checkpoint
+// tree, in sessions[] order. An entry whose metadata path is invalid gets "".
+// It returns (nil, nil) when the tree has no metadata.json, and an error when
+// metadata.json exists but cannot be read, so callers never guess folders from
+// positions on a checkpoint that may have gaps.
+func SessionFolders(checkpointTree *object.Tree) ([]string, error) {
+	metadataFile, err := checkpointTree.File(paths.MetadataFileName)
+	if errors.Is(err, object.ErrFileNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", paths.MetadataFileName, err)
+	}
+	summary, err := parseSummaryFile(metadataFile)
+	if err != nil {
+		return nil, err
+	}
+	folders := make([]string, len(summary.Sessions))
+	for i := range summary.Sessions {
+		if folder, folderErr := sessionFolder(summary, i); folderErr == nil {
+			folders[i] = folder
+		}
+	}
+	return folders, nil
+}
+
+// ReadSessionsMetadata reads the metadata of every session in a checkpoint, in
+// sessions[] order. It parses the checkpoint summary once, where calling
+// ReadSessionMetadata per session parses it again for each.
+func (s *GitStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err //nolint:wrapcheck // Propagating context cancellation
+	}
+	checkpointTree, err := s.getCheckpointFetchingTree(ctx, checkpointID)
+	if err != nil {
+		return nil, ErrCheckpointNotFound
+	}
+	return readSessionsMetadataFromTree(ctx, checkpointTree)
+}
+
+// readSessionsMetadataFromTree is ReadSessionsMetadata for both persistent
+// backends. A session that cannot be read carries its error in its result so
+// the others are still returned.
+func readSessionsMetadataFromTree(ctx context.Context, checkpointTree *FetchingTree) ([]SessionMetadataResult, error) {
+	summary, err := readSummaryFromCheckpointTree(checkpointTree)
+	if err != nil {
+		return nil, err
+	}
+	if summary == nil {
+		return nil, ErrCheckpointNotFound
+	}
+	results := make([]SessionMetadataResult, len(summary.Sessions))
+	for i := range summary.Sessions {
+		if err := ctx.Err(); err != nil {
+			return nil, err //nolint:wrapcheck // Propagating context cancellation
+		}
+		sessionTree, err := sessionTreeIn(checkpointTree, summary, i)
+		if err != nil {
+			results[i].Err = err
+			continue
+		}
+		results[i].Metadata, results[i].Err = readSessionMetadataFromTree(sessionTree, i)
+	}
+	return results, nil
 }
 
 // ReadSessionMetadata reads only the metadata.json for a specific session within a checkpoint.
@@ -1530,33 +1742,6 @@ func (s *GitStore) ReadLatestSessionContent(ctx context.Context, checkpointID id
 	return s.ReadSessionContent(ctx, checkpointID, latestIndex)
 }
 
-// ReadSessionContentByID reads a session's content by its session ID.
-// This is useful when you have the session ID but don't know its index within the checkpoint.
-// Returns ErrCheckpointNotFound if the checkpoint doesn't exist.
-// Returns an error if no session with the given ID exists in the checkpoint.
-func (s *GitStore) ReadSessionContentByID(ctx context.Context, checkpointID id.CheckpointID, sessionID string) (*SessionContent, error) {
-	summary, err := s.Read(ctx, checkpointID)
-	if err != nil {
-		return nil, err
-	}
-	if summary == nil {
-		return nil, ErrCheckpointNotFound
-	}
-
-	// Iterate through sessions to find the one with matching session ID
-	for i := range len(summary.Sessions) {
-		content, readErr := s.ReadSessionContent(ctx, checkpointID, i)
-		if readErr != nil {
-			continue
-		}
-		if content != nil && content.Metadata.SessionID == sessionID {
-			return content, nil
-		}
-	}
-
-	return nil, fmt.Errorf("session %q not found in checkpoint %s", sessionID, checkpointID)
-}
-
 // List lists all committed checkpoints from the entire/checkpoints/v1 branch.
 // Scans sharded paths: <id[:2]>/<id[2:]>/ directories containing metadata.json.
 //
@@ -1628,9 +1813,14 @@ func readCommittedInfoFromCheckpointTree(checkpointID id.CheckpointID, checkpoin
 	info.FilesTouched = summary.FilesTouched
 	info.SessionCount = len(summary.Sessions)
 	info.Imported = summary.Imported
+	info.LinkedCommits = summary.LinkedCommits
 
 	for i := range summary.Sessions {
-		sessionMetadata, ok := readCommittedMetadataFromCheckpointTree(checkpointTree, i)
+		folder, folderErr := sessionFolder(&summary, i)
+		if folderErr != nil {
+			continue
+		}
+		sessionMetadata, ok := readCommittedMetadataFromCheckpointTree(checkpointTree, folder)
 		if !ok {
 			continue
 		}
@@ -1649,8 +1839,8 @@ func readCommittedInfoFromCheckpointTree(checkpointID id.CheckpointID, checkpoin
 	return info
 }
 
-func readCommittedMetadataFromCheckpointTree(checkpointTree *object.Tree, sessionIndex int) (Metadata, bool) {
-	sessionTree, treeErr := checkpointTree.Tree(strconv.Itoa(sessionIndex))
+func readCommittedMetadataFromCheckpointTree(checkpointTree *object.Tree, sessionFolder string) (Metadata, bool) {
+	sessionTree, treeErr := checkpointTree.Tree(sessionFolder)
 	if treeErr != nil {
 		return Metadata{}, false
 	}
@@ -1667,31 +1857,6 @@ func readCommittedMetadataFromCheckpointTree(checkpointTree *object.Tree, sessio
 		return Metadata{}, false
 	}
 	return sessionMetadata, true
-}
-
-// GetTranscript retrieves the transcript for a specific checkpoint ID.
-// Returns the latest session's transcript.
-func (s *GitStore) GetTranscript(ctx context.Context, checkpointID id.CheckpointID) ([]byte, error) {
-	content, err := s.ReadLatestSessionContent(ctx, checkpointID)
-	if err != nil {
-		return nil, err
-	}
-	if len(content.Transcript) == 0 {
-		return nil, fmt.Errorf("no transcript found for checkpoint: %s", checkpointID)
-	}
-	return content.Transcript, nil
-}
-
-// GetSessionLog retrieves the session transcript and session ID for a checkpoint.
-// This is the primary method for looking up session logs by checkpoint ID.
-// Returns ErrCheckpointNotFound if the checkpoint doesn't exist.
-// Returns ErrNoTranscript if the checkpoint exists but has no transcript.
-func (s *GitStore) GetSessionLog(ctx context.Context, cpID id.CheckpointID) ([]byte, string, error) {
-	content, err := s.ReadLatestSessionContent(ctx, cpID)
-	if err != nil {
-		return nil, "", err
-	}
-	return content.Transcript, content.Metadata.SessionID, nil
 }
 
 // backfillSummary updates the summary field in the latest session's metadata.
@@ -1723,6 +1888,39 @@ func (s *GitStore) backfillSummary(ctx context.Context, checkpointID id.Checkpoi
 
 		authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
 		commitMsg := fmt.Sprintf("Update summary for checkpoint %s (session: %s)", checkpointID, sessionID)
+		return CreateCommit(ctx, s.repo, newTreeHash, parentHash, commitMsg, authorName, authorEmail)
+	})
+}
+
+// backfillTasks adds subagent task records to an existing checkpoint.
+// Returns ErrCheckpointNotFound if the checkpoint doesn't exist.
+func (s *GitStore) backfillTasks(ctx context.Context, req Tasks) error {
+	if err := ctx.Err(); err != nil {
+		return err //nolint:wrapcheck // Propagating context cancellation
+	}
+
+	// Backfills require the branch to exist; a miss must not create it.
+	if err := s.requireSessionsBranch(); err != nil {
+		return err
+	}
+
+	return s.updatePrimaryRef(ctx, func(parentHash, rootTreeHash plumbing.Hash) (plumbing.Hash, error) {
+		existing, err := s.subtreeObjAt(rootTreeHash, req.CheckpointID.Path())
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		checkpointSubtree, err := s.applyTasksBackfill(ctx, existing, req.CheckpointID.Path()+"/", req.Tasks)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+
+		newTreeHash, err := s.spliceCheckpointSubtree(rootTreeHash, req.CheckpointID, checkpointSubtree)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+
+		authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
+		commitMsg := fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID)
 		return CreateCommit(ctx, s.repo, newTreeHash, parentHash, commitMsg, authorName, authorEmail)
 	})
 }
@@ -2190,6 +2388,139 @@ func (s *GitStore) getCheckpointFetchingTree(ctx context.Context, checkpointID i
 	return nil, ErrCheckpointNotFound
 }
 
+// ErrLegacyCheckpointDiverged reports that the local v1 branch and a
+// remote-tracking copy of it both changed a checkpoint since they split, so
+// neither copy can be taken as the checkpoint's current state.
+var ErrLegacyCheckpointDiverged = errors.New("the checkpoint changed on both the local and a remote-tracking " +
+	paths.MetadataBranchName + " branch since they split, so it is not copied into its own ref; " +
+	"either copy would hide the other's sessions")
+
+// LegacyCheckpointDivergedError is ErrLegacyCheckpointDiverged for one
+// checkpoint, naming the two v1 refs whose copies both changed it, in read
+// precedence.
+type LegacyCheckpointDivergedError struct {
+	CheckpointID id.CheckpointID
+	Refs         [2]plumbing.ReferenceName
+}
+
+func (e *LegacyCheckpointDivergedError) Error() string {
+	return fmt.Sprintf("checkpoint %s on %s and %s: %v", e.CheckpointID, e.Refs[0], e.Refs[1], ErrLegacyCheckpointDiverged)
+}
+
+func (e *LegacyCheckpointDivergedError) Unwrap() error { return ErrLegacyCheckpointDiverged }
+
+// checkpointSubtreeHash returns the hash of checkpointID's subtree as a copy
+// from v1 into its own ref takes it. It considers the same tiers as reads (see
+// getSessionsBranchTrees), but where reads stop at the first tier holding the
+// checkpoint, this takes the tier that changed it last. Under git-refs nothing
+// advances the local branch while a plain git fetch still advances its
+// remote-tracking copy, and a stale copy, once pushed as the checkpoint's ref,
+// hides newer sessions from every clone that reads refs first. When two tiers
+// both changed the checkpoint since their merge base, it returns
+// ErrLegacyCheckpointDiverged.
+func (s *GitStore) checkpointSubtreeHash(ctx context.Context, checkpointID id.CheckpointID) (plumbing.Hash, error) {
+	trees, err := s.getSessionsBranchTrees(ctx)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	picked, _, err := s.pickCheckpointCopy(ctx, trees, checkpointID, mergeBases)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return picked.subtree, nil
+}
+
+// pickCheckpointCopy is checkpointSubtreeHash over trees already resolved, so a
+// caller visiting many checkpoints resolves the tiers once. When two tiers both
+// changed the checkpoint it returns ErrLegacyCheckpointDiverged together with
+// those two copies, in read precedence.
+func (s *GitStore) pickCheckpointCopy(ctx context.Context, trees []metadataTree, checkpointID id.CheckpointID, bases mergeBaseFunc) (picked *checkpointCopy, diverged [2]*checkpointCopy, err error) {
+	for _, entry := range trees {
+		subtree, ok := s.subtreeIn(ctx, entry.tree, checkpointID)
+		if !ok {
+			continue
+		}
+		candidate := &checkpointCopy{ref: entry.ref, commit: entry.commit, subtree: subtree}
+		if picked == nil {
+			picked = candidate
+			continue
+		}
+		if picked.subtree == candidate.subtree {
+			continue
+		}
+		later, err := s.laterCheckpointCopy(ctx, checkpointID, picked, candidate, bases)
+		if errors.Is(err, ErrLegacyCheckpointDiverged) {
+			return nil, [2]*checkpointCopy{picked, candidate}, err
+		}
+		if err != nil {
+			return nil, diverged, err
+		}
+		picked = later
+	}
+	if picked == nil {
+		return nil, diverged, ErrCheckpointNotFound
+	}
+	return picked, diverged, nil
+}
+
+// mergeBaseFunc returns the merge bases of two v1 tips. A caller comparing
+// many checkpoints passes a cached one, since every checkpoint compares the
+// same tips.
+type mergeBaseFunc func(a, b *object.Commit) ([]*object.Commit, error)
+
+func mergeBases(a, b *object.Commit) ([]*object.Commit, error) {
+	return a.MergeBase(b) //nolint:wrapcheck // the caller wraps it with both refs
+}
+
+// checkpointCopy is one v1 tier's copy of a checkpoint.
+type checkpointCopy struct {
+	ref     plumbing.ReferenceName
+	commit  *object.Commit
+	subtree plumbing.Hash
+}
+
+// laterCheckpointCopy returns whichever of a and b holds the checkpoint as last
+// changed: the other must still hold it as it was at every merge base of the
+// two commits. Otherwise both changed it, and it returns
+// ErrLegacyCheckpointDiverged.
+func (s *GitStore) laterCheckpointCopy(ctx context.Context, checkpointID id.CheckpointID, a, b *checkpointCopy, mergeBase mergeBaseFunc) (*checkpointCopy, error) {
+	bases, err := mergeBase(a.commit, b.commit)
+	if err != nil {
+		return nil, fmt.Errorf("merge base of %s and %s: %w", a.ref, b.ref, err)
+	}
+	aUnchanged, bUnchanged := len(bases) > 0, len(bases) > 0
+	for _, base := range bases {
+		tree, err := base.Tree()
+		if err != nil {
+			return nil, fmt.Errorf("read %s tree at merge base %s: %w", paths.MetadataBranchName, base.Hash, err)
+		}
+		atBase, ok := s.subtreeIn(ctx, tree, checkpointID)
+		if !ok {
+			atBase = plumbing.ZeroHash
+		}
+		aUnchanged = aUnchanged && a.subtree == atBase
+		bUnchanged = bUnchanged && b.subtree == atBase
+	}
+	switch {
+	case aUnchanged:
+		return b, nil
+	case bUnchanged:
+		return a, nil
+	default:
+		return nil, &LegacyCheckpointDivergedError{CheckpointID: checkpointID, Refs: [2]plumbing.ReferenceName{a.ref, b.ref}}
+	}
+}
+
+// subtreeIn returns checkpointID's subtree hash in a metadata branch root tree,
+// resolved like reads (see getCheckpointFetchingTree).
+func (s *GitStore) subtreeIn(ctx context.Context, root *object.Tree, checkpointID id.CheckpointID) (plumbing.Hash, bool) {
+	subtree, err := NewFetchingTree(ctx, root, s.repo.Storer, s.blobFetcher).Tree(checkpointID.Path())
+	if err != nil {
+		return plumbing.ZeroHash, false
+	}
+	return subtree.Hash(), true
+}
+
 // getSessionsBranchTree returns the first available committed metadata tree. See
 // getSessionsBranchTrees for the precedence and recovery it delegates to.
 func (s *GitStore) getSessionsBranchTree(ctx context.Context) (*object.Tree, error) {
@@ -2272,8 +2603,9 @@ func anyTreeHasCheckpointData(trees []metadataTree) bool {
 // chain carries is a wrong-tier read going unnoticed, and "silently" is the
 // part observability removes.
 type metadataTree struct {
-	tree *object.Tree
-	ref  plumbing.ReferenceName
+	tree   *object.Tree
+	commit *object.Commit
+	ref    plumbing.ReferenceName
 }
 
 // local reports whether this tree came from the local read ref rather than a
@@ -2334,7 +2666,7 @@ func (s *GitStore) resolveSessionsBranchTrees() ([]metadataTree, error) {
 		}
 		seen[ref.Hash()] = struct{}{}
 		kept = append(kept, commit)
-		trees = append(trees, metadataTree{tree: tree, ref: refName})
+		trees = append(trees, metadataTree{tree: tree, commit: commit, ref: refName})
 	}
 	return trees, firstErr
 }
@@ -2436,9 +2768,11 @@ func (s *treeWriter) copyEntireMetadataDir(ctx context.Context, metadataDir, ses
 // path. Used to include additional metadata files like task checkpoints,
 // subagent transcripts, etc.
 func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName, sessionDir string, entries map[string]object.TreeEntry) error {
-	// WalkDirNoSymlinks refuses a symlink at the walk root as well as beneath
-	// it; see addDirectoryToChanges in ephemeral.go for why the callback guard
-	// this replaces never covered dirName itself.
+	// WalkDirNoSymlinks, not fs.WalkDir: it refuses a symlink at the walk root
+	// as well as beneath it. fs.WalkDir stats its root (following a link) and
+	// only lstats what is below, so a callback symlink guard never covers
+	// dirName itself — a symlinked metadata directory would be descended into
+	// and its target's contents redacted, committed, and pushed.
 	err := osroot.WalkDirNoSymlinks(root, dirName, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -2448,8 +2782,9 @@ func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName
 			return nil
 		}
 
-		// Skip an interrupted atomic write's residue, for the reasons
-		// addDirectoryToChanges in ephemeral.go gives.
+		// Skip the residue of an interrupted atomic write: jsonutil.CreateTempIn
+		// places its temp file beside its target, and an orphan left by a hook
+		// killed mid-write would otherwise be redacted, committed, and pushed.
 		if jsonutil.IsTempName(d.Name()) {
 			return nil
 		}
@@ -2475,7 +2810,7 @@ func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName
 		// No prefix cache here: this path is unreachable in production (no
 		// production WriteOptions sets MetadataDir) and relPath is not
 		// session-scoped, so it would key every session to one slot.
-		blobHash, mode, err := createRedactedBlobFromFile(ctx, s.repo, nil, root, name, relPath)
+		blobHash, mode, err := createRedactedBlobFromFile(ctx, s.repo, root, name, relPath)
 		if err != nil {
 			return fmt.Errorf("failed to create blob for %s: %w", name, err)
 		}
@@ -2504,7 +2839,7 @@ func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName
 // regex-only blobs into OPF-applied (9-layer) commits before they leave the
 // local machine.
 // JSONL files get JSONL-aware redaction; all other files get plain byte redaction.
-func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, cache *redactCache, root *os.Root, name, treePath string) (plumbing.Hash, filemode.FileMode, error) {
+func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, root *os.Root, name, treePath string) (plumbing.Hash, filemode.FileMode, error) {
 	info, err := osroot.LstatNoSymlinks(root, name)
 	if err != nil {
 		return plumbing.ZeroHash, 0, fmt.Errorf("failed to stat file: %w", err)
@@ -2522,35 +2857,17 @@ func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, cache
 
 	// Skip redaction for binary files — they can't contain text secrets and
 	// running string replacement on them would corrupt the data.
-	isBin, binErr := binary.IsBinary(bytes.NewReader(content))
-	if binErr != nil || isBin {
-		hash, err := CreateBlobFromContent(repo, content)
+	if isBin, binErr := binary.IsBinary(bytes.NewReader(content)); binErr == nil && !isBin {
+		content, err = RedactBlobBytes(ctx, content, treePath, false)
 		if err != nil {
-			return plumbing.ZeroHash, 0, fmt.Errorf("failed to create blob: %w", err)
+			return plumbing.ZeroHash, 0, err
 		}
-		return hash, mode, nil
 	}
 
-	// Large append-only transcripts reuse the prefix redacted for the previous
-	// checkpoint and redact only what was appended; see redact_cache.go. Output is
-	// identical to redacting the whole file.
-	result, err := redactIncrementally(ctx, repo, cache, content, treePath,
-		func(ctx context.Context, b []byte) ([]byte, error) {
-			return RedactBlobBytes(ctx, b, treePath, false)
-		})
-	if err != nil {
-		return plumbing.ZeroHash, 0, err
-	}
-
-	hash, err := CreateBlobFromContent(repo, result.Redacted)
+	hash, err := CreateBlobFromContent(repo, content)
 	if err != nil {
 		return plumbing.ZeroHash, 0, fmt.Errorf("failed to create blob: %w", err)
 	}
-
-	if result.StorePrefix {
-		cache.storePrefix(ctx, treePath, result.SourceHash, len(content), hash)
-	}
-
 	return hash, mode, nil
 }
 
@@ -2816,7 +3133,7 @@ func readTranscriptFile(file *object.File) (content []byte, err error) {
 	}()
 
 	var buf bytes.Buffer
-	// Shadow transcripts can exceed MaxChunkSize without being chunked. Bound
+	// Transcripts written by older CLIs can exceed MaxChunkSize without being chunked. Bound
 	// only the upfront allocation hint at 1 GiB; larger blobs still grow incrementally.
 	if file.Size >= 0 && file.Size <= 1<<30 {
 		buf.Grow(int(file.Size) + bytes.MinRead)
@@ -2969,4 +3286,75 @@ func getCheckpointAuthorFromRef(ctx context.Context, repo *git.Repository, refNa
 	}
 
 	return author, nil
+}
+
+// unionLinkedCommits returns existing followed by the entries of added whose
+// commit it does not already hold, so rewriting a checkpoint never drops a
+// link.
+func unionLinkedCommits(existing, added []LinkedCommit) []LinkedCommit {
+	out := slices.Clone(existing)
+	for _, link := range added {
+		if !slices.ContainsFunc(out, func(l LinkedCommit) bool { return l.SHA == link.SHA }) {
+			out = append(out, link)
+		}
+	}
+	return out
+}
+
+// CheckpointsLinkedTo returns the IDs of the listed checkpoints whose
+// trailer-less links (LinkedCommits) name commitSHA, in listing order (most
+// recent first for List results). It is the reverse of an Entire-Checkpoint
+// trailer for commits linked by `entire session attach --commit`; callers
+// consult trailers first.
+func CheckpointsLinkedTo(infos []CheckpointInfo, commitSHA string) []id.CheckpointID {
+	var ids []id.CheckpointID
+	for _, info := range infos {
+		if linksCommit(info.LinkedCommits, commitSHA) {
+			ids = append(ids, info.CheckpointID)
+		}
+	}
+	return ids
+}
+
+// linkedStubSkew is how far before a commit a checkpoint linking it may claim
+// to have been minted, allowing for clock skew between machines.
+const linkedStubSkew = 24 * time.Hour
+
+// CheckpointsLinkedToWithStubs is CheckpointsLinkedTo for a listing that may
+// hold names-only stubs (git-refs checkpoints discovered on a remote), whose
+// links are unknown until read. A stub minted no earlier than committedAt
+// (less linkedStubSkew) is read for its links; an older one predates the commit
+// and can't link it. Reads share ListHydrationPassTimeout, and a stub that
+// can't be read links nothing.
+func CheckpointsLinkedToWithStubs(ctx context.Context, reader interface {
+	Read(ctx context.Context, checkpointID id.CheckpointID) (*CheckpointSummary, error)
+}, infos []CheckpointInfo, commitSHA string, committedAt time.Time) []id.CheckpointID {
+	passCtx, cancel := context.WithTimeout(ctx, ListHydrationPassTimeout)
+	defer cancel()
+	since := committedAt.Add(-linkedStubSkew)
+	// A checkpoint ID dated in the future can't be a real attach; its ID is
+	// chosen by whoever pushed it, and as "most recent" it would always win.
+	latest := time.Now().Add(linkedStubSkew)
+	var ids []id.CheckpointID
+	for _, info := range infos {
+		if info.CreatedAt.After(latest) {
+			continue
+		}
+		links := info.LinkedCommits
+		if info.ListedStub && !info.CreatedAt.Before(since) && passCtx.Err() == nil {
+			readCtx, readCancel := context.WithTimeout(passCtx, ListHydrationTimeout)
+			if summary, err := reader.Read(readCtx, info.CheckpointID); err == nil && summary != nil {
+				links = summary.LinkedCommits
+			}
+			readCancel()
+		}
+		if linksCommit(links, commitSHA) {
+			ids = append(ids, info.CheckpointID)
+		}
+	}
+	return ids
+}
+
+func linksCommit(links []LinkedCommit, commitSHA string) bool {
+	return slices.ContainsFunc(links, func(l LinkedCommit) bool { return l.SHA == commitSHA })
 }

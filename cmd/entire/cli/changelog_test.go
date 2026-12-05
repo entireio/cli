@@ -120,14 +120,13 @@ func TestChangelogRootIndependentOfRepository(t *testing.T) {
 				old, _, err := root.Find([]string{"changelog"})
 				require.NoError(t, err)
 				root.RemoveCommand(old)
-				root.AddCommand(exemptFromEntireDirCheck(newChangelogCmdWithClient(client)))
+				root.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newChangelogCmdWithClient(client))))
 				var out, stderr bytes.Buffer
 				root.SetOut(&out)
 				root.SetErr(&stderr)
 				root.SetArgs(args)
-				executed, err := root.ExecuteContextC(t.Context())
+				err = root.ExecuteContext(t.Context())
 				require.NoError(t, err)
-				require.False(t, ShouldCheckCheckpointPolicyWarning(executed))
 				require.True(t, json.Valid(out.Bytes()), out.String())
 				require.Empty(t, stderr.String())
 			}

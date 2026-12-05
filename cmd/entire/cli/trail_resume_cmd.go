@@ -22,6 +22,8 @@ import (
 	sessionpkg "github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
+	"github.com/entireio/cli/cmd/entire/cli/validation"
 
 	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
@@ -33,7 +35,6 @@ const (
 
 type trailResumeOptions struct {
 	Selector       string
-	ExpectedRepo   string
 	ExpectedBranch string
 	SessionID      string
 	CheckpointID   string
@@ -53,21 +54,15 @@ type trailResumeContext struct {
 }
 
 type trailResumeTrailContext struct {
-	ID     string `json:"id,omitempty"`
-	Number int    `json:"number,omitempty"`
-	Title  string `json:"title,omitempty"`
-	Repo   string `json:"repo,omitempty"`
-	Branch string `json:"branch"`
-	Base   string `json:"base,omitempty"`
-	Status string `json:"status,omitempty"`
-	Phase  string `json:"phase,omitempty"`
-	URL    string `json:"url,omitempty"`
-}
-
-type trailResumeRepository struct {
-	Forge string
-	Owner string
-	Repo  string
+	ID      string `json:"id,omitempty"`
+	Number  int    `json:"number,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Project string `json:"project,omitempty"`
+	Branch  string `json:"branch"`
+	Base    string `json:"base,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Phase   string `json:"phase,omitempty"`
+	URL     string `json:"url,omitempty"`
 }
 
 type trailResumeSessionContext struct {
@@ -130,16 +125,16 @@ type trailResumeFindingCounts struct {
 	Stale      int `json:"stale"`
 }
 
-func newTrailResumeCmd() *cobra.Command {
+func newTrailResumeCmd(mode *trailMode) *cobra.Command {
 	var opts trailResumeOptions
 
 	cmd := &cobra.Command{
 		Use:   "resume [<trail>]",
 		Short: "Resume a trail's agent session",
-		Long: `Resume an agent session for a trail.
-
-The trail may be given as the first argument or via --trail, as a number, id, or
-branch. Without one, the trail for the current branch is used.
+		Long: "Resume an agent session for a trail.\n\n" + mode.help(`The trail may be given as the first argument or via --trail, as a number, id, or
+branch. Without one, the trail for the current branch is used.`, `The trail may be given as the first argument or via --trail, as a project number,
+ID, or <repo>/<number>. Without one, the current branch's parent is used. --branch selects its
+working branch in this repository. Multiple matches require an explicit branch.`) + `
 
 By default, interactive terminals show the trail context, restore the checkpoint
 sessions on the trail branch, and ask whether Entire should start the agent. If
@@ -148,10 +143,9 @@ start. Non-interactive runs show the same context and print resume commands for
 the latest checkpoint on the trail branch. Use --session or --checkpoint to
 resume an exact session or checkpoint.
 
-Use --repo to assert the GitHub repository for copied commands, and --branch
-with a trail number or id to assert the branch you expect the trail to be
-attached to. If either assertion does not match the current checkout or trail,
-resume stops before checking anything out.`,
+Use --branch with a trail number or id to assert the branch you expect the
+trail to be attached to. If it does not match, resume stops before checking
+anything out.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			selector, err := parseOptionalTrailSelector(args, opts.Selector)
@@ -159,22 +153,36 @@ resume stops before checking anything out.`,
 				return err
 			}
 			opts.Selector = selector
+			if cmd.Flags().Changed("repo") {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Flag --repo has been deprecated, it has no effect and will be removed")
+			}
 			if err := validateTrailResumeOptions(opts); err != nil {
 				return err
 			}
 			external.DiscoverAndRegister(cmd.Context())
-			return runTrailResume(cmd, opts)
+			return runTrailResume(cmd, mode, opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.Selector, "trail", "", "Trail to resume (number, id, or branch; defaults to the current branch's trail)")
-	cmd.Flags().StringVar(&opts.ExpectedRepo, "repo", "", "Expected GitHub repository (owner/name); fails if the current checkout points elsewhere")
+	cmd.Flags().StringVar(&opts.Selector, "trail", "", mode.help(
+		"Trail to resume (number, id, or branch; defaults to the current branch's trail)",
+		"Project trail number, ID, or <repo>/<number> (defaults to the current branch's parent)"))
 	cmd.Flags().StringVar(&opts.ExpectedBranch, "branch", "", "Expected trail branch; fails if the trail is attached to a different branch")
 	cmd.Flags().StringVar(&opts.SessionID, "session", "", "Resume a specific known local session on the trail branch")
 	cmd.Flags().StringVar(&opts.CheckpointID, "checkpoint", "", "Resume a specific checkpoint on the trail branch")
 	cmd.Flags().BoolVarP(&opts.Force, "force", "f", false, "Skip prompts and overwrite existing session logs from checkpoints")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Output trail resume context as JSON")
 	cmd.Flags().BoolVar(&opts.NoResume, "no-resume", false, "Show trail resume context without restoring or resuming a session")
+
+	// --repo once asserted the checkout's repository. It is accepted and
+	// ignored so previously copied resume commands keep working. The notice
+	// goes to stderr itself: cobra's MarkDeprecated writes to the output
+	// writer when one is set, which would corrupt --json.
+	var deprecatedRepo string
+	cmd.Flags().StringVar(&deprecatedRepo, "repo", "", "Deprecated; has no effect")
+	if err := cmd.Flags().MarkHidden("repo"); err != nil {
+		panic(fmt.Sprintf("hide repo flag: %v", err))
+	}
 
 	return cmd
 }
@@ -189,9 +197,6 @@ func validateTrailResumeOptions(opts trailResumeOptions) error {
 	if opts.NoResume && (strings.TrimSpace(opts.SessionID) != "" || strings.TrimSpace(opts.CheckpointID) != "") {
 		return errors.New("cannot combine --no-resume with --session or --checkpoint")
 	}
-	if _, err := parseTrailResumeRepoFlag(opts.ExpectedRepo); err != nil {
-		return fmt.Errorf("validate --repo: %w", err)
-	}
 	if checkpointID := strings.TrimSpace(opts.CheckpointID); checkpointID != "" {
 		if err := id.Validate(checkpointID); err != nil {
 			return fmt.Errorf("validate --checkpoint: %w", err)
@@ -200,105 +205,67 @@ func validateTrailResumeOptions(opts trailResumeOptions) error {
 	return nil
 }
 
-func runTrailResume(cmd *cobra.Command, opts trailResumeOptions) error {
-	return runAuthenticatedTrailAPI(cmd.Context(), cmd.ErrOrStderr(), trailInsecureHTTP(cmd), "", func(ctx context.Context, client *api.Client, repoID string) error {
-		forge, owner, repo, err := resolveTrailRemote(ctx)
-		if err != nil {
-			return err
-		}
-		targetRepo := trailResumeRepository{Forge: forge, Owner: owner, Repo: repo}
-		expectedRepo, err := parseTrailResumeRepoFlag(opts.ExpectedRepo)
-		if err != nil {
-			return fmt.Errorf("validate --repo: %w", err)
-		}
-		if err := validateTrailResumeExpectedRepo(targetRepo, expectedRepo); err != nil {
-			return err
-		}
-		if expectedRepo.Repo != "" {
-			forge, owner, repo = expectedRepo.Forge, expectedRepo.Owner, expectedRepo.Repo
-		}
-
-		basePath, err := trailRepoBasePath(forge, owner, repo, repoID)
-		if err != nil {
-			return err
-		}
-		found, err := resolveTrailBySelectorAtPath(ctx, client, basePath, forge, owner, repo, opts.Selector, opts.ExpectedBranch)
-		if err != nil {
-			return err
-		}
-		branch := strings.TrimSpace(found.Branch)
-		if branch == "" {
-			return fmt.Errorf("%s has no branch to resume", describeTrailRef(found))
-		}
-		if err := validateTrailResumeExpectedBranch(found, opts.ExpectedBranch); err != nil {
-			return err
-		}
-
-		sessions, sessionsSkipped, sessionErr := resolveTrailResumeSessionContexts(ctx, branch)
-		sessions, sessionsSkipped, sessionsUnavailable := knownTrailResumeSessionsForContext(sessions, sessionsSkipped, sessionErr)
-		if sessionsUnavailable != "" {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load trail checkpoint sessions: %s\n", sessionsUnavailable)
-		}
-
-		client.SetTrailRoute(found.ID, trailNumberPathForBase(basePath, found.Number))
-		findings, findingsErr := loadTrailResumeFindingsContext(ctx, client, found.ID)
-		if findingsErr != nil {
-			findings.Unavailable = findingsErr.Error()
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load trail findings: %v\n", findingsErr)
-		}
-
-		resumeCtx := buildTrailResumeContextForRepoWithSkipped(*found, sessions, sessionsUnavailable, sessionsSkipped, findings, owner+"/"+repo)
-		if opts.JSON {
-			return encodeTrailResumeContextJSON(cmd.OutOrStdout(), resumeCtx)
-		}
-
-		printTrailResumeContext(cmd.OutOrStdout(), resumeCtx)
-		if opts.NoResume {
-			return nil
-		}
-
-		if opts.CheckpointID != "" {
-			return resumeTrailCheckpoint(ctx, cmd, branch, id.CheckpointID(opts.CheckpointID), "", opts.Force)
-		}
-
-		if opts.SessionID != "" {
-			sessionCtx, ok := findTrailResumeSession(resumeCtx.Sessions, opts.SessionID)
-			if ok {
-				return resumeTrailCheckpoint(ctx, cmd, branch, id.CheckpointID(sessionCtx.CheckpointID), opts.SessionID, opts.Force)
-			}
-			return resumeTrailLatest(ctx, cmd, branch, opts.Force, opts.SessionID)
-		}
-
-		if interactive.CanPromptInteractively() && len(resumeCtx.Sessions) > 1 {
-			return runTrailResumePicker(ctx, cmd, branch, resumeCtx.Sessions, opts.Force)
-		}
-
-		return resumeTrailLatest(ctx, cmd, branch, opts.Force, "")
-	})
-}
-
-func parseTrailResumeRepoFlag(value string) (trailResumeRepository, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return trailResumeRepository{}, nil
-	}
-	owner, repo, err := parseGitHubURL(value)
+func runTrailResume(cmd *cobra.Command, mode *trailMode, opts trailResumeOptions) error {
+	// Restores and looks up agent transcripts from the user's shell, where a
+	// home an agent reads from its own settings is invisible to the environment.
+	agent.EnableHomeProbes()
+	ctx := cmd.Context()
+	selected, err := mode.workingContext(cmd, opts.Selector, opts.ExpectedBranch, true)
 	if err != nil {
-		return trailResumeRepository{}, err
+		return err
 	}
-	return trailResumeRepository{Forge: "gh", Owner: owner, Repo: repo}, nil
-}
+	client, found := selected.Client, &selected.Work
+	branch := strings.TrimSpace(found.Branch)
+	if branch == "" {
+		return fmt.Errorf("%s has no branch to resume", describeTrailRef(found))
+	}
+	if err := validateTrailResumeExpectedBranch(found, opts.ExpectedBranch); err != nil {
+		return err
+	}
 
-func validateTrailResumeExpectedRepo(current, expected trailResumeRepository) error {
-	if strings.TrimSpace(expected.Repo) == "" {
+	sessions, sessionsSkipped, sessionErr := resolveTrailResumeSessionContexts(ctx, branch)
+	sessions, sessionsSkipped, sessionsUnavailable := knownTrailResumeSessionsForContext(sessions, sessionsSkipped, sessionErr)
+	if sessionsUnavailable != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load trail checkpoint sessions: %s\n", sessionsUnavailable)
+	}
+
+	findings, findingsErr := loadTrailResumeFindingsContext(ctx, client, found.ID)
+	if findingsErr != nil {
+		findings.Unavailable = findingsErr.Error()
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load trail findings: %v\n", findingsErr)
+	}
+
+	display := *found
+	if selected.Target != nil {
+		display.Title, display.Status = selected.Parent.Title, selected.Parent.Status
+	}
+	resumeCtx := buildTrailResumeContext(display, sessions, sessionsUnavailable, sessionsSkipped, findings)
+	if opts.JSON {
+		return encodeTrailResumeContextJSON(cmd.OutOrStdout(), resumeCtx)
+	}
+
+	printTrailResumeContext(cmd.OutOrStdout(), resumeCtx)
+	if opts.NoResume {
 		return nil
 	}
-	if current.Forge == expected.Forge &&
-		strings.EqualFold(current.Owner, expected.Owner) &&
-		strings.EqualFold(current.Repo, expected.Repo) {
-		return nil
+
+	if opts.CheckpointID != "" {
+		return resumeTrailCheckpoint(ctx, cmd, branch, id.CheckpointID(opts.CheckpointID), "", opts.Force)
 	}
-	return fmt.Errorf("this command targets repository %s/%s, but the current checkout is %s/%s", expected.Owner, expected.Repo, current.Owner, current.Repo)
+
+	if opts.SessionID != "" {
+		sessionCtx, ok := findTrailResumeSession(resumeCtx.Sessions, opts.SessionID)
+		if ok {
+			return resumeTrailCheckpoint(ctx, cmd, branch, id.CheckpointID(sessionCtx.CheckpointID), opts.SessionID, opts.Force)
+		}
+		return resumeTrailLatest(ctx, cmd, branch, opts.Force, opts.SessionID)
+	}
+
+	if interactive.CanPromptInteractively() && len(resumeCtx.Sessions) > 1 {
+		return runTrailResumePicker(ctx, cmd, branch, resumeCtx.Sessions, opts.Force)
+	}
+
+	return resumeTrailLatest(ctx, cmd, branch, opts.Force, "")
 }
 
 func validateTrailResumeExpectedBranch(found *api.TrailResource, expectedBranch string) error {
@@ -386,7 +353,7 @@ func printTrailRestoredSessionSummary(w io.Writer, sessions []strategy.RestoredS
 	case len(sessions) > 1:
 		fmt.Fprintf(w, "\n✓ Restored %d checkpoint sessions.\n", len(sessions))
 	case len(sessions) == 1:
-		fmt.Fprintf(w, "✓ Restored checkpoint session %s.\n", sessions[0].SessionID)
+		fmt.Fprintf(w, "✓ Restored checkpoint session %s.\n", tuiutil.SanitizeDisplayLine(sessions[0].SessionID))
 	}
 	if len(sessions) > 0 && trailRestoredSessionsAreAllReviewOrInvestigation(sessions) {
 		fmt.Fprintln(w, "  Only review/investigation checkpoint sessions were found; these are transcript logs and may not appear as trail UI sessions.")
@@ -473,9 +440,7 @@ func resolveTrailCheckpointSessions(ctx context.Context, branch string) ([]trail
 	}
 	store := stores.Persistent
 	refs := stores.Refs()
-	if refs.ReadBootstrappableFromRemote() {
-		promoteRemoteTrackingPrimary(ctx, repo, refs)
-	}
+	promoteRemoteTrackingPrimary(ctx, repo, refs)
 
 	sessions := make([]trailResumeSessionContext, 0)
 	skipped := 0
@@ -633,14 +598,14 @@ func loadTrailResumeFindingsContext(ctx context.Context, client *api.Client, tra
 	if err != nil {
 		return trailResumeFindingsContext{}, err
 	}
-	top, hasMore, err := fetchTrailReviewComments(ctx, client, trailID, trailResumeTopFindingOptions())
+	top, nextCursor, err := fetchTrailReviewComments(ctx, client, trailID, trailResumeTopFindingOptions())
 	if err != nil {
 		return trailResumeFindingsContext{}, err
 	}
 	return trailResumeFindingsContext{
 		Counts:  countTrailReviewComments(summaryComments),
 		Top:     top,
-		HasMore: hasMore,
+		HasMore: nextCursor != "",
 	}, nil
 }
 
@@ -653,17 +618,20 @@ func trailResumeTopFindingOptions() trailReviewListOptions {
 	}
 }
 
-func buildTrailResumeContextForRepoWithSkipped(found api.TrailResource, sessions []trailResumeSessionContext, sessionsUnavailable string, sessionsSkipped int, findings trailResumeFindingsContext, repoFullName string) trailResumeContext {
+func buildTrailResumeContext(found api.TrailResource, sessions []trailResumeSessionContext, sessionsUnavailable string, sessionsSkipped int, findings trailResumeFindingsContext) trailResumeContext {
 	trailCtx := trailResumeTrailContext{
 		ID:     found.ID,
 		Number: found.Number,
 		Title:  strings.TrimSpace(found.Title),
-		Repo:   strings.TrimSpace(repoFullName),
 		Branch: strings.TrimSpace(found.Branch),
 		Base:   strings.TrimSpace(found.Base),
 		Status: strings.TrimSpace(found.Status),
 		Phase:  strings.TrimSpace(found.Phase),
 		URL:    strings.TrimSpace(found.URL),
+	}
+	if found.Parent != nil {
+		trailCtx.ID, trailCtx.Number = found.Parent.ID, found.Parent.Number
+		trailCtx.Project = found.Parent.Host + "/" + found.Parent.Project
 	}
 
 	sort.SliceStable(sessions, func(i, j int) bool {
@@ -699,21 +667,31 @@ func buildTrailResumeCommands(ctx trailResumeContext) []string {
 		return nil
 	}
 	arg := shellArg(selector)
-	resumeCommand := "entire trail resume " + arg
-	if repo := strings.TrimSpace(ctx.Trail.Repo); repo != "" {
-		resumeCommand += " --repo " + shellArg(repo)
+	if project := strings.TrimSpace(ctx.Trail.Project); project != "" {
+		arg += " --project " + shellArg(project)
 	}
+	findingArg := arg
 	if branch := strings.TrimSpace(ctx.Trail.Branch); branch != "" {
-		resumeCommand += " --branch " + shellArg(branch)
+		arg += " --branch " + shellArg(branch)
 	}
+	if ctx.Trail.Project != "" {
+		findingArg = arg
+	}
+	resumeCommand := "entire trail resume " + arg
 	commands := []string{
-		"entire trail finding " + arg + " --json",
+		"entire trail finding " + findingArg + " --json",
 		resumeCommand,
 	}
 	if ctx.DefaultResume != nil && ctx.DefaultResume.CheckpointID != "" {
 		commands = append(commands, resumeCommand+" --checkpoint "+shellArg(ctx.DefaultResume.CheckpointID))
 	}
 	for _, session := range ctx.Sessions {
+		// Session IDs come from fetched checkpoint metadata, which nothing
+		// validates on the way in. Resume refuses an unsafe ID, so a command
+		// naming one could only fail.
+		if validation.ValidateSessionID(session.SessionID) != nil {
+			continue
+		}
 		commands = append(commands, resumeCommand+" --session "+shellArg(session.SessionID))
 	}
 	return commands
@@ -726,7 +704,10 @@ func trailResumeSelectorForCommands(trail trailResumeTrailContext) string {
 	if trail.ID != "" {
 		return trail.ID
 	}
-	return trail.Branch
+	if trail.Project == "" {
+		return trail.Branch
+	}
+	return "" // A branch name is context, never a project trail selector.
 }
 
 func shellArg(s string) string {
@@ -754,30 +735,30 @@ func printTrailResumeContext(w io.Writer, ctx trailResumeContext) {
 func printTrailResumeTrail(w io.Writer, trail trailResumeTrailContext) {
 	switch {
 	case trail.Number > 0:
-		fmt.Fprintf(w, "  Trail #%d  %s\n", trail.Number, trail.Title)
+		fmt.Fprintf(w, "  Trail #%d  %s\n", trail.Number, tuiutil.SanitizeDisplayLine(trail.Title))
 	case trail.ID != "":
-		fmt.Fprintf(w, "  Trail %s  %s\n", trail.ID, trail.Title)
+		fmt.Fprintf(w, "  Trail %s  %s\n", tuiutil.SanitizeDisplayLine(trail.ID), tuiutil.SanitizeDisplayLine(trail.Title))
 	default:
-		fmt.Fprintf(w, "  Trail  %s\n", trail.Title)
+		fmt.Fprintf(w, "  Trail  %s\n", tuiutil.SanitizeDisplayLine(trail.Title))
 	}
 	parts := []string{}
 	if trail.Status != "" {
-		parts = append(parts, "Status: "+trail.Status)
+		parts = append(parts, "Status: "+tuiutil.SanitizeDisplayLine(trail.Status))
 	}
 	if trail.Phase != "" {
-		parts = append(parts, "Phase: "+trail.Phase)
+		parts = append(parts, "Phase: "+tuiutil.SanitizeDisplayLine(trail.Phase))
 	}
 	if trail.Branch != "" {
-		parts = append(parts, "Branch: "+trail.Branch)
+		parts = append(parts, "Branch: "+tuiutil.SanitizeDisplayLine(trail.Branch))
 	}
 	if len(parts) > 0 {
 		fmt.Fprintf(w, "  %s\n", strings.Join(parts, " · "))
 	}
 	if trail.Base != "" {
-		fmt.Fprintf(w, "  Base: %s\n", trail.Base)
+		fmt.Fprintf(w, "  Base: %s\n", tuiutil.SanitizeDisplayLine(trail.Base))
 	}
 	if trail.URL != "" {
-		fmt.Fprintf(w, "  URL: %s\n", trail.URL)
+		fmt.Fprintf(w, "  URL: %s\n", tuiutil.SanitizeDisplayLine(trail.URL))
 	}
 	fmt.Fprintln(w)
 }
@@ -803,7 +784,7 @@ func printTrailResumeSessions(w io.Writer, sessions []trailResumeSessionContext,
 		if prompt == "" {
 			prompt = trailResumeNoPrompt
 		} else {
-			prompt = stringutil.TruncateRunes(stringutil.CollapseWhitespace(prompt), 72, "...")
+			prompt = stringutil.TruncateRunes(stringutil.CollapseWhitespace(tuiutil.SanitizeDisplayLine(prompt)), 72, "...")
 		}
 		agent := session.Agent
 		if agent == "" {
@@ -814,9 +795,9 @@ func printTrailResumeSessions(w io.Writer, sessions []trailResumeSessionContext,
 			when = timeAgo(session.LastActive)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			abbreviate12(session.SessionID),
-			agent,
-			session.CheckpointID,
+			tuiutil.SanitizeDisplayLine(abbreviate12(session.SessionID)),
+			tuiutil.SanitizeDisplayLine(agent),
+			tuiutil.SanitizeDisplayLine(session.CheckpointID),
 			when,
 			prompt,
 		)
@@ -876,8 +857,9 @@ func printTrailResumeCommands(w io.Writer, commands []string) {
 		return
 	}
 	fmt.Fprintln(w, "  Commands:")
+	// The commands name the server's branch and project; JSON keeps them raw.
 	for _, command := range commands {
-		fmt.Fprintf(w, "    %s\n", command)
+		fmt.Fprintf(w, "    %s\n", tuiutil.SanitizeDisplayLine(command))
 	}
 }
 
@@ -888,7 +870,7 @@ func encodeTrailResumeContextJSON(w io.Writer, ctx trailResumeContext) error {
 		SessionsUnavailable string                      `json:"sessions_unavailable,omitempty"`
 		SessionsSkipped     int                         `json:"sessions_skipped,omitempty"`
 		FindingsSummary     *trailResumeFindingCounts   `json:"findings_summary,omitempty"`
-		Findings            []api.TrailReviewComment    `json:"findings"`
+		Findings            []trailReviewCommentJSON    `json:"findings"`
 		FindingsHasMore     bool                        `json:"findings_has_more,omitempty"`
 		FindingsUnavailable string                      `json:"findings_unavailable,omitempty"`
 		DefaultResume       *trailResumeDefaultContext  `json:"default_resume,omitempty"`
@@ -898,7 +880,7 @@ func encodeTrailResumeContextJSON(w io.Writer, ctx trailResumeContext) error {
 		Sessions:            ctx.Sessions,
 		SessionsUnavailable: ctx.SessionsUnavailable,
 		SessionsSkipped:     ctx.SessionsSkipped,
-		Findings:            ctx.Findings.Top,
+		Findings:            toTrailReviewCommentsJSON(ctx.Findings.Top),
 		FindingsHasMore:     ctx.Findings.HasMore,
 		FindingsUnavailable: ctx.Findings.Unavailable,
 		DefaultResume:       ctx.DefaultResume,
@@ -975,9 +957,9 @@ func trailRestoredSessionChoiceLabel(session strategy.RestoredSession, isDefault
 	if prompt == "" {
 		prompt = trailResumeNoPrompt
 	} else {
-		prompt = stringutil.TruncateRunes(stringutil.CollapseWhitespace(prompt), 50, "...")
+		prompt = stringutil.TruncateRunes(stringutil.CollapseWhitespace(tuiutil.SanitizeDisplayLine(prompt)), 50, "...")
 	}
-	agentName := strings.TrimSpace(string(session.Agent))
+	agentName := strings.TrimSpace(tuiutil.SanitizeDisplayLine(string(session.Agent)))
 	if agentName == "" {
 		agentName = unknownAgentLabel
 	}
@@ -985,7 +967,7 @@ func trailRestoredSessionChoiceLabel(session strategy.RestoredSession, isDefault
 	if !session.CreatedAt.IsZero() {
 		when = timeAgo(session.CreatedAt)
 	}
-	parts := []string{session.SessionID, prompt, agentName, "last active " + when}
+	parts := []string{tuiutil.SanitizeDisplayLine(session.SessionID), prompt, agentName, "last active " + when}
 	if kindLabel := trailRestoredSessionKindLabel(session.Kind); kindLabel != "" {
 		parts = append(parts, kindLabel)
 	} else if trailRestoredSessionLooksReviewLike(session) {
@@ -1095,12 +1077,12 @@ func launchTrailRestoredSession(ctx context.Context, w io.Writer, session strate
 		return nil
 	}
 	if err != nil {
-		fmt.Fprintf(w, "\nCould not launch %s: %v\n", resumeCmd, err)
+		fmt.Fprintf(w, "\nCould not launch %s: %v\n", tuiutil.SanitizeDisplayLine(resumeCmd), err)
 		fmt.Fprintf(w, "\nTo continue this session:\n")
 		printSessionCommand(w, resumeCmd, session.Prompt, false, true)
 		return nil
 	}
-	fmt.Fprintf(w, "\nLaunching: %s\n", resumeCmd)
+	fmt.Fprintf(w, "\nLaunching: %s\n", tuiutil.SanitizeDisplayLine(resumeCmd))
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -1163,7 +1145,7 @@ func trailResumeWorktreeClashMessage(branch, otherPath string) string {
 	fmt.Fprintf(&b, "Branch %q is already checked out in another worktree:\n", branch)
 	fmt.Fprintf(&b, "  %s\n\n", otherPath)
 	fmt.Fprintf(&b, "Resume from that worktree with:\n")
-	fmt.Fprintf(&b, "  cd %s && entire trail resume %s\n", shellQuote(otherPath), shellArg(branch))
+	fmt.Fprintf(&b, "  cd %s && entire trail resume --branch %s\n", shellQuote(otherPath), shellArg(branch))
 	return b.String()
 }
 
@@ -1172,9 +1154,9 @@ func trailResumeSessionOptionLabel(session trailResumeSessionContext) string {
 	if prompt == "" {
 		prompt = trailResumeNoPrompt
 	} else {
-		prompt = stringutil.TruncateRunes(stringutil.CollapseWhitespace(prompt), 50, "...")
+		prompt = stringutil.TruncateRunes(stringutil.CollapseWhitespace(tuiutil.SanitizeDisplayLine(prompt)), 50, "...")
 	}
-	agent := session.Agent
+	agent := tuiutil.SanitizeDisplayLine(session.Agent)
 	if agent == "" {
 		agent = unknownAgentLabel
 	}
@@ -1182,5 +1164,5 @@ func trailResumeSessionOptionLabel(session trailResumeSessionContext) string {
 	if !session.LastActive.IsZero() {
 		when = timeAgo(session.LastActive)
 	}
-	return fmt.Sprintf("%s · %s · %s · last active %s", session.SessionID, prompt, agent, when)
+	return fmt.Sprintf("%s · %s · %s · last active %s", tuiutil.SanitizeDisplayLine(session.SessionID), prompt, agent, when)
 }

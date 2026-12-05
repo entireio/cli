@@ -267,17 +267,13 @@ func OutdatedHookAgents(ctx context.Context) []types.AgentName {
 		if _, ownsDiagnostics := agent.AsEffectiveHookDiagnostics(ag); ownsDiagnostics {
 			continue
 		}
-		if hf, ok := agent.AsHookFreshness(ag); ok && hf.CheckHookConfig(ctx) == agent.HooksOutdated {
-			outdated = append(outdated, name)
+		if hf, ok := agent.AsHookFreshness(ag); ok {
+			if state := hf.CheckHookConfig(ctx); state == agent.HooksOutdated || state == agent.HooksForOtherHost {
+				outdated = append(outdated, name)
+			}
 		}
 	}
 	return outdated
-}
-
-// OutdatedHookAgentDisplayNames returns user-facing display names for agents
-// whose hook config is out of date.
-func OutdatedHookAgentDisplayNames(ctx context.Context) []string {
-	return agentDisplayNames(OutdatedHookAgents(ctx))
 }
 
 // agentDisplayNames maps agent names to their user-facing display names,

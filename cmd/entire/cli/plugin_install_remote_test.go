@@ -30,13 +30,24 @@ const (
 // default, so a server without them would exercise only the refusal path.
 func pluginReleaseServer(t *testing.T, versions ...string) *httptest.Server {
 	t.Helper()
+	payloads := make(map[string][]byte, len(versions))
+	for _, v := range versions {
+		payloads[v] = []byte("payload-" + v)
+	}
+	return pluginReleaseServerWithPayloads(t, payloads)
+}
+
+// pluginReleaseServerWithPayloads is pluginReleaseServer with the binary
+// content chosen per version (keyed by version without the leading "v").
+func pluginReleaseServerWithPayloads(t *testing.T, payloads map[string][]byte) *httptest.Server {
+	t.Helper()
 	binName := pluginBinaryPrefix + "demo"
 	assets := map[string][]byte{}
 	// checksums.txt is per-tag, and the URL template routes by tag, so index
 	// the manifests by the version segment of the request path.
 	sumsByVersion := map[string][]byte{}
-	for _, v := range versions {
-		archive := makeTarGz(t, map[string][]byte{binName: []byte("payload-" + v)})
+	for v, payload := range payloads {
+		archive := makeTarGz(t, map[string][]byte{binName: payload})
 		asset := fmt.Sprintf("%s_%s_%s_%s.tar.gz", binName, v, runtime.GOOS, runtime.GOARCH)
 		assets[asset] = archive
 		sumsByVersion[v] = []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), asset))
@@ -113,7 +124,6 @@ func TestInstallPluginFromRepo_EndToEnd(t *testing.T) { //nolint:paralleltest //
 	if got := installedPayload(t); got != "payload-0.2.0" {
 		t.Errorf("installed payload = %q, want payload-0.2.0", got)
 	}
-
 	// Second install without --force refuses.
 	if _, err := InstallPluginFromRepo(ctx, repoURL, "", RemoteInstallOptions{}); err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Errorf("reinstall without force = %v, want already-installed error", err)
@@ -138,6 +148,36 @@ func TestInstallPluginFromRepo_EndToEnd(t *testing.T) { //nolint:paralleltest //
 	}
 	if got := installedPayload(t); got != "payload-0.3.0" {
 		t.Errorf("post-upgrade payload = %q, want payload-0.3.0", got)
+	}
+}
+
+// The bin/ entry is what the dispatcher execs: it must hash to the recorded
+// binary and, on Windows, must not be a symlink (see plugin_store_windows.go).
+// Named for CI's Windows job, which runs only -run '(Windows|MSYS)'.
+func TestInstallPluginFromRepo_WindowsBinEntryMatchesManifest(t *testing.T) { //nolint:paralleltest // mutates env
+	withIsolatedPluginEnv(t)
+	repoURL, _ := newDemoPluginRepo(t, []string{remoteTestTagOld}, "0.1.0")
+	res, err := InstallPluginFromRepo(context.Background(), repoURL, "", RemoteInstallOptions{})
+	if err != nil {
+		t.Fatalf("InstallPluginFromRepo: %v", err)
+	}
+	if entryDigest, err := fileSHA256(res.Installed.Path); err != nil {
+		t.Errorf("hash bin entry: %v", err)
+	} else if entryDigest != res.Manifest.BinarySHA256 {
+		t.Errorf("bin entry hashes to %s, manifest binary_sha256 is %s", entryDigest, res.Manifest.BinarySHA256)
+	}
+	if runtime.GOOS != windowsGOOS {
+		return
+	}
+	info, err := os.Lstat(res.Installed.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.Size() == 0 {
+		t.Errorf("Windows bin entry is mode %v size %d; want a non-empty regular file", info.Mode(), info.Size())
+	}
+	if issues, err := RunPluginDoctor(context.Background()); err != nil || len(issues) != 0 {
+		t.Errorf("doctor on a fresh install: issues=%+v err=%v", issues, err)
 	}
 }
 
@@ -195,8 +235,20 @@ func TestInstallPluginFromRepo_FallsBackPastAssetlessTag(t *testing.T) { //nolin
 
 func TestUpgradeInstalledPlugin_NoManifest(t *testing.T) { //nolint:paralleltest // mutates env
 	withIsolatedPluginEnv(t)
+	src := filepath.Join(t.TempDir(), pluginBinaryName("localdev"))
+	writeExecutableScript(t, src, "#!/bin/sh\n")
+	if _, err := InstallPluginFromPath(t.Context(), InstallPluginOptions{SourcePath: src}); err != nil {
+		t.Fatalf("local-dev install: %v", err)
+	}
 	if _, err := UpgradeInstalledPlugin(context.Background(), "localdev"); err == nil || !strings.Contains(err.Error(), "manifest") {
 		t.Errorf("err = %v, want no-manifest explanation", err)
+	}
+}
+
+func TestUpgradeInstalledPlugin_NotInstalled(t *testing.T) { //nolint:paralleltest // mutates env
+	withIsolatedPluginEnv(t)
+	if _, err := UpgradeInstalledPlugin(context.Background(), "ghost"); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Errorf("err = %v, want not installed", err)
 	}
 }
 
@@ -208,7 +260,7 @@ func TestRemoveManagedPlugin_CleansBinAndPkg(t *testing.T) { //nolint:parallelte
 	if _, err := InstallPluginFromRepo(ctx, repoURL, "", RemoteInstallOptions{}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if err := RemoveManagedPlugin("demo"); err != nil {
+	if err := RemoveManagedPlugin(t.Context(), "demo"); err != nil {
 		t.Fatalf("RemoveManagedPlugin: %v", err)
 	}
 	if p, err := FindInstalledPlugin("demo"); err != nil || p != nil {

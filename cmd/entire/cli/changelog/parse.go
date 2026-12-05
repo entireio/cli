@@ -35,7 +35,7 @@ func (c *Client) parseIndex(source []byte) ([]Entry, error) {
 		switch block.Kind() {
 		case ast.KindHeading, ast.KindParagraph:
 			// Identify the category before the posts without pinning surrounding copy.
-			if len(entries) == 0 {
+			if len(entries) == 0 && (block.Kind() == ast.KindHeading || block.FirstChild() == nil || block.FirstChild().Kind() != ast.KindLink) {
 				words := strings.FieldsFunc(nodeText(block, source), func(r rune) bool {
 					return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 				})
@@ -46,7 +46,7 @@ func (c *Client) parseIndex(source []byte) ([]Entry, error) {
 			continue
 		case ast.KindList:
 			if !categoryFound {
-				return nil, errors.New("malformed changelog index: expected Changelog category")
+				continue // Featured posts may precede the selected category.
 			}
 		default:
 			return nil, errors.New("malformed changelog index: expected post list")
@@ -104,14 +104,19 @@ func (c *Client) parseItem(item ast.Node, source []byte) (Entry, error) {
 		suffix.WriteString(nodeText(n, source))
 	}
 	metadata := strings.TrimSpace(suffix.String())
-	if len(metadata) < 14 || metadata[0] != '(' || metadata[11:14] != "): " {
+	fields, description, ok := strings.Cut(metadata, "): ")
+	if !ok || !strings.HasPrefix(fields, "(") {
 		return entry, errors.New("missing post date or description")
 	}
-	entry.Date = metadata[1:11]
+	parts := strings.Split(strings.TrimPrefix(fields, "("), ", ")
+	if len(parts) != 1 && (len(parts) != 3 || parts[1] == "" || parts[2] != changelogCategory) {
+		return entry, errors.New("invalid post author or category")
+	}
+	entry.Date = parts[0]
 	if _, err := time.Parse(time.DateOnly, entry.Date); err != nil {
 		return entry, fmt.Errorf("invalid post date: %w", err)
 	}
-	entry.Description = strings.TrimSpace(metadata[14:])
+	entry.Description = strings.TrimSpace(description)
 	if entry.Description == "" {
 		return entry, errors.New("missing post description")
 	}

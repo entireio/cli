@@ -18,7 +18,7 @@ type branchRule struct {
 	ServerSideMergeOnly bool   `json:"serverSideMergeOnly"`
 }
 
-var protectionColumns = []string{"BRANCH", "LEVEL"}
+var protectionColumns = []string{colHeaderBranch, "LEVEL"}
 
 const (
 	protectionLevelProtected = "protected"
@@ -93,20 +93,21 @@ func newRepoProtectionCmd() *cobra.Command {
 	cmd.AddCommand(newRepoProtectionListCmd())
 	cmd.AddCommand(newRepoProtectionAddCmd())
 	cmd.AddCommand(newRepoProtectionRemoveCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 func newRepoProtectionListCmd() *cobra.Command {
 	var project string
 	cmd := &cobra.Command{
-		Use:   "list <repo>",
+		Use:   cmdListRepo,
 		Short: "Show a repository's branch-protection rules",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return err
+					return tr.wrapErr(err)
 				}
 				out, err := c.GetBranchProtection(ctx, coreapi.GetBranchProtectionParams{RepoId: repoID})
 				if err != nil {
@@ -162,9 +163,9 @@ func reportNoProtectionRules(ctx context.Context, cmd *cobra.Command, c *coreapi
 			return err
 		}
 		note = fmt.Sprintf("%s (looking it up failed: %v)", protectionUnknownNote, err)
-	case repo.Provider.Or("") == repoProviderGitHub:
+	case repo.Response.Provider.Or("") == repoProviderGitHub:
 		note = protectionMirrorNote
-	case repo.Provider.Or("") == repoProviderEntire:
+	case repo.Response.Provider.Or("") == repoProviderEntire:
 		note = "" // the one case that positively establishes "native".
 	}
 	if jsonRequested(cmd) {
@@ -205,19 +206,20 @@ func newRepoProtectionAddCmd() *cobra.Command {
 			// PATCH, the server refuses it on a mirror, so reaching the render
 			// at all means the write landed on a repo that accepts rules.
 			return runCoreList(cmd, protectionEmpty, protectionColumns, protectionRow, func(ctx context.Context, c *coreapi.Client) ([]branchRule, error) {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return nil, err
+					return nil, tr.wrapErr(err)
 				}
 				// The level travels only when the flag was given. Absent, the
 				// server keeps an existing rule's level and protects a new
 				// branch, so an add that only names a branch can never lower
 				// it; --server-side-merge-only=false is the explicit way down.
-				rule := coreapi.BranchRule{Ref: ref}
+				rule := coreapi.BranchRuleUpdate{Ref: ref}
 				if cmd.Flags().Changed(serverSideMergeOnlyFlag) {
 					rule.ServerSideMergeOnly = coreapi.NewOptBool(mergeOnly)
 				}
-				body := &coreapi.UpdateBranchProtectionInputBody{AddRules: []coreapi.BranchRule{rule}}
+				body := &coreapi.UpdateBranchProtectionInputBody{AddRules: []coreapi.BranchRuleUpdate{rule}}
 				out, err := c.UpdateBranchProtection(ctx, body, coreapi.UpdateBranchProtectionParams{RepoId: repoID})
 				if err != nil {
 					return nil, err
@@ -253,9 +255,10 @@ func newRepoProtectionRemoveCmd() *cobra.Command {
 			// PATCH, the server refuses it on a mirror, so reaching the render
 			// at all means the write landed on a repo that accepts rules.
 			return runCoreList(cmd, protectionEmpty, protectionColumns, protectionRow, func(ctx context.Context, c *coreapi.Client) ([]branchRule, error) {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return nil, err
+					return nil, tr.wrapErr(err)
 				}
 				body := &coreapi.UpdateBranchProtectionInputBody{RemoveRefs: []string{ref}}
 				out, err := c.UpdateBranchProtection(ctx, body, coreapi.UpdateBranchProtectionParams{RepoId: repoID})

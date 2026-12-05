@@ -26,7 +26,7 @@ var gitInvocationMarkers = []string{
 // renames a fresh index over .git/index. Entire only ever wants the porcelain
 // output, so that write is pure collateral — and it cost a user a commit that
 // deleted every tracked file (issue #2111). See the "`git status` Is a Write"
-// section of CLAUDE.md for the full chain.
+// section of docs/development/git-safety.md for the full chain.
 //
 // This is a source-level guard rather than a comment on purpose. The exact same
 // producer was diagnosed once before (ENT-242, Feb 2026), the fix was closed
@@ -127,9 +127,9 @@ type safeGitDiffCall struct {
 // worktree-comparing invocation, which the error text points at.
 var safeGitDiffCalls = []safeGitDiffCall{
 	{
-		path:     "cmd/entire/cli/experts_cmd.go",
-		fragment: `"--cached"`,
-		reason:   "compares the index to HEAD and never reads the worktree",
+		path:     "internal/transcript/codexitem/daemon.go",
+		fragment: "`json:\"diff\"`",
+		reason:   "a JSON tag of Codex's file change notification, not a Git invocation",
 	},
 	{
 		path:     "cmd/entire/cli/review/scope.go",
