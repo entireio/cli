@@ -222,7 +222,9 @@ var agentHelpGuidance = map[string]string{
 		"commit and push the session transcript) and exits non-zero without changing\n" +
 		"anything. Show the user that output and ask them; pass --force only after\n" +
 		"they agree to that exact change, never pre-emptively. A link to a pushed\n" +
-		"commit counts only when its author attaches it.",
+		"commit counts only when its author attaches it. If attach says Entire won't\n" +
+		"link it, --rewrite-pushed adds the trailer instead when only the user's own\n" +
+		"branch has the commit; the user then force-pushes, so ask them first.",
 	"api": "LAST RESORT. Right in two cases: you are developing against Entire's own\n" +
 		"APIs and want a raw response, or no first-class command covers your need.\n" +
 		"Otherwise prefer the command built for the job (checkpoint, session, trail,\n" +

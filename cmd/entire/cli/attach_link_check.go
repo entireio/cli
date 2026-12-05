@@ -110,13 +110,17 @@ func requestAttachLinkCheck(ctx context.Context, client *api.Client, repoID, sha
 	return body.Reason, nil
 }
 
+// rewritePushedHint is the way to link a pushed commit whose recorded link
+// won't count: a trailer in the commit needs no author check.
+const rewritePushedHint = "If only your own branch has the commit, rerun with --rewrite-pushed to add the trailer to it instead; you then force-push that branch."
+
 // attachWontLinkLine says Entire won't link the session to plan's commit, or
 // is "" when it hasn't said so.
 func attachWontLinkLine(plan attachLinkPlan) string {
 	if plan.linkReason != linkCheckNotAuthor {
 		return ""
 	}
-	return fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account.", describeCommit(plan.target))
+	return fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account. %s", describeCommit(plan.target), rewritePushedHint)
 }
 
 // reportAlreadyAttached says the checkpoint already holds the session and, when

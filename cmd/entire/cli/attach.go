@@ -57,9 +57,13 @@ type attachOptions struct {
 	// `entire session attach --review` adopts the prompt the user was asked to run.
 	ReviewPromptOverride string
 	// Commit, when set, names the commit to link instead of HEAD. How the link
-	// is written follows from the commit, never from a flag: see
-	// attachLinkMode.
+	// is written follows from the commit (see attachLinkMode), except that
+	// RewritePushed can ask for the trailer on a pushed commit.
 	Commit string
+	// RewritePushed adds the trailer to a commit a remote already holds,
+	// instead of recording a link, when only the user's own branch has it
+	// (planPushedRewrite). The user force-pushes the branch afterwards.
+	RewritePushed bool
 	// Force skips the confirmation, after the user has agreed to what attach
 	// printed. Without it and without a terminal, attach changes nothing.
 	Force bool
@@ -96,11 +100,12 @@ func openAttachStore(ctx context.Context, repo *git.Repository, refs cpkg.Persis
 
 func newAttachCmd() *cobra.Command {
 	var (
-		force      bool
-		commitFlag string
-		agentFlag  string
-		reviewFlag bool
-		skillsFlag []string
+		force         bool
+		rewritePushed bool
+		commitFlag    string
+		agentFlag     string
+		reviewFlag    bool
+		skillsFlag    []string
 	)
 	cmd := &cobra.Command{
 		Use:   "attach <session-id>",
@@ -159,6 +164,7 @@ the transcript and prints the detected agent name.`,
 			opts := attachOptions{
 				Commit:               commitFlag,
 				Force:                force,
+				RewritePushed:        rewritePushed,
 				Review:               reviewFlag,
 				ReviewSkillsOverride: skillsFlag,
 				linkCheck:            entireAttachLinkCheck,
@@ -195,6 +201,7 @@ the transcript and prints the detected agent name.`,
 	}
 	cmd.Flags().StringVar(&commitFlag, "commit", "", "Link the session to this commit (hash, ref, or HEAD~n) instead of the last one")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "Skip the confirmation. Only after the user has agreed to what attach describes")
+	cmd.Flags().BoolVar(&rewritePushed, "rewrite-pushed", false, "Add the trailer to a commit already pushed to your own branch, instead of recording a link; you force-push the branch afterwards")
 	cmd.Flags().StringVarP(&agentFlag, "agent", "a", string(agent.DefaultAgentName), "Agent that created the session (see 'entire agent list' for registered agents, including external)")
 	cmd.Flags().BoolVar(&reviewFlag, "review", false, "Tag the attached session as an agent review")
 	cmd.Flags().StringSliceVar(&skillsFlag, "skills", nil, "Optional: declare which review skills were run in this session. Only used with --review")
@@ -346,7 +353,11 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	// The prompt can stay open for a while, and the commit may have been
 	// pushed meanwhile, from here or another clone. Ask the remotes again,
 	// directly, before rewriting it.
-	if plan.mode == attachAddTrailer {
+	if plan.forcePush != nil {
+		if err := recheckPushedRewrite(ctx, plan); err != nil {
+			return err
+		}
+	} else if plan.mode == attachAddTrailer {
 		holder, _, unreachable, err := remoteHoldingPushedCommit(ctx, target, plan.checkedRemotes)
 		switch {
 		case err != nil:
@@ -608,6 +619,12 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 			}
 			lines = append(lines, line)
 		}
+	case plan.forcePush != nil:
+		lines = append(lines, rewriteWarning(ctx, plan.rewrite, nil)...)
+		lines = append(lines,
+			fmt.Sprintf("It is already on %s's %s, and nowhere else. attach doesn't push: afterwards, update that branch (and any open pull request from it) with:", plan.forcePush.remote, strings.TrimPrefix(plan.forcePush.ref, "refs/heads/")),
+			"  "+plan.forcePush.command(),
+			fmt.Sprintf("Session %s goes into a new checkpoint linked by that trailer.", sessionID))
 	default:
 		lines = append(lines, rewriteWarning(ctx, plan.rewrite, plan.checkedRemotes)...)
 		lines = append(lines, fmt.Sprintf("Session %s goes into a new checkpoint linked by that trailer.", sessionID))
@@ -642,6 +659,9 @@ func finishAttachLink(ctx context.Context, w, errW io.Writer, plan attachLinkPla
 	if err := rewriteWithTrailer(ctx, w, plan.rewrite, checkpointID); err != nil {
 		return fmt.Errorf("checkpoint %s was created, but the trailer couldn't be added to commit %s (%w); add this line to its message to link it:\n\n  Entire-Checkpoint: %s",
 			checkpointID, plan.target.Hash.String()[:12], err, checkpointID)
+	}
+	if plan.forcePush != nil {
+		fmt.Fprintf(w, "  Not pushed. Update %s's %s with:\n    %s\n", plan.forcePush.remote, strings.TrimPrefix(plan.forcePush.ref, "refs/heads/"), plan.forcePush.command())
 	}
 	return nil
 }
@@ -720,6 +740,9 @@ type attachLinkPlan struct {
 	// would count, read once before the confirmation; "" when it wasn't asked or
 	// couldn't answer.
 	linkReason string
+	// forcePush is set when the user asked to rewrite a pushed commit
+	// (--rewrite-pushed, attachAddTrailer): the remote branch to force-push.
+	forcePush *attachForcePush
 	// asksConfirmation is whether attach will ask before acting (no --force, a
 	// terminal to ask on), so the warning can tell the user how to back out.
 	asksConfirmation bool
@@ -752,6 +775,9 @@ func planAttachLink(ctx context.Context, repo *git.Repository, headCommit *objec
 		return attachLinkPlan{}, err
 	}
 	if holder != "" {
+		if opts.RewritePushed {
+			return planPushedRewrite(ctx, repo, target, headCommit)
+		}
 		return attachLinkPlan{target: target, mode: attachRecordLink, remote: pushTo, holder: holder, checkedRemotes: remotes}, nil
 	}
 	// A paragraph added below the trailer prepare stamped leaves no trailer in
@@ -884,15 +910,7 @@ func remoteContainingCommit(ctx context.Context, target *object.Commit, remotes 
 			return remote, unreachable
 		}
 		if missing := branchesWithMissingTips(ctx, branches, tips); len(missing) > 0 {
-			// Fetch the branches by name (a source-only glob refspec is
-			// invalid), writing no ref, only to get their objects for the
-			// ancestry check: an empty --refmap stops git updating the
-			// remote-tracking refs the configured refspec maps them to.
-			fetchArgs := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", remote}, missing...)
-			fetchCtx, cancel := context.WithTimeout(ctx, attachFetchTimeout)
-			err = attachGitCommand(fetchCtx, fetchArgs...).Run()
-			cancel()
-			if err != nil {
+			if err := fetchRefsObjectsOnly(ctx, remote, missing); err != nil {
 				unreachable = append(unreachable, remote)
 				continue
 			}
@@ -910,6 +928,17 @@ func remoteContainingCommit(ctx context.Context, target *object.Commit, remotes 
 		}
 	}
 	return "", unreachable
+}
+
+// fetchRefsObjectsOnly fetches refs from remote by name (a source-only glob
+// refspec is invalid), writing no ref, only to get their objects for an
+// ancestry check: an empty --refmap stops git updating the remote-tracking refs
+// the configured refspec maps them to.
+func fetchRefsObjectsOnly(ctx context.Context, remote string, refs []string) error {
+	fetchArgs := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", remote}, refs...)
+	fetchCtx, cancel := context.WithTimeout(ctx, attachFetchTimeout)
+	defer cancel()
+	return attachGitCommand(fetchCtx, fetchArgs...).Run() //nolint:wrapcheck // callers report the remote
 }
 
 // untrackedTips drops the tips a local remote-tracking ref already points at:
