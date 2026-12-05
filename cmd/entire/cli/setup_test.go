@@ -2212,7 +2212,9 @@ func TestShellCompletionTarget(t *testing.T) {
 	tests := []struct {
 		name             string
 		shell            string
+		installerPathDir string
 		createBashProf   bool
+		useXDGConfigHome bool
 		wantShell        string
 		wantRCBase       string // basename of rc file
 		wantCompletion   string
@@ -2248,6 +2250,22 @@ func TestShellCompletionTarget(t *testing.T) {
 			wantCompletion: "entire completion fish | source",
 		},
 		{
+			name:             "fish_xdg_config_home",
+			shell:            "/usr/bin/fish",
+			useXDGConfigHome: true,
+			wantShell:        "Fish",
+			wantRCBase:       filepath.Join("fish", "config.fish"),
+			wantCompletion:   "entire completion fish | source",
+		},
+		{
+			name:             "installer_path_fallback",
+			shell:            "fish",
+			installerPathDir: "/Users/Example User/.local/bin",
+			wantShell:        "Fish",
+			wantRCBase:       filepath.Join(".config", "fish", "config.fish"),
+			wantCompletion:   `env PATH='/Users/Example User/.local/bin':"$PATH" entire completion fish | source`,
+		},
+		{
 			name:             "empty_shell",
 			shell:            "",
 			wantErrUnsupport: true,
@@ -2259,6 +2277,14 @@ func TestShellCompletionTarget(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("SHELL", tt.shell)
+			t.Setenv(installerPathDirEnv, tt.installerPathDir)
+			t.Setenv("XDG_CONFIG_HOME", "")
+
+			configRoot := home
+			if tt.useXDGConfigHome {
+				configRoot = filepath.Join(home, "xdg-config")
+				t.Setenv("XDG_CONFIG_HOME", configRoot)
+			}
 
 			if tt.createBashProf {
 				if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(""), 0o644); err != nil {
@@ -2280,12 +2306,91 @@ func TestShellCompletionTarget(t *testing.T) {
 			if shellName != tt.wantShell {
 				t.Errorf("shellName = %q, want %q", shellName, tt.wantShell)
 			}
-			wantRC := filepath.Join(home, tt.wantRCBase)
+			wantRC := filepath.Join(configRoot, tt.wantRCBase)
 			if rcFile != wantRC {
 				t.Errorf("rcFile = %q, want %q", rcFile, wantRC)
 			}
 			if completion != tt.wantCompletion {
 				t.Errorf("completion = %q, want %q", completion, tt.wantCompletion)
+			}
+		})
+	}
+}
+
+func TestQuoteShellWord(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "backslash", value: `/tmp/a\b/bin`, want: `'/tmp/a'\\'b/bin'`},
+		{name: "backslash_before_quote", value: `/tmp/a\'b/bin`, want: `'/tmp/a'\\''\''b/bin'`},
+		{name: "spaces", value: "/Users/Example User/.local/bin", want: "'/Users/Example User/.local/bin'"},
+		{name: "single_quote", value: "/Users/O'Brien/.local/bin", want: "'/Users/O'\\''Brien/.local/bin'"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := quoteShellWord(tt.value); got != tt.want {
+				t.Fatalf("quoteShellWord(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQuoteShellWord_RoundTrip(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shell syntax")
+	}
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			t.Parallel()
+			binary, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skipf("%s unavailable: %v", shell, err)
+			}
+			home := t.TempDir()
+			args := []string{"-c"}
+			switch shell {
+			case "fish":
+				args = []string{"--no-config", "-c"}
+			case "zsh":
+				args = []string{"-f", "-c"}
+			}
+			for _, value := range []string{
+				"/Users/Example User/.local/bin",
+				"/Users/O'Brien/.local/bin",
+				`/tmp/a\b/bin`,
+				`/tmp/a\\b/bin`,
+				`/tmp/a\'b/bin`,
+				"/tmp/$HOME;$(echo unsafe)/bin",
+			} {
+				cmd := exec.CommandContext(t.Context(), binary, append(args, "printf '%s' "+quoteShellWord(value))...)
+				cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "PATH=/usr/bin:/bin"}
+				out, err := cmd.CombinedOutput()
+				if err != nil || string(out) != value {
+					t.Fatalf("%s round trip %q = %q, err=%v", shell, value, out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPrintShellCompletionActivation(t *testing.T) {
+	for _, installDir := range []string{"", "/tmp/entire/bin"} {
+		t.Run("installer_path_"+strconv.FormatBool(installDir != ""), func(t *testing.T) {
+			t.Setenv(installerPathDirEnv, installDir)
+			var out bytes.Buffer
+			printShellCompletionActivation(&out)
+			if got := strings.Contains(out.String(), "Complete the installer's PATH setup."); got != (installDir != "") {
+				t.Fatalf("unexpected PATH guidance: %q", out.String())
+			}
+			if !strings.Contains(out.String(), "Restart your shell to activate shell completion.") {
+				t.Fatalf("restart guidance must name completion: %q", out.String())
 			}
 		})
 	}
