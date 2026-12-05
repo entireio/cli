@@ -521,6 +521,7 @@ type PushOptions struct {
 	RefSpecs  []string
 	ExtraArgs []string // additional flags before remote
 	Dir       string
+	DryRun    bool // compare the requested refs without sending updates
 }
 
 // Push runs git push --no-verify --porcelain with token injection.
@@ -542,10 +543,18 @@ func PushWithOptions(ctx context.Context, opts PushOptions) (PushResult, error) 
 
 	args := []string{"push", "--no-verify", "--porcelain"}
 	args = append(args, opts.ExtraArgs...)
+	if opts.DryRun {
+		args = append(args, "--dry-run", "--no-signed", "--no-follow-tags", "--recurse-submodules=no")
+	}
 	args = append(args, pushTarget)
 	args = append(args, opts.RefSpecs...)
 
 	cmd := newCommand(ctx, args...)
+	if opts.DryRun {
+		// Reset configured push options. --no-push-option on its own
+		// leaves Git free to fall back to push.pushOption from config.
+		cmd.Args = append([]string{cmd.Args[0], "-c", "push.pushOption="}, cmd.Args[1:]...)
+	}
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
