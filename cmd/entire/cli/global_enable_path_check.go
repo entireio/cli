@@ -1,17 +1,23 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 )
+
+// entireBinaryName is the executable user-level hook commands invoke.
+const entireBinaryName = "entire"
 
 // pathEntireProbeTimeout bounds the `hooks --scope` probe of another binary.
 const pathEntireProbeTimeout = 5 * time.Second
@@ -25,23 +31,24 @@ func warnIfPathEntireRejectsScope(ctx context.Context, errW io.Writer) {
 	if pathBin == "" || sameExecutable(pathBin) {
 		return
 	}
-	if pathEntireAcceptsScope(ctx, pathBin) {
+	if !pathEntireRejectsScope(ctx, pathBin) {
 		return
 	}
 	fmt.Fprintf(errW, "Warning: the entire first on your PATH (%s) is older than this one and rejects the --scope flag user-level hooks pass; update or remove it, or agent hooks will fail.\n", pathBin)
 }
 
-// firstEntireOnPath returns the first regular `entire` file in the absolute
-// PATH entries, or "" when there is none.
+// firstEntireOnPath returns the first executable `entire` in the absolute
+// PATH entries, as the shell would pick it, or "" when there is none.
 func firstEntireOnPath() string {
-	name := mcpServerName
+	name := entireBinaryName
 	if runtime.GOOS == windowsGOOS {
 		name += ".exe"
 	}
 	for _, dir := range execx.PathScanDirs() {
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
-			return candidate
+		// LookPath on a path with a separator checks just that file,
+		// including the executable bit.
+		if found, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return found
 		}
 	}
 	return ""
@@ -66,14 +73,16 @@ func sameExecutable(path string) bool {
 	return selfResolved == other
 }
 
-// pathEntireAcceptsScope runs `<bin> hooks --scope=user/v1 --help`, which
+// pathEntireRejectsScope runs `<bin> hooks --scope=user/v1 --help`, which
 // exits 0 on a binary that knows the flag and fails with "unknown flag" on an
-// older one. Help never runs a hook.
-func pathEntireAcceptsScope(ctx context.Context, bin string) bool {
+// older one. Any other failure (timeout, not Entire) is not reported as a
+// rejection. Help never runs a hook.
+func pathEntireRejectsScope(ctx context.Context, bin string) bool {
 	ctx, cancel := context.WithTimeout(ctx, pathEntireProbeTimeout)
 	defer cancel()
 	cmd := execx.NonInteractive(ctx, bin, "hooks", "--"+hooksScopeFlag+"="+codex.UserScopePrefix+"1", "--help")
+	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	return cmd.Run() == nil
+	cmd.Stderr = &stderr
+	return cmd.Run() != nil && strings.Contains(stderr.String(), "unknown flag")
 }
