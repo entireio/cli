@@ -1548,11 +1548,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	opts.applyStrategyOptions(settings)
 
-	backend := opts.CheckpointBackend
-	if backend == "" {
-		backend = enableCheckpointBackend(ctx, firstRun)
-	}
-	if err := applyCheckpointBackendFlag(settings, backend); err != nil {
+	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
@@ -1681,8 +1677,11 @@ func printEnabledStatus(ctx context.Context, w io.Writer, opts EnableOptions) er
 // IsSetUpAny true everywhere), the backend already in effect from the user
 // preference or the clone's automatic decision. Creating the settings file
 // would otherwise drop those layers and leave the repository on the
-// git-branch fallback. Empty writes nothing.
-func enableCheckpointBackend(ctx context.Context, firstRun bool) string {
+// git-branch fallback. Empty writes nothing. An explicit flag value wins.
+func enableCheckpointBackend(ctx context.Context, explicit string, firstRun bool) string {
+	if explicit != "" {
+		return explicit
+	}
 	if firstRun {
 		return firstRunCheckpointBackendDefault()
 	}
@@ -2425,9 +2424,7 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	// Checkpoint storage backend: an explicit --checkpoint-backend wins;
 	// otherwise the same choice as the interactive path (runEnableInteractive).
-	if opts.CheckpointBackend == "" {
-		opts.CheckpointBackend = enableCheckpointBackend(ctx, firstRun)
-	}
+	opts.CheckpointBackend = enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)
 	if err := applyCheckpointBackendFlag(targetSettings, opts.CheckpointBackend); err != nil {
 		return err
 	}
