@@ -102,6 +102,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
+	warnIfPathEntireRejectsScope(ctx, cmd.ErrOrStderr())
 	writeGlobalEnableCoverage(ctx, w)
 	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
 	return ruleErr
