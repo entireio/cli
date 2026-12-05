@@ -190,17 +190,20 @@ type crossRepoEvidence struct {
 
 // selectCrossRepoPointer picks the pointer of the session making this commit,
 // or nil. Only a pointer whose owner is an ancestor of the commit counts: a
-// caller-session variable alone may be inherited from an outer agent. Among
-// those, the pointers a caller-session variable names decide when they name
-// one session; otherwise all of them must name one session. Nested agents, or
-// an owner that hands over to another session, leave the commit unlinked
-// rather than guessed.
+// caller-session variable alone may be inherited from an outer agent. When a
+// caller-session variable is present, only the ancestor pointers it names
+// count, and they must name one session; a variable naming no ancestor
+// pointer (a nested agent without a pointer of its own) leaves the commit
+// unlinked rather than falling back to some other ancestor. Without any
+// caller-session variable, all ancestor pointers must name one session.
+// Nested agents, or an owner that hands over to another session, leave the
+// commit unlinked rather than guessed.
 func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *crossRepoPointer {
 	isAncestor := func(p crossRepoPointer) bool { return ev.depth(p.Owner) >= 0 }
-	if p := uniqueSession(pointers, func(p crossRepoPointer) bool {
-		return isAncestor(p) && slices.Contains(ev.envSessionIDs, p.SessionID)
-	}); p != nil {
-		return p
+	if len(ev.envSessionIDs) > 0 {
+		return uniqueSession(pointers, func(p crossRepoPointer) bool {
+			return isAncestor(p) && slices.Contains(ev.envSessionIDs, p.SessionID)
+		})
 	}
 	return uniqueSession(pointers, isAncestor)
 }
@@ -413,7 +416,7 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 // or tokens, which stay with the session's home.
 func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *git.Repository, cpID id.CheckpointID, home *crossRepoHome, commit *object.Commit, worktreePath string) error {
 	repoKey := publicRepoKey(ctx, worktreePath)
-	homeKey := publicRepoKey(ctx, home.state.WorktreePath)
+	homeID := crossRepoHomeID(publicRepoKey(ctx, home.state.WorktreePath))
 	store, err := s.getPersistentStore(ctx, repo)
 	if err != nil {
 		return err
@@ -425,7 +428,7 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 		Branch: GetCurrentBranchName(repo), FilesTouched: committedFilesExcludingMetadata(filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)),
 		Agent: home.state.AgentType, AuthorName: authorName, AuthorEmail: authorEmail,
 		CrossRepo: &cpkg.CrossRepoMarker{
-			CommitSHA: commit.Hash.String(), Repo: repoKey, HomeRepo: homeKey,
+			CommitSHA: commit.Hash.String(), Repo: repoKey, HomeRepoID: homeID,
 			SessionID: home.state.SessionID, Agent: home.state.AgentType,
 		},
 	}
@@ -434,8 +437,18 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 	}
 	logging.Info(logging.WithComponent(ctx, "cross-repo"), "linked a commit to a session homed in another repository",
 		slog.String("session_id", home.state.SessionID), slog.String("checkpoint_id", cpID.String()),
-		slog.String("home_repo", homeKey))
+		slog.String("home_repo_id", homeID))
 	return nil
+}
+
+// crossRepoHomeID is the marker's opaque home repository reference: a hash of
+// its repo key, never the key itself, which may name a private repository.
+func crossRepoHomeID(repoKey string) string {
+	if repoKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("entire-cross-repo-home\x00" + repoKey))
+	return hex.EncodeToString(sum[:16])
 }
 
 // publicRepoKey names the repository whose worktree is worktree in

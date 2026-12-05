@@ -700,8 +700,11 @@ type CrossRepoMarker struct {
 	// Repo names this repository: its normalized origin, else its directory
 	// name. Never a local path: the marker is pushed.
 	Repo string `json:"repo,omitempty"`
-	// HomeRepo names the session's home repository the same way.
-	HomeRepo string `json:"home_repo"`
+	// HomeRepoID identifies the session's home repository without naming it:
+	// a hash of its key (normalized origin, else directory name), so a public
+	// repository's pushed marker does not reveal a private home's name. Anyone
+	// who has the home repository can compute it to match.
+	HomeRepoID string `json:"home_repo_id"`
 	// SessionID and Agent identify the home session.
 	SessionID string          `json:"session_id"`
 	Agent     types.AgentType `json:"agent,omitempty"`

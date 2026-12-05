@@ -501,17 +501,21 @@ other repository's own git hooks; nothing scans for it later.
   commit never gets two links.
 - **Evidence**: only a pointer whose owner is an ancestor of the committing
   process counts; a caller-session variable (`agent.CallerSessionEnvVars()`)
-  alone may be inherited from an outer agent. Among those pointers, the ones a
-  caller-session variable names decide when they name one session; otherwise
-  all of them must name one session (`selectCrossRepoPointer`). Ambiguity
+  alone may be inherited from an outer agent. When a caller-session variable is
+  present, only the ancestor pointers it names count and they must name one
+  session; a variable naming no ancestor pointer leaves the commit unlinked
+  (no fallback). Without one, all ancestor pointers must name one session
+  (`selectCrossRepoPointer`). Ambiguity
   (nested agents) leaves the commit unlinked.
 - **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
   checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
-  HomeRepo, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  HomeRepoID, SessionID, Agent}` and no transcript, prompts or tokens. The home
   repository A is read only (`LoadReadOnly`, common dir resolved with
   `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
   written. Repository names come from `publicRepoKey`: the normalized origin,
-  else the directory name, never a local path. `entire checkpoint explain`
+  else the directory name, never a local path; the home repository appears
+  only as `HomeRepoID`, a hash of its key, so a public B never names a
+  private A. `entire checkpoint explain`
   shows the marker and where the session's log lives.
 - **Gap**: a repository that never had Entire's git hooks (no session there and
   no `entire enable`) has nothing to run at commit time, so its commits are not

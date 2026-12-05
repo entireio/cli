@@ -6142,12 +6142,12 @@ func TestFormatCrossRepoLine(t *testing.T) {
 	}
 	const esc = "\x1b]0;pwned\x07"
 	got := formatCrossRepoLine(checkpoint.Metadata{CrossRepo: &checkpoint.CrossRepoMarker{
-		CommitSHA: "abc" + esc, HomeRepo: "acme/home" + esc, SessionID: "sess-1" + esc,
+		CommitSHA: "abc" + esc, HomeRepoID: "0123abcd" + esc, SessionID: "sess-1" + esc,
 	}})
 	if strings.ContainsRune(got, '\x1b') || strings.ContainsRune(got, '\x07') {
 		t.Fatalf("escape sequence in output: %q", got)
 	}
-	for _, want := range []string{"abc", "acme/home", "sess-1"} {
+	for _, want := range []string{"abc", "0123abcd", "sess-1"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output %q does not name %q", got, want)
 		}

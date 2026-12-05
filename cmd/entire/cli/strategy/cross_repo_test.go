@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
@@ -44,11 +45,14 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 		"env picks among ancestor sessions": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, both), "sb"},
 		// An outer agent's variable inherited by a process it did not spawn.
 		"env session not an ancestor is ignored": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, nil), ""},
-		"inherited env falls to ancestry":        {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, map[proclive.Identity]int{ownerA: 1}), "sa"},
-		"env names no pointer":                   {[]crossRepoPointer{pa}, evidence([]string{"zz"}, nil), ""},
-		"single ancestor links":                  {[]crossRepoPointer{pa, pb}, evidence(nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
-		"ambiguous ancestry is unlinked":         {[]crossRepoPointer{pa, pb}, evidence(nil, both), ""},
-		"ambiguous env is unlinked":              {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), ""},
+		// The variable names a session with no ancestor pointer: no fallback
+		// to the one ancestor pointer there is.
+		"env naming no ancestor does not fall back": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, map[proclive.Identity]int{ownerA: 1}), ""},
+		"env naming no pointer does not fall back":  {[]crossRepoPointer{pa}, evidence([]string{"zz"}, map[proclive.Identity]int{ownerA: 0}), ""},
+		"env names no pointer":                      {[]crossRepoPointer{pa}, evidence([]string{"zz"}, nil), ""},
+		"single ancestor links":                     {[]crossRepoPointer{pa, pb}, evidence(nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
+		"ambiguous ancestry is unlinked":            {[]crossRepoPointer{pa, pb}, evidence(nil, both), ""},
+		"ambiguous env is unlinked":                 {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), ""},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -122,5 +126,22 @@ func TestPublicRepoKey_NeverALocalPath(t *testing.T) {
 	}
 	if got := publicRepoKey(context.Background(), ""); got != "" {
 		t.Errorf("empty worktree: got %q", got)
+	}
+}
+
+// The marker is pushed with the repository it is in, so the home repository
+// is stored as an opaque, stable ID, never its name.
+func TestCrossRepoHomeID_DoesNotNameTheRepository(t *testing.T) {
+	t.Parallel()
+	const key = "gh/corp/private-repo"
+	got := crossRepoHomeID(key)
+	if len(got) != 32 || strings.Contains(got, "corp") || strings.Contains(got, "private") {
+		t.Fatalf("home ID %q is not an opaque hash", got)
+	}
+	if crossRepoHomeID(key) != got || crossRepoHomeID("gh/corp/other") == got {
+		t.Fatal("home ID is not a stable per-repository hash")
+	}
+	if crossRepoHomeID("") != "" {
+		t.Fatal("empty key must give an empty ID")
 	}
 }

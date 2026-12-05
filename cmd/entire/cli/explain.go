@@ -2054,8 +2054,8 @@ func formatCrossRepoLine(meta checkpoint.Metadata) string {
 	if m == nil {
 		return ""
 	}
-	return fmt.Sprintf("Linked commit %s; session %s's log is in %s\n",
-		tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), tuiutil.SanitizeDisplayText(m.HomeRepo))
+	return fmt.Sprintf("Linked commit %s; session %s's log is in another repository (id %s)\n",
+		tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), tuiutil.SanitizeDisplayText(m.HomeRepoID))
 }
 
 // appendTranscriptSection appends the appropriate transcript section to the builder

@@ -174,7 +174,7 @@ func TestCrossRepo_AgentCommitLinksAndLeavesHomeUntouched(t *testing.T) {
 	}
 	meta := readSessionMetadata(t, x.b, cpID)
 	m := meta.CrossRepo
-	if m == nil || m.CommitSHA != sha || m.SessionID != x.sess.ID || m.HomeRepo != "a" || m.Repo != "b" {
+	if m == nil || m.CommitSHA != sha || m.SessionID != x.sess.ID || len(m.HomeRepoID) != 32 || m.Repo != "b" {
 		t.Fatalf("checkpoint %s is not a marker of %s for %s: %+v", cpID, x.sess.ID, sha, m)
 	}
 	if meta.SessionID != x.sess.ID || meta.TokenUsage != nil {
@@ -320,8 +320,8 @@ func assertMarkerJSONExport(t *testing.T, env *TestEnv, cpID, sha, sessionID str
 		Sessions     []struct {
 			SessionID string `json:"session_id"`
 			CrossRepo *struct {
-				CommitSHA string `json:"commit_sha"`
-				HomeRepo  string `json:"home_repo"`
+				CommitSHA  string `json:"commit_sha"`
+				HomeRepoID string `json:"home_repo_id"`
 			} `json:"cross_repo"`
 		} `json:"sessions"`
 	}
@@ -332,7 +332,7 @@ func assertMarkerJSONExport(t *testing.T, env *TestEnv, cpID, sha, sessionID str
 		t.Fatalf("export: checkpoint %q, %d sessions\n%s", export.CheckpointID, len(export.Sessions), out)
 	}
 	s := export.Sessions[0]
-	if s.SessionID != sessionID || s.CrossRepo == nil || s.CrossRepo.CommitSHA != sha || s.CrossRepo.HomeRepo != "a" {
+	if s.SessionID != sessionID || s.CrossRepo == nil || s.CrossRepo.CommitSHA != sha || len(s.CrossRepo.HomeRepoID) != 32 {
 		t.Errorf("export session does not carry the marker:\n%s", out)
 	}
 }
