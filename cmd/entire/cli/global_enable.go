@@ -95,6 +95,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
+	warnIfPathEntireRejectsScope(ctx, cmd.ErrOrStderr())
 	writeGlobalEnableCoverage(ctx, w)
 	return nil
 }
