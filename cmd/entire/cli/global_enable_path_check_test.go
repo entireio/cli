@@ -29,6 +29,7 @@ func TestWarnIfPathEntireRejectsScope(t *testing.T) {
 	}{
 		{name: "older binary rejects --scope", script: `case "$*" in *--scope*) echo "unknown flag: --scope" >&2; exit 1;; esac; exit 0`, wantWarn: true},
 		{name: "current binary accepts --scope", script: "exit 0", wantWarn: false},
+		{name: "other failure is not a rejection", script: "echo boom >&2; exit 1", wantWarn: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,4 +52,16 @@ func TestWarnIfPathEntireRejectsScope_NoEntireOnPath(t *testing.T) {
 	var errW bytes.Buffer
 	warnIfPathEntireRejectsScope(context.Background(), &errW)
 	require.Empty(t, errW.String())
+}
+
+// A non-executable `entire` is skipped, as the shell skips it.
+func TestFirstEntireOnPath_SkipsNonExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bit")
+	}
+	plain := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(plain, "entire"), []byte("x"), 0o644))
+	exe := writeFakeEntire(t, "exit 0")
+	t.Setenv("PATH", plain+string(os.PathListSeparator)+exe)
+	require.Equal(t, filepath.Join(exe, "entire"), firstEntireOnPath())
 }
