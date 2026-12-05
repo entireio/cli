@@ -31,7 +31,7 @@ func OriginRepoSlug(remoteURL string) (string, error) {
 
 // ResolveOriginRepoSlug resolves a configured remote in its target worktree.
 func ResolveOriginRepoSlug(ctx context.Context, dir string, env []string, remoteURL string) (string, error) {
-	info, err := gitremote.ResolveInfoBestEffort(ctx, dir, env, remoteURL)
+	info, err := gitremote.ResolveInfo(ctx, dir, env, remoteURL)
 	if err != nil {
 		return "", fmt.Errorf("resolve origin identity: %w", err)
 	}

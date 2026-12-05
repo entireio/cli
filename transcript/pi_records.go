@@ -42,12 +42,21 @@ import (
 // Lines have no size limit: a long line is held whole until its newline
 // arrives, as JSONLAdapter holds one.
 //
+// The context Entire injects for a turn is a custom_message entry of type
+// entire-context, which Pi writes right after the turn's user message. When
+// its text starts with a turn anchor (ParseTurnAnchor) it is sent as an
+// anchor record (OpAnchor), keyed and sourced by its entry ID, and kept or
+// dropped with the active branch like a message. It never becomes the tip:
+// the active branch is still the walk from the last message entry, so an
+// anchor is sent once a message below it grows the branch through it,
+// usually the turn's first assistant message, which it then precedes.
+//
 // Entry IDs are unique in transcripts Pi writes. A repeated ID is
 // re-read as the entry it names, which keeps its first position.
 // Records carry no redaction: redact the transcript before feeding it.
 type PiAdapter struct {
-	pending []byte // bytes after the last newline fed; see piPendingKeep
-	line    int    // source lines consumed so far
+	lines lineSplitter
+	line  int // source lines consumed so far
 
 	parent   map[string]string // every entry's parentId
 	hasTree  bool              // some entry has a non-empty parentId
@@ -75,11 +84,6 @@ type PiAdapter struct {
 	above map[string]bool
 }
 
-// piPendingKeep is the most capacity Feed keeps in pending once a line it
-// held is read: a longer line's buffer is let go rather than kept for the
-// adapter's lifetime.
-const piPendingKeep = 1 << 20
-
 // piMessage is one decoded message entry, with what reconcile needs of it
 // worked out once.
 type piMessage struct {
@@ -88,7 +92,16 @@ type piMessage struct {
 	calls  []string             // its tool call IDs, in order
 	empty  bool                 // it has no line, whatever the results
 	result *piCompactToolResult // a toolResult entry's result (its content is not kept)
+	anchor *TurnAnchor          // an entire-context entry's turn anchor; it is no message
 }
+
+// piCustomMessage is the entry type of a message an extension adds, and
+// piCustomTypeEntireContext the custom type of the one Entire's extension
+// adds with the context it injects.
+const (
+	piEntryTypeCustomMessage  = "custom_message"
+	piCustomTypeEntireContext = "entire-context"
+)
 
 // piNode is how pijsonl.ResolveActiveBranch reads an entry.
 type piNode struct {
@@ -123,25 +136,10 @@ func (a *PiAdapter) Lines() int {
 // later chunk completes it, or until Flush.
 func (a *PiAdapter) Feed(chunk []byte) []Record {
 	var out []Record
-	for len(chunk) > 0 {
-		i := bytes.IndexByte(chunk, '\n')
-		if i < 0 {
-			a.pending = append(a.pending, chunk...)
-			break
-		}
-		line := chunk[:i]
-		if len(a.pending) > 0 {
-			a.pending = append(a.pending, line...)
-			line = a.pending
-		}
-		out = a.consumeLine(line, out)
-		if cap(a.pending) > piPendingKeep {
-			a.pending = nil
-		} else {
-			a.pending = a.pending[:0]
-		}
-		chunk = chunk[i+1:]
-	}
+	a.lines.feed(chunk, func(line []byte) bool {
+		out = a.consumeLine(bytes.TrimSuffix(line, []byte("\n")), out)
+		return true
+	})
 	return out
 }
 
@@ -149,11 +147,10 @@ func (a *PiAdapter) Feed(chunk []byte) []Record {
 // transcript is final; while Pi is still writing, a partial line is usually
 // an unfinished write.
 func (a *PiAdapter) Flush() []Record {
-	if len(a.pending) == 0 {
+	line := a.lines.flush()
+	if line == nil {
 		return nil
 	}
-	line := a.pending
-	a.pending = nil
 	return a.consumeLine(line, nil)
 }
 
@@ -174,20 +171,60 @@ func (a *PiAdapter) consumeLine(line []byte, out []Record) []Record {
 			a.hasTree = true
 		}
 	}
-	if n.Type == pijsonl.EntryTypeMessage {
+	var m *piMessage
+	switch n.Type {
+	case pijsonl.EntryTypeMessage:
 		a.tip = n.ID
 		if e, ok := piDecodeEntry(line); ok {
-			m := piDecodeMessage(e)
-			m.line = a.line
-			if prev, seen := a.entries[n.ID]; seen {
-				m.line = prev.line
-			} else {
-				a.messages = append(a.messages, n.ID)
-			}
-			a.entries[n.ID] = m
+			m = piDecodeMessage(e)
 		}
+	case piEntryTypeCustomMessage:
+		m, _ = piDecodeAnchor(line)
+	}
+	if m != nil {
+		m.line = a.line
+		if prev, seen := a.entries[n.ID]; seen {
+			m.line = prev.line
+		} else {
+			a.messages = append(a.messages, n.ID)
+		}
+		a.entries[n.ID] = m
 	}
 	return append(out, a.reconcile()...)
+}
+
+// piDecodeAnchor decodes an entire-context custom_message whose text starts
+// with a turn anchor; false for any other line.
+func piDecodeAnchor(line []byte) (*piMessage, bool) {
+	if !bytes.Contains(line, turnAnchorMarker) {
+		return nil, false
+	}
+	var e struct {
+		Type       string          `json:"type"`
+		ID         string          `json:"id"`
+		Timestamp  string          `json:"timestamp"`
+		CustomType string          `json:"customType"`
+		Content    json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(line, &e) != nil || e.Type != piEntryTypeCustomMessage || e.CustomType != piCustomTypeEntireContext {
+		return nil, false
+	}
+	text := pijsonl.DecodeStringContent(e.Content)
+	if text == "" {
+		if items, ok := piContentItems(e.Content); ok {
+			for _, it := range items {
+				if it.Type == pijsonl.ContentTypeText {
+					text = it.Text
+					break
+				}
+			}
+		}
+	}
+	anchor, ok := ParseTurnAnchor(text)
+	if !ok {
+		return nil, false
+	}
+	return &piMessage{entry: pijsonl.Entry{Type: e.Type, ID: e.ID, Timestamp: e.Timestamp}, anchor: &anchor}, true
 }
 
 // piDecodeEntry decodes a message entry; false when the line is not a valid
@@ -228,6 +265,13 @@ func (a *PiAdapter) grow(line []byte, n piNode) ([]Record, bool) {
 		if under {
 			a.above[n.ID] = true
 		}
+		if m, ok := piDecodeAnchor(line); ok {
+			// Tracked, but sent only once a message joins the branch
+			// through it: until then it is not on the active branch.
+			m.line = a.line
+			a.messages = append(a.messages, n.ID)
+			a.entries[n.ID] = m
+		}
 		return nil, true // the tip and the branch stay
 	}
 	if !under {
@@ -238,21 +282,30 @@ func (a *PiAdapter) grow(line []byte, n piNode) ([]Record, bool) {
 		return nil, false
 	}
 	a.parent[n.ID], a.tip = p, n.ID
+	var anchors []string // anchors joining the branch, nearest first
 	for cur := p; a.above[cur]; cur = a.parent[cur] {
 		a.active[cur] = true
+		if m := a.entries[cur]; m != nil && m.anchor != nil {
+			anchors = append(anchors, cur)
+		}
 	}
 	clear(a.above)
 	a.active[n.ID] = true
+	var out []Record
+	for i := len(anchors) - 1; i >= 0; i-- {
+		if r, ok := a.send(anchors[i], a.entries[anchors[i]]); ok {
+			out = append(out, r)
+		}
+	}
 	m := a.add(n.ID, e)
 	if m.result == nil {
 		if r, ok := a.send(n.ID, m); ok {
-			return []Record{r}, true
+			out = append(out, r)
 		}
-		return nil, true
+		return out, true
 	}
 	call := m.entry.Message.ToolCallID
 	a.supplier[call] = n.ID
-	var out []Record
 	for _, id := range a.owners[call] {
 		if a.active[id] {
 			if r, ok := a.send(id, a.entries[id]); ok {
@@ -313,8 +366,8 @@ func piAssistantCalls(raw json.RawMessage) (calls []string, visible bool) {
 	if pijsonl.DecodeStringContent(raw) != "" {
 		return nil, true
 	}
-	var items []pijsonl.ContentItem
-	if json.Unmarshal(raw, &items) != nil {
+	items, ok := piContentItems(raw)
+	if !ok {
 		return nil, false
 	}
 	for _, it := range items {
@@ -369,6 +422,10 @@ func (a *PiAdapter) send(id string, m *piMessage) (Record, bool) {
 	key := piResultsKey(m.calls, a.supplier)
 	if last, wasSent := a.sent[id]; wasSent && last == key {
 		return Record{}, false
+	}
+	if m.anchor != nil {
+		a.sent[id] = key
+		return anchorRecord(id, id, piTimestampJSON(m.entry.Timestamp), *m.anchor), true
 	}
 	results := map[string]piCompactToolResult{}
 	for _, call := range m.calls {

@@ -287,3 +287,12 @@ func TestSSHIdentitySessionStartBoundsHungDiscovery(t *testing.T) {
 	assert.False(t, found, "a timed-out identity must not be saved as unsupported")
 	assert.False(t, spawned)
 }
+
+// Nonparallel: fixtures isolate CWD, git configuration and fake SSH.
+func TestSSHIdentityDispatchReportsDiscoveryFailure(t *testing.T) {
+	dir, _ := setupSSHIdentityRepo(t, "github.com extra")
+	slug, err := dispatchpkg.ResolveOriginRepoSlug(t.Context(), dir, gitrepo.EnvWithoutRepoOverrides(), "git@personal:Acme/Widgets.git")
+	require.ErrorContains(t, err, "resolve origin identity")
+	assert.NotContains(t, err.Error(), "not a GitHub")
+	assert.Empty(t, slug)
+}

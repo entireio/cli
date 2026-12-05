@@ -27,16 +27,17 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
-	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/perf"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // eventBypassesAgentOwnershipCheck reports whether an event must run
@@ -499,7 +500,7 @@ func normalizeToolUsePaths(files []string, eventCWD, repoRoot string) []string {
 // The base text goes out in every session; the trails paragraph only where
 // trails are enabled for the repo. Either part can be omitted: trails
 // enablement may be decided on a later turn than the base injection (see
-// emitContextInjection), and then only the trails paragraph is sent.
+// contextInjectionPointerText), and then only the trails paragraph is sent.
 //
 // Deliberately NOT here: per-task command recommendations. An earlier revision
 // urged `entire why <file>:<line>` and `entire checkpoint search` "before large
@@ -519,7 +520,7 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 	if trails {
 		b.WriteString("A Trail is a project-level work item that can contain multiple changes from different repositories and branches. ")
 		b.WriteString("Inside a checkout, `entire trail` infers the repository. Outside one, pass `--project <forge>/<owner>`, plus `--repo` and `--branch` when needed. ")
-		b.WriteString("If it's unclear whether work belongs on an existing trail or a new one, ask the user. Keep a trail's description current with `entire trail update`. ")
+		b.WriteString("If it's unclear whether work belongs on an existing trail or a new one, ask the user. Keep the trail's intent current with `entire trail update --intent`. ")
 		b.WriteString("When referencing a trail or change, include its full URL. ")
 		b.WriteString("Post feedback on a trail as findings (`entire trail finding`), never as trail comments; comments are for people. ")
 	}
@@ -528,6 +529,37 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 		b.WriteString("If a setup or destructive command (enable, disable, clean, auth) is needed, always ask the user before running it.")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// sessionIntentInjection asks the agent to keep its session intent current.
+// The intent describes the whole session, the topic its prompts add up to, not
+// the latest prompt's task: models otherwise restate each prompt ("Explain git
+// rebase", "Commit the script"), which says nothing about what the session is
+// for. With session_intent on it goes out on every prompt of a normal session,
+// because the topic can shift on any prompt and compaction can drop an earlier
+// copy; every copy stays in the transcript, so the text is kept short. The echo
+// rides along with the model's first other tool call, so it adds no model
+// round trip of its own; a turn with no other tool call (a question answered in
+// prose) still runs it alone, or that turn's intent is lost. Its shape must stay what the transcript converters
+// recognize (transcriptlib.SessionIntentFromCommand): one echo of the marked
+// line, run by itself, with no quotes, expansions or backslashes in the goal.
+const sessionIntentInjection = "Entire session intent: keep one line saying what this whole session is working toward, not what this prompt asks. " +
+	"If none is recorded yet, or the session's direction has changed or widened, run `echo \"" +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as its own command: in the same step as your first other tool call, or by itself if you call no other tool. " +
+	"Fold a new direction into the earlier goal. " +
+	"Follow-ups, fixes, tests, reviews and commits need no new intent. " +
+	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 characters, no secrets, and do not mention it in your reply."
+
+// contextInjectionText joins the parts of one turn's injection.
+func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
+	text := entireContextInjection(scope, base, trails)
+	if !intent {
+		return text
+	}
+	if text == "" {
+		return sessionIntentInjection
+	}
+	return text + " " + sessionIntentInjection
 }
 
 // contextInjectionEnabledLine opens the base text and names the auto-detected
@@ -549,34 +581,122 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 }
 
 // emitContextInjection writes ag's native context-injection payload to stdout
-// when ag injects at event.Type. The base text goes out on the first normal
-// turn of every session; the trails paragraph joins it once the clone-local
-// cache says trails are enabled for the repo, which may be a later turn (the
-// SessionStart refresh is detached). Best-effort: an injection failure never
-// fails the hook.
-func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event) {
+// when ag injects at event.Type. A hook writes one payload, so everything
+// injected on a turn goes out together, the turn anchor first:
+//
+//   - The turn anchor (agent.FormatTurnAnchor) goes out on every turn of every
+//     session, including review and investigate sessions, for agents that
+//     store injected context in their transcript. It carries the TurnID of
+//     the turn that is starting (turn), so a later reader can place this turn
+//     in the session log; no anchor is sent when this turn start recorded no
+//     turn ID.
+//   - Entire's pointer text goes out once per normal session, and with
+//     session_intent on the session intent request joins every turn of a
+//     normal session (see contextInjectionPointerText).
+//
+// Best-effort: an injection failure never fails the hook.
+func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event, turn strategy.StartedTurn) {
 	injector, ok := agent.AsContextInjector(ag)
 	if !ok || injector.InjectionEvent() != event.Type || event.SessionID == "" {
 		return
 	}
-	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+	logCtx := injectionLogCtx(ctx, ag)
 
+	text := joinContextInjection(
+		turnAnchorText(logCtx, ag, event.SessionID, turn),
+		contextInjectionPointerText(ctx, ag, event.SessionID),
+	)
+	if text == "" {
+		return
+	}
+	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: text})
+	if err != nil {
+		logging.Warn(logCtx, "failed to render context injection",
+			slog.String("error", err.Error()))
+		return
+	}
+	if len(payload) == 0 {
+		return
+	}
+	if _, err := os.Stdout.Write(payload); err != nil {
+		logging.Warn(logCtx, "failed to write context injection",
+			slog.String("error", err.Error()))
+	}
+}
+
+// injectionLogCtx is the logging context for one agent's context injection.
+func injectionLogCtx(ctx context.Context, ag agent.Agent) context.Context {
+	return logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+}
+
+// joinContextInjection combines a turn's injected parts into one text, the
+// anchor on a line of its own, and returns "" when there is nothing to inject.
+func joinContextInjection(anchor, pointer string) string {
+	switch {
+	case anchor == "":
+		return pointer
+	case pointer == "":
+		return anchor
+	default:
+		return anchor + "\n\n" + pointer
+	}
+}
+
+// turnAnchorText returns the anchor for the turn that is starting, or "" when
+// none should be sent: the agent does not store injected context, this turn
+// start recorded no turn ID (stale state would tag this turn with the previous
+// turn's ID), or the session belongs to another agent (a forwarded hook, such
+// as Cursor running Claude Code's hooks, must not label its session as Claude
+// Code's).
+func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, turn strategy.StartedTurn) string {
+	if !agent.StoresTurnAnchors(ag) {
+		return ""
+	}
+	if turn.TurnID == "" {
+		logging.Debug(logCtx, "no turn ID recorded for this turn; skipping turn anchor")
+		return ""
+	}
+	if turn.AgentType != "" && turn.AgentType != ag.Type() {
+		logging.Debug(logCtx, "session owned by another agent; skipping turn anchor",
+			slog.String("owner", string(turn.AgentType)))
+		return ""
+	}
+	anchor, err := agent.FormatTurnAnchor(ag.Name(), sessionID, turn.TurnID)
+	if err != nil {
+		logging.Warn(logCtx, "failed to format turn anchor",
+			slog.String("error", err.Error()))
+		return ""
+	}
+	return anchor
+}
+
+// contextInjectionPointerText returns Entire's pointer text to inject on this
+// turn, or "" when none is due. The base text goes out on the first normal turn
+// of every session; the trails paragraph joins it once the clone-local cache
+// says trails are enabled for the repo, which may be a later turn (the
+// SessionStart refresh is detached). With session_intent on, the session intent
+// request joins every turn of a normal session. Review/investigate sessions get
+// none. The decision is persisted before the text is returned, so a failed save
+// leaves a later turn free to retry rather than injecting twice.
+func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
+	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
 	// decides trails. Unknown cache leaves the trails decision retryable.
-	scope, scopeOK, scopeErr := loadTrailEnablementScopeHint(ctx, event.SessionID)
+	scope, scopeOK, scopeErr := loadTrailEnablementScopeHint(ctx, sessionID)
 	if scopeErr != nil {
 		logging.Warn(logCtx, "failed to load trails scope hint",
 			slog.String("error", scopeErr.Error()))
-		return
+		return ""
 	}
-	var injectBase, injectTrails bool
-	mutErr := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
+	var injectBase, injectTrails, normalSession bool
+	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
 		// Review/investigate sessions are task-specific and don't need the
 		// pointer; skip without marking anything so normal sessions keep the
 		// usual first-turn behavior.
 		if state.Kind != "" {
 			return strategy.ErrMutationSkip
 		}
+		normalSession = true
 		// A session that decided trails before the base text existed already
 		// got its one injection.
 		injectBase = !state.ContextInjectionBaseDone && !state.ContextInjectionDecided
@@ -600,23 +720,11 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 	}
 	// Only inject after the state mutation was persisted. A skipped mutation
 	// leaves both flags false; a failed save leaves a later turn free to retry.
-	if mutErr != nil || (!injectBase && !injectTrails) {
-		return
+	// The intent request needs no state, only a normal session.
+	if mutErr != nil {
+		return ""
 	}
-
-	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: entireContextInjection(scope, injectBase, injectTrails)})
-	if err != nil {
-		logging.Warn(logCtx, "failed to render context injection",
-			slog.String("error", err.Error()))
-		return
-	}
-	if len(payload) == 0 {
-		return
-	}
-	if _, err := os.Stdout.Write(payload); err != nil {
-		logging.Warn(logCtx, "failed to write context injection",
-			slog.String("error", err.Error()))
-	}
+	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the
@@ -705,7 +813,8 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	if err := strat.InitializeSession(ctx, sessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model); err != nil {
+	startedTurn, err := strat.InitializeSession(ctx, sessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model)
+	if err != nil {
 		logging.Warn(logCtx, "failed to initialize session state",
 			slog.String("error", err.Error()))
 	}
@@ -764,9 +873,9 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	}
 	initSpan.End()
 
-	// Inject Entire's model-facing context (once per session) for agents whose
-	// transport supports it at TurnStart (e.g. Pi). Extension reads stdout.
-	emitContextInjection(ctx, ag, event)
+	// Inject the turn anchor (every turn) and Entire's pointer text (once per
+	// session) for agents whose transport supports it at TurnStart.
+	emitContextInjection(ctx, ag, event, startedTurn)
 
 	return nil
 }
@@ -1005,12 +1114,14 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	}
 
 	// Detect file changes via git status. captureDegraded tracks whether any
-	// status scan feeding this turn breached its budget, so the marker
-	// persisted at turn end reflects the whole turn, not just this walk.
+	// status scan feeding this turn failed or breached its budget, so the
+	// marker persisted at turn end reflects the whole turn, not just this walk.
+	// A failed walk here leaves only transcript-derived files, which miss
+	// shell-made changes and deletions.
 	captureDegraded := preState != nil && preState.UntrackedScanSkipped
 	changes, err := DetectFileChanges(ctx, preUntrackedFiles)
 	if err != nil {
-		captureDegraded = captureDegraded || errors.Is(err, gitrepo.ErrStatusBudgetExceeded)
+		captureDegraded = true
 		logStatusDegrade(logCtx, "failed to compute file changes", err)
 	}
 	if changes != nil && preState != nil && preState.UntrackedScanSkipped {
@@ -2909,10 +3020,10 @@ func resolveTranscriptOffset(ctx context.Context, preState *PrePromptState, sess
 }
 
 // recordCaptureDegraded persists (or clears) the capture-degraded timestamp on
-// session state at turn end, so a status-budget breach is visible in
-// `entire status` instead of only in .entire/logs. A healthy turn clears it —
-// the marker means "the LAST turn degraded", not "some turn once did". Skips
-// the state write when nothing changes, which is the common case.
+// session state at turn end, so a failed or budget-breached status scan is
+// visible in `entire status` instead of only in .entire/logs. A healthy turn
+// clears it — the marker means "the LAST turn degraded", not "some turn once
+// did". Skips the state write when nothing changes, which is the common case.
 func recordCaptureDegraded(ctx context.Context, sessionID string, degraded bool) {
 	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
 		if !degraded && state.CaptureDegradedAt == nil {

@@ -16,6 +16,7 @@ import (
 	"charm.land/huh/v2"
 	dispatchpkg "github.com/entireio/cli/cmd/entire/cli/dispatch"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/spf13/cobra"
 )
@@ -549,6 +550,7 @@ func discoverRepoSlug(ctx context.Context, repoRoot string) string {
 	// Entire does not serve is not offered.
 	slug, err := dispatchpkg.ResolveOriginRepoSlug(ctx, repoRoot, gitrepo.EnvWithoutRepoOverrides(), remote.Config().URLs[0])
 	if err != nil {
+		logging.Warn(ctx, "dispatch repository discovery skipped", "repo_root", repoRoot, "error", err.Error())
 		return ""
 	}
 	return slug
