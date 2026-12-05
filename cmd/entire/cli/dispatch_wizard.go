@@ -523,6 +523,9 @@ func discoverLocalRepoSlugs(ctx context.Context, currentRepo string) []string {
 		seenRepoSlugs[repoSlug] = struct{}{}
 		repoSlugs = append(repoSlugs, repoSlug)
 	}
+	if err := ctx.Err(); err != nil {
+		logging.Warn(ctx, "dispatch repository discovery truncated", "error", err.Error())
+	}
 	return repoSlugs
 }
 

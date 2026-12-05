@@ -486,7 +486,8 @@ Search passes its resolved coordinates into code-search options and skips
 origin discovery entirely for explicit scope. TUI re-searches retain command
 flags but drop removed inline filters, resolving the current repo lazily for
 both checkpoint and code search when no explicit scope remains. Local wizard
-repository discovery has a five-second total budget. Targeted dispatch/wizard
+repository discovery has a five-second total budget and logs a truncation
+warning when that budget or the caller's deadline expires. Targeted dispatch/wizard
 and mirror inference pass the worktree directory and a repository-override-free
 environment; ambient `ResolveRemoteRepo` intentionally passes `""`/`nil`.
 
