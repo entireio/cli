@@ -670,10 +670,6 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	if err != nil {
 		return nil, adoptChanges{}, err
 	}
-	untrackedFiles, err := strategy.CollectUntrackedFiles(ctx)
-	if err != nil {
-		untrackedFiles = nil
-	}
 
 	now := time.Now()
 	adopted := cloneAdoptSourceState(source)
@@ -762,7 +758,6 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	adopted.SetTokenStart(source.TokenStart())
 
 	adopted.FullyCondensed = false
-	adopted.UntrackedFilesAtStart = untrackedFiles
 	// Preserve cumulative turn/context metrics for the continuing agent session,
 	// but start the target checkpoint prompt window at the current turn count so
 	// the first adopted checkpoint only counts target-side turns.
@@ -782,7 +777,6 @@ func cloneAdoptSourceState(source *session.State) session.State {
 	adopted.LastInteractionTime = cloneTimePtr(source.LastInteractionTime)
 	adopted.ReviewSkills = slices.Clone(source.ReviewSkills)
 	adopted.TurnCheckpointIDs = slices.Clone(source.TurnCheckpointIDs)
-	adopted.UntrackedFilesAtStart = slices.Clone(source.UntrackedFilesAtStart)
 	adopted.FilesTouched = slices.Clone(source.FilesTouched)
 	adopted.TouchedFileHashes = maps.Clone(source.TouchedFileHashes)
 	adopted.TokenLedger = source.TokenLedger.Clone()

@@ -957,7 +957,6 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 			RecoveryPending: true,
 		},
 		CheckpointTokenUsage:     &agent.TokenUsage{InputTokens: 100, OutputTokens: 25, APICallCount: 1},
-		UntrackedFilesAtStart:    []string{"source-only.txt"},
 		PromptWindowBase:         3,
 		PromptWindowResetPending: true,
 	}); err != nil {
@@ -966,7 +965,6 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 
 	testutil.WriteFile(t, targetRepo, targetRelPath, "package src\n")
 	testutil.GitAdd(t, targetRepo, targetRelPath)
-	testutil.WriteFile(t, targetRepo, "target-notes.txt", "user notes\n")
 	t.Chdir(targetRepo)
 
 	var out bytes.Buffer
@@ -1024,9 +1022,6 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 	}
 	if adopted.TurnID != "" {
 		t.Fatalf("TurnID = %q, want empty target-local turn ID", adopted.TurnID)
-	}
-	if len(adopted.UntrackedFilesAtStart) != 1 || adopted.UntrackedFilesAtStart[0] != "target-notes.txt" {
-		t.Fatalf("UntrackedFilesAtStart = %v, want target worktree snapshot [target-notes.txt]", adopted.UntrackedFilesAtStart)
 	}
 	if !adopted.LastCheckpointID.IsEmpty() {
 		t.Fatalf("LastCheckpointID = %s, want empty", adopted.LastCheckpointID.String())
@@ -1202,14 +1197,13 @@ func TestSessionAdopt_CloneSourceStateDoesNotShareMutableFields(t *testing.T) {
 	lastInteraction := time.Now().Add(-1 * time.Minute)
 	endedAt := time.Now()
 	source := &session.State{
-		SessionID:             "test-adopt-deep-copy",
-		StartedAt:             time.Now().Add(-5 * time.Minute),
-		EndedAt:               &endedAt,
-		LastInteractionTime:   &lastInteraction,
-		ReviewSkills:          []string{"/review"},
-		TurnCheckpointIDs:     []string{"source-checkpoint"},
-		UntrackedFilesAtStart: []string{"untracked.txt"},
-		FilesTouched:          []string{"source.txt"},
+		SessionID:           "test-adopt-deep-copy",
+		StartedAt:           time.Now().Add(-5 * time.Minute),
+		EndedAt:             &endedAt,
+		LastInteractionTime: &lastInteraction,
+		ReviewSkills:        []string{"/review"},
+		TurnCheckpointIDs:   []string{"source-checkpoint"},
+		FilesTouched:        []string{"source.txt"},
 		TaskRecords: []session.TaskRecord{{
 			ToolUseID:              "toolu_1",
 			DeclaredTranscriptPath: "source.jsonl",
@@ -1242,7 +1236,6 @@ func TestSessionAdopt_CloneSourceStateDoesNotShareMutableFields(t *testing.T) {
 	*adopted.LastInteractionTime = lastInteraction.Add(1 * time.Hour)
 	adopted.ReviewSkills[0] = "/changed"
 	adopted.TurnCheckpointIDs[0] = "changed-checkpoint"
-	adopted.UntrackedFilesAtStart[0] = "changed-untracked.txt"
 	adopted.TaskRecords[0].DeclaredTranscriptPath = ""
 	adopted.TaskRecords[0].Files[0] = "changed-task.txt"
 	adopted.TaskRecords[0].TokenUsage.InputTokens = 99
@@ -1266,9 +1259,6 @@ func TestSessionAdopt_CloneSourceStateDoesNotShareMutableFields(t *testing.T) {
 	}
 	if source.TurnCheckpointIDs[0] != "source-checkpoint" {
 		t.Fatalf("source TurnCheckpointIDs = %v, want unchanged", source.TurnCheckpointIDs)
-	}
-	if source.UntrackedFilesAtStart[0] != "untracked.txt" {
-		t.Fatalf("source UntrackedFilesAtStart = %v, want unchanged", source.UntrackedFilesAtStart)
 	}
 	if source.FilesTouched[0] != "source.txt" {
 		t.Fatalf("source FilesTouched = %v, want unchanged", source.FilesTouched)

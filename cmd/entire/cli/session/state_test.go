@@ -186,6 +186,39 @@ func TestState_LegacyAttributionKeysIgnored(t *testing.T) {
 	}
 }
 
+// TestStateStore_LegacyUntrackedFilesAtStartDropped pins that state files written
+// while sessions recorded untracked_files_at_start still load, and that the next
+// save drops the key. In worktrees with many untracked files the list made every
+// state file tens of megabytes, which every hook decoded for every session.
+func TestStateStore_LegacyUntrackedFilesAtStartDropped(t *testing.T) {
+	t.Parallel()
+
+	stateDir := filepath.Join(t.TempDir(), "entire-sessions")
+	require.NoError(t, os.MkdirAll(stateDir, 0o750))
+	store := NewStateStoreWithDir(stateDir)
+	ctx := context.Background()
+
+	stateFile := filepath.Join(stateDir, "legacy-session.json")
+	// started_at keeps the session fresh: Load purges stale sessions.
+	legacy := `{"session_id":"legacy-session","base_commit":"aaaaaaa","checkpoint_count":2,` +
+		`"started_at":"` + time.Now().UTC().Format(time.RFC3339) + `",` +
+		`"untracked_files_at_start":["data/a.json","data/b.json"],"files_touched":["app.go"]}`
+	require.NoError(t, os.WriteFile(stateFile, []byte(legacy), 0o600))
+
+	loaded, err := store.Load(ctx, "legacy-session")
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
+	assert.Equal(t, "aaaaaaa", loaded.BaseCommit)
+	assert.Equal(t, 2, loaded.StepCount)
+	assert.Equal(t, []string{"app.go"}, loaded.FilesTouched)
+
+	require.NoError(t, store.Save(ctx, loaded))
+	saved, err := os.ReadFile(stateFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "untracked_files_at_start")
+	assert.NotContains(t, string(saved), "data/a.json")
+}
+
 func TestState_NormalizeAfterLoad_JSONRoundTrip(t *testing.T) {
 	tests := []struct {
 		name     string
