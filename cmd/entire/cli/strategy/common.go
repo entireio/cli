@@ -1605,50 +1605,6 @@ func DeleteBranchCLI(ctx context.Context, branchName string) error {
 	return nil
 }
 
-// collectUntrackedFiles collects untracked files in the working directory that are
-// NOT ignored by .gitignore. This is used to capture the initial state when starting
-// a session, distinguishing files present at session start from ones it created.
-// Uses "git ls-files --others --exclude-standard -z" to respect .gitignore rules,
-// avoiding bloated session state from large ignored directories like node_modules/.
-// Returns paths relative to the repository root.
-func collectUntrackedFiles(ctx context.Context) ([]string, error) {
-	repoRoot, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		repoRoot = "."
-	}
-
-	cmd := exec.CommandContext(ctx, "git", "ls-files", "--others", "--exclude-standard", "-z")
-	cmd.Dir = repoRoot
-	output, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("git ls-files failed: %s: %w", strings.TrimSpace(string(exitErr.Stderr)), err)
-		}
-		return nil, fmt.Errorf("git ls-files failed: %w", err)
-	}
-
-	raw := string(output)
-	if raw == "" {
-		return nil, nil
-	}
-
-	var files []string
-	for _, f := range strings.Split(raw, "\x00") {
-		// Defense-in-depth: filter protected paths even though --exclude-standard should already handle them
-		if f != "" && !isProtectedPath(f) {
-			files = append(files, f)
-		}
-	}
-	return files, nil
-}
-
-// CollectUntrackedFiles collects untracked, non-ignored paths relative to the
-// repository root.
-func CollectUntrackedFiles(ctx context.Context) ([]string, error) {
-	return collectUntrackedFiles(ctx)
-}
-
 // NOTE: The following git tree helper functions have been moved to checkpoint/ package:
 // - FlattenTree -> checkpoint.FlattenTree
 // - CreateBlobFromContent -> checkpoint.CreateBlobFromContent
