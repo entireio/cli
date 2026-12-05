@@ -293,7 +293,9 @@ const localV1RefTimeout = 5 * time.Second
 
 // LocalV1BranchExists reports whether the clone at worktreeRoot has the legacy
 // checkpoints branch, as a local branch or a remote-tracking ref of any
-// remote.
+// remote. It reads only local refs: a shallow or --single-branch clone that
+// never fetched the branch answers false, and a team on the legacy branch
+// pins it in .entire/settings.json instead.
 func LocalV1BranchExists(ctx context.Context, worktreeRoot string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, localV1RefTimeout)
 	defer cancel()
