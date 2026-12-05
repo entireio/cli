@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,48 +12,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
-
-const goosWindows = "windows"
-
-// readEntireDevScript returns the contents of the committed scripts/entire-dev
-// launcher, located relative to this test file's position in the source tree.
-func readEntireDevScript(t *testing.T) string {
-	t.Helper()
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	// cmd/entire/cli/strategy/hooks_test.go -> repo root is four levels up.
-	repoRoot := filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "..")
-	data, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "entire-dev"))
-	if err != nil {
-		t.Fatalf("failed to read scripts/entire-dev: %v", err)
-	}
-	return string(data)
-}
-
-// goBinDir returns the directory containing the go binary.
-func goBinDir(t *testing.T) string {
-	t.Helper()
-	goPath, err := exec.LookPath("go")
-	if err != nil {
-		t.Skip("go not available")
-	}
-	return filepath.Dir(goPath)
-}
 
 // clearGlobalHooksPath overrides any global core.hooksPath setting so that
 // test repos use their default .git/hooks directory. Setting the local value
 // takes precedence over the global one.
 func clearGlobalHooksPath(t *testing.T, repoDir string) {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "git", "config", "--local", "core.hooksPath", filepath.Join(repoDir, ".git", "hooks"))
-	cmd.Dir = repoDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set local core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, repoDir, "config", "--local", "core.hooksPath", filepath.Join(repoDir, ".git", "hooks"))
 }
 
 // initHooksTestRepo creates a temporary git repository, changes to it, and clears
@@ -62,12 +34,7 @@ func initHooksTestRepo(t *testing.T) (string, string) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
 
-	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
 	clearGlobalHooksPath(t, tmpDir)
 	paths.ClearWorktreeRootCache()
 
@@ -79,12 +46,7 @@ func TestGetGitDirInPath_RegularRepo(t *testing.T) {
 
 	tmpDir := t.TempDir()
 
-	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
 
 	result, err := getGitDirInPath(context.Background(), tmpDir)
 	if err != nil {
@@ -120,34 +82,16 @@ func TestGetGitDirInPath_Worktree(t *testing.T) {
 		t.Fatalf("failed to create main repo dir: %v", err)
 	}
 
-	ctx := context.Background()
-
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init main repo: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "init")
 	clearGlobalHooksPath(t, mainRepo)
 
 	// Configure git user for the commit
-	cmd = exec.CommandContext(ctx, "git", "config", "user.email", "test@test.com")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure git email: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "user.email", "test@test.com")
 
-	cmd = exec.CommandContext(ctx, "git", "config", "user.name", "Test User")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure git name: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "user.name", "Test User")
 
 	// Disable GPG signing for test commits
-	cmd = exec.CommandContext(ctx, "git", "config", "commit.gpgsign", "false")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure commit.gpgsign: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "commit.gpgsign", "false")
 
 	// Create an initial commit (required for worktree)
 	testFile := filepath.Join(mainRepo, "test.txt")
@@ -155,24 +99,12 @@ func TestGetGitDirInPath_Worktree(t *testing.T) {
 		t.Fatalf("failed to create test file: %v", err)
 	}
 
-	cmd = exec.CommandContext(ctx, "git", "add", ".")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to git add: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "add", ".")
 
-	cmd = exec.CommandContext(ctx, "git", "commit", "-m", "initial")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to git commit: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "commit", "-m", "initial")
 
 	// Create a worktree
-	cmd = exec.CommandContext(ctx, "git", "worktree", "add", worktreeDir, "-b", "feature")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to create worktree: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "worktree", "add", worktreeDir, "-b", "feature")
 
 	// Test that getGitDirInPath works in the worktree
 	result, err := getGitDirInPath(context.Background(), worktreeDir)
@@ -217,12 +149,7 @@ func TestGetHooksDirInPath_RegularRepo(t *testing.T) {
 
 	tmpDir := t.TempDir()
 
-	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
 	clearGlobalHooksPath(t, tmpDir)
 
 	result, err := getHooksDirInPath(context.Background(), tmpDir)
@@ -277,20 +204,11 @@ func TestGetHooksDirInPath_CoreHooksPath(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
-	ctx := context.Background()
 
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
 
 	// Relative core.hooksPath should resolve relative to repo root.
-	cmd = exec.CommandContext(ctx, "git", "config", "core.hooksPath", ".githooks")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set relative core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", ".githooks")
 	relativeResult, err := getHooksDirInPath(context.Background(), tmpDir)
 	if err != nil {
 		t.Fatalf("unexpected error for relative hooks path: %v", err)
@@ -302,11 +220,7 @@ func TestGetHooksDirInPath_CoreHooksPath(t *testing.T) {
 
 	// Absolute core.hooksPath should be returned unchanged.
 	absHooksPath := filepath.Join(tmpDir, "abs-hooks")
-	cmd = exec.CommandContext(ctx, "git", "config", "core.hooksPath", absHooksPath)
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set absolute core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", absHooksPath)
 	absoluteResult, err := getHooksDirInPath(context.Background(), tmpDir)
 	if err != nil {
 		t.Fatalf("unexpected error for absolute hooks path: %v", err)
@@ -323,11 +237,7 @@ func TestInstallGitHook_HooksPathNotADirectory(t *testing.T) {
 	tmpDir := t.TempDir()
 	ctx := context.Background()
 
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
 
 	hooksPath := "/dev/null"
 	if runtime.GOOS == goosWindows {
@@ -336,11 +246,7 @@ func TestInstallGitHook_HooksPathNotADirectory(t *testing.T) {
 			t.Fatalf("failed to create non-directory hooks path: %v", err)
 		}
 	}
-	cmd = exec.CommandContext(ctx, "git", "config", "core.hooksPath", hooksPath)
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", hooksPath)
 
 	t.Chdir(tmpDir)
 	ClearHooksDirCache()
@@ -353,7 +259,7 @@ func TestInstallGitHook_HooksPathNotADirectory(t *testing.T) {
 		t.Fatalf("GetHooksDir() failed: %v", resolveErr)
 	}
 
-	_, err := InstallGitHook(ctx, true, false, false)
+	_, err := InstallGitHook(ctx, true, false)
 	if err == nil {
 		t.Fatal("InstallGitHook() should fail when hooks path is not a directory")
 	}
@@ -379,22 +285,14 @@ func TestInstallGitHook_HooksPathUnderNonDirectory(t *testing.T) {
 	tmpDir := t.TempDir()
 	ctx := context.Background()
 
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
-	cmd = exec.CommandContext(ctx, "git", "config", "core.hooksPath", "/dev/null/hooks")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", "/dev/null/hooks")
 
 	t.Chdir(tmpDir)
 	ClearHooksDirCache()
 	paths.ClearWorktreeRootCache()
 
-	_, err := InstallGitHook(ctx, true, false, false)
+	_, err := InstallGitHook(ctx, true, false)
 	if err == nil {
 		t.Fatal("InstallGitHook() should fail when hooks path is under a non-directory")
 	}
@@ -409,23 +307,15 @@ func TestInstallGitHook_HooksPathNonexistentIsCreated(t *testing.T) {
 	tmpDir := t.TempDir()
 	ctx := context.Background()
 
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init git repo: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "init")
 	hooksPath := filepath.Join(tmpDir, "githooks-not-yet-created")
-	cmd = exec.CommandContext(ctx, "git", "config", "core.hooksPath", hooksPath)
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", hooksPath)
 
 	t.Chdir(tmpDir)
 	ClearHooksDirCache()
 	paths.ClearWorktreeRootCache()
 
-	count, err := InstallGitHook(ctx, true, false, false)
+	count, err := InstallGitHook(ctx, true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() should create a nonexistent hooks path: %v", err)
 	}
@@ -448,7 +338,7 @@ func TestInstallGitHook_WorktreeInstallsInCommonHooks(t *testing.T) {
 	t.Chdir(worktreeDir)
 	paths.ClearWorktreeRootCache()
 
-	count, err := InstallGitHook(context.Background(), true, false, false)
+	count, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() in worktree failed: %v", err)
 	}
@@ -468,14 +358,8 @@ func TestInstallGitHook_WorktreeInstallsInCommonHooks(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-dir")
-	cmd.Dir = worktreeDir
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("failed to get worktree git dir: %v", err)
-	}
-	worktreeGitDir := strings.TrimSpace(string(output))
+	output := testutil.RunGit(t, worktreeDir, "rev-parse", "--git-dir")
+	worktreeGitDir := strings.TrimSpace(output)
 	if !filepath.IsAbs(worktreeGitDir) {
 		worktreeGitDir = filepath.Join(worktreeDir, worktreeGitDir)
 	}
@@ -502,54 +386,25 @@ func initHooksWorktreeRepo(t *testing.T) (string, string) {
 		t.Fatalf("failed to create main repo dir: %v", err)
 	}
 
-	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init main repo: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "init")
 	clearGlobalHooksPath(t, mainRepo)
 
-	cmd = exec.CommandContext(ctx, "git", "config", "user.email", "test@test.com")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure git email: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "user.email", "test@test.com")
 
-	cmd = exec.CommandContext(ctx, "git", "config", "user.name", "Test User")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure git name: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "user.name", "Test User")
 
-	cmd = exec.CommandContext(ctx, "git", "config", "commit.gpgsign", "false")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure commit.gpgsign: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "commit.gpgsign", "false")
 
 	testFile := filepath.Join(mainRepo, "test.txt")
 	if err := os.WriteFile(testFile, []byte("test"), 0o644); err != nil {
 		t.Fatalf("failed to create test file: %v", err)
 	}
 
-	cmd = exec.CommandContext(ctx, "git", "add", ".")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to git add: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "add", ".")
 
-	cmd = exec.CommandContext(ctx, "git", "commit", "-m", "initial")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to git commit: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "commit", "-m", "initial")
 
-	cmd = exec.CommandContext(ctx, "git", "worktree", "add", worktreeDir, "-b", "feature")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to create worktree: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "worktree", "add", worktreeDir, "-b", "feature")
 
 	return mainRepo, worktreeDir
 }
@@ -622,57 +477,27 @@ func TestIsGitSequenceOperation_Worktree(t *testing.T) {
 		t.Fatalf("failed to create main repo dir: %v", err)
 	}
 
-	ctx := context.Background()
-
 	// Initialize main repo with a commit
-	cmd := exec.CommandContext(ctx, "git", "init")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to init main repo: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "init")
 
-	cmd = exec.CommandContext(ctx, "git", "config", "user.email", "test@test.com")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure git email: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "user.email", "test@test.com")
 
-	cmd = exec.CommandContext(ctx, "git", "config", "user.name", "Test User")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure git name: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "user.name", "Test User")
 
 	// Disable GPG signing for test commits
-	cmd = exec.CommandContext(ctx, "git", "config", "commit.gpgsign", "false")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to configure commit.gpgsign: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "config", "commit.gpgsign", "false")
 
 	testFile := filepath.Join(mainRepo, "test.txt")
 	if err := os.WriteFile(testFile, []byte("test"), 0o644); err != nil {
 		t.Fatalf("failed to create test file: %v", err)
 	}
 
-	cmd = exec.CommandContext(ctx, "git", "add", ".")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to git add: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "add", ".")
 
-	cmd = exec.CommandContext(ctx, "git", "commit", "-m", "initial")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to git commit: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "commit", "-m", "initial")
 
 	// Create a worktree
-	cmd = exec.CommandContext(ctx, "git", "worktree", "add", worktreeDir, "-b", "feature")
-	cmd.Dir = mainRepo
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to create worktree: %v", err)
-	}
+	testutil.RunGit(t, mainRepo, "worktree", "add", worktreeDir, "-b", "feature")
 
 	// Change to worktree
 	t.Chdir(worktreeDir)
@@ -683,13 +508,8 @@ func TestIsGitSequenceOperation_Worktree(t *testing.T) {
 	}
 
 	// Get the worktree's git dir and simulate rebase state there
-	cmd = exec.CommandContext(ctx, "git", "rev-parse", "--git-dir")
-	cmd.Dir = worktreeDir
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("failed to get git dir: %v", err)
-	}
-	gitDir := strings.TrimSpace(string(output))
+	output := testutil.RunGit(t, worktreeDir, "rev-parse", "--git-dir")
+	gitDir := strings.TrimSpace(output)
 
 	rebaseMergeDir := filepath.Join(gitDir, "rebase-merge")
 	if err := os.MkdirAll(rebaseMergeDir, 0o755); err != nil {
@@ -706,7 +526,7 @@ func TestInstallGitHook_Idempotent(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
 	// First install should install hooks
-	firstCount, err := InstallGitHook(context.Background(), true, false, false)
+	firstCount, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("First InstallGitHook() error = %v", err)
 	}
@@ -728,7 +548,7 @@ func TestInstallGitHook_Idempotent(t *testing.T) {
 	}
 
 	// Second install should return 0 (all hooks already up to date)
-	secondCount, err := InstallGitHook(context.Background(), true, false, false)
+	secondCount, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("Second InstallGitHook() error = %v", err)
 	}
@@ -748,39 +568,205 @@ func TestInstallGitHook_Idempotent(t *testing.T) {
 	}
 }
 
-func TestInstallGitHook_LocalDevCommandPrefix(t *testing.T) {
+// TestIsGitHookInstalled_LegacyLocalDevCountsAsNotInstalled pins the trigger that
+// makes the migration actually happen. EnsureSetup (every turn-start) reinstalls
+// only when IsGitHookInstalled reports false, so a legacy local-dev hook — which
+// still carries entireHookMarker — would otherwise read as installed forever
+// while invoking a launcher script that no longer exists. Because a repo-relative
+// prefix gets no availability guard and pre-push propagates exit codes, that
+// state rejects `git push`.
+// TestCheckGitHookState covers the three states, and specifically that a legacy
+// hook is Outdated rather than Absent. The distinction is load-bearing: uninstall
+// asks "is there anything of ours to remove" and would skip a stale hook if it
+// read as Absent, while EnsureSetup asks "are these current" and would leave a
+// stale hook forever if it read as Current.
+func TestCheckGitHookState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no hooks at all is Absent", func(t *testing.T) {
+		t.Parallel()
+		if got := gitHookStateInHooksDir(t.TempDir()); got != GitHooksAbsent {
+			t.Errorf("empty hooks dir = %v, want GitHooksAbsent", got)
+		}
+	})
+
+	t.Run("a foreign hook at our path is Absent", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeCurrentManagedHooks(t, dir)
+		// Overwrite one with somebody else's hook.
+		if err := os.WriteFile(filepath.Join(dir, "pre-push"), []byte("#!/bin/sh\necho lefthook\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitHookStateInHooksDir(dir); got != GitHooksAbsent {
+			t.Errorf("foreign hook = %v, want GitHooksAbsent", got)
+		}
+	})
+
+	t.Run("an incomplete set is Absent", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeCurrentManagedHooks(t, dir)
+		if err := os.Remove(filepath.Join(dir, "post-commit")); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitHookStateInHooksDir(dir); got != GitHooksAbsent {
+			t.Errorf("incomplete set = %v, want GitHooksAbsent", got)
+		}
+	})
+
+	// Kept filesystem-only rather than installing for real: initHooksTestRepo
+	// chdirs, which cannot combine with t.Parallel. A real install is already
+	// asserted to read Current by
+	// TestIsGitHookInstalled_LegacyLocalDevCountsAsNotInstalled.
+	t.Run("hooks in the current shape are Current", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeCurrentManagedHooks(t, dir)
+		if got := gitHookStateInHooksDir(dir); got != GitHooksCurrent {
+			t.Errorf("current-shape hooks = %v, want GitHooksCurrent", got)
+		}
+	})
+
+	t.Run("a single legacy hook makes the set Outdated", func(t *testing.T) {
+		t.Parallel()
+		for _, legacy := range []string{
+			"./scripts/entire-dev hooks git pre-push",
+			`go run ./cmd/entire/main.go hooks git pre-push "$1" || true`,
+		} {
+			dir := t.TempDir()
+			writeCurrentManagedHooks(t, dir)
+			legacyContent := "#!/bin/sh\n# " + entireHookMarker + "\n" + legacy + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "pre-push"), []byte(legacyContent), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitHookStateInHooksDir(dir); got != GitHooksOutdated {
+				t.Errorf("legacy hook %q = %v, want GitHooksOutdated", legacy, got)
+			}
+		}
+	})
+}
+
+// TestCheckGitHookState_UserAdditionsAreNotDrift pins that a hook Entire
+// installed and the user then hand-edited is not classified as stale just because
+// one of their own lines mentions `go run` or the old launcher path.
+//
+// The classification decides whether EnsureSetup rewrites the file, and
+// InstallGitHook only backs up a hook that does NOT carry entireHookMarker — so a
+// hand-edited hook is overwritten with no backup. A whole-file substring match
+// would therefore silently discard the user's additions.
+func TestCheckGitHookState_UserAdditionsAreNotDrift(t *testing.T) {
+	t.Parallel()
+
+	for _, userLine := range []string{
+		"go run ./tools/mylint.go",
+		"sh ./scripts/entire-dev-notes.sh",
+	} {
+		dir := t.TempDir()
+		for _, hook := range gitHookNames {
+			content := "#!/bin/sh\n# " + entireHookMarker + "\n" +
+				"if command -v entire >/dev/null 2>&1; then entire hooks git " + hook + "; else :; fi\n" +
+				userLine + "\n"
+			if err := os.WriteFile(filepath.Join(dir, hook), []byte(content), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := gitHookStateInHooksDir(dir); got != GitHooksCurrent {
+			t.Errorf("a hook whose own Entire line is current must read Current despite the user line %q, got %v", userLine, got)
+		}
+	}
+}
+
+// TestCheckGitHookState_LegacyEntireLineIsStillDrift is the other half: when the
+// legacy launcher is on Entire's OWN invocation line, that is genuinely our stale
+// hook and must be replaced, user additions around it notwithstanding.
+func TestCheckGitHookState_LegacyEntireLineIsStillDrift(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	for _, hook := range gitHookNames {
+		content := "#!/bin/sh\n# " + entireHookMarker + "\n" +
+			"./scripts/entire-dev hooks git " + hook + "\n" +
+			"echo my own step\n"
+		if err := os.WriteFile(filepath.Join(dir, hook), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := gitHookStateInHooksDir(dir); got != GitHooksOutdated {
+		t.Errorf("a legacy launcher on Entire's own invocation line must read Outdated, got %v", got)
+	}
+}
+
+// writeCurrentManagedHooks writes every managed hook in the shape this version
+// installs. Tests that need a variant overwrite an individual hook afterwards.
+func writeCurrentManagedHooks(t *testing.T, dir string) {
+	t.Helper()
+	for _, hook := range gitHookNames {
+		content := "#!/bin/sh\n# " + entireHookMarker + "\n" + currentHookCommand(hook) + "\n"
+		if err := os.WriteFile(filepath.Join(dir, hook), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// currentHookCommand is the hook's Entire invocation in the current script shape.
+func currentHookCommand(hook string) string {
+	if hook == prePushHook {
+		return PrePushStdinRefsEnv + `=1 entire hooks git pre-push "$1"`
+	}
+	return "entire hooks git " + hook
+}
+
+func TestIsGitHookInstalled_LegacyLocalDevCountsAsNotInstalled(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
-	// Install with localDev=true
-	count, err := InstallGitHook(context.Background(), true, true, false)
-	if err != nil {
-		t.Fatalf("InstallGitHook(localDev=true) error = %v", err)
+	// A current install must read as installed.
+	if _, err := InstallGitHook(context.Background(), true, false); err != nil {
+		t.Fatalf("InstallGitHook() error = %v", err)
 	}
-	if count == 0 {
-		t.Fatal("InstallGitHook(localDev=true) should install hooks")
+	if got := gitHookStateInHooksDir(hooksDir); got != GitHooksCurrent {
+		t.Fatalf("a freshly installed hook set should read as current, got %v", got)
 	}
 
+	// Rewriting a single hook into either legacy shape must flip that to false,
+	// so the next EnsureSetup replaces it. Both forms were written by local-dev
+	// mode over time; a real clone was found still carrying the `go run` one.
+	for _, legacyCmd := range []string{
+		"./scripts/entire-dev hooks git pre-push",
+		`go run ./cmd/entire/main.go hooks git pre-push "$1" || true`,
+	} {
+		if _, err := InstallGitHook(context.Background(), true, false); err != nil {
+			t.Fatalf("reinstall before seeding: %v", err)
+		}
+		legacy := "#!/bin/sh\n# " + entireHookMarker + "\n" + legacyCmd + "\n"
+		if err := os.WriteFile(filepath.Join(hooksDir, "pre-push"), []byte(legacy), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitHookStateInHooksDir(hooksDir); got != GitHooksOutdated {
+			t.Errorf("a hook running Entire from the working tree must read as outdated, got %v: %s", got, legacyCmd)
+		}
+	}
+}
+
+func TestInstallGitHook_RewritesLegacyLocalDevHooks(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+
+	// Seed hooks in the shape the removed local-dev mode wrote: a repo-relative
+	// launcher script. They carry entireHookMarker, so they are ours to replace.
+	const legacyPrefix = "./scripts/entire-dev"
 	for _, hook := range gitHookNames {
-		data, err := os.ReadFile(filepath.Join(hooksDir, hook))
-		if err != nil {
-			t.Fatalf("hook %s should exist: %v", hook, err)
-		}
-		content := string(data)
-		if !strings.Contains(content, localDevHookCmdPrefix+" hooks git") {
-			t.Errorf("hook %s should delegate to %s when localDev=true, got:\n%s", hook, localDevHookCmdPrefix, content)
-		}
-		if strings.Contains(content, "\nentire ") {
-			t.Errorf("hook %s should not use bare 'entire' prefix when localDev=true", hook)
+		content := "#!/bin/sh\n# " + entireHookMarker + "\n" + legacyPrefix + " hooks git " + hook + "\n"
+		if err := os.WriteFile(filepath.Join(hooksDir, hook), []byte(content), 0o755); err != nil {
+			t.Fatalf("seed %s: %v", hook, err)
 		}
 	}
 
-	// Reinstall with localDev=false — hooks should update to use "entire" prefix
-	count, err = InstallGitHook(context.Background(), true, false, false)
+	count, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
-		t.Fatalf("InstallGitHook(localDev=false) error = %v", err)
+		t.Fatalf("InstallGitHook() error = %v", err)
 	}
 	if count == 0 {
-		t.Fatal("InstallGitHook(localDev=false) should reinstall hooks (content changed)")
+		t.Fatal("InstallGitHook() should rewrite legacy local-dev hooks (content changed)")
 	}
 
 	for _, hook := range gitHookNames {
@@ -790,92 +776,76 @@ func TestInstallGitHook_LocalDevCommandPrefix(t *testing.T) {
 		}
 		content := string(data)
 		if strings.Contains(content, "scripts/entire-dev") {
-			t.Errorf("hook %s should not reference the local-dev script when localDev=false, got:\n%s", hook, content)
+			t.Errorf("hook %s still runs a script inside the working tree, got:\n%s", hook, content)
 		}
 		if !strings.Contains(content, "entire hooks git") {
-			t.Errorf("hook %s should use bare 'entire' prefix when localDev=false", hook)
+			t.Errorf("hook %s should invoke the entire binary, got:\n%s", hook, content)
 		}
 	}
 }
 
-func TestGitHookCommand_LocalDevDelegatesToScript(t *testing.T) {
+func TestGitHookCommand_GuardsEveryInstallablePrefix(t *testing.T) {
 	t.Parallel()
 
-	command := gitHookCommand(localDevHookCmdPrefix, `prepare-commit-msg "$1" "$2" 2>/dev/null || true`, false)
+	const args = `prepare-commit-msg "$1" "$2" 2>/dev/null || true`
 
-	want := localDevHookCmdPrefix + ` hooks git prepare-commit-msg "$1" "$2" 2>/dev/null || true`
-	if command != want {
-		t.Fatalf("local-dev git hook should delegate to the script verbatim:\ngot:  %s\nwant: %s", command, want)
+	cases := []struct {
+		name      string
+		prefix    string
+		wantGuard string
+	}{
+		{"bare binary on PATH", "entire", "command -v entire >/dev/null 2>&1"},
+		{"absolute unix path", "'/opt/homebrew/bin/entire'", "[ -x '/opt/homebrew/bin/entire' ]"},
+		{"windows absolute path", `'C:\Users\me\entire.exe'`, `[ -f 'C:\Users\me\entire.exe' ]`},
+		// An unclassifiable absolute form (UNC / network share) must still be
+		// guarded rather than falling through unguarded.
+		{"windows UNC path", `'\\server\share\entire.exe'`, `[ -x '\\server\share\entire.exe' ]`},
 	}
-	if strings.Contains(command, "go build") || strings.Contains(command, "elif") {
-		t.Fatalf("build-probe/fallback logic must live in the script, not the hook command: %s", command)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			command := gitHookCommand(tc.prefix, args, false)
+
+			if !strings.Contains(command, tc.wantGuard) {
+				t.Errorf("command should guard on %q, got: %s", tc.wantGuard, command)
+			}
+			if !strings.HasPrefix(command, "if ") {
+				t.Errorf("every hook command must be guarded by an existence test, got: %s", command)
+			}
+			if !strings.Contains(command, tc.prefix+" hooks git "+args) {
+				t.Errorf("command should invoke the prefix verbatim, got: %s", command)
+			}
+			// No build-probe or fallback logic belongs in a hook command.
+			if strings.Contains(command, "go build") || strings.Contains(command, "go run") {
+				t.Errorf("hook command must not build or run from source: %s", command)
+			}
+		})
 	}
 }
 
-func TestEntireDevScript_FallsBackToBinaryWhenBuildFails(t *testing.T) {
+// TestHookCmdPrefix_NeverNamesRepoContent enforces the invariant the local-dev
+// removal was about: the prefix embedded in a git hook must name a binary outside
+// the repository, never a path that resolves inside the working tree. A
+// repo-relative prefix would run whatever the checked-out branch contains on every
+// git operation.
+func TestHookCmdPrefix_NeverNamesRepoContent(t *testing.T) {
 	t.Parallel()
 
-	shPath := requireShell(t)
-
-	// A repo layout where cmd/entire/main.go is absent, so the script's build
-	// probe fails and it must fall back to the entire binary on PATH.
-	root := t.TempDir()
-	scriptPath := filepath.Join(root, "scripts", "entire-dev")
-	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
-		t.Fatalf("failed to create scripts dir: %v", err)
-	}
-	if err := os.WriteFile(scriptPath, []byte(readEntireDevScript(t)), 0o755); err != nil {
-		t.Fatalf("failed to write script: %v", err)
-	}
-
-	binDir := t.TempDir()
-	markerFile := filepath.Join(root, "entire-ran")
-	fakeEntire := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + shellQuote(markerFile) + "\n"
-	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(fakeEntire), 0o755); err != nil {
-		t.Fatalf("failed to write fake entire: %v", err)
-	}
-
-	cmd := exec.CommandContext(context.Background(), shPath, scriptPath, "hooks", "git", "post-commit")
-	cmd.Env = envWithPath(binDir + string(os.PathListSeparator) + goBinDir(t))
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("script should exit 0 when the build is broken: %v\n%s", err, output)
-	}
-
-	got, err := os.ReadFile(markerFile)
-	if err != nil {
-		t.Fatalf("expected fallback to the entire binary on PATH, marker missing: %v\noutput:\n%s", err, output)
-	}
-	if strings.TrimSpace(string(got)) != "hooks git post-commit" {
-		t.Fatalf("fallback should forward args verbatim, got %q", got)
-	}
-	if !strings.Contains(string(output), "falling back to the entire binary on PATH") {
-		t.Fatalf("script should log the fallback to stderr, got:\n%s", output)
-	}
-}
-
-func TestEntireDevScript_ExitsZeroWhenNothingAvailable(t *testing.T) {
-	t.Parallel()
-
-	shPath := requireShell(t)
-
-	root := t.TempDir() // no cmd/entire/main.go, no entire on PATH
-	scriptPath := filepath.Join(root, "scripts", "entire-dev")
-	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
-		t.Fatalf("failed to create scripts dir: %v", err)
-	}
-	if err := os.WriteFile(scriptPath, []byte(readEntireDevScript(t)), 0o755); err != nil {
-		t.Fatalf("failed to write script: %v", err)
-	}
-
-	cmd := exec.CommandContext(context.Background(), shPath, scriptPath, "hooks", "git", "post-commit")
-	cmd.Env = envWithPath(t.TempDir()) // empty PATH: no go, no entire
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("script should exit 0 when neither a buildable tree nor entire is available: %v\n%s", err, output)
-	}
-	if !strings.Contains(string(output), "no entire binary on PATH") {
-		t.Fatalf("script should log that it is skipping, got:\n%s", output)
+	for _, absolutePath := range []bool{false, true} {
+		prefix, err := hookCmdPrefix(absolutePath)
+		if err != nil {
+			t.Fatalf("hookCmdPrefix(%v) error = %v", absolutePath, err)
+		}
+		if prefix == "entire" {
+			continue // resolved through PATH, not the repo
+		}
+		unquoted := strings.Trim(prefix, "'")
+		if !filepath.IsAbs(unquoted) {
+			t.Errorf("hookCmdPrefix(%v) = %q, which is not absolute — a relative prefix resolves inside the repo", absolutePath, prefix)
+		}
+		if strings.HasPrefix(unquoted, ".") || strings.Contains(unquoted, "$(") {
+			t.Errorf("hookCmdPrefix(%v) = %q must not reference repository content or resolve a path at hook runtime", absolutePath, prefix)
+		}
 	}
 }
 
@@ -883,7 +853,7 @@ func TestInstallGitHook_AbsoluteGitHookPath(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
 	// Install with absolutePath=true
-	count, err := InstallGitHook(context.Background(), true, false, true)
+	count, err := InstallGitHook(context.Background(), true, true)
 	if err != nil {
 		t.Fatalf("InstallGitHook(absolutePath=true) error = %v", err)
 	}
@@ -971,10 +941,7 @@ func TestGitHookCommandAvailableTest_WindowsAbsolutePath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, ok := gitHookCommandAvailableTest(tt.cmdPrefix)
-			if !ok {
-				t.Fatalf("gitHookCommandAvailableTest(%q) ok = false, want true", tt.cmdPrefix)
-			}
+			got := gitHookCommandAvailableTest(tt.cmdPrefix)
 			if got != tt.want {
 				t.Fatalf("gitHookCommandAvailableTest(%q) = %q, want %q", tt.cmdPrefix, got, tt.want)
 			}
@@ -984,16 +951,11 @@ func TestGitHookCommandAvailableTest_WindowsAbsolutePath(t *testing.T) {
 
 func TestInstallGitHook_CoreHooksPathRelative(t *testing.T) {
 	tmpDir, _ := initHooksTestRepo(t)
-	ctx := context.Background()
 
 	// Simulate Husky-style override: hooks live outside .git/hooks.
-	cmd := exec.CommandContext(ctx, "git", "config", "core.hooksPath", ".husky/_")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", ".husky/_")
 
-	count, err := InstallGitHook(context.Background(), true, false, false)
+	count, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1029,15 +991,10 @@ func TestInstallGitHook_CoreHooksPathRelative(t *testing.T) {
 
 func TestRemoveGitHook_CoreHooksPathRelative(t *testing.T) {
 	tmpDir, _ := initHooksTestRepo(t)
-	ctx := context.Background()
 
-	cmd := exec.CommandContext(ctx, "git", "config", "core.hooksPath", ".husky/_")
-	cmd.Dir = tmpDir
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("failed to set core.hooksPath: %v", err)
-	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", ".husky/_")
 
-	installCount, err := InstallGitHook(context.Background(), true, false, false)
+	installCount, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1078,7 +1035,7 @@ func TestRemoveGitHook_RemovesInstalledHooks(t *testing.T) {
 	tmpDir, _ := initHooksTestRepo(t)
 
 	// Install hooks first
-	installCount, err := InstallGitHook(context.Background(), true, false, false)
+	installCount, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1178,7 +1135,7 @@ func TestInstallGitHook_BacksUpCustomHook(t *testing.T) {
 		t.Fatalf("failed to create custom hook: %v", err)
 	}
 
-	count, err := InstallGitHook(context.Background(), true, false, false)
+	count, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1225,7 +1182,7 @@ func TestManagedGitHookNames_IncludesPostRewrite(t *testing.T) {
 func TestInstallGitHook_InstallsPostRewrite(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
-	count, err := InstallGitHook(context.Background(), true, false, false)
+	count, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1309,10 +1266,14 @@ func TestGitHookCommitMsg_EntireFailureAllowsCommit(t *testing.T) {
 		t.Fatalf("failed to write commit message: %v", err)
 	}
 
-	fakeEntire := filepath.Join(binDir, "entire")
-	if err := os.WriteFile(fakeEntire, []byte("#!/bin/sh\nexit 42\n"), 0o755); err != nil {
-		t.Fatalf("failed to write fake entire: %v", err)
-	}
+	// The hook only needs an `entire` that exists and fails: it emits
+	// `if command -v entire ...; then entire hooks git commit-msg "$1" || true;
+	// else <warn>; fi`, so the name has to resolve (or the warning this test
+	// forbids would print) and `|| true` discards whatever it exits with. The
+	// script this replaces exited 42, but no code path read that value, so
+	// linking `false` preserves the behaviour under test and — being a link,
+	// not a written file — cannot hit the ETXTBSY race described above.
+	linkExecutable(t, filepath.Join(binDir, "entire"), "false")
 
 	hook := findHookSpec(t, buildHookSpecs("entire"), "commit-msg")
 	hookPath := filepath.Join(tempDir, "commit-msg")
@@ -1342,10 +1303,11 @@ func TestGitHookCommitMsg_MissingEntireStillRunsChainedHook(t *testing.T) {
 	if err := os.WriteFile(msgFile, []byte("commit message\n"), 0o600); err != nil {
 		t.Fatalf("failed to write commit message: %v", err)
 	}
-	fakeDirname := "#!/bin/sh\ncase \"$1\" in */*) printf '%s\\n' \"${1%/*}\" ;; *) printf '.\\n' ;; esac\n"
-	if err := os.WriteFile(filepath.Join(binDir, "dirname"), []byte(fakeDirname), 0o755); err != nil {
-		t.Fatalf("failed to write fake dirname: %v", err)
-	}
+	// The generated hook calls dirname (hooks.go: _entire_hook_dir=...), and
+	// envWithPath makes binDir the entire PATH, so binDir has to provide it.
+	// The stand-in it replaces only reimplemented ${1%/*}, so linking the real
+	// one is behaviour-identical.
+	linkExecutable(t, filepath.Join(binDir, "dirname"), "dirname")
 
 	hook := findHookSpec(t, buildHookSpecs("entire"), "commit-msg")
 	hookPath := filepath.Join(tempDir, "commit-msg")
@@ -1367,6 +1329,40 @@ func TestGitHookCommitMsg_MissingEntireStillRunsChainedHook(t *testing.T) {
 	}
 	if _, err := os.Stat(markerFile); err != nil {
 		t.Fatalf("backup hook did not run: %v\n%s", err, output)
+	}
+}
+
+// linkExecutable places an ETXTBSY-immune stand-in for the real `name` binary
+// at dst, for tests that hand a fabricated PATH to a shell subprocess.
+//
+// Writing the stand-in as a script is the shape to avoid: a written-then-exec'd
+// file is an ETXTBSY target (golang/go#22315). Between os.WriteFile's
+// open-for-write and its close, any of this package's parallel tests can fork,
+// the child inherits the write fd, and exec of that file then fails with "Text
+// file busy" until the child closes it. Go's os/exec retries ETXTBSY for
+// commands it starts, but these execs happen inside the sh subprocess, so
+// nothing retries: the hook dies mid-script and the test reports whichever
+// later assertion noticed, which points nowhere near the cause. A link is never
+// a write target, so the race has no purchase.
+//
+// Symlink first, hard link second: Windows without Developer Mode or admin
+// refuses symlinks, while a hard link is the same inode (equally immune) but
+// cannot cross filesystems, which is the common case here since t.TempDir and
+// the system binary usually differ. Skip if neither works — this is a test
+// prerequisite, like requireShell's missing sh, not a failure of the code under
+// test.
+func linkExecutable(t *testing.T, dst, name string) {
+	t.Helper()
+
+	realPath, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("%s not available on PATH", name)
+	}
+	if symlinkErr := os.Symlink(realPath, dst); symlinkErr == nil {
+		return
+	}
+	if linkErr := os.Link(realPath, dst); linkErr != nil {
+		t.Skipf("cannot link %s into the fake PATH: %v", name, linkErr)
 	}
 }
 
@@ -1403,7 +1399,7 @@ func envWithPath(path string) []string {
 	return append(env, "PATH="+path)
 }
 
-func TestInstallGitHook_DoesNotOverwriteExistingBackup(t *testing.T) {
+func TestInstallGitHook_KeepsBothBackupAndNewForeignHook(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
 	// Create a backup file manually (simulating a previous backup)
@@ -1420,18 +1416,25 @@ func TestInstallGitHook_DoesNotOverwriteExistingBackup(t *testing.T) {
 		t.Fatalf("failed to create second custom hook: %v", err)
 	}
 
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
 
-	// Verify the original backup was NOT overwritten
+	// The current hook becomes the backup; the previous one is kept as an older copy.
 	backupData, err := os.ReadFile(backupPath)
 	if err != nil {
 		t.Fatalf("backup should still exist: %v", err)
 	}
-	if string(backupData) != firstBackupContent {
-		t.Errorf("backup content = %q, want original %q", string(backupData), firstBackupContent)
+	if string(backupData) != secondCustomContent {
+		t.Errorf("backup content = %q, want the current hook %q", string(backupData), secondCustomContent)
+	}
+	older, err := filepath.Glob(backupPath + ".*")
+	if err != nil || len(older) != 1 {
+		t.Fatalf("older copies = %v, %v; want one", older, err)
+	}
+	if data, err := os.ReadFile(older[0]); err != nil || string(data) != firstBackupContent {
+		t.Errorf("older copy = %q, %v; want the previous backup", data, err)
 	}
 
 	// Verify our hook was installed with chain call
@@ -1456,7 +1459,7 @@ func TestInstallGitHook_IdempotentWithChaining(t *testing.T) {
 		t.Fatalf("failed to create custom hook: %v", err)
 	}
 
-	firstCount, err := InstallGitHook(context.Background(), true, false, false)
+	firstCount, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("first InstallGitHook() error = %v", err)
 	}
@@ -1465,7 +1468,7 @@ func TestInstallGitHook_IdempotentWithChaining(t *testing.T) {
 	}
 
 	// Re-install should return 0 (idempotent)
-	secondCount, err := InstallGitHook(context.Background(), true, false, false)
+	secondCount, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("second InstallGitHook() error = %v", err)
 	}
@@ -1477,7 +1480,7 @@ func TestInstallGitHook_IdempotentWithChaining(t *testing.T) {
 func TestInstallGitHook_NoBackupWhenNoExistingHook(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1515,7 +1518,7 @@ func TestInstallGitHook_MixedHooks(t *testing.T) {
 		}
 	}
 
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1564,17 +1567,20 @@ func TestRemoveGitHook_RestoresBackup(t *testing.T) {
 		t.Fatalf("failed to create custom hook: %v", err)
 	}
 
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
 
-	removed, err := RemoveGitHook(context.Background())
+	res, err := RemoveGitHookDetailed(context.Background())
 	if err != nil {
-		t.Fatalf("RemoveGitHook(context.Background()) error = %v", err)
+		t.Fatalf("RemoveGitHookDetailed() error = %v", err)
 	}
-	if removed == 0 {
-		t.Error("RemoveGitHook(context.Background()) should remove hooks")
+	if res.Removed == 0 {
+		t.Error("RemoveGitHookDetailed() should remove hooks")
+	}
+	if !slices.Equal(res.Restored, []string{"prepare-commit-msg"}) {
+		t.Errorf("Restored = %v, want [prepare-commit-msg]", res.Restored)
 	}
 
 	// Original custom hook should be restored
@@ -1593,6 +1599,62 @@ func TestRemoveGitHook_RestoresBackup(t *testing.T) {
 	}
 }
 
+// The install tells the user their existing hook is kept and still runs, and
+// names where it went, so a hook that "disappeared" from .git/hooks is not
+// mistaken for a deleted one.
+func TestInstallGitHook_ReportsKeptHook(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+
+	hookPath := filepath.Join(hooksDir, "prepare-commit-msg")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\necho 'mine'\n"), 0o755); err != nil {
+		t.Fatalf("failed to create custom hook: %v", err)
+	}
+
+	stderr := captureStderrWriter(t)
+	if _, err := InstallGitHook(context.Background(), true, false); err != nil {
+		t.Fatalf("InstallGitHook() error = %v", err)
+	}
+
+	want := "[entire] Your prepare-commit-msg hook still runs, after Entire's (moved to " + hookPath + backupSuffix + ")."
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+	if strings.Count(stderr.String(), "still runs") != 1 {
+		t.Errorf("stderr = %q, want exactly one kept-hook line (only one hook pre-existed)", stderr.String())
+	}
+}
+
+// When a backup already exists, the hook now at the path takes its place and
+// keeps running; the warning names the older copy, which no longer runs.
+func TestInstallGitHook_WarnsWhenRotatingExistingBackup(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+
+	hookPath := filepath.Join(hooksDir, "prepare-commit-msg")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\necho 'new'\n"), 0o755); err != nil {
+		t.Fatalf("failed to create hook: %v", err)
+	}
+	if err := os.WriteFile(hookPath+backupSuffix, []byte("#!/bin/sh\necho 'old'\n"), 0o755); err != nil {
+		t.Fatalf("failed to create backup: %v", err)
+	}
+
+	stderr := captureStderrWriter(t)
+	if _, err := InstallGitHook(context.Background(), true, false); err != nil {
+		t.Fatalf("InstallGitHook() error = %v", err)
+	}
+
+	want := "[entire] prepare-commit-msg changed since Entire backed it up. The current version now runs after Entire's; the older copy was kept as prepare-commit-msg" + backupSuffix + "."
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+	backup, err := os.ReadFile(hookPath + backupSuffix)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !strings.Contains(string(backup), "echo 'new'") {
+		t.Errorf("backup = %q, want the hook that was at the path", backup)
+	}
+}
+
 func TestRemoveGitHook_RestoresBackupWhenHookAlreadyGone(t *testing.T) {
 	_, hooksDir := initHooksTestRepo(t)
 
@@ -1603,7 +1665,7 @@ func TestRemoveGitHook_RestoresBackupWhenHookAlreadyGone(t *testing.T) {
 		t.Fatalf("failed to create custom hook: %v", err)
 	}
 
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1637,8 +1699,8 @@ func TestRemoveGitHook_RestoresBackupWhenHookAlreadyGone(t *testing.T) {
 func TestGenerateChainedContent(t *testing.T) {
 	t.Parallel()
 
-	base := "#!/bin/sh\n# Entire CLI hooks\nentire hooks git pre-push \"$1\" || true\n"
-	result := generateChainedContent(base, "pre-push")
+	base := "#!/bin/sh\n# Entire CLI hooks\nentire hooks git post-commit || true\n"
+	result := generateChainedContent(base, "post-commit")
 
 	// Should start with the base content
 	if !strings.HasPrefix(result, base) {
@@ -1656,15 +1718,287 @@ func TestGenerateChainedContent(t *testing.T) {
 	}
 
 	// Should check executable permission on backup
-	expectedCheck := `[ -x "$_entire_hook_dir/pre-push` + backupSuffix + `" ]`
+	expectedCheck := `[ -x "$_entire_hook_dir/post-commit` + backupSuffix + `" ]`
 	if !strings.Contains(result, expectedCheck) {
 		t.Errorf("chained content should check -x on backup, got:\n%s", result)
 	}
 
 	// Should forward all arguments with "$@"
-	expectedExec := `"$_entire_hook_dir/pre-push` + backupSuffix + `" "$@"`
+	expectedExec := `"$_entire_hook_dir/post-commit` + backupSuffix + `" "$@"`
 	if !strings.Contains(result, expectedExec) {
 		t.Errorf("chained content should execute backup with $@, got:\n%s", result)
+	}
+}
+
+// Whatever runs after Entire's pre-push line (a hook Entire chains to, or the
+// next line of a Husky script, typically `git lfs pre-push`) must still receive
+// git's ref list on stdin after Entire has read it, and Entire's failure must
+// end the script there: otherwise a later command's status decides the push
+// and an abort from Entire is lost.
+// When the temp file cannot be created, nothing has read git's stdin yet, so
+// Entire runs without the list (as an old hook would) and the commands after it
+// still get git's stdin. When it was created but writing it fails, cat has
+// already consumed stdin and the commands after Entire would get an empty list
+// (for `git lfs pre-push`, a push without its objects), so the push stops.
+func TestPrePushHookLine_UnwritableTMPDIRFallsBack(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("runs the generated POSIX sh script")
+	}
+	const refs = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n"
+	for _, tc := range []struct {
+		name       string
+		entireExit int
+	}{
+		{name: "mktemp fails, entire succeeds", entireExit: 0},
+		{name: "mktemp fails, entire fails", entireExit: 3},
+	} {
+		entireExit := tc.entireExit
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			binDir := filepath.Join(dir, "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "entire"),
+				[]byte(fmt.Sprintf("#!/bin/sh\nenv > %q\nexit %d\n", filepath.Join(dir, "entire.env"), entireExit)), 0o755))
+			tmpDir := filepath.Join(dir, "missing")
+			script := "#!/bin/sh\n" + prePushHookLine(bareEntireHookCmd) + "\n/bin/cat > " + filepath.Join(dir, "after.stdin") + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, prePushHook), []byte(script), 0o755))
+
+			cmd := exec.CommandContext(t.Context(), "sh", filepath.Join(dir, prePushHook), "origin", "url")
+			cmd.Stdin = strings.NewReader(refs)
+			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"TMPDIR="+tmpDir)
+			err := cmd.Run()
+			exit := 0
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				exit = exitErr.ExitCode()
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, entireExit, exit, "the script's status must be Entire's")
+			env, readErr := os.ReadFile(filepath.Join(dir, "entire.env"))
+			require.NoError(t, readErr, "Entire must still run")
+			require.Contains(t, string(env), PrePushStdinRefsEnv+"=0", "Entire is told the list could not be saved, unlike an old hook")
+			after, afterErr := os.ReadFile(filepath.Join(dir, "after.stdin"))
+			if entireExit == 0 {
+				require.NoError(t, afterErr)
+				require.Equal(t, refs, string(after), "the command after Entire must still get git's stdin")
+			} else {
+				require.ErrorIs(t, afterErr, os.ErrNotExist, "nothing may run after Entire fails")
+			}
+			leftovers, globErr := filepath.Glob(filepath.Join(dir, "entire-pre-push.*"))
+			require.NoError(t, globErr)
+			require.Empty(t, leftovers, "a failed copy must be removed")
+		})
+	}
+}
+
+func TestPrePushHookLine_PartlySavedListStopsPush(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("runs the generated POSIX sh script")
+	}
+	const refs = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n"
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "entire"),
+		[]byte(fmt.Sprintf("#!/bin/sh\nenv > %q\n", filepath.Join(dir, "entire.env"))), 0o755))
+	// A cat that reads git's stdin and then fails to write, as a nearly full
+	// TMPDIR would.
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "cat"), []byte("#!/bin/sh\n/bin/cat > /dev/null\nexit 1\n"), 0o755))
+	script := "#!/bin/sh\n" + prePushHookLine(bareEntireHookCmd) + "\n/bin/cat > " + filepath.Join(dir, "after.stdin") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, prePushHook), []byte(script), 0o755))
+
+	cmd := exec.CommandContext(t.Context(), "sh", filepath.Join(dir, prePushHook), "origin", "url")
+	cmd.Stdin = strings.NewReader(refs)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+dir)
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, "a push whose ref list was consumed but not saved must stop")
+	require.Equal(t, 1, exitErr.ExitCode())
+	require.Contains(t, stderr.String(), "could not save git's pre-push ref list")
+	_, entireErr := os.Stat(filepath.Join(dir, "entire.env"))
+	require.ErrorIs(t, entireErr, os.ErrNotExist, "Entire must not run")
+	_, afterErr := os.Stat(filepath.Join(dir, "after.stdin"))
+	require.ErrorIs(t, afterErr, os.ErrNotExist, "nothing may run after a lost ref list")
+	leftovers, globErr := filepath.Glob(filepath.Join(dir, "entire-pre-push.*"))
+	require.NoError(t, globErr)
+	require.Empty(t, leftovers, "a failed copy must be removed")
+}
+
+func TestPrePushHookLine_ReplaysStdinAndPropagatesFailure(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("runs the generated POSIX sh script")
+	}
+
+	const refs = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n"
+	var installed string
+	for _, spec := range buildHookSpecs(bareEntireHookCmd) {
+		if spec.name == prePushHook {
+			installed = spec.content
+		}
+	}
+	require.NotEmpty(t, installed)
+
+	for _, shape := range []struct {
+		name   string
+		script func(dir string) string
+		after  func(dir string) string // where the command after Entire records its stdin
+	}{
+		{
+			name:   "installed script chaining to a backed-up hook",
+			script: func(string) string { return generateChainedContent(installed, prePushHook) },
+			after:  func(dir string) string { return filepath.Join(dir, "chained.stdin") },
+		},
+		{
+			name: "Husky script with the printed line followed by another command",
+			script: func(dir string) string {
+				return "#!/bin/sh\n" + extractCommandLine(installed) + "\ncat > " + filepath.Join(dir, "chained.stdin") + "\n"
+			},
+			after: func(dir string) string { return filepath.Join(dir, "chained.stdin") },
+		},
+	} {
+		for _, tc := range []struct {
+			name       string
+			entireExit int
+			wantAfter  bool
+		}{
+			{name: "entire succeeds", entireExit: 0, wantAfter: true},
+			{name: "entire fails", entireExit: 3, wantAfter: false},
+		} {
+			t.Run(shape.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				binDir := filepath.Join(dir, "bin")
+				require.NoError(t, os.MkdirAll(binDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(binDir, "entire"),
+					[]byte(fmt.Sprintf("#!/bin/sh\ncat > %q\nexit %d\n", filepath.Join(dir, "entire.stdin"), tc.entireExit)), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, prePushHook), []byte(shape.script(dir)), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, prePushHook+backupSuffix),
+					[]byte(fmt.Sprintf("#!/bin/sh\ncat > %q\n", filepath.Join(dir, "chained.stdin"))), 0o755))
+
+				cmd := exec.CommandContext(t.Context(), "sh", filepath.Join(dir, prePushHook), "origin", "url")
+				cmd.Stdin = strings.NewReader(refs)
+				cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+dir)
+				err := cmd.Run()
+				exit := 0
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) {
+					exit = exitErr.ExitCode()
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, tc.entireExit, exit, "the script's status must be Entire's")
+
+				got, readErr := os.ReadFile(filepath.Join(dir, "entire.stdin"))
+				require.NoError(t, readErr)
+				require.Equal(t, refs, string(got), "entire must read git's ref list")
+				after, afterErr := os.ReadFile(shape.after(dir))
+				if tc.wantAfter {
+					require.NoError(t, afterErr)
+					require.Equal(t, refs, string(after), "the command after Entire must get the same ref list")
+				} else {
+					require.ErrorIs(t, afterErr, os.ErrNotExist, "nothing may run after Entire fails")
+				}
+				leftovers, globErr := filepath.Glob(filepath.Join(dir, "entire-pre-push.*"))
+				require.NoError(t, globErr)
+				require.Empty(t, leftovers, "the saved ref list must be removed")
+			})
+		}
+	}
+}
+
+// oldPrePushHeader and oldPrePushChain are the text of the last pre-push hook
+// Entire wrote before passing git's ref list, as the release generated it.
+const (
+	oldPrePushHeader = "#!/bin/sh\n# Entire CLI hooks\n# Pre-push hook: push session logs alongside user's push\n# $1 is the remote name (e.g., \"origin\")\n"
+	oldPrePushChain  = `_entire_status=$?
+if [ "$_entire_status" -ne 0 ]; then exit "$_entire_status"; fi
+# Chain: run pre-existing hook
+_entire_hook_dir="$(dirname "$0")"
+if [ -z "${ENTIRE_CHAINING_PRE_PUSH:-}" ]; then
+    ENTIRE_CHAINING_PRE_PUSH=1
+    export ENTIRE_CHAINING_PRE_PUSH
+    if [ -n "${PRE_COMMIT_RUNNING_LEGACY:-}" ] && grep -q '^# File generated by pre-commit: https://pre-commit.com' "$_entire_hook_dir/pre-push.pre-entire" 2>/dev/null; then
+        if [ -x "$_entire_hook_dir/pre-push.legacy.pre-entire" ]; then
+            "$_entire_hook_dir/pre-push.legacy.pre-entire" "$@"
+        fi
+    elif [ -x "$_entire_hook_dir/pre-push.pre-entire" ]; then
+        "$_entire_hook_dir/pre-push.pre-entire" "$@"
+    fi
+fi
+`
+	oldPrePushBareLine = `if command -v entire >/dev/null 2>&1; then entire hooks git pre-push "$1"; else :; fi` + "\n"
+
+	// The chain v0.4.3 through v0.11.4 wrote.
+	oldPrePushSimpleChain = `# Chain: run pre-existing hook
+_entire_hook_dir="$(dirname "$0")"
+if [ -x "$_entire_hook_dir/pre-push.pre-entire" ]; then
+    "$_entire_hook_dir/pre-push.pre-entire" "$@"
+fi
+`
+	// The unguarded line v0.3.0 through v0.5.6 wrote, and the guarded one v0.6.x
+	// wrote; both ignored Entire's exit status.
+	oldPrePushUnguardedLine = `entire hooks git pre-push "$1" || true` + "\n"
+	oldPrePushGuardedOrTrue = `if command -v entire >/dev/null 2>&1; then entire hooks git pre-push "$1" || true; else :; fi` + "\n"
+)
+
+// Entire's own pre-push hook from before it passed git's ref list is replaced,
+// so it starts passing the list. Only the exact text Entire wrote counts:
+// EnsureSetup rewrites an Outdated hook without a backup, so a hook with any
+// change of the user's must stay Current.
+func TestCheckGitHookState_PrePushBeforeRefList(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    GitHookState
+	}{
+		{name: "bare prefix", content: oldPrePushHeader + oldPrePushBareLine, want: GitHooksOutdated},
+		{name: "absolute prefix", content: oldPrePushHeader +
+			`if [ -x '/usr/local/bin/entire' ]; then '/usr/local/bin/entire' hooks git pre-push "$1"; else :; fi` + "\n", want: GitHooksOutdated},
+		{name: "windows absolute prefix", content: oldPrePushHeader +
+			`if [ -f 'C:\Tools\entire.exe' ]; then 'C:\Tools\entire.exe' hooks git pre-push "$1"; else :; fi` + "\n", want: GitHooksOutdated},
+		{name: "chained to the user's hook", content: oldPrePushHeader + oldPrePushBareLine + oldPrePushChain, want: GitHooksOutdated},
+		{name: "v0.11.4 chained to the user's hook", content: oldPrePushHeader + oldPrePushBareLine + oldPrePushSimpleChain, want: GitHooksOutdated},
+		{name: "v0.11.4 absolute prefix chained", content: oldPrePushHeader +
+			`if [ -x '/usr/local/bin/entire' ]; then '/usr/local/bin/entire' hooks git pre-push "$1"; else :; fi` + "\n" + oldPrePushSimpleChain, want: GitHooksOutdated},
+		{name: "v0.6 line ignoring Entire's status", content: oldPrePushHeader + oldPrePushGuardedOrTrue, want: GitHooksOutdated},
+		{name: "v0.6 line chained", content: oldPrePushHeader + oldPrePushGuardedOrTrue + oldPrePushSimpleChain, want: GitHooksOutdated},
+		{name: "v0.6 windows absolute prefix", content: oldPrePushHeader +
+			`if [ -f 'C:\Tools\entire.exe' ]; then 'C:\Tools\entire.exe' hooks git pre-push "$1" || true; else :; fi` + "\n", want: GitHooksOutdated},
+		{name: "v0.5 unguarded line", content: oldPrePushHeader + oldPrePushUnguardedLine, want: GitHooksOutdated},
+		{name: "v0.5 unguarded line chained", content: oldPrePushHeader + oldPrePushUnguardedLine + oldPrePushSimpleChain, want: GitHooksOutdated},
+		{name: "v0.5 unguarded absolute prefix", content: oldPrePushHeader +
+			`'/usr/local/bin/entire' hooks git pre-push "$1" || true` + "\n", want: GitHooksOutdated},
+		{name: "a line the user added after the v0.11.4 chain", content: oldPrePushHeader + oldPrePushBareLine + oldPrePushSimpleChain + "echo done\n", want: GitHooksCurrent},
+		{name: "an unguarded line without || true", content: oldPrePushHeader + `entire hooks git pre-push "$1"` + "\n", want: GitHooksCurrent},
+		{name: "an unguarded unquoted absolute prefix", content: oldPrePushHeader +
+			`/usr/local/bin/entire hooks git pre-push "$1" || true` + "\n", want: GitHooksCurrent},
+		{name: "an unguarded line the user changed", content: oldPrePushHeader + `entire hooks git pre-push "$1" || echo failed` + "\n", want: GitHooksCurrent},
+		{name: "a line the user added", content: oldPrePushHeader + oldPrePushBareLine + "git lfs pre-push \"$@\"\n", want: GitHooksCurrent},
+		{name: "a line the user added after the chain", content: oldPrePushHeader + oldPrePushBareLine + oldPrePushChain + "echo done\n", want: GitHooksCurrent},
+		{name: "an edited Entire line", content: oldPrePushHeader +
+			`if command -v entire >/dev/null 2>&1; then timeout 30 entire hooks git pre-push "$1"; else :; fi` + "\n", want: GitHooksCurrent},
+		{name: "a test for another binary", content: oldPrePushHeader +
+			`if [ -x '/opt/other' ]; then '/usr/local/bin/entire' hooks git pre-push "$1"; else :; fi` + "\n", want: GitHooksCurrent},
+		{name: "an unquoted absolute prefix", content: oldPrePushHeader +
+			`if [ -x /usr/local/bin/entire ]; then /usr/local/bin/entire hooks git pre-push "$1"; else :; fi` + "\n", want: GitHooksCurrent},
+		{name: "the current hook", content: findHookSpec(t, buildHookSpecs(bareEntireHookCmd), prePushHook).content, want: GitHooksCurrent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeCurrentManagedHooks(t, dir)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, prePushHook), []byte(tc.content), 0o755))
+			require.Equal(t, tc.want, gitHookStateInHooksDir(dir))
+		})
 	}
 }
 
@@ -1699,7 +2033,7 @@ func TestInstallGitHook_InstallRemoveReinstall(t *testing.T) {
 	}
 
 	// Install: should back up and chain
-	count, err := InstallGitHook(context.Background(), true, false, false)
+	count, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("first install error: %v", err)
 	}
@@ -1728,7 +2062,7 @@ func TestInstallGitHook_InstallRemoveReinstall(t *testing.T) {
 	}
 
 	// Reinstall: should back up again and chain
-	count, err = InstallGitHook(context.Background(), true, false, false)
+	count, err = InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("reinstall error: %v", err)
 	}
@@ -1761,7 +2095,7 @@ func TestRemoveGitHook_DoesNotOverwriteReplacedHook(t *testing.T) {
 	}
 
 	// entire enable: backs up A, installs our hook with chain
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1773,9 +2107,16 @@ func TestRemoveGitHook_DoesNotOverwriteReplacedHook(t *testing.T) {
 	}
 
 	// entire disable: should NOT overwrite hook B with backup A
-	_, err = RemoveGitHook(context.Background())
+	stderr := captureStderrWriter(t)
+	res, err := RemoveGitHookDetailed(context.Background())
 	if err != nil {
-		t.Fatalf("RemoveGitHook(context.Background()) error = %v", err)
+		t.Fatalf("RemoveGitHookDetailed() error = %v", err)
+	}
+	if len(res.Restored) != 0 {
+		t.Errorf("Restored = %v, want none: hook B blocks the restore", res.Restored)
+	}
+	if want := "prepare-commit-msg was modified since install; backup prepare-commit-msg" + backupSuffix + " left in place"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
 	}
 
 	// Hook B should still be in place
@@ -1802,7 +2143,7 @@ func TestRemoveGitHook_PermissionDenied(t *testing.T) {
 	tmpDir, _ := initHooksTestRepo(t)
 
 	// Install hooks first
-	_, err := InstallGitHook(context.Background(), true, false, false)
+	_, err := InstallGitHook(context.Background(), true, false)
 	if err != nil {
 		t.Fatalf("InstallGitHook() error = %v", err)
 	}
@@ -1880,4 +2221,361 @@ func TestResolveHookExePath(t *testing.T) {
 			t.Errorf("error should mention symlink resolution, got: %v", err)
 		}
 	})
+}
+
+// A symlinked hook belongs to the user or another tool — Entire never installs
+// one — so it is treated as a foreign hook: backed up and chained to, not read
+// through and not overwritten in place. The link itself becomes the backup, so
+// whatever it pointed at is untouched and still runs.
+func TestInstallGitHook_SymlinkedHookIsBackedUpNotFollowed(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+	require.NoError(t, os.MkdirAll(hooksDir, 0o750))
+
+	targetDir := t.TempDir()
+	target := filepath.Join(targetDir, "shared-pre-push")
+	const targetContent = "#!/bin/sh\necho shared\n"
+	require.NoError(t, os.WriteFile(target, []byte(targetContent), 0o700))
+
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	if err := os.Symlink(target, hookPath); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.NoError(t, err)
+
+	after, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, targetContent, string(after), "the link's target must not be written through")
+
+	backupInfo, err := os.Lstat(hookPath + backupSuffix)
+	require.NoError(t, err, "the link must be preserved as the backup")
+	assert.NotZero(t, backupInfo.Mode()&os.ModeSymlink, "the backup should still be the link itself")
+
+	installed, err := os.Lstat(hookPath)
+	require.NoError(t, err)
+	assert.Zero(t, installed.Mode()&os.ModeSymlink, "the installed hook must be a real file")
+
+	content, err := os.ReadFile(hookPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), entireHookMarker)
+	assert.Contains(t, string(content), "pre-push"+backupSuffix, "the chain call should invoke the preserved link")
+}
+
+// The hooks directory is git's answer to core.hooksPath, and Entire will not
+// write its hooks through a link to somewhere it cannot verify. The error has to
+// name the setting, because nothing else in the message would tell the user
+// where the path came from.
+func TestInstallGitHook_SymlinkedHooksDirIsRefused(t *testing.T) {
+	tmpDir, _ := initHooksTestRepo(t)
+
+	realHooks := filepath.Join(tmpDir, "real-hooks")
+	require.NoError(t, os.MkdirAll(realHooks, 0o750))
+	link := filepath.Join(tmpDir, "linked-hooks")
+	if err := os.Symlink(realHooks, link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	testutil.RunGit(t, tmpDir, "config", "core.hooksPath", link)
+	ClearHooksDirCache()
+	t.Cleanup(ClearHooksDirCache)
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.Error(t, err)
+	require.ErrorIs(t, err, osroot.ErrSymlinkedPath)
+	assert.Contains(t, err.Error(), "core.hooksPath", "the remedy must name the setting that produced the path")
+
+	entries, readErr := os.ReadDir(realHooks)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "nothing should have been written through the link")
+}
+
+// Absent rather than Current: a symlinked hook is not one we wrote, so reporting
+// it as installed would leave it in place forever. Absent is what sends
+// EnsureSetup to InstallGitHook, which backs it up and chains to it.
+func TestCheckGitHookState_SymlinkedHookIsNotOurs(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.NoError(t, err)
+	require.Equal(t, GitHooksCurrent, CheckGitHookState(context.Background()))
+
+	hookPath := filepath.Join(hooksDir, "post-commit")
+	ours, err := os.ReadFile(hookPath)
+	require.NoError(t, err)
+	elsewhere := filepath.Join(t.TempDir(), "post-commit")
+	require.NoError(t, os.WriteFile(elsewhere, ours, 0o700))
+	require.NoError(t, os.Remove(hookPath))
+	if err := os.Symlink(elsewhere, hookPath); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	assert.Equal(t, GitHooksAbsent, CheckGitHookState(context.Background()),
+		"a link to a file carrying our marker is still not a hook we installed")
+}
+
+// Removal must not follow a link either: the hook at that path is not ours, so
+// it stays, and it blocks a backup from being restored over it.
+func TestRemoveGitHook_LeavesSymlinkedForeignHook(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.NoError(t, err)
+
+	hookPath := filepath.Join(hooksDir, "post-commit")
+	require.NoError(t, os.Remove(hookPath))
+	elsewhere := filepath.Join(t.TempDir(), "post-commit")
+	require.NoError(t, os.WriteFile(elsewhere, []byte("#!/bin/sh\n"), 0o700))
+	if err := os.Symlink(elsewhere, hookPath); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	_, err = RemoveGitHook(context.Background())
+	require.NoError(t, err)
+
+	info, err := os.Lstat(hookPath)
+	require.NoError(t, err, "a foreign hook must survive removal")
+	assert.NotZero(t, info.Mode()&os.ModeSymlink)
+}
+
+// The refusal is install-only. It used to be shared with removal and detection,
+// which left a repo with a symlinked hooks directory unable to uninstall (there
+// is no other uninstall path) and failing EnsureSetup on every agent turn,
+// because detection reported the hooks absent and sent it back to the install
+// that had just refused.
+func TestRemoveGitHook_FinishesThroughASymlinkedHooksDir(t *testing.T) {
+	repoDir, _ := initHooksTestRepo(t)
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.NoError(t, err)
+	require.Equal(t, GitHooksCurrent, CheckGitHookState(context.Background()))
+
+	realHooks := filepath.Join(repoDir, ".git", "hooks")
+	link := filepath.Join(repoDir, "linked-hooks")
+	if err := os.Symlink(realHooks, link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	testutil.RunGit(t, repoDir, "config", "--local", "core.hooksPath", link)
+	ClearHooksDirCache()
+
+	assert.Equal(t, GitHooksCurrent, CheckGitHookState(context.Background()),
+		"detection must see through the link, or EnsureSetup reinstalls into the refusal on every turn")
+
+	removed, err := RemoveGitHook(context.Background())
+	require.NoError(t, err, "uninstall must be able to finish; there is no other way out")
+	assert.Positive(t, removed)
+	for _, hook := range ManagedGitHookNames() {
+		assert.NoFileExists(t, filepath.Join(realHooks, hook))
+	}
+}
+
+// A hook Entire cannot read is a hook Entire must not replace. The write is an
+// atomic rename, which needs no permission on the target at all, so classifying
+// an unreadable hook as "not foreign" destroyed it with no backup and no
+// warning. The in-place write this replaced failed loudly with EACCES.
+func TestInstallGitHook_RefusesToReplaceAnUnreadableHook(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permission bits this test removes")
+	}
+	if runtime.GOOS == goosWindows {
+		t.Skip("unix permission bits")
+	}
+	_, hooksDir := initHooksTestRepo(t)
+
+	const precious = "#!/bin/sh\n# someone else's pre-push\n"
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o750))
+	require.NoError(t, os.WriteFile(hookPath, []byte(precious), 0o700))
+	require.NoError(t, os.Chmod(hookPath, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(hookPath, 0o700) }) //nolint:errcheck // best-effort restore for t.TempDir cleanup
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pre-push")
+	assert.Contains(t, err.Error(), "cannot read", "the message must name the condition, not just fail")
+
+	require.NoError(t, os.Chmod(hookPath, 0o400))
+	got, readErr := os.ReadFile(hookPath)
+	require.NoError(t, readErr)
+	assert.Equal(t, precious, string(got), "the hook must survive untouched")
+	assert.NoFileExists(t, hookPath+GitHookBackupSuffix, "and no backup should have been invented for it")
+}
+
+// The same hole on the removal side: an unreadable hook classified as absent let
+// the .pre-entire backup be renamed over it.
+func TestRemoveGitHook_LeavesAnUnreadableHookAndItsBackup(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permission bits this test removes")
+	}
+	if runtime.GOOS == goosWindows {
+		t.Skip("unix permission bits")
+	}
+	_, hooksDir := initHooksTestRepo(t)
+
+	const precious = "#!/bin/sh\n# someone else's pre-push\n"
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o750))
+	require.NoError(t, os.WriteFile(hookPath, []byte(precious), 0o700))
+
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.NoError(t, err)
+	require.FileExists(t, hookPath+GitHookBackupSuffix)
+
+	require.NoError(t, os.Chmod(hookPath, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(hookPath, 0o700) }) //nolint:errcheck // best-effort restore for t.TempDir cleanup
+
+	_, err = RemoveGitHook(context.Background())
+	require.NoError(t, err, "uninstall stays best-effort: an unreadable hook is a warning, not a failure")
+
+	require.NoError(t, os.Chmod(hookPath, 0o400))
+	got, readErr := os.ReadFile(hookPath)
+	require.NoError(t, readErr)
+	assert.NotEqual(t, precious, string(got),
+		"sanity: the file at the hook path is the one install wrote, not the backup")
+	assert.FileExists(t, hookPath+GitHookBackupSuffix,
+		"the backup must not have been renamed over a file we could not classify")
+}
+
+// A remedy the user pastes must be a command that works. os.Readlink returns the
+// link's raw contents, so a relative link produced a path git resolves from
+// somewhere else, and an unreadable one produced the literal
+// `git config core.hooksPath its target`.
+func TestSymlinkedHooksDirError_RemedyIsPasteable(t *testing.T) {
+	t.Parallel()
+
+	// symlinkedHooksDirError resolves its target, so the expectation has to be
+	// composed from the resolved temp dir (/private/var/... on macOS).
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	realHooks := filepath.Join(dir, "real-hooks")
+	require.NoError(t, os.MkdirAll(realHooks, 0o750))
+	link := filepath.Join(dir, "hooks")
+	if err := os.Symlink("real-hooks", link); err != nil { // deliberately relative
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	msg := symlinkedHooksDirError(link, osroot.ErrSymlinkedPath).Error()
+	assert.Contains(t, msg, "git config core.hooksPath "+realHooks,
+		"the remedy must name the resolved absolute target, not the link's raw contents")
+	assert.NotContains(t, msg, "core.hooksPath real-hooks",
+		"a relative target would be resolved by git from a different directory")
+
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "nowhere"), dangling); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	msg = symlinkedHooksDirError(dangling, osroot.ErrSymlinkedPath).Error()
+	assert.NotContains(t, msg, "its target", "never emit a command containing a placeholder")
+	assert.Contains(t, msg, "git config --show-origin --get-all core.hooksPath",
+		"with no target to name, point at the command that finds where the path came from")
+}
+
+// The remedy is a command the user pastes, so it has to survive being pasted.
+// A hooks directory containing a space is ordinary, and unquoted it produced
+// `git config core.hooksPath /tmp/my hooks dir`, which git rejects with
+// "error: no action specified" because it sees four arguments.
+func TestHooksPathCommand_QuotesWhatAShellWouldSplit(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == goosWindows {
+		assert.Equal(t, `git config core.hooksPath "C:\Users\First Last\hooks"`,
+			HooksPathCommand(`C:\Users\First Last\hooks`))
+		return
+	}
+
+	// The clean common case stays unquoted and readable.
+	assert.Equal(t, "git config core.hooksPath /home/u/.git-hooks",
+		HooksPathCommand("/home/u/.git-hooks"))
+
+	for _, tc := range []struct{ in, want string }{
+		{"/tmp/my hooks dir", `git config core.hooksPath '/tmp/my hooks dir'`},
+		{"/tmp/a;rm -rf b", `git config core.hooksPath '/tmp/a;rm -rf b'`},
+		{"/tmp/$(id)", `git config core.hooksPath '/tmp/$(id)'`},
+		{"/tmp/it's", `git config core.hooksPath '/tmp/it'\''s'`},
+		{`/tmp/a\b`, `git config core.hooksPath '/tmp/a\b'`},
+	} {
+		assert.Equal(t, tc.want, HooksPathCommand(tc.in), "input %q", tc.in)
+	}
+}
+
+// And the error that carries it uses the same rendering, so the two places the
+// remedy is printed cannot disagree.
+func TestSymlinkedHooksDirError_UsesTheQuotedCommand(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == goosWindows {
+		t.Skip("POSIX quoting")
+	}
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	realHooks := filepath.Join(dir, "real hooks")
+	require.NoError(t, os.MkdirAll(realHooks, 0o750))
+	link := filepath.Join(dir, "hooks")
+	if err := os.Symlink(realHooks, link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	msg := symlinkedHooksDirError(link, osroot.ErrSymlinkedPath).Error()
+	assert.Contains(t, msg, HooksPathCommand(realHooks))
+	assert.NotContains(t, msg, "core.hooksPath "+realHooks,
+		"the bare unquoted path would be split by the shell the user pastes into")
+}
+
+// The reinstall an agent turn (EnsureSetup) or doctor --force runs replaces only
+// the hooks that need it. Every other Entire hook carries the marker, so it
+// would be overwritten without a backup, and its difference from the generated
+// text may be the user's own lines. `entire enable` still rewrites them all.
+func TestReinstallGitHooks_OnlyReplacesHooksThatNeedIt(t *testing.T) {
+	_, hooksDir := initHooksTestRepo(t)
+	_, err := InstallGitHook(context.Background(), true, false)
+	require.NoError(t, err)
+	specs := buildHookSpecs(bareEntireHookCmd)
+	read := func(name string) string {
+		t.Helper()
+		data, readErr := os.ReadFile(filepath.Join(hooksDir, name))
+		require.NoError(t, readErr)
+		return string(data)
+	}
+
+	editedPostCommit := findHookSpec(t, specs, "post-commit").content + "echo my own step\n"
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "post-commit"), []byte(editedPostCommit), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, prePushHook), []byte(oldPrePushHeader+oldPrePushBareLine), 0o755))
+	require.NoError(t, os.Remove(filepath.Join(hooksDir, "commit-msg")))
+
+	_, err = ReinstallGitHooks(context.Background())
+	require.NoError(t, err)
+
+	require.Equal(t, findHookSpec(t, specs, prePushHook).content, read(prePushHook), "the old pre-push hook is upgraded")
+	require.Equal(t, findHookSpec(t, specs, "commit-msg").content, read("commit-msg"), "a missing hook is installed")
+	require.Equal(t, editedPostCommit, read("post-commit"), "an edited Entire hook keeps the user's lines")
+}
+
+// A commit hook asks git for its git dir once; outside a hook every call asks.
+func TestGetGitDir_HookAsksOnce(t *testing.T) {
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	ctx := withGitDir(context.Background())
+	first, err := GetGitDir(ctx)
+	require.NoError(t, err)
+
+	t.Chdir(t.TempDir())
+	_, err = GetGitDir(context.Background())
+	require.Error(t, err, "precondition: outside a hook git is asked again")
+	got, err := GetGitDir(ctx)
+	require.NoError(t, err, "the hook keeps its first answer")
+	assert.Equal(t, first, got)
+}
+
+// A failed git dir read is not cached: a later call in the same hook asks again.
+func TestGetGitDir_HookRetriesAFailedRead(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx := withGitDir(context.Background())
+	_, err := GetGitDir(ctx)
+	require.Error(t, err, "precondition: not a repository")
+
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	_, err = GetGitDir(ctx)
+	assert.NoError(t, err, "the failure must not be cached")
 }

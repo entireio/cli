@@ -10,7 +10,10 @@ import (
 )
 
 var regexMap = map[string]ogenregex.Regexp{
-	"^[0-9A-HJKMNP-TV-Z]{26}$": ogenregex.MustCompile("^[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^$|^[0-9A-HJKMNP-TV-Z]{26}$": ogenregex.MustCompile("^$|^[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^$|^[A-Za-z0-9_-]{20,512}$":  ogenregex.MustCompile("^$|^[A-Za-z0-9_-]{20,512}$"),
+	"^$|^[A-Za-z0-9_-]{60,512}$":  ogenregex.MustCompile("^$|^[A-Za-z0-9_-]{60,512}$"),
+	"^[0-9A-HJKMNP-TV-Z]{26}$":    ogenregex.MustCompile("^[0-9A-HJKMNP-TV-Z]{26}$"),
 }
 
 type (

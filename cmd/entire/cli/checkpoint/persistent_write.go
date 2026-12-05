@@ -13,12 +13,14 @@ func (s *GitStore) Write(ctx context.Context, req WriteRequest) error {
 	switch r := req.(type) {
 	case Session:
 		return s.writeSession(ctx, WriteOptions(r))
+	case ReservedSession:
+		return s.writeSession(ctx, WriteOptions(r))
 	case SessionTranscript:
 		return s.backfillTranscript(ctx, UpdateOptions(r))
 	case SessionSummary:
 		return s.backfillSummary(ctx, r.CheckpointID, r.Summary)
-	case CheckpointAttribution:
-		return s.backfillAttribution(ctx, r.CheckpointID, r.Attribution)
+	case Tasks:
+		return s.backfillTasks(ctx, r)
 	default:
 		return fmt.Errorf("checkpoint: unsupported write request %T", req)
 	}

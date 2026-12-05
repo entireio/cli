@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/huh/v2"
-
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -21,6 +19,19 @@ const (
 	checkpointBackendBranchAlias = "branch"
 	checkpointBackendRefsAlias   = "refs"
 )
+
+// checkpointBackendFlagUsage is the shared --checkpoint-backend help text. Both
+// `enable` and `configure` register the flag, so it lives here rather than being
+// spelled twice: the two commands drifting would advertise two different stories
+// about which backend a repo gets.
+//
+// It names refs as the default rather than merely "recommended", because that is
+// what a first-time `entire enable` writes, with no prompt (see
+// resolveFirstRunCheckpointBackend). branch is labelled legacy: it is an explicit
+// escape hatch for interoperating with older clients, not a co-equal choice.
+const checkpointBackendFlagUsage = "Checkpoint storage backend: " +
+	checkpointBackendRefsAlias + " (default; one git ref per checkpoint) or " +
+	checkpointBackendBranchAlias + " (legacy shared entire/checkpoints/v1 branch)"
 
 // resolveCheckpointBackendType maps a user-facing backend name to the canonical
 // settings backend type and validates it may serve as the primary. It accepts
@@ -39,6 +50,24 @@ func resolveCheckpointBackendType(name string) (string, error) {
 		return "", fmt.Errorf("invalid --%s: %w", flagCheckpointBackend, err)
 	}
 	return typ, nil
+}
+
+// primaryBackendIsRefsAfter reports whether the primary checkpoint backend is
+// git-refs once this configure run applies flagValue, its --checkpoint-backend
+// (empty when not given).
+func primaryBackendIsRefsAfter(ctx context.Context, flagValue string) (bool, error) {
+	if flagValue != "" {
+		typ, err := resolveCheckpointBackendType(flagValue)
+		if err != nil {
+			return false, err
+		}
+		return typ == checkpoint.BackendTypeGitRefs, nil
+	}
+	cfg, err := settings.LoadCheckpointsConfig(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read checkpoint backend: %w", err)
+	}
+	return checkpoint.PrimaryIsRefs(cfg), nil
 }
 
 // applyCheckpointBackend sets the primary checkpoint backend on settings,
@@ -74,46 +103,6 @@ func applyCheckpointBackendFlag(s *EntireSettings, backend string) error {
 	}
 	applyCheckpointBackend(s, typ)
 	return nil
-}
-
-// checkpointBackendChoices returns the storage picker's options — git-refs
-// first, labeled recommended — and the recommended value the caller
-// pre-selects.
-// Split from promptCheckpointBackend so the ordering/labeling contract is
-// unit-testable without a TTY.
-func checkpointBackendChoices() (opts []huh.Option[string], recommended string) {
-	return []huh.Option[string]{
-		huh.NewOption("Refs — one git ref per checkpoint (recommended)", checkpoint.BackendTypeGitRefs),
-		huh.NewOption("Branch — one shared branch, entire/checkpoints/v1", checkpoint.BackendTypeGitBranch),
-	}, checkpoint.BackendTypeGitRefs
-}
-
-// promptCheckpointBackend asks the user to choose a checkpoint storage backend
-// during first-time interactive setup, with the git-refs backend pre-selected
-// as the recommendation — most users should just press Enter. It returns the
-// chosen canonical backend type; cancellation (Ctrl+C or a cancelled ctx)
-// prints a cancellation note and returns "" (a soft skip, nil error, like
-// other setup prompts) so the caller falls through to the recommended
-// default. Callers must gate this on
-// an interactive terminal (and skip it when ENTIRE_CHECKPOINTS_PRIMARY is
-// active — the env fully replaces settings, so an answer could not take
-// effect and would only write diverging config).
-func promptCheckpointBackend(ctx context.Context, w io.Writer) (string, error) {
-	opts, recommended := checkpointBackendChoices()
-	choice := recommended
-	form := NewAccessibleForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Checkpoint storage").
-				Description("How Entire stores committed session checkpoints in your repo.").
-				Options(opts...).
-				Value(&choice),
-		),
-	)
-	if err := form.RunWithContext(ctx); err != nil {
-		return "", handleFormCancellation(w, "Checkpoint storage selection", err)
-	}
-	return choice, nil
 }
 
 // updateCheckpointBackend persists opts.CheckpointBackend to the target settings

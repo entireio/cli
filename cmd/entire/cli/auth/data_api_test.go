@@ -6,13 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/entireio/auth-go/sts"
 
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
 	"github.com/entireio/cli/internal/entireclient/contexts"
@@ -70,32 +67,19 @@ func TestResolveDataAPIToken_SurfacesSelectionError(t *testing.T) {
 	}
 }
 
-// The success path: discovery picks a context, and the provider exchanges that
-// context's login JWT at its core for an audience equal to the data host
-// origin (the aud the API requires), returning the exchanged token. The
-// audience is derived from the resource origin by the token manager, not read
-// from discovery.
-func TestResolveDataAPIToken_ExchangesForDataHostOrigin(t *testing.T) {
+// The success path: discovery picks a context and its refreshed login JWT is
+// the bearer — no RFC 8693 exchange. The core would be asked to exchange if we
+// still did; make any request to it fail the test.
+func TestResolveDataAPIToken_ReturnsLoginJWTWithoutExchange(t *testing.T) {
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	const dataOrigin = "https://data.example"
-	const wantAudience = "https://data.example"
-
-	var gotAudience, gotResource, gotGrant string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm() //nolint:errcheck // test handler
-		gotGrant = r.FormValue("grant_type")
-		gotAudience = r.FormValue("audience")
-		gotResource = r.FormValue("resource")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"access_token":"exchanged-token","token_type":"Bearer","expires_in":3600}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected core request %s %s: the login JWT is the bearer, nothing to exchange", r.Method, r.URL.Path)
 	}))
 	defer srv.Close()
 
-	// Seed a fresh login JWT for a context whose core is the STS server, so the
-	// provider needs no refresh and goes straight to the exchange.
 	svc := tokenstore.CoreKeyringService(srv.URL)
 	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"me","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
@@ -107,22 +91,12 @@ func TestResolveDataAPIToken_ExchangesForDataHostOrigin(t *testing.T) {
 		return ctxObj, nil
 	})
 
-	// allowInsecure flows from the loopback http core (srv.URL) automatically.
-	token, err := ResolveDataAPIToken(context.Background(), dataOrigin)
+	token, err := ResolveDataAPIToken(context.Background(), "https://data.example")
 	if err != nil {
 		t.Fatalf("ResolveDataAPIToken: %v", err)
 	}
-	if token != "exchanged-token" {
-		t.Fatalf("token = %q, want the exchanged token", token)
-	}
-	if gotGrant != sts.GrantTypeTokenExchange {
-		t.Fatalf("grant_type = %q, want token-exchange", gotGrant)
-	}
-	if gotAudience != wantAudience {
-		t.Fatalf("audience = %q, want the data host origin %q (derived from the resource)", gotAudience, wantAudience)
-	}
-	if want := mustOrigin(t, dataOrigin); gotResource != want {
-		t.Fatalf("resource = %q, want the data origin %q", gotResource, want)
+	if token != jwt {
+		t.Fatal("token must be the stored login JWT, verbatim")
 	}
 }
 
@@ -131,12 +105,8 @@ func TestResolveDataAPIToken_UsesPlainHTTPDiscoveryForLoopbackDataOrigin(t *test
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	var gotAudience string
-	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm() //nolint:errcheck // test handler
-		gotAudience = r.FormValue("audience")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"access_token":"loopback-exchanged-token","token_type":"Bearer","expires_in":3600}`)
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected core request %s %s", r.Method, r.URL.Path)
 	}))
 	defer coreSrv.Close()
 
@@ -175,48 +145,286 @@ func TestResolveDataAPIToken_UsesPlainHTTPDiscoveryForLoopbackDataOrigin(t *test
 	if err != nil {
 		t.Fatalf("ResolveDataAPIToken: %v", err)
 	}
-	if token != "loopback-exchanged-token" {
-		t.Fatalf("token = %q, want the exchanged loopback token", token)
-	}
-	if gotAudience != mustOrigin(t, dataSrv.URL) {
-		t.Fatalf("audience = %q, want loopback data origin %q", gotAudience, mustOrigin(t, dataSrv.URL))
+	if token != jwt {
+		t.Fatal("token must be the stored login JWT, verbatim")
 	}
 }
 
-func TestNewRefreshingResourceProvider_Validation(t *testing.T) {
-	t.Parallel()
-	if _, err := NewRefreshingResourceProvider(nil, "https://data.example", nil, false); err == nil {
-		t.Fatal("want error for nil context")
-	}
-	if _, err := NewRefreshingResourceProvider(&contexts.Context{Name: "x", CoreURL: "https://core.example"}, "https://data.example", nil, false); err == nil {
-		t.Fatal("want error for a context with no keychain slot")
-	}
-}
-
-// When the selected context has no stored token, the provider's error must
-// still unwrap to ErrNotLoggedIn so callers (NewAuthenticatedAPIClient, search,
-// dispatch) that branch on errors.Is render their login guidance — the
-// regression the PR review flagged on the discovery path.
-func TestNewRefreshingResourceProvider_NotLoggedInPreservesSentinel(t *testing.T) {
+// A context that exists and has a keychain slot but no stored token must
+// surface an error unwrapping to ErrNotLoggedIn, so every ResolveDataAPIToken
+// caller (activity, search, recap, dispatch) renders its `entire login`
+// guidance instead of a raw failure. Re-pins the coverage that lived on the
+// deleted exchange provider.
+func TestResolveDataAPIToken_NotLoggedInPreservesSentinel(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	c := &contexts.Context{Name: "me@core", CoreURL: "https://core.example", Handle: "me", KeychainService: "kc:me"}
-	provider, err := NewRefreshingResourceProvider(c, "https://data.example", nil, false)
-	if err != nil {
-		t.Fatalf("NewRefreshingResourceProvider: %v", err)
-	}
-	_, err = provider(context.Background())
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: "https://core.example", Handle: "me", KeychainService: "kc:me"}
+	stubResolveContextForAPI(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
+		return ctxObj, nil
+	})
+
+	_, err := ResolveDataAPIToken(context.Background(), "https://data.example")
 	if !errors.Is(err, ErrNotLoggedIn) {
-		t.Fatalf("provider error must unwrap to ErrNotLoggedIn, got %v", err)
+		t.Fatalf("error must unwrap to ErrNotLoggedIn, got %v", err)
 	}
 }
 
-func mustOrigin(t *testing.T, raw string) string {
-	t.Helper()
-	u, err := url.Parse(raw)
+// The default path: no ENTIRE_API_BASE_URL, so the selected login decides both
+// host and bearer. A staging login talks to partial.to, never to entire.io.
+func TestResolveDataAPI_FollowsSelectedLogin(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	_, stagingJWT := seedProdAndStagingContexts(t, configDir, stagingFixture.name)
+
+	got, err := ResolveDataAPI(context.Background())
 	if err != nil {
-		t.Fatalf("parse %q: %v", raw, err)
+		t.Fatalf("ResolveDataAPI: %v", err)
 	}
-	return u.Scheme + "://" + u.Host
+	if got.BaseURL != "https://partial.to" {
+		t.Fatalf("BaseURL = %q, want https://partial.to", got.BaseURL)
+	}
+	if got.Token != stagingJWT {
+		t.Fatal("token must be the staging login JWT, verbatim")
+	}
+}
+
+// A local-dev login server is not the web app (that runs on its own port), so
+// a loopback login has no site to derive; the error names the override.
+func TestResolveDataAPI_LoopbackLoginNamesOverride(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	writeActiveContext(t, configDir, "dev", "http://localhost:8787", "me", "kc:dev")
+
+	_, err := ResolveDataAPI(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "ENTIRE_API_BASE_URL") {
+		t.Fatalf("err = %v, want it to name ENTIRE_API_BASE_URL", err)
+	}
+}
+
+// ENTIRE_TOKEN outranks every saved login, as it does for the control plane:
+// the token is the bearer verbatim and its aud's site is the host. Nothing is
+// announced — no saved login is acting.
+func TestResolveDataAPI_FollowsEnvToken(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	seedProdAndStagingContexts(t, configDir, prodFixture.name)
+	envJWT := makeJWT(t, fmt.Sprintf(`{"aud":%q,"exp":%d}`, stagingCoreURL, time.Now().Add(time.Hour).Unix()))
+	t.Setenv(EnvTokenVar, envJWT)
+	var notice strings.Builder
+	CaptureContextNoticeForTest(t, &notice)
+
+	got, err := ResolveDataAPI(context.Background())
+	if err != nil {
+		t.Fatalf("ResolveDataAPI: %v", err)
+	}
+	if got.BaseURL != "https://partial.to" || got.Token != envJWT {
+		t.Fatalf("got %+v, want the env token verbatim against https://partial.to", got)
+	}
+	if notice.Len() != 0 {
+		t.Fatalf("notice = %q, want none under ENTIRE_TOKEN", notice.String())
+	}
+}
+
+// Under an override the env token is still sent verbatim to the named host;
+// discovery is for picking a saved login, and there is none to pick.
+func TestResolveDataAPI_EnvTokenUnderOverrideSkipsDiscovery(t *testing.T) {
+	isolateCellClientEnv(t, "https://data.example")
+	envJWT := makeJWT(t, fmt.Sprintf(`{"aud":%q,"exp":%d}`, prodCoreURL, time.Now().Add(time.Hour).Unix()))
+	t.Setenv(EnvTokenVar, envJWT)
+	stubResolveContextForAPI(t, func(_ context.Context, _, _, host string, _ *http.Client, _ clusterdiscovery.DebugFunc) (*contexts.Context, error) {
+		t.Errorf("discovery against %q must not run under ENTIRE_TOKEN", host)
+		return nil, errors.New("unexpected discovery")
+	})
+
+	got, err := ResolveDataAPI(context.Background())
+	if err != nil {
+		t.Fatalf("ResolveDataAPI: %v", err)
+	}
+	if got.BaseURL != "https://data.example" || got.Token != envJWT {
+		t.Fatalf("got %+v, want the env token verbatim against the override", got)
+	}
+}
+
+// A blank ENTIRE_TOKEN is a misconfigured runner, not a request to use the
+// saved login: fail closed, as coreapi.New does.
+func TestResolveDataAPI_BlankEnvTokenFailsClosed(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	seedProdAndStagingContexts(t, configDir, prodFixture.name)
+	t.Setenv(EnvTokenVar, "")
+
+	_, err := ResolveDataAPI(context.Background())
+	if err == nil || !strings.Contains(err.Error(), EnvTokenVar) {
+		t.Fatalf("err = %v, want a fail-closed error naming %s", err, EnvTokenVar)
+	}
+}
+
+// A login server outside entire.io / partial.to / loopback has no known site;
+// the error names the override that would supply one.
+func TestResolveDataAPI_UnknownLoginServerNamesOverride(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	writeActiveContext(t, configDir, "acme", "https://auth.acme.com", "me", "kc:acme")
+
+	_, err := ResolveDataAPI(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "ENTIRE_API_BASE_URL") {
+		t.Fatalf("err = %v, want it to name ENTIRE_API_BASE_URL", err)
+	}
+}
+
+func TestResolveDataAPI_NoLoginIsNotLoggedIn(t *testing.T) {
+	isolateCellClientEnv(t, "")
+
+	_, err := ResolveDataAPI(context.Background())
+	if !errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("error must unwrap to ErrNotLoggedIn, got %v", err)
+	}
+	if _, err := DataBaseURL(); !errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("DataBaseURL error must unwrap to ErrNotLoggedIn, got %v", err)
+	}
+}
+
+// ENTIRE_API_BASE_URL keeps host discovery: the named host says which saved
+// login it trusts.
+func TestResolveDataAPI_OverrideDiscoversAgainstHost(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "https://data.example")
+	prodJWT, _ := seedProdAndStagingContexts(t, configDir, stagingFixture.name)
+	stubResolveContextForAPI(t, func(_ context.Context, _, _, host string, _ *http.Client, _ clusterdiscovery.DebugFunc) (*contexts.Context, error) {
+		if host != "data.example" {
+			return nil, fmt.Errorf("host = %q, want data.example", host)
+		}
+		return &contexts.Context{Name: prodFixture.name, CoreURL: prodCoreURL, Handle: "me", KeychainService: tokenstore.CoreKeyringService(prodCoreURL)}, nil
+	})
+
+	got, err := ResolveDataAPI(context.Background())
+	if err != nil {
+		t.Fatalf("ResolveDataAPI: %v", err)
+	}
+	if got.BaseURL != "https://data.example" || got.Token != prodJWT {
+		t.Fatalf("got %+v, want the override host with the login it trusts", got)
+	}
+}
+
+// With several logins saved the acting one is named once, on stderr; with one
+// there is nothing to say.
+func TestResolveDataAPI_AnnouncesContextAmongSeveral(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	seedProdAndStagingContexts(t, configDir, stagingFixture.name)
+	var notice strings.Builder
+	CaptureContextNoticeForTest(t, &notice)
+
+	for range 2 {
+		if _, err := ResolveDataAPI(context.Background()); err != nil {
+			t.Fatalf("ResolveDataAPI: %v", err)
+		}
+	}
+	if got := notice.String(); got != "Using context 'me@partial'.\n" {
+		t.Fatalf("notice = %q, want one 'Using context' line", got)
+	}
+}
+
+// A login picked by host discovery is announced like a selected one.
+func TestResolveDataAPI_OverrideAnnouncesContext(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "https://data.example")
+	seedProdAndStagingContexts(t, configDir, stagingFixture.name)
+	stubResolveContextForAPI(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
+		return &contexts.Context{Name: prodFixture.name, CoreURL: prodCoreURL, Handle: "me", KeychainService: tokenstore.CoreKeyringService(prodCoreURL)}, nil
+	})
+	var notice strings.Builder
+	CaptureContextNoticeForTest(t, &notice)
+
+	if _, err := ResolveDataAPI(context.Background()); err != nil {
+		t.Fatalf("ResolveDataAPI: %v", err)
+	}
+	if got := notice.String(); got != "Using context 'me@entire'.\n" {
+		t.Fatalf("notice = %q, want the discovered login named", got)
+	}
+}
+
+// ENTIRE_TOKEN runs still get a site for printed links: the token's core.
+func TestDataBaseURL_FollowsEnvToken(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("ENTIRE_API_BASE_URL", "")
+	t.Setenv(EnvTokenVar, makeJWT(t, fmt.Sprintf(`{"aud":%q,"exp":%d}`, stagingCoreURL, time.Now().Add(time.Hour).Unix())))
+
+	got, err := DataBaseURL()
+	if err != nil {
+		t.Fatalf("DataBaseURL: %v", err)
+	}
+	if got != "https://partial.to" {
+		t.Fatalf("DataBaseURL = %q, want https://partial.to", got)
+	}
+}
+
+// Browser links go to the web app's origin, which is entire.com for an
+// entire.io API; API calls keep using DataBaseURL.
+func TestWebBaseURL(t *testing.T) {
+	cases := []struct {
+		name    string
+		apiBase string
+		webBase string
+		want    string
+	}{
+		{name: "entire.io apex", apiBase: "https://entire.io", want: "https://entire.com"},
+		{name: "entire.io cell", apiBase: "https://aws-us-east-2.api.entire.io", want: "https://entire.com"},
+		{name: "staging", apiBase: "https://partial.to", want: "https://partial.to"},
+		{name: "custom host used as-is", apiBase: "https://entire.example.com/", want: "https://entire.example.com"},
+		{name: "override wins", apiBase: "https://entire.io", webBase: "http://localhost:5173/", want: "http://localhost:5173"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("ENTIRE_API_BASE_URL", c.apiBase)
+			t.Setenv("ENTIRE_WEB_BASE_URL", c.webBase)
+			got, err := WebBaseURL()
+			if err != nil {
+				t.Fatalf("WebBaseURL: %v", err)
+			}
+			if got != c.want {
+				t.Fatalf("WebBaseURL = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestResolveDataAPI_SingleLoginIsSilent(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	svc := tokenstore.CoreKeyringService(prodCoreURL)
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"me","exp":%d}`, prodCoreURL, time.Now().Add(2*time.Hour).Unix()))
+	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
+		t.Fatalf("seed token: %v", err)
+	}
+	writeActiveContext(t, configDir, "me@entire", prodCoreURL, "me", svc)
+	var notice strings.Builder
+	CaptureContextNoticeForTest(t, &notice)
+
+	if _, err := ResolveDataAPI(context.Background()); err != nil {
+		t.Fatalf("ResolveDataAPI: %v", err)
+	}
+	if notice.Len() != 0 {
+		t.Fatalf("notice = %q, want none with a single login", notice.String())
+	}
+}
+
+// The plain-HTTP discovery client is reused for the cluster listing at the
+// discovered core, which carries the login JWT. Only the data origin may be
+// downgraded; every other host keeps the scheme the caller asked for.
+func TestDataAPIHTTPDiscoveryTransport_RewritesOnlyDataOrigin(t *testing.T) {
+	t.Parallel()
+	var schemes []string
+	tr := dataAPIHTTPDiscoveryTransport{host: "127.0.0.1:8080", base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		schemes = append(schemes, req.URL.Scheme+"://"+req.URL.Host)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+	})}
+	for _, target := range []string{"https://127.0.0.1:8080/.well-known/entire-api.json", "https://us.console.entire.io/api/v1/clusters"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	want := []string{"http://127.0.0.1:8080", "https://us.console.entire.io"}
+	if strings.Join(schemes, " ") != strings.Join(want, " ") {
+		t.Fatalf("dialed %v, want %v", schemes, want)
+	}
 }

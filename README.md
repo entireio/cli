@@ -1,653 +1,200 @@
+<img src=".github/assets/gh-repo-cover.png" alt="Entire CLI" width="100%">
+
 # Entire CLI
 
-Entire hooks into your Git workflow to capture AI agent sessions as you work. Sessions are indexed alongside commits, creating a searchable record of how code was written in your repo.
+[Entire](https://entire.com) is a Git forge built for agent–human collaboration. This CLI is how you and your agents use Entire from the terminal — anything you do on entire.com, you can do here:
 
-With Entire, you can:
+- **Distributed Git hosting** — host repositories on Entire's Git-compatible server, or mirror your GitHub ones, and replicate them in regions around the world for data residency and the scale of agent traffic. → [Repositories & Git Hosting](#repositories--git-hosting)
+- **Trails** — instead of reviewing a diff, get a heads-up display for every change, with customizable evals that agents score on every push. → [Trails](#trails)
+- **Continuous memory** — capture every agent session as a checkpoint linked to your commits; [entire-brain](https://docs.entire.com/guides/brain/overview) combines them with [entire-graph](https://docs.entire.com/guides/graph/overview)'s code map into project memory. → [Agent Sessions](#agent-sessions)
 
-- **Understand why code changed** — see the full prompt/response transcript and files touched
-- **Recover instantly** — rewind to a known-good checkpoint when an agent goes sideways and resume seamlessly
-- **Keep Git history clean** — preserve agent context on a separate branch
-- **Onboard faster** — show the path from prompt → change → commit
-- **Maintain traceability** — support audit and compliance requirements when needed
+Works with Claude Code, Codex, Cursor, Copilot CLI, OpenCode, Antigravity, Factory AI Droid, Pi, and [more](https://docs.entire.com/agents/agent-integration-protocol/overview), and extends through [plugins](#plugins). Pushes through a GitHub mirror still trigger your GitHub Actions, and Trails can also show CI results from Buildkite and Depot.
 
-## Why Entire
+Open source under the MIT license. Docs: **[docs.entire.com](https://docs.entire.com)**.
 
-- **Understand why code changed, not just what** — Transcripts, prompts, files touched, token usage, tool calls, and more are captured alongside every commit.
-- **Rewind and resume from any checkpoint** — Go back to any previous agent session and pick up exactly where you or a coworker left off.
-- **Full context preserved and searchable** — A versioned record of every AI interaction tied to your git history, with nothing lost.
-- **Zero context switching** — Git-native, two-step setup, works with Claude Code, Codex, Gemini, Pi, and more.
+## Contents
 
-## Table of Contents
-
-- [Why Entire](#why-entire)
+- [Install](#install)
 - [Quick Start](#quick-start)
-- [Typical Workflow](#typical-workflow)
-- [Key Concepts](#key-concepts)
-  - [How It Works](#how-it-works)
-  - [Strategy](#strategy)
-- [Headless & CI Authentication](#headless--ci-authentication)
-- [Local Device Auth Testing](#local-device-auth-testing)
-- [Commands Reference](#commands-reference)
-- [Configuration](#configuration)
+- [Repositories & Git Hosting](#repositories--git-hosting)
+- [Trails](#trails)
+- [Agent Sessions](#agent-sessions)
+- [Search, Activity & the API](#search-activity--the-api)
+- [Plugins](#plugins)
 - [Security & Privacy](#security--privacy)
 - [Troubleshooting](#troubleshooting)
-- [Development](#development)
-- [Getting Help](#getting-help)
-- [License](#license)
+- [Documentation](#documentation)
 
-## Requirements
+## Install
 
-- Git
-- macOS, Linux or Windows
-- [Supported agent](#agent-hook-configuration) installed and authenticated
+```bash
+brew install --cask entireio/tap/entire          # macOS and Linux
+curl -fsSL https://entire.com/install.sh | bash  # macOS and Linux, without Homebrew
+irm https://entire.com/install.ps1 | iex         # Windows PowerShell 5.1+
+```
+
+The installer is a Bash script. Fish users should keep the trailing `| bash`;
+the installer provides Fish-specific PATH setup when needed.
+
+For the nightly channel (prerelease builds with the latest changes):
+
+```bash
+brew install --cask entireio/tap/entire@nightly
+curl -fsSL https://entire.com/install.sh | bash -s -- --channel nightly
+iex "& {$(irm https://entire.com/install.ps1)} -Channel nightly"
+```
+
+Requires Git on macOS, Linux, or Windows. Scoop, `go install`, and installing during a GitHub outage are covered in [Installation](https://docs.entire.com/installation).
 
 ## Quick Start
 
-### macOS and Linux
-
-Install with Homebrew:
+**1. Capture agent sessions** — works in any Git repository, no account needed:
 
 ```bash
-brew tap entireio/tap
-brew trust entireio/tap
-brew install --cask entire            # stable
-# brew install --cask entire@nightly  # or nightly
+cd your-project
+entire enable                    # pick your agents; installs their hooks and Entire's git hooks
+entire status                    # current sessions and where checkpoints are uploaded
 ```
 
-Or with the install script:
+**2. Put a repository on Entire** — sign in, then mirror a GitHub repository into one or more clusters, or create an Entire-native one. Mirroring needs the [Entire GitHub App](https://docs.entire.com/guides/repositories/github-app-access) installed for that repository.
 
 ```bash
-curl -fsSL https://entire.io/install.sh | bash                          # stable
-# curl -fsSL https://entire.io/install.sh | bash -s -- --channel nightly  # or nightly
+entire login
+
+entire repo mirror add                          # wizard: pick repos and clusters
+entire repo clone /gh/<owner>/<repo> --nearest
+
+entire project create                           # wizard: owner, name, region
+entire repo create <name> --project <project>
+entire repo clone /et/<project>/<name>
 ```
 
-The installer is a Bash script. Fish users should run the command unchanged,
-including the trailing `| bash`; the installer will provide Fish-specific PATH
-setup when needed.
+Then `cd` into the clone and run `entire enable` there to capture sessions in it.
 
-### Windows
-
-Install with Scoop:
-
-```powershell
-scoop bucket add entire https://github.com/entireio/scoop-bucket.git
-scoop install entire/cli
-```
-
-### Go (development/manual setup)
+**3. Open a Trail** — in a repository on Entire, on the branch you're working on:
 
 ```bash
-go install github.com/entireio/cli/cmd/entire@latest
-
-# Add Go binaries to PATH (add to ~/.zshrc or ~/.bashrc if not already configured)
-export PATH="$HOME/go/bin:$PATH"
+git switch -c add-rate-limiting
+entire trail create --title "Add rate limiting"
+entire trail show
 ```
 
-### Enable in your project
+## Repositories & Git Hosting
+
+Entire hosts Git repositories on clusters in several regions, so agents can clone, fetch, and push against a copy near where they run.
+
+- **Region** — where an organization's or project's data stays: a jurisdiction such as `us` or `eu`, set with `--region` when you create it.
+- **Cluster** — an Entire Git host, such as `aws-eu-central-1.entire.io`. `entire cluster list` shows them; a repository can have copies on several.
+- **Project** — holds Entire-native repositories and belongs to an organization or a personal account. Repository and project commands take its plain name (`--project acme`); Trail commands take `et/<project>`, and treat a GitHub owner as the project for its mirrors (`gh/<owner>`).
+- **Mirror** — a copy of a repository on one cluster. GitHub repositories are mirrored from their GitHub upstream, and native repositories can be mirrored to more clusters. `entire repo mirror` manages both.
+
+Repository references name their forge: `/et/<project>/<repo>` for an Entire-native repository, `/gh/<owner>/<repo>` for a GitHub mirror, or a full `entire://<cluster>/…` clone URL.
 
 ```bash
-cd your-project && entire enable
-
-# Check status
-entire status
+entire repo create web --project acme                   # Entire-native, private by default
+entire repo mirror add /gh/acme/web --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io
+entire repo clone /gh/acme/web --nearest                # time each cluster and use the fastest
+entire repo remote add entire                           # add Entire to an existing checkout, beside origin
 ```
 
-After the initial setup, use `entire agent` to add or remove agents, `entire configure` to update non-agent settings, and `entire enable` / `entire disable` to toggle Entire on or off.
+A GitHub mirror keeps GitHub as the source of truth: clones and fetches come from Entire, and pushes are forwarded to GitHub, where your GitHub permissions, branch protection, and required checks still apply. Clones use `entire://` URLs through the `git-remote-entire` helper that ships with the packaged installs; after that, it is plain Git.
 
-## Release Channels
+See [Repositories](https://docs.entire.com/guides/repositories/overview) and [Mirrors in the CLI](https://docs.entire.com/guides/repositories/mirrors-in-cli) for regions, mirroring, unmirrored branches, moving a mirror off GitHub, branch protection, and access.
 
-Entire currently ships two release channels:
+## Trails
 
-- `stable`: recommended for most users. Stable releases change less often and are the default for Homebrew, Scoop, and `install.sh`.
-- `nightly`: prerelease builds for users who want the latest changes earlier. Nightlies are published more frequently and may include newer, less-proven changes than stable.
-
-How to use each channel:
-
-- Homebrew (one-time setup): `brew tap entireio/tap && brew trust entireio/tap`
-- Homebrew stable: `brew install --cask entire`
-- Homebrew nightly: `brew install --cask entire@nightly`
-- `install.sh` stable: `curl -fsSL https://entire.io/install.sh | bash`
-- `install.sh` nightly: `curl -fsSL https://entire.io/install.sh | bash -s -- --channel nightly`
-- Scoop: currently supports `stable` only via `scoop install entire/cli`
-
-## Typical Workflow
-
-### 1. Enable Entire in Your Repository
-
-```
-entire enable
-```
-
-On a repo that has not been enabled yet, `entire enable` runs the initial enable flow: it creates Entire settings, installs git hooks, and prompts you to choose which agent hooks to install. To enable a specific agent non-interactively, use `entire enable --agent <name>` (for example, `entire enable --agent cursor`).
-
-After setup:
-
-- Use `entire enable` to turn Entire back on if the repo is currently disabled.
-- Use `entire agent` to add or remove agents.
-- Use `entire configure` to update non-agent settings (telemetry, hooks, checkpoint remote, summary provider).
-
-The hooks capture session data as you work. Checkpoints are created when you or the agent make a git commit. Your code commits stay clean, Entire never creates commits on your active branch. All session metadata is stored on a separate `entire/checkpoints/v1` branch.
-
-### 2. Work with Your AI Agent
-
-Just use one of your AI agents as before. Entire runs in the background, tracking your session:
-
-```
-entire status  # Check current session status anytime
-```
-
-### 3. Rewind to a Previous Checkpoint (deprecated)
-
-> **Deprecated:** `entire checkpoint rewind` will be removed in a future release.
-
-If you want to undo some changes and go back to an earlier checkpoint:
-
-```
-entire checkpoint rewind
-```
-
-This shows all available checkpoints in the current session. Select one to restore your code to that exact state.
-
-### 4. Resume a Previous Session
-
-To restore the latest checkpointed session metadata for a branch:
-
-```
-entire session resume <branch>
-```
-
-Entire checks out the branch, restores the latest checkpointed session metadata (one or more sessions), and prints command(s) to continue.
-
-### 5. Disable Entire (Optional)
-
-```
-entire disable
-```
-
-Removes the git hooks. Your code and commit history remain untouched.
-
-## Key Concepts
-
-### Sessions
-
-A **session** represents a complete interaction with your AI agent, from start to finish. Each session captures all prompts, responses, files modified, and timestamps.
-
-**Session ID format:** `YYYY-MM-DD-<UUID>` (e.g., `2026-01-08-abc123de-f456-7890-abcd-ef1234567890`)
-
-Sessions are stored separately from your code commits on the `entire/checkpoints/v1` branch.
-
-### Checkpoints
-
-A **checkpoint** is a snapshot within a session that you can rewind to—a "save point" in your work.
-
-Checkpoints are created when you or the agent make a git commit. **Checkpoint IDs** are 12-character hex strings (e.g., `a3b2c4d5e6f7`).
-
-### How It Works
-
-```
-Your Branch                    entire/checkpoints/v1
-     │                                  │
-     ▼                                  │
-[Base Commit]                           │
-     │                                  │
-     │  ┌─── Agent works ───┐           │
-     │  │  Step 1           │           │
-     │  │  Step 2           │           │
-     │  │  Step 3           │           │
-     │  └───────────────────┘           │
-     │                                  │
-     ▼                                  ▼
-[Your Commit] ─────────────────► [Session Metadata]
-     │                           (transcript, prompts,
-     │                            files touched)
-     ▼
-```
-
-Checkpoints are saved as you work. When you commit, session metadata is permanently stored on the `entire/checkpoints/v1` branch and linked to your commit.
-
-### Strategy
-
-Entire uses a manual-commit strategy that keeps your git history clean:
-
-- **No commits on your branch** — Entire never creates commits on the active branch
-- **Safe on any branch** — works on main, master, and feature branches alike
-- **Non-destructive rewind** — restore files from any checkpoint without altering commit history
-- **Metadata stored separately** — all session data lives on the `entire/checkpoints/v1` branch
-
-### Git Worktrees
-
-Entire works seamlessly with [git worktrees](https://git-scm.com/docs/git-worktree). Each worktree has independent session tracking, so you can run multiple AI sessions in different worktrees without conflicts.
-
-### Concurrent Sessions
-
-Multiple AI sessions can run on the same commit. If you start a second session while another has uncommitted work, Entire warns you and tracks them separately. Both sessions' checkpoints are preserved and can be rewound independently.
-
-## Headless & CI Authentication
-
-By default `entire login` stores tokens in the OS keyring (macOS Keychain,
-Linux Secret Service, Windows Credential Manager). Machines without a usable
-keyring — headless servers, containers, minimal VMs, CI runners — have two
-supported paths:
-
-### Interactive login on a headless machine
-
-Use the file-backed token store. The device-auth flow already works without a
-local browser (the CLI prints an approval URL you can open on any machine);
-only token storage needs the override:
+A **Trail** follows a change from intent to merge. Instead of reviewing a diff, you get a heads-up display for it — the Trail's page on entire.com, or `entire trail show` and `entire trail watch` here — with findings from evals that agents score on every push. Each Trail has a number in its project, such as `#42`.
 
 ```bash
-ENTIRE_TOKEN_STORE=file entire login
+entire trail create --title "Add rate limiting" --type feature   # publishes the current branch
+entire trail list --project et/acme --status open
+entire trail show                       # the Trail for the current branch
+entire trail watch                      # stream reviews, findings, and agent run events live
+
+entire trail finding                    # findings and each review agent's latest reading for this branch
+entire trail finding apply <id>         # apply a finding's suggested fix
+entire trail finding resolve <id> -m "fixed in abc123"
+entire trail finding reply <id> -m "intentional: the cache is per process"
+
+entire trail comment add -m "Should this cover the admin API too?"
+entire trail ready                      # mark this branch's change ready for review (--undo: back to draft)
+entire trail retarget --base release/2  # change the base branch it merges into
+entire trail attachment add shot.png    # upload an image; prints the line that shows it in the description
+entire trail approve
+entire trail rerun-review               # review the current head again (--agent <id> for one agent)
+entire trail update-branch              # merge the base into the branch on the server (Entire-native repos)
+entire trail merge                      # merge this branch's change into its base
+entire trail resume 42                  # continue Trail #42: restore its branch's sessions in your agent
 ```
 
-Tokens are written with `0600` permissions to `tokens.json` in your Entire
-config directory (`~/.config/entire` by default). Override the location with
-`ENTIRE_TOKEN_STORE_PATH`. Set `ENTIRE_TOKEN_STORE=file` persistently (e.g. in
-your shell profile) so later commands read from the same store.
+Trail commands use the current repository's project (`gh/<owner>` or `et/<project>`); pass `--project` or `--repo` to work on another one without a checkout. `entire trail list` always takes `--project`. Other subcommands are `checkout`, `link`, `unlink`, `update`, and `approvals`.
 
-### Non-interactive automation (CI, workload identity)
+**Project agents** are those evals: review agents such as risk, confidence, drift, security, and review, configured per project in Entire, which score each push to a Trail and raise its findings. `entire project agent` lists them and adds Entire's presets to your repository with `add`; `entire project agent run` lists, inspects, cancels, and retries their runs. Preset agents run on free credit; a custom agent runs once the project's billing is set up.
 
-Skip login and storage entirely by injecting a token per invocation:
+## Agent Sessions
+
+`entire enable` connects your agents and installs Entire's git hooks, keeping any hooks you already have. Use your agent and commit as usual: each commit that includes agent work gets a **checkpoint** — the prompts, transcript, and files touched — linked to the commit by an `Entire-Checkpoint` trailer. Entire never adds commits to your branch; by default, checkpoints are stored as their own Git refs (`refs/entire/checkpoints/…`) and pushed alongside your code.
 
 ```bash
-ENTIRE_TOKEN=<login-or-sa-session-JWT> entire ...
+entire checkpoint list                # checkpoints on this branch
+entire checkpoint explain <id>        # the prompt, transcript, and files behind a checkpoint
+entire session resume <branch>        # restore a branch's sessions and continue in your agent
+entire agent add <name>               # add an agent later; entire configure for other settings
+entire disable                        # turn capture off (--uninstall removes Entire from the repo)
 ```
 
-`ENTIRE_TOKEN` bypasses stored credentials; the CLI derives the control-plane
-endpoint from the token itself. Nothing is written to disk. This is the right
-path for CI pipelines and service accounts.
+See [Sessions](https://docs.entire.com/guides/sessions/overview) and [Checkpoint Storage](https://docs.entire.com/guides/checkpoints/checkpoint-storage) for how capture works and migrating from legacy branch storage, [Settings](https://docs.entire.com/guides/configuration/settings-layers) and [Git Hooks](https://docs.entire.com/guides/configuration/git-hooks) for configuration, and [Checkpoint Destination](https://docs.entire.com/guides/checkpoints/checkpoint-destination) for choosing the remote or a [separate checkpoint repository](https://docs.entire.com/guides/checkpoints/store-checkpoints-in-another-repo).
 
-> **Seeing `save login` / `failed to unlock correct collection` errors from
-> `entire login`?** That's the OS keyring being unavailable — use one of the
-> two paths above.
+Checkpoints are also the raw material for continuous memory: [entire-brain](https://docs.entire.com/guides/brain/overview), installed separately, combines them with [entire-graph](https://docs.entire.com/guides/graph/overview)'s code map into project memory your agents can query. From the CLI, `entire search` and `entire checkpoint explain` are the way in.
 
-## Local Device Auth Testing
+## Search, Activity & the API
 
-If you're working on the CLI device auth flow against a local `entire.io` checkout:
+- **Search** — `entire search` runs hybrid (semantic + keyword) search over checkpoints, commits, and sessions, scoped to the current repo or `--all-repos`. `--json --compact` returns a trimmed shape suited to agents, and `entire checkpoint explain <id>` fetches the full detail of a hit.
+- **Activity and dispatches** — `entire activity` shows your activity overview, repository breakdown, and recent sessions from entire.com. `entire dispatch` writes a summary of recent agent work; `--local` generates it with your locally installed agent CLI instead of the Entire server.
+- **Raw API access** — `entire api <path>` makes an authenticated request to an Entire API and prints the JSON response, like `gh api`. It attaches your token and picks the host: `--to core` (the default) reaches the control plane (orgs, projects, repos, mirrors, clusters), `--to cell` reaches your home data cell (activity, repo aggregates), and `--jurisdiction <slug>` reaches another jurisdiction's cell. `{owner}`, `{repo}`, and `{repo_id}` in the path are filled from the current repository's `origin`; `{repo_id}` needs a GitHub repository with an active Entire mirror. These endpoints are internal and can change without notice; where a purpose-built command exists, prefer it.
 
 ```bash
-# In your app repo
-cd ../entire.io-1
-mise run dev
-
-# In this repo, point the CLI at the local API. The login flow targets
-# the local server via --server (the default is the production
-# us.auth.entire.io).
-cd ../cli
-export ENTIRE_API_BASE_URL=http://localhost:8787
-entire login --server https://localhost:8180
-
-# Run the smoke test
-./scripts/local-device-auth-smoke.sh
+entire api /api/v1/clusters
+entire api --to cell "/api/v1/me/recap?repo={repo_id}"
+entire api /api/v1/me
 ```
 
-Useful commands while developing:
+## Plugins
+
+Any executable named `entire-<name>` on `$PATH` runs as `entire <name>`. Install plugins from the [plugin index](https://github.com/entireio/plugin-index) or any Git host:
 
 ```bash
-# Run the login flow against a local server (prompts to press Enter before opening the browser)
-go run ./cmd/entire login --server https://localhost:8180
-
-# Run the focused integration coverage for login
-go test -tags=integration ./cmd/entire/cli/integration_test -run TestLogin
+entire plugin search
+entire plugin install <name>
+entire plugin list
 ```
 
-## Commands Reference
-
-| Command          | Description                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------- |
-| `entire clean`   | Clean up session data and orphaned Entire data (use `--all` for repo-wide cleanup)                |
-| `entire agent`   | Add, remove, or list agent integrations for the current repository                                |
-| `entire configure` | Update non-agent settings (telemetry, git hook, strategy options, summary provider)            |
-| `entire disable` | Remove Entire hooks from repository                                                               |
-| `entire doctor`  | Fix or clean up stuck sessions                                                                    |
-| `entire enable`  | Enable Entire in your repository                                                                  |
-| `entire checkpoint`        | List, explain, and search checkpoints                                                   |
-| `entire checkpoint explain` | Explain a session, commit, or checkpoint                                               |
-| `entire checkpoint rewind` | Rewind to a previous checkpoint (deprecated, will be removed in a future release)       |
-| `entire login`   | Authenticate the CLI with Entire device auth                                                      |
-| `entire org`     | Manage Entire organizations (create, list, get, delete)                                           |
-| `entire project` | Manage Entire projects (create, list, get, delete)                                                |
-| `entire repo`    | Manage Entire repositories (create, list, get, delete, clone, mirror, visibility)                 |
-| `entire grant`   | Manage access grants and org membership (org, project, repo)                                      |
-| `entire session` | View and manage agent sessions tracked by Entire                                                  |
-| `entire session resume`    | Switch to a branch, restore latest checkpointed session metadata, and show command(s) |
-| `entire session attach`    | Attach to a previously detached session                                                |
-| `entire status`  | Show current session info                                                                         |
-| `entire doctor trace` | Show hook performance traces                                                                 |
-| `entire version` | Show Entire CLI version                                                                           |
-
-`entire blame` and `entire why` are experimental Labs commands. Run `entire
-labs` to discover them. `entire blame <file>` shows which current file lines
-came from an Entire checkpoint, and `entire why <file>:<line>` jumps from a
-specific line back to the prompt, session, and checkpoint that created it. Use
-`entire blame <file> --long` for the full agent, model, author, and session
-table.
-
-### `entire enable` Flags
-
-| Flag                                        | Description                                                                                                       |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `--agent <name>`                            | AI agent to install hooks for: `claude-code`, `codex`, `gemini`, `opencode`, `cursor`, `factoryai-droid`, or `copilot-cli` |
-| `--force`, `-f`                             | Force reinstall hooks (removes existing Entire hooks first)                                                       |
-| `--local`                                   | Write settings to `settings.local.json` instead of `settings.json`                                                |
-| `--project`                                 | Write settings to `settings.json` even if it already exists                                                       |
-| `--skip-push-sessions`                      | Disable automatic pushing of session logs on git push                                                             |
-| `--checkpoint-remote <provider:owner/repo>` | Push checkpoint branches to a separate repo (e.g., `github:org/checkpoints-repo`)                                 |
-| `--telemetry=false`                         | Disable anonymous usage analytics                                                                                 |
-
-**Examples:**
-
-```
-# First-time setup with a specific agent
-entire enable --agent claude-code
-
-# Re-enable a disabled repo
-entire enable
-
-# Re-enable and refresh hooks
-entire enable --force
-
-# Save settings locally (not committed to git)
-entire enable --local
-```
-
-`entire enable` is primarily for turning Entire on. On an unconfigured repo it will also bootstrap setup. Use `entire agent` for adding or removing agents, and `entire configure` for non-agent settings.
-
-### `entire configure`
-
-Use `entire configure` to update non-agent settings on a repo that's already set up. Agent installation lives under `entire agent`.
-
-Typical uses:
-
-- Toggle telemetry
-- Reinstall the Entire git hook (`--force`, `--absolute-git-hook-path`)
-- Update strategy options such as `--checkpoint-remote` or `--skip-push-sessions`
-- Pick a summary provider for `entire explain --generate`
-
-**Examples:**
-
-```bash
-# Show help and the hint pointing to 'entire agent'
-entire configure
-
-# Opt out of telemetry
-entire configure --telemetry=false
-
-# Reinstall the Entire git hook with an absolute binary path
-entire configure --absolute-git-hook-path
-
-# Update strategy options on an existing repo
-entire configure --checkpoint-remote github:myorg/checkpoints-private
-
-# Add or remove an agent
-entire agent add claude-code
-entire agent remove claude-code
-```
-
-## Configuration
-
-Entire uses two configuration files in the `.entire/` directory:
-
-### settings.json (Project Settings)
-
-Shared across the team, typically committed to git:
-
-```json
-{
-  "enabled": true
-}
-```
-
-### settings.local.json (Local Settings)
-
-Personal overrides, gitignored by default:
-
-```json
-{
-  "enabled": false,
-  "log_level": "debug"
-}
-```
-
-### Configuration Options
-
-| Option                               | Values                                       | Description                                             |
-| ------------------------------------ | -------------------------------------------- | ------------------------------------------------------- |
-| `enabled`                            | `true`, `false`                              | Enable/disable Entire                                   |
-| `log_level`                          | `debug`, `info`, `warn`, `error`             | Logging verbosity                                       |
-| `strategy_options.push_sessions`     | `true`, `false`                              | Auto-push `entire/checkpoints/v1` branch on git push    |
-| `strategy_options.checkpoint_remote` | `{"provider": "github", "repo": "org/repo"}` | Push checkpoint branches to a separate repo (see below) |
-| `strategy_options.summarize.enabled` | `true`, `false`                              | Auto-generate AI summaries at commit time               |
-| `telemetry`                          | `true`, `false`                              | Send anonymous usage statistics to Posthog              |
-
-### Agent Hook Configuration
-
-Each agent stores its hook configuration in its own directory. When you run `entire enable`, hooks are installed in the appropriate location for each selected agent:
-
-| Agent            | Hook Location                 | Format            |
-| ---------------- | ----------------------------- | ----------------- |
-| Claude Code      | `.claude/settings.json`       | JSON hooks config |
-| Codex            | `.codex/hooks.json`           | JSON hooks config |
-| Copilot CLI      | `.github/hooks/entire.json`   | JSON hooks config |
-| Cursor           | `.cursor/hooks.json`          | JSON hooks config |
-| Factory AI Droid | `.factory/settings.json`      | JSON hooks config |
-| Gemini CLI       | `.gemini/settings.json`       | JSON hooks config |
-| OpenCode         | `.opencode/plugins/entire.ts` | TypeScript plugin |
-| Pi               | `.pi/extensions/entire/index.ts` | TypeScript extension |
-
-You can enable multiple agents at the same time — each agent's hooks are independent. Entire detects which agents are active by checking for installed hooks, not by a setting in `settings.json`.
-
-### Checkpoint Remote
-
-By default, Entire pushes `entire/checkpoints/v1` to the same remote as your code. If you want to push checkpoint data to a separate repo (e.g., a private repo for public projects), configure `checkpoint_remote` with a structured provider and repo:
-
-```json
-{
-  "strategy_options": {
-    "checkpoint_remote": {
-      "provider": "github",
-      "repo": "myorg/checkpoints-private"
-    }
-  }
-}
-```
-
-Or via the CLI:
-
-```bash
-entire enable --checkpoint-remote github:myorg/checkpoints-private
-```
-
-Entire derives the git URL automatically using the same protocol (SSH or HTTPS) as your push remote. It will:
-
-- Fetch the checkpoint branch locally if it exists on the remote but not locally (one-time)
-- Push `entire/checkpoints/v1` to the checkpoint repo instead of your default push remote
-- Skip pushing if a fork is detected (push remote owner differs from checkpoint repo owner)
-- If the remote is unreachable, warn and continue without blocking your main push
-
-#### `ENTIRE_CHECKPOINT_TOKEN`
-
-`ENTIRE_CHECKPOINT_TOKEN` allows you to provide a dedicated token for checkpoint repository operations, without modifying the credentials used for your primary repository.
-
-When this environment variable is set, Entire behaves as follows:
-
-- Injects the token into HTTPS Git operations used for checkpoint fetch and push
-- If `checkpoint_remote` is configured:
-  - Prefers an HTTPS URL for the checkpoint remote when a token is present, even if the repository’s `origin` uses SSH
-- If `checkpoint_remote` is not configured:
-  - Falls back to using the default `origin` remote
-- If `checkpoint_remote` configuration cannot be loaded:
-  - Falls back to `origin`
-  - If `origin` is a valid SSH or HTTPS Git remote, Entire converts it to an HTTPS URL to enable token-based authentication
-
-### Auto-Summarization
-
-When enabled, Entire automatically generates AI summaries for checkpoints at commit time. Summaries capture intent, outcome, learnings, friction points, and open items from the session.
-
-```json
-{
-  "strategy_options": {
-    "summarize": {
-      "enabled": true
-    }
-  }
-}
-```
-
-**Requirements:**
-
-- Claude CLI must be installed and authenticated (`claude` command available in PATH)
-- Summary generation is non-blocking: failures are logged but don't prevent commits
-
-**Note:** Currently uses Claude CLI for summary generation. Other AI backends may be supported in future versions.
-
-### Settings Priority
-
-Local settings override project settings field-by-field. When you run `entire status`, it shows both project and local (effective) settings.
-
-### Agent-Specific Steps & Limitations
-
-- Codex hooks are enabled by default (codex-cli 0.124.0+), so enabling Entire for Codex only installs `.codex/hooks.json` — no `config.toml` is needed and Entire never creates one. If an older Entire version left a `.codex/config.toml` behind and your repo lives inside `~/.codex/agents`, delete that file to stop Codex's "malformed agent role definition" startup warning.
-- Entire supports Cursor IDE and Cursor Agent CLI tool, but `entire rewind` is not available at this time. Other commands (`doctor`, `status` etc.) work the same as all other agents.
-- Entire supports Copilot CLI, but not Copilot in VS Code, in other IDEs, or on github.com.
-- Entire supports Pi coding agent (Preview). Pi uses a TypeScript extension instead of a JSON hook config. Subagent capture is not currently available.
+Installs from a Git host are verified against the release's `checksums.txt`. See [`entire plugin`](https://docs.entire.com/cli-reference/plugin).
 
 ## Security & Privacy
 
-**Your session transcripts are stored in your git repository** on the `entire/checkpoints/v1` branch. If your repository is public, this data is visible to anyone.
+**Session transcripts are pushed to your Git remote** — as checkpoint refs, not commits on your branch. If that repository is public, anyone can read them. Entire redacts detected secrets before writing a checkpoint, but redaction is best effort; `entire checkpoint list --outgoing` shows what your next push will upload, and `entire checkpoint explain <id>` shows a checkpoint's contents.
 
-Entire automatically redacts detected secrets (API keys, tokens, credentials) when writing to `entire/checkpoints/v1`, but redaction is best-effort. Temporary shadow branches used during a session may contain unredacted data and should not be pushed. See [docs/security-and-privacy.md](docs/security-and-privacy.md) for details.
+To keep transcripts out of a public repository, upload them to a separate private repository (`entire configure --local --checkpoint-remote github:<owner>/<repo>`) or stop uploading them (`entire configure --local --skip-push-sessions`). `entire enable` names the checkpoint destination every time it runs. See [Security](https://docs.entire.com/security) for redaction, scanners, deleting checkpoints, and cleaning up data from older versions.
 
 ## Troubleshooting
 
-### Common Issues
+| Issue | Solution |
+| --- | --- |
+| "Not a git repository" | Navigate to a Git repository first |
+| "Entire is disabled" | Run `entire enable` |
+| Agent hooks outdated after a CLI upgrade | Run `entire agent add <name>`; add `--force` if that does not fix them |
+| A session stuck ACTIVE, or leftover session state | Run `entire doctor`, then `entire clean --force` if it persists |
+| Anything else | Run `entire doctor`; `entire doctor bundle` produces a redacted diagnostic bundle for a bug report |
 
-| Issue                    | Solution                                                |
-| ------------------------ | ------------------------------------------------------- |
-| "Not a git repository"   | Navigate to a Git repository first                      |
-| "Entire is disabled"     | Run `entire enable`                                     |
-| "No rewind points found" | Work with your configured agent and commit your changes |
-| "shadow branch conflict" | Run `entire clean --force`                              |
+Set `ENTIRE_LOG_LEVEL=debug` for debug logs, and `ACCESSIBLE=1` for screen-reader-friendly prompts. Headless servers and CI: see [`entire login`](https://docs.entire.com/cli-reference/login).
 
-### SSH Authentication Errors
+## Documentation
 
-If you see an error like this when running `entire resume`:
-
-```
-Failed to fetch metadata: failed to fetch entire/checkpoints/v1 from origin: ssh: handshake failed: ssh: unable to authenticate, attempted methods [none publickey], no supported methods remain
-```
-
-This is a [known issue with go-git's SSH handling](https://github.com/go-git/go-git/issues/411). Fix it by adding GitHub's host keys to your known_hosts file:
-
-```
-ssh-keyscan -t rsa github.com >> ~/.ssh/known_hosts
-ssh-keyscan -t ecdsa github.com >> ~/.ssh/known_hosts
-```
-
-### Debug Mode
-
-```
-# Via environment variable
-ENTIRE_LOG_LEVEL=debug entire status
-
-# Or via settings.local.json
-{
-  "log_level": "debug"
-}
-```
-
-### Cleaning Up State
-
-```
-# Clean session data for current commit
-entire clean --force
-
-# Clean all orphaned data across the repository
-entire clean --all --force
-
-# Disable and re-enable
-entire disable && entire enable --force
-```
-
-### Accessibility
-
-For screen reader users, enable accessible mode:
-
-```
-export ACCESSIBLE=1
-entire enable
-```
-
-This uses simpler text prompts instead of interactive TUI elements.
-
-## Development
-
-This project uses [mise](https://mise.jdx.dev/) for task automation and dependency management.
-
-### Prerequisites
-
-- [mise](https://mise.jdx.dev/) - Install with `curl https://mise.run | sh`
-
-### Getting Started
-
-```
-# Clone the repository
-git clone <repo-url>
-cd cli
-
-# Install dependencies (including Go)
-mise install
-
-# Trust the mise configuration (required on first setup)
-mise trust
-
-# Build the CLI
-mise run build
-```
-
-### Dev Container
-
-The repo includes a `.devcontainer/` configuration that installs the system packages used by local development and CI (`git`, `tmux`, `gnome-keyring`, etc) and then bootstraps the repo's `mise` toolchain.
-
-Open the folder in a Dev Container, or start it from the `devcontainer` CLI as follows:
-
-```bash
-devcontainer up --workspace-folder .
-devcontainer exec --workspace-folder . bash -lc '.devcontainer/run-with-keyring.sh'
-```
-
-The container's `postCreateCommand` runs `mise trust --yes && mise install`, so Go, `golangci-lint`, `gotestsum`, `shellcheck`, and the canary E2E helper binaries are ready after creation. Use `.devcontainer/run-with-keyring.sh <command>` for commands that touch the Linux keyring, including `mise run test:ci`.
-
-If `ENTIRE_DEVCONTAINER_KEYRING_PASSWORD` is set in the environment, `.devcontainer/run-with-keyring.sh` uses that value to unlock the keyring non-interactively. If it is unset, the script generates a random password for the session automatically.
-
-### Common Tasks
-
-```
-# Run tests
-mise run test
-
-# Run integration tests
-mise run test:integration
-
-# Run all tests (unit + integration, CI mode)
-mise run test:ci
-
-# Lint the code
-mise run lint
-
-# Format the code
-mise run fmt
-```
-
-## Getting Help
-
-```
-entire --help              # General help
-entire <command> --help    # Command-specific help
-```
-
-- **GitHub Issues:** Report bugs or request features at https://github.com/entireio/cli/issues
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines
+- **[docs.entire.com](https://docs.entire.com)** — guides for Entire and the CLI, including [how the CLI and entire.com fit together](https://docs.entire.com/platforms/cli-and-entire-com)
+- `entire help`, `entire <command> --help`, and the [CLI reference](https://docs.entire.com/cli-reference); `entire agent-help` is the version written for coding agents
+- **Issues:** https://github.com/entireio/cli/issues · **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE).

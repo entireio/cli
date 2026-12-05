@@ -79,10 +79,20 @@ var (
 // process tree can never loop or hang.
 const maxAncestorDepth = 12
 
+// maxAncestryDepth bounds the CurrentAncestry walk. It is deeper than
+// maxAncestorDepth because Excludes trusts only a walk that reached init, and
+// a commit hook's chain (hook managers, pre-commit, mise or direnv shims,
+// nested agents) can run past 12 before reaching the agent and the terminal.
+const maxAncestryDepth = 64
+
+// statFunc is procStat's shape; walkAncestry takes it so tests can supply a
+// process tree.
+type statFunc func(pid int) (ppid int, name, start string, err error)
+
 // transientNames are process names that are never the long-lived session owner:
 // our own hook binary, the shells agents commonly use to exec hooks, and the Go
-// toolchain (local-dev runs hooks via `go run`, whose short-lived `go` parent
-// would otherwise be recorded as the owner and exit immediately). The walk skips
+// toolchain (a `go run`-launched hook has a short-lived `go` parent that would
+// otherwise be recorded as the owner and exit immediately). The walk skips
 // past these to reach the real agent process. Note that interpreter runtimes
 // (node, bun, python) are deliberately absent — for several agents the runtime
 // IS the long-lived agent, so treating it as transient would skip the real owner.
@@ -192,4 +202,145 @@ func Check(id Identity) Liveness {
 		return LivenessDead
 	}
 	return LivenessAlive
+}
+
+// IdentityOf fingerprints an arbitrary live process on this machine, with the
+// same Host/Boot guards ResolveOwner records. Returns (zero, false) when the
+// process cannot be introspected or the host cannot be determined.
+func IdentityOf(pid int) (Identity, bool) {
+	if pid <= 0 {
+		return Identity{}, false
+	}
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return Identity{}, false
+	}
+	boot, err := bootID()
+	if err != nil {
+		boot = ""
+	}
+	_, name, start, err := procStat(pid)
+	if err != nil {
+		return Identity{}, false
+	}
+	return Identity{PID: pid, Start: start, Boot: boot, Host: host, Name: name}, true
+}
+
+// Ancestry is a one-shot snapshot of the current process's ancestor chain.
+// It exists for callers that match many identities against the same chain
+// (commit attribution across every session state): capturing once means one
+// hostname read, one boot-id read, and one proc walk, instead of repeating
+// all three per candidate. Snapshot then match with Depth.
+type Ancestry struct {
+	host     string
+	boot     string
+	chain    []Identity // nearest-first, excluding the current process
+	complete bool       // the walk reached init, so the chain is every ancestor
+}
+
+// CurrentAncestry fingerprints the current process's ancestors (nearest
+// first, up to maxAncestryDepth, stopping at init or on any introspection
+// failure). Returns ok=false when the platform cannot introspect processes
+// or the host is unknown — callers then skip identity matching entirely,
+// the same fallback a false HasAncestor provides.
+func CurrentAncestry() (Ancestry, bool) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return Ancestry{}, false
+	}
+	boot, err := bootID()
+	if err != nil {
+		boot = ""
+	}
+	parent, _, _, err := procStat(os.Getpid())
+	if err != nil {
+		return Ancestry{}, false
+	}
+	chain, complete := walkAncestry(procStat, parent, boot, host, maxAncestryDepth)
+	return Ancestry{host: host, boot: boot, chain: chain, complete: complete}, true
+}
+
+// walkAncestry fingerprints first and its ancestors, nearest first, for at
+// most limit processes. complete reports that the walk reached init (PID 1)
+// rather than stopping on the limit or a failed lookup. A parent PID of 0 is
+// not init: on Linux it means the parent lies outside this PID namespace, so
+// the chain is cut off there.
+func walkAncestry(stat statFunc, first int, boot, host string, limit int) (chain []Identity, complete bool) {
+	candidate := first
+	for range limit {
+		if candidate <= 1 {
+			break
+		}
+		parent, name, start, err := stat(candidate)
+		if err != nil {
+			return chain, false
+		}
+		chain = append(chain, Identity{PID: candidate, Start: start, Boot: boot, Host: host, Name: name})
+		candidate = parent
+	}
+	return chain, candidate == 1
+}
+
+// Complete reports whether the snapshot holds every ancestor up to init.
+func (a Ancestry) Complete() bool {
+	return a.complete
+}
+
+// Excludes reports whether id is provably not an ancestor of the current
+// process. Depth(id) < 0 also covers "cannot tell"; Excludes is true only
+// when the walk reached init and id is an identity Depth can judge (same
+// host, a start fingerprint, and the same boot when both sides know it) that
+// appears nowhere in the chain.
+func (a Ancestry) Excludes(id Identity) bool {
+	if !a.complete || id.PID <= 0 || id.Start == "" || id.Host == "" || id.Host != a.host {
+		return false
+	}
+	if id.Boot != "" && a.boot != "" && a.boot != id.Boot {
+		return false
+	}
+	return a.Depth(id) < 0
+}
+
+// Depth returns id's position in the snapshot chain — 0 is the nearest
+// ancestor (the current process's parent) — or -1 when id is not an
+// ancestor. Matching requires the full identity to hold: same host, same
+// boot (when both sides could read one), and the start fingerprint equal to
+// the recorded one — so a recycled PID or an identity from another machine
+// can never match.
+func (a Ancestry) Depth(id Identity) int {
+	if id.PID <= 0 || id.Start == "" || id.Host == "" || id.Host != a.host {
+		return -1
+	}
+	if id.Boot != "" && a.boot != "" && a.boot != id.Boot {
+		return -1
+	}
+	for depth, ancestor := range a.chain {
+		if ancestor.PID == id.PID {
+			if ancestor.Start != "" && ancestor.Start == id.Start {
+				return depth
+			}
+			return -1 // same PID, different start: recycled, and a parent chain never repeats a PID
+		}
+	}
+	return -1
+}
+
+// Chain returns a copy of the snapshot's ancestor identities, nearest first.
+// Diagnostic surface (and the way tests obtain real identities at known
+// depths); matching goes through Depth.
+func (a Ancestry) Chain() []Identity {
+	out := make([]Identity, len(a.chain))
+	copy(out, a.chain)
+	return out
+}
+
+// HasAncestor reports whether id names a live ancestor of the current
+// process — the single-identity convenience over CurrentAncestry. Where
+// Check asks "is the recorded owner still alive", HasAncestor asks "was the
+// current process spawned (however indirectly) by the recorded owner".
+// Best-effort like ResolveOwner: any introspection failure reports false,
+// and the caller falls back to whatever non-identity matching it has.
+func HasAncestor(id Identity) bool {
+	ancestry, ok := CurrentAncestry()
+	return ok && ancestry.Depth(id) >= 0
 }

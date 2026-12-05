@@ -78,7 +78,7 @@ func TestReview_EnvVarAdoptionCondensesReviewMetadataOnNextCommit(t *testing.T) 
 		t.Fatalf("SimulateStop failed: %v", err)
 	}
 
-	env.GitCommitWithShadowHooks("add review target", "review_target.go")
+	env.GitCommitWithHooks("add review target", "review_target.go")
 
 	checkpointID := env.GetCheckpointIDFromCommitMessage(env.GetHeadHash())
 	if checkpointID == "" {
@@ -186,7 +186,7 @@ func TestReviewAttach_TagsAttachedSessionAsReview(t *testing.T) {
 		t.Fatalf("failed to write transcript: %v", err)
 	}
 
-	output := env.RunCLI("attach", "--review", sessionID, "--force", "--agent", agentClaudeCode, "--skills", reviewSkillPR)
+	output := env.RunCLI("session", "attach", "--review", sessionID, "--force", "--agent", agentClaudeCode, "--skills", reviewSkillPR)
 	if !strings.Contains(output, "Attached session") {
 		t.Fatalf("expected attached session output, got:\n%s", output)
 	}

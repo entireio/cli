@@ -9,6 +9,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/spf13/cobra"
 )
 
@@ -19,6 +20,7 @@ type tokensProfileReport struct {
 	CheckpointsAnalyzed      int                           `json:"checkpoints_analyzed"`
 	CheckpointsWithTokenData int                           `json:"checkpoints_with_token_data"`
 	MissingTokenData         int                           `json:"missing_token_data"`
+	CheckpointsUnavailable   int                           `json:"checkpoints_unavailable,omitempty"`
 	MetadataReadWarnings     int                           `json:"metadata_read_warnings,omitempty"`
 	Tokens                   *sessionTokensUsage           `json:"tokens,omitempty"`
 	Signals                  []tokensProfileSignal         `json:"signals,omitempty"`
@@ -50,7 +52,7 @@ const tokensProfileUsageScopeCheckpointObserved = "checkpoint_observed"
 
 func newTokensGroupCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "tokens",
+		Use:    cmdTokens,
 		Short:  "Analyze token usage across sessions and checkpoints",
 		Hidden: true,
 		Long: `Analyze token usage across sessions and checkpoints.
@@ -112,7 +114,7 @@ func runTokensProfile(ctx context.Context, cmd *cobra.Command, jsonOutput bool, 
 	}
 	defer repo.Close()
 
-	stores, err := checkpoint.Open(ctx, repo, checkpoint.OpenOptions{BlobFetcher: FetchBlobsByHash, RefFetcher: FetchCheckpointRef})
+	stores, err := checkpoint.Open(ctx, repo, checkpoint.OpenOptions{BlobFetcher: FetchBlobsByHash, RefFetcher: FetchCheckpointRef, ReadRemotes: strategy.CheckpointReadRemotes(ctx)})
 	if err != nil {
 		return fmt.Errorf("failed to open checkpoint stores: %w", err)
 	}
@@ -152,6 +154,13 @@ func buildTokensProfileReport(ctx context.Context, store checkpoint.PersistentSt
 		}
 
 		summary, err := store.Read(ctx, info.CheckpointID)
+		if errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) {
+			// One checkpoint whose files are missing from this clone must not
+			// cost the profile of every other one. It is not a checkpoint
+			// without token usage, so it is counted apart from those.
+			report.CheckpointsUnavailable++
+			continue
+		}
 		if err != nil {
 			return tokensProfileReport{}, fmt.Errorf("failed to read checkpoint %s: %w", info.CheckpointID, err)
 		}
@@ -199,18 +208,21 @@ func tokensProfileCheckpointUsage(ctx context.Context, store checkpoint.Persiste
 		return nil, false, nil
 	}
 
-	metas := make([]*checkpoint.Metadata, 0, len(summary.Sessions))
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr //nolint:wrapcheck // Propagating context cancellation.
+		}
+		return checkpointTokenUsage(summary, nil, true), true, nil
+	}
+	metas := make([]*checkpoint.Metadata, 0, len(sessions))
 	metadataReadWarning := false
-	for i := range len(summary.Sessions) {
-		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, false, ctxErr //nolint:wrapcheck // Propagating context cancellation.
-			}
+	for _, session := range sessions {
+		if session.Err != nil {
 			metadataReadWarning = true
 			continue
 		}
-		metas = append(metas, meta)
+		metas = append(metas, session.Metadata)
 	}
 	return checkpointTokenUsage(summary, metas, metadataReadWarning), metadataReadWarning, nil
 }
@@ -275,7 +287,7 @@ func tokensProfileRecommendations(report tokensProfileReport) []sessionTokensRec
 	if report.CheckpointsAnalyzed == 0 {
 		return []sessionTokensRecommendation{{
 			ID:       "no-checkpoints",
-			Severity: "low",
+			Severity: tokensSeverityLow,
 			Message:  "Create checkpoints first; token profiling needs committed checkpoint metadata to identify patterns.",
 			Signals:  []string{"empty_checkpoint_history"},
 		}}
@@ -285,48 +297,48 @@ func tokensProfileRecommendations(report tokensProfileReport) []sessionTokensRec
 		tokensProfileSignalCount(report.Signals, "api-call-amplification") > 0 {
 		recs = append(recs, sessionTokensRecommendation{
 			ID:       "search-before-reinvestigation",
-			Severity: "high",
+			Severity: tokensSeverityHigh,
 			Message:  "Use `entire search` for prior decisions/checkpoints before broad re-investigation.",
-			Signals:  []string{"cache_read_tokens", "api_call_count"},
+			Signals:  []string{tokensSignalCacheReadTokens, tokensSignalAPICallCount},
 		})
 	}
 	if tokensProfileSignalCount(report.Signals, "api-call-amplification") > 0 {
 		recs = append(recs, sessionTokensRecommendation{
 			ID:       "batch-diagnostics",
-			Severity: "medium",
+			Severity: tokensSeverityMedium,
 			Message:  "Batch diagnostic reads around one narrowed hypothesis when API call amplification repeats.",
-			Signals:  []string{"api_call_count"},
+			Signals:  []string{tokensSignalAPICallCount},
 		})
 	}
 	if tokensProfileSignalCount(report.Signals, "context-replay-hotspot") > 0 {
 		recs = append(recs, sessionTokensRecommendation{
 			ID:       "preserve-then-compact",
-			Severity: "medium",
+			Severity: tokensSeverityMedium,
 			Message:  "Summarize useful findings before continuing large-context work; compact or restart only after preserving relevant context.",
-			Signals:  []string{"cache_read_tokens"},
+			Signals:  []string{tokensSignalCacheReadTokens},
 		})
 	}
 	if tokensProfileSignalCount(report.Signals, "subagent-heavy") > 0 {
 		recs = append(recs, sessionTokensRecommendation{
 			ID:       "scope-subagents",
-			Severity: "medium",
+			Severity: tokensSeverityMedium,
 			Message:  "Scope subagent tasks tightly with a narrow objective and expected output.",
-			Signals:  []string{"subagent_tokens"},
+			Signals:  []string{tokensSignalSubagentTokens},
 		})
 	}
 	if report.MissingTokenData > 0 {
 		recs = append(recs, sessionTokensRecommendation{
 			ID:       "improve-token-coverage",
-			Severity: "low",
+			Severity: tokensSeverityLow,
 			Message:  "Increase token coverage by using agents and checkpoints that report token usage.",
-			Signals:  []string{"missing_token_usage"},
+			Signals:  []string{tokensSignalMissingUsage},
 		})
 	}
 
 	if len(recs) == 0 {
 		recs = append(recs, sessionTokensRecommendation{
 			ID:       "no-repeated-hotspots",
-			Severity: "low",
+			Severity: tokensSeverityLow,
 			Message:  "No repeated token hotspots were visible in committed checkpoint metadata.",
 			Signals:  []string{"checkpoint_token_metadata"},
 		})
@@ -354,6 +366,9 @@ func tokensProfileLimitations(report tokensProfileReport) []string {
 	if report.MissingTokenData > 0 {
 		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s did not include token usage.", report.MissingTokenData, tokenPluralSuffix(report.MissingTokenData)))
 	}
+	if report.CheckpointsUnavailable > 0 {
+		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s could not be read: their data is missing from this clone and could not be fetched.", report.CheckpointsUnavailable, tokenPluralSuffix(report.CheckpointsUnavailable)))
+	}
 	if report.MetadataReadWarnings > 0 {
 		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s had incomplete session metadata; profile used root token summaries or readable sessions where available.", report.MetadataReadWarnings, tokenPluralSuffix(report.MetadataReadWarnings)))
 	}
@@ -374,6 +389,9 @@ func writeTokensProfileText(w io.Writer, report tokensProfileReport) {
 	fmt.Fprintf(w, "Checkpoints analyzed: %d\n", report.CheckpointsAnalyzed)
 	fmt.Fprintf(w, "With token data:      %d\n", report.CheckpointsWithTokenData)
 	fmt.Fprintf(w, "Missing token data:   %d\n", report.MissingTokenData)
+	if report.CheckpointsUnavailable > 0 {
+		fmt.Fprintf(w, "Unavailable:          %d\n", report.CheckpointsUnavailable)
+	}
 	if report.MetadataReadWarnings > 0 {
 		fmt.Fprintf(w, "Metadata warnings:    %d\n", report.MetadataReadWarnings)
 	}

@@ -12,8 +12,8 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 
 	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
@@ -58,12 +58,6 @@ Existing local session logs are never overwritten unless --force is given.`,
 				positional = args[0]
 				if checkpointFlag != "" || commitFlag != "" || branchFlag != "" {
 					return errors.New("cannot combine positional argument with --checkpoint, --commit, or --branch")
-				}
-			}
-			if _, err := paths.WorktreeRoot(cmd.Context()); err == nil {
-				logging.SetLogLevelGetter(GetLogLevel)
-				if err := logging.Init(cmd.Context(), ""); err == nil {
-					defer logging.Close()
 				}
 			}
 			external.DiscoverAndRegister(cmd.Context())
@@ -271,7 +265,7 @@ func printCheckpointResumeList(w io.Writer, entries []checkpoint.CheckpointInfo,
 		if branch == "" {
 			branch = "-"
 		}
-		fmt.Fprintf(w, "  %s  %s  %s  %s\n", e.CheckpointID, e.CreatedAt.Local().Format("2006-01-02 15:04"), branch, checkpointAgentLabel(e))
+		fmt.Fprintf(w, "  %s  %s  %s  %s\n", e.CheckpointID, e.CreatedAt.Local().Format("2006-01-02 15:04"), tuiutil.SanitizeDisplayLine(branch), checkpointAgentLabel(e))
 	}
 	fmt.Fprintln(w, "\nResume one with: entire checkpoint resume <checkpoint-id>")
 }
@@ -308,12 +302,12 @@ func checkpointResumeOptionLabel(e checkpoint.CheckpointInfo, branchIndex map[st
 	if branch == "" {
 		branch = "no local branch"
 	}
-	return fmt.Sprintf("%s · %s · %s · %s", e.CheckpointID.DisplayShort(), branch, checkpointAgentLabel(e), timeAgo(e.CreatedAt))
+	return fmt.Sprintf("%s · %s · %s · %s", e.CheckpointID.DisplayShort(), tuiutil.SanitizeDisplayLine(branch), checkpointAgentLabel(e), timeAgo(e.CreatedAt))
 }
 
 func checkpointAgentLabel(e checkpoint.CheckpointInfo) string {
-	if e.Agent == "" {
-		return unknownAgentLabel
+	if label := tuiutil.SanitizeDisplayLine(string(e.Agent)); label != "" {
+		return label
 	}
-	return string(e.Agent)
+	return unknownAgentLabel
 }

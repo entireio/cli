@@ -3,6 +3,7 @@ package checkpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -43,7 +44,7 @@ func TestKindRoutingStore_Read(t *testing.T) {
 		writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 		writeRoutingCheckpoint(t, refs, ulidID, "ulid-in-refs")
 
-		router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch)
+		router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch, nil)
 
 		got, err := router.Read(ctx, hexID)
 		require.NoError(t, err)
@@ -62,7 +63,7 @@ func TestKindRoutingStore_Read(t *testing.T) {
 		writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 		writeRoutingCheckpoint(t, refs, ulidID, "ulid-in-refs")
 
-		router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+		router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 		got, err := router.Read(ctx, ulidID)
 		require.NoError(t, err)
@@ -81,7 +82,7 @@ func TestKindRoutingStore_Read(t *testing.T) {
 		migratedHex := id.MustCheckpointID("ffffffffeeee")
 		writeRoutingCheckpoint(t, refs, migratedHex, "hex-migrated-to-refs")
 
-		router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+		router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 		got, err := router.Read(ctx, migratedHex)
 		require.NoError(t, err)
@@ -101,11 +102,28 @@ func TestKindRoutingStore_Read(t *testing.T) {
 		})
 		writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 
-		router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+		router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 		got, err := router.Read(ctx, hexID)
 		require.NoError(t, err, "a refs fetch error must not block the branch fallback")
 		require.NotNil(t, got, "hex checkpoint on the branch should resolve even when the refs read errors")
+	})
+
+	t.Run("git-refs primary: a refs read error is not hidden by the branch's absence", func(t *testing.T) {
+		t.Parallel()
+		_, repo, _ := newTestRepo(t)
+		branch := NewGitStore(repo, DefaultV1Refs())
+		failing := readFailingStore{
+			PersistentStore: newGitRefsStore(repo),
+			err:             fmt.Errorf("%w: metadata.json", ErrCheckpointDataUnavailable),
+		}
+
+		router := newKindRoutingStore(failing, branch, failing, BackendTypeGitRefs, nil)
+
+		got, err := router.Read(ctx, hexID)
+		require.ErrorIs(t, err, ErrCheckpointDataUnavailable,
+			"the checkpoint is in refs but unreadable; the branch not having it must not turn that into absence")
+		assert.Nil(t, got)
 	})
 
 	t.Run("a ULID is never read from the branch", func(t *testing.T) {
@@ -118,7 +136,7 @@ func TestKindRoutingStore_Read(t *testing.T) {
 		// consulted for a ULID.
 		writeRoutingCheckpoint(t, branch, ulidID, "stray-ulid-on-branch")
 
-		router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch)
+		router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch, nil)
 
 		got, err := router.Read(ctx, ulidID)
 		require.NoError(t, err)
@@ -136,12 +154,116 @@ func TestKindRoutingStore_SessionReadRoutes(t *testing.T) {
 	ulidID := id.MustCheckpointID(routingSampleULID)
 	writeRoutingCheckpoint(t, refs, ulidID, "ulid-in-refs")
 
-	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch)
+	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch, nil)
 
 	meta, err := router.ReadSessionMetadata(ctx, ulidID, 0)
 	require.NoError(t, err)
 	require.NotNil(t, meta, "session metadata for a ULID checkpoint should route to refs")
 	assert.Equal(t, "ulid-in-refs", meta.SessionID)
+}
+
+func TestKindRoutingStore_ReservedSessionUsesOriginalBackendAfterConfigChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	tests := []struct {
+		name        string
+		primaryType string
+		checkpoint  id.CheckpointID
+		wantBackend string
+	}{
+		{
+			name:        "ULID reserved under refs after switching to branch",
+			primaryType: BackendTypeGitBranch,
+			checkpoint:  id.MustCheckpointID(routingSampleULID),
+			wantBackend: BackendTypeGitRefs,
+		},
+		{
+			// v1 is never pushed under a git-refs primary, so the checkpoint
+			// gets its own ref instead.
+			name:        "hex reserved under branch after switching to refs",
+			primaryType: BackendTypeGitRefs,
+			checkpoint:  id.MustCheckpointID("a1b2c3d4e5f6"),
+			wantBackend: BackendTypeGitRefs,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, repo, _ := newTestRepo(t)
+			branch := NewGitStore(repo, DefaultV1Refs())
+			refs := newGitRefsStore(repo)
+			var writer PersistentStore = branch
+			if tt.primaryType == BackendTypeGitRefs {
+				writer = refs
+			}
+			router := newKindRoutingStore(writer, branch, refs, tt.primaryType, nil)
+
+			req := ReservedSession(WriteOptions{
+				CheckpointID: tt.checkpoint,
+				SessionID:    "reserved-session",
+				Strategy:     "manual-commit",
+				Transcript:   redact.AlreadyRedacted([]byte("reserved transcript")),
+				AuthorName:   "Test",
+				AuthorEmail:  "test@example.com",
+			})
+			require.NoError(t, router.Write(ctx, req))
+
+			branchSummary, err := branch.Read(ctx, tt.checkpoint)
+			require.NoError(t, err)
+			refsSummary, err := refs.Read(ctx, tt.checkpoint)
+			require.NoError(t, err)
+			if tt.wantBackend == BackendTypeGitRefs {
+				require.NotNil(t, refsSummary)
+				assert.Nil(t, branchSummary)
+			} else {
+				require.NotNil(t, branchSummary)
+				assert.Nil(t, refsSummary)
+			}
+		})
+	}
+}
+
+func TestKindRoutingStore_ReservedSessionRetryUpdatesBothBackendsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	checkpointID := id.MustCheckpointID("a1b2c3d4e5f6")
+
+	_, repo, _ := newTestRepo(t)
+	branch := NewGitStore(repo, DefaultV1Refs())
+	refs := newGitRefsStore(repo)
+	writeRoutingCheckpoint(t, branch, checkpointID, "reserved-session")
+	writeRoutingCheckpoint(t, refs, checkpointID, "reserved-session")
+
+	branchBefore, _, err := branch.getSessionsBranchRef()
+	require.NoError(t, err)
+	writer := newFanoutStore(refs, []Writer{branch})
+	router := newKindRoutingStore(writer, branch, refs, BackendTypeGitRefs, nil)
+	require.NoError(t, router.Write(ctx, ReservedSession(WriteOptions{
+		CheckpointID: checkpointID,
+		SessionID:    "reserved-session",
+		Strategy:     "manual-commit",
+		Transcript:   redact.AlreadyRedacted([]byte("new transcript from retry")),
+		AuthorName:   "Test",
+		AuthorEmail:  "test@example.com",
+	})))
+
+	branchContent, err := branch.ReadSessionContent(ctx, checkpointID, 0)
+	require.NoError(t, err)
+	require.Contains(t, string(branchContent.Transcript), "new transcript from retry")
+
+	visibleContent, err := router.ReadSessionContent(ctx, checkpointID, 0)
+	require.NoError(t, err)
+	require.Contains(t, string(visibleContent.Transcript), "new transcript from retry",
+		"a successful retry must be visible through normal refs-first reads")
+
+	branchAfter, _, err := branch.getSessionsBranchRef()
+	require.NoError(t, err)
+	commit, err := repo.CommitObject(branchAfter)
+	require.NoError(t, err)
+	require.Equal(t, []plumbing.Hash{branchBefore}, commit.ParentHashes,
+		"the required original-backend write must not be repeated by mirror fan-out")
 }
 
 func TestKindRoutingStore_ListUnionsBothBackends(t *testing.T) {
@@ -156,7 +278,7 @@ func TestKindRoutingStore_ListUnionsBothBackends(t *testing.T) {
 	writeRoutingCheckpoint(t, branch, hexID, "hex")
 	writeRoutingCheckpoint(t, refs, ulidID, "ulid")
 
-	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch)
+	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch, nil)
 
 	infos, err := router.List(ctx)
 	require.NoError(t, err)
@@ -181,7 +303,7 @@ func TestKindRoutingStore_ListDedupesAcrossBackends(t *testing.T) {
 	writeRoutingCheckpoint(t, branch, dupID, "on-branch")
 	writeRoutingCheckpoint(t, refs, dupID, "in-refs")
 
-	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitRefs, nil)
 
 	infos, err := router.List(ctx)
 	require.NoError(t, err)
@@ -194,7 +316,7 @@ func TestKindRoutingStore_ListDedupesAcrossBackends(t *testing.T) {
 	assert.Equal(t, 1, count, "a checkpoint present in both backends should appear once")
 }
 
-func TestKindRoutingStore_SummaryBackfillFallsBackToBranch(t *testing.T) {
+func TestKindRoutingStore_SummaryBackfillReachesLegacyCheckpoint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -208,13 +330,13 @@ func TestKindRoutingStore_SummaryBackfillFallsBackToBranch(t *testing.T) {
 	refs := newGitRefsStore(repo)
 	writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 
-	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 	err := router.Write(ctx, SessionSummary{
 		CheckpointID: hexID,
 		Summary:      &Summary{Intent: "test intent", Outcome: "test outcome"},
 	})
-	require.NoError(t, err, "summary backfill for a pre-migration hex checkpoint must fall back to the branch store")
+	require.NoError(t, err, "summary backfill for a pre-migration hex checkpoint must not be discarded")
 
 	meta, err := router.ReadSessionMetadata(ctx, hexID, 0)
 	require.NoError(t, err)
@@ -222,7 +344,7 @@ func TestKindRoutingStore_SummaryBackfillFallsBackToBranch(t *testing.T) {
 	assert.Equal(t, "test intent", meta.Summary.Intent)
 }
 
-func TestKindRoutingStore_TranscriptAndAttributionBackfillsFallBackToBranch(t *testing.T) {
+func TestKindRoutingStore_TranscriptAndAttributionBackfillsReachLegacyCheckpoint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -232,20 +354,70 @@ func TestKindRoutingStore_TranscriptAndAttributionBackfillsFallBackToBranch(t *t
 	refs := newGitRefsStore(repo)
 	writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 
-	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 	err := router.Write(ctx, SessionTranscript{
 		CheckpointID: hexID,
 		SessionID:    "hex-on-branch",
 		Transcript:   redact.AlreadyRedacted([]byte("finalized transcript")),
 	})
-	require.NoError(t, err, "transcript backfill for a hex checkpoint on the branch must fall back to the branch store")
+	require.NoError(t, err, "transcript backfill for a hex checkpoint on the branch must not be discarded")
+}
 
-	err = router.Write(ctx, CheckpointAttribution{
+func TestKindRoutingStore_TasksBackfillReachesLegacyCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	hexID := id.MustCheckpointID("a1b2c3d4e5f6")
+	_, repo, _ := newTestRepo(t)
+	branch := NewGitStore(repo, DefaultV1Refs())
+	refs := newGitRefsStore(repo)
+	writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
+
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
+
+	err := router.Write(ctx, Tasks{
 		CheckpointID: hexID,
-		Attribution:  &Attribution{AgentLines: 7},
+		Tasks: []TaskPayload{{
+			ToolUseID:  "toolu_01Routed",
+			AgentID:    "a0123456789abcdef",
+			Transcript: redact.AlreadyRedacted([]byte("routed subagent\n")),
+		}},
 	})
-	require.NoError(t, err, "attribution backfill for a hex checkpoint on the branch must fall back to the branch store")
+	require.NoError(t, err, "task backfill for a hex checkpoint on the branch must not be discarded")
+
+	transcript, err := router.ReadTaskTranscript(ctx, hexID, "toolu_01Routed")
+	require.NoError(t, err)
+	assert.Equal(t, "routed subagent\n", string(transcript))
+}
+
+func TestKindRoutingStore_TasksBackfillULIDLandsInRefs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ulidID := id.MustCheckpointID(routingSampleULID)
+	_, repo, _ := newTestRepo(t)
+	branch := NewGitStore(repo, DefaultV1Refs())
+	refs := newGitRefsStore(repo)
+	writeRoutingCheckpoint(t, refs, ulidID, "ulid-in-refs")
+
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
+
+	require.NoError(t, router.Write(ctx, Tasks{
+		CheckpointID: ulidID,
+		Tasks: []TaskPayload{{
+			ToolUseID:  "toolu_01InRefs",
+			AgentID:    "a0123456789abcdef",
+			Transcript: redact.AlreadyRedacted([]byte("refs subagent\n")),
+		}},
+	}))
+
+	transcript, err := refs.ReadTaskTranscript(ctx, ulidID, "toolu_01InRefs")
+	require.NoError(t, err)
+	assert.Equal(t, "refs subagent\n", string(transcript))
+	content, err := refs.ReadSessionContent(ctx, ulidID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "transcript for ulid-in-refs", string(content.Transcript), "adding a task must not touch the session")
 }
 
 func TestKindRoutingStore_BackfillULIDRoutesToRefs(t *testing.T) {
@@ -260,7 +432,7 @@ func TestKindRoutingStore_BackfillULIDRoutesToRefs(t *testing.T) {
 	refs := newGitRefsStore(repo)
 	writeRoutingCheckpoint(t, refs, ulidID, "ulid-in-refs")
 
-	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch)
+	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch, nil)
 
 	err := router.Write(ctx, SessionSummary{
 		CheckpointID: ulidID,
@@ -282,13 +454,22 @@ func TestKindRoutingStore_BackfillMissingEverywhereReturnsNotFound(t *testing.T)
 	branch := NewGitStore(repo, DefaultV1Refs())
 	refs := newGitRefsStore(repo)
 
-	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 	err := router.Write(ctx, SessionSummary{
 		CheckpointID: id.MustCheckpointID("a1b2c3d4e5f6"),
 		Summary:      &Summary{Intent: "orphan"},
 	})
 	require.ErrorIs(t, err, ErrCheckpointNotFound, "a backfill for a checkpoint absent from every backend still reports not-found")
+
+	err = router.Write(ctx, Tasks{
+		CheckpointID: id.MustCheckpointID(routingSampleULID),
+		Tasks:        []TaskPayload{{ToolUseID: "toolu_01Orphan", AgentID: "a0123456789abcdef"}},
+	})
+	require.ErrorIs(t, err, ErrCheckpointNotFound, "a task backfill for an absent checkpoint reports not-found instead of creating it")
+	summary, err := refs.Read(ctx, id.MustCheckpointID(routingSampleULID))
+	require.NoError(t, err)
+	require.Nil(t, summary, "a task backfill must not create the checkpoint ref")
 }
 
 func TestKindRoutingStore_BackfillMirrorFanout(t *testing.T) {
@@ -306,7 +487,7 @@ func TestKindRoutingStore_BackfillMirrorFanout(t *testing.T) {
 
 		mirror := &fakeMirror{}
 		writer := newFanoutStore(refs, []Writer{mirror})
-		router := newKindRoutingStore(writer, branch, refs, BackendTypeGitRefs)
+		router := newKindRoutingStore(writer, branch, refs, BackendTypeGitRefs, nil)
 
 		req := SessionSummary{CheckpointID: hexID, Summary: &Summary{Intent: "mirrored"}}
 		require.NoError(t, router.Write(ctx, req))
@@ -319,10 +500,15 @@ func TestKindRoutingStore_BackfillMirrorFanout(t *testing.T) {
 		branch := NewGitStore(repo, DefaultV1Refs())
 		refs := newGitRefsStore(repo)
 		writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
+		// A checkpoint on v1 is copied into its own ref unless it was deleted
+		// from this clone; only then does the backfill fall back to the branch.
+		deleted, err := DeletedCheckpointsForRepo(repo)
+		require.NoError(t, err)
+		require.NoError(t, deleted.Record(hexID))
 
 		mirror := &fakeMirror{}
 		writer := newFanoutStore(refs, []Writer{mirror})
-		router := newKindRoutingStore(writer, branch, refs, BackendTypeGitRefs)
+		router := newKindRoutingStore(writer, branch, refs, BackendTypeGitRefs, nil)
 
 		req := SessionSummary{CheckpointID: hexID, Summary: &Summary{Intent: "not mirrored"}}
 		require.NoError(t, router.Write(ctx, req))
@@ -342,7 +528,7 @@ func TestKindRoutingStore_BackfillDoesNotCreateSessionsBranchOnMiss(t *testing.T
 	branch := NewGitStore(repo, DefaultV1Refs())
 	refs := newGitRefsStore(repo)
 
-	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 	err := router.Write(ctx, SessionSummary{
 		CheckpointID: id.MustCheckpointID("a1b2c3d4e5f6"),
@@ -370,7 +556,7 @@ func TestKindRoutingStore_BackfillHardErrorAbortsFallthrough(t *testing.T) {
 	writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 
 	failing := &fakePrimary{writeErr: errors.New("refs backend io error")}
-	router := newKindRoutingStore(failing, branch, failing, BackendTypeGitRefs)
+	router := newKindRoutingStore(failing, branch, failing, BackendTypeGitRefs, nil)
 
 	err := router.Write(ctx, SessionSummary{
 		CheckpointID: hexID,
@@ -397,7 +583,7 @@ func TestKindRoutingStore_BackfillPrefersRefsWhenInBothBackends(t *testing.T) {
 	writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
 	writeRoutingCheckpoint(t, refs, hexID, "hex-migrated-to-refs")
 
-	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 	require.NoError(t, router.Write(ctx, SessionSummary{
 		CheckpointID: hexID,
@@ -433,7 +619,7 @@ func TestKindRoutingStore_ListSurfacesRemoteDiscovery(t *testing.T) {
 		return []plumbing.ReferenceName{mustRefName(t, remoteOnly)}, nil
 	})
 
-	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs)
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
 
 	infos, err := router.List(WithRemoteListDiscovery(context.Background()))
 	require.NoError(t, err)
@@ -455,11 +641,113 @@ func TestKindRoutingStore_GetCheckpointAuthorRoutes(t *testing.T) {
 	ulidID := id.MustCheckpointID(routingSampleULID)
 	writeRoutingCheckpoint(t, refs, ulidID, "ulid-in-refs")
 
-	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch)
+	router := newKindRoutingStore(branch, branch, refs, BackendTypeGitBranch, nil)
 	author, ok := router.(AuthorReader)
 	require.True(t, ok, "routing store over git backends should expose AuthorReader")
 
 	got, err := author.GetCheckpointAuthor(ctx, ulidID)
 	require.NoError(t, err)
 	assert.Equal(t, "Test", got.Name, "author of a ULID checkpoint should route to refs")
+}
+
+// readFailingStore reads like its store, except that Read reports err, as when
+// a checkpoint's metadata blob cannot be fetched.
+type readFailingStore struct {
+	PersistentStore
+
+	err error
+}
+
+func (s readFailingStore) Read(context.Context, id.CheckpointID) (*CheckpointSummary, error) {
+	return nil, s.err
+}
+
+// taskTranscriptFailingStore reads like its store, except that
+// ReadTaskTranscript reports err.
+type taskTranscriptFailingStore struct {
+	PersistentStore
+
+	err error
+}
+
+func (s taskTranscriptFailingStore) ReadTaskTranscript(context.Context, id.CheckpointID, string) ([]byte, error) {
+	return nil, s.err
+}
+
+func TestKindRoutingStore_ReadTaskTranscriptKeepsUnavailableData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// The refs store holds the hex checkpoint but cannot read its data; the
+	// branch never had it. Its absence must not turn that into "not found".
+	hexID := id.MustCheckpointID("a1b2c3d4e5f6")
+	_, repo, _ := newTestRepo(t)
+	failing := taskTranscriptFailingStore{
+		PersistentStore: newGitRefsStore(repo),
+		err:             fmt.Errorf("%w: tasks/toolu_1/transcript.jsonl", ErrCheckpointDataUnavailable),
+	}
+	router := newKindRoutingStore(failing, NewGitStore(repo, DefaultV1Refs()), failing, BackendTypeGitRefs, nil)
+
+	_, err := router.ReadTaskTranscript(ctx, hexID, "toolu_1")
+	require.ErrorIs(t, err, ErrCheckpointDataUnavailable)
+}
+
+// sessionFailingStore reads like its store, except that session failAt carries
+// a read error, as when its metadata blob cannot be fetched.
+type sessionFailingStore struct {
+	PersistentStore
+
+	failAt int
+}
+
+func (s sessionFailingStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	results, err := s.PersistentStore.ReadSessionsMetadata(ctx, checkpointID)
+	if err == nil && s.failAt < len(results) {
+		results[s.failAt] = SessionMetadataResult{Err: errors.New("session metadata blob fetch failed")}
+	}
+	return results, err
+}
+
+func TestKindRoutingStore_ReadSessionsMetadataRetriesFailedSessionsInTheFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// A migrated hex checkpoint can sit in both backends. When refs reads but
+	// one of its sessions does not, that session comes from the branch copy,
+	// as a per-session read would, while refs keeps the sessions it read.
+	hexID := id.MustCheckpointID("a1b2c3d4e5f6")
+	_, repo, _ := newTestRepo(t)
+	branch := NewGitStore(repo, DefaultV1Refs())
+	refs := newGitRefsStore(repo)
+	for _, sessionID := range []string{"branch-0", "branch-1"} {
+		writeRoutingCheckpoint(t, branch, hexID, sessionID)
+	}
+	for _, sessionID := range []string{"refs-0", "refs-1"} {
+		writeRoutingCheckpoint(t, refs, hexID, sessionID)
+	}
+
+	failing := sessionFailingStore{PersistentStore: refs, failAt: 1}
+	router := newKindRoutingStore(failing, branch, failing, BackendTypeGitRefs, nil)
+
+	results, err := router.ReadSessionsMetadata(ctx, hexID)
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	require.NoError(t, results[0].Err)
+	assert.Equal(t, "refs-0", results[0].Metadata.SessionID, "refs keeps the session it read")
+	require.NoError(t, results[1].Err, "the failed session must be retried in the branch copy")
+	assert.Equal(t, "branch-1", results[1].Metadata.SessionID)
+
+	t.Run("no fallback copy keeps the error", func(t *testing.T) {
+		t.Parallel()
+		_, repo, _ := newTestRepo(t)
+		refs := newGitRefsStore(repo)
+		writeRoutingCheckpoint(t, refs, hexID, "refs-0")
+		failing := sessionFailingStore{PersistentStore: refs, failAt: 0}
+		router := newKindRoutingStore(failing, NewGitStore(repo, DefaultV1Refs()), failing, BackendTypeGitRefs, nil)
+
+		results, err := router.ReadSessionsMetadata(ctx, hexID)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		require.ErrorContains(t, results[0].Err, "blob fetch failed")
+	})
 }

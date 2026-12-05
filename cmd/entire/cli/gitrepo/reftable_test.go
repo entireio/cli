@@ -13,6 +13,8 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	gitstorage "github.com/go-git/go-git/v6/storage"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 )
 
 // initReftableRepo creates a repository using the reftable ref backend via the
@@ -32,31 +34,20 @@ func initReftableRepoWithFormat(t *testing.T, objectFormat, name, content string
 	t.Helper()
 	repoDir := t.TempDir()
 
-	env := append(os.Environ(),
-		"GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "gitconfig"),
-		"GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-	)
-
 	initArgs := []string{"init", "-b", "main", "--ref-format=reftable"}
 	if objectFormat != "" {
 		initArgs = append(initArgs, "--object-format="+objectFormat)
 	}
 	initArgs = append(initArgs, repoDir)
 	initCmd := exec.Command("git", initArgs...) //nolint:noctx // test capability probe
-	initCmd.Env = env
+	initCmd.Env = gitenv.Isolated()
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Skipf("git does not support reftable repositories: %v\n%s", err, out)
 	}
 
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", args...) //nolint:noctx // test helper
-		cmd.Dir = repoDir
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		require.NoErrorf(t, err, "git %s: %s", strings.Join(args, " "), out)
-		return strings.TrimSpace(string(out))
+		return strings.TrimSpace(gitenv.Run(t, repoDir, args...))
 	}
 
 	if got := git("rev-parse", "--show-ref-format"); got != "reftable" {
@@ -82,15 +73,7 @@ func initReftableRepoWithFormat(t *testing.T, objectFormat, name, content string
 // read or written (matching the reftable test helpers).
 func setRepoConfig(t *testing.T, repoDir, key, value string) {
 	t.Helper()
-	cmd := exec.Command("git", "config", key, value) //nolint:noctx // test helper
-	cmd.Dir = repoDir
-	cmd.Env = append(os.Environ(),
-		"GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "gitconfig"),
-		"GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoErrorf(t, err, "git config %s %s: %s", key, value, out)
+	gitenv.Run(t, repoDir, "config", key, value)
 }
 
 // reftableCommit adds a file and commits it in an existing reftable repo,
@@ -98,24 +81,10 @@ func setRepoConfig(t *testing.T, repoDir, key, value string) {
 // by initReftableRepo, so only an isolated global/system config is supplied.
 func reftableCommit(t *testing.T, repoDir, name, content string) string {
 	t.Helper()
-	env := append(os.Environ(),
-		"GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "gitconfig"),
-		"GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	run := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...) //nolint:noctx // test helper
-		cmd.Dir = repoDir
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		require.NoErrorf(t, err, "git %s: %s", strings.Join(args, " "), out)
-		return strings.TrimSpace(string(out))
-	}
 	require.NoError(t, os.WriteFile(filepath.Join(repoDir, name), []byte(content), 0o644))
-	run("add", name)
-	run("commit", "-m", content)
-	return run("rev-parse", "HEAD")
+	gitenv.Run(t, repoDir, "add", name)
+	gitenv.Run(t, repoDir, "commit", "-m", content)
+	return strings.TrimSpace(gitenv.Run(t, repoDir, "rev-parse", "HEAD"))
 }
 
 // TestCheckAndSetReference_ConflictVsError verifies that CheckAndSetReference
@@ -271,12 +240,19 @@ func TestGitPlumbingEnv_ForcesCLocale(t *testing.T) {
 	t.Setenv("LANG", "de_DE.UTF-8")
 	t.Setenv("LC_ALL", "de_DE.UTF-8")
 	t.Setenv("LC_MESSAGES", "fr_FR.UTF-8")
+	t.Setenv("GIT_DIR", "/wrong/repo/.git")
+	t.Setenv("GIT_WORK_TREE", "/wrong/repo")
+	t.Setenv("GIT_INDEX_FILE", "/wrong/repo/index")
 
 	env := gitPlumbingEnv()
 	for key, want := range map[string]string{"LC_ALL": "C", "LANG": "C", "GIT_TERMINAL_PROMPT": "0"} {
 		got, found := lastEnvValue(env, key)
 		require.Truef(t, found, "%s must be set", key)
 		require.Equalf(t, want, got, "effective %s must be forced regardless of the caller's environment", key)
+	}
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+		_, found := lastEnvValue(env, key)
+		require.Falsef(t, found, "%s must not override the repository selected by the command", key)
 	}
 }
 
@@ -312,7 +288,9 @@ func TestReference_ClassifiesLookupFailures(t *testing.T) {
 			switch args[0] {
 			case gitSymbolicRef:
 				return "", nil, realExitError(t)
-			case gitRevParse:
+			case gitRevParse, gitForEachRef:
+				// refs/ names are looked up with for-each-ref; both paths
+				// must classify failures the same way.
 				return revParseOut, revParseStderr, revParseErr
 			default:
 				return "", nil, nil
@@ -709,9 +687,44 @@ func TestRepoUsesReftable_Detection(t *testing.T) {
 	t.Parallel()
 
 	reftableRepo, _ := initReftableRepo(t, "a.txt", "a\n")
-	require.True(t, repoUsesReftable(filepath.Join(reftableRepo, ".git"), filepath.Join(reftableRepo, ".git")))
+	usesReftable, err := inspectRepoUsesReftable(filepath.Join(reftableRepo, ".git"), filepath.Join(reftableRepo, ".git"))
+	require.NoError(t, err)
+	require.True(t, usesReftable)
 
 	filesRepo := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(filesRepo, ".git", "refs"), 0o755))
-	require.False(t, repoUsesReftable(filepath.Join(filesRepo, ".git"), filepath.Join(filesRepo, ".git")))
+	usesReftable, err = inspectRepoUsesReftable(filepath.Join(filesRepo, ".git"), filepath.Join(filesRepo, ".git"))
+	require.NoError(t, err)
+	require.False(t, usesReftable)
+}
+
+func TestInspectRepoUsesReftable_ReportsInspectionFailure(t *testing.T) {
+	t.Parallel()
+
+	usesReftable, err := inspectRepoUsesReftable("invalid\x00gitdir", "")
+	require.ErrorContains(t, err, "inspect reftable directory")
+	require.False(t, usesReftable)
+}
+
+// A full ref name is looked up exactly, as the files backend does: a tag named
+// "refs/remotes/origin/main" (stored as refs/tags/refs/remotes/origin/main)
+// must not answer for a missing refs/remotes/origin/main.
+func TestReftableStorer_FullRefNameIsExact(t *testing.T) {
+	t.Parallel()
+	repoDir, headHash := initReftableRepo(t, "file.txt", "hello\n")
+	gitenv.Run(t, repoDir, "tag", "refs/remotes/origin/main", headHash)
+	gitenv.Run(t, repoDir, "tag", "refs/remotes/origin/HEAD", headHash)
+	gitenv.Run(t, repoDir, "branch", "refs/remotes/origin/master", headHash)
+
+	repo, err := OpenPath(repoDir)
+	require.NoError(t, err)
+	defer repo.Close()
+
+	for _, name := range []plumbing.ReferenceName{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"} {
+		_, err := repo.Storer.Reference(name)
+		require.ErrorIs(t, err, plumbing.ErrReferenceNotFound, "%s resolved through a lookalike ref", name)
+	}
+	got, err := repo.Storer.Reference("refs/heads/main")
+	require.NoError(t, err)
+	require.Equal(t, plumbing.NewHash(headHash), got.Hash())
 }

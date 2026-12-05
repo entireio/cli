@@ -3,18 +3,23 @@ package factoryaidroid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 )
 
 // Ensure FactoryAIDroidAgent implements HookSupport
-var _ agent.HookSupport = (*FactoryAIDroidAgent)(nil)
+var (
+	_ agent.HookSupport           = (*FactoryAIDroidAgent)(nil)
+	_ agent.HookConfigLocator     = (*FactoryAIDroidAgent)(nil)
+	_ agent.PermissionConfigOwner = (*FactoryAIDroidAgent)(nil)
+	_ agent.HookFreshness         = (*FactoryAIDroidAgent)(nil)
+)
 
 // Factory AI Droid hook names - these become subcommands under `entire hooks factoryai-droid`
 const (
@@ -33,36 +38,78 @@ const (
 // This is Factory-specific and not shared with other agents.
 const FactorySettingsFileName = "settings.json"
 
-// metadataDenyRule blocks Factory Droid from reading Entire session metadata
-const metadataDenyRule = "Read(./.entire/metadata/**)"
+// factoryHookConfig returns .factory/settings.json for the current worktree,
+// opened through the worktree's root. That directory lives in the working tree,
+// which arrives by clone, so a checked-in symlink at `.factory` must not be
+// something Entire creates directories under and writes through. See
+// agent.HookConfigFile.
+func factoryHookConfig(ctx context.Context) (*agent.HookConfigFile, error) {
+	// Repo root rather than CWD, so hooks land correctly when run from a
+	// subdirectory.
+	repoRoot, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		// Not a repository (tests, and `enable` before `git init`): the process
+		// directory is the only candidate, and it is one the caller chose rather
+		// than one derived from anything read off disk.
+		repoRoot, err = os.Getwd() //nolint:forbidigo // Intentional fallback when WorktreeRoot() fails
+		if err != nil {
+			return nil, fmt.Errorf("failed to get current directory: %w", err)
+		}
+	}
+	return agent.OpenHookConfig(repoRoot, (&FactoryAIDroidAgent{}).HookConfigRelPath()) //nolint:wrapcheck // agent.HookConfigFile already names the file in its error
+}
 
-// entireHookPrefixes are command prefixes that identify Entire hooks. The
-// "go run" prefix is retained so hooks installed by older versions are still
-// recognized.
-var entireHookPrefixes = []string{
-	"entire ",
-	agent.LocalDevHookScript + " ",
-	`go run "$(git rev-parse --show-toplevel)"/cmd/entire/main.go `,
+// hookCommandPrefix is what every hook command Entire writes for droid begins
+// with; the verb is one of the HookName* constants.
+const hookCommandPrefix = "entire hooks factoryai-droid "
+
+// silentHookCommand wraps one hook verb in the silent production wrapper for
+// this host.
+//
+// Droid's Windows build runs every hook command as an argument of cmd.exe,
+// while its macOS/Linux build runs the same string under sh. cmd.exe reads the
+// sh wrapper's `>` and `&` as its own redirections and separators, so the
+// command is cut apart and no `entire hooks` process is ever created — the
+// session never starts, so a commit produces no checkpoint and nothing says
+// why.
+//
+// Unlike Codex and Cursor the choice is NOT gated on
+// agent.UseWindowsProductionHooks: droid never hands a hook to sh on Windows,
+// so whether a working sh exists there changes nothing. See
+// agent.HookHostIsWindows. Because droid's own cmd.exe resolves the first
+// token of the line, the silent wrapper is the cmd-host form, which names the
+// nested cmd.exe as %SystemRoot%\System32\cmd.exe rather than leaving cmd.exe
+// to look in the repository first.
+//
+// Scope: this fixes droid 0.178.0 and later, the two compositions verified end
+// to end on Windows. 0.109.1 spawned `cmd.exe /c <H>` WITHOUT
+// windowsVerbatimArguments, so libuv quotes the argument and backslash-escapes
+// the inner quotes of the silent wrapper's nested `cmd.exe /d /s /c "…"` — an
+// escape cmd.exe does not understand. That version stays broken, but it was
+// equally broken before: the sh wrapper never survived its cmd.exe either. The
+// bare (unnested) wrapper shape the Stop hook uses would likely work there too,
+// and switching every hook to it is the fix if anyone still runs 0.109.1 — it
+// is not taken here because it would trade the shape actually verified on
+// current droid for one that is not.
+func silentHookCommand(verb string, useWindows bool) string {
+	return agent.WrapProductionSilentHookCommandForCmdHostOS(hookCommandPrefix+verb, useWindows)
+}
+
+// stopHookCommand is silentHookCommand for the Stop hook, which carries the
+// plain-text warning wrapper rather than the silent one.
+func stopHookCommand(useWindows bool) string {
+	return agent.WrapProductionPlainTextWarningHookCommandForOS(
+		hookCommandPrefix+HookNameStop, agent.WarningFormatSingleLine, useWindows)
 }
 
 // InstallHooks installs Factory AI Droid hooks in .factory/settings.json.
 // If force is true, removes existing Entire hooks before installing.
 // Returns the number of hooks installed.
-//
-//nolint:maintidx // Hook installation is intentionally centralized here; splitting it further would add churn for a config-assembly path.
-func (f *FactoryAIDroidAgent) InstallHooks(ctx context.Context, localDev bool, force bool) (int, error) {
-	// Use repo root instead of CWD to find .factory directory
-	// This ensures hooks are installed correctly when run from a subdirectory
-	repoRoot, err := paths.WorktreeRoot(ctx)
+func (f *FactoryAIDroidAgent) InstallHooks(ctx context.Context, force bool) (int, error) {
+	cfg, err := factoryHookConfig(ctx)
 	if err != nil {
-		// Fallback to CWD if not in a git repo (e.g., during tests)
-		repoRoot, err = os.Getwd() //nolint:forbidigo // Intentional fallback when WorktreeRoot() fails (tests run outside git repos)
-		if err != nil {
-			return 0, fmt.Errorf("failed to get current directory: %w", err)
-		}
+		return 0, err
 	}
-
-	settingsPath := filepath.Join(repoRoot, ".factory", FactorySettingsFileName)
 
 	// Read existing settings if they exist
 	var rawSettings map[string]json.RawMessage
@@ -73,7 +120,7 @@ func (f *FactoryAIDroidAgent) InstallHooks(ctx context.Context, localDev bool, f
 	// rawPermissions preserves unknown permission fields (e.g., "ask")
 	var rawPermissions map[string]json.RawMessage
 
-	existingData, readErr := os.ReadFile(settingsPath) //nolint:gosec // path is constructed from cwd + fixed path
+	existingData, readErr := cfg.Read()
 	if readErr == nil {
 		if err := json.Unmarshal(existingData, &rawSettings); err != nil {
 			return 0, fmt.Errorf("failed to parse existing settings.json: %w", err)
@@ -99,118 +146,49 @@ func (f *FactoryAIDroidAgent) InstallHooks(ctx context.Context, localDev bool, f
 		rawPermissions = make(map[string]json.RawMessage)
 	}
 
-	// Parse only the hook types we need to modify
-	var sessionStart, sessionEnd, stop, userPromptSubmit, preToolUse, postToolUse, preCompact []FactoryHookMatcher
-	parseHookType(rawHooks, "SessionStart", &sessionStart)
-	parseHookType(rawHooks, "SessionEnd", &sessionEnd)
-	parseHookType(rawHooks, "Stop", &stop)
-	parseHookType(rawHooks, "UserPromptSubmit", &userPromptSubmit)
-	parseHookType(rawHooks, "PreToolUse", &preToolUse)
-	parseHookType(rawHooks, "PostToolUse", &postToolUse)
-	parseHookType(rawHooks, "PreCompact", &preCompact)
-
-	// If force is true, remove all existing Entire hooks first
-	if force {
-		sessionStart = removeEntireHooks(sessionStart)
-		sessionEnd = removeEntireHooks(sessionEnd)
-		stop = removeEntireHooks(stop)
-		userPromptSubmit = removeEntireHooks(userPromptSubmit)
-		preToolUse = removeEntireHooks(preToolUse)
-		postToolUse = removeEntireHooks(postToolUse)
-		preCompact = removeEntireHooks(preCompact)
-	}
-
-	// Define hook commands
-	var sessionStartCmd, sessionEndCmd, stopCmd, userPromptSubmitCmd, preTaskCmd, postTaskCmd, preCompactCmd string
-	localDevPrefix := agent.LocalDevHookScript + " hooks factoryai-droid "
-	if localDev {
-		sessionStartCmd = localDevPrefix + "session-start"
-		sessionEndCmd = localDevPrefix + "session-end"
-		stopCmd = localDevPrefix + "stop"
-		userPromptSubmitCmd = localDevPrefix + "user-prompt-submit"
-		preTaskCmd = localDevPrefix + "pre-tool-use"
-		postTaskCmd = localDevPrefix + "post-tool-use"
-		preCompactCmd = localDevPrefix + "pre-compact"
-	} else {
-		sessionStartCmd = agent.WrapProductionSilentHookCommand("entire hooks factoryai-droid session-start")
-		sessionEndCmd = agent.WrapProductionSilentHookCommand("entire hooks factoryai-droid session-end")
-		stopCmd = agent.WrapProductionPlainTextWarningHookCommand("entire hooks factoryai-droid stop", agent.WarningFormatSingleLine)
-		userPromptSubmitCmd = agent.WrapProductionSilentHookCommand("entire hooks factoryai-droid user-prompt-submit")
-		preTaskCmd = agent.WrapProductionSilentHookCommand("entire hooks factoryai-droid pre-tool-use")
-		postTaskCmd = agent.WrapProductionSilentHookCommand("entire hooks factoryai-droid post-tool-use")
-		preCompactCmd = agent.WrapProductionSilentHookCommand("entire hooks factoryai-droid pre-compact")
-	}
-
+	// Wrapper form is host-dependent; see silentHookCommand.
+	var hooks FactoryHooks
+	lists := droidHookLists(&hooks, newDroidHookCommands(agent.HookHostIsWindows()))
 	count := 0
-
-	// Add hooks if they don't exist
-	if !hookCommandExists(sessionStart, sessionStartCmd) {
-		sessionStart = addHookToMatcher(sessionStart, "", sessionStartCmd)
-		count++
-	}
-	// Also install user-prompt-submit on SessionStart to ensure TurnStart fires
-	// even when UserPromptSubmit doesn't (e.g., droid exec mode).
-	// The user-prompt-submit handler gracefully handles SessionStart's stdin format
-	// (userPromptSubmitRaw is a superset of sessionInfoRaw; Prompt defaults to "").
-	if !hookCommandExists(sessionStart, userPromptSubmitCmd) {
-		sessionStart = addHookToMatcher(sessionStart, "", userPromptSubmitCmd)
-		count++
-	}
-	if !hookCommandExists(sessionEnd, sessionEndCmd) {
-		sessionEnd = addHookToMatcher(sessionEnd, "", sessionEndCmd)
-		count++
-	}
-	if !hookCommandExists(stop, stopCmd) {
-		stop = addHookToMatcher(stop, "", stopCmd)
-		count++
-	}
-	if !hookCommandExists(userPromptSubmit, userPromptSubmitCmd) {
-		userPromptSubmit = addHookToMatcher(userPromptSubmit, "", userPromptSubmitCmd)
-		count++
-	}
-	if !hookCommandExistsWithMatcher(preToolUse, "Task", preTaskCmd) {
-		preToolUse = addHookToMatcher(preToolUse, "Task", preTaskCmd)
-		count++
-	}
-	if !hookCommandExistsWithMatcher(postToolUse, "Task", postTaskCmd) {
-		postToolUse = addHookToMatcher(postToolUse, "Task", postTaskCmd)
-		count++
-	}
-	if !hookCommandExists(preCompact, preCompactCmd) {
-		preCompact = addHookToMatcher(preCompact, "", preCompactCmd)
-		count++
-	}
-
-	// Add permissions.deny rule if not present
-	permissionsChanged := false
-	var denyRules []string
-	if denyRaw, ok := rawPermissions["deny"]; ok {
-		if err := json.Unmarshal(denyRaw, &denyRules); err != nil {
-			return 0, fmt.Errorf("failed to parse permissions.deny in settings.json: %w", err)
+	staleDropped := false
+	for _, l := range lists {
+		parseHookType(rawHooks, l.key, l.matchers)
+		if force {
+			*l.matchers = removeEntireHooks(*l.matchers)
+		}
+		// Drop Entire hooks left by older versions before adding the current
+		// ones, so a stale command (e.g. the removed local-dev launcher) does
+		// not survive alongside them. Unconditional: a plain `entire enable`
+		// must migrate too.
+		out, dropped := dropStaleEntireHooks(*l.matchers, l.want...)
+		*l.matchers = out
+		staleDropped = staleDropped || dropped
+		for _, command := range l.want {
+			if !l.has(command) {
+				*l.matchers = addHookToMatcher(*l.matchers, l.matcher, command)
+				count++
+			}
 		}
 	}
-	if !slices.Contains(denyRules, metadataDenyRule) {
-		denyRules = append(denyRules, metadataDenyRule)
-		denyJSON, err := json.Marshal(denyRules)
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal permissions.deny: %w", err)
-		}
-		rawPermissions["deny"] = denyJSON
-		permissionsChanged = true
+
+	// Unconditional, like the stale-hook migration above: a plain
+	// `entire enable` must drop the retired metadata deny rule, not just
+	// --force. See agent.MetadataDenyRule for why it is retired.
+	permissionsChanged, err := agent.RemoveMetadataDenyRule(rawPermissions)
+	if err != nil {
+		return 0, fmt.Errorf("failed to update permissions in %s: %w", cfg.Path(), err)
 	}
 
-	if count == 0 && !permissionsChanged {
+	// staleDropped forces a write even when nothing was added: a file holding
+	// both a stale and a current hook adds nothing, and returning early here
+	// would leave the stale hook on disk.
+	if count == 0 && !permissionsChanged && !staleDropped {
 		return 0, nil // All hooks and permissions already installed
 	}
 
-	// Marshal modified hook types back to rawHooks
-	marshalHookType(rawHooks, "SessionStart", sessionStart)
-	marshalHookType(rawHooks, "SessionEnd", sessionEnd)
-	marshalHookType(rawHooks, "Stop", stop)
-	marshalHookType(rawHooks, "UserPromptSubmit", userPromptSubmit)
-	marshalHookType(rawHooks, "PreToolUse", preToolUse)
-	marshalHookType(rawHooks, "PostToolUse", postToolUse)
-	marshalHookType(rawHooks, "PreCompact", preCompact)
+	for _, l := range lists {
+		marshalHookType(rawHooks, l.key, *l.matchers)
+	}
 
 	// Marshal hooks and update raw settings
 	hooksJSON, err := jsonutil.MarshalWithNoHTMLEscape(rawHooks)
@@ -219,25 +197,27 @@ func (f *FactoryAIDroidAgent) InstallHooks(ctx context.Context, localDev bool, f
 	}
 	rawSettings["hooks"] = hooksJSON
 
-	// Marshal permissions and update raw settings
-	permJSON, err := jsonutil.MarshalWithNoHTMLEscape(rawPermissions)
-	if err != nil {
-		return 0, fmt.Errorf("failed to marshal permissions: %w", err)
+	// An emptied permissions block is deleted, not written back as {} — see the
+	// same branch in claudecode's writeClaudeSettingsFile.
+	if len(rawPermissions) == 0 {
+		delete(rawSettings, "permissions")
+	} else {
+		permJSON, permErr := jsonutil.MarshalWithNoHTMLEscape(rawPermissions)
+		if permErr != nil {
+			return 0, fmt.Errorf("failed to marshal permissions: %w", permErr)
+		}
+		rawSettings["permissions"] = permJSON
 	}
-	rawSettings["permissions"] = permJSON
 
 	// Write back to file
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o750); err != nil {
-		return 0, fmt.Errorf("failed to create .factory directory: %w", err)
-	}
-
 	output, err := jsonutil.MarshalIndentWithNewline(rawSettings, "", "  ")
 	if err != nil {
 		return 0, fmt.Errorf("failed to marshal settings: %w", err)
 	}
 
-	if err := os.WriteFile(settingsPath, output, 0o600); err != nil {
-		return 0, fmt.Errorf("failed to write settings.json: %w", err)
+	// Write creates .factory with MkdirAllNoSymlink.
+	if err := cfg.Write(output, 0o600); err != nil {
+		return 0, err //nolint:wrapcheck // agent.HookConfigFile already names the file in its error
 	}
 
 	return count, nil
@@ -268,15 +248,18 @@ func marshalHookType(rawHooks map[string]json.RawMessage, hookType string, match
 
 // UninstallHooks removes Entire hooks from Factory AI Droid settings.
 func (f *FactoryAIDroidAgent) UninstallHooks(ctx context.Context) error {
-	// Use repo root to find .factory directory when run from a subdirectory
-	repoRoot, err := paths.WorktreeRoot(ctx)
+	cfg, err := factoryHookConfig(ctx)
 	if err != nil {
-		repoRoot = "." // Fallback to CWD if not in a git repo
+		return err
 	}
-	settingsPath := filepath.Join(repoRoot, ".factory", FactorySettingsFileName)
-	data, err := os.ReadFile(settingsPath) //nolint:gosec // path is constructed from repo root + fixed path
+	data, err := cfg.Read()
 	if err != nil {
-		return nil //nolint:nilerr // No settings file means nothing to uninstall
+		// An absent file means nothing to uninstall; an unreadable one does not.
+		// Collapsing both leaves hooks on disk while reporting success.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", cfg.Path(), err)
 	}
 
 	var rawSettings map[string]json.RawMessage
@@ -333,27 +316,9 @@ func (f *FactoryAIDroidAgent) UninstallHooks(ctx context.Context) error {
 	}
 
 	if rawPermissions != nil {
-		if denyRaw, ok := rawPermissions["deny"]; ok {
-			var denyRules []string
-			if err := json.Unmarshal(denyRaw, &denyRules); err == nil {
-				// Filter out the metadata deny rule
-				filteredRules := make([]string, 0, len(denyRules))
-				for _, rule := range denyRules {
-					if rule != metadataDenyRule {
-						filteredRules = append(filteredRules, rule)
-					}
-				}
-				if len(filteredRules) > 0 {
-					denyJSON, err := json.Marshal(filteredRules)
-					if err == nil {
-						rawPermissions["deny"] = denyJSON
-					}
-				} else {
-					// Remove empty deny array
-					delete(rawPermissions, "deny")
-				}
-			}
-		}
+		// Same removal InstallHooks now performs; best-effort so a marshal
+		// failure cannot abort the rest of the hook removal.
+		_, _ = agent.RemoveMetadataDenyRule(rawPermissions) //nolint:errcheck // best-effort during uninstall
 
 		// If permissions is empty, remove it entirely
 		if len(rawPermissions) > 0 {
@@ -382,32 +347,149 @@ func (f *FactoryAIDroidAgent) UninstallHooks(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal settings: %w", err)
 	}
-	if err := os.WriteFile(settingsPath, output, 0o600); err != nil {
-		return fmt.Errorf("failed to write settings.json: %w", err)
+	if err := cfg.Write(output, 0o600); err != nil {
+		return err //nolint:wrapcheck // agent.HookConfigFile already names the file in its error
 	}
 	return nil
 }
 
 // AreHooksInstalled checks if Entire hooks are installed.
-func (f *FactoryAIDroidAgent) AreHooksInstalled(ctx context.Context) bool {
-	// Use repo root to find .factory directory when run from a subdirectory
-	repoRoot, err := paths.WorktreeRoot(ctx)
+//
+// A missing config file is an answer, not a failure: that file is where the
+// state lives, so its absence means no hooks. Anything that stops us reading the
+// answer — an unreadable file, malformed config — is returned as an error, since
+// "we could not tell" and "there are none" are different things to a caller
+// deciding whether hooks can be left alone.
+func (f *FactoryAIDroidAgent) AreHooksInstalled(ctx context.Context) (bool, error) {
+	cfg, err := factoryHookConfig(ctx)
 	if err != nil {
-		repoRoot = "." // Fallback to CWD if not in a git repo
+		return false, err
 	}
-	settingsPath := filepath.Join(repoRoot, ".factory", FactorySettingsFileName)
-	data, err := os.ReadFile(settingsPath) //nolint:gosec // path is constructed from repo root + fixed path
+	data, err := cfg.Read()
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		logging.Warn(ctx, "factoryai-droid: failed to read settings file", "path", cfg.Path(), "err", err)
+		return false, fmt.Errorf("read %s: %w", cfg.Path(), err)
 	}
 
 	var settings FactorySettings
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return false
+		logging.Warn(ctx, "factoryai-droid: failed to parse settings file", "path", cfg.Path(), "err", err)
+		return false, fmt.Errorf("parse hook config: %w", err)
 	}
 
 	// Check for at least one of our hooks (production, wrapped, or local-dev format)
-	return hasEntireHook(settings.Hooks.Stop)
+	return hasEntireHook(settings.Hooks.Stop), nil
+}
+
+// CheckHookConfig implements agent.HookFreshness: outdated when Entire's hooks
+// in .factory/settings.json are not the form InstallHooks writes on this host,
+// or one is missing. That includes a Windows wrapper written before hooks
+// resolved programs from PATH only, which keeps working but still searches the
+// folder Droid was opened in. Droid runs hooks under sh on macOS and Linux and
+// under cmd.exe on Windows, and neither runs the other's form, so a settings
+// file holding the other OS's current form (usually committed from a checkout
+// there) reads as HooksForOtherHost. An absent, unreadable or malformed file,
+// or one with no Entire Stop hook (AreHooksInstalled's test), reads as absent.
+func (f *FactoryAIDroidAgent) CheckHookConfig(ctx context.Context) agent.HookConfigState {
+	cfg, err := factoryHookConfig(ctx)
+	if err != nil {
+		return agent.HooksAbsent
+	}
+	data, err := cfg.Read()
+	if err != nil {
+		return agent.HooksAbsent
+	}
+	var settings FactorySettings
+	if json.Unmarshal(data, &settings) != nil || !hasEntireHook(settings.Hooks.Stop) {
+		return agent.HooksAbsent
+	}
+
+	windows := agent.HookHostIsWindows()
+	if droidHooksCurrent(settings.Hooks, windows) {
+		return agent.HooksCurrent
+	}
+	if droidHooksCurrent(settings.Hooks, !windows) {
+		return agent.HooksForOtherHost
+	}
+	return agent.HooksOutdated
+}
+
+// droidHooksCurrent reports whether h holds exactly the hooks InstallHooks
+// writes, in the sh form (windows false) or the Windows form.
+func droidHooksCurrent(h FactoryHooks, windows bool) bool {
+	for _, l := range droidHookLists(&h, newDroidHookCommands(windows)) {
+		var entries []FactoryHookEntry
+		for _, m := range *l.matchers {
+			entries = append(entries, m.Hooks...)
+		}
+		if !agent.ManagedHookListState(entries, hookEntryCommand, l.want) {
+			return false
+		}
+		for _, command := range l.want {
+			if !l.has(command) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// droidHookCommands holds the command InstallHooks writes for each hook.
+type droidHookCommands struct {
+	sessionStart, sessionEnd, stop, userPromptSubmit, preTask, postTask, preCompact string
+}
+
+func newDroidHookCommands(windows bool) droidHookCommands {
+	return droidHookCommands{
+		sessionStart:     silentHookCommand(HookNameSessionStart, windows),
+		sessionEnd:       silentHookCommand(HookNameSessionEnd, windows),
+		stop:             stopHookCommand(windows),
+		userPromptSubmit: silentHookCommand(HookNameUserPromptSubmit, windows),
+		preTask:          silentHookCommand(HookNamePreToolUse, windows),
+		postTask:         silentHookCommand(HookNamePostToolUse, windows),
+		preCompact:       silentHookCommand(HookNamePreCompact, windows),
+	}
+}
+
+// droidHookList is one of h's hook lists: the settings key it is stored under,
+// the matcher InstallHooks adds Entire's commands under, and those commands.
+type droidHookList struct {
+	key      string
+	matchers *[]FactoryHookMatcher
+	matcher  string
+	want     []string
+}
+
+// has reports whether command is installed where InstallHooks puts it: under
+// the "Task" matcher for the task hooks, under any matcher otherwise.
+func (l droidHookList) has(command string) bool {
+	if l.matcher == taskMatcher {
+		return taskHookCommandExists(*l.matchers, command)
+	}
+	return hookCommandExists(*l.matchers, command)
+}
+
+// taskMatcher is the matcher the task hooks are installed under.
+const taskMatcher = "Task"
+
+// droidHookLists is the one definition of the Entire hooks droid gets:
+// InstallHooks parses, drops, adds and writes each list from it, and
+// CheckHookConfig compares with it. SessionStart also carries
+// user-prompt-submit, so TurnStart fires even when UserPromptSubmit does not
+// (droid exec mode); its handler accepts SessionStart's payload.
+func droidHookLists(h *FactoryHooks, c droidHookCommands) []droidHookList {
+	return []droidHookList{
+		{"SessionStart", &h.SessionStart, "", []string{c.sessionStart, c.userPromptSubmit}},
+		{"SessionEnd", &h.SessionEnd, "", []string{c.sessionEnd}},
+		{"Stop", &h.Stop, "", []string{c.stop}},
+		{"UserPromptSubmit", &h.UserPromptSubmit, "", []string{c.userPromptSubmit}},
+		{"PreToolUse", &h.PreToolUse, taskMatcher, []string{c.preTask}},
+		{"PostToolUse", &h.PostToolUse, taskMatcher, []string{c.postTask}},
+		{"PreCompact", &h.PreCompact, "", []string{c.preCompact}},
+	}
 }
 
 // Helper functions for hook management
@@ -434,9 +516,11 @@ func hasEntireHook(matchers []FactoryHookMatcher) bool {
 	return false
 }
 
-func hookCommandExistsWithMatcher(matchers []FactoryHookMatcher, matcherName, command string) bool {
+// taskHookCommandExists reports whether command is installed under the "Task"
+// matcher, the only place InstallHooks puts the task hooks.
+func taskHookCommandExists(matchers []FactoryHookMatcher, command string) bool {
 	for _, matcher := range matchers {
-		if matcher.Matcher == matcherName {
+		if matcher.Matcher == taskMatcher {
 			for _, hook := range matcher.Hooks {
 				if hook.Command == command {
 					return true
@@ -460,24 +544,52 @@ func addHookToMatcher(matchers []FactoryHookMatcher, matcherName, command string
 
 // isEntireHook checks if a command is an Entire hook
 func isEntireHook(command string) bool {
-	return agent.IsManagedHookCommand(command, entireHookPrefixes)
+	return agent.IsManagedHookCommand(command)
 }
 
-// removeEntireHooks removes all Entire hooks from a list of matchers (for simple hooks like Stop)
-func removeEntireHooks(matchers []FactoryHookMatcher) []FactoryHookMatcher {
+// dropStaleEntireHooks removes Entire-owned hooks whose command is not one of
+// want, per matcher, pruning matchers left with no hooks. want is a set because
+// one hook list can hold several Entire commands (SessionStart carries both
+// session-start and user-prompt-submit). See agent.DropStaleManagedHooks for why
+// this runs on every install and why the dropped flag matters.
+func dropStaleEntireHooks(matchers []FactoryHookMatcher, want ...string) ([]FactoryHookMatcher, bool) {
 	result := make([]FactoryHookMatcher, 0, len(matchers))
+	dropped := false
 	for _, matcher := range matchers {
-		filteredHooks := make([]FactoryHookEntry, 0, len(matcher.Hooks))
-		for _, hook := range matcher.Hooks {
-			if !isEntireHook(hook.Command) {
-				filteredHooks = append(filteredHooks, hook)
-			}
+		kept, d := agent.DropStaleManagedHooks(matcher.Hooks, hookEntryCommand, want)
+		if d {
+			dropped = true
 		}
-		// Only keep the matcher if it has hooks remaining
-		if len(filteredHooks) > 0 {
-			matcher.Hooks = filteredHooks
+		if len(kept) > 0 {
+			matcher.Hooks = kept
 			result = append(result, matcher)
 		}
 	}
-	return result
+	if !dropped {
+		return matchers, false
+	}
+	return result, true
+}
+
+// hookEntryCommand reads the command off a hook entry for the shared helpers.
+func hookEntryCommand(e FactoryHookEntry) string { return e.Command }
+
+// removeEntireHooks removes all Entire hooks from a list of matchers (for simple
+// hooks like Stop). It is dropStaleEntireHooks with an empty want set: nothing is
+// wanted, so every managed hook is stale.
+func removeEntireHooks(matchers []FactoryHookMatcher) []FactoryHookMatcher {
+	out, _ := dropStaleEntireHooks(matchers)
+	return out
+}
+
+// PermissionConfig implements agent.PermissionConfigOwner so the shared
+// retired-deny-rule diagnostics and repair can reach .factory/settings.json
+// without knowing Factory Droid's layout.
+func (f *FactoryAIDroidAgent) PermissionConfig(ctx context.Context) (*agent.HookConfigFile, error) {
+	return factoryHookConfig(ctx)
+}
+
+// HookConfigRelPath implements agent.HookConfigLocator.
+func (f *FactoryAIDroidAgent) HookConfigRelPath() string {
+	return ".factory/" + FactorySettingsFileName
 }

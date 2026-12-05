@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
@@ -719,15 +721,43 @@ func TestGenerateFromTranscript_EmptyTranscript(t *testing.T) {
 	}
 }
 
+// TestGenerateFromTranscript_NilGenerator pins the nil-generator contract: the
+// call must fall back to the default ClaudeGenerator and return that
+// generator's summary, not silently produce nothing.
+//
+// The default generator is stubbed via defaultTextGeneratorFactory. Without the
+// stub this test launches the real `claude` binary — on a developer machine
+// that spends model quota, rewrites ~/.claude.json (keeping a backup) and
+// leaves a session transcript under ~/.claude/projects, all from `mise run
+// check`. The factory swap is process-global, so this test must not be
+// parallel.
 func TestGenerateFromTranscript_NilGenerator(t *testing.T) {
 	transcript := []byte(`{"type":"user","message":{"content":"Hello"}}`)
 
-	// With nil generator, should use default ClaudeGenerator
-	// This will fail because claude CLI isn't available in test, but tests the nil handling
-	_, err := GenerateFromTranscript(context.Background(), redact.AlreadyRedacted(transcript), []string{}, "", nil, nil)
-	// Error is expected (claude CLI not available), but function should not panic
-	if err == nil {
-		t.Log("Unexpectedly succeeded - claude CLI must be available")
+	factoryCalls := 0
+	originalFactory := defaultTextGeneratorFactory
+	defaultTextGeneratorFactory = func() (agent.TextGenerator, error) {
+		factoryCalls++
+		return &stubTextGenerator{
+			text: `{"intent":"stubbed intent","outcome":"stubbed outcome","learnings":{"repo":[],"code":[],"workflow":[]},"friction":[],"open_items":[]}`,
+		}, nil
+	}
+	t.Cleanup(func() {
+		defaultTextGeneratorFactory = originalFactory
+	})
+
+	summary, err := GenerateFromTranscript(context.Background(), redact.AlreadyRedacted(transcript), []string{}, "", nil, nil)
+	if err != nil {
+		t.Fatalf("GenerateFromTranscript with nil generator: %v", err)
+	}
+	if factoryCalls != 1 {
+		t.Errorf("default text generator factory called %d times, want 1 — a nil generator must fall back to ClaudeGenerator", factoryCalls)
+	}
+	if summary == nil {
+		t.Fatal("summary is nil; a nil generator must still produce the default generator's summary")
+	}
+	if summary.Intent != "stubbed intent" || summary.Outcome != "stubbed outcome" {
+		t.Errorf("summary = {Intent:%q Outcome:%q}, want the default generator's output", summary.Intent, summary.Outcome)
 	}
 }
 
@@ -867,6 +897,31 @@ func TestBuildCondensedTranscriptFromBytes_OpenCodeUserAndAssistant(t *testing.T
 	}
 	if entries[1].Content != "I'll fix the bug." {
 		t.Errorf("entry 1: unexpected content: %s", entries[1].Content)
+	}
+}
+
+// TestBuildCondensedTranscriptFromBytes_OpenCodeSkipsInjectedTaskResult: a
+// background task's result reaches the parent as a user message of synthetic
+// text. It must not be shown as something the user said.
+func TestBuildCondensedTranscriptFromBytes_OpenCodeSkipsInjectedTaskResult(t *testing.T) {
+	t.Parallel()
+	ocExportJSON := `{"info":{"id":"s"},"messages":[` +
+		`{"info":{"id":"m1","role":"user"},"parts":[{"type":"text","text":"Create red.md in the background"}]},` +
+		`{"info":{"id":"m2","role":"user"},"parts":[{"type":"text","synthetic":true,"text":"<task id=\"c\" state=\"completed\">done</task>"}]},` +
+		`{"info":{"id":"m3","role":"assistant"},"parts":[{"type":"text","text":"Created docs/red.md."}]}]}`
+
+	entries, err := BuildCondensedTranscriptFromBytes(redact.AlreadyRedacted([]byte(ocExportJSON)), agent.AgentTypeOpenCode)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected the prompt and the reply only, got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Type != EntryTypeUser || entries[0].Content != "Create red.md in the background" {
+		t.Errorf("entry 0: %+v", entries[0])
+	}
+	if entries[1].Type != EntryTypeAssistant {
+		t.Errorf("entry 1: %+v", entries[1])
 	}
 }
 
@@ -1037,9 +1092,11 @@ func TestBuildCondensedTranscriptFromBytes_CursorRoleBasedJSONL(t *testing.T) {
 	}
 }
 
-func TestBuildCondensedTranscriptFromBytes_CursorNoToolUseBlocks(t *testing.T) {
-	// Cursor transcripts have no tool_use blocks — only text content.
-	// This verifies we get entries (not an empty result) even without tool calls.
+func TestBuildCondensedTranscriptFromBytes_CursorTextOnly(t *testing.T) {
+	t.Parallel()
+	// A text-only Cursor exchange still yields entries (not an empty result).
+	// Cursor transcripts can also carry tool_use blocks -- see
+	// TestBuildCondensedTranscriptFromBytes_CursorToolUse for that case.
 	cursorJSONL := `{"role":"user","message":{"content":[{"type":"text","text":"write a poem"}]}}
 {"role":"assistant","message":{"content":[{"type":"text","text":"Here is a poem about code."}]}}
 `
@@ -1053,11 +1110,41 @@ func TestBuildCondensedTranscriptFromBytes_CursorNoToolUseBlocks(t *testing.T) {
 		t.Fatalf("expected 2 entries, got %d", len(entries))
 	}
 
-	// No tool entries should appear
+	// This exchange makes no tool calls, so no tool entries should appear.
 	for i, e := range entries {
 		if e.Type == EntryTypeTool {
-			t.Errorf("entry %d: unexpected tool entry in Cursor transcript", i)
+			t.Errorf("entry %d: unexpected tool entry in a text-only Cursor transcript", i)
 		}
+	}
+}
+
+// TestBuildCondensedTranscriptFromBytes_CursorToolUse pins that Cursor tool calls
+// reach the condensed transcript. Cursor shares Claude Code's JSONL shape and is
+// routed through the same parser, so this needs no Cursor-specific code -- but
+// nothing covered it while this package assumed Cursor had no tool_use blocks.
+// Tool names and input keys here match a real session
+// (cmd/entire/cli/agent/cursor/testdata/real_session_tool_use.jsonl).
+func TestBuildCondensedTranscriptFromBytes_CursorToolUse(t *testing.T) {
+	t.Parallel()
+	cursorJSONL := `{"role":"user","message":{"content":[{"type":"text","text":"create notes.md"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Creating it."},{"type":"tool_use","name":"Write","input":{"path":"/tmp/cursor-probe/notes.md","contents":"line 1\n"}}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","name":"StrReplace","input":{"new_string":"line 1 CHANGED","old_string":"line 1","path":"/tmp/cursor-probe/notes.md"}}]}}
+`
+
+	entries, err := BuildCondensedTranscriptFromBytes(redact.AlreadyRedacted([]byte(cursorJSONL)), agent.AgentTypeCursor)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var tools []string
+	for _, e := range entries {
+		if e.Type == EntryTypeTool {
+			tools = append(tools, e.ToolName)
+		}
+	}
+	want := []string{"Write", "StrReplace"}
+	if !slices.Equal(tools, want) {
+		t.Errorf("tool entries = %v, want %v", tools, want)
 	}
 }
 
@@ -1165,5 +1252,119 @@ func TestResolveModel(t *testing.T) {
 				t.Errorf("ResolveModel(%q, %q) = %q, want %q", tt.provider, tt.model, got, tt.want)
 			}
 		})
+	}
+}
+
+// An agy transcript used to fall through to the Claude parser and condense to
+// nothing, so `explain --generate` with agy as the provider failed with
+// "transcript has no content to summarize" on a 2.4 KB transcript.
+func TestBuildCondensedTranscriptFromBytes_Antigravity(t *testing.T) {
+	t.Parallel()
+	agy := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nCreate red.md\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"write_to_file","args":{"TargetFile":"\"/ws/red.md\""}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"tool output"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Created red.md."}
+`
+	entries, err := BuildCondensedTranscriptFromBytes(redact.AlreadyRedacted([]byte(agy)), agent.AgentTypeAntigravity)
+	if err != nil {
+		t.Fatalf("BuildCondensedTranscriptFromBytes: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("got %d entries, want 3: %+v", len(entries), entries)
+	}
+	if entries[0].Type != EntryTypeUser || entries[0].Content != "Create red.md" {
+		t.Errorf("entry 0 = %+v, want the user request", entries[0])
+	}
+	if entries[1].Type != EntryTypeTool || entries[1].ToolName != "write_to_file" || entries[1].ToolDetail != "/ws/red.md" {
+		t.Errorf("entry 1 = %+v, want the tool call with its target file as detail", entries[1])
+	}
+	if entries[2].Type != EntryTypeAssistant || entries[2].Content != "Created red.md." {
+		t.Errorf("entry 2 = %+v, want the assistant text", entries[2])
+	}
+}
+
+// The formatted transcript carries a budget (maxCondensedTranscriptBytes).
+// The file list has its own bound: FilesTouched is unbounded, and the budget
+// is meant to cover the whole prompt.
+func TestFormatCondensedTranscript_BoundsOversizedFileLists(t *testing.T) {
+	t.Parallel()
+	files := make([]string, 0, 4000)
+	for i := range 4000 {
+		files = append(files, fmt.Sprintf("pkg/module%04d/deeply/nested/directory/structure/file_with_a_long_name_%04d.go", i, i))
+	}
+	result := FormatCondensedTranscriptForPrompt(Input{
+		Transcript:   []Entry{{Type: EntryTypeUser, Content: "touch everything"}},
+		FilesTouched: files,
+	})
+	if len(result) > maxCondensedTranscriptBytes+maxCondensedFilesBytes+512 {
+		t.Fatalf("formatted prompt is %d bytes; the file list must be bounded too", len(result))
+	}
+	if !strings.Contains(result, "- pkg/module0000/") {
+		t.Error("the first files must survive the bound")
+	}
+	if !strings.Contains(result, "more files omitted to fit the summary prompt") {
+		t.Error("the bound must say how many files were left out")
+	}
+	// The display formatter is never bounded: a reader who asked for the full
+	// transcript gets every file.
+	full := FormatCondensedTranscript(Input{FilesTouched: files})
+	if strings.Contains(full, "omitted") || !strings.Contains(full, "- pkg/module3999/") {
+		t.Error("FormatCondensedTranscript must render the whole file list for display")
+	}
+	// A short list is untouched.
+	short := FormatCondensedTranscriptForPrompt(Input{FilesTouched: []string{"a.go", "b.go"}})
+	if strings.Contains(short, "omitted") || !strings.Contains(short, "- b.go\n") {
+		t.Errorf("a short file list must be rendered in full, got %q", short)
+	}
+}
+
+func TestFormatCondensedTranscript_BoundsOversizedTranscripts(t *testing.T) {
+	t.Parallel()
+
+	// Comfortably past the budget, in entries no single one of which exceeds it.
+	var entries []Entry
+	for range 40 {
+		entries = append(entries, Entry{Type: EntryTypeAssistant, Content: strings.Repeat("x", 8*1024)})
+	}
+	input := Input{
+		Transcript:   append([]Entry{{Type: EntryTypeUser, Content: "OPENING MARKER"}}, entries...),
+		FilesTouched: []string{"/kept.go"},
+	}
+
+	result := FormatCondensedTranscriptForPrompt(input)
+	if display := FormatCondensedTranscript(input); strings.Contains(display, "truncated to fit the summary prompt") {
+		t.Error("the display formatter must not truncate; only the prompt variant is bounded")
+	}
+
+	if len(result) > maxCondensedTranscriptBytes+512 {
+		t.Errorf("formatted transcript is %d bytes, want <= budget (%d) plus the files list",
+			len(result), maxCondensedTranscriptBytes)
+	}
+	if !strings.Contains(result, "truncated to fit the summary prompt") {
+		t.Error("an over-budget transcript must say it was truncated")
+	}
+	// Both ends survive: the opening says what was asked, the files list is
+	// appended after bounding.
+	if !strings.Contains(result, "OPENING MARKER") {
+		t.Error("the start of the session was dropped; the cut must come from the middle")
+	}
+	if !strings.Contains(result, "- /kept.go") {
+		t.Error("the files list must survive bounding")
+	}
+	if !utf8.ValidString(result) {
+		t.Error("bounding cut a rune in half")
+	}
+}
+
+// Under budget, nothing is touched.
+func TestFormatCondensedTranscript_LeavesSmallTranscriptsAlone(t *testing.T) {
+	t.Parallel()
+
+	result := FormatCondensedTranscript(Input{
+		Transcript: []Entry{{Type: EntryTypeUser, Content: "short"}},
+	})
+
+	if strings.Contains(result, "truncated") {
+		t.Errorf("a short transcript must not be truncated, got %q", result)
 	}
 }

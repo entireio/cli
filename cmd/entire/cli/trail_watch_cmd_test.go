@@ -49,22 +49,22 @@ func TestReviewEventsPath(t *testing.T) {
 func TestStreamOnce_PrintsReadyAndReviewEvents(t *testing.T) {
 	frames := []string{
 		"event: ready\ndata: {\"trail_id\":\"trl_1\",\"cursor\":0}\n\n",
-		"id: 1\nevent: session.started\ndata: {\"id\":\"1\",\"trail_id\":\"trl_1\",\"review_session_id\":\"ses_123\",\"actor_id\":\"agent:reviewer\",\"event_type\":\"session.started\",\"target_type\":\"review_session\",\"target_id\":\"ses_123\",\"payload\":{\"code_version_id\":\"cv_1\"},\"created_at\":\"2026-01-01T00:00:00Z\"}\n\n",
-		"id: 2\nevent: comment.created\ndata: {\"id\":\"2\",\"trail_id\":\"trl_1\",\"review_session_id\":\"ses_123\",\"actor_id\":\"agent:reviewer\",\"event_type\":\"comment.created\",\"target_type\":\"review_comment\",\"target_id\":\"c1\",\"payload\":{\"severity\":\"high\",\"file_path\":\"src/foo.ts\",\"granularity\":\"line\"},\"created_at\":\"2026-01-01T00:00:01Z\"}\n\n",
-		"id: 3\nevent: session.ended\ndata: {\"id\":\"3\",\"trail_id\":\"trl_1\",\"review_session_id\":\"ses_123\",\"actor_id\":\"agent:reviewer\",\"event_type\":\"session.ended\",\"target_type\":\"review_session\",\"target_id\":\"ses_123\",\"payload\":{\"reason\":\"done\"},\"created_at\":\"2026-01-01T00:00:02Z\"}\n\n",
+		"id: 1\nevent: review.started\ndata: {\"id\":\"1\",\"trail_id\":\"trl_1\",\"review_id\":\"ses_123\",\"actor_id\":\"agent:reviewer\",\"event_type\":\"review.started\",\"target_type\":\"review_session\",\"target_id\":\"ses_123\",\"payload\":{\"code_version_id\":\"cv_1\"},\"created_at\":\"2026-01-01T00:00:00Z\"}\n\n",
+		"id: 2\nevent: comment.created\ndata: {\"id\":\"2\",\"trail_id\":\"trl_1\",\"review_id\":\"ses_123\",\"actor_id\":\"agent:reviewer\",\"event_type\":\"comment.created\",\"target_type\":\"review_comment\",\"target_id\":\"c1\",\"payload\":{\"severity\":\"high\",\"file_path\":\"src/foo.ts\",\"granularity\":\"line\"},\"created_at\":\"2026-01-01T00:00:01Z\"}\n\n",
+		"id: 3\nevent: runner.done\ndata: {\"id\":\"3\",\"trail_id\":\"trl_1\",\"review_id\":\"ses_123\",\"actor_id\":\"agent:reviewer\",\"event_type\":\"runner.done\",\"target_type\":\"review_session\",\"target_id\":\"ses_123\",\"payload\":{\"reason\":\"done\"},\"created_at\":\"2026-01-01T00:00:02Z\"}\n\n",
 		"event: reconnect\ndata: {\"reason\":\"max_duration\"}\n\n",
 	}
 	srv, _ := fakeSSEServer(t, frames)
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestStreamOnce_PrintsReadyAndReviewEvents(t *testing.T) {
 		t.Errorf("lastID = %q, want %q", lastID, "3")
 	}
 	out := stdout.String()
-	for _, want := range []string{"trail trl_1", "session started", "finding created", "src/foo.ts", "session ended"} {
+	for _, want := range []string{"trail trl_1", "session started", "finding created", "src/foo.ts", "runner.done"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in output, got: %q", want, out)
 		}
@@ -94,13 +94,13 @@ func TestStreamOnce_JSONOutputEnvelope(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if _, _, err := streamOnce(ctx, client, "/stream", "", true, false, &stdout, &stderr); err != nil {
+	if _, _, err := streamOnce(ctx, client, "/stream", "", true, false, &stdout, &stderr, nil); err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
 
@@ -122,13 +122,13 @@ func TestStreamOnce_ShowPingsTrimsSSECommentWhitespace(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, _, err := streamOnce(ctx, client, "/stream", "", false, true, &stdout, &stderr)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, true, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -143,20 +143,20 @@ func TestStreamOnce_ShowPingsTrimsSSECommentWhitespace(t *testing.T) {
 func TestStreamOnce_ReconnectEvent(t *testing.T) {
 	frames := []string{
 		"event: ready\ndata: {\"trail_id\":\"trl_1\",\"cursor\":0}\n\n",
-		"id: 1\nevent: session.started\ndata: {\"id\":\"1\",\"event_type\":\"session.started\",\"target_type\":\"review_session\",\"target_id\":\"ses_123\",\"actor_id\":\"agent\",\"payload\":{}}\n\n",
+		"id: 1\nevent: review.started\ndata: {\"id\":\"1\",\"event_type\":\"review.started\",\"target_type\":\"review_session\",\"target_id\":\"ses_123\",\"actor_id\":\"agent\",\"payload\":{}}\n\n",
 		"event: reconnect\ndata: {\"reason\":\"max_duration\"}\n\n",
 	}
 	srv, _ := fakeSSEServer(t, frames)
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -176,13 +176,13 @@ func TestStreamOnce_ForbiddenEvent(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -213,13 +213,13 @@ func TestStreamOnce_TerminalHTTPStatusesDoNotReconnect(t *testing.T) {
 			defer srv.Close()
 
 			t.Setenv(api.BaseURLEnvVar, srv.URL)
-			client := api.NewClient("tok")
+			client := api.NewClientWithBaseURL("tok", srv.URL)
 
 			var stdout, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 
-			reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+			reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 			if reason != streamCloseTerminal {
 				t.Errorf("reason = %d, want streamCloseTerminal for %d", reason, tc.code)
 			}
@@ -238,18 +238,62 @@ func TestStreamOnce_TooManyRequestsIsRecoverable(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if reason != streamCloseTransport {
 		t.Errorf("reason = %d, want streamCloseTransport (429 should be retryable)", reason)
 	}
 	if err == nil {
 		t.Errorf("want non-nil error so caller can log the backoff reason")
+	}
+}
+
+func TestPrintReviewStreamEventReadsSnakeCasePayload(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	printReviewStreamEvent(&out, reviewStreamEvent{
+		EventType: "code_version.created",
+		TargetID:  "cv_1",
+		Payload:   map[string]any{"head_sha": "abc123"},
+	})
+	if got := out.String(); !strings.Contains(got, "head abc123") {
+		t.Fatalf("output = %q, want head_sha", got)
+	}
+}
+
+func TestPrintReviewStreamEventRendersDiscussionEvents(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		eventType string
+		payload   map[string]any
+		want      string
+	}{
+		{"discussion.created", map[string]any{"review_comment_id": "rc_1"}, "discussion d_1 created for finding rc_1"},
+		{"discussion.message_added", nil, "discussion message d_1 added by alice"},
+		{"discussion.message_edited", nil, "discussion message d_1 edited by alice"},
+	} {
+		t.Run(tc.eventType, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			printReviewStreamEvent(&out, reviewStreamEvent{
+				EventType: tc.eventType,
+				TargetID:  "d_1",
+				ActorID:   "alice",
+				Payload:   tc.payload,
+			})
+			got := out.String()
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("output = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "discussion/") {
+				t.Fatalf("output = %q fell through to the default branch", got)
+			}
+		})
 	}
 }
 
@@ -261,13 +305,13 @@ func TestStreamOnce_SendsLastEventIDHeader(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv(api.BaseURLEnvVar, srv.URL)
-	client := api.NewClient("tok")
+	client := api.NewClientWithBaseURL("tok", srv.URL)
 
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if _, _, err := streamOnce(ctx, client, "/stream", "42", false, false, &stdout, &stderr); err != nil {
+	if _, _, err := streamOnce(ctx, client, "/stream", "42", false, false, &stdout, &stderr, nil); err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
 	if *gotLastID != "42" {

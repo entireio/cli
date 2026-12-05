@@ -6,42 +6,191 @@ Entire stores AI session transcripts and metadata in your git repository. This d
 
 ### Where data is stored
 
-When you use Entire with an AI agent (Claude Code, Codex, Gemini CLI, OpenCode, Cursor, Factory AI Droid, Copilot CLI, Pi), session transcripts, user prompts, and checkpoint metadata are committed to a dedicated branch in your git repository (`entire/checkpoints/v1`). This branch is separate from your working branches, your code commits stay clean, but it lives in the same repository.
+When you use Entire with an AI agent (Claude Code, Codex, Antigravity, OpenCode, Cursor, Factory AI Droid, Copilot CLI, Pi), session transcripts, user prompts, and checkpoint metadata are committed to **your own git repository**. They stay out of your working branches' history, but they live in the same repo and travel with it.
 
-Entire also creates temporary local branches (e.g., `entire/<short-hash>`) as working storage during a session. Metadata written to these shadow branches — transcripts, prompts, incremental checkpoint data, subagent transcripts — goes through the same redaction pipeline as `entire/checkpoints/v1`. **Code-file snapshots, however, are written as raw blobs of your working tree without redaction**, so any hardcoded secrets in your source code would appear unredacted on the shadow branch. Gitignored files (e.g., `.env`) are filtered out of these snapshots as a partial defense. Shadow branches are **not** pushed by Entire; do not push them manually, because unredacted source content would be visible on the remote. They are cleaned up when session data is condensed into `entire/checkpoints/v1` at commit time.
+Exactly where depends on the [checkpoint backend](architecture/ref-checkpoint-backend.md) the repo uses:
 
-Anyone with access to your repository can view the transcript data on the `entire/checkpoints/v1` branch. This includes the full prompt/response history and session metadata. Note that transcripts capture all tool interactions — including file contents, MCP server calls, and other data exchanged during the session.
+| Backend | Committed checkpoints land in | Notes |
+|---|---|---|
+| `git-refs` (default for new repos) | One ref per checkpoint: `refs/entire/checkpoints/<shard>/<id>` | Not a branch. Pushed individually, and fetched individually on demand |
+| `git-branch` (legacy) | Subtrees of one long-lived branch, `entire/checkpoints/v1` | A branch, so it shows up in branch listings, CI branch triggers, and platform previews |
+
+Which one a repo is on is recorded as `checkpoints.primary.type` in `.entire/settings.json` (or `settings.local.json`); an absent `checkpoints` block means `git-branch`. The redaction described in this document applies identically to both — the pipeline is shared, and only the destination differs. Where the distinction matters below, it is called out.
+
+Between commits, Entire writes nothing to git. At the end of each agent turn it records the paths the agent touched and their git blob hashes in local session state (`.git/entire-sessions/`), and keeps the sanitized transcript in `.entire/metadata/<session>/full.jsonl` (see [Local copies of transcript content](#local-copies-of-transcript-content)). Older Entire versions instead wrote local **shadow branches** (`entire/<commit>-<worktree>`) at turn end, whose code-file snapshots were raw, unredacted blobs of your working tree. Current versions do not delete them automatically: `entire doctor` reports them and `entire doctor --force` deletes the `entire/<commit>-<worktree>` form without touching session state. Plain `entire clean` deletes them too, but also clears the state of every session based on HEAD, which is now the only record of pending agent work. `entire disable --uninstall` deletes the `entire/<commit>-<worktree>` form as well, and lists the oldest `entire/<commit>` form by name without deleting it (a user's own branch named like a short SHA matches it); `entire clean --all` deletes that form after you confirm. Deleting a branch leaves its objects unreachable until git prunes them: `git gc` reclaims the space once they are two weeks old (git's default `gc.pruneExpire`). `git gc --prune=now` frees it at once but drops every unreachable object, recently dropped stashes included, and must only run when no other git process is active.
+
+**Antigravity title-tee (machine-global):** setting up the Antigravity agent installs `entire hooks antigravity title-tee` into agy's *global* settings (`~/.gemini/antigravity-cli/settings.json`), because agy exposes token usage only through its window-title/statusline feed. Once installed, the tee runs on every agy state change on the machine — including in repositories where Entire is not enabled — and persists **only** the conversation ID and token counts (`context_window` totals) to Entire's local cache directory; the rest of the payload is discarded and no prompt or file content is captured. Stale per-conversation snapshots are cleaned up after 14 days. Removing the Antigravity agent (`entire agent remove antigravity`) uninstalls the tee.
+
+Anyone with access to your repository can read committed checkpoint data: the full prompt/response history and session metadata. Note that transcripts capture all tool interactions — including file contents, MCP server calls, and other data exchanged during the session. Per-checkpoint refs are less *visible* than a branch, but they are not less accessible: a `git fetch` of `refs/entire/checkpoints/*` reads them just as well.
 
 If your repository is **public**, this data is visible to the entire internet.
 
 ### What Entire redacts automatically
 
-Entire automatically scans transcript and metadata content before writing it to the `entire/checkpoints/v1` branch. Six always-on secret detection methods run during condensation, plus a conditional seventh pass for user-defined secret rules (see [Customizing redaction](#customizing-redaction) below), an opt-in eighth pass for PII (see [Optional PII redaction](#optional-pii-redaction) below), and an opt-in ninth pass that shells out to the OpenAI Privacy Filter model (see [Optional OpenAI Privacy Filter](#optional-openai-privacy-filter-opf) below):
+Entire automatically scans transcript and metadata content before writing it to a git object. Six always-on secret detection methods plus a configurable scanner layer (pattern matching, method 2 below) run during condensation, plus a conditional eighth pass for user-defined secret rules (see [Customizing redaction](#customizing-redaction) below), and an opt-in ninth pass for PII (see [Optional PII redaction](#optional-pii-redaction) below):
 
-1. **Entropy scoring** — Identifies high-entropy strings (Shannon entropy > 4.5) that look like randomly generated secrets, even if they don't match a known pattern.
-2. **Pattern matching** — Uses [Betterleaks](https://github.com/betterleaks/betterleaks) built-in rules to detect known secret formats.
-3. **Provider token prefixes** — Deterministically redacts known secret-key prefixes (e.g. Supabase `sb_secret_`, `sbp_`) regardless of entropy or surrounding context.
-4. **Credentialed URI detection** — Redacts URLs with embedded passwords, such as `scheme://user:password@host`.
-5. **Database connection-string detection** — Redacts JDBC, Postgres keyword DSN, SQL Server, and ODBC-style connection strings containing passwords.
-6. **Bounded credential value detection** — Redacts password-like config values such as `DB_PASSWORD=...` and `PGPASSWORD=...` while preserving the surrounding key.
+1. **Entropy scoring** — Identifies high-entropy strings (Shannon entropy > 4.5) that look like randomly generated secrets, even if they don't match a known pattern. Three shapes are exempt from this layer only: a string that is, in its entirety, a Claude Code tool-use id (`toolu_01` plus 22 letters or digits), a string that lies entirely inside a content digest of its exact encoded length (a go.sum `h1:` hash, or a `sha1-`, `sha256-`, `sha384-`, or `sha512-` integrity value as used by npm lockfiles, Subresource Integrity, and CSP), and an identifier assignment: a key ending in `_id` or `_account` (e.g. `GOOGLE_ADSENSE_ACCOUNT=pub-1234567890123456`, `tenant_id=...`) whose value is not itself high-entropy, unless the key names a credential (contains a `key`, `token`, `secret`, or `pass`/`password`/`pwd` segment) or a bearer-style id (`session`, `sid`, `request`, `nonce`, `csrf`, `cookie`), so `aws_access_key_id=...` and `session_id=...` are still scored. The identifier exemption narrows coverage for low-entropy values under such keys. The other layers still scan all three, and a secret attached to an id or digest forms a longer string that is not exempt. A base64 value that contains `/` is scored as one string rather than piece by piece, unless it reads as a file path: a word, a long hex name, or a version with a build suffix (`10+incompatible`) between slashes. The text before the value does not matter, since secrets often follow a flag, a key prefix or a name (`-p<secret>`, `token_<secret>`, `user@<secret>`).
+2. **Pattern matching** — Runs one or both configurable scanner engines against known secret formats: [Betterleaks](https://github.com/betterleaks/betterleaks) (default on) and/or [goredact](https://github.com/lastpersonlabs/goredact) (default off). See [Choosing secret-scanner engines](#choosing-secret-scanner-engines) below. Betterleaks multi-part rules (such as an AWS key ID with its secret access key) are adjusted for redaction: each credential part is redacted on its own, whether or not its partner appears nearby.
+3. **Provider token shapes** — Deterministically redacts known secret-key prefixes (Supabase `sb_secret_`, `sbp_`) regardless of entropy or surrounding context, plus bounded token shapes with boundary checks and false-positive filters: short `sk-` keys, AWS access key IDs (documentation `EXAMPLE` keys stay visible), Salesforce access tokens, and Tableau personal access tokens. These shapes are caught without a vendor keyword nearby.
+4. **Credentialed URI detection** — Redacts URLs with embedded passwords, such as `scheme://user:password@host`. A URL whose password is a placeholder (see [Secrets (always on)](#secrets-always-on) below) is left intact, unless its query also carries a real password. Only the password is checked; a credential used as the username is left to the other layers. In database URLs (`postgres://`, `mysql://`, `mariadb://`, `mongodb://`, `redis://`), a password containing `/` or `'` is caught too.
+5. **Database connection-string detection** — Redacts JDBC, Postgres keyword DSN (including Unix-socket DSNs without `host=`), SQL Server, and ODBC-style connection strings containing passwords, where values may contain spaces. Also redacts Oracle `user/password@` logins in `jdbc:oracle:` URLs and `sqlplus` commands.
+6. **Shell-stdin secret literals** — Redacts literals `printf`-piped into `secrets put/set/add/create` commands, unless the target key is a plain identifier like `CLIENT_ID`, such as `printf 'value' | mycli secrets put API_KEY`, while preserving the command itself.
+7. **Bounded credential value detection** — Redacts credential-shaped config values such as `DB_PASSWORD=...`, `PGPASSWORD=...`, `GITHUB_CLIENT_SECRET=...`, and `AUTH_TOKEN=...` while preserving the surrounding key, the `sig` signature of Azure SAS URLs and tokens, and the credential of an `Authorization` or `Proxy-Authorization` header written out in a request, code, or a headers map (`Authorization: Bearer <token>`), whatever its entropy. A credential without a digit, or a shell or template reference such as `$TOKEN` or `{{token}}`, stays visible.
 
-Detected secrets are replaced with `REDACTED` before the data is ever written to a git object. The six secret-detection passes above are **always on** and cannot be disabled. User-defined rules (inline `custom_redactions` and rule packs) add a seventh secret-detection pass that only runs when configured.
+Detected secrets are replaced with `REDACTED` before the data is ever written to a git object. Of the seven secret-detection passes above, the scanner layer (pass 2) is configurable — see [Choosing secret-scanner engines](#choosing-secret-scanner-engines) below — while the other six are **always on** and cannot be disabled. User-defined rules (inline `custom_redactions` and rule packs) add an eighth secret-detection pass that only runs when configured.
+
+### What Entire leaves out: text the agent attaches to its requests
+
+An agent's session file holds more than the conversation. It also records text the agent attached to its model requests: its system prompt, the instruction files it loaded (`CLAUDE.md`, `AGENTS.md`), and your memory notes. Much of that lives outside the repository, and no redaction rule can recognise what it says, such as a client's name.
+
+Entire blanks that text in the copy it stores, before redaction runs and with no setting to turn it off. Each record stays in place with its type, ids, hashes and file paths, so the transcript keeps its line numbering and its links. Only the text is emptied. The agent's own session file is never changed.
+
+- **Claude Code:** the request log (`api-request-blob` message content, `api-request-shape` system prompt and tool definitions), the system prompt snapshot (`prompt_snapshot`, also renamed so that a resumed session builds a fresh system prompt rather than reusing the empty one), the bodies of loaded instruction and memory files (`instructions` attachments), and the text of every other attachment except what you shared in the conversation: prompts you queued while it worked, files you @-mentioned, IDE selections, and edits Claude Code reports back. That covers session context such as your email address and git status, skill, agent, tool and MCP listings, and hook output, and also attachment kinds Claude Code adds later. Of hook output, only the turn anchor Entire injects at each prompt is kept: one line naming the session and turn by ID (see [turn anchors](architecture/sessions-and-checkpoints.md#turn-anchors)), with everything after it blanked.
+- **Codex:** the base instructions in `session_meta` and the developer message that repeats them, the `AGENTS.md` text in `world_state`, the user instructions in `turn_context` (Codex 0.132 and older), and the `AGENTS.md` dumps in user messages and compacted history.
+- **Pi:** the `project_context` section of its system messages, which holds the instruction files it loaded, including the copy a compaction record keeps.
+
+Resuming a restored session still works: the agent reads its instructions again from the machine it resumes on, so a session resumed elsewhere runs with that machine's instruction files and memory.
+
+What this does not cover:
+
+- **Other agents.** No injected instruction text was found in Cursor or OpenCode session files. Copilot CLI, Factory AI Droid, Antigravity and external agents have not been examined.
+- **Pi's own system prompt.** Only the instruction files are blanked; the other sections of Pi's system message (its built-in prompt, tool list and working directory) are kept.
+- **Instruction files the agent reads or edits during a session, or that you @-mention.** A tool call that reads or changes `CLAUDE.md` or a memory file is part of the conversation, and its content is stored like any other tool result. The same goes for a file you @-mention or select in your IDE.
+- **Codex model switches.** The developer message Codex writes when the model changes carries the new model's built-in instructions and is kept.
+- **Checkpoints already written.** Checkpoints stored by an older CLI are not rewritten.
+
+### What Entire does NOT understand: pasted images and screenshots
+
+**Every layer described above — all nine passes, including the opt-in PII layer — reads transcript *text*. There is no OCR pass, no vision-model PII or secret scan, and no gate that holds an image back until someone reviews it. Nothing in Entire ever reads what an image depicts.**
+
+What that means for an image you paste is **not uniform across agents**, because it depends on how the agent writes the image into its transcript. There are three outcomes (stored, destroyed, or never stored), and only the first is an exposure:
+
+| Agent | Default | With `redaction.externalize_images` on | With `redaction.drop_images` on |
+| --- | --- | --- | --- |
+| Claude Code | **Stored unredacted**, inline in the transcript as base64. The text scanner skips it (the `type: image` / `type: base64` skip rule below) rather than scanning it. | **Stored unredacted** as a raw binary blob under the checkpoint's `assets/` folder. | **Not stored.** Replaced with a 1x1 placeholder image. |
+| Codex | **Stored unredacted**, inline in the transcript as base64. Codex writes images as `data:image/…;base64,` URIs (in `input_image` items, tool output, and metadata such as browser screenshots), which the data URI skip rule below matches. Sessions captured before that rule existed have the image destroyed instead: the entropy layer spliced `REDACTED` into the base64, and that cannot be undone. A data URI embedded inside a longer string is still scanned and still destroyed. An image Codex generates is stored as bare base64 in the `result` field of an `image_generation_call` item. Redaction skips that field and scans the rest of the item, such as `revised_prompt`. | **Stored unredacted** under `assets/`, generated images included. | **Not stored.** Replaced with a 1x1 placeholder image, including a data URI embedded inside a longer string and an image Codex generated. |
+| Cursor | **Not stored in the repository at all.** Cursor keeps images in its own per-session SQLite store, never in the transcript Entire reads. | **Stored unredacted** under `assets/`, captured from that store. | **Not stored.** The images in Cursor's store are not captured. |
+| Pi | **Stored unredacted**, inline in the transcript as base64. Pi writes images as `{"type": "image", "data": …}` items, which the same skip rule matches. | **Stored unredacted** under `assets/`. | **Not stored.** Replaced with a 1x1 placeholder image. |
+| OpenCode, Copilot CLI, Factory Droid | Depends on the agent's own transcript shape; Entire has no image handling for these. Assume the Claude Code row unless you have checked. | Unchanged — the setting only affects the four agents above. | **Not stored** when the agent writes images in one of the shapes listed under [Dropping images](#dropping-images). Those cover an image attached in OpenCode 1 and OpenCode 2. Any other shape is stored as in the Default column. |
+
+**Do not treat a destroyed image as a protection.** Where an image is destroyed, that is a side effect of a skip rule not matching a shape, not a deliberate safeguard: it destroys data you may want, and a change to either the rule or the agent's format flips it to the exposure case without notice.
+
+Where an image *is* stored, it is byte-for-byte what you pasted — completely unredacted — because byte-level regex and entropy redaction cannot inspect binary image data without corrupting it, so Entire does not attempt it. That is a deliberate design choice, not a bug.
+
+Two things about *when* those bytes reach git:
+
+- **A checkpoint's copy** lands on `entire/checkpoints/v1` (or the equivalent per-checkpoint ref on the `git-refs` backend). Like all checkpoint data it is written locally and pushed separately, so it reaches your remote only when checkpoint data is pushed — see the **Review before pushing** bullet under [Recommendations](#recommendations).
+- **Before you commit**, the image exists only in the agent's own transcript and in Entire's local sanitized copy (`.entire/metadata/<session>/full.jsonl`); nothing is written to git at turn end.
+
+**If you would not commit an image to your repository unredacted, do not paste it into an agent conversation.** This applies equally to a private repository — anyone with read access to checkpoint data can see it — and especially to a public one. To keep images out of checkpoints altogether, turn on [`redaction.drop_images`](#dropping-images).
+
+### Dropping images
+
+`redaction.drop_images` is an **opt-in** setting, off by default, that keeps images out of stored transcripts. It exists because no redaction layer reads image content, so a screenshot that shows personal data or a secret is otherwise stored as pasted.
+
+```json
+{
+  "redaction": {
+    "drop_images": true
+  }
+}
+```
+
+When it is on, every image Entire finds in a transcript is replaced with a 1x1 placeholder image of the same type (PNG, JPEG, GIF or WebP) before the transcript is redacted and written to a git object. The entry stays a valid image, so a 1x1 image in a stored transcript marks where an image was dropped. No `assets/` folder is written.
+
+- **Where it applies.** Every path that stores a transcript: checkpoints written at commit, the turn-end rewrite of those checkpoints, subagent transcripts, `entire session attach`, and `entire import`.
+- **Which images.** Six shapes, looked for in every agent's transcript: an object with `"type": "image"` and base64 under `source.data` (Claude Code), an object with `"type": "image"` and base64 under `file.base64` (Claude Code's record of reading an image file), an object with `"type": "image"` and base64 under `data` (Pi), an object with `"type": "file"`, an `image/` type under `mime` and base64 under `data` (OpenCode 2), an object with `"type": "image_generation_call"` and base64 under `result` (an image Codex generated), and any `data:image/<type>;base64,` URI, on its own or inside a longer string (Codex, OpenCode 1). An image is dropped whatever its size or type, however its JSON is escaped, and whether or not its base64 decodes. An agent that writes images in any other shape is not covered, and a transcript line that is not valid JSON is left as it is. Cursor's images, which live outside its transcript, are not captured.
+- **What else changes.** Only the image. It is replaced in the slot that holds it, so text elsewhere that repeats the same characters is kept. A transcript line that held an image is stored as compact JSON with its keys sorted, and so is a transcript that is one JSON document, as OpenCode's is. Their content is otherwise the same.
+- **Which file.** It is on when either `.entire/settings.json` or `.entire/settings.local.json` sets it to `true`. A `false` in the local file does not turn off a `true` in the committed file.
+- **With `externalize_images`.** `drop_images` wins: images are dropped and nothing is stored under `assets/`. It also wins over `ENTIRE_EXTERNALIZE_IMAGES=1`, and Entire logs a warning that the variable is ignored.
+- **The `images` key.** This CLI also reads `redaction.images`, one setting for all three choices: `"inline"` (the default when unset), `"externalize"` or `"drop"`. Any other value is a settings error. A file that sets both `images` and an older key takes the stricter of the two, in the order inline, externalize, drop. Across files the rules above still apply: `drop` in either file wins, and otherwise the local file overrides the committed one. A settings file with an invalid value fails to load, and images are then dropped, as for any unloadable settings file with a `redaction` block. Keep using `drop_images` and `externalize_images` for now: CLIs released before `images` reject a settings file that contains it, in the way described in the next bullet.
+- **Not retroactive.** Checkpoints written before the setting was on keep their images, locally and on the remote. To remove one, delete that checkpoint (see **Deleting a checkpoint is not a full purge** under [Recommendations](#recommendations)). If the setting is turned on in the middle of a turn, the turn-end rewrite replaces that turn's checkpoints, and assets already stored for them are removed when their transcript changes.
+- **Local copies keep the image.** The agent's own transcript and `.entire/metadata/<session>/full.jsonl` are not changed (see [Local copies of transcript content](#local-copies-of-transcript-content)). Neither reaches git.
+- **Resuming a session.** A session restored from a checkpoint shows the agent the 1x1 placeholder, not the original image. Claude Code and Codex accept a 1x1 PNG as a new image; resuming a restored session that contains placeholders has not been tested with either agent.
+- **Older CLI versions** reject a settings file that contains `drop_images`, and then do nothing in that repository: their hooks exit without writing a checkpoint, and `entire status` reports the settings error. A teammate on an older CLI gets no checkpoints, and no warning from the hooks, until they upgrade. Set it in a committed `.entire/settings.json` only after everyone on the team has upgraded.
+
+### Choosing secret-scanner engines
+
+Pattern matching (layer 2 above) is served by two independent scanner engines, each of which can be turned on or off:
+
+- **Betterleaks** — a broad rule-set auditor with several hundred built-in detectors for known secret formats (cloud providers, VCS platforms, payment processors, private key blocks, generic credentials, and more). Default: **on**.
+- **goredact** — a streaming, validator-based scanner that checks a smaller set of provider/contextual token shapes against structural validators (e.g. checksum or length checks) rather than pure regex. Default: **off**.
+
+Configure them under `redaction.betterleaks` / `redaction.goredact` in `.entire/settings.json`:
+
+```json
+"redaction": {
+  "betterleaks": { "enabled": true },
+  "goredact":   { "enabled": false }
+}
+```
+
+Omitting either key, or the key's `enabled` field, keeps that engine at its default. All other redaction layers — entropy scoring, provider token shapes, credentialed URI detection, connection-string detection, custom rules, shell-stdin literal detection, bounded credential key/value detection, and PII — are unaffected by these two toggles; they keep running exactly as described elsewhere in this document regardless of which scanner engine(s) are selected.
+
+**Fail-closed rules:**
+
+- At least one scanner engine must be enabled. Setting both `betterleaks.enabled` and `goredact.enabled` to `false` is a settings error: Entire refuses to load the (merged) settings rather than run condensation with no pattern-matching coverage at all.
+- Scanner selection is honored **only** from the committed `.entire/settings.json`. A `betterleaks` or `goredact` key present in `.entire/settings.local.json` is ignored, and Entire logs a warning naming the ignored key. This is deliberate: unlike most `settings.local.json` overrides, which are personal and don't affect anyone else, the scanner selection changes what gets redacted into checkpoints that every reader of the repository's history will see — so it has to be a team-visible, committed decision, not a per-developer one.
+- Disabling Betterleaks narrows layer-2 coverage to whatever engine(s) remain enabled. The first time a hook or CLI command runs with Betterleaks disabled, Entire logs a one-time notice to that effect (printed on the terminal when stderr is a TTY; suppressed on subsequent runs via a marker file under `.entire/tmp/`).
+
+**Runtime degradation:** if goredact is the only enabled scanner and it fails at runtime (a scan error, not a missing finding), Entire treats that as scanner degradation and fails the transcript write rather than persisting content that only received partial pattern-matching coverage. This is a deliberate fail-closed choice: with Betterleaks also enabled, a goredact failure degrades gracefully to Betterleaks-only coverage for that write; with Betterleaks disabled, there is no fallback engine left, so the write itself must fail instead of shipping under-scanned content.
+
+**The coverage trade-off, honestly stated:** Betterleaks' several-hundred-rule set covers a long tail of structured, often low-entropy token formats that a smaller rule set would miss; goredact covers roughly 67 provider/contextual token shapes but checks each one with a dedicated validator, trading breadth for precision. Neither engine is a strict superset of the other — running both (the default plus opting into goredact) gives the widest coverage.
 
 ### Optional PII redaction
 
 PII redaction is a separate, **opt-in** layer that runs in addition to the always-on secret detection. Disabled by default. Configured under `redaction.pii` in `.entire/settings.json` (team-shared) or `.entire/settings.local.json` (personal, gitignored).
+
+PII redaction does not cover images. It reads transcript text only, so personal data shown in a pasted screenshot is stored as pasted. To keep images out of checkpoints, turn on [`redaction.drop_images`](#dropping-images).
 
 Built-in categories (when `enabled` is `true`):
 
 | Category | Default | Replacement token |
 |---|---|---|
 | `email` | on | `[REDACTED_EMAIL]` |
-| `phone` | on | `[REDACTED_PHONE]` |
-| `address` (US street addresses) | off (more false-positive prone) | `[REDACTED_ADDRESS]` |
+| `phone` (North American formats, and international numbers written with `+`, see below) | on | `[REDACTED_PHONE]` |
+| `address` (US, Italian, Spanish, French and German street lines, see below) | off (more false-positive prone) | `[REDACTED_ADDRESS]` |
+| `ip` (IPv4 and IPv6 addresses, see below) | on | `[REDACTED_IP]` |
 
-Common bot/CI email addresses are not redacted (`noreply@*`, `actions@*`, `*@users.noreply.github.com`, `*@noreply.github.com`).
+Common bot/CI email addresses are not redacted (`noreply@*`, `actions@*`, `*@users.noreply.github.com`, `*@noreply.github.com`), and neither is the `git@` login of a git remote: a remote URL (`ssh://git@host/org/repo`), an scp-style remote whose path contains `/` or ends in `.git` (`git@host:org/repo.git`), or a bare `git@` on GitHub, GitLab, Bitbucket, Codeberg, or Azure DevOps (`ssh -T git@github.com`). Any other `git@` address, such as `git@company.com` in prose or `ssh -T git@gitlab.company.com`, is redacted like any other email.
 
-Teams can add their own regex patterns via `custom_patterns`. Each key is a label (uppercased in the replacement token), each value is a regex string. Example: `{"employee_id": "EMP-\\d{6}"}` produces `[REDACTED_EMPLOYEE_ID]`.
+Phone and address matches must stand on their own: digits that are part of a longer number (`2024-123-4567890`) are not a phone number, and a street suffix must be a whole word, so `Plan` or `Started` does not end an address.
+
+An underscore counts as part of a word, so a value joined to an identifier (`file_10.0.0.5`, `id_555-123-4567`) is not matched. Underscores that mark markdown emphasis are the exception: a value in `_…_` or `__…__` is redacted and keeps its underscores (`_10.0.0.5_` becomes `_[REDACTED_IP]_`). An opening run must follow the start of the text, a space or an opening mark, its closing run must have the same length on the same line, and a run inside an email's local part does not close one, so `__init__@example.com` and `_john_.smith@corp.com` stay one email address. When only part of a value is emphasized, the match runs on across the closing underscores and replaces them too (`_12_ Main Street` becomes `_[REDACTED_ADDRESS]`). Custom patterns see the underscores as written.
+
+Outside North America, `phone` matches numbers in international format: a `+` and a country code other than `1`, then the national number, 9 to 15 digits in all, separated by spaces (one or more, tabs and no-break spaces included), dashes, dots, one slash or one parenthesized group, with spaces allowed on either side of a slash or dash (`+44 20 7946 0958`, `+44  20 7946 0958`, `+54 9 11 0000-0001`, `+33.1.99.00.12.34`, `+44 (0)20 7946 0958`, `(+39) 347 000 0001`, `+49 30/23125678`, `+49 (0) 30 / 2312 5678`, `+49 (0) 89 / 1234 - 5678`, `+442079460958`, `tel://+442079460958`). As with North American numbers, an attached extension stays visible (`[REDACTED_PHONE]x123`, `[REDACTED_PHONE]ext123`). A national number without the `+` (`020 7946 0958`) is not matched, because in code it has the shape of counts, IDs and dates. Neither is a `+` that continues a word, a version or a path (`1.2.3+20241029`, `ab/+2345678901`), a decimal (`+48.8566140`), a dotted IPv4 address, a date whose first group is the year (`+2026-11-06 19:24`), a date with slashes (`+31/12/2024`), or a number glued to a word (`+442079460958x1f`).
+
+Some text that is not a phone number has the same shape and is redacted: digits written one by one after a `+` (`+2 0 0 0 1 0 0 0 1`), a date with dashes followed by a time (`+29-10-2024 12:30:00` becomes `[REDACTED_PHONE]:30:00`), a signed integer of 9 to 15 digits (`+2147483647`) or a fraction with a spaced slash (`+20 / 300000000`), and numbers in aligned columns after a `+` (`+4     3  0123456789`). A number written after a phone number can go with it when the phone number is dotted (`+33 1.99.00.12.34 2026` becomes `[REDACTED_PHONE]`), since one of its groups may belong to the number, and so can a date with slashes (`+44 20 7946 0958 1/2/3` becomes `[REDACTED_PHONE]`).
+
+Besides the US shape (`123 Main St`), `address` matches European street lines built on a fixed list of street types, with a house number:
+
+- Italian and Spanish: the street type, a title-case name, then the number (`Via Roma 12`, `Piazza del Duomo 1`, `Calle de Alcalá, 42`, `C/ Mayor 5`, `Calle Mayor n.º 1`). Types: `Via`, `Viale`, `Piazza`, `Piazzale`, `Corso`, `Largo`, `Vicolo`, `Strada`, `Calle`, `C/`, `Avenida`, `Avda.`, `Plaza`, `Paseo`, `Camino`, `Ronda`, `Rambla`.
+- French: the number, the street type, then the name (`12 rue de la Paix`, `8 bis boulevard Saint-Germain`, `12 B rue de la Paix`, `5 rue Pierre et Marie Curie`). Types: `rue`, `avenue`, `boulevard`, `place`, `chemin`, `allée`, `impasse`, `quai`, `route`, `cours`, `passage`, `square`, `villa`, `cité`, `faubourg`, `esplanade`, `promenade`, `chaussée`, `sentier`, `parvis`, `montée`, `hameau`, `rond-point`, `ruelle`, `voie`, with or without their accent, and the abbreviations `bd`, `bld`, `bvd`, `av`, `ave`, `fg`, `fbg`, `rte`, `imp`, `crs` (with or without a period) and `pl.`, `ch.`, `all.`, `sq.` (with it). A type in lowercase or capitalized takes a title-case name (`12 Rue de la Paix`, `12 bd Haussmann`); a type in capitals takes a name in capitals, the form La Poste asks for on mail (`12 RUE DE LA PAIX`).
+- German: a street word ending in `straße`, `strasse`, `str.`, `weg`, `platz`, `allee` or `gasse`, or one of those as its own word after another (`Hauptstraße 12`, `Karl-Marx-Straße 5`, `Berliner Str. 5`), then the number. An adjective such as `Alte` or `Große` may come first (`Alte Jakobstraße 5`, `Große Hamburger Straße 7`).
+
+A name may start with a date, the day in digits or roman numerals followed by a month (`Via XX Settembre 20`, `12 rue du 8 Mai 1945`, `Avenida 9 de Julio 1000`). A house number may be a range (`Via Roma 12-14`, `12-14 rue de la Paix`), the parts of a street line may be separated by a no-break space as well as a space or tab (`12\u00a0rue de la Paix`), and an abbreviated German type may run straight into the number (`Hauptstr.5`).
+
+As with US addresses only the street line is replaced, so `Via Roma 12, 20121 Milano` becomes `[REDACTED_ADDRESS], 20121 Milano`. A French name has no house number after it to end it, so words of the same case that follow it on the same line are replaced with it (`12 rue de la Paix Paris France` and `12 RUE DE LA PAIX PARIS` are replaced whole); a comma, a postcode or a word in the other case ends it (`12 rue de la Paix, 75002 Paris`, `12 rue de la Paix VERSAILLES`, `12 RUE DE LA PAIX Paris`). A name in capitals (`Via SSH 22`), a number that continues as a decimal (`Via Node 18.2`), and an Italian or Spanish street type written in lowercase (`in via Roma 12`) are not matched, so English prose such as `installed via Python 3` stays. `C/` right after a slash is part of a path and is not matched (`docs/C/Readme 2`), but in prose before a title-case word and a number it is (`written in C/Python 3`), as is a capitalized street type before a title-case word and a number (`Via Node 20`, `Corso Python 3`). A French street type that is also an English word (`place`, `avenue`, `ave`, `boulevard`, `route`, `passage`, `square`, `villa`, `promenade`, `esplanade`, `impasse`), capitalized or in capitals, with a name that has no particle, elision, accent or date in it, is not matched when its number follows a word in plain ASCII that starts with a capital, as in an English heading or log line (`Step 1 Place Your Order`, `ERROR 404 ROUTE NOT FOUND`). So `Jean Dupont 12 Rue Lecourbe`, `Mairie 2 Place de l'Hôtel de Ville` and `Société Générale 29 Boulevard Haussmann` are matched, but `Jean Dupont 12 Avenue Foch` is not; a comma or a line break after the name makes it match (`Jean Dupont, 12 Avenue Foch`). The same shape is matched at the start of a line or after punctuation (`1 Place Order`, `404 Route Not Found`, `- 1 Route Table`). In text that is still raw JSON, such as a file that failed to parse as JSONL, an accented letter written as a `\u` escape (`Hauptstra\u00dfe 12`) is not a letter to these patterns, so that street line may be missed or only partly replaced.
+
+IP addresses are redacted when they look like an address in use, because version numbers (`1.17.2.3`) and user agents (`Chrome/154.0.0.0`) share the dotted-quad shape. An address is redacted when any of these hold:
+
+- it is private, link-local, or shared address space (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fe80::/10`);
+- network syntax surrounds it: a scheme (`https://<ip>`), userinfo (`deploy@<ip>`), a port (`<ip>:443`, which stays visible as `[REDACTED_IP]:443`), a CIDR prefix (`<ip>/32`), or a connection arrow (`->`);
+- a network word (such as `ip`, `host`, `server`, `ssh`, `tcp`, `dns`, `connect`) appears shortly before or after it on the same line, or it is the value of a JSON key that names an address (`host`, `remote_addr`, `peerIP`, `HOST_IP`).
+
+These are never redacted:
+
+- loopback (`127.0.0.1`, `::1`), unspecified (`0.0.0.0`, `::`), `0.0.0.0/8`, and `255.255.255.255`;
+- documentation addresses, which no network uses (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`, `3fff::/20`);
+- the first address of each private block, as written in code that handles those ranges (`10.0.0.0/8`, `172.16.0.0/12`, `fe80::/10`), and any `N.0.0.0`;
+- the value of a version label, even in a private range (`Version=10.0.0.0`, `AssemblyVersion("10.1.2.3")`, `"version": "10.1.2.3"`), unless the same text is redacted elsewhere in the line, since a value redacted in one field is redacted wherever it appears;
+- an address that continues a longer token (`v1.2.3.4`, `go1.2.3.4`, `1.2.3.4-rc1`, an OID such as `1.3.6.1.4.1`, or code such as `u64::from` and `a[1::2]`).
+
+A public address printed bare with no such context, such as one line in a plain list, is not redacted; add a `custom_patterns` entry if you need every address. Path fields in transcripts (`cwd`, `file_path`, `path`) are not scanned by any redaction layer, so an address in a Windows share path there (`\\10.0.0.5\share`) stays. A version number that sits next to a network word on the same line, or in a private range without a version label (`from 10.2.0.0 to 10.3.0.0`), can be redacted.
+
+Older CLI versions reject unknown `pii` keys, so set `"ip": false` in a committed `.entire/settings.json` only after everyone on the team has upgraded. Turning on `enabled` is enough to get IP redaction.
+
+Teams can add their own regex patterns via `custom_patterns`. Each key is a label (uppercased in the replacement token), each value is a regex string. Example: `{"employee_id": "EMP-\\d{6}"}` produces `[REDACTED_EMPLOYEE_ID]`. A pattern that fails to compile or can match the empty string is skipped with a warning, the same as for [custom redaction rules](#customizing-redaction).
 
 ```json
 {
@@ -61,195 +210,66 @@ Teams can add their own regex patterns via `custom_patterns`. Each key is a labe
 
 If a custom pattern itself reveals sensitive structure (e.g. an internal ID format), put it in `.entire/settings.local.json` (gitignored) instead of `.entire/settings.json`.
 
-### Optional OpenAI Privacy Filter (`opf`)
+### Session intent (opt-in)
 
-A separate, **opt-in** layer that shells out to the [OpenAI Privacy Filter](https://github.com/openai/privacy-filter) (`opf`) — a 1.5B-parameter token-classification model that finds names, emails, phone numbers, addresses, dates, URLs, account numbers, and secrets that pure regex can miss. Disabled by default. Runs *in addition to* the eight built-in layers, **only at push time** — never per-turn and never at commit time. Local commits stay on the fast 8-layer pipeline so per-commit latency is unchanged; OPF only re-redacts checkpoints right before they leave the machine via `git push`.
+With `"session_intent": true` in `.entire/settings.json` or `.entire/settings.local.json` (off by default), Entire adds a short instruction to every prompt of a normal agent session, through the same context injection that carries the `entire agent-help` pointer. The intent states what the whole session is working toward, not what the latest prompt asks. The instruction asks the agent to run `echo "Entire-Session-Intent: <session goal>"` as its own command, in the same step as its first other tool call (or by itself on a turn that calls no other tool), when the session has no intent yet, or when its direction changes or widens, folding the new direction into the earlier goal: plain words, at most 200 characters, no secrets. Follow-up steps such as fixes, tests and commits need no new intent. Review and investigate sessions are not asked. Only agents with context injection (Claude Code, Codex, OpenCode, Pi) receive the instruction.
 
-Prerequisites:
+With this on, your agent runs that echo when the session's goal changes, and the command shows in its terminal like any other. Entire records the line in the session's transcript, so anyone who can read the session can read it. `entire status` shows `Session intent · on` while the setting is on.
 
-```bash
-pip install opf
-```
+The echo is an ordinary tool call, so the intent is stored in the transcript and redacted like the rest of it. When Entire converts a transcript, it adds a `session_intent` block after that call (see the [transcript format](../transcript/README.md)), so the intent reaches checkpoints and live session streams without a separate upload. The parser accepts only words that appear whole in the command, so a value split across quotes (`ACME-""1234`) is not recorded. The block still collapses runs of whitespace, which can join pieces that redaction saw apart, so in a checkpoint's compact transcript each line that holds an intent is redacted again after the block is added. That second pass covers checkpoints only: a service that converts an already redacted live stream has to redact the block itself. The instruction text is fixed by the CLI; settings cannot change it.
 
-Verify `opf --help` works; the CLI defaults to resolving the binary via `$PATH`. Override with the `command` setting if you need a specific path.
+### Local copies of transcript content
 
-Enable in `.entire/settings.json`:
+Two local copies of transcript content are never redacted and never reach the remote:
 
-```json
-{
-  "redaction": {
-    "openai_privacy_filter": {
-      "enabled": true,
-      "categories": {
-        "private_person": true
-      }
-    }
-  }
-}
-```
+`.entire/metadata/<session>/full.jsonl` is Entire's own local working copy of the transcript, written mode `0600`. It is *sanitized* (agent state that cannot be replayed out of a checkpoint is stripped, and [the text the agent attaches to its requests](#what-entire-leaves-out-text-the-agent-attaches-to-its-requests) is blanked) but **not redacted** — redaction happens on the way into a git object, not on this file. It is the input condensation reads from when the live agent transcript is no longer available.
 
-Available categories (set to `true` to enable, `false` or omit to skip):
-
-| Category | Replacement token | Notes |
-|---|---|---|
-| `private_person` | `[REDACTED_PERSON]` | Person names |
-| `private_email` | `[REDACTED_EMAIL]` | Email addresses |
-| `private_phone` | `[REDACTED_PHONE]` | Phone numbers |
-| `private_address` | `[REDACTED_ADDRESS]` | Street addresses |
-| `private_url` | `[REDACTED_URL]` | URLs that may identify a person/account |
-| `private_date` | `[REDACTED_DATE]` | Dates (DOB, etc.) |
-| `account_number` | `[REDACTED_ACCOUNT_NUMBER]` | Account / card / SSN-shaped numbers |
-| `secret` | `REDACTED` | Generic credential-shaped values |
-
-Unknown category names are rejected at settings load time so typos surface immediately instead of silently disabling a category.
-
-Full settings reference:
-
-```json
-{
-  "redaction": {
-    "openai_privacy_filter": {
-      "enabled": true,
-      "categories": {
-        "private_person": true,
-        "private_email": true,
-        "private_phone": true,
-        "private_address": false,
-        "private_url": false,
-        "private_date": false,
-        "account_number": false,
-        "secret": false
-      },
-      "command": "opf",
-      "timeout_seconds": 30
-    }
-  }
-}
-```
-
-- `command` — path or PATH-resolvable name of the `opf` binary. Defaults to `opf`.
-- `timeout_seconds` — per-invocation timeout. Defaults to `30`.
-- `prompt_default` — `"ask"` (default), `"never"`, or `"always"`. Controls whether the pre-push hook surfaces an interactive prompt before running OPF. `ENTIRE_OPF=yes` or `ENTIRE_OPF=no` on a single `git push` invocation overrides this for that push only.
-
-The interactive prompt offers three options and reacts to **Ctrl-C** for cancellation:
-
-```
-Run OpenAI Privacy Filter on these checkpoints?
-Adds ~30s but redacts names/PII the regex layers can't catch.
-Ctrl-C to cancel the push.
-
-  ▸ Yes — run OPF this push
-    No — skip OPF, push as-is
-    Always — run OPF on every push from now on
-```
-
-- **Yes** runs OPF for this push only.
-- **No** skips OPF for this push only; the 8-layer-redacted content reaches the remote.
-- **Always** runs OPF this push AND writes `prompt_default: "always"` to `.entire/settings.local.json` so future pushes don't ask.
-- **Ctrl-C** aborts the push entirely — `git push` exits non-zero, no refs go to the remote.
-
-Non-interactive contexts (CI, scripted pipes with no TTY) skip the prompt and run OPF automatically when enabled, printing `→ OpenAI Privacy Filter: scanning checkpoints…` to stderr so the wait isn't silent. Set `ENTIRE_OPF=no` to skip OPF in those contexts without disabling the feature globally.
-
-**CI consideration**: if you've enabled OPF locally and your CI runs `git push` (e.g. an agent-driven workflow), the CI push will attempt to run OPF too. If the `opf` binary isn't installed in CI, the push will abort with `OPFRuntimeFailedError` rather than silently shipping under-redacted content — by design, since "I enabled OPF" should mean "no content leaves my machines without OPF." The remedies are (a) install `opf` in CI, (b) set `ENTIRE_OPF=no` for CI pushes, or (c) set `prompt_default: "never"` if you only want OPF on interactive pushes.
-
-OPF failures at push time are **fail-closed**: if OPF is not on PATH, fails to start, or times out during the pre-push rewrite, the per-process circuit breaker trips and the rewrite aborts the push with `OPF runtime failed; aborting push`. Nothing reaches the remote. The intent is that "the user enabled OPF" means "I do not want unredacted content leaving this machine" — falling back to 8-layer silently on the push path would violate that contract. Fix the install or set `ENTIRE_OPF=no` for a one-off push.
-
-(The circuit breaker is per-process, so a broken install costs one warning instead of one timeout per blob — but the push still aborts.)
-
-Cost note: each shell-out loads the OPF model (~1.5B parameters on CPU). The pre-push rewrite batches **every redactable leaf across every unpushed v1 commit** into a single inference pass, so a typical real-world push pays the model-load cost once (~6s) plus inference (~5s per 100KB of leaf content) — not multiplied by the number of commits or blobs. A 3-commit push with ~250KB of total prose content runs in ~12–15s, not the ~50–100s a per-blob flow would take. Per-commit latency is unaffected because OPF doesn't run at commit time.
-
-#### When OPF actually runs
-
-OPF execution lives in the pre-push hook. The flow:
-
-1. **Post-commit** writes the checkpoint with **8-layer-only** redaction to your local `entire/checkpoints/v1` branch. Fast, predictable, no OPF cost on the hot path.
-2. **Pre-push** (`git push`): if OPF is enabled, the hook re-reads each unpushed `entire/checkpoints/v1` commit, runs the OpenAI Privacy Filter over its blobs to add the categories the regex layers don't catch (person names, addresses, etc.), and builds **new commits** carrying an `Entire-OPF-Applied: true` trailer. The local v1 ref fast-forwards atomically to the new tip, and the (now 9-layer-redacted) commits are what get pushed.
-3. The original 8-layer-only commits become **unreachable** in the local git object database and eventually get swept by `git gc`.
-
-This means:
-
-- **The remote only ever sees 9-layer-redacted content** when OPF is enabled.
-- **Local-only commits are 8-layer-redacted** until the moment you push. If you never push, OPF never runs.
-- **Re-running pre-push is idempotent** — commits already carrying the trailer get re-parented into the chain but are not re-redacted.
-
-#### Force-pushed remote, bootstrap, and concurrent pushes
-
-The rewrite refuses to proceed and aborts the push when it detects a divergent state, so checkpoints on the remote are never silently rebased:
-
-- **Diverged remote**: if local `entire/checkpoints/v1` has commits that aren't ancestors of `<remote>/entire/checkpoints/v1`, the hook exits with a `entire/checkpoints/v1 has diverged from remote` error. Fetch the remote and either reset local v1 to the remote tip or resolve manually before pushing.
-- **Bootstrap** (remote has no `entire/checkpoints/v1` yet, e.g. first push): the cap is `100` unpushed commits by default. Override via the env var on the push invocation:
-
-  ```fish
-  set -x ENTIRE_OPF_BOOTSTRAP_LIMIT 500; git push
-  # or fully unbounded:
-  set -x ENTIRE_OPF_BOOTSTRAP_LIMIT unlimited; git push
-  ```
-
-- **Batch-size cap**: independent of commit count, the rewrite refuses pushes whose cumulative prose-leaf content exceeds `ENTIRE_OPF_BATCH_LIMIT` bytes (default: 2 MiB ≈ ~110s of inference). The two caps protect different failure modes — the bootstrap cap stops "100 throwaway commits", the batch cap stops "one commit with 50 MB of pasted transcript". An `OPF would run inference on …` error means you've hit this; bump the env var or push without OPF for that push:
-
-  ```fish
-  set -x ENTIRE_OPF_BATCH_LIMIT 10485760; git push   # 10 MiB
-  # or fully unbounded:
-  set -x ENTIRE_OPF_BATCH_LIMIT unlimited; git push
-  ```
-
-- **Concurrent push** from another worktree: the rewrite uses a CAS to update the local v1 ref. If another process moved the ref while OPF was running, the hook exits with a "concurrent push detected" error and `git push` aborts the whole batch. Fetch and retry.
-
-#### Persistence of un-redacted-by-OPF content
-
-Three places retain content that OPF *didn't* redact, with different lifetimes. Understanding them matters if your threat model goes beyond "what reaches the remote":
-
-| Location | Redaction level | Lifetime | Reaches remote? |
-|---|---|---|---|
-| `.entire/<session>.jsonl` | **None — raw** | Until session is deleted (managed by the agent) | No |
-| Shadow branch `entire/<commit>-<worktree>` | 8-layer | Auto-deleted after the next successful push (only when its session has ended cleanly) | No |
-| Unreachable git objects after pre-push rewrite | 8-layer | Until `git gc --prune` (default `gc.pruneExpire` is 2 weeks) | No |
-| Reflog `git reflog show entire/checkpoints/v1` | 8-layer tips | Default `gc.reflogExpire` is 90 days | No |
-| `<remote>/entire/checkpoints/v1` | 9-layer (after OPF rewrite) | Until you delete the branch on the remote | Yes |
-
-The `.entire/<session>.jsonl` files are raw working state owned by the agent (Claude Code, etc.) — Entire reads from them but does not redact them in place, because the agent is reading and writing them continuously and editing under the agent's feet would corrupt the session.
-
-To aggressively scrub the unreachable git objects from the pre-push rewrite (instead of waiting for the 2-week GC window):
-
-```fish
-git reflog expire --expire-unreachable=now refs/heads/entire/checkpoints/v1
-git gc --prune=now
-```
-
-This is I/O-heavy on large repositories; it's not run automatically. If you want it as part of your push workflow, wrap `git push` in a script that invokes it after a successful push.
-
-Verifying it's working:
-
-```fish
-# After enabling OPF, run an agent turn that includes a name in the prompt,
-# e.g. "Create notes.txt with: Alice Johnson reviewed the proposal."
-# Commit (this stays on the fast 8-layer pipeline), then push. OPF runs
-# during the pre-push step:
-git commit -m "demo"
-git push   # → "→ OpenAI Privacy Filter: scanning N checkpoints (~30s)…"
-git log --oneline entire/checkpoints/v1 | head -2
-entire checkpoint explain HEAD | grep -i 'REDACTED_PERSON'
-```
-
-If `[REDACTED_PERSON]` appears in the prompt or transcript section and the latest `entire/checkpoints/v1` commit carries `Entire-OPF-Applied: true`, OPF is active.
+The agent's own transcript is never modified at all. Entire reads from it and leaves it alone, because the agent is writing to it continuously and editing under the agent's feet would corrupt the session.
 
 ### Recommendations
 
 If your AI sessions will touch sensitive data:
 
-- **Use a private repository.** This is the simplest and most complete protection. Transcripts on `entire/checkpoints/v1` are only visible to collaborators.
+- **Use a private repository.** This is the simplest and most complete protection. Committed checkpoints are then only visible to collaborators.
+- **Keep checkpoints out of a public repository.** If the code must stay public, upload checkpoints to a separate private repository with `entire configure --local --checkpoint-remote github:<owner>/<repo>` (`strategy_options.checkpoint_remote`, see [Store Checkpoints in Another Repository](https://docs.entire.com/guides/checkpoints/store-checkpoints-in-another-repo)), or stop uploading them with `entire configure --local --skip-push-sessions` (`strategy_options.push_sessions: false`). `--local` makes the setting take effect for your clone: a project `checkpoint_remote` owned by a different account than `origin` is ignored, and a local `push_sessions` overrides the project one.
+- **Deleting a checkpoint is not a full purge.** `entire checkpoint delete <id>` deletes a checkpoint locally and from every checkpoint remote that holds it. On the legacy `entire/checkpoints/v1` branch it removes the checkpoint from the branch tip only, so the branch's history still contains it, and other checkpoints from the same session each carry that session's full transcript and are not deleted.
 - **Avoid passing sensitive files to your agent.** Content that never enters the agent conversation never appears in transcripts.
-- **Review before pushing.** You can inspect the `entire/checkpoints/v1` branch locally before pushing it to a remote.
+- **Never paste a screenshot or image containing secrets or personal data.** Nothing in Entire reads what an image depicts, and on most agents the image is stored unredacted — see [What Entire does NOT understand: pasted images and screenshots](#what-entire-does-not-understand-pasted-images-and-screenshots). Turning on [`redaction.drop_images`](#dropping-images) keeps images out of new checkpoints.
+- **Review before pushing.** Checkpoints are written locally — at commit time, or when a session with no file changes is snapshotted with the hidden `entire checkpoint create` — and pushed separately, so there is always a window to inspect them:
+
+  ```fish
+  # git-refs: what your next git push sends, read locally with no network call
+  entire checkpoint list --outgoing
+  entire checkpoint explain <id>
+
+  # git-refs: list local checkpoint refs, then read one
+  git for-each-ref refs/entire/checkpoints
+  entire checkpoint list
+  entire checkpoint explain <id>
+
+  # git-branch: inspect the branch directly
+  git log --oneline entire/checkpoints/v1
+  ```
+
+- **Know your push destination.** Checkpoint data syncs to exactly one elected remote; `entire status` names it and reports how many checkpoints are still unpushed, and on the git-refs backend `entire checkpoint list --outgoing` lists them. `entire enable` also names the destination every time it runs.
 
 ## What Gets Redacted
 
 ### Secrets (always on)
 
-Betterleaks pattern matching covers cloud providers (AWS, GCP, Azure), version control platforms (GitHub, GitLab, Bitbucket), payment processors (Stripe, Square), communication tools (Slack, Discord, Twilio), private key blocks (RSA, DSA, EC, PGP, OpenSSH), and generic credentials (bearer tokens, basic auth, JWTs). Dedicated credentialed URI detection covers URLs that embed passwords. Additional database connection-string detection covers DB DSNs and query-parameter passwords not reliably covered by generic secret rules. Entropy scoring catches secrets that don't match any known pattern.
+Secret detection as a whole is always on, though the pattern-matching scanner layer within it is configurable per [Choosing secret-scanner engines](#choosing-secret-scanner-engines). Betterleaks pattern matching covers cloud providers (AWS, GCP, Azure), version control platforms (GitHub, GitLab, Bitbucket), payment processors (Stripe, Square), communication tools (Slack, Discord, Twilio), private key blocks (RSA, DSA, EC, PGP, OpenSSH), and generic credentials (bearer tokens, basic auth, JWTs). Dedicated credentialed URI detection covers URLs that embed passwords. Additional database connection-string detection covers DB DSNs and query-parameter passwords not reliably covered by generic secret rules. Entropy scoring catches secrets that don't match any known pattern.
 
 All detected secrets are replaced with `REDACTED`. PII matches are replaced with category-tagged tokens like `[REDACTED_EMAIL]` (see [Optional PII redaction](#optional-pii-redaction)).
 
-To reduce over-redaction, Entire preserves structural transcript fields such as IDs and paths, leaves placeholder values alone, and redacts only credential values for bounded key/value forms. Placeholders are detected by exact match (e.g. `changeme`, `example`, `placeholder`, `your_password`, `your_secret`, prior `REDACTED`/`[REDACTED]`/`<REDACTED>` markers) or by shape: shell expansions like `${DB_PASSWORD}`, bracketed names like `<password>` or `<your-db-password>`, and mask runs of three or more `*`/`x`/`.`/`-` (so `***`, `xxxx`, `....`, `----` all match). When a connection string contains a real password, it is redacted as a unit because partial fragments can still expose sensitive material; connection strings whose passwords are placeholders are left intact.
+To reduce over-redaction, Entire preserves structural transcript fields such as IDs and paths, leaves placeholder values alone, and redacts only credential values for bounded key/value forms. In structured JSON, such as a tool call's input, a value under a key that names a credential (for example `api_key`, `token`, `client_secret` or `password`) is also scanned together with its key, so `{"api_key": "…"}` is caught by the same key-based rules that catch `api_key=…` in prose. When only the key reveals a secret, the whole value is replaced. Placeholders are detected by exact match (e.g. `changeme`, `example`, `placeholder`, `your_password`, `your_secret`, prior `REDACTED`/`[REDACTED]`/`<REDACTED>` markers) or by shape: shell expansions like `${DB_PASSWORD}`, template expressions such as `%s`, `%(password)s`, `{}`, `{password}`, or `$DB_PASSWORD`, bracketed names like `<password>` or `<your-db-password>`, and mask runs of three or more `*`/`x`/`.`/`-` (so `***`, `xxxx`, `....`, `----` all match). A shell expansion must be one complete expression, so `${A}hunter2${B}` is redacted, and one with a fallback value, such as `${DB_PASSWORD:-hunter2}`, is a placeholder only when the fallback is empty or itself a placeholder. Format-field names must be lowercase and shell variables uppercase, so `{hunter2}` and `$hunter2` are still redacted. Bounded key/value captures additionally treat as placeholders: command substitutions that run a known secret-fetching command without quotes or redirection (`$(cat token)`, `$(gh auth token)`) unless single-quoted, documentation fill-ins that name a credential (`your_api_key_here`), short letter-only vendor prefixes ending in an ellipsis (`sk-ant-...`), uppercase bracketed names (`<ENTIRE_TOKEN>`), Go template references, and, for non-password keys only, code literals (`None`, `null`, `false`) and the exact masks `hidden` / `(value hidden)`; inside single quotes only the literal placeholder words and shapes apply. Secret-scanner findings, credentialed URLs and connection strings use only the shared placeholder rules. When a connection string contains a real password, it is redacted as a unit because partial fragments can still expose sensitive material; connection strings and credentialed URLs whose passwords are placeholders are left intact. In a Postgres keyword DSN, an uppercase `PWD=` whose value is an absolute path (`/app`, `~/app`) is the shell's working directory, so `env` output is not mistaken for a connection string, while a lowercase `pwd=` always counts as a password; bounded key/value detection reads the value from the same line only, so a blank `DB_PASSWORD=` leaves the next line alone.
+
+### Redaction counts in checkpoint metadata
+
+Each checkpoint records how many values redaction replaced in its stored transcript (`full.jsonl`) and how many matches each detection layer found. That transcript holds the whole session up to the checkpoint, so a session's counts grow from one checkpoint to the next; to total what a push sends, take each session's latest checkpoint rather than adding its checkpoints together. The layers are `entropy`, `betterleaks`, `goredact`, `provider_token`, `credentialed_uri`, `connection_string`, `custom`, `shell_stdin` (a literal piped into a secret-management command), `credential_value`, `pii`, `key_context` (a JSON value redacted because of its key), and `credential_key` (a password value under a credential key). A layer that ran and found nothing reports 0. A layer that did not run, such as custom rules when none are configured, is left out. A layer counts each place it flags once, however many of its rules match there. Overlapping matches count in every layer that found them but are replaced once, so the layer counts can add up to more than the number of replacements. A value found in one JSON field is also replaced where the same text appears in a field redaction does not scan, such as an ID, so the layer counts can also add up to less.
+
+The counts never include the redacted values. Custom rules are reported as one total plus the number of rules that ran, without their names, because a rule's label can name something a team keeps out of shared metadata. PII is counted per built-in category (`EMAIL`, `PHONE`, `ADDRESS`, `IP`), and custom PII patterns share one `custom` bucket, except a pattern named after a built-in category (such as `ip`), which counts under that category.
+
+`entire checkpoint explain` shows the counts in its header, for example `redacted 5 replacements in this session so far · matches: entropy 2, betterleaks 1, custom 2 (1 rule)`, and `--json` includes them for each session and for the whole checkpoint. Checkpoints written by older versions have no counts and show no row. Prompts (`prompt.txt`), summaries, and subagent transcripts are not counted.
 
 ## Customizing redaction
 
@@ -273,7 +293,9 @@ Add a label → regex map under `redaction.custom_redactions` in `.entire/settin
 - The label is for diagnostics only; matches are replaced with the bare `REDACTED` token (matching the built-in secret layers, not the `[REDACTED_<LABEL>]` token used for PII).
 - Regexes follow [Go's RE2 syntax](https://pkg.go.dev/regexp/syntax). No lookarounds, no backreferences.
 - A failed compile is logged once at startup and the rule is skipped — it will never crash the redactor.
+- A pattern that can match the empty string is skipped the same way. That covers `""`, `x*`, a trailing `|` as in `ACME-[0-9]{8}|`, an optional group like `(EMP-\d{6})?`, and a bare `\b`. Left active, such a pattern would insert `REDACTED` between characters throughout the transcript. The warning names the label and the reason, never the pattern.
 - Override in `.entire/settings.local.json` for personal additions; entries merge per-key (override replaces the same key, leaves other keys intact).
+- An empty value is not a supported way to disable a rule. It is a pattern that matches the empty string, so it is skipped with a warning each time Entire loads the rules. Because the override replaces the rule with the same label, an empty value in `.entire/settings.local.json` still turns that `.entire/settings.json` rule off for you, and text only that rule would catch is stored unredacted.
 
 ### Surface 2: Rule packs
 
@@ -317,6 +339,8 @@ Equivalent JSON form:
 **Required fields:** `name` (must equal the filename stem — `acme-internal.yaml` → `acme-internal`), `version` (any string; semver recommended), and `rules[]` (at least one entry, each with `id` and `regex`).
 
 **Optional fields:** `description` (pack-level and rule-level), and `rules[].samples[]` (see "Self-tests" below).
+
+A rule whose regex fails to compile or can match the empty string is skipped with a warning, like an inline rule. The other rules in the pack still load.
 
 A pack does not have to target credentials. The same shape works for any string pattern you don't want stored in transcripts — for example, a project codename or a small word list:
 
@@ -369,7 +393,7 @@ File an issue when the rule would benefit every Entire user (e.g., a major SaaS 
 
 ### Troubleshooting
 
-- **My rule doesn't redact anything.** Warnings about invalid patterns or sample mismatches are emitted by the redaction layer when Entire initializes it. In the hook path (where checkpoints are actually written) these go to `.entire/logs/entire.log` — `grep component=redaction` and look for lines mentioning your label or pack path. When a hard pack-discovery failure happens during an interactive command, Entire also prints a one-line breadcrumb on stderr pointing back at the log.
+- **My rule doesn't redact anything.** Warnings about invalid patterns or sample mismatches are emitted by the redaction layer when Entire initializes it. In the hook path (where checkpoints are actually written) these go to `.entire/logs/entire.log` — `grep component=redaction` and look for lines mentioning your label or pack path. `error="pattern can match the empty string"` means the rule was skipped because it can match zero characters; change it so every match consumes at least one character, for example by dropping a trailing `|` or `?`, or using `+` instead of `*`. When a hard pack-discovery failure happens during an interactive command, Entire also prints a one-line breadcrumb on stderr pointing back at the log. `entire checkpoint explain` on a recent checkpoint tells the cases apart: `custom 0 (2 rules)` means your rules ran and matched nothing, and no `custom` entry means no rule loaded.
 - **My pack file is silently ignored.** Filenames must end in `.yaml`, `.yml`, or `.json`. Other extensions are skipped.
 - **I want to disable a rule temporarily.** Comment it out (prefix the YAML key with `#`) or remove the entry from `custom_redactions`. The rule reloads on the next CLI invocation.
 
@@ -377,8 +401,11 @@ File an issue when the rule would benefit every Entire user (e.g., a major SaaS 
 
 - **Best-effort.** Novel or low-entropy secrets (short passwords, predictable tokens) may not be caught.
 - **Filenames and binary data.** Secrets in filenames, binary files, or deeply nested structures may not be detected.
-- **JSONL skip rules.** Entire skips scanning fields named `signature`, fields ending in `id`/`ids`, structural-path fields (`filepath`, `file_path`, `cwd`, `root`, `directory`, `dir`, `path`), and objects whose `type` starts with `image` or equals `base64` — all to avoid false positives.
-- **Custom PII patterns are user-authored.** Teams own the correctness of their `custom_patterns`. An invalid regex is logged and skipped, not enforced.
+- **JSONL skip rules.** Entire skips scanning the string values of fields whose name *ends in* `signature` (so `thinkingSignature` too), fields ending in `id`/`ids`, and structural-path fields (`filepath`, `file_path`, `cwd`, `root`, `directory`, `dir`, `path`) to avoid false positives. That includes strings in an array under such a field; objects nested under one are still scanned. Because the rule matches by suffix, a string directly under an unrelated name such as `valid` or `android` is skipped too. Objects whose `type` starts with `image` or equals `base64` are also skipped, except Codex's `image_generation_call`, where only the `result` field holding the generated image is skipped. Also skipped is any string that is exactly a `data:image/<png|jpeg|jpg|gif|webp>;base64,` URI (subtype case-insensitive) whose decoded bytes start with a PNG, JPEG, GIF or WebP signature, unless it sits under a credential key (the string only, not its siblings) — and those skips are what leave a pasted image unredacted rather than merely unflagged. It matches some agents' image shapes and not others, which is why the outcome differs per agent: see [What Entire does NOT understand: pasted images and screenshots](#what-entire-does-not-understand-pasted-images-and-screenshots) above.
+- **JSON keys are not scanned.** Only values are. A secret used as an object key, such as a token as a header name, is stored as written.
+- **A secret recognized only by its key is redacted only there.** A value such as a hex string under `api_key` is replaced where it sits. The same value elsewhere, in another field, in prose, or on another line, is redacted only if a detector flags it there on its own.
+- **Built-in PII patterns are US-centric.** `phone` matches North American formats, and other countries' numbers only when written in international format with `+`; national formats such as `020 7946 0958` are not detected. `address` matches US, Italian, Spanish, French and German street lines only, and only the street line; city, state, and ZIP/postcode are preserved, except that a French street line also takes words of the same case that follow it on the same line. If you handle personal data from other regions, add `custom_patterns` for your locale rather than relying on the built-in categories alone.
+- **Custom PII patterns are user-authored.** Teams own the correctness of their `custom_patterns`. An invalid regex, or one that can match the empty string, is logged and skipped, not enforced.
 - **Users are ultimately responsible** for reviewing what they commit and push. Redaction is a safety net, not a guarantee.
 
 ## Telemetry
@@ -393,6 +420,78 @@ Opt out via any one of:
 - `"telemetry": false` in `.entire/settings.json` or `.entire/settings.local.json`.
 - `ENTIRE_TELEMETRY_OPTOUT=1` in the environment.
 
+## Why `external_agents` is local-only
+
+`external_agents` turns on the `$PATH` scan that looks for `entire-agent-*`
+binaries and runs each one's `info` subcommand, then keeps running the ones it
+registered for every hook thereafter. It is an execution grant, not a
+preference, so it is honored only when it is genuinely developer-owned: only
+from `.entire/settings.local.json`, and only when that file is untracked in both
+the index and `HEAD`. Reading it from the committed `.entire/settings.json` would
+let an ordinary pull request turn on execution of whatever `entire-agent-*`
+binary it could get onto a developer's `$PATH`, and one line of JSON does not
+read as executable to a reviewer. There is no prompt in front of this one at all.
+
+The untracked check matters because the filename alone proves nothing:
+`.gitignore` does not apply to a path that is already tracked, so
+`git add -f .entire/settings.local.json` commits it and a fresh clone
+materializes it with the committed content. A tracked
+`.entire/settings.local.json` is ignored in its entirety, because it is not
+local to your clone — it arrives with the repository and would override project
+settings for everyone. Entire warns on stderr and tells you to run
+`git rm --cached .entire/settings.local.json`. The load still succeeds using
+project settings, so a committed file cannot brick the repository.
+
+Rejection is a downgrade, never an error: discovery simply does not run.
+`entire status` names the setting and where it has to move, and the same reason
+is logged. The interactive setup flows (`entire enable`, `entire configure`,
+`entire agent add`, `entire plugin uninstall`) reach external agents regardless
+of the setting, so the remedy stays available from the commands that need it —
+and when one of them enables an external agent for you, it writes the setting to
+`.entire/settings.local.json`, which is where it takes effect.
+
+Every `$PATH` scanner in the CLI also drops non-absolute entries. A relative
+entry resolves against the process's working directory, which for a git hook is
+whatever repository the caller was standing in, so a file committed to that
+repository would otherwise be a binary Entire executes.
+
+## Why agent instruction fields are local-only
+
+Every review `prompt` (per-agent and judge, in
+`review_profiles` and the legacy `review` map) and every review profile's
+`task` are placed verbatim in the prompts of agents that
+`entire review` spawns with approval checks disabled (claude-code's
+`bypassPermissions`, codex's `--dangerously-bypass-approvals-and-sandbox`). The
+prompt is the stated control for those spawns, so whoever writes these strings
+gets the last word in it. `task` and `prompt` are adjacent sections of the same
+composed prompt, so they are gated together — a gate on one alone would just
+move the attacker's text to the other field. Honoring any of them from the
+committed `.entire/settings.json` would let an ordinary pull request steer an
+approvals-disabled agent on every developer who pulls — the same delivery route
+as [`external_agents`](#why-external_agents-is-local-only), carrying
+instructions instead of an execution grant.
+
+They are therefore honored only from layers that are this developer's own:
+clone-local review preferences (stored inside `.git/`, which a clone never
+populates) or `.entire/settings.local.json` verified untracked in both the
+index and `HEAD`. Rejection is a downgrade, never an error — a dropped task
+falls back to the built-in text for conventional profile names, and
+`entire review` prints a one-line notice naming the
+dropped field and where it has to move (suppressed when the dropped task equals
+the built-in default, since that drop changes nothing).
+
+The `entire-investigate` plugin applies the same reasoning to its own
+`always_prompt`, against its own `.entire/investigate.local.json`. That file
+has no committed counterpart at all, so there is no layer to gate — only a
+check that the file itself is untracked. It is outside this repository's
+control; see the plugin's `internal/config`.
+
+Deliberately not gated: `skills` (review validates every configured skill
+against the locally installed set before spawning, so free text there fails the
+run rather than reaching an agent), `agent` and `model` (registry keys and
+routing hints, not instruction text), and `review_default_profile` (it only
+selects among profiles whose instruction content is itself gated).
+
 ## Reporting a vulnerability
 
 For vulnerability disclosure, see [SECURITY.md](../SECURITY.md) at the repo root: email `security@entire.io`, expect acknowledgment within 48 hours and resolution of criticals within 90 days.
@@ -400,4 +499,4 @@ For vulnerability disclosure, see [SECURITY.md](../SECURITY.md) at the repo root
 ## Related
 
 - [Checkpoint commit signing](architecture/checkpoint-signing.md) — best-effort GPG/SSH signing of checkpoint commits, opt-out via `sign_checkpoint_commits: false`.
-- External agent plugins are arbitrary executables on `$PATH` invoked by the CLI; only install plugins you trust.
+- External agent plugins are arbitrary executables on `$PATH` invoked by the CLI; only install plugins you trust. Discovery is off unless you turn it on in `.entire/settings.local.json` — see [Why `external_agents` is local-only](#why-external_agents-is-local-only).

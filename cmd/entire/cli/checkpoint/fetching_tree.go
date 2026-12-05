@@ -2,10 +2,11 @@ package checkpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os/exec"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 
@@ -22,6 +23,24 @@ type BlobFetchFunc func(ctx context.Context, hashes []plumbing.Hash) error
 // that is not present locally (e.g. written on another machine). The checkpoint
 // package cannot resolve the remote target itself, so the CLI layer injects it.
 type RefFetchFunc func(ctx context.Context, ref plumbing.ReferenceName) error
+
+// MetadataBranchFetchFunc fetches the v1 metadata branch from the configured
+// checkpoint remote into the local ref. It is the git-branch store's counterpart
+// to RefFetchFunc: the git-refs store resolves one missing per-checkpoint ref,
+// while the git-branch store's whole record lives on a single branch, so a
+// missing local branch is resolved by fetching that branch.
+//
+// Without it, a clone whose checkpoints live on a dedicated checkpoint_remote
+// cannot read any committed checkpoint until something else happens to populate
+// the branch: the store falls back to origin's remote-tracking ref, which a
+// checkpoint_remote setup does not have. The checkpoint package cannot resolve
+// the remote target itself, so the CLI layer injects it.
+//
+// Only wire it on foreground, user-initiated read paths. It fires only when the
+// branch is missing both locally and on origin — i.e. when the read would
+// otherwise fail outright — but it is still a network call, and hook paths must
+// stay network-free.
+type MetadataBranchFetchFunc func(ctx context.Context) error
 
 // RemoteRefListFunc enumerates the per-checkpoint refs present on the configured
 // checkpoint remote (names only, via `ls-remote refs/entire/checkpoints/*` — no
@@ -72,6 +91,11 @@ func NewFetchingTree(ctx context.Context, tree *object.Tree, s storer.EncodedObj
 	}
 }
 
+// Hash returns the hash of the wrapped tree.
+func (t *FetchingTree) Hash() plumbing.Hash {
+	return t.inner.Hash
+}
+
 // File returns the file at the given path. Resolution order:
 //  1. go-git's storer (fast path, in-memory).
 //  2. `git cat-file -p` against the on-disk object store (handles
@@ -103,7 +127,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 	}
 
 	if t.fetch == nil {
-		return nil, fmt.Errorf("blob %s not available locally and no fetcher configured", entry.Hash.String()[:12])
+		return nil, t.unavailable(path, entry.Hash, errors.New("no fetcher configured"))
 	}
 
 	logging.Debug(t.ctx, "FetchingTree.File: blob missing locally, fetching from remote",
@@ -116,7 +140,7 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 			slog.String("hash", entry.Hash.String()[:12]),
 			slog.String("error", fetchErr.Error()),
 		)
-		return nil, fetchErr
+		return nil, t.unavailable(path, entry.Hash, fetchErr)
 	}
 
 	if file, err := t.inner.File(path); err == nil {
@@ -127,7 +151,25 @@ func (t *FetchingTree) File(path string) (*object.File, error) {
 		slog.String("path", path),
 		slog.String("hash", entry.Hash.String()[:12]),
 	)
-	return t.readFileViaGit(path, entry)
+	file, err := t.readFileViaGit(path, entry)
+	if err != nil {
+		return nil, t.unavailable(path, entry.Hash, err)
+	}
+	return file, nil
+}
+
+// unavailable reports that path's blob could not be produced. When the
+// caller's context has ended, the failure says nothing about whether the data
+// exists anywhere (the local read or fetch was interrupted), so the
+// cancellation is returned instead of ErrCheckpointDataUnavailable.
+func (t *FetchingTree) unavailable(path string, hash plumbing.Hash, cause error) error {
+	if ctxErr := t.ctx.Err(); ctxErr != nil {
+		if errors.Is(cause, ctxErr) {
+			return cause
+		}
+		return fmt.Errorf("%w: %w", ctxErr, cause)
+	}
+	return fmt.Errorf("%w: %s (blob %s): %w", ErrCheckpointDataUnavailable, path, hash.String()[:12], cause)
 }
 
 // PreFetch walks the tree recursively, identifies blob entries that are missing
@@ -165,33 +207,100 @@ func (t *FetchingTree) CollectMissingBlobs() []plumbing.Hash {
 }
 
 // collectMissingBlobs recursively walks a tree and returns hashes of blob
-// entries that are not present in the local object store.
+// entries that are not present in the local object store. The walk asks
+// go-git first and settles every storer miss in a single `git cat-file
+// --batch-check`, so the cost is one subprocess per tree rather than one per
+// candidate blob.
 func (t *FetchingTree) collectMissingBlobs(tree *object.Tree) []plumbing.Hash {
-	var missing []plumbing.Hash
+	candidates := t.collectStorerMisses(tree)
+	if len(candidates) == 0 {
+		return nil
+	}
+	return t.rejectBlobsOnDisk(candidates)
+}
+
+// collectStorerMisses walks a tree recursively and returns the hash of every
+// blob entry go-git's storer cannot see. That is only half an answer: in a
+// partial-clone repo the storer also misses blobs that ARE on disk (filtered
+// out of its index, or in a packfile written after this process opened the
+// repo), which is what rejectBlobsOnDisk settles.
+func (t *FetchingTree) collectStorerMisses(tree *object.Tree) []plumbing.Hash {
+	var candidates []plumbing.Hash
 	for _, entry := range tree.Entries {
 		if entry.Mode.IsFile() {
-			if t.storer.HasEncodedObject(entry.Hash) != nil && !t.blobOnDisk(entry.Hash) {
-				missing = append(missing, entry.Hash)
+			if t.storer.HasEncodedObject(entry.Hash) != nil {
+				candidates = append(candidates, entry.Hash)
 			}
-		} else {
-			// Recurse into subtrees (tree objects are local after treeless fetch).
-			subtree, err := tree.Tree(entry.Name)
-			if err == nil {
-				missing = append(missing, t.collectMissingBlobs(subtree)...)
-			}
+			continue
+		}
+		// Recurse into subtrees (tree objects are local after treeless fetch).
+		subtree, err := tree.Tree(entry.Name)
+		if err == nil {
+			candidates = append(candidates, t.collectStorerMisses(subtree)...)
+		}
+	}
+	return candidates
+}
+
+// rejectBlobsOnDisk returns the candidates that git cannot find in the local
+// object store, preserving order. A failed probe is treated as "nothing is on
+// disk" — the same direction the per-hash check failed in, and the safe one: a
+// candidate wrongly reported missing costs one batched fetch, while one wrongly
+// reported present makes File() fall back to a per-blob fetch.
+func (t *FetchingTree) rejectBlobsOnDisk(candidates []plumbing.Hash) []plumbing.Hash {
+	onDisk, err := t.blobsOnDisk(candidates)
+	if err != nil {
+		logging.Debug(t.ctx, "FetchingTree.rejectBlobsOnDisk: batch probe failed, treating every candidate as missing",
+			slog.Int("candidates", len(candidates)),
+			slog.String("error", err.Error()),
+		)
+		return candidates
+	}
+
+	missing := make([]plumbing.Hash, 0, len(candidates))
+	for _, hash := range candidates {
+		if !onDisk[hash.String()] {
+			missing = append(missing, hash)
 		}
 	}
 	return missing
 }
 
-// blobOnDisk returns true if `git cat-file -e <hash>` finds the blob in
-// the local object store. Used as a second-opinion check before deciding
-// a blob needs to be fetched: in partial-clone repos a blob can be on
-// disk but invisible to go-git's storer (filtered out, or in a packfile
-// not in the cached index). We'd rather skip a wasted network round-trip.
-func (t *FetchingTree) blobOnDisk(hash plumbing.Hash) bool {
-	cmd := exec.CommandContext(t.ctx, "git", "cat-file", "-e", hash.String())
-	return cmd.Run() == nil
+// blobsOnDisk reports which of the given hashes the local object store holds,
+// keyed by hex string, asking `git cat-file --batch-check` once for the whole
+// set — git prints "<oid> missing" for an object it cannot find and
+// "<oid> <type> <size>" for one it can.
+//
+// GIT_NO_LAZY_FETCH is what makes the answer an answer: in a promisor repo
+// (any partial clone, including the URL-keyed remote section our own filtered
+// fetches leave behind) an unguarded probe fetches the very blob it is asking
+// about — one `git fetch --stdin` per missing object — and then reports it
+// present. --batch-check batches the lookups, not the promisor fetches.
+func (t *FetchingTree) blobsOnDisk(hashes []plumbing.Hash) (map[string]bool, error) {
+	lines := make([]string, len(hashes))
+	for i, hash := range hashes {
+		lines[i] = hash.String()
+	}
+
+	cmd := exec.CommandContext(t.ctx, "git", "cat-file", "--batch-check")
+	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1")
+	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("cat-file --batch-check over %d hashes: %w", len(hashes), err)
+	}
+
+	onDisk := make(map[string]bool, len(hashes))
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		// "<oid> missing" carries two fields as well, so test the verdict
+		// rather than the field count.
+		if len(fields) < 2 || fields[1] == "missing" {
+			continue
+		}
+		onDisk[fields[0]] = true
+	}
+	return onDisk, nil
 }
 
 // readFileViaGit reads a blob via "git cat-file -p <hash>" and returns an
@@ -199,6 +308,7 @@ func (t *FetchingTree) blobOnDisk(hash plumbing.Hash) bool {
 // stale packfile index after external git commands fetched new objects.
 func (t *FetchingTree) readFileViaGit(path string, entry *object.TreeEntry) (*object.File, error) {
 	cmd := exec.CommandContext(t.ctx, "git", "cat-file", "-p", entry.Hash.String())
+	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1")
 	content, cmdErr := cmd.Output()
 	if cmdErr != nil {
 		logging.Warn(t.ctx, "FetchingTree.readFileViaGit: cat-file failed",
@@ -256,16 +366,4 @@ func (t *FetchingTree) Tree(path string) (*FetchingTree, error) {
 // RawEntries returns the direct tree entries (no blob reads needed).
 func (t *FetchingTree) RawEntries() []object.TreeEntry {
 	return t.inner.Entries
-}
-
-// FileReader provides read access to files within a git tree.
-// Both *object.Tree and *FetchingTree implement this interface.
-type FileReader interface {
-	File(path string) (*object.File, error)
-}
-
-// FileOpener provides access to a file's content reader.
-// *object.File implements this interface.
-type FileOpener interface {
-	Reader() (io.ReadCloser, error)
 }

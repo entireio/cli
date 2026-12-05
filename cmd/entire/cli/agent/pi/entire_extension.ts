@@ -11,6 +11,29 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 
 export default function (pi: ExtensionAPI) {
+  // A Pi subagent is a nested `pi` process (subagent extensions spawn one per task
+  // with cwd inside the project, where Pi auto-discovers this same project-local
+  // extension), so it would otherwise forward its own lifecycle as the user's
+  // session. Mark this process so any Pi it spawns knows it is nested.
+  //
+  // The marker holds the PID of the top-level Pi that set it. Pi builds a new
+  // extension instance in the same process on /reload, /new and /resume, and that
+  // instance must still forward lifecycle, so a marker naming this process is not
+  // nesting. A nested Pi leaves the marker as it found it, so its own replacement
+  // instances and any Pi it spawns stay nested. Any other value, including the
+  // "1" older versions of this extension set, means a parent Pi spawned us.
+  //
+  // WARNING: Entire's own hook subprocesses inherit this marker from the parent, so
+  // the CLI side must never treat it as a skip signal — it would disable tracking
+  // for everyone. See docs/architecture/agent-guide.md.
+  const marker = process.env.ENTIRE_PI_NESTED;
+  // A leftover "1" counts as nested on purpose: an older extension instance in
+  // this same process may have set it, and that is indistinguishable from "1"
+  // inherited from an older parent Pi, so such a session stays untracked until
+  // Pi restarts.
+  const nested = Boolean(marker) && marker !== String(process.pid);
+  if (!marker) process.env.ENTIRE_PI_NESTED = String(process.pid);
+
   const ENTIRE_CMD = '__ENTIRE_CMD__';
   let pendingSkillEvents: Array<{ skill_name: string; invocation: string; timestamp: string }> = [];
 
@@ -26,6 +49,10 @@ export default function (pi: ExtensionAPI) {
           { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
           (_err, stdout) => resolve(typeof stdout === "string" ? stdout : ""),
         );
+        // A hook that exits without reading its payload (or a missing `entire`)
+        // fails this write with EPIPE, emitted asynchronously as a stream error
+        // that the try/catch cannot see. Unhandled, it would crash Pi.
+        child.stdin?.on("error", () => {});
         child.stdin?.end(JSON.stringify(data));
       } catch {
         // best effort — never block the agent on a hook failure
@@ -60,17 +87,14 @@ export default function (pi: ExtensionAPI) {
     return { skill_name: match[1], invocation };
   }
 
-  pi.on("input", async (event) => {
-    const skill = parseSkillInvocation(event.text);
-    if (skill) {
-      pendingSkillEvents.push({ ...skill, timestamp: new Date().toISOString() });
-    }
-    return { action: "continue" };
-  });
-
   // Agent-driven bash subprocesses inherit a real TTY but cannot answer
   // hook prompts. Disable git/Entire terminal prompts for bash calls so
   // Entire treats agent-driven commits as non-interactive.
+  //
+  // Registered even when nested: a nested Pi is non-interactive by construction
+  // while still inheriting the parent's TTY, and Entire's git hooks live in
+  // .git/hooks independently of this extension, so a nested subagent that commits
+  // needs this hardening at least as much as the parent does.
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
     const input = event.input as { command?: string };
@@ -78,6 +102,18 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     input.command = "export GIT_TERMINAL_PROMPT=0\n" + input.command;
+  });
+
+  // Everything below forwards session lifecycle to Entire, which only the
+  // top-level Pi may do.
+  if (nested) return;
+
+  pi.on("input", async (event) => {
+    const skill = parseSkillInvocation(event.text);
+    if (skill) {
+      pendingSkillEvents.push({ ...skill, timestamp: new Date().toISOString() });
+    }
+    return { action: "continue" };
   });
 
   pi.on("session_start", async (_event, ctx) => {
@@ -102,7 +138,8 @@ export default function (pi: ExtensionAPI) {
     if (injected) {
       // Inject a hidden, persistent message so the model learns about Entire.
       // display:false keeps it out of the user-facing transcript while still
-      // sending it to the LLM. Entire emits this at most once per session.
+      // sending it to the LLM. Entire emits this on every turn: the turn anchor,
+      // plus its pointer text on the first turn of a session.
       return {
         message: {
           customType: "entire-context",

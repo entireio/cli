@@ -127,33 +127,33 @@ func runRecap(ctx context.Context, w, errW io.Writer, f *recapFlags) error {
 	// scope value is a repo_id ULID when routed to a cell (echoed back verbatim
 	// by the response), which is meaningless to show a user. Both are empty when
 	// no repo query is sent, so an unscoped recap isn't mislabelled.
-	client, repoScope, repoName, err := newRecapClient(ctx, f.insecureHTTP)
+	source, repoName, err := newRecapSource(ctx, f.insecureHTTP)
 	if err != nil {
 		if errors.Is(err, api.ErrInsecureHTTP) {
-			fmt.Fprintf(errW, "ENTIRE_API_BASE_URL is set to an insecure http:// URL (%s). Use https:// for production, or pass --insecure-http-auth for local dev.\n", api.BaseURL())
-			return NewSilentError(err)
+			// Name the variable and the host it points at: the generic error says
+			// only that *some* base URL is http, which sends the reader looking for
+			// a setting they may not know they have. newRecapSource rejects the
+			// override before resolving anything, so an http URL here is always
+			// this one. insecureDataOverrideNote strips any credentials from it.
+			return printSilentErrorf(errW, err, "%s. Use https:// for production, or pass --insecure-http-auth for local dev.\n", insecureDataOverrideNote())
 		}
-		// Token resolution can fail for many reasons unrelated to the
-		// keyring — STS exchange rejected, network error, audience
-		// misconfiguration. Surface the underlying error verbatim
-		// rather than misattributing it to a missing or locked
-		// keyring entry; main.go's default printer is honest about
-		// what went wrong.
-		return err
+		// Not logged in gets the login hint; every other failure (refresh
+		// rejected, network error, no cell for the home jurisdiction) surfaces
+		// verbatim rather than being misattributed to a missing login.
+		return renderDataAPIAuthError(ctx, errW, "", err)
 	}
 	rangeKey := f.rangeKey()
 	if f.useTUI(interactive.IsTerminalWriter(w), interactive.CanPromptInteractively(), IsAccessibleMode()) {
-		return runRecapTUI(ctx, client, recapTUIOptions{
+		return runRecapTUI(ctx, source, recapTUIOptions{
 			Range:    rangeKey,
 			View:     mode,
 			Agent:    f.agentName(),
-			Repo:     repoScope,
 			RepoName: repoName,
 			Color:    color,
 		})
 	}
 	start, end := rangeKey.Bounds(time.Now())
-	resp, err := recap.FetchMeRecap(ctx, client, start, end, repoScope, 0)
+	resp, err := source.fetch(ctx, start, end)
 	if err != nil {
 		return handleRecapFetchError(errW, err)
 	}
@@ -169,72 +169,36 @@ func runRecap(ctx context.Context, w, errW io.Writer, f *recapFlags) error {
 	return nil
 }
 
-// newRecapClient does not gate on a missing token; FetchMeRecap surfaces
-// 401s via recapLoadErrorMessage so flag effects (--week, --agent, ...)
-// and the real auth error are not collapsed into one "sign in" hint.
+// newRecapSource returns the recap source for the current repo and the repo's
+// owner/repo display name. Its home client is the caller's home entire-api
+// cell; /me/recap's ?repo= is the current repo's processing placement id (its
+// team/contributors scope). When that placement lives on another cell, the
+// source also reads the team side there. The repo fields are empty when the
+// current repo can't be resolved; recap then shows the personal side only.
 //
-// Goes through auth.ResolveDataAPIToken (the same context-aware path as
-// activity/search/dispatch) so the data host's /.well-known/entire-api.json
-// picks the matching login context and exchanges for the advertised audience;
-// a host that doesn't advertise discovery is a surfaced error, not a fallback.
-// ErrNotLoggedIn is collapsed back into an empty token so the caller's "render
-// with no bearer, let the server respond 401" path still fires. Every other
-// resolution failure (no eligible/ambiguous context, STS exchange rejected,
-// network error, keyring locked) surfaces verbatim to the caller — previously
-// these were all relabelled as keyring read failures via keyringReadError,
-// which sent users on wild goose chases when the keyring was fine and the real
-// problem was downstream.
-// newRecapClient returns the recap client, the value to pass as /me/recap's
-// ?repo= (its team/contributors scope), and the repo's owner/repo display name.
-// The scope is the current repo's ULID when routed to an entire-api cell (which
-// addresses repos by id), or its owner/repo slug on the data API (which
-// addresses them by name); both come from one remote/mirror resolution, so the
-// caller never re-resolves for display. Empty when the current repo can't be
-// resolved — recap then shows the personal side only.
-//
-// It prefers the caller's home entire-api cell (the shared client) and falls
-// back to the data API on ANY cell-client failure — the cell path is a
-// best-effort upgrade, so a cell problem must never break a command that worked
-// before it existed. Expected fallbacks (region has no cell yet, not logged in)
-// are silent; unexpected ones are debug-logged (logCellClientFallback). Only
-// failures of the data-API path itself surface — except ErrNotLoggedIn, which
-// recap tolerates, rendering and letting the server answer 401.
-func newRecapClient(ctx context.Context, insecureHTTP bool) (client *api.Client, repoScope, repoName string, err error) {
-	// Best-effort upgrade: on any cell failure fall back to the data API path
-	// below, which tolerates a missing login (renders, lets the server 401) so
-	// the not-logged-in case keeps working.
-	cellClient, cellErr := auth.NewEntireAPICellClient(ctx, insecureHTTP, nil)
-	if cellErr == nil {
-		repoID, repoSlug := currentRepoRef(ctx)
-		return cellClient, repoID, repoSlug, nil
-	}
-	logCellClientFallback(ctx, cellErr)
-
-	if insecureHTTP {
-		auth.EnableInsecureHTTP()
-	}
-	token, err := auth.ResolveDataAPIToken(ctx, api.BaseURL())
-	if errors.Is(err, auth.ErrNotLoggedIn) {
-		token = ""
-		err = nil
-	}
+// There is no data-API fallback: the BFF answers /me/recap by proxying to that
+// same home cell, so a caller the cell path cannot serve gets nothing better
+// there. Client-construction errors (not logged in, no cell for the home
+// jurisdiction, refresh rejected) are returned for runRecap to render.
+func newRecapSource(ctx context.Context, insecureHTTP bool) (recapSource, string, error) {
+	// One factory for both cells: it resolves and refreshes the login once.
+	factory, err := auth.NewEntireAPICellClientFactory(ctx, insecureHTTP)
 	if err != nil {
-		return nil, "", "", err
+		return recapSource{}, "", err //nolint:wrapcheck // auth returns contextual, user-facing errors
 	}
-	if token != "" && !insecureHTTP {
-		if err := api.RequireSecureURL(api.BaseURL()); err != nil {
-			return nil, "", "", fmt.Errorf("base URL check: %w", err)
-		}
+	home, err := factory.ClientFor(ctx, nil)
+	if err != nil {
+		return recapSource{}, "", err //nolint:wrapcheck // auth returns contextual, user-facing errors
 	}
-	// The data API scopes by slug, so scope and display name coincide.
-	slug := currentRepoSlug(ctx)
-	return api.NewClient(token), slug, slug, nil
+	repoID, repoSlug, repoCell := currentRepoRef(ctx)
+	source := recapSource{home: home, repo: repoID, teamTimeout: recapTeamTimeout}
+	source = withTeamCell(ctx, source, recapTeamCell(home.BaseURL(), repoCell, auth.BaseURLOverridePinsCell()), factory.ClientFor)
+	return source, repoSlug, nil
 }
 
 func handleRecapFetchError(w io.Writer, err error) error {
 	if shouldShowRecapLoadErrorMessage(err) {
-		fmt.Fprintln(w, recapLoadErrorMessage(err))
-		return NewSilentError(err)
+		return printSilentErrorf(w, err, "%s\n", recapLoadErrorMessage(err))
 	}
 	return fmt.Errorf("fetch recap: %w", err)
 }
@@ -258,22 +222,14 @@ func terminalWidth(w io.Writer) int {
 	if !isatty.IsTerminal(file.Fd()) {
 		return recap.DefaultWidth
 	}
-	width, _, err := term.GetSize(int(file.Fd())) //nolint:gosec // fd values fit in int on supported platforms
+	width, _, err := term.GetSize(int(file.Fd()))
 	if err != nil || width <= 0 {
 		return recap.DefaultWidth
 	}
 	return width
 }
 
-func currentRepoSlug(ctx context.Context) string {
-	_, owner, repoName, err := gitremote.ResolveRemoteRepo(ctx, "origin")
-	if err != nil || owner == "" || repoName == "" {
-		return ""
-	}
-	return owner + "/" + repoName
-}
-
-// currentRepoSlugWithForge is like currentRepoSlug but includes the forge
+// currentRepoSlugWithForge returns the origin remote as owner/repo, with the forge
 // prefix (e.g. "gh/owner/repo", "et/proj/repo") when the remote maps to a
 // known forge. Code search needs this because the repo index FullName may
 // include the forge prefix (especially for Entire forge repos stored as

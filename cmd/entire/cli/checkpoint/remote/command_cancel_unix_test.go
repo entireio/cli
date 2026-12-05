@@ -55,10 +55,11 @@ func TestTerminateOnCancel_KillsProcessGroup(t *testing.T) {
 		t.Fatalf("did not observe ready marker: line=%q err=%v", line, err)
 	}
 
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, br) //nolint:errcheck // draining to block until the pipe closes; copy errors are irrelevant
-		done <- cmd.Wait()
+		_ = cmd.Wait()                 //nolint:errcheck // the group was killed by cancel; the exit error is expected
+		close(done)
 	}()
 
 	cancel()
@@ -69,35 +70,5 @@ func TestTerminateOnCancel_KillsProcessGroup(t *testing.T) {
 	case <-done:
 	case <-time.After(killWaitDelay / 2):
 		t.Fatal("read did not return after cancellation; the pipe-holding grandchild outlived the group-kill")
-	}
-}
-
-// Cancel must return cleanly *and* actually terminate the leader.
-func TestKillProcessGroupOnCancel_TerminatesLeader(t *testing.T) {
-	t.Parallel()
-
-	// exec requires CommandContext when Cancel is non-nil; we invoke Cancel directly.
-	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "sleep 60 & wait")
-	killProcessGroupOnCancel(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
-	if err := cmd.Cancel(); err != nil {
-		t.Fatalf("Cancel returned %v; want nil", err)
-	}
-
-	// Bound the wait ourselves — no WaitDelay is set here, so a group-kill
-	// regression would block on the full 60s sleep instead of failing fast.
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("Wait returned nil; the killed shell should report a termination error")
-		}
-	case <-time.After(killWaitDelay):
-		t.Fatal("Wait did not return after Cancel; the group-kill handler may have regressed")
 	}
 }

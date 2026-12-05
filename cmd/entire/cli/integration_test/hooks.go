@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
@@ -108,6 +110,21 @@ func (r *HookRunner) SimulateStop(sessionID, transcriptPath string) error {
 	return r.runHookWithInput("stop", input)
 }
 
+// SimulateStopFailure simulates Claude Code's StopFailure hook, which fires
+// instead of Stop when a turn ends on an API error.
+func (r *HookRunner) SimulateStopFailure(sessionID, transcriptPath, errorType string) error {
+	r.T.Helper()
+
+	input := map[string]string{
+		"session_id":      sessionID,
+		"transcript_path": transcriptPath,
+		"hook_event_name": "StopFailure",
+		"error":           errorType,
+	}
+
+	return r.runHookWithInput("stop-failure", input)
+}
+
 // SimulateSessionEnd simulates the Claude Code session-end hook.
 // This transitions a session from IDLE (or ACTIVE) to ENDED phase.
 func (r *HookRunner) SimulateSessionEnd(sessionID string) error {
@@ -164,23 +181,111 @@ type PostTaskInput struct {
 	TranscriptPath string
 	ToolUseID      string
 	AgentID        string
+	// Background, when true, sends the response Claude Code returns for an
+	// async launch (status "async_launched", isAsync) instead of a foreground
+	// completion (status "completed"). Real Agent calls rarely carry
+	// run_in_background, so the payload deliberately omits it either way.
+	Background bool
 }
 
 // SimulatePostTask simulates the PostToolUse[Task] hook.
 func (r *HookRunner) SimulatePostTask(input PostTaskInput) error {
 	r.T.Helper()
 
+	toolResponse := map[string]interface{}{
+		"status":  "completed",
+		"agentId": input.AgentID,
+	}
+	if input.Background {
+		toolResponse = map[string]interface{}{
+			"status":  "async_launched",
+			"isAsync": true,
+			"agentId": input.AgentID,
+		}
+	}
 	hookInput := map[string]interface{}{
 		"session_id":      input.SessionID,
 		"transcript_path": input.TranscriptPath,
 		"tool_use_id":     input.ToolUseID,
-		"tool_input":      map[string]string{},
-		"tool_response": map[string]string{
-			"agentId": input.AgentID,
-		},
+		"tool_name":       "Agent",
+		"tool_input":      map[string]interface{}{},
+		"tool_response":   toolResponse,
 	}
 
 	return r.runHookWithInput("post-task", hookInput)
+}
+
+// SubagentStartInput contains the input for Claude Code's SubagentStart hook.
+// Like SubagentStop it carries no tool_use_id; AgentType is what the installed
+// matcher filters on ("workflow-subagent" for agents a Workflow launched).
+type SubagentStartInput struct {
+	SessionID      string // Parent session ID.
+	TranscriptPath string // Parent session's transcript path.
+	AgentID        string
+	AgentType      string
+}
+
+// SimulateSubagentStart simulates Claude Code's SubagentStart hook, which fires
+// as each subagent launches. For a Workflow's agents it is the only launch
+// signal: the Workflow call's PostToolUse names a run, not its agents.
+func (r *HookRunner) SimulateSubagentStart(input SubagentStartInput) error {
+	r.T.Helper()
+
+	hookInput := map[string]interface{}{
+		"session_id":      input.SessionID,
+		"transcript_path": input.TranscriptPath,
+		"hook_event_name": "SubagentStart",
+		"agent_id":        input.AgentID,
+		"agent_type":      input.AgentType,
+	}
+
+	return r.runHookWithInput("subagent-start", hookInput)
+}
+
+// SimulateSubagentStart is a convenience method on TestEnv.
+func (env *TestEnv) SimulateSubagentStart(input SubagentStartInput) error {
+	env.T.Helper()
+	runner := NewHookRunner(env.RepoDir, env.ClaudeProjectDir, env.T)
+	return runner.SimulateSubagentStart(input)
+}
+
+// SubagentStopInput contains the input for the SubagentStop hook. There is no
+// ToolUseID: Claude Code's SubagentStop payload never carries one, so the
+// lifecycle must correlate on AgentID.
+type SubagentStopInput struct {
+	SessionID           string // Parent session ID.
+	TranscriptPath      string // Parent session's transcript path.
+	AgentID             string
+	AgentType           string // Optional; Claude Code sends it, e.g. "workflow-subagent".
+	AgentTranscriptPath string // Path to the subagent's own transcript.
+}
+
+// SimulateSubagentStop simulates Claude Code's SubagentStop hook: the true
+// completion signal for a subagent. For a background subagent it fires long
+// after the launch-time PostToolUse (post-task); for a foreground subagent it
+// fires just BEFORE that PostToolUse.
+func (r *HookRunner) SimulateSubagentStop(input SubagentStopInput) error {
+	r.T.Helper()
+
+	hookInput := map[string]interface{}{
+		"session_id":            input.SessionID,
+		"transcript_path":       input.TranscriptPath,
+		"hook_event_name":       "SubagentStop",
+		"agent_id":              input.AgentID,
+		"agent_transcript_path": input.AgentTranscriptPath,
+	}
+	if input.AgentType != "" {
+		hookInput["agent_type"] = input.AgentType
+	}
+
+	return r.runHookWithInput("subagent-stop", hookInput)
+}
+
+// SimulateSubagentStop is a convenience method on TestEnv.
+func (env *TestEnv) SimulateSubagentStop(input SubagentStopInput) error {
+	env.T.Helper()
+	runner := NewHookRunner(env.RepoDir, env.ClaudeProjectDir, env.T)
+	return runner.SimulateSubagentStop(input)
 }
 
 func (r *HookRunner) runHookWithInput(flag string, input interface{}) error {
@@ -293,6 +398,54 @@ func (s *Session) CreateTranscript(prompt string, changes []FileChange) string {
 	return s.TranscriptPath
 }
 
+// CreateSubagentTranscript writes a transcript for a subagent of this session,
+// where current agent versions store it: paths.SubagentsDir/agent-<agentID>.jsonl.
+// Returns the path.
+//
+// A subagent's Write/Edit tool uses appear only in its own transcript, never in the
+// main one, so tests that exercise subagent file extraction or task-checkpoint
+// storage need this rather than CreateTranscript.
+func (s *Session) CreateSubagentTranscript(agentID string, changes []FileChange) string {
+	s.env.T.Helper()
+
+	dir := paths.SubagentsDir(filepath.Dir(s.TranscriptPath), s.ID)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		s.env.T.Fatalf("failed to create subagents dir: %v", err)
+	}
+	path := filepath.Join(dir, paths.AgentTranscriptFileName(agentID))
+	s.writeSubagentTranscriptTo(path, changes)
+	return path
+}
+
+// CreateLegacySubagentTranscript writes a subagent transcript in the pre-nesting
+// layout — agent-<agentID>.jsonl as a sibling of the main transcript — for tests
+// that must keep older sessions resolving.
+func (s *Session) CreateLegacySubagentTranscript(agentID string, changes []FileChange) string {
+	s.env.T.Helper()
+
+	path := filepath.Join(filepath.Dir(s.TranscriptPath), paths.AgentTranscriptFileName(agentID))
+	s.writeSubagentTranscriptTo(path, changes)
+	return path
+}
+
+// writeSubagentTranscriptTo builds a minimal subagent transcript (its own builder,
+// so it never pollutes the main session transcript) and writes it to path.
+func (s *Session) writeSubagentTranscriptTo(path string, changes []FileChange) {
+	s.env.T.Helper()
+
+	builder := NewTranscriptBuilder()
+	builder.AddUserMessage("subagent task")
+	for _, change := range changes {
+		toolID := builder.AddToolUse("mcp__acp__Write", change.Path, change.Content)
+		builder.AddToolResult(toolID)
+	}
+	builder.AddAssistantMessage("Done!")
+
+	if err := builder.WriteToFile(path); err != nil {
+		s.env.T.Fatalf("failed to write subagent transcript %s: %v", path, err)
+	}
+}
+
 // SimulateUserPromptSubmit is a convenience method on TestEnv.
 func (env *TestEnv) SimulateUserPromptSubmit(sessionID string) error {
 	env.T.Helper()
@@ -336,6 +489,13 @@ func (env *TestEnv) SimulateStop(sessionID, transcriptPath string) error {
 	env.T.Helper()
 	runner := NewHookRunner(env.RepoDir, env.ClaudeProjectDir, env.T)
 	return runner.SimulateStop(sessionID, transcriptPath)
+}
+
+// SimulateStopFailure is a convenience method on TestEnv.
+func (env *TestEnv) SimulateStopFailure(sessionID, transcriptPath, errorType string) error {
+	env.T.Helper()
+	runner := NewHookRunner(env.RepoDir, env.ClaudeProjectDir, env.T)
+	return runner.SimulateStopFailure(sessionID, transcriptPath, errorType)
 }
 
 // SimulateSessionEnd is a convenience method on TestEnv.
@@ -422,14 +582,15 @@ type HookOutput struct {
 }
 
 // runAgentHookWithOutput runs a hook for the given agent and returns stdout/stderr separately.
-func (r *HookRunner) runAgentHookWithOutput(agentName, hookName string, inputJSON []byte) HookOutput {
-	cmd := exec.CommandContext(context.Background(), getTestBinary(), "hooks", agentName, hookName)
+func (r *HookRunner) runAgentHookWithOutput(agentName, hookName string, inputJSON []byte, extraEnv ...string) HookOutput {
+	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "hooks", agentName, hookName)
 	cmd.Dir = r.RepoDir
 	cmd.Stdin = bytes.NewReader(inputJSON)
 	cmd.Env = append(testutil.GitIsolatedEnv(),
 		"ENTIRE_TEST_CLAUDE_PROJECT_DIR="+r.ClaudeProjectDir,
 		"GOCACHE=/tmp/go-build",
 	)
+	cmd.Env = append(cmd.Env, extraEnv...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -573,7 +734,7 @@ func (r *CodexHookRunner) runCodexHook(hookName string, inputJSON []byte) error 
 	cmd := exec.CommandContext(context.Background(), getTestBinary(), "hooks", "codex", hookName)
 	cmd.Dir = r.RepoDir
 	cmd.Stdin = bytes.NewReader(inputJSON)
-	cmd.Env = testutil.GitIsolatedEnv()
+	cmd.Env = append(testutil.GitIsolatedEnv(), "ENTIRE_TEST_CODEX_SESSION_DIR="+filepath.Join(r.RepoDir, ".entire", "tmp"))
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -667,10 +828,17 @@ func (r *FactoryDroidHookRunner) runDroidHookInRepoDir(hookName string, inputJSO
 // SimulateUserPromptSubmit simulates the UserPromptSubmit hook for Factory Droid.
 func (r *FactoryDroidHookRunner) SimulateUserPromptSubmit(sessionID string) error {
 	r.T.Helper()
+	return r.SimulateUserPromptSubmitWithTranscript(sessionID, "")
+}
+
+// SimulateUserPromptSubmitWithTranscript simulates UserPromptSubmit with the
+// transcript path Droid reports, so turn start records the transcript offset.
+func (r *FactoryDroidHookRunner) SimulateUserPromptSubmitWithTranscript(sessionID, transcriptPath string) error {
+	r.T.Helper()
 
 	input := map[string]string{
 		"session_id":      sessionID,
-		"transcript_path": "",
+		"transcript_path": transcriptPath,
 		"prompt":          "test prompt",
 	}
 
@@ -719,33 +887,33 @@ func (s *FactoryDroidSession) CreateDroidTranscript(prompt string, changes []Fil
 
 	// User message with prompt
 	lines = append(lines, map[string]interface{}{
-		"type": "message",
+		"type": entryTypeMessage,
 		"id":   "m1",
 		"message": map[string]interface{}{
-			"role": "user",
+			"role": roleUser,
 			"content": []map[string]interface{}{
-				{"type": "text", "text": prompt},
+				{"type": blockTypeText, "text": prompt},
 			},
 		},
 	})
 
 	// Assistant message with tool uses
 	assistantContent := []interface{}{
-		map[string]interface{}{"type": "text", "text": "I'll help you with that."},
+		map[string]interface{}{"type": blockTypeText, "text": "I'll help you with that."},
 	}
 	for i, change := range changes {
 		assistantContent = append(assistantContent, map[string]interface{}{
-			"type":  "tool_use",
+			"type":  blockTypeToolUse,
 			"id":    fmt.Sprintf("toolu_%d", i+1),
 			"name":  "Write",
 			"input": map[string]string{"file_path": change.Path, "content": change.Content},
 		})
 	}
 	lines = append(lines, map[string]interface{}{
-		"type": "message",
+		"type": entryTypeMessage,
 		"id":   "m2",
 		"message": map[string]interface{}{
-			"role":    "assistant",
+			"role":    roleAssistant,
 			"content": assistantContent,
 		},
 	})
@@ -754,28 +922,28 @@ func (s *FactoryDroidSession) CreateDroidTranscript(prompt string, changes []Fil
 	toolResultContent := make([]map[string]interface{}, 0, len(changes))
 	for i := range changes {
 		toolResultContent = append(toolResultContent, map[string]interface{}{
-			"type":        "tool_result",
+			"type":        blockTypeToolResult,
 			"tool_use_id": fmt.Sprintf("toolu_%d", i+1),
 			"content":     "Success",
 		})
 	}
 	lines = append(lines, map[string]interface{}{
-		"type": "message",
+		"type": entryTypeMessage,
 		"id":   "m3",
 		"message": map[string]interface{}{
-			"role":    "user",
+			"role":    roleUser,
 			"content": toolResultContent,
 		},
 	})
 
 	// Final assistant message
 	lines = append(lines, map[string]interface{}{
-		"type": "message",
+		"type": entryTypeMessage,
 		"id":   "m4",
 		"message": map[string]interface{}{
-			"role": "assistant",
+			"role": roleAssistant,
 			"content": []map[string]interface{}{
-				{"type": "text", "text": "Done!"},
+				{"type": blockTypeText, "text": "Done!"},
 			},
 		},
 	})
@@ -800,11 +968,51 @@ func (s *FactoryDroidSession) CreateDroidTranscript(prompt string, changes []Fil
 	}
 }
 
+// MarkAsWorkerSession prepends the session_start entry Droid writes at the head
+// of a Worker transcript, naming the session and tool use that spawned it.
+// Droid dispatches Workers as detached sessions, so this line is what ties the
+// Worker's work back to its parent turn.
+//
+// Call after CreateDroidTranscript — it rewrites the file in place.
+func (s *FactoryDroidSession) MarkAsWorkerSession(parentSessionID, toolUseID, sessionTitle string) {
+	s.env.T.Helper()
+
+	existing, err := os.ReadFile(s.TranscriptPath)
+	if err != nil {
+		s.env.T.Fatalf("failed to read transcript to mark as worker: %v", err)
+	}
+
+	sessionStart, err := json.Marshal(map[string]interface{}{
+		"type":             "session_start",
+		"id":               s.ID,
+		"title":            "# Task Tool Invocation Subagent type: worker",
+		"sessionTitle":     sessionTitle,
+		"callingSessionId": parentSessionID,
+		"callingToolUseId": toolUseID,
+		"version":          2,
+	})
+	if err != nil {
+		s.env.T.Fatalf("failed to encode session_start: %v", err)
+	}
+
+	updated := append(append(sessionStart, '\n'), existing...)
+	if err := os.WriteFile(s.TranscriptPath, updated, 0o600); err != nil {
+		s.env.T.Fatalf("failed to write worker transcript: %v", err)
+	}
+}
+
 // SimulateFactoryDroidUserPromptSubmit is a convenience method on TestEnv.
 func (env *TestEnv) SimulateFactoryDroidUserPromptSubmit(sessionID string) error {
 	env.T.Helper()
 	runner := NewFactoryDroidHookRunner(env.RepoDir, env.T)
 	return runner.SimulateUserPromptSubmit(sessionID)
+}
+
+// SimulateFactoryDroidUserPromptSubmitWithTranscript is a convenience method on TestEnv.
+func (env *TestEnv) SimulateFactoryDroidUserPromptSubmitWithTranscript(sessionID, transcriptPath string) error {
+	env.T.Helper()
+	runner := NewFactoryDroidHookRunner(env.RepoDir, env.T)
+	return runner.SimulateUserPromptSubmitWithTranscript(sessionID, transcriptPath)
 }
 
 // SimulateFactoryDroidStop is a convenience method on TestEnv.
@@ -940,6 +1148,39 @@ func (r *OpenCodeHookRunner) SimulateOpenCodeSessionEnd(sessionID, _ string) err
 	return r.runOpenCodeHookWithInput("session-end", input)
 }
 
+// SimulateOpenCodeSubagentStart simulates the subagent-start hook: the parent's
+// task part bound callID to the child session. startedAtMs is the plugin's
+// tool.execute.before clock for the call; 0 means the plugin did not see it.
+func (r *OpenCodeHookRunner) SimulateOpenCodeSubagentStart(parentID, toolUseID, childID, subagentType, description string, startedAtMs int64) error {
+	r.T.Helper()
+	return r.runOpenCodeHookWithInput("subagent-start", map[string]any{
+		"session_id":       parentID,
+		"tool_use_id":      toolUseID,
+		"subagent_id":      childID,
+		"subagent_type":    subagentType,
+		"task_description": description,
+		"started_at":       startedAtMs,
+	})
+}
+
+// SimulateOpenCodeSubagentStop simulates the subagent-stop hook. The Go handler
+// exports the child with `opencode export`; under ENTIRE_TEST_OPENCODE_MOCK_EXPORT
+// it reads .entire/tmp/<childID>.json instead, so callers copy the child's
+// transcript there first with env.CopyTranscriptToEntireTmp (the same helper
+// mid-turn tests use for the parent). Omitting that copy exercises the
+// export-failure path.
+func (r *OpenCodeHookRunner) SimulateOpenCodeSubagentStop(parentID, toolUseID, childID, subagentType, description string, startedAtMs int64) error {
+	r.T.Helper()
+	return r.runOpenCodeHookWithInput("subagent-stop", map[string]any{
+		"session_id":       parentID,
+		"tool_use_id":      toolUseID,
+		"subagent_id":      childID,
+		"subagent_type":    subagentType,
+		"task_description": description,
+		"started_at":       startedAtMs,
+	})
+}
+
 // OpenCodeSession represents a simulated OpenCode session.
 type OpenCodeSession struct {
 	ID             string // Raw session ID (e.g., "opencode-session-1")
@@ -949,6 +1190,10 @@ type OpenCodeSession struct {
 	// messages accumulates all messages across turns, matching real `opencode export`
 	// behavior where each export returns the full session history.
 	messages []map[string]interface{}
+	// TimeBase is the message clock in Unix ms (default 1708300000); message
+	// n is created at TimeBase+n. Set it to now for a record whose freshness
+	// is judged against the wall clock.
+	TimeBase int64
 }
 
 // NewOpenCodeSession creates a new simulated OpenCode session.
@@ -970,16 +1215,20 @@ func (env *TestEnv) NewOpenCodeSession() *OpenCodeSession {
 // Each call appends new messages to the accumulated session history, matching real
 // `opencode export` behavior where each export returns the full session history.
 func (s *OpenCodeSession) CreateOpenCodeTranscript(prompt string, changes []FileChange) string {
+	base := s.TimeBase
+	if base == 0 {
+		base = 1708300000
+	}
 	// User message
 	s.msgCounter++
 	s.messages = append(s.messages, map[string]interface{}{
 		"info": map[string]interface{}{
 			"id":   fmt.Sprintf("msg-%d", s.msgCounter),
-			"role": "user",
-			"time": map[string]interface{}{"created": 1708300000 + s.msgCounter},
+			"role": roleUser,
+			"time": map[string]interface{}{"created": base + int64(s.msgCounter)},
 		},
 		"parts": []map[string]interface{}{
-			{"type": "text", "text": prompt},
+			{"type": blockTypeText, "text": prompt},
 		},
 	})
 
@@ -987,7 +1236,7 @@ func (s *OpenCodeSession) CreateOpenCodeTranscript(prompt string, changes []File
 	s.msgCounter++
 	var parts []map[string]interface{}
 	parts = append(parts, map[string]interface{}{
-		"type": "text",
+		"type": blockTypeText,
 		"text": "I'll help you with that.",
 	})
 	for i, change := range changes {
@@ -1003,17 +1252,17 @@ func (s *OpenCodeSession) CreateOpenCodeTranscript(prompt string, changes []File
 		})
 	}
 	parts = append(parts, map[string]interface{}{
-		"type": "text",
+		"type": blockTypeText,
 		"text": "Done!",
 	})
 
 	s.messages = append(s.messages, map[string]interface{}{
 		"info": map[string]interface{}{
 			"id":   fmt.Sprintf("msg-%d", s.msgCounter),
-			"role": "assistant",
+			"role": roleAssistant,
 			"time": map[string]interface{}{
-				"created":   1708300000 + s.msgCounter,
-				"completed": 1708300000 + s.msgCounter + 5,
+				"created":   base + int64(s.msgCounter),
+				"completed": base + int64(s.msgCounter) + 5,
 			},
 			"tokens": map[string]interface{}{
 				"input":     150,
@@ -1077,6 +1326,36 @@ func (env *TestEnv) SimulateOpenCodeSessionEnd(sessionID, transcriptPath string)
 	env.T.Helper()
 	runner := NewOpenCodeHookRunner(env.RepoDir, env.OpenCodeProjectDir, env.T)
 	return runner.SimulateOpenCodeSessionEnd(sessionID, transcriptPath)
+}
+
+// SimulateOpenCodeSubagentStart is a convenience method on TestEnv, for a
+// call whose start the plugin did not report.
+func (env *TestEnv) SimulateOpenCodeSubagentStart(parentID, toolUseID, childID, subagentType, description string) error {
+	env.T.Helper()
+	return env.SimulateOpenCodeSubagentStartAt(parentID, toolUseID, childID, subagentType, description, 0)
+}
+
+// SimulateOpenCodeSubagentStartAt is SimulateOpenCodeSubagentStart with the
+// plugin's call start, in Unix ms.
+func (env *TestEnv) SimulateOpenCodeSubagentStartAt(parentID, toolUseID, childID, subagentType, description string, startedAtMs int64) error {
+	env.T.Helper()
+	runner := NewOpenCodeHookRunner(env.RepoDir, env.OpenCodeProjectDir, env.T)
+	return runner.SimulateOpenCodeSubagentStart(parentID, toolUseID, childID, subagentType, description, startedAtMs)
+}
+
+// SimulateOpenCodeSubagentStop is a convenience method on TestEnv, for a call
+// whose start the plugin did not report.
+func (env *TestEnv) SimulateOpenCodeSubagentStop(parentID, toolUseID, childID, subagentType, description string) error {
+	env.T.Helper()
+	return env.SimulateOpenCodeSubagentStopAt(parentID, toolUseID, childID, subagentType, description, 0)
+}
+
+// SimulateOpenCodeSubagentStopAt is SimulateOpenCodeSubagentStop with the
+// plugin's call start, in Unix ms.
+func (env *TestEnv) SimulateOpenCodeSubagentStopAt(parentID, toolUseID, childID, subagentType, description string, startedAtMs int64) error {
+	env.T.Helper()
+	runner := NewOpenCodeHookRunner(env.RepoDir, env.OpenCodeProjectDir, env.T)
+	return runner.SimulateOpenCodeSubagentStop(parentID, toolUseID, childID, subagentType, description, startedAtMs)
 }
 
 // CopyTranscriptToEntireTmp copies an OpenCode transcript to .entire/tmp/<sessionID>.json.

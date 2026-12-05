@@ -76,6 +76,46 @@ func TestReviewCheckpointContext_IncludesSummaryAndPromptFallback(t *testing.T) 
 	}
 }
 
+func TestReviewCheckpointContext_UsesTargetRepoCheckpointRemotes(t *testing.T) {
+	cwdDir := t.TempDir()
+	testutil.InitRepo(t, cwdDir)
+	testutil.AddRemote(t, cwdDir, "origin", "https://github.com/acme/cwd.git")
+
+	repoRoot := newReviewContextRepo(t)
+	testutil.AddRemote(t, repoRoot, "origin", "https://github.com/acme/target.git")
+	testutil.AddRemote(t, repoRoot, "upstream", "https://github.com/acme/upstream.git")
+	testutil.WriteCheckpointPushRemoteSetting(t, repoRoot, "upstream")
+
+	const checkpointID = "c1b2c3d4e5f6"
+	writeReviewContextCheckpoint(t, repoRoot, checkpointID, reviewContextCheckpointOptions{
+		filesTouched: []string{"remote.go"},
+		agentType:    agent.AgentTypeClaudeCode,
+		summary: &checkpoint.Summary{
+			Outcome: "loaded checkpoint context from the target repo",
+		},
+	})
+	commitReviewContextChange(t, repoRoot, "remote.go", "remote\n", "remote change", "Entire-Checkpoint: "+checkpointID)
+
+	localRef := "refs/heads/" + paths.MetadataBranchName
+	cmd := exec.CommandContext(t.Context(), "git", "-C", repoRoot, "rev-parse", localRef)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.GitUpdateRef(t, repoRoot, "refs/remotes/upstream/"+paths.MetadataBranchName, strings.TrimSpace(string(out)))
+	cmd = exec.CommandContext(t.Context(), "git", "-C", repoRoot, "update-ref", "-d", localRef)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("delete local checkpoint ref: %v\n%s", err, out)
+	}
+
+	t.Chdir(cwdDir)
+
+	got := reviewCheckpointContext(context.Background(), repoRoot, "master")
+	if !strings.Contains(got, "loaded checkpoint context from the target repo") {
+		t.Fatalf("review context should use the target repo's checkpoint remotes:\n%s", got)
+	}
+}
+
 func TestReviewCheckpointContext_CapsCheckpointLines(t *testing.T) {
 	t.Parallel()
 
@@ -188,7 +228,7 @@ func TestReviewCommandSmoke_IncludesCheckpointContextInPrompt(t *testing.T) {
 	prompt := string(promptBytes)
 	for _, want := range []string{
 		"/review",
-		"Scope: review the commits unique to this branch vs master, plus any uncommitted changes in the working tree. Ignore code outside this scope.",
+		"Scope: review the commits unique to this branch vs refs/heads/master, plus any uncommitted changes in the working tree. Ignore code outside this scope.",
 		"Checkpoint context from commits in scope:",
 		checkpointID,
 		"summary: smoke checkpoint summary; review smoke receives checkpoint summary",
@@ -275,12 +315,7 @@ func TestReviewCommandSmoke_BaseFlagThreadsThroughToPromptAndBanner(t *testing.T
 
 	// Create feat/parent at the current HEAD (which is feat/review's branch
 	// point). --base feat/parent will then be a valid override.
-	//nolint:noctx // test helper
-	branchCmd := exec.Command("git", "branch", "feat/parent")
-	branchCmd.Dir = repoRoot
-	if out, err := branchCmd.CombinedOutput(); err != nil {
-		t.Fatalf("create feat/parent: %v\n%s", err, out)
-	}
+	testutil.RunGit(t, repoRoot, "branch", "feat/parent")
 
 	// Add a commit on feat/review so the scope is non-empty.
 	commitReviewContextChange(t, repoRoot, "feature.go", "feat\n", "add feature", "")
@@ -423,7 +458,7 @@ func installReviewContextClaudeHooks(t *testing.T) {
 	if !ok {
 		t.Fatalf("agent %q does not support hooks", agent.AgentNameClaudeCode)
 	}
-	if _, err := hs.InstallHooks(context.Background(), false, false); err != nil {
+	if _, err := hs.InstallHooks(context.Background(), false); err != nil {
 		t.Fatalf("InstallHooks(%q): %v", agent.AgentNameClaudeCode, err)
 	}
 }
@@ -443,7 +478,7 @@ func writeReviewContextSettings(t *testing.T, repoRoot string) {
 func writeReviewContextClaudeStub(t *testing.T, stubDir string) {
 	t.Helper()
 	script := `#!/bin/sh
-printf '%s' "$2" > "$ENTIRE_SMOKE_PROMPT_FILE"
+cat > "$ENTIRE_SMOKE_PROMPT_FILE"
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":0,"output_tokens":0}}'
 `
 	if err := os.WriteFile(filepath.Join(stubDir, "claude"), []byte(script), 0o700); err != nil {

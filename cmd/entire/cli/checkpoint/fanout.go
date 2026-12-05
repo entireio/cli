@@ -55,12 +55,24 @@ func (s *fanoutStore) ReadSessionMetadata(ctx context.Context, checkpointID id.C
 	return s.primary.ReadSessionMetadata(ctx, checkpointID, sessionIndex) //nolint:wrapcheck // pure delegation to primary
 }
 
+func (s *fanoutStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	return s.primary.ReadSessionsMetadata(ctx, checkpointID) //nolint:wrapcheck // pure delegation to primary
+}
+
 func (s *fanoutStore) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	return s.primary.ReadSessionPrompts(ctx, checkpointID, sessionIndex) //nolint:wrapcheck // pure delegation to primary
 }
 
 func (s *fanoutStore) ReadSessionMetadataAndPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*Metadata, string, error) {
 	return s.primary.ReadSessionMetadataAndPrompts(ctx, checkpointID, sessionIndex) //nolint:wrapcheck // pure delegation to primary
+}
+
+func (s *fanoutStore) ListTasks(ctx context.Context, checkpointID id.CheckpointID) ([]TaskEntry, error) {
+	return s.primary.ListTasks(ctx, checkpointID) //nolint:wrapcheck // pure delegation to primary
+}
+
+func (s *fanoutStore) ReadTaskTranscript(ctx context.Context, checkpointID id.CheckpointID, toolUseID string) ([]byte, error) {
+	return s.primary.ReadTaskTranscript(ctx, checkpointID, toolUseID) //nolint:wrapcheck // pure delegation to primary
 }
 
 // Write applies to the primary first; only on primary success does it fan out to

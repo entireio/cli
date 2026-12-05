@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/palette"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 
 	"golang.org/x/term"
 )
@@ -35,9 +36,11 @@ type statusStyles struct {
 
 // newStatusStyles creates styles appropriate for the output writer.
 func newStatusStyles(w io.Writer) statusStyles {
-	useColor := shouldUseColor(w)
-	width := getTerminalWidth(w)
+	return statusStylesFor(shouldUseColor(w), getTerminalWidth(w))
+}
 
+// statusStylesFor builds the styles for a known color mode and width.
+func statusStylesFor(useColor bool, width int) statusStyles {
 	s := statusStyles{
 		colorEnabled: useColor,
 		width:        width,
@@ -76,7 +79,7 @@ func shouldUseColor(w io.Writer) bool {
 func getTerminalWidth(w io.Writer) int {
 	// Try the output writer first
 	if f, ok := w.(*os.File); ok {
-		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 { //nolint:gosec // G115: uintptr->int is safe for fd
+		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
 			return min(width, 80)
 		}
 	}
@@ -86,7 +89,7 @@ func getTerminalWidth(w io.Writer) int {
 		if f == nil {
 			continue
 		}
-		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 { //nolint:gosec // G115: uintptr->int is safe for fd
+		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
 			return min(width, 80)
 		}
 	}
@@ -119,6 +122,16 @@ func totalTokens(tu *agent.TokenUsage) int {
 	return total
 }
 
+// Row labels reused across the explain output's diagnostic tables.
+const (
+	explainLabelCause       = "cause"
+	explainLabelCheckpoints = "checkpoints"
+	explainLabelMessage     = "message"
+	explainLabelSession     = "session"
+	explainLabelStderr      = "stderr"
+	explainLabelTry         = "try"
+)
+
 // explainRow is one entry in a metadata block: dim label + plain value.
 type explainRow struct {
 	Label string
@@ -128,8 +141,7 @@ type explainRow struct {
 // identityBullet renders "● <label> <id>\n". Bullet is the brand accent
 // (magenta) when color is enabled; ID is also the accent to mirror the existing
 // checkpoint header. When
-// id is empty (e.g., temporary checkpoints append "[temporary]" to the label
-// instead of using an id slot), the trailing space + id is suppressed.
+// id is empty, the trailing space + id is suppressed.
 func (s statusStyles) identityBullet(label, id string) string {
 	if id == "" {
 		if !s.colorEnabled {
@@ -204,7 +216,20 @@ func (s statusStyles) renderSuccess(label string, rows []explainRow) string {
 
 // renderFailure returns failureBullet + metadataRows. Used when a command
 // prints a styled error block to errW before returning *SilentError.
+//
+// The label and row values are filtered before styling: they carry stored
+// session IDs and agent or server messages, and the block is printed in place
+// of an error main.go would otherwise have sanitized. Only the escapes the
+// styles add themselves reach the terminal.
 func (s statusStyles) renderFailure(label string, rows []explainRow) string {
+	label = tuiutil.SanitizeTerminalText(label)
+	if len(rows) > 0 {
+		clean := make([]explainRow, len(rows))
+		for i, r := range rows {
+			clean[i] = explainRow{Label: tuiutil.SanitizeTerminalText(r.Label), Value: tuiutil.SanitizeTerminalText(r.Value)}
+		}
+		rows = clean
+	}
 	if len(rows) == 0 {
 		return s.failureBullet(label)
 	}

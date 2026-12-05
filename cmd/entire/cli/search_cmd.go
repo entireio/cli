@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -15,11 +14,12 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/codesearch"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/search"
-	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/telemetry"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/spf13/cobra"
 )
@@ -27,6 +27,7 @@ import (
 func newSearchCmd() *cobra.Command { //nolint:maintidx // command wiring is inherently complex
 	var (
 		jsonOutput       bool
+		compactOutput    bool
 		codeFlag         bool
 		caseSensitive    bool
 		limitFlag        int
@@ -51,19 +52,37 @@ By default, results are scoped to the current repository. Use --all-repos to
 search across all accessible repos.
 
 Run without arguments to open an interactive search. Results are
-displayed in an interactive table. Use --json for machine-readable output.
+displayed in an interactive table. Use --json for machine-readable output,
+and add --compact for a trimmed per-result shape suited to agents (implies
+--json): id, type, repo, branch, author, date, files touched, score, match
+snippet, and a truncated title instead of the full prompt (repo hits add
+description and checkpoint count). Fetch full detail
+for a single result with 'entire checkpoint explain <id>', or add --full to
+that command to pull the checkpoint's entire session transcript. For a
+checkpoint or commit hit from another repo, add --repo gh/<owner>/<repo> for
+a GitHub mirror or --repo et/<project>/<repo> for an Entire-native repo. The
+forge prefix is required, and the hit's id must be ` + explainRepoTargetShapes + `
+(a SHA is resolved to its checkpoint by that repo's Entire API). Prefixes
+cannot be resolved in another repo. This is unrelated to this command's
+--repo filter below.
 
 CLI queries also support inline filters like author:<name>, date:<week|month>,
 branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
-		Example: "  entire search \"retry backoff\" --json\n  entire search \"auth timeout author:alice date:week\"\n  entire search --code \"parseToken\"",
+		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
-		Hidden:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			query := strings.Join(args, " ")
 
 			if caseSensitive && !codeFlag {
 				return errors.New("--case-sensitive can only be used with --code")
+			}
+
+			if compactOutput {
+				if codeFlag {
+					return errors.New("--compact cannot be used with --code")
+				}
+				jsonOutput = true // compact is a JSON shape
 			}
 
 			if codeFlag {
@@ -128,6 +147,7 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 					caseSensitive: caseSensitive,
 					jsonOutput:    jsonOutput,
 					insecureHTTP:  insecureHTTPAuth,
+					commandPath:   cmd.CommandPath(),
 				})
 			}
 
@@ -172,35 +192,23 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 				return errors.New("query required when using --json, accessible mode, or piped output. Usage: entire search <query>")
 			}
 
-			// Get the repo's GitHub remote URL
-			repo, err := strategy.OpenRepository(ctx)
+			// Default scope is the current repo, named with its forge like the
+			// --code path, so an Entire-native clone (et/) searches as itself.
+			// With an explicit scope the origin is not needed at all.
+			forge, owner, repoName, err := resolveDefaultSearchRepo(ctx, allRepos || len(filterRepoWildcards(repos)) > 0)
 			if err != nil {
-				cmd.SilenceUsage = true
-				fmt.Fprintln(cmd.ErrOrStderr(), "Not a git repository. Run this command from within a git repository.")
-				return NewSilentError(err)
-			}
-			defer repo.Close()
-
-			remote, err := repo.Remote("origin")
-			if err != nil {
-				return fmt.Errorf("could not find 'origin' remote: %w", err)
-			}
-			urls := remote.Config().URLs
-			if len(urls) == 0 {
-				return errors.New("origin remote has no URLs configured")
-			}
-
-			owner, repoName, err := search.ParseGitHubRemote(urls[0])
-			if err != nil {
-				return fmt.Errorf("parsing remote URL: %w", err)
+				return err
 			}
 
 			// Semantic search goes to the v4 query-serve path (entire-api
 			// cell gateway) via newSemanticSearcher, which fans out across
-			// cells and mints per-cell identity tokens itself (ENT-1055).
-			searcher := newSemanticSearcher(insecureHTTPAuth)
+			// cells with the login JWT as bearer (ENT-1055).
+			// Instrumented at the seam so the TUI's re-searches and
+			// pagination emit outcome telemetry too, not just this one-shot.
+			searcher := instrumentSemanticSearcher(cmd.CommandPath(), newSemanticSearcher(insecureHTTPAuth))
 
 			searchCfg := search.Config{
+				Forge:    forge,
 				Owner:    owner,
 				Repo:     repoName,
 				Repos:    repos,
@@ -222,7 +230,7 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 			if query == "" && !searchCfg.HasFilters() {
 				searchCfg.Limit = search.DefaultLimit
 				styles := newStatusStyles(w)
-				model := newSearchModel(nil, "", 0, searchCfg, styles, buildCodeSearchOpts(ctx, owner, repoName, nil, false, insecureHTTPAuth))
+				model := newSearchModel(nil, "", 0, searchCfg, styles, buildCodeSearchOpts(ctx, cmd.CommandPath(), owner, repoName, nil, false, insecureHTTPAuth))
 				model.semanticSearch = searcher
 				model.mode = modeSearch
 				model.input.Focus()
@@ -252,6 +260,9 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 
 			// JSON output: explicit flag or piped/redirected stdout
 			if jsonOutput || !isTerminal {
+				if compactOutput {
+					return writeSearchCompactJSON(w, resp, requestedLimit, requestedPage)
+				}
 				return writeSearchJSON(w, resp, requestedLimit, requestedPage)
 			}
 
@@ -263,12 +274,12 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 					fmt.Fprintln(w, "No results found.")
 					return nil
 				}
-				renderSearchStatic(w, resp.Results, query, resp.Total, styles)
+				renderSearchStatic(w, resp.Results, query, resp.Total, len(resp.CountsLowerBound) > 0, styles)
 				return nil
 			}
 
 			// Interactive TUI
-			codeOpts := buildCodeSearchOpts(ctx, owner, repoName, repos, allRepos, insecureHTTPAuth)
+			codeOpts := buildCodeSearchOpts(ctx, cmd.CommandPath(), owner, repoName, repos, allRepos, insecureHTTPAuth)
 			if codeOpts != nil {
 				// Use extractInlineRepoFilters on the raw query so author:/date:/branch:
 				// tokens are preserved as literal code-search text, matching --code and
@@ -287,6 +298,11 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 			model := newSearchModel(resp.Results, query, resp.Total, searchCfg, styles, codeOpts)
 			model.semanticSearch = searcher
 			model.warning = strings.Join(resp.Warnings, "; ")
+			// The initial response's counts metadata must reach the model the
+			// same way a re-search's does, or the tab counts and their
+			// lower-bound "+" are missing on the first view (ENT-1777).
+			model.counts = resp.Counts
+			model.countsLowerBound = resp.CountsLowerBound
 			p := tea.NewProgram(model)
 			if _, err := p.Run(); err != nil {
 				return fmt.Errorf("TUI error: %w", err)
@@ -296,6 +312,7 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 	}
 
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&compactOutput, "compact", false, "Trimmed JSON output for agents: id, repo, files touched, score, match snippet, and a truncated title instead of the full prompt (implies --json)")
 	cmd.Flags().BoolVar(&codeFlag, "code", false, "Search code content across repositories")
 	cmd.Flags().BoolVar(&caseSensitive, "case-sensitive", false, "Case-sensitive code search (only with --code)")
 	cmd.Flags().IntVar(&limitFlag, "limit", resultsPerPage, "Maximum number of results (per page for checkpoint search, total for --code)")
@@ -315,33 +332,44 @@ branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.`,
 	return cmd
 }
 
+// resolveDefaultSearchRepo derives the current repo's forge-qualified
+// coordinates from the origin remote for the default (current-repo) scope,
+// mirroring the --code path: native (et/) and GitHub (gh/) repos keep their
+// forge so same-named repos across forges cannot be conflated. When the
+// caller supplied an explicit scope (--repo, repo:, --all-repos), an
+// unreadable origin is not an error — the search does not need the current
+// repo — and empty coordinates are returned.
+func resolveDefaultSearchRepo(ctx context.Context, explicitScope bool) (forge, owner, repo string, err error) {
+	forge, owner, repo, err = gitremote.ResolveRemoteRepo(ctx, "origin")
+	if err == nil && (owner == "" || repo == "") {
+		err = errors.New("origin remote names no owner/repo")
+	}
+	if err != nil {
+		if explicitScope {
+			return "", "", "", nil
+		}
+		return "", "", "", fmt.Errorf("could not determine current repository for search (use --repo or --all-repos): %w", err)
+	}
+	return forge, owner, repo, nil
+}
+
 // completeRepoFlag returns shell-completion suggestions for the search
 // command's --repo flag. "*" is always offered so the wildcard works
 // regardless of auth state. Errors are swallowed (rather than surfaced via
 // ShellCompDirectiveError) because completion runs on every TAB press and
 // must never pollute the user's prompt with error output.
-func completeRepoFlag(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+func completeRepoFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	suggestions := []string{"*"}
-	client, err := NewAuthenticatedAPIClient(cmd.Context(), false)
+	repos, err := listCompletionRepoIndex(cmd.Context(), toComplete)
 	if err != nil {
 		return suggestions, cobra.ShellCompDirectiveNoFileComp
 	}
-	repos, err := client.ListRepositories(cmd.Context(), api.RepositorySortRecent)
-	if err != nil {
-		return suggestions, cobra.ShellCompDirectiveNoFileComp
-	}
-	for _, r := range repos {
-		if r.CheckpointCount == 0 {
-			continue // searching a repo with no checkpoints would always be empty
+	for _, slug := range checkpointRepoSlugs(repos) {
+		if strings.HasPrefix(strings.ToLower(slug), strings.ToLower(toComplete)) {
+			suggestions = append(suggestions, slug)
 		}
-		suggestions = append(suggestions, r.FullName)
 	}
 	return suggestions, cobra.ShellCompDirectiveNoFileComp
-}
-
-// codeSearchEnabled reports whether the code search feature is gated on.
-func codeSearchEnabled() bool {
-	return os.Getenv("ENTIRE_CODE_SEARCH") == "1"
 }
 
 type codeSearchOpts struct {
@@ -353,6 +381,10 @@ type codeSearchOpts struct {
 	caseSensitive   bool
 	jsonOutput      bool
 	insecureHTTP    bool
+	// commandPath is the invoking cobra command path, carried here because
+	// searchAllCells emits outcome telemetry and the TUI's code tab calls it
+	// long after the command layer returns.
+	commandPath string
 }
 
 // extractInlineRepoFilters extracts only repo: prefixed filters from a query
@@ -401,14 +433,10 @@ func filterRepoWildcards(repos []string) []string {
 	return out
 }
 
-// buildCodeSearchOpts returns a *codeSearchOpts pre-populated with repo filters
-// when ENTIRE_CODE_SEARCH=1 is set, or nil when the feature is off. It honors
-// --repo, --all-repos, and inline repo: filters from the command line; when none
-// are specified, it falls back to the current git origin slug.
-func buildCodeSearchOpts(ctx context.Context, owner, repoName string, repos []string, allRepos, insecureHTTP bool) *codeSearchOpts {
-	if !codeSearchEnabled() {
-		return nil
-	}
+// buildCodeSearchOpts returns a *codeSearchOpts pre-populated with repo filters.
+// It honors --repo, --all-repos, and inline repo: filters from the command line;
+// when none are specified, it falls back to the current git origin slug.
+func buildCodeSearchOpts(ctx context.Context, commandPath, owner, repoName string, repos []string, allRepos, insecureHTTP bool) *codeSearchOpts {
 	var repoFilters []string
 	switch {
 	case allRepos:
@@ -429,10 +457,11 @@ func buildCodeSearchOpts(ctx context.Context, owner, repoName string, repos []st
 		repoFilters:  repoFilters,
 		limit:        search.DefaultLimit,
 		insecureHTTP: insecureHTTP,
+		commandPath:  commandPath,
 	}
 }
 
-// codeSearchCellTimeout bounds each per-cell search call (token exchange + API).
+// codeSearchCellTimeout bounds each per-cell search call (login refresh + API).
 const codeSearchCellTimeout = 30 * time.Second
 
 // runCodeSearch handles the --code flag path: search code content via peregrine.
@@ -442,10 +471,6 @@ const codeSearchCellTimeout = 30 * time.Second
 // (mirroring the BFF's /api/v1/stream endpoint): list repos from the control
 // plane, group by cell/jurisdiction, search each cell in parallel, merge.
 func runCodeSearch(ctx context.Context, cmd *cobra.Command, opts codeSearchOpts) error {
-	if !codeSearchEnabled() {
-		return errors.New("code search is not yet available")
-	}
-
 	if opts.query == "" {
 		return errors.New("query required for code search. Usage: entire search --code <query>")
 	}
@@ -462,6 +487,8 @@ func runCodeSearch(ctx context.Context, cmd *cobra.Command, opts codeSearchOpts)
 
 	// Always fan out via searchAllCells — it fetches the repo index,
 	// resolves slugs to ULIDs, and handles single- vs multi-jurisdiction.
+	// searchAllCells emits the outcome telemetry itself, so the TUI's code
+	// tab (which calls it directly) is covered too.
 	resp, err := searchAllCells(ctx, opts)
 	if err != nil {
 		return err
@@ -482,10 +509,24 @@ func runCodeSearch(ctx context.Context, cmd *cobra.Command, opts codeSearchOpts)
 //  3. Group by cell and resolve baseURLs via the shared helpers
 //  4. Fan out via fanOutCells with per-cell codesearch.Search calls
 //  5. Merge results (sorted by score, capped to limit)
-func searchAllCells(ctx context.Context, opts codeSearchOpts) (*codesearch.SearchResponse, error) {
-	// Step 1: Get repos index from the control plane.
-	// coreapi.Client satisfies cellCoreClient (for resolveCellBaseURLs)
-	// and also provides ListRepos (which cellCoreClient doesn't expose).
+//
+// Every call emits one cli_search_completed outcome — this is the code-search
+// seam shared by the one-shot --code path and the TUI's code tab, so
+// instrumenting here covers both by construction.
+func searchAllCells(ctx context.Context, opts codeSearchOpts) (resp *codesearch.SearchResponse, err error) {
+	start := time.Now()
+	defer func() {
+		var result searchOutcomeResult
+		if resp != nil {
+			result = searchOutcomeResult{
+				count:              len(resp.Results),
+				coverageIncomplete: len(resp.FailedJurisdictions) > 0 || len(resp.SkippedRepos) > 0,
+			}
+		}
+		emitSearchOutcome(ctx, opts.commandPath, telemetry.SearchModeCode, result, time.Since(start), err)
+	}()
+	// Step 1: Get repos index from the control plane. *coreapi.Client
+	// satisfies cellCoreClient (passed to resolveCellBaseURLs below as such).
 	coreClient, err := coreapi.New()
 	if err != nil {
 		if errors.Is(err, auth.ErrNotLoggedIn) {
@@ -522,9 +563,16 @@ func searchAllCells(ctx context.Context, opts codeSearchOpts) (*codesearch.Searc
 	}
 
 	// Step 3: Group repos by cell and resolve baseURLs via shared helpers.
-	cells := groupReposByCell(indexRepos)
+	// Routes by routedRepoPlacement like semantic search (see its doc). The
+	// CLI is deliberately ahead of the BFF's code-search.ts here, which stays
+	// canonical until its code-read chain (/symbols, /usages, file viewer)
+	// flips with it — identical behavior until then, and core electing
+	// divergent primaries is gated on that web flip (tracked on ENT-1776).
+	pinned := len(opts.repoFilters) > 0
+	cells, skippedRepos := groupReposByCell(indexRepos)
+	skippedRepos = reportableSkippedRepos(ctx, pinned, len(cells), skippedRepos)
 	if len(cells) == 0 {
-		return &codesearch.SearchResponse{}, nil
+		return &codesearch.SearchResponse{SkippedRepos: skippedRepos}, nil
 	}
 	resolveCellBaseURLs(ctx, coreClient, cells)
 
@@ -558,52 +606,64 @@ func searchAllCells(ctx context.Context, opts codeSearchOpts) (*codesearch.Searc
 		return nil, fmt.Errorf("code search: %w", err)
 	}
 
-	return mergeSearchResults(ctx, opts.limit, results)
+	merged, err := mergeSearchResults(ctx, opts.limit, results)
+	if err != nil {
+		return nil, err
+	}
+	merged.SkippedRepos = skippedRepos
+	return merged, nil
 }
 
 // resolveRepoFilters matches user-provided filters against the repo index,
 // returning the ULID list for peregrine and the subset of index entries whose
 // repos matched (for cell grouping).
 //
-// Matching mirrors the BFF (code-search.ts lines 315-319):
-//
-//	slug = filter starts with "gh/" ? strip prefix : filter unchanged
-//	match = id === filter || full_name === slug || full_name === filter
-//
-// Accepted filter formats:
-//   - ULID            — matched directly on repo ID (raw filter)
-//   - gh/owner/repo   — GitHub repo, stripped to owner/repo for FullName match
-//   - owner/repo      — bare slug, matched on FullName directly
+// IDs match directly; bare names match FullName. Forge-qualified names match
+// the same provider-aware slugs offered by completion, never another forge.
+// Old index entries with no forge signal retain their legacy GitHub spelling
+// (or their explicit three-component forge prefix).
 func resolveRepoFilters(filters []string, repos []coreapi.RepoIndexEntry) (repoIDs []string, matched []coreapi.RepoIndexEntry) {
-	byName := make(map[string]coreapi.RepoIndexEntry, len(repos))
+	byName := make(map[string][]coreapi.RepoIndexEntry, len(repos))
+	bySlug := make(map[string][]coreapi.RepoIndexEntry, len(repos))
 	byID := make(map[string]coreapi.RepoIndexEntry, len(repos))
 	for _, r := range repos {
-		byName[strings.ToLower(r.FullName)] = r
+		name := strings.ToLower(strings.Trim(strings.TrimSpace(r.FullName), "/"))
+		byName[name] = append(byName[name], r)
 		byID[r.ID] = r
+		slug := checkpointRepoSlug(r)
+		if forge, _ := forgeOfEntry(r); forge == "" && !r.Provider.IsSet() {
+			// Legacy rows omit provider and placements; their names were
+			// bare GitHub names or explicitly forge-qualified native names.
+			if strings.Count(name, "/") == 2 && (strings.HasPrefix(name, "gh/") || strings.HasPrefix(name, "et/")) {
+				slug = name
+			} else if strings.Count(name, "/") == 1 {
+				slug = "gh/" + name
+			}
+		}
+		if slug != "" {
+			key := strings.ToLower(slug)
+			bySlug[key] = append(bySlug[key], r)
+		}
 	}
 	seen := make(map[string]bool) // dedup by ID
 	for _, f := range filters {
-		// BFF only strips gh/ prefix; other prefixes are left as-is.
-		slug := f
-		if strings.HasPrefix(f, "gh/") {
-			slug = f[3:]
+		filter := strings.TrimSpace(f)
+		name := strings.ToLower(strings.Trim(filter, "/"))
+		qualified := strings.Count(name, "/") == 2 && (strings.HasPrefix(name, "gh/") || strings.HasPrefix(name, "et/"))
+		var candidates []coreapi.RepoIndexEntry
+		if r, ok := byID[filter]; ok {
+			candidates = []coreapi.RepoIndexEntry{r}
+		} else if qualified {
+			candidates = bySlug[name]
+		} else {
+			candidates = byName[name]
 		}
-
-		// Match order mirrors the BFF: id === filter || full_name === slug || full_name === filter
-		// FullName comparison is case-insensitive so casing differences between
-		// the git remote (e.g. entireio/CLI) and the repo index (entireio/cli)
-		// don't cause a "no matching repositories found" failure.
-		var r coreapi.RepoIndexEntry
-		var ok bool
-		if r, ok = byID[f]; !ok {
-			if r, ok = byName[strings.ToLower(slug)]; !ok {
-				r, ok = byName[strings.ToLower(f)]
+		for _, r := range candidates {
+			if !seen[r.ID] {
+				repoIDs = append(repoIDs, r.ID)
+				matched = append(matched, r)
+				seen[r.ID] = true
 			}
-		}
-		if ok && !seen[r.ID] {
-			repoIDs = append(repoIDs, r.ID)
-			matched = append(matched, r)
-			seen[r.ID] = true
 		}
 	}
 	return repoIDs, matched
@@ -689,10 +749,12 @@ func mergeSearchResults(ctx context.Context, limit int, results []cellCallResult
 	}
 	merged.Results = deduped
 
-	// Deduplicate RepoStats by repo name. A repo that appears in more than one
-	// cell is a mirror placement returning the SAME content (this PR fans out
-	// across placements, so e.g. a US-homed repo with an EU mirror is now
-	// searched in both cells) — not additional matches. Keep one representative
+	// Deduplicate RepoStats by repo name. The fan-out routes each repo to one
+	// canonical cell (ENT-1672), so a repo appearing in more than one cell
+	// response should no longer happen via placements — this remains as a
+	// guard for overlapping cell scopes (e.g. a repo with empty jurisdiction
+	// searched via both home and explicit cell) returning the SAME content,
+	// not additional matches. Keep one representative
 	// entry per repo (the max of each count; mirror copies are identical, max
 	// only guards against minor per-cell skew) instead of summing, and record
 	// the duplicated portion so the aggregate stats can drop the double-count.
@@ -727,10 +789,10 @@ func mergeSearchResults(ctx context.Context, limit int, results []cellCallResult
 	}
 	merged.RepoStats = dedupedStats
 
-	// The per-cell Stats were summed above, so a mirrored repo's matches were
-	// counted once per cell. Subtract the duplicated copies identified via
-	// RepoStats so the totals reflect distinct content, not the same content
-	// seen from every mirror cell. This preserves per-cell truncation (the
+	// The per-cell Stats were summed above, so a repo answered by more than
+	// one cell was counted once per cell. Subtract the duplicated copies
+	// identified via RepoStats so the totals reflect distinct content, not
+	// the same content seen twice. This preserves per-cell truncation (the
 	// base is peregrine's own totals; we only remove the provable duplicate
 	// portion) and zero-match repos (they contribute 0 to the subtraction).
 	// A repo with matches but no RepoStats row, or a zero-match mirror repo,
@@ -761,6 +823,7 @@ func writeCodeSearchJSON(w io.Writer, resp *codesearch.SearchResponse) error {
 		Stats               codesearch.Stats       `json:"stats"`
 		RepoStats           []codesearch.RepoStats `json:"repo_stats,omitempty"`
 		FailedJurisdictions []string               `json:"failed_jurisdictions,omitempty"`
+		SkippedRepos        []string               `json:"skipped_repos,omitempty"`
 	}{
 		Query:               resp.Query,
 		Results:             resp.Results,
@@ -768,6 +831,7 @@ func writeCodeSearchJSON(w io.Writer, resp *codesearch.SearchResponse) error {
 		Stats:               resp.Stats,
 		RepoStats:           resp.RepoStats,
 		FailedJurisdictions: resp.FailedJurisdictions,
+		SkippedRepos:        resp.SkippedRepos,
 	}
 	if out.Results == nil {
 		out.Results = []codesearch.Result{}
@@ -800,9 +864,17 @@ const (
 // the writer supports them (styles.colorEnabled); piped output stays plain.
 func writeCodeSearchText(w io.Writer, resp *codesearch.SearchResponse, styles statusStyles, caseSensitive bool) {
 	if len(resp.Results) == 0 {
+		// Both causes can hold at once; reporting only the first leaves the
+		// user to discover the other from a bare result count.
+		var causes []string
 		if len(resp.FailedJurisdictions) > 0 {
-			fmt.Fprintf(w, "No code search results found (some regions failed: %s)\n",
-				strings.Join(resp.FailedJurisdictions, ", "))
+			causes = append(causes, "some regions failed: "+strings.Join(resp.FailedJurisdictions, ", "))
+		}
+		if len(resp.SkippedRepos) > 0 {
+			causes = append(causes, "skipped repos with no searchable placement: "+strings.Join(resp.SkippedRepos, ", "))
+		}
+		if len(causes) > 0 {
+			fmt.Fprintf(w, "No code search results found (%s)\n", strings.Join(causes, "; "))
 		} else {
 			fmt.Fprintln(w, "No code search results found.")
 		}
@@ -877,6 +949,10 @@ func writeCodeSearchText(w io.Writer, resp *codesearch.SearchResponse, styles st
 			strings.Join(resp.FailedJurisdictions, ", "))
 		fmt.Fprintln(w, styles.render(styles.yellow, warning))
 	}
+	if len(resp.SkippedRepos) > 0 {
+		warning := "Warning: skipped repo(s) with no searchable placement (missing or not ready): " + strings.Join(resp.SkippedRepos, ", ")
+		fmt.Fprintln(w, styles.render(styles.yellow, warning))
+	}
 }
 
 // highlightCodeMatches bold-red highlights occurrences of query in line
@@ -924,34 +1000,38 @@ func isASCII(s string) bool {
 	return true
 }
 
-// writeSearchJSON writes client-side paginated search results as JSON.
-func writeSearchJSON(w io.Writer, resp *search.Response, limit, page int) error {
+// paginateSearchResults slices results for the requested client-side page,
+// normalizing limit and page, and returns the page slice (never nil) plus the
+// normalized pagination values.
+func paginateSearchResults(results []search.Result, limit, page int) (pageResults []search.Result, total, totalPages, normLimit, normPage int) {
 	if limit <= 0 {
 		limit = resultsPerPage
 	}
-
-	total := len(resp.Results)
-	totalPages := (total + limit - 1) / limit
+	total = len(results)
+	totalPages = (total + limit - 1) / limit
 	if totalPages < 1 {
 		totalPages = 1
 	}
 	if page < 1 {
 		page = 1
 	}
-
-	// Slice results for the requested page.
 	start := (page - 1) * limit
 	end := start + limit
-	var pageResults []search.Result
 	if start < total {
 		if end > total {
 			end = total
 		}
-		pageResults = resp.Results[start:end]
+		pageResults = results[start:end]
 	}
 	if pageResults == nil {
 		pageResults = []search.Result{}
 	}
+	return pageResults, total, totalPages, limit, page
+}
+
+// writeSearchJSON writes client-side paginated search results as JSON.
+func writeSearchJSON(w io.Writer, resp *search.Response, limit, page int) error {
+	pageResults, total, totalPages, limit, page := paginateSearchResults(resp.Results, limit, page)
 
 	out := struct {
 		Results    []search.Result    `json:"results"`
@@ -960,17 +1040,148 @@ func writeSearchJSON(w io.Writer, resp *search.Response, limit, page int) error 
 		TotalPages int                `json:"total_pages"`
 		Limit      int                `json:"limit"`
 		Counts     *search.TypeCounts `json:"counts,omitempty"`
+		// Completeness metadata, passed through from the merged response with
+		// the BFF's names and semantics (ENT-1777).
+		Partial            bool            `json:"partial,omitempty"`
+		Truncated          bool            `json:"truncated,omitempty"`
+		CoverageIncomplete bool            `json:"coverage_incomplete,omitempty"`
+		TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
+		CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
+		Reranked           *bool           `json:"reranked,omitempty"`
 	}{
-		Results:    pageResults,
-		Total:      total,
-		Page:       page,
-		TotalPages: totalPages,
-		Limit:      limit,
-		Counts:     resp.Counts,
+		Results:            pageResults,
+		Total:              total,
+		Page:               page,
+		TotalPages:         totalPages,
+		Limit:              limit,
+		Counts:             resp.Counts,
+		Partial:            resp.Partial,
+		Truncated:          resp.Truncated,
+		CoverageIncomplete: resp.CoverageIncomplete,
+		TruncatedTypes:     resp.TruncatedTypes,
+		CountsLowerBound:   resp.CountsLowerBound,
+		Reranked:           resp.Reranked,
 	}
 	data, err := jsonutil.MarshalIndentWithNewline(out, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling results: %w", err)
+	}
+	fmt.Fprint(w, string(data))
+	return nil
+}
+
+// compactTitleMaxLen caps the title snippet length (in runes) in --compact
+// output so a hit never carries a full multi-KB prompt (ENT-1527).
+const compactTitleMaxLen = 200
+
+// compactSearchHit is the trimmed per-result shape emitted by --compact.
+// Field names follow the full JSON wire format's camelCase convention.
+type compactSearchHit struct {
+	ID           string   `json:"id"`
+	Type         string   `json:"type"`
+	Repo         string   `json:"repo,omitempty"`
+	Branch       string   `json:"branch,omitempty"`
+	Author       string   `json:"author,omitempty"`
+	Date         string   `json:"date,omitempty"`
+	Title        string   `json:"title"`
+	FilesTouched []string `json:"filesTouched,omitempty"`
+	// CheckpointCount only appears on repo rows — without it a repo hit is
+	// just {id, repo, title, score}, too thin for the skill's "summarize from
+	// the compact fields alone" instruction. The repo description is not
+	// carried: its only source was the retired MySQL repos table, so the v1
+	// wire keeps the key but it is always null (ENT-1912, entire-search#198).
+	CheckpointCount int     `json:"checkpointCount,omitempty"`
+	Score           float64 `json:"score"`
+	// Snippet is the matched text (the title is just the commit subject or
+	// prompt head) — it's what lets an agent pick which hit to explain.
+	Snippet   string `json:"snippet,omitempty"`
+	MatchType string `json:"matchType,omitempty"`
+}
+
+// compactSnippet drops a truncated snippet that duplicates the truncated
+// title. When a checkpoint has no commit subject its title falls back to the
+// prompt, and the backend's snippet for that row is the prompt's first
+// indexed chunk ("Prompt: " + the same text) — the hit would carry the same
+// 200 runes twice (~20% of a typical compact payload). The snippet is a
+// duplicate when, after stripping the indexer's "Prompt: " prefix and either
+// side's truncation ellipsis, it is a prefix of the title; a later-chunk
+// snippet fails that test and is kept, since it shows where the match landed.
+func compactSnippet(title, snippet string) string {
+	s := strings.TrimSuffix(strings.TrimPrefix(snippet, "Prompt: "), "…")
+	t := strings.TrimSuffix(title, "…")
+	if t != "" && strings.HasPrefix(t, s) {
+		return ""
+	}
+	return snippet
+}
+
+// writeSearchCompactJSON writes client-side paginated search results as
+// compact JSON: per hit only identifiers, ranking, files touched, and a
+// truncated title snippet — never the full prompt. Agents fetch full detail
+// for a single hit via `entire checkpoint explain <id>` (add --full for the
+// checkpoint's entire session transcript).
+func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int) error {
+	pageResults, total, totalPages, limit, page := paginateSearchResults(resp.Results, limit, page)
+
+	hits := make([]compactSearchHit, 0, len(pageResults))
+	for i := range pageResults {
+		r := &pageResults[i]
+		repo := r.ResultRepo()
+		if org := r.ResultOrg(); org != "" && repo != "" {
+			repo = org + "/" + repo
+		}
+		title := truncateOneLine(r.ResultTitle(), compactTitleMaxLen)
+		hit := compactSearchHit{
+			ID:              r.ResultID(),
+			Type:            r.Type,
+			Repo:            repo,
+			Branch:          r.ResultBranch(),
+			Author:          r.ResultAuthor(),
+			Date:            r.ResultCreatedAt(),
+			Title:           title,
+			CheckpointCount: r.ResultCheckpointCount(),
+			Score:           r.Meta.Score,
+			Snippet:         compactSnippet(title, truncateOneLine(r.Meta.Snippet, compactTitleMaxLen)),
+			MatchType:       r.Meta.MatchType,
+		}
+		if r.Checkpoint != nil {
+			hit.FilesTouched = r.Checkpoint.FilesTouched
+		}
+		hits = append(hits, hit)
+	}
+
+	out := struct {
+		Results    []compactSearchHit `json:"results"`
+		Total      int                `json:"total"`
+		Page       int                `json:"page"`
+		TotalPages int                `json:"total_pages"`
+		Limit      int                `json:"limit"`
+		Counts     *search.TypeCounts `json:"counts,omitempty"`
+		// Completeness metadata, passed through from the merged response with
+		// the BFF's names and semantics (ENT-1777).
+		Partial            bool            `json:"partial,omitempty"`
+		Truncated          bool            `json:"truncated,omitempty"`
+		CoverageIncomplete bool            `json:"coverage_incomplete,omitempty"`
+		TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
+		CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
+		Reranked           *bool           `json:"reranked,omitempty"`
+	}{
+		Results:            hits,
+		Total:              total,
+		Page:               page,
+		TotalPages:         totalPages,
+		Limit:              limit,
+		Counts:             resp.Counts,
+		Partial:            resp.Partial,
+		Truncated:          resp.Truncated,
+		CoverageIncomplete: resp.CoverageIncomplete,
+		TruncatedTypes:     resp.TruncatedTypes,
+		CountsLowerBound:   resp.CountsLowerBound,
+		Reranked:           resp.Reranked,
+	}
+	data, err := jsonutil.MarshalIndentWithNewline(out, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshaling compact results: %w", err)
 	}
 	fmt.Fprint(w, string(data))
 	return nil

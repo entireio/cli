@@ -13,8 +13,11 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli"
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/procsignal"
+
 	"github.com/spf13/cobra"
 )
 
@@ -25,13 +28,20 @@ func main() {
 	// Create context that cancels on interrupt
 	ctx, cancel := context.WithCancel(context.Background())
 
+	// Memoize this process's .git/config remote reads. The checkpoint sync
+	// election re-runs per call by design and each run shells out to git for the
+	// same two answers; one command can elect several times. Answers are
+	// partitioned per git working directory, so a command walking several repos
+	// stays correct. `entire repo remote add` invalidates after re-pointing a
+	// remote, and `entire mcp` narrows this to one window per request.
+	ctx = strategy.WithGitRemoteCache(ctx)
+
 	// Handle interrupt signals
 	sigChan := make(chan os.Signal, 1)
-	signals := []os.Signal{os.Interrupt}
-	if runtime.GOOS != "windows" {
-		signals = append(signals, syscall.SIGTERM)
+	if signals := shutdownSignals(runtime.GOOS, signal.Ignored); len(signals) > 0 {
+		// Never Notify with an empty list: that means every signal.
+		signal.Notify(sigChan, signals...)
 	}
-	signal.Notify(sigChan, signals...)
 	go func() {
 		// First signal: cancel the context so in-flight work unwinds
 		// cleanly. signal.Notify has disabled Go's default "signal
@@ -52,7 +62,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, "\nReceived termination signal, shutting down… signal again to force quit.")
 		}
 		cancel()
-		<-sigChan
+		// Ending a running plugin first: once we exit, nothing else may.
+		// A third signal cuts short the wait for its own force quit.
+		cli.ForceQuitPlugins(<-sigChan, sigChan)
 		dieFromSignal(sig)
 	}()
 
@@ -69,9 +81,9 @@ func main() {
 	// inherits the prepended PATH so it can spawn sibling managed plugins.
 	restorePATH := cli.PrependPluginBinDirToPATH(ctx)
 
-	if handled, code := cli.MaybeRunPlugin(ctx, rootCmd, os.Args[1:]); handled {
+	if handled, code, killedBy := cli.MaybeRunPlugin(ctx, rootCmd, os.Args[1:]); handled {
 		cancel()
-		os.Exit(code)
+		exitWithPluginOutcome(code, killedBy)
 	}
 	restorePATH()
 
@@ -85,10 +97,26 @@ func main() {
 	}
 
 	executed, err := rootCmd.ExecuteContextC(ctx)
+	// The only place the logger is closed, and it must be here: cobra returns out
+	// of Command.execute() as soon as RunE errors or required-flag validation
+	// fails, both before its PersistentPostRun loop, so those paths would
+	// otherwise exit with up to 8KB of buffered diagnostics unwritten. The logger
+	// rides the executed command's context, where the root pre-run put it; a
+	// failure raised before any pre-run carries none, and nothing logged yet.
+	if l := logging.LoggerFromContext(executed.Context()); l != nil {
+		_ = l.Close()
+	}
+
 	if err != nil {
 		var silent *cli.SilentError
+		var pluginExit *cli.PluginExitError
 
 		switch {
+		case errors.As(err, &pluginExit):
+			// A built-in ran a plugin for the user (agent-help delegation);
+			// exit with the plugin's outcome, as a dispatched plugin does.
+			cancel()
+			exitWithPluginOutcome(pluginExit.Code, pluginExit.KilledBy)
 		case errors.Is(err, context.Canceled) && procsignal.Load() != nil:
 			// A signal cancelled the root context (our handler fired) or a
 			// keyring read was aborted by Ctrl-C. Don't dump the raw
@@ -123,16 +151,86 @@ func main() {
 			// deepest matched command, which is the one that failed.
 			showSuggestion(executed, err)
 		default:
-			fmt.Fprintln(rootCmd.OutOrStderr(), err)
+			// The choke point for everything a command returns rather than
+			// prints itself: see cli.RenderUserFacingError for what it strips
+			// and which other render sites exist.
+			fmt.Fprintln(rootCmd.OutOrStderr(), cli.RenderUserFacingError(err))
 		}
 
 		cancel()
 		os.Exit(1)
 	}
-	if cli.ShouldCheckCheckpointPolicyWarning(executed) {
-		cli.WarnCheckpointPolicyIfNeeded(ctx, rootCmd.ErrOrStderr(), versioninfo.Version)
-	}
 	cancel() // Cleanup on successful exit
+}
+
+// shutdownSignals is the signals main's handler takes over: SIGINT, and on
+// Unix SIGTERM and SIGHUP (a closed terminal — uncaught, it kills this process
+// outright, skipping the cancel path that ends a running plugin).
+//
+// Each only if it was not ignored when we started (ignored is signal.Ignored,
+// which must be asked before any Notify for that signal). In practice that
+// spares SIGINT and SIGHUP: the Go runtime keeps an inherited ignore only for
+// those two, so SIGTERM never reads as ignored. Notify un-ignores a
+// signal, which would defeat whoever ignored it: `nohup entire <plugin>` would
+// catch the terminal's SIGHUP it was meant to sleep through and take the
+// plugin down with it, and a background job in a non-interactive shell, which
+// starts with SIGINT ignored, would start reacting to Ctrl-C.
+func shutdownSignals(goos string, ignored func(os.Signal) bool) []os.Signal {
+	candidates := []os.Signal{os.Interrupt}
+	if goos != "windows" {
+		candidates = append(candidates, syscall.SIGTERM, syscall.SIGHUP)
+	}
+	signals := make([]os.Signal, 0, len(candidates))
+	for _, sig := range candidates {
+		if !ignored(sig) {
+			signals = append(signals, sig)
+		}
+	}
+	return signals
+}
+
+// exitWithPluginOutcome exits with a plugin's outcome: its exit code, or the
+// signal that ended it re-raised. It never returns. Shared by the pre-Cobra
+// dispatcher and by built-ins that run a plugin (cli.PluginExitError).
+func exitWithPluginOutcome(code int, killedBy os.Signal) {
+	if code == cli.ExitPluginSignalled {
+		// The plugin was terminated by a signal, or a signal interrupted
+		// the on-demand install before it ran. Re-raise so the shell sees
+		// WIFSIGNALED: an enclosing loop breaks on one Ctrl-C, and the
+		// conventional 128+signum reaches whoever ran us.
+		//
+		// Gated on the plugin's own outcome rather than on a signal
+		// having fired somewhere in this process: Ctrl-C reaches the whole
+		// foreground process group, so a plugin that handles it itself and
+		// exits with a meaningful code (a TUI quitting on Ctrl-C exits 0)
+		// must keep that code instead of being reported as killed.
+		switch {
+		case procsignal.Load() != nil:
+			// A signal we received outranks the child's, because when we
+			// were signalled the child's signal is usually OUR signal
+			// laundered. Cancelling the context forwards our signal to
+			// the child, but on Windows nothing is forwarded, and a
+			// child killed after the grace period reports SIGKILL: a
+			// supervisor's SIGTERM must still report 143, not 137. That
+			// is the exact confusion dieFromSignal exists to prevent.
+			dieFromSignal(terminatingSignal())
+		case killedBy != nil:
+			// We were not signalled, so the child's signal is genuinely
+			// its own: `kill -TERM` aimed at the plugin still exits 143,
+			// and a SIGPIPE from `entire graph | head -1` still exits
+			// 141. Nothing laundered it, so it is the outcome to
+			// propagate.
+			dieFromSignal(killedBy)
+		default:
+			// -1 with no signal on either side. Windows reports a killed
+			// child as an ordinary exit code, so it never lands here;
+			// anything that does is unaccounted for, and -1 is not an
+			// exit status (os.Exit would truncate it to 255), so report a
+			// plain failure rather than inventing a signal.
+			os.Exit(1)
+		}
+	}
+	os.Exit(code)
 }
 
 // terminatingSignal returns the signal that cancelled the root context,

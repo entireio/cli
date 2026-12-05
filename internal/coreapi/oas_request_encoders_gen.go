@@ -10,6 +10,20 @@ import (
 	ht "github.com/ogen-go/ogen/http"
 )
 
+func encodeAcceptInvitationRequest(
+	req *AcceptInvitationInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeAddOrgMemberRequest(
 	req *AddOrgMemberInputBody,
 	r *http.Request,
@@ -24,8 +38,8 @@ func encodeAddOrgMemberRequest(
 	return nil
 }
 
-func encodeBatchLookupRequest(
-	req *BatchLookupInputBody,
+func encodeConnectOrgCIDepotOrganizationRequest(
+	req *ConnectOrgCIDepotOrganizationInputBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -52,8 +66,22 @@ func encodeCreateBindingRequest(
 	return nil
 }
 
-func encodeCreateMirrorRequest(
-	req *CreateMirrorInputBody,
+func encodeCreateMirrorRequestRequest(
+	req *CreateMirrorRequestInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateNativeMirrorRequest(
+	req *CreateNativeMirrorInputBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -68,6 +96,34 @@ func encodeCreateMirrorRequest(
 
 func encodeCreateOrgRequest(
 	req *CreateOrgInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateOrgInvitationRequest(
+	req *CreateOrgInvitationInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreatePluginInstallationRequest(
+	req *CreatePluginInstallationInputBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -108,20 +164,6 @@ func encodeCreateRepoRequest(
 	return nil
 }
 
-func encodeCreateRepoCIWebhookRequest(
-	req *CreateRepoCIWebhookInputBody,
-	r *http.Request,
-) error {
-	const contentType = "application/json"
-	e := new(jx.Encoder)
-	{
-		req.Encode(e)
-	}
-	encoded := e.Bytes()
-	ht.SetBody(r, bytes.NewReader(encoded), contentType)
-	return nil
-}
-
 func encodeCreateServiceAccountRequest(
 	req *CreateServiceAccountInputBody,
 	r *http.Request,
@@ -136,8 +178,70 @@ func encodeCreateServiceAccountRequest(
 	return nil
 }
 
+func encodeCreateServiceAccountSecretRequest(
+	req OptCreateServiceAccountSecretBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	if !req.Set {
+		// Keep request with empty body if value is not set.
+		return nil
+	}
+	e := new(jx.Encoder)
+	{
+		if req.Set {
+			req.Encode(e)
+		}
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateTeamRequest(
+	req *CreateTeamInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeDeclineInvitationRequest(
+	req *DeclineInvitationInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeDetachRepoRequest(
+	req *DetachRepoBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeGrantProjectAccessRequest(
-	req *GrantProjectAccessInputBody,
+	req *GrantAccessBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -151,7 +255,7 @@ func encodeGrantProjectAccessRequest(
 }
 
 func encodeGrantRepoAccessRequest(
-	req *GrantRepoAccessInputBody,
+	req *GrantAccessBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -178,6 +282,20 @@ func encodeGrantServiceAccountAccessRequest(
 	return nil
 }
 
+func encodeMintOrgCIGitHubActionsCredentialRequest(
+	req *MintOrgCIGitHubActionsCredentialInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodePatchRepoCIWebhookRequest(
 	req *PatchRepoCIWebhookInputBody,
 	r *http.Request,
@@ -192,8 +310,148 @@ func encodePatchRepoCIWebhookRequest(
 	return nil
 }
 
+func encodePreviewInvitationRequest(
+	req *PreviewInvitationInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeResolveRepoIDsRequest(
+	req *ResolveRepoIDsInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeResolveReposRequest(
+	req *ResolveReposInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeResyncMirrorRequest(
+	req *ResyncMirrorInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeSetBranchProtectionRequest(
+	req *BranchProtection,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeSetDefaultBranchRequest(
+	req *SetDefaultBranchInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeSetPluginInstallationRepositoriesRequest(
+	req *SetPluginInstallationRepositoriesInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeSetRepoVisibilityRequest(
 	req *SetRepoVisibilityInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateBranchProtectionRequest(
+	req *UpdateBranchProtectionInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateOrgMemberRoleRequest(
+	req *UpdateOrgMemberRoleInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateTeamRequest(
+	req *UpdateTeamInputBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

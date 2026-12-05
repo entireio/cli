@@ -4,33 +4,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // Hook marker used to identify Entire CLI hooks
 const entireHookMarker = "Entire CLI hooks"
 
-const backupSuffix = ".pre-entire"
+// GitHookBackupSuffix is what InstallGitHook moves a pre-existing hook to
+// before writing its own. Exported so diagnostics elsewhere can name the file
+// the user will find rather than spelling it a second time; backupSuffix is the
+// in-package shorthand for it.
+const GitHookBackupSuffix = ".pre-entire"
+
+const backupSuffix = GitHookBackupSuffix
+
+// goosWindows is runtime.GOOS on Windows.
+const goosWindows = "windows"
 const chainComment = "# Chain: run pre-existing hook"
 const missingEntireGitHookWarning = "[entire] Entire CLI is enabled but not installed or not on PATH. Skipping Entire Git hook; continuing. Installation guide: https://docs.entire.io/cli/installation#installation-methods"
 
-// localDevHookCmdPrefix is the command prefix used for git hooks in local
-// development mode. It points at scripts/entire-dev, which compiles the CLI on
-// demand and falls back to the entire binary on PATH when the tree does not
-// build. The path is relative to the repository root, which is git's working
-// directory when it runs hooks.
-const localDevHookCmdPrefix = "./scripts/entire-dev"
+// postRewriteHook and prePushHook are named on their own because they are the
+// hooks Entire branches on by name (see below).
+const (
+	postRewriteHook = "post-rewrite"
+	prePushHook     = "pre-push"
+)
 
 // gitHookNames are the git hooks managed by Entire CLI
-var gitHookNames = []string{"prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"}
+var gitHookNames = []string{"prepare-commit-msg", "commit-msg", "post-commit", postRewriteHook, prePushHook}
 
 // ManagedGitHookNames returns the list of git hooks managed by Entire CLI.
 // This is useful for tests that need to manipulate hooks.
@@ -46,9 +63,41 @@ type hookSpec struct {
 
 // GetGitDir returns the actual git directory path by delegating to git itself.
 // This handles both regular repositories and worktrees, and inherits git's
-// security validation for gitdir references.
+// security validation for gitdir references. Inside a commit hook (withGitDir)
+// git is asked until it answers once.
 func GetGitDir(ctx context.Context) (string, error) {
-	return getGitDirInPath(ctx, ".")
+	memo, ok := ctx.Value(gitDirKey{}).(*gitDirMemo)
+	if !ok {
+		return getGitDirInPath(ctx, ".")
+	}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if memo.dir == "" {
+		dir, err := getGitDirInPath(ctx, ".")
+		if err != nil {
+			return "", err // not cached: a later call asks again
+		}
+		memo.dir = dir
+	}
+	return memo.dir, nil
+}
+
+// gitDirKey holds a commit hook's git dir (withGitDir).
+type gitDirKey struct{}
+
+type gitDirMemo struct {
+	mu  sync.Mutex
+	dir string
+}
+
+// withGitDir gives a commit hook one successful `git rev-parse --git-dir`:
+// its operation checks and marker reads and writes each need the git dir,
+// which does not change while the hook runs.
+func withGitDir(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(gitDirKey{}).(*gitDirMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, gitDirKey{}, &gitDirMemo{})
 }
 
 // hooksDirCache caches the hooks directory to avoid repeated git subprocess spawns.
@@ -140,38 +189,516 @@ func getHooksDirInPath(ctx context.Context, dir string) (string, error) {
 	return filepath.Clean(hooksDir), nil
 }
 
-// IsGitHookInstalled checks if all generic Entire CLI hooks are installed.
-func IsGitHookInstalled(ctx context.Context) bool {
+// absHooksDir absolutizes git's answer for the hooks directory. Both roots
+// below anchor on the result, and every message names it.
+func absHooksDir(hooksDir string) (string, error) {
+	abs, err := filepath.Abs(hooksDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve hooks directory %s: %w", hooksDir, err)
+	}
+	return abs, nil
+}
+
+// hooksRootForInstall anchors a root at the active hooks directory and refuses a
+// symlink at the directory itself.
+//
+// The base is git's own answer to `git rev-parse --git-path hooks`, which is
+// what makes it a trusted one: core.hooksPath may name any directory, inside
+// the worktree or well outside it, and a linked worktree's hooks live in the
+// common dir. No existing anchor can reach it for that reason, which is also
+// why doctor needs its own check here rather than an agentSymlinkCheckPaths
+// entry.
+//
+// Refusing a link AT the directory is what makes every hook name beneath it a
+// name inside the root, which is the property the reads and the write below
+// rely on. Entire never creates a symlinked hooks directory, so one is either
+// the user's own arrangement -- in which case pointing core.hooksPath at the
+// target says the same thing without the indirection -- or something that
+// redirects every hook Entire installs somewhere it cannot see.
+//
+// The refusal is INSTALL-ONLY, which hooksRootForRemoval is the other half of.
+// Read that function's comment before widening this one back out.
+//
+// A missing directory is returned unwrapped so callers can classify it with
+// os.IsNotExist.
+func hooksRootForInstall(hooksDir string) (*os.Root, error) {
+	abs, err := absHooksDir(hooksDir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // preserve os.IsNotExist classification
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s: %w", abs, osroot.ErrSymlinkedPath)
+	}
+	return osroot.Shared(abs) //nolint:wrapcheck // preserve os.IsNotExist classification, as the doc comment promises
+}
+
+// hooksRootForRemoval anchors a root at the directory a symlinked hooks path
+// points AT, instead of refusing the link the way hooksRootForInstall does.
+//
+// Removal is not the operation the refusal exists to prevent. Installing writes
+// new content through a path it cannot verify; removing deletes files carrying
+// Entire's own marker and renames back the .pre-entire backups Entire itself
+// created. Both act only on files Entire put there, so following the link costs
+// nothing the install-time refusal was protecting.
+//
+// Refusing here instead cost a great deal, which is why this exists. RemoveGitHook
+// and gitHookStateInHooksDir shared hooksRootForInstall, so a symlinked hooks
+// directory made `entire disable` exit non-zero forever -- there is no uninstall
+// path that does not go through this function, so the user could not get out by
+// running Entire at all -- while the detection half reported GitHooksAbsent,
+// which sent EnsureSetup to InstallGitHook and failed every agent turn on the
+// same error. A refusal a user cannot act on and cannot uninstall past is worse
+// than the redirect it declines to follow.
+//
+// EvalSymlinks rather than Readlink: the link may be relative or chained, and
+// the root has to anchor on a real directory. A missing directory is returned
+// unwrapped so callers can classify it with os.IsNotExist.
+func hooksRootForRemoval(hooksDir string) (*os.Root, error) {
+	abs, err := absHooksDir(hooksDir)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // preserve os.IsNotExist classification
+	}
+	return osroot.Shared(resolved) //nolint:wrapcheck // preserve os.IsNotExist classification
+}
+
+// HooksDirLinkTarget resolves a symlinked hooks directory to the absolute
+// directory it names, reporting false when it cannot be resolved (a dangling
+// link, or one whose target is unreadable).
+//
+// Exported because doctor prints the same remedy, and it must print the same
+// path: os.Readlink returns the link's raw contents, which for a relative link
+// is relative to the link's own parent rather than to anywhere the user's shell
+// will be. Pasting that into `git config core.hooksPath` sets a path git then
+// resolves from somewhere else entirely.
+func HooksDirLinkTarget(hooksDir string) (string, bool) {
+	abs, err := absHooksDir(hooksDir)
+	if err != nil {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+	return resolved, true
+}
+
+// HooksPathCommand renders the `git config core.hooksPath <dir>` remedy with dir
+// quoted so the line survives being pasted into a shell.
+//
+// Exported because doctor prints the same remedy, and printing it twice means
+// getting the quoting right twice. A hooks directory containing a space is
+// ordinary -- a macOS "Application Support" path, a Windows "C:\Users\First
+// Last\..." -- and unquoted it produces `git config core.hooksPath /tmp/my
+// hooks dir`, which git rejects with "error: no action specified" because it
+// sees four arguments. The remedy is presented as a command to paste, so it has
+// to be one.
+//
+// Quoted only when it needs to be, so the common clean path stays readable.
+func HooksPathCommand(dir string) string {
+	return "git config core.hooksPath " + ShellQuoteForDisplay(dir)
+}
+
+// ShellQuoteForDisplay quotes a value for a command line the USER will paste. It
+// is not for building an argv -- nothing here is executed, and a path that
+// reaches an exec goes as a separate argument instead (see docs/development/git-safety.md's
+// "Never Put a Dynamic Value on a cmd.exe Line").
+//
+// The POSIX branch delegates to shellQuote, this file's existing quoter for the
+// #!/bin/sh hooks it generates, rather than repeating the escaping: single
+// quoting is total, since the only character with meaning inside a single-quoted
+// string is the closing quote. Windows shells have no equivalent, so double
+// quotes are used there, which is what cmd.exe and PowerShell both accept for a
+// path.
+//
+// Quoted only when it has to be, so the ordinary path stays readable.
+func ShellQuoteForDisplay(s string) string {
+	if s != "" && !strings.ContainsFunc(s, needsShellQuote) {
+		return s
+	}
+	if runtime.GOOS == goosWindows {
+		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	}
+	return shellQuote(s)
+}
+
+// needsShellQuote reports a rune that is not safe bare in a shell word. An
+// allowlist, so a character nobody has considered is quoted rather than passed
+// through.
+//
+// A backslash is literal only on Windows, where it separates path components.
+// A POSIX shell reads it as an escape and drops it, and a trailing one joins
+// the next pasted line onto this one.
+func needsShellQuote(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		return false
+	case r == '\\':
+		return runtime.GOOS != goosWindows
+	}
+	return !strings.ContainsRune(`_@%+=:,./-`, r)
+}
+
+// symlinkedHooksDirError explains a refusal from hooksRootForInstall in terms of
+// the one setting that can produce it.
+//
+// The unresolvable branch names no target at all rather than a placeholder: the
+// remedy is a command the user pastes, and `git config core.hooksPath its target`
+// is worse than no command, because it looks like one.
+func symlinkedHooksDirError(hooksDir string, err error) error {
+	const refusal = "Entire will not install hooks through a link, because everything it writes there would land somewhere it cannot verify.\n"
+	abs, absErr := absHooksDir(hooksDir)
+	if absErr != nil {
+		abs = hooksDir
+	}
+	target, ok := HooksDirLinkTarget(hooksDir)
+	if !ok {
+		return fmt.Errorf("git resolves the hooks directory to %s, which is a symlink Entire cannot resolve\n"+
+			refusal+
+			"Find where the path is set, then point git at a real directory:\n"+
+			"  git config --show-origin --get-all core.hooksPath\n"+
+			"%w", abs, err)
+	}
+	return fmt.Errorf("git resolves the hooks directory to %s, which is a symlink to %s\n"+
+		refusal+
+		"Point git at the target directly instead:\n"+
+		"  %s\n"+
+		"or replace the link with a real directory: %w", abs, target, HooksPathCommand(target), err)
+}
+
+// hookClassification is what is sitting at a managed hook's path.
+type hookClassification int
+
+const (
+	// hookAbsent: nothing is there.
+	hookAbsent hookClassification = iota
+	// hookOurs: a regular file carrying Entire's marker.
+	hookOurs
+	// hookForeign: something that is not Entire's -- a script another tool or
+	// the user wrote, or a symlink, which Entire never installs.
+	hookForeign
+)
+
+// classifyExistingHook reports what is at name inside root.
+//
+// Every outcome is identified POSITIVELY and an unrecognised read error is
+// returned rather than folded into one of them. That is not style. The previous
+// expression was
+//
+//	foreign := errors.Is(err, osroot.ErrSymlinkedPath) || (err == nil && !hasMarker)
+//
+// which is false for a hook that exists but cannot be READ -- a mode-0600 hook
+// owned by another user, say. "Not foreign" meant no backup, and the write that
+// followed is a temp-file-and-rename, which needs no permission on the target at
+// all: rename(2) only needs the directory writable. So an unreadable hook was
+// silently destroyed. The in-place truncating write this code replaced failed
+// loudly with EACCES and left the file alone, so the atomic write -- correct for
+// refusing to follow a symlink -- turned a loud failure into data loss.
+//
+// The caller must therefore treat a returned error as "something is there and I
+// could not tell what", and write nothing.
+func classifyExistingHook(root *os.Root, name string) (hookClassification, error) {
+	data, err := osroot.ReadFileNoFollow(root, name)
+	switch {
+	case err == nil:
+		if strings.Contains(string(data), entireHookMarker) {
+			return hookOurs, nil
+		}
+		return hookForeign, nil
+	case errors.Is(err, osroot.ErrSymlinkedPath):
+		// Entire never installs a link, so it belongs to the user or another
+		// tool: foreign, and backed up and chained to like any other.
+		return hookForeign, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return hookAbsent, nil
+	default:
+		return hookAbsent, err //nolint:wrapcheck // callers add the hook name and the remedy
+	}
+}
+
+// unclassifiableHookError refuses to replace a hook that could not be read.
+func unclassifiableHookError(hooksDir, name string, err error) error {
+	return fmt.Errorf("cannot read the existing %s hook to tell whether it is Entire's: %w\n"+
+		"Entire will not replace a hook it cannot classify. The install writes by atomic rename, "+
+		"which would replace the file whether or not it is readable, so there would be no backup and no warning.\n"+
+		"Check what is there and fix its permissions, or move it aside yourself:\n"+
+		"  ls -l %s", name, err, filepath.Join(hooksDir, name))
+}
+
+// hookFileExists reports whether name exists directly inside root. It lstats, so
+// a symlink counts as present: a link at a hook path is still something that
+// must not be silently overwritten.
+func hookFileExists(root *os.Root, name string) bool {
+	_, err := root.Lstat(name)
+	return err == nil
+}
+
+// GitHookState describes .git/hooks relative to what InstallGitHook writes today.
+//
+// Deliberately the same vocabulary as agent.HookConfigState: there are two hook
+// surfaces (git hooks and per-agent configs) and one set of words for "ours and
+// current" vs "ours but stale" vs "not ours". A single bool cannot serve both
+// questions callers ask — EnsureSetup needs "are these current", while uninstall
+// needs "is there anything of ours to remove", and a stale hook answers those
+// differently.
+type GitHookState int
+
+const (
+	// GitHooksAbsent means there is no complete set of Entire git hooks: one is
+	// missing, or a foreign hook sits at one of our paths. A partial set reads
+	// Absent, which is what the predicate has always reported.
+	GitHooksAbsent GitHookState = iota
+	// GitHooksCurrent means every managed hook is ours and in the shape this
+	// version writes.
+	GitHooksCurrent
+	// GitHooksOutdated means the hooks are ours but at least one is a shape we no
+	// longer write. Today that means running Entire from the working tree, which
+	// is broken as well as stale — the path it names is gone.
+	GitHooksOutdated
+)
+
+// CheckGitHookState reports the state of the active hooks directory.
+func CheckGitHookState(ctx context.Context) GitHookState {
 	hooksDir, err := GetHooksDir(ctx)
 	if err != nil {
-		return false
+		return GitHooksAbsent
 	}
-	return isGitHookInstalledInHooksDir(hooksDir)
+	return gitHookStateInHooksDir(hooksDir)
 }
 
-// IsGitHookInstalledInDir checks if all Entire CLI hooks are installed in the given repo directory.
-// This is useful for tests that need to check hooks without changing the working directory.
-func IsGitHookInstalledInDir(ctx context.Context, repoDir string) bool {
+// CheckGitHookStateInDir reports the state for a specific repo directory, for
+// callers that must not depend on the working directory.
+func CheckGitHookStateInDir(ctx context.Context, repoDir string) GitHookState {
 	hooksDir, err := getHooksDirInPath(ctx, repoDir)
 	if err != nil {
-		return false
+		return GitHooksAbsent
 	}
-	return isGitHookInstalledInHooksDir(hooksDir)
+	return gitHookStateInHooksDir(hooksDir)
 }
 
-// isGitHookInstalledInHooksDir checks if all hooks are installed in the given hooks directory.
-func isGitHookInstalledInHooksDir(hooksDir string) bool {
+// IsGitHookInstalled reports whether a CURRENT set of Entire git hooks is
+// installed. Callers that need to tell "none" from "ours but stale" — uninstall,
+// doctor — must use CheckGitHookState instead, or they will treat a stale hook as
+// if it were not there.
+func IsGitHookInstalled(ctx context.Context) bool {
+	return CheckGitHookState(ctx) == GitHooksCurrent
+}
+
+// IsGitHookInstalledInDir checks if a current set of Entire CLI hooks is installed
+// in the given repo directory. Useful for tests that must not change cwd.
+func IsGitHookInstalledInDir(ctx context.Context, repoDir string) bool {
+	return CheckGitHookStateInDir(ctx, repoDir) == GitHooksCurrent
+}
+
+// AnyGitHookInstalled reports whether Entire git hooks are present at all,
+// current or not. This is what uninstall needs: a stale hook is still ours, and
+// still ours to remove.
+func AnyGitHookInstalled(ctx context.Context) bool {
+	return CheckGitHookState(ctx) != GitHooksAbsent
+}
+
+// ReinstallGitHooks rewrites the managed git hooks that are missing or out of
+// date, using this repo's hook settings — the same pair EnsureSetup runs,
+// exported so callers outside this package cannot open-code it and silently
+// drop absolute_git_hook_path.
+//
+// An Entire hook that is current stays as it is even when its text differs from
+// what this version writes: it carries entireHookMarker, so InstallGitHook would
+// replace it without a backup, and the difference may be lines the user added.
+// Skipping it also skips refreshing copies another tool moved aside, which is
+// safe: such a copy only runs from that tool's wrapper, and a wrapper in the
+// hook's place lacks the marker, so the hook reads Absent and is reinstalled.
+func ReinstallGitHooks(ctx context.Context) (int, error) {
+	return installGitHooks(ctx, true, hookSettingsFromConfig(ctx), true)
+}
+
+// legacyGitHookLaunchers are the markers of a git hook that runs Entire from the
+// working tree instead of the installed binary — the two shapes local-dev mode
+// wrote over time. Retained for DETECTION ONLY: a hook naming either must be
+// treated as needing reinstallation.
+//
+// Such a hook is actively broken, not merely outdated. It carries
+// entireHookMarker, so a marker-only check reports it as installed and nothing
+// ever replaces it. `scripts/entire-dev` no longer exists, and `go run` on a
+// single file cannot build a package split across several — so both fail, and a
+// repo-relative prefix gets no availability guard to swallow it. pre-push
+// deliberately propagates exit codes, so the older of these forms was one
+// missing `|| true` away from rejecting every `git push`.
+//
+// Matching these two rather than "anything unexpected" is deliberate: neither
+// can appear in a hook this version generates (which emits only bare `entire` or
+// a quoted absolute path), and they are the same forms the agents match in their
+// entireHookPrefixes.
+var legacyGitHookLaunchers = []string{"scripts/entire-dev", "go run "}
+
+// bareEntireHookCmd is the default hook command prefix: the entire binary
+// resolved through PATH at hook runtime.
+const bareEntireHookCmd = "entire"
+
+// gitHookStateInHooksDir classifies the hooks in the given directory. A hook that
+// is present but still invokes a removed local-dev launcher reads Outdated, not
+// Current, which is what makes EnsureSetup reinstall it rather than leaving a
+// broken hook in place forever.
+func gitHookStateInHooksDir(hooksDir string) GitHookState {
+	// ForRemoval: this is a read, and reporting GitHooksAbsent for a symlinked
+	// hooks directory is what sent EnsureSetup to InstallGitHook on every agent
+	// turn, to fail on a refusal only `entire enable` should ever hit. Seeing
+	// through the link reports what is actually installed there.
+	root, err := hooksRootForRemoval(hooksDir)
+	if err != nil {
+		return GitHooksAbsent
+	}
+	outdated := false
 	for _, hook := range gitHookNames {
-		hookPath := filepath.Join(hooksDir, hook)
-		data, err := os.ReadFile(hookPath) //nolint:gosec // Path is constructed from constants
-		if err != nil {
-			return false
-		}
-		if !strings.Contains(string(data), entireHookMarker) {
-			return false
+		switch hookStateIn(root, hook) {
+		case GitHooksAbsent:
+			return GitHooksAbsent
+		case GitHooksOutdated:
+			outdated = true
+		case GitHooksCurrent:
 		}
 	}
-	return true
+	if outdated {
+		return GitHooksOutdated
+	}
+	return GitHooksCurrent
+}
+
+// hookStateIn classifies one managed hook in root, as gitHookStateInHooksDir
+// does for the set.
+func hookStateIn(root *os.Root, hook string) GitHookState {
+	// NoFollow: a hook that is a symlink is not one Entire wrote, whatever is at
+	// the far end. Reporting Absent is what sends EnsureSetup to InstallGitHook,
+	// which backs the link up and chains to it.
+	data, err := osroot.ReadFileNoFollow(root, hook)
+	if err != nil {
+		return GitHooksAbsent
+	}
+	content := string(data)
+	if !strings.Contains(content, entireHookMarker) {
+		return GitHooksAbsent
+	}
+	if entireHookLineRunsFromWorkingTree(content) {
+		return GitHooksOutdated
+	}
+	if hook == prePushHook && isPrePushBeforeRefList(content) {
+		// Predates passing git's ref list to Entire.
+		return GitHooksOutdated
+	}
+	return GitHooksCurrent
+}
+
+// entireHookLineRunsFromWorkingTree reports whether the hook's OWN Entire
+// invocation names a legacy launcher.
+//
+// Scoped to the invocation line, not the whole file. A user may hand-edit a hook
+// Entire installed to append their own steps, and one of those steps containing
+// `go run ` must not make the file read as ours-but-stale: InstallGitHook only
+// backs up a hook that does NOT carry entireHookMarker, so a hand-edited hook is
+// rewritten with no backup and a false positive here would silently discard their
+// additions. Every generated invocation contains `hooks git `, so keying on that
+// line separates Entire's command from anything around it.
+func entireHookLineRunsFromWorkingTree(content string) bool {
+	for line := range strings.SplitSeq(content, "\n") {
+		if !strings.Contains(line, "hooks git ") {
+			continue
+		}
+		for _, launcher := range legacyGitHookLaunchers {
+			if strings.Contains(line, launcher) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// These are the texts of the pre-push hooks Entire released before it passed
+// git's ref list: the header, then one Entire line, then (when a user's hook
+// was backed up) the chain to it. prePushSimpleChainBeforeRefList is the chain
+// v0.4.3 through v0.11.4 wrote; prePushChainBeforeRefList is the one from
+// v0.11.5 on. They are frozen copies, not rebuilt from today's generators, so
+// changing those cannot change which hooks count as Entire's own old one.
+const (
+	prePushHeaderBeforeRefList      = "#!/bin/sh\n# Entire CLI hooks\n# Pre-push hook: push session logs alongside user's push\n# $1 is the remote name (e.g., \"origin\")\n"
+	prePushSimpleChainBeforeRefList = `# Chain: run pre-existing hook
+_entire_hook_dir="$(dirname "$0")"
+if [ -x "$_entire_hook_dir/pre-push.pre-entire" ]; then
+    "$_entire_hook_dir/pre-push.pre-entire" "$@"
+fi
+`
+	prePushChainBeforeRefList = `_entire_status=$?
+if [ "$_entire_status" -ne 0 ]; then exit "$_entire_status"; fi
+# Chain: run pre-existing hook
+_entire_hook_dir="$(dirname "$0")"
+if [ -z "${ENTIRE_CHAINING_PRE_PUSH:-}" ]; then
+    ENTIRE_CHAINING_PRE_PUSH=1
+    export ENTIRE_CHAINING_PRE_PUSH
+    if [ -n "${PRE_COMMIT_RUNNING_LEGACY:-}" ] && grep -q '^# File generated by pre-commit: https://pre-commit.com' "$_entire_hook_dir/pre-push.pre-entire" 2>/dev/null; then
+        if [ -x "$_entire_hook_dir/pre-push.legacy.pre-entire" ]; then
+            "$_entire_hook_dir/pre-push.legacy.pre-entire" "$@"
+        fi
+    elif [ -x "$_entire_hook_dir/pre-push.pre-entire" ]; then
+        "$_entire_hook_dir/pre-push.pre-entire" "$@"
+    fi
+fi
+`
+)
+
+// isPrePushBeforeRefList reports whether a pre-push hook is exactly one Entire
+// wrote before it passed git's ref list, for any prefix it could have used.
+// Nothing looser counts: InstallGitHook replaces a hook carrying Entire's
+// marker without a backup, so a hook with the user's own changes must not read
+// Outdated.
+func isPrePushBeforeRefList(content string) bool {
+	body, ok := strings.CutPrefix(content, prePushHeaderBeforeRefList)
+	if !ok {
+		return false
+	}
+	line, rest, ok := strings.Cut(body, "\n")
+	if !ok || (rest != "" && rest != prePushSimpleChainBeforeRefList && rest != prePushChainBeforeRefList) {
+		return false
+	}
+	// v0.3.0 through v0.5.6 ran Entire with no availability test.
+	if prefix, ok := strings.CutSuffix(line, ` hooks git pre-push "$1" || true`); ok {
+		return isPrePushPrefixBeforeRefList(prefix)
+	}
+	line, ok = strings.CutPrefix(line, "if ")
+	if !ok {
+		return false
+	}
+	line, ok = strings.CutSuffix(line, "; else :; fi")
+	if !ok {
+		return false
+	}
+	// v0.6.x ignored Entire's exit status inside the test as well.
+	line = strings.TrimSuffix(line, " || true")
+	line, ok = strings.CutSuffix(line, ` hooks git pre-push "$1"`)
+	if !ok {
+		return false
+	}
+	test, prefix, ok := strings.Cut(line, "; then ")
+	if !ok || !isPrePushPrefixBeforeRefList(prefix) {
+		return false
+	}
+	if prefix == bareEntireHookCmd {
+		return test == "command -v entire >/dev/null 2>&1"
+	}
+	return test == "[ -x "+prefix+" ]" || test == "[ -f "+prefix+" ]"
+}
+
+// isPrePushPrefixBeforeRefList reports whether prefix is one an old pre-push
+// hook could have used: bare entire, or an absolute path, which was always
+// single-quoted (shellQuote).
+func isPrePushPrefixBeforeRefList(prefix string) bool {
+	return prefix == bareEntireHookCmd ||
+		(len(prefix) > 2 && strings.HasPrefix(prefix, "'") && strings.HasSuffix(prefix, "'"))
 }
 
 // buildHookSpecs returns the hook specifications for all managed hooks.
@@ -198,7 +725,7 @@ func buildHookSpecs(cmdPrefix string) []hookSpec {
 	// the user opted into by enabling OPF. Users hit by unrelated
 	// bugs can `ENTIRE_OPF=no git push` for a one-off bypass while
 	// the bug is fixed.
-	prePushCmd := gitHookCommand(cmdPrefix, `pre-push "$1"`, false)
+	prePushCmd := prePushHookLine(cmdPrefix)
 
 	return []hookSpec{
 		{
@@ -225,7 +752,7 @@ func buildHookSpecs(cmdPrefix string) []hookSpec {
 `, entireHookMarker, postCommitCmd),
 		},
 		{
-			name: "post-rewrite",
+			name: postRewriteHook,
 			content: fmt.Sprintf(`#!/bin/sh
 # %s
 # Post-rewrite hook: remap session linkage after amend/rebase rewrites
@@ -233,7 +760,7 @@ func buildHookSpecs(cmdPrefix string) []hookSpec {
 `, entireHookMarker, postRewriteCmd),
 		},
 		{
-			name: "pre-push",
+			name: prePushHook,
 			content: fmt.Sprintf(`#!/bin/sh
 # %s
 # Pre-push hook: push session logs alongside user's push
@@ -244,31 +771,39 @@ func buildHookSpecs(cmdPrefix string) []hookSpec {
 	}
 }
 
+// gitHookCommand wraps an invocation in an existence test, so a hook whose
+// binary is missing exits cleanly instead of failing the surrounding git
+// operation. Every prefix is guarded — there is no unguarded form.
 func gitHookCommand(cmdPrefix, args string, warnMissing bool) string {
 	invocation := fmt.Sprintf("%s hooks git %s", cmdPrefix, args)
-	availableTest, ok := gitHookCommandAvailableTest(cmdPrefix)
-	if !ok {
-		return invocation
-	}
-
 	missingAction := ":"
 	if warnMissing {
 		missingAction = fmt.Sprintf("printf '%%s\\n' %s >&2 || :", shellQuote(missingEntireGitHookWarning))
 	}
-	return fmt.Sprintf("if %s; then %s; else %s; fi", availableTest, invocation, missingAction)
+	return fmt.Sprintf("if %s; then %s; else %s; fi", gitHookCommandAvailableTest(cmdPrefix), invocation, missingAction)
 }
 
-func gitHookCommandAvailableTest(cmdPrefix string) (string, bool) {
-	if cmdPrefix == "entire" {
-		return "command -v entire >/dev/null 2>&1", true
+// gitHookCommandAvailableTest returns the shell test that decides whether the
+// hook's command can run.
+//
+// It always returns a test. It used to return ok=false for prefixes it could not
+// classify, and gitHookCommand then emitted the invocation unguarded — a path
+// that existed only for the removed local-dev launcher (a repo-relative path).
+// The prefixes hookCmdPrefix can now produce are bare "entire" or a shell-quoted
+// absolute path from os.Executable(), but an odd absolute form (a Windows UNC or
+// extended-length path on a network share) would previously have fallen through
+// and silently lost the guard, which is the one case where losing it hurts most.
+// Defaulting to an executability test keeps the contract unconditional.
+func gitHookCommandAvailableTest(cmdPrefix string) string {
+	if cmdPrefix == bareEntireHookCmd {
+		return "command -v entire >/dev/null 2>&1"
 	}
 	if isWindowsAbsoluteHookCommand(cmdPrefix) {
-		return fmt.Sprintf("[ -f %s ]", cmdPrefix), true
+		// Git for Windows' sh has no reliable -x for native paths; -f is what
+		// distinguishes "binary is there" from "it was uninstalled".
+		return fmt.Sprintf("[ -f %s ]", cmdPrefix)
 	}
-	if strings.HasPrefix(cmdPrefix, "/") || strings.HasPrefix(cmdPrefix, "'/") {
-		return fmt.Sprintf("[ -x %s ]", cmdPrefix), true
-	}
-	return "", false
+	return fmt.Sprintf("[ -x %s ]", cmdPrefix)
 }
 
 func isWindowsAbsoluteHookCommand(cmdPrefix string) bool {
@@ -286,10 +821,21 @@ func isWindowsAbsoluteHookCommand(cmdPrefix string) bool {
 // InstallGitHook installs generic git hooks that delegate to `entire hook` commands.
 // These hooks work with any strategy - the strategy is determined at runtime.
 // If silent is true, no output is printed (except backup notifications, which always print).
-// localDev controls whether hooks use "go run" (true) or the "entire" binary (false).
 // absolutePath embeds the full binary path in hooks for GUI git clients.
 // Returns the number of hooks that were installed (0 if all already up to date).
-func InstallGitHook(ctx context.Context, silent, localDev, absolutePath bool) (int, error) {
+//
+// Hooks always invoke the "entire" binary. Git hooks written by older versions
+// in local-dev mode ran a repo-relative launcher script instead; they still
+// carry entireHookMarker, so the content comparison below rewrites them to the
+// binary form on the next install rather than leaving them pointed at repo
+// content.
+func InstallGitHook(ctx context.Context, silent, absolutePath bool) (int, error) {
+	return installGitHooks(ctx, silent, absolutePath, false)
+}
+
+// installGitHooks is InstallGitHook, limited to the hooks that are missing or
+// out of date when onlyStale is set (see ReinstallGitHooks).
+func installGitHooks(ctx context.Context, silent, absolutePath, onlyStale bool) (int, error) {
 	hooksDir, err := GetHooksDir(ctx)
 	if err != nil {
 		return 0, err
@@ -306,43 +852,148 @@ func InstallGitHook(ctx context.Context, silent, localDev, absolutePath bool) (i
 			"then unset it (git config --global --unset core.hooksPath) or override for this repo (git config core.hooksPath .git/hooks) and re-run 'entire enable'", hooksDir)
 	}
 
+	// Creating a directory is an operation on it from the outside, so this stays
+	// a plain os call; the root below is opened on the result.
 	if err := os.MkdirAll(hooksDir, 0o755); err != nil { //nolint:gosec // Git hooks require executable permissions
 		return 0, fmt.Errorf("failed to create hooks directory: %w", err)
 	}
 
-	cmdPrefix, err := hookCmdPrefix(localDev, absolutePath)
+	root, err := hooksRootForInstall(hooksDir)
+	if err != nil {
+		if errors.Is(err, osroot.ErrSymlinkedPath) {
+			return 0, symlinkedHooksDirError(hooksDir, err)
+		}
+		return 0, fmt.Errorf("failed to open hooks directory %s: %w", hooksDir, err)
+	}
+
+	cmdPrefix, err := hookCmdPrefix(absolutePath)
 	if err != nil {
 		return 0, err
 	}
+	lockRoot, err := userdirs.CacheRoot()
+	if err != nil {
+		fmt.Fprintf(stderrWriter, "[entire] Warning: cannot open the git hooks lock directory (%v)\n", err)
+		lockRoot = nil // installHooks goes ahead without the lock
+	}
+
 	specs := buildHookSpecs(cmdPrefix)
+	if onlyStale {
+		specs = slices.DeleteFunc(specs, func(spec hookSpec) bool {
+			return hookStateIn(root, spec.name) == GitHooksCurrent
+		})
+	}
+	installedCount, err := installHooks(ctx, lockRoot, root, hooksDir, specs, time.Now())
+	if err != nil {
+		return installedCount, err
+	}
+
+	if !silent {
+		fmt.Println("✓ Installed git hooks (prepare-commit-msg, commit-msg, post-commit, post-rewrite, pre-push)")
+		fmt.Println("  Hooks delegate to the current strategy at runtime")
+	}
+
+	return installedCount, nil
+}
+
+// installHooks writes specs into root, holding the hooks lock in lockRoot so
+// concurrent installs and removals never interleave their moves.
+//
+// Install runs on enable and at every agent turn, and needed no per-user
+// directory before the lock existed, so a lock that cannot be used at all (nil
+// lockRoot, or a lock file that will not open) is warned about and skipped, as
+// in removeHooks. A lock another Entire process HOLDS still stops it.
+func installHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string, specs []hookSpec, now time.Time) (int, error) {
+	release, err := acquireHooksLock(ctx, lockRoot, hooksDir)
+	switch {
+	case err == nil:
+		defer release()
+	case errors.Is(err, errHooksLockUnavailable):
+		fmt.Fprintf(stderrWriter, "[entire] Warning: %v; installing hooks without it\n", err)
+	default:
+		return 0, err
+	}
+
+	if err := removeLeftoverTemps(root); err != nil {
+		return 0, err
+	}
 	installedCount := 0
-
 	for _, spec := range specs {
-		hookPath := filepath.Join(hooksDir, spec.name)
-		backupPath := hookPath + backupSuffix
-		backupExists := fileExists(backupPath)
+		backupName := spec.name + backupSuffix
 
-		// Back up existing non-Entire hooks
-		existing, existingErr := os.ReadFile(hookPath) //nolint:gosec // path is controlled
-		if existingErr == nil && !strings.Contains(string(existing), entireHookMarker) {
-			if !backupExists {
-				if err := os.Rename(hookPath, backupPath); err != nil {
-					return installedCount, fmt.Errorf("failed to back up %s: %w", spec.name, err)
-				}
-				fmt.Fprintf(os.Stderr, "[entire] Backed up existing %s to %s%s\n", spec.name, spec.name, backupSuffix)
-			} else {
-				fmt.Fprintf(os.Stderr, "[entire] Warning: replacing %s (backup %s%s already exists from a previous install)\n", spec.name, spec.name, backupSuffix)
+		reclaimed, err := reclaimFromPreCommit(root, spec.name)
+		if err != nil {
+			return installedCount, fmt.Errorf("failed to take %s back from pre-commit or prek: %w", spec.name, err)
+		}
+		if reclaimed {
+			fmt.Fprintf(stderrWriter, "[entire] pre-commit or prek had moved Entire's %s hook to %s%s; Entire's hook is back and runs that manager's hook after it.\n", spec.name, spec.name, legacySuffix)
+			logging.Info(ctx, "git hook reclaimed from pre-commit or prek", slog.String("hook", spec.name))
+		}
+		wrapped, err := reclaimFromWrappers(root, spec.name)
+		if err != nil {
+			return installedCount, fmt.Errorf("failed to take %s back from the hook manager that moved it: %w", spec.name, err)
+		}
+		if wrapped.changed() {
+			var older []string
+			if len(wrapped.placeholder) > 0 {
+				older = olderCopiesOf(root, spec.name)
 			}
-			backupExists = true
+			fmt.Fprint(stderrWriter, wrapped.notice(spec.name, older))
+			logging.Info(ctx, "git hook reclaimed from a hook manager's wrapper", slog.String("hook", spec.name),
+				slog.String("user_hook_copies", strings.Join(wrapped.userHook, ",")),
+				slog.String("placeholder_copies", strings.Join(wrapped.placeholder, ",")))
 		}
 
-		// Chain to backup if one exists
+		// Back up existing non-Entire hooks. A symlinked hook is one of those:
+		// Entire never installs a link, so it belongs to the user or another
+		// tool. Refusing to read through it must not mean quietly replacing it,
+		// and the backup keeps the link itself, which the generated chain call
+		// then invokes exactly as it would a script.
+		//
+		// A hook that cannot be classified at all stops the install for that
+		// hook rather than being treated as absent; see classifyExistingHook.
+		class, classErr := classifyExistingHook(root, spec.name)
+		if classErr != nil {
+			return installedCount, unclassifiableHookError(hooksDir, spec.name, classErr)
+		}
+		if class == hookForeign {
+			action, older, err := prepareHookBackup(root, spec.name, now)
+			if err != nil {
+				return installedCount, fmt.Errorf("failed to back up %s: %w", spec.name, err)
+			}
+			switch action {
+			case backupCreated:
+				fmt.Fprintf(stderrWriter, "[entire] Your %s hook still runs, after Entire's (moved to %s).\n",
+					spec.name, filepath.Join(hooksDir, backupName))
+				logging.Info(ctx, "git hook backed up", slog.String("hook", spec.name))
+			case backupRotated:
+				fmt.Fprintf(stderrWriter, "[entire] %s changed since Entire backed it up. The current version now runs after Entire's; the older copy was kept as %s and no longer runs.\n", spec.name, older)
+				logging.Warn(ctx, "git hook backup rotated; the older copy no longer runs", slog.String("hook", spec.name), slog.String("older_copy", older))
+			case backupReplacedSame:
+			}
+		}
+
+		moved, err := refreshMovedEntireHooks(root, spec.name, spec.content)
+		if err != nil {
+			return installedCount, fmt.Errorf("failed to update the copy of Entire's %s hook another tool moved aside: %w", spec.name, err)
+		}
+		if len(moved) > 0 {
+			logging.Info(ctx, "updated moved copies of Entire's git hook", slog.String("hook", spec.name), slog.String("copies", strings.Join(moved, ",")))
+		}
+
+		// Chain to the backup, unless it is Entire's own hook, which would call itself.
 		content := spec.content
-		if backupExists {
+		if hookFileExists(root, backupName) && !carriesEntireMarker(root, backupName) {
 			content = generateChainedContent(spec.content, spec.name)
 		}
 
-		written, err := writeHookFile(hookPath, content)
+		afterHookBackup(spec.name)
+		if !hookUnchanged(root, spec.name, class) {
+			return installedCount, fmt.Errorf("%w: %s changed while Entire was installing its hook; "+
+				"it was left as it is, so re-run 'entire enable' to back it up and chain to it",
+				errHookChangedDuringInstall, filepath.Join(hooksDir, spec.name))
+		}
+
+		written, err := writeHookFile(root, spec.name, content)
 		if err != nil {
 			return installedCount, fmt.Errorf("failed to install %s hook: %w", spec.name, err)
 		}
@@ -350,27 +1001,28 @@ func InstallGitHook(ctx context.Context, silent, localDev, absolutePath bool) (i
 			installedCount++
 		}
 	}
-
-	if !silent {
-		fmt.Println("✓ Installed git hooks (prepare-commit-msg, commit-msg, post-commit, pre-push)")
-		fmt.Println("  Hooks delegate to the current strategy at runtime")
-	}
-
 	return installedCount, nil
 }
 
 // writeHookFile writes a hook file if it doesn't exist or has different content.
 // Returns true if the file was written, false if it already had the same content.
-func writeHookFile(path, content string) (bool, error) {
+//
+// The write is a temp-file-and-rename rather than an in-place truncate, because
+// a rename REPLACES a symlink sitting at the hook path instead of writing
+// through it to whatever it names. (osroot.OpenFileNoFollow is the wrong tool
+// here: it rejects O_TRUNC by design, precisely so that truncating writes go
+// through an atomic rename like this one.) The 0o755 is applied to the temp file
+// before the rename, so the hook lands executable regardless of umask.
+func writeHookFile(root *os.Root, name, content string) (bool, error) {
 	// Check if file already exists with same content
-	existing, err := os.ReadFile(path) //nolint:gosec // path is controlled
+	existing, err := osroot.ReadFileNoFollow(root, name)
 	if err == nil && string(existing) == content {
 		return false, nil // Already up to date
 	}
 
 	// Git hooks must be executable (0o755)
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil { //nolint:gosec // Git hooks require executable permissions
-		return false, fmt.Errorf("failed to write hook file %s: %w", path, err)
+	if err := jsonutil.WriteFileAtomicIn(root, name, []byte(content), 0o755); err != nil {
+		return false, fmt.Errorf("failed to write hook file %s: %w", name, err)
 	}
 	return true, nil
 }
@@ -379,63 +1031,180 @@ func writeHookFile(path, content string) (bool, error) {
 // If a .pre-entire backup exists, it is restored.
 // Returns the number of hooks removed.
 func RemoveGitHook(ctx context.Context) (int, error) {
+	res, err := RemoveGitHookDetailed(ctx)
+	return res.Removed, err
+}
+
+// GitHookRemoval reports what RemoveGitHookDetailed did.
+type GitHookRemoval struct {
+	// Removed is the number of Entire hooks removed.
+	Removed int
+	// Restored names the hooks whose .pre-entire backup was put back.
+	Restored []string
+	// Older names the rotated copies (<hook>.pre-entire.<timestamp>) left in
+	// place: they no longer run, and uninstall does not delete user files.
+	Older []string
+}
+
+// RemoveGitHookDetailed is RemoveGitHook, also reporting which backups were
+// restored, for the caller to show the user.
+func RemoveGitHookDetailed(ctx context.Context) (GitHookRemoval, error) {
 	hooksDir, err := GetHooksDir(ctx)
 	if err != nil {
-		return 0, err
+		return GitHookRemoval{}, err
 	}
 
-	removed := 0
+	// ForRemoval: uninstall must be able to finish on a repo install refused.
+	// See hooksRootForRemoval for why following the link is safe here and not
+	// in InstallGitHook.
+	root, err := hooksRootForRemoval(hooksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return GitHookRemoval{}, nil // no hooks directory, so nothing of ours in it
+		}
+		return GitHookRemoval{}, fmt.Errorf("failed to open hooks directory %s: %w", hooksDir, err)
+	}
+
+	lockRoot, err := userdirs.CacheRoot()
+	if err != nil {
+		fmt.Fprintf(stderrWriter, "[entire] Warning: cannot open the git hooks lock directory (%v)\n", err)
+		lockRoot = nil // removeHooks goes ahead without the lock
+	}
+	return removeHooks(ctx, lockRoot, root, hooksDir, restoreMovedHooks)
+}
+
+// removeHooks is RemoveGitHookDetailed on an opened hooks root, under the hooks
+// lock. restore is restoreMovedHooks; tests pass a failing one.
+//
+// Uninstall is cleanup and must finish, so a lock that cannot be used at all
+// (nil lockRoot, or a lock file that will not open) is warned about and
+// skipped. A lock another Entire process HOLDS still stops it: going ahead
+// would interleave with the moves the lock serializes, and a retry succeeds.
+func removeHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string, restore func(*os.Root, string) error) (GitHookRemoval, error) {
+	release, err := acquireHooksLock(ctx, lockRoot, hooksDir)
+	switch {
+	case err == nil:
+		defer release()
+	case errors.Is(err, errHooksLockUnavailable):
+		fmt.Fprintf(stderrWriter, "[entire] Warning: %v; removing hooks without it\n", err)
+	default:
+		return GitHookRemoval{}, err
+	}
+
+	var res GitHookRemoval
 	var removeErrors []string
 
 	for _, hook := range gitHookNames {
-		hookPath := filepath.Join(hooksDir, hook)
-		backupPath := hookPath + backupSuffix
+		backupName := hook + backupSuffix
 
-		// Remove the hook if it contains our marker
-		data, err := os.ReadFile(hookPath) //nolint:gosec // path is controlled
-		hookIsOurs := err == nil && strings.Contains(string(data), entireHookMarker)
-		hookExists := err == nil
+		// Remove the hook if it contains our marker. A symlink at the path is
+		// present but never ours, so it is left alone and, like any other
+		// foreign hook, blocks the backup from being restored over it.
+		//
+		// A hook that cannot be read is treated as present-and-not-ours, which
+		// is the safe direction on this path too: classifying it as absent let
+		// the backup be renamed OVER it below, destroying it exactly as the
+		// install did. Warn and leave both files alone -- uninstall is cleanup
+		// and must still finish, so this is not an error.
+		class, classErr := classifyExistingHook(root, hook)
+		if classErr != nil {
+			fmt.Fprintf(os.Stderr, "[entire] Warning: cannot read %s to tell whether it is Entire's (%v); leaving it and any %s%s backup in place\n",
+				hook, classErr, hook, backupSuffix)
+			continue
+		}
+		hookIsOurs := class == hookOurs
+		hookExists := class != hookAbsent
+
+		if err := restore(root, hook); err != nil {
+			removeErrors = append(removeErrors, fmt.Sprintf("restore copies of %s: %v", hook, err))
+			continue // leave this hook's files as they are, so a retry can finish
+		}
+		// pre-commit reinstalled over Entire's hook: its wrapper is at the path
+		// and an identical copy in the backup is redundant.
+		if class == hookForeign && sameHookFile(root, hook, backupName) {
+			if err := root.Remove(backupName); err != nil {
+				removeErrors = append(removeErrors, fmt.Sprintf("%s: %v", backupName, err))
+			}
+		}
 
 		if hookIsOurs {
-			if err := os.Remove(hookPath); err != nil {
+			if err := osroot.RemoveNoSymlinks(root, hook); err != nil {
 				removeErrors = append(removeErrors, fmt.Sprintf("%s: %v", hook, err))
 				continue
 			}
-			removed++
+			res.Removed++
 		}
 
 		// Restore .pre-entire backup if it exists
-		if fileExists(backupPath) {
+		if hookFileExists(root, backupName) {
 			if hookExists && !hookIsOurs {
 				// A non-Entire hook is present — don't overwrite it with the backup
-				fmt.Fprintf(os.Stderr, "[entire] Warning: %s was modified since install; backup %s%s left in place\n", hook, hook, backupSuffix)
+				fmt.Fprintf(stderrWriter, "[entire] Warning: %s was modified since install; backup %s%s left in place\n", hook, hook, backupSuffix)
 			} else {
-				if err := os.Rename(backupPath, hookPath); err != nil {
+				if err := root.Rename(backupName, hook); err != nil {
 					removeErrors = append(removeErrors, fmt.Sprintf("restore %s%s: %v", hook, backupSuffix, err))
+				} else {
+					res.Restored = append(res.Restored, hook)
 				}
 			}
 		}
 	}
 
-	if len(removeErrors) > 0 {
-		return removed, fmt.Errorf("failed to remove hooks: %s", strings.Join(removeErrors, "; "))
+	if older, err := olderHookCopies(root); err == nil {
+		res.Older = older
 	}
-	return removed, nil
+	if len(removeErrors) > 0 {
+		return res, fmt.Errorf("failed to remove hooks: %s", strings.Join(removeErrors, "; "))
+	}
+	return res, nil
 }
 
 // generateChainedContent appends a chain call to the base hook content,
 // so the pre-existing hook (backed up to .pre-entire) is called after our hook.
 func generateChainedContent(baseContent, hookName string) string {
-	if hookName == "post-rewrite" {
+	if hookName == postRewriteHook {
 		return generatePostRewriteChainedContent(baseContent)
 	}
+	if hookName == prePushHook {
+		// pre-push is the one hook whose failure must stop git (an OPF decline;
+		// see buildHookSpecs). The script's exit status is its last command's,
+		// so without this a succeeding chained hook would let the push through.
+		baseContent += "_entire_status=$?\nif [ \"$_entire_status\" -ne 0 ]; then exit \"$_entire_status\"; fi\n"
+	}
 
-	return baseContent + fmt.Sprintf(`%s
+	return baseContent + chainCall(hookName, "")
+}
+
+// chainCall runs <hook>.pre-entire, with stdin as redirect gives it. When
+// pre-commit's or prek's wrapper ran this hook as <hook>.legacy and is itself
+// the backup, calling it again would trip that manager's migration-mode guard, so
+// the user's hook Entire kept for .legacy (see reclaimFromPreCommit) runs
+// instead.
+//
+// The chain also sets a per-hook guard before calling out and skips it when the
+// guard is already set. Any other hook manager that moves Entire's hook aside
+// and runs it from its own wrapper becomes the backup on the next install, so
+// without the guard Entire -> wrapper -> Entire -> ... never ends. The cost: a
+// git command run by the chained hook does not chain that same hook again.
+func chainCall(hookName, redirect string) string {
+	backup := hookName + backupSuffix
+	keep := hookName + keepSuffix
+	guard := "ENTIRE_CHAINING_" + strings.ToUpper(strings.ReplaceAll(hookName, "-", "_"))
+	return fmt.Sprintf(`%s
 _entire_hook_dir="$(dirname "$0")"
-if [ -x "$_entire_hook_dir/%s%s" ]; then
-    "$_entire_hook_dir/%s%s" "$@"
+if [ -z "${%s:-}" ]; then
+    %s=1
+    export %s
+    if { [ -n "${PRE_COMMIT_RUNNING_LEGACY:-}" ] && grep -q '^%s' "$_entire_hook_dir/%s" 2>/dev/null; } ||
+        { [ -n "${PREK_RUNNING_LEGACY:-}" ] && grep -q '^%s' "$_entire_hook_dir/%s" 2>/dev/null; }; then
+        if [ -x "$_entire_hook_dir/%s" ]; then
+            "$_entire_hook_dir/%s" "$@"%s
+        fi
+    elif [ -x "$_entire_hook_dir/%s" ]; then
+        "$_entire_hook_dir/%s" "$@"%s
+    fi
 fi
-`, chainComment, hookName, backupSuffix, hookName, backupSuffix)
+`, chainComment, guard, guard, guard, preCommitHeader, backup, prekHeader, backup, keep, keep, redirect, backup, backup, redirect)
 }
 
 func generatePostRewriteChainedContent(baseContent string) string {
@@ -451,24 +1220,64 @@ trap 'rm -f "$_entire_stdin"' EXIT
 	body := strings.TrimPrefix(baseContent, "#!/bin/sh\n")
 	body = strings.Replace(body, original, replacement, 1)
 
-	return replayPrefix + body + fmt.Sprintf(`
-%s
-_entire_hook_dir="$(dirname "$0")"
-if [ -x "$_entire_hook_dir/post-rewrite%s" ]; then
-    "$_entire_hook_dir/post-rewrite%s" "$@" < "$_entire_stdin"
-fi
-`, chainComment, backupSuffix, backupSuffix)
+	return replayPrefix + body + "\n" + chainCall(postRewriteHook, ` < "$_entire_stdin"`)
+}
+
+// PrePushStdinRefsEnv, set to 1, tells `entire hooks git pre-push` to read the
+// refs being pushed from stdin. Set to 0, it says the hook line could not save
+// them, which is not the same as an old hook that never passes them. It is an environment variable rather than a
+// flag so that an older entire binary run by a newer script (a downgrade, or a
+// second install earlier on PATH) ignores it instead of failing every push.
+// prePushHookLine sets it. Entire's own script from before it is outdated (see
+// isPrePushBeforeRefList); any other line without it, such as a hand-copied
+// hook-manager line or a hook the user edited, is left as it is.
+const PrePushStdinRefsEnv = "ENTIRE_PRE_PUSH_STDIN_REFS"
+
+// prePushRefsNotSavedMessage is what the pre-push line prints when it stops a
+// push whose ref list it read but could not save.
+const prePushRefsNotSavedMessage = "[entire] could not save git's pre-push ref list (is TMPDIR full?); stopping the push so the hooks after Entire don't run without it"
+
+// prePushHookLine is the pre-push invocation, as one line so a hook manager
+// such as Husky can paste it into a script with other commands. Entire reads
+// git's ref list from stdin (PrePushStdinRefsEnv), and so does whatever runs
+// after it, typically `git lfs pre-push`. The line therefore saves the list,
+// gives Entire the copy, and points the script's stdin back at the copy for
+// the commands after it. Entire's failure ends the script there: a later
+// command's exit status must not decide the push and lose an abort from Entire.
+//
+// When the temp file cannot be created, nothing has read git's stdin yet, so
+// Entire runs without the list and is told why (PrePushStdinRefsEnv=0). When writing it fails,
+// cat has already consumed stdin, so the commands after Entire would get an
+// empty list (for `git lfs pre-push`, a push without its objects); the push
+// stops instead.
+//
+// There is no trap to remove the copy if the push is interrupted: a hook
+// manager pastes this line into its own script, where a trap would replace the
+// script's. A leftover copy holds only ref names and commit IDs.
+func prePushHookLine(cmdPrefix string) string {
+	withRefs := fmt.Sprintf(`%s=1 %s hooks git pre-push "$1" < "$_entire_refs"`, PrePushStdinRefsEnv, cmdPrefix)
+	withoutRefs := fmt.Sprintf(`%s=0 %s hooks git pre-push "$1" < /dev/null`, PrePushStdinRefsEnv, cmdPrefix)
+	// Without Entire installed the line does nothing, stdin included.
+	return fmt.Sprintf(`if %s; then `, gitHookCommandAvailableTest(cmdPrefix)) +
+		`if _entire_refs="$(mktemp "${TMPDIR:-/tmp}/entire-pre-push.XXXXXX" 2>/dev/null)"; then ` +
+		`if cat > "$_entire_refs"; then ` +
+		withRefs + ` || { _entire_status=$?; rm -f "$_entire_refs"; exit "$_entire_status"; }; ` +
+		`exec < "$_entire_refs"; rm -f "$_entire_refs"; ` +
+		`else rm -f "$_entire_refs"; ` +
+		`printf '%s\n' ` + shellQuote(prePushRefsNotSavedMessage) + ` >&2; exit 1; fi; ` +
+		`else ` + withoutRefs + ` || exit $?; fi; fi`
 }
 
 // hookCmdPrefix returns the command prefix for hook scripts and warning messages.
-// Returns the scripts/entire-dev launcher when local_dev is enabled.
 // When absolutePath is true, resolves the full binary path via os.Executable()
 // and returns an error if resolution fails. This is needed for GUI git clients
 // (Xcode, Tower, etc.) that don't source shell profiles.
-func hookCmdPrefix(localDev, absolutePath bool) (string, error) {
-	if localDev {
-		return localDevHookCmdPrefix, nil
-	}
+//
+// The prefix always names a binary outside the repository — either bare
+// "entire" resolved through PATH or an absolute path inlined at install time.
+// Never derive it from repository content: a repo-relative prefix lets whatever
+// the working tree contains run on every git operation.
+func hookCmdPrefix(absolutePath bool) (string, error) {
 	if absolutePath {
 		exe, err := os.Executable()
 		if err != nil {
@@ -480,7 +1289,7 @@ func hookCmdPrefix(localDev, absolutePath bool) (string, error) {
 		}
 		return shellQuote(resolved), nil
 	}
-	return "entire", nil
+	return bareEntireHookCmd, nil
 }
 
 // resolveHookExePath resolves exe through symlinks for embedding as an absolute
@@ -512,11 +1321,11 @@ func shellQuote(s string) string {
 }
 
 // hookSettingsFromConfig loads hook-related settings from .entire/settings.json.
-// Returns (localDev, absoluteHookPath). On error, both default to false.
-func hookSettingsFromConfig(ctx context.Context) (localDev, absoluteHookPath bool) {
+// Returns absoluteHookPath. On error, it defaults to false.
+func hookSettingsFromConfig(ctx context.Context) (absoluteHookPath bool) {
 	s, err := settings.Load(ctx)
 	if err != nil {
-		return false, false
+		return false
 	}
-	return s.LocalDev, s.AbsoluteGitHookPath
+	return s.AbsoluteGitHookPath
 }

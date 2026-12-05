@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 )
 
 // Push-discovery queue file names, kept in the git common dir so every worktree
@@ -23,11 +26,36 @@ import (
 const (
 	pushQueueFileName = "entire-checkpoint-push-queue.jsonl"
 	pushQueueLockName = "entire-checkpoint-push-queue.lock"
+	// pushChunkSizeFileName remembers how many refs one batch push can carry
+	// within the flush budget on this machine's link (see ChunkSizeHint).
+	pushChunkSizeFileName = "entire-checkpoint-push-chunk-size"
 )
+
+// lock opens the common dir's root and takes the queue lock inside it,
+// returning the root so the caller's reads and writes use the same handle.
+func (q *PushQueue) lock() (*os.Root, func(), error) {
+	root, err := q.root()
+	if err != nil {
+		return nil, nil, fmt.Errorf("open git common dir: %w", err)
+	}
+	release, err := flock.AcquireIn(root, pushQueueLockName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock push queue: %w", err)
+	}
+	return root, release, nil
+}
 
 // pushQueueEntry is one JSONL record: a checkpoint ref awaiting push.
 type pushQueueEntry struct {
-	Ref string `json:"ref"`
+	Ref  string `json:"ref"`
+	Hash string `json:"hash,omitempty"`
+}
+
+// PushQueueEntry identifies one observed generation of a checkpoint ref. Hash
+// is zero only for queue records written by older Entire versions.
+type PushQueueEntry struct {
+	Ref  plumbing.ReferenceName
+	Hash plumbing.Hash
 }
 
 // PushQueue is a flock-protected JSONL list of checkpoint refs awaiting push,
@@ -38,39 +66,74 @@ type PushQueue struct {
 	dir string
 }
 
+// root returns the shared *os.Root over the git common dir the queue lives in.
+// Every read, write, lock and rename below is a name inside it.
+func (q *PushQueue) root() (*os.Root, error) {
+	return gitdir.OpenAt(q.dir) //nolint:wrapcheck // gitdir names the directory; the caller adds the queue context
+}
+
 // NewPushQueue returns the push queue rooted at gitCommonDir.
 func NewPushQueue(gitCommonDir string) *PushQueue {
 	return &PushQueue{dir: gitCommonDir}
 }
 
 // PushQueueForRepo resolves the git common dir for repo and returns its queue.
-func PushQueueForRepo(ctx context.Context, repo *git.Repository) (*PushQueue, error) {
-	dir, err := resolveGitCommonDir(ctx, repo)
+func PushQueueForRepo(_ context.Context, repo *git.Repository) (*PushQueue, error) {
+	_, dir, err := repositoryDirs(repo)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve git common dir for push queue: %w", err)
 	}
 	return NewPushQueue(dir), nil
 }
 
-func (q *PushQueue) queuePath() string { return filepath.Join(q.dir, pushQueueFileName) }
-func (q *PushQueue) lockPath() string  { return filepath.Join(q.dir, pushQueueLockName) }
-
-// Enqueue appends a ref to the queue. It is safe to enqueue a ref already
-// present (or already pushed): Drain collapses duplicates and the batch push is
-// idempotent. Enqueue takes the lock so concurrent writers never interleave a
-// partial line.
-func (q *PushQueue) Enqueue(ref plumbing.ReferenceName) error {
-	release, err := flock.Acquire(q.lockPath())
+// EnqueueEntry appends an observed ref generation. A later generation of the
+// same ref supersedes it when the queue is read, while exact-generation removal
+// cannot erase the later entry. It is safe to enqueue a ref already present (or
+// already pushed): reads collapse duplicates and the batch push is idempotent.
+// The append takes the lock so concurrent writers never interleave a partial
+// line.
+func (q *PushQueue) EnqueueEntry(entry PushQueueEntry) error {
+	root, release, err := q.lock()
 	if err != nil {
-		return fmt.Errorf("lock push queue: %w", err)
+		return err
+	}
+	defer release()
+	return q.appendEntryLocked(root, entry)
+}
+
+// EnqueueRef records the ref's current observed generation. When the ref
+// cannot be resolved it still queues the ref, with no generation: a ref that
+// misses the queue is never pushed, while a generation-less entry is the legacy
+// form delivery already re-resolves (and prunes if the ref is gone).
+//
+// The ref is read while the lock is held, so records land in the order their
+// tips were read. A tip read before the lock could otherwise be appended after a
+// newer generation's record and, as the latest line, hide that generation.
+func (q *PushQueue) EnqueueRef(repo *git.Repository, refName plumbing.ReferenceName) error {
+	root, release, err := q.lock()
+	if err != nil {
+		return err
 	}
 	defer release()
 
-	line, err := json.Marshal(pushQueueEntry{Ref: ref.String()})
+	entry := PushQueueEntry{Ref: refName}
+	if ref, err := repo.Reference(refName, true); err == nil {
+		entry.Hash = ref.Hash()
+	}
+	return q.appendEntryLocked(root, entry)
+}
+
+// appendEntryLocked appends one record. The caller must hold the lock.
+func (q *PushQueue) appendEntryLocked(root *os.Root, entry PushQueueEntry) error {
+	diskEntry := pushQueueEntry{Ref: entry.Ref.String()}
+	if !entry.Hash.IsZero() {
+		diskEntry.Hash = entry.Hash.String()
+	}
+	line, err := json.Marshal(diskEntry)
 	if err != nil {
 		return fmt.Errorf("encode push queue entry: %w", err)
 	}
-	f, err := os.OpenFile(q.queuePath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := root.OpenFile(pushQueueFileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open push queue: %w", err)
 	}
@@ -87,27 +150,55 @@ func (q *PushQueue) Enqueue(ref plumbing.ReferenceName) error {
 //
 // It compacts the file in place: when the on-disk queue held redundant lines
 // (duplicate enqueues of the same ref, or malformed/blank lines), Drain rewrites
-// it to the de-duplicated set. Enqueue only ever appends, so without this the
+// it to the de-duplicated set. Enqueuing only ever appends, so without this the
 // file would grow unboundedly between the Removes that are otherwise the sole
 // compaction point (e.g. a long-lived session that keeps re-enqueuing the same
 // checkpoint ref but never pushes).
 func (q *PushQueue) Drain() ([]plumbing.ReferenceName, error) {
-	release, err := flock.Acquire(q.lockPath())
-	if err != nil {
-		return nil, fmt.Errorf("lock push queue: %w", err)
-	}
-	defer release()
+	entries, err := q.DrainEntries()
+	return pushQueueRefs(entries), err
+}
 
-	refs, rawLines, err := q.readLocked()
+// DrainEntries returns the latest observed generation of every queued ref in
+// first-seen ref order. It compacts redundant, superseded, and malformed lines.
+func (q *PushQueue) DrainEntries() ([]PushQueueEntry, error) {
+	root, release, err := q.lock()
 	if err != nil {
 		return nil, err
 	}
-	if rawLines > len(refs) {
-		if err := q.rewriteLocked(refs); err != nil {
+	defer release()
+
+	entries, rawLines, err := q.readEntriesLocked(root)
+	if err != nil {
+		return nil, err
+	}
+	if rawLines > len(entries) {
+		if err := q.rewriteEntriesLocked(root, entries); err != nil {
 			return nil, err
 		}
 	}
-	return refs, nil
+	return entries, nil
+}
+
+// Peek returns the de-duplicated refs currently queued, in first-seen order,
+// without mutating the queue file. Read-only counterpart to Drain (which
+// compacts redundant lines in place) — for counters/status displays that must
+// observe the queue without owning a push. A missing queue file yields no refs.
+func (q *PushQueue) Peek() ([]plumbing.ReferenceName, error) {
+	entries, err := q.PeekEntries()
+	return pushQueueRefs(entries), err
+}
+
+// PeekEntries is the read-only counterpart to DrainEntries.
+func (q *PushQueue) PeekEntries() ([]PushQueueEntry, error) {
+	root, release, err := q.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	entries, _, err := q.readEntriesLocked(root)
+	return entries, err
 }
 
 // Remove deletes the given refs from the queue, preserving any entries appended
@@ -117,13 +208,13 @@ func (q *PushQueue) Remove(refs []plumbing.ReferenceName) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	release, err := flock.Acquire(q.lockPath())
+	root, release, err := q.lock()
 	if err != nil {
-		return fmt.Errorf("lock push queue: %w", err)
+		return err
 	}
 	defer release()
 
-	current, _, err := q.readLocked()
+	current, _, err := q.readEntriesLocked(root)
 	if err != nil {
 		return err
 	}
@@ -131,43 +222,126 @@ func (q *PushQueue) Remove(refs []plumbing.ReferenceName) error {
 	for _, r := range refs {
 		removed[r.String()] = struct{}{}
 	}
-	kept := make([]plumbing.ReferenceName, 0, len(current))
-	for _, r := range current {
-		if _, drop := removed[r.String()]; drop {
+	kept := make([]PushQueueEntry, 0, len(current))
+	for _, entry := range current {
+		if _, drop := removed[entry.Ref.String()]; drop {
 			continue
 		}
-		kept = append(kept, r)
+		kept = append(kept, entry)
 	}
-	return q.rewriteLocked(kept)
+	return q.rewriteEntriesLocked(root, kept)
 }
 
-// rewriteLocked replaces the queue file with exactly refs (de-duplicated, one
+// RemoveEntries removes only exact ref generations. A newer generation of the
+// same ref therefore survives cleanup for a push that delivered an older one.
+func (q *PushQueue) RemoveEntries(entries []PushQueueEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	root, release, err := q.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	current, _, err := q.readEntriesLocked(root)
+	if err != nil {
+		return err
+	}
+	removed := make(map[PushQueueEntry]struct{}, len(entries))
+	for _, entry := range entries {
+		removed[entry] = struct{}{}
+	}
+	kept := make([]PushQueueEntry, 0, len(current))
+	for _, entry := range current {
+		if _, drop := removed[entry]; drop {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return q.rewriteEntriesLocked(root, kept)
+}
+
+// Rotate moves the given queue entries to the back of the queue, keeping the
+// relative order within both the moved and the untouched group. Entries match
+// by exact generation (ref and hash), so a newer generation of the same ref
+// enqueued meanwhile keeps its place. Entries not currently queued are ignored,
+// and entries appended after a Drain keep their place ahead of the rotated ones.
+//
+// This is what keeps a bounded flush fair. The queue is drained in first-seen
+// order and a flush that stops early leaves the rest for the next push, so
+// without rotation a prefix of refs that always fails — five checkpoints blocked
+// by secret scanning, say — is retried in the same order on every push and the
+// healthy refs behind them are never reached at all. Rotating the failures to
+// the back guarantees every queued ref eventually gets an attempt.
+//
+// One lock for the whole reorder, rather than a removal followed by re-enqueuing: that
+// pair leaves a window where the refs are in neither the queue nor the remote,
+// and a crash inside it drops them.
+func (q *PushQueue) Rotate(entries []PushQueueEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	root, release, err := q.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	current, _, err := q.readEntriesLocked(root)
+	if err != nil {
+		return err
+	}
+	rotating := make(map[PushQueueEntry]struct{}, len(entries))
+	for _, entry := range entries {
+		rotating[entry] = struct{}{}
+	}
+	kept := make([]PushQueueEntry, 0, len(current))
+	moved := make([]PushQueueEntry, 0, len(entries))
+	for _, entry := range current {
+		if _, rotate := rotating[entry]; rotate {
+			moved = append(moved, entry)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	return q.rewriteEntriesLocked(root, append(kept, moved...))
+}
+
+// rewriteEntriesLocked replaces the queue file with exactly entries (de-duplicated, one
 // line each), or removes the file when refs is empty so a clean repo has no
 // stray queue. The caller must hold the lock. The write is atomic (temp file +
 // rename) so a concurrent reader never sees a half-written queue.
-func (q *PushQueue) rewriteLocked(refs []plumbing.ReferenceName) error {
-	if len(refs) == 0 {
-		if err := os.Remove(q.queuePath()); err != nil && !os.IsNotExist(err) {
+func (q *PushQueue) rewriteEntriesLocked(root *os.Root, entries []PushQueueEntry) error {
+	if len(entries) == 0 {
+		if err := root.Remove(pushQueueFileName); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove empty push queue: %w", err)
 		}
 		return nil
 	}
 	var buf bytes.Buffer
-	for _, r := range refs {
-		line, err := json.Marshal(pushQueueEntry{Ref: r.String()})
+	for _, entry := range entries {
+		diskEntry := pushQueueEntry{Ref: entry.Ref.String()}
+		if !entry.Hash.IsZero() {
+			diskEntry.Hash = entry.Hash.String()
+		}
+		line, err := json.Marshal(diskEntry)
 		if err != nil {
 			return fmt.Errorf("encode push queue entry: %w", err)
 		}
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
-	if err := writeFileAtomicInDir(q.dir, q.queuePath(), buf.Bytes()); err != nil {
+	if err := writeQueueAtomic(root, buf.Bytes()); err != nil {
 		return fmt.Errorf("rewrite push queue: %w", err)
 	}
 	return nil
 }
 
-// readLocked parses the queue file into de-duplicated refs, preserving first-seen
+// readEntriesLocked parses the queue file into de-duplicated entries, preserving first-seen
 // order. The caller must hold the lock. Malformed lines are skipped rather than
 // failing the whole drain — a single bad record must not strand every queued ref.
 //
@@ -175,8 +349,8 @@ func (q *PushQueue) rewriteLocked(refs []plumbing.ReferenceName) error {
 // malformed records), so callers can detect when the file holds more than the
 // de-duplicated set and is worth compacting: rawLines > len(refs) exactly when
 // there were redundant lines.
-func (q *PushQueue) readLocked() (refs []plumbing.ReferenceName, rawLines int, err error) {
-	f, err := os.Open(q.queuePath())
+func (q *PushQueue) readEntriesLocked(root *os.Root) (entries []PushQueueEntry, rawLines int, err error) {
+	f, err := root.Open(pushQueueFileName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, 0, nil
@@ -185,7 +359,7 @@ func (q *PushQueue) readLocked() (refs []plumbing.ReferenceName, rawLines int, e
 	}
 	defer f.Close()
 
-	seen := make(map[string]struct{})
+	seen := make(map[string]int)
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -198,27 +372,41 @@ func (q *PushQueue) readLocked() (refs []plumbing.ReferenceName, rawLines int, e
 		if err := json.Unmarshal(line, &entry); err != nil || entry.Ref == "" {
 			continue
 		}
-		if _, dup := seen[entry.Ref]; dup {
+		parsed := PushQueueEntry{Ref: plumbing.ReferenceName(entry.Ref)}
+		// A corrupt generation keeps the ref, generation-less: dropping the line
+		// would compact it away, and the queue is the only push discovery.
+		if plumbing.IsHash(entry.Hash) {
+			parsed.Hash = plumbing.NewHash(entry.Hash)
+		}
+		if idx, dup := seen[entry.Ref]; dup {
+			entries[idx] = parsed
 			continue
 		}
-		seen[entry.Ref] = struct{}{}
-		refs = append(refs, plumbing.ReferenceName(entry.Ref))
+		seen[entry.Ref] = len(entries)
+		entries = append(entries, parsed)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, 0, fmt.Errorf("read push queue: %w", err)
 	}
-	return refs, rawLines, nil
+	return entries, rawLines, nil
 }
 
-// writeFileAtomicInDir writes data to a temp file in dir and renames it over
-// path, so a reader (under the lock) never sees a half-written queue.
-func writeFileAtomicInDir(dir, path string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, pushQueueFileName+".*")
+func pushQueueRefs(entries []PushQueueEntry) []plumbing.ReferenceName {
+	refs := make([]plumbing.ReferenceName, 0, len(entries))
+	for _, entry := range entries {
+		refs = append(refs, entry.Ref)
+	}
+	return refs
+}
+
+// writeQueueAtomic writes data to a temp file inside root and renames it over
+// the queue file, so a reader (under the lock) never sees a half-written queue.
+func writeQueueAtomic(root *os.Root, data []byte) error {
+	tmp, tmpName, err := jsonutil.CreateTempIn(root, pushQueueFileName)
 	if err != nil {
 		return fmt.Errorf("create temp push queue: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer root.Remove(tmpName) //nolint:errcheck // best-effort cleanup; a successful rename already consumed it
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp push queue: %w", err)
@@ -226,8 +414,39 @@ func writeFileAtomicInDir(dir, path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp push queue: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := root.Rename(tmpName, pushQueueFileName); err != nil {
 		return fmt.Errorf("rename temp push queue: %w", err)
+	}
+	return nil
+}
+
+// ChunkSizeHint returns the remembered batch-push chunk size, clamped to
+// [1, maxSize], or maxSize when none is remembered or it cannot be read.
+func (q *PushQueue) ChunkSizeHint(maxSize int) int {
+	root, err := q.root()
+	if err != nil {
+		return maxSize
+	}
+	data, err := root.ReadFile(pushChunkSizeFileName)
+	if err != nil {
+		return maxSize
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || n < 1 || n > maxSize {
+		return maxSize
+	}
+	return n
+}
+
+// SetChunkSizeHint remembers n as the batch-push chunk size. Best-effort: a
+// failure only means the next flush starts from the default again.
+func (q *PushQueue) SetChunkSizeHint(n int) error {
+	root, err := q.root()
+	if err != nil {
+		return fmt.Errorf("open git common dir: %w", err)
+	}
+	if err := jsonutil.WriteFileAtomicIn(root, pushChunkSizeFileName, []byte(strconv.Itoa(n)+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write push chunk size: %w", err)
 	}
 	return nil
 }

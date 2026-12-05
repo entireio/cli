@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,9 +17,12 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
+	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -46,17 +49,21 @@ const (
 var errTrailReviewDefaultTargetNotFound = errors.New("default trail finding target not found")
 
 type trailReviewListOptions struct {
-	Status           string
-	StatusChanged    bool
-	Severity         string
-	Freshness        string
-	IncludeDismissed bool
-	Limit            int
-	Offset           int
-	JSON             bool
+	Status                  string
+	StatusChanged           bool
+	Severity                string
+	Freshness               string
+	IncludeDismissed        bool
+	Limit                   int
+	Cursor                  string
+	SeverityChanged         bool
+	FreshnessChanged        bool
+	IncludeDismissedChanged bool
+	JSON                    bool
 }
 
 type trailReviewTargetOptions struct {
+	Mode     *trailMode
 	Selector string
 	Branch   string
 }
@@ -68,31 +75,36 @@ type trailReviewTarget struct {
 	Trail api.TrailResource
 }
 
-func newTrailFindingCmd() *cobra.Command {
+func newTrailFindingCmd(mode *trailMode) *cobra.Command {
 	opts := defaultTrailReviewListOptions()
-	targetOpts := trailReviewTargetOptions{}
+	targetOpts := trailReviewTargetOptions{Mode: mode}
 
 	cmd := &cobra.Command{
 		Use:   "finding [<trail>]",
 		Short: "Manage a trail's agent findings",
-		Long: `Manage a trail's agent-native findings.
-
-Running 'entire trail finding' shows the finding dashboard for the current
+		Long: "Manage a trail's agent-native findings.\n\n" + mode.help(`Running 'entire trail finding' shows the finding dashboard for the current
 branch's trail. Pass a trail selector (number, id, or branch) to inspect another
 trail in the same repo. Use 'entire trail list --status any' when you need to
-discover a trail selector first.`,
+discover a trail selector first.`, `Running 'entire trail finding' shows the finding dashboard for the current
+branch's trail. Pass a project trail number, ID, or <repo>/<number> to inspect another trail.
+--repo and --branch select the working context; findings apply only to that
+branch, not the whole trail. Use 'entire trail list' to discover trails.`),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			selector, err := parseOptionalTrailSelector(args, targetOpts.Selector)
 			if err != nil {
 				return err
 			}
-			opts.StatusChanged = cmd.Flags().Changed("status")
-			return runTrailReviewDashboard(cmd, selector, opts)
+			readTrailReviewListFlagChanges(cmd, &opts)
+			return runTrailReviewDashboard(cmd, targetOpts.Mode, selector, opts)
 		},
 	}
-	cmd.PersistentFlags().StringVar(&targetOpts.Selector, "trail", "", "Trail selector (number, id, or branch); defaults to the current branch's trail")
-	cmd.PersistentFlags().StringVar(&targetOpts.Branch, "branch", "", "Resolve the trail for this branch instead of the current branch; cannot be combined with a trail selector")
+	cmd.PersistentFlags().StringVar(&targetOpts.Selector, "trail", "", mode.help(
+		"Trail selector (number, id, or branch); defaults to the current branch's trail",
+		"Project trail number, ID, or <repo>/<number> (defaults to the current branch's parent)"))
+	cmd.PersistentFlags().StringVar(&targetOpts.Branch, "branch", "", mode.help(
+		"Resolve the trail for this branch instead of the current branch; cannot be combined with a trail selector",
+		"Select a repository branch within the trail"))
 	addTrailReviewListFlags(cmd, &opts)
 
 	cmd.AddCommand(newTrailFindingListCmd(&targetOpts))
@@ -100,6 +112,7 @@ discover a trail selector first.`,
 	cmd.AddCommand(newTrailReviewShowCmd(&targetOpts))
 	cmd.AddCommand(newTrailReviewUpdateCmd(&targetOpts))
 	cmd.AddCommand(newTrailReviewApplyCmd(&targetOpts))
+	cmd.AddCommand(newTrailFindingReplyCmd(&targetOpts), newTrailFindingEditReplyCmd(&targetOpts), newTrailFindingDeleteReplyCmd(&targetOpts))
 	cmd.AddCommand(newTrailReviewStatusCmd(&targetOpts, "resolve", trailReviewStatusResolved, "Resolve a finding"))
 	cmd.AddCommand(newTrailReviewStatusCmd(&targetOpts, "dismiss", trailReviewStatusDismissed, "Dismiss a finding"))
 	cmd.AddCommand(newTrailReviewStatusCmd(&targetOpts, "reopen", trailReviewStatusOpen, "Reopen a finding"))
@@ -121,8 +134,15 @@ func addTrailReviewListFlags(cmd *cobra.Command, opts *trailReviewListOptions) {
 	cmd.Flags().StringVar(&opts.Freshness, "freshness", opts.Freshness, "Filter code-version freshness: current,stale,any")
 	cmd.Flags().BoolVar(&opts.IncludeDismissed, "include-dismissed", false, "Include dismissed findings")
 	cmd.Flags().IntVarP(&opts.Limit, "limit", "n", opts.Limit, "Maximum number of findings to show")
-	cmd.Flags().IntVar(&opts.Offset, "offset", 0, "Pagination offset")
+	cmd.Flags().StringVar(&opts.Cursor, "cursor", "", "Continue from the next cursor returned by a previous page")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Output as JSON")
+}
+
+func readTrailReviewListFlagChanges(cmd *cobra.Command, opts *trailReviewListOptions) {
+	opts.StatusChanged = cmd.Flags().Changed("status")
+	opts.SeverityChanged = cmd.Flags().Changed("severity")
+	opts.FreshnessChanged = cmd.Flags().Changed("freshness")
+	opts.IncludeDismissedChanged = cmd.Flags().Changed("include-dismissed")
 }
 
 func newTrailFindingListCmd(targetOpts *trailReviewTargetOptions) *cobra.Command {
@@ -136,8 +156,8 @@ func newTrailFindingListCmd(targetOpts *trailReviewTargetOptions) *cobra.Command
 			if err != nil {
 				return err
 			}
-			opts.StatusChanged = cmd.Flags().Changed("status")
-			return runTrailReviewComments(cmd, selector, opts)
+			readTrailReviewListFlagChanges(cmd, &opts)
+			return runTrailReviewComments(cmd, targetOpts.Mode, selector, opts)
 		},
 	}
 	addTrailReviewListFlags(cmd, &opts)
@@ -170,18 +190,18 @@ func newTrailFindingAddCmd(targetOpts *trailReviewTargetOptions) *cobra.Command 
 			if err != nil {
 				return err
 			}
-			return runTrailReviewCommentAdd(cmd, selector, opts)
+			return runTrailReviewCommentAdd(cmd, targetOpts.Mode, selector, opts)
 		},
 	}
 	cmd.Flags().StringVarP(&opts.Body, "body", "m", "", "Finding body")
 	cmd.Flags().StringVar(&opts.Severity, "severity", "", "Finding severity: high,medium,low")
 	cmd.Flags().Float64Var(&opts.Confidence, "confidence", -1, "Finding confidence from 0.0 to 1.0")
-	cmd.Flags().StringVar(&opts.FilePath, "file", "", "File path for the finding location")
+	cmd.Flags().StringVar(&opts.FilePath, "file", "", "File path for the finding location; defaults to the file a --patch modifies")
 	cmd.Flags().IntVar(&opts.Line, "line", 0, "Line number for the finding location")
 	cmd.Flags().IntVar(&opts.StartLine, "start-line", 0, "Start line for the finding location")
 	cmd.Flags().IntVar(&opts.EndLine, "end-line", 0, "End line for the finding location")
-	cmd.Flags().StringVar(&opts.ClientID, "client-id", "", "Client-provided idempotency key for this finding")
-	cmd.Flags().StringVar(&opts.Patch, "patch", "", "Unified-diff suggested change to attach")
+	cmd.Flags().StringVar(&opts.ClientID, "client-id", "", "Retry key for this finding and its review (24-hour server retention; reuse with the same fields)")
+	cmd.Flags().StringVar(&opts.Patch, "patch", "", "Unified-diff suggested change to attach; must modify a single existing file in this worktree")
 	cmd.Flags().StringVar(&opts.PatchFile, "patch-file", "", "Read unified-diff suggested change from file; use '-' for stdin")
 	cmd.Flags().StringVar(&opts.Instruction, "instruction", "", "Manual suggested-change instruction to attach")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Output as JSON")
@@ -198,7 +218,7 @@ func newTrailReviewShowCmd(targetOpts *trailReviewTargetOptions) *cobra.Command 
 			if err != nil {
 				return err
 			}
-			return runTrailReviewShow(cmd, selector, commentID)
+			return runTrailReviewShow(cmd, targetOpts.Mode, selector, commentID)
 		},
 	}
 	return cmd
@@ -228,7 +248,7 @@ func newTrailReviewUpdateCmd(targetOpts *trailReviewTargetOptions) *cobra.Comman
 			opts.BodyChanged = cmd.Flags().Changed("body")
 			opts.SeverityChanged = cmd.Flags().Changed("severity")
 			opts.ConfidenceChanged = cmd.Flags().Changed("confidence")
-			return runTrailReviewUpdate(cmd, selector, commentID, opts)
+			return runTrailReviewUpdate(cmd, targetOpts.Mode, selector, commentID, opts)
 		},
 	}
 	cmd.Flags().StringVarP(&opts.Body, "body", "m", "", "Finding body")
@@ -261,7 +281,7 @@ lifecycle status after the patch applies successfully.`,
 			if err != nil {
 				return err
 			}
-			return runTrailReviewApply(cmd, selector, commentID, opts)
+			return runTrailReviewApply(cmd, targetOpts.Mode, selector, commentID, opts)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.Resolve, "resolve", false, "Mark the finding resolved after applying")
@@ -280,20 +300,20 @@ func newTrailReviewStatusCmd(targetOpts *trailReviewTargetOptions, use, status, 
 			if err != nil {
 				return err
 			}
-			return runTrailReviewSetStatus(cmd, selector, commentID, status, message)
+			return runTrailReviewSetStatus(cmd, targetOpts.Mode, selector, commentID, status, message)
 		},
 	}
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Status reason to record")
 	return cmd
 }
 
-func runTrailReviewDashboard(cmd *cobra.Command, selector string, opts trailReviewListOptions) error {
+func runTrailReviewDashboard(cmd *cobra.Command, mode *trailMode, selector string, opts trailReviewListOptions) error {
 	var err error
 	opts, err = normalizeTrailReviewListOptions(opts)
 	if err != nil {
 		return err
 	}
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+	client, target, err := mode.reviewTarget(cmd, selector, false)
 	if err != nil {
 		if strings.TrimSpace(selector) == "" && errors.Is(err, errTrailReviewDefaultTargetNotFound) {
 			fmt.Fprintln(cmd.OutOrStdout(), "No trail found for the current branch; showing trails in this repo.")
@@ -302,7 +322,7 @@ func runTrailReviewDashboard(cmd *cobra.Command, selector string, opts trailRevi
 		}
 		return err
 	}
-	comments, hasMore, err := fetchTrailReviewComments(cmd.Context(), client, target.Trail.ID, opts)
+	comments, nextCursor, err := fetchTrailReviewComments(cmd.Context(), client, target.Trail.ID, opts)
 	if err != nil {
 		return err
 	}
@@ -311,36 +331,40 @@ func runTrailReviewDashboard(cmd *cobra.Command, selector string, opts trailRevi
 		return err
 	}
 	counts := countTrailReviewComments(summaryComments)
+	agents := fetchTrailChangeAgents(cmd.Context(), cmd.ErrOrStderr(), client, target.Trail)
 	if opts.JSON {
-		return encodeTrailReviewJSON(cmd.OutOrStdout(), target, comments, hasMore, counts)
+		return encodeTrailReviewJSON(cmd.OutOrStdout(), target, comments, nextCursor, counts, agents)
 	}
-	printTrailReviewDashboard(cmd.OutOrStdout(), target, comments, hasMore, opts, counts)
-	return nil
+	return printTrailReviewDashboard(cmd.OutOrStdout(), target, comments, nextCursor, opts, counts, agents)
 }
 
-func runTrailReviewComments(cmd *cobra.Command, selector string, opts trailReviewListOptions) error {
+func runTrailReviewComments(cmd *cobra.Command, mode *trailMode, selector string, opts trailReviewListOptions) error {
 	var err error
 	opts, err = normalizeTrailReviewListOptions(opts)
 	if err != nil {
 		return err
 	}
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+	client, target, err := mode.reviewTarget(cmd, selector, false)
 	if err != nil {
 		return err
 	}
-	comments, hasMore, err := fetchTrailReviewComments(cmd.Context(), client, target.Trail.ID, opts)
+	comments, nextCursor, err := fetchTrailReviewComments(cmd.Context(), client, target.Trail.ID, opts)
 	if err != nil {
 		return err
 	}
 	if opts.JSON {
-		return encodeTrailReviewJSON(cmd.OutOrStdout(), target, comments, hasMore, countTrailReviewComments(comments))
+		return encodeTrailReviewJSON(cmd.OutOrStdout(), target, comments, nextCursor, countTrailReviewComments(comments), nil)
 	}
-	printTrailReviewComments(cmd.OutOrStdout(), comments, hasMore)
+	printTrailReviewComments(cmd.OutOrStdout(), comments, nextCursor)
 	return nil
 }
 
-func runTrailReviewCommentAdd(cmd *cobra.Command, selector string, opts trailReviewCommentAddOptions) error {
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+func runTrailReviewCommentAdd(cmd *cobra.Command, mode *trailMode, selector string, opts trailReviewCommentAddOptions) error {
+	// A patch or file location is read from this worktree, so without an
+	// explicit --repo the finding must land on this clone's change, never a
+	// sole change in another repository that happens to share the path.
+	localAnchor := opts.Patch != "" || opts.PatchFile != "" || opts.FilePath != ""
+	client, target, err := mode.reviewTarget(cmd, selector, localAnchor && trailRepoFlag(cmd) == "")
 	if err != nil {
 		return err
 	}
@@ -348,7 +372,14 @@ func runTrailReviewCommentAdd(cmd *cobra.Command, selector string, opts trailRev
 	if err != nil {
 		return err
 	}
-	input, err := buildTrailReviewCommentInput(opts)
+	// An --instruction-only finding needs no anchor; a patch always does.
+	var anchor *trailReviewPatchAnchor
+	if patch := strings.TrimSpace(opts.Patch); patch != "" {
+		if anchor, err = resolveTrailReviewPatchAnchor(cmd.Context(), patch); err != nil {
+			return err
+		}
+	}
+	input, err := buildTrailReviewCommentInput(opts, anchor)
 	if err != nil {
 		return err
 	}
@@ -359,7 +390,7 @@ func runTrailReviewCommentAdd(cmd *cobra.Command, selector string, opts trailRev
 	if opts.JSON {
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(created); err != nil {
+		if err := enc.Encode(toTrailReviewCommentJSON(created)); err != nil {
 			return fmt.Errorf("encode created finding: %w", err)
 		}
 		return nil
@@ -368,8 +399,8 @@ func runTrailReviewCommentAdd(cmd *cobra.Command, selector string, opts trailRev
 	return nil
 }
 
-func runTrailReviewShow(cmd *cobra.Command, selector string, commentID string) error {
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+func runTrailReviewShow(cmd *cobra.Command, mode *trailMode, selector string, commentID string) error {
+	client, target, err := mode.reviewTarget(cmd, selector, false)
 	if err != nil {
 		return err
 	}
@@ -381,11 +412,17 @@ func runTrailReviewShow(cmd *cobra.Command, selector string, commentID string) e
 		comment = hydrated
 	}
 	printTrailReviewCommentDetail(cmd.OutOrStdout(), comment)
+	replies, err := fetchTrailFindingReplies(cmd.Context(), client, target.Trail.ID, comment)
+	if err != nil {
+		// The error can carry the server's response body.
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load replies: %s\n", tuiutil.SanitizeTerminalText(err.Error()))
+	}
+	printTrailFindingReplies(cmd.OutOrStdout(), replies)
 	return nil
 }
 
-func runTrailReviewUpdate(cmd *cobra.Command, selector string, commentID string, opts trailReviewUpdateOptions) error {
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+func runTrailReviewUpdate(cmd *cobra.Command, mode *trailMode, selector string, commentID string, opts trailReviewUpdateOptions) error {
+	client, target, err := mode.reviewTarget(cmd, selector, false)
 	if err != nil {
 		return err
 	}
@@ -404,7 +441,7 @@ func runTrailReviewUpdate(cmd *cobra.Command, selector string, commentID string,
 	if opts.JSON {
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(updated); err != nil {
+		if err := enc.Encode(toTrailReviewCommentJSON(updated)); err != nil {
 			return fmt.Errorf("encode updated finding: %w", err)
 		}
 		return nil
@@ -413,8 +450,8 @@ func runTrailReviewUpdate(cmd *cobra.Command, selector string, commentID string,
 	return nil
 }
 
-func runTrailReviewApply(cmd *cobra.Command, selector string, commentID string, opts trailReviewApplyOptions) error {
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+func runTrailReviewApply(cmd *cobra.Command, mode *trailMode, selector string, commentID string, opts trailReviewApplyOptions) error {
+	client, target, err := mode.reviewTarget(cmd, selector, true)
 	if err != nil {
 		return err
 	}
@@ -448,8 +485,8 @@ func runTrailReviewApply(cmd *cobra.Command, selector string, commentID string, 
 	return nil
 }
 
-func runTrailReviewSetStatus(cmd *cobra.Command, selector string, commentID, status, message string) error {
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+func runTrailReviewSetStatus(cmd *cobra.Command, mode *trailMode, selector string, commentID, status, message string) error {
+	client, target, err := mode.reviewTarget(cmd, selector, false)
 	if err != nil {
 		return err
 	}
@@ -469,31 +506,22 @@ func runTrailReviewSetStatus(cmd *cobra.Command, selector string, commentID, sta
 	return nil
 }
 
-func authenticatedTrailReviewTarget(cmd *cobra.Command, selector string) (*api.Client, trailReviewTarget, error) {
-	repoOverride := trailRepoFlag(cmd)
-	branchOverride := trailBranchFlag(cmd)
-	if selector != "" && branchOverride != "" {
-		return nil, trailReviewTarget{}, errors.New("pass a trail selector or --branch, not both")
-	}
-	if repoOverride != "" && selector == "" && branchOverride == "" {
-		return nil, trailReviewTarget{}, errors.New("--repo requires an explicit target: pass a trail selector or --branch")
-	}
-	var target trailReviewTarget
-	var resolvedClient *api.Client
-	err := runAuthenticatedTrailAPI(cmd.Context(), cmd.ErrOrStderr(), trailInsecureHTTP(cmd), repoOverride, func(ctx context.Context, client *api.Client) error {
-		var err error
-		resolvedClient = client
-		target, err = resolveTrailReviewTarget(ctx, client, selector, repoOverride, branchOverride)
-		return err
-	})
+// projectTrailReviewTarget is projectTrailMode's finding/watch target: the
+// selected branch of a project trail.
+func projectTrailReviewTarget(cmd *cobra.Command, selector string, localOnly bool) (*api.Client, trailReviewTarget, error) {
+	selected, err := resolveProjectTrailWorkingContext(cmd, selector, trailBranchFlag(cmd), localOnly)
 	if err != nil {
 		return nil, trailReviewTarget{}, err
 	}
-	return resolvedClient, target, nil
+	return selected.Client, trailReviewTarget{Host: selected.Host, Owner: selected.Owner, Repo: selected.Repo, Trail: selected.Work}, nil
 }
 
-func resolveTrailReviewTarget(ctx context.Context, client *api.Client, selector, repoOverride, branchOverride string) (trailReviewTarget, error) {
+func resolveTrailReviewTarget(ctx context.Context, client *api.Client, repoID, selector, repoOverride, branchOverride string) (trailReviewTarget, error) {
 	host, owner, repo, err := resolveTrailRepoOrRemote(ctx, repoOverride)
+	if err != nil {
+		return trailReviewTarget{}, err
+	}
+	basePath, err := trailRepoBasePath(repoID)
 	if err != nil {
 		return trailReviewTarget{}, err
 	}
@@ -501,7 +529,7 @@ func resolveTrailReviewTarget(ctx context.Context, client *api.Client, selector,
 	selector = strings.TrimSpace(selector)
 	var found *api.TrailResource
 	if selector != "" {
-		found, err = findTrailBySelector(ctx, client, host, owner, repo, selector)
+		found, err = findTrailBySelectorAtPath(ctx, client, basePath, selector)
 		if err != nil {
 			return trailReviewTarget{}, err
 		}
@@ -513,7 +541,7 @@ func resolveTrailReviewTarget(ctx context.Context, client *api.Client, selector,
 		if branchErr != nil {
 			return trailReviewTarget{}, fmt.Errorf("%w: no trail selector given and current branch is unknown: %w\nhint: run 'entire trail list --status any' or pass --trail <number|id|branch>", errTrailReviewDefaultTargetNotFound, branchErr)
 		}
-		found, err = findTrailByBranch(ctx, client, host, owner, repo, branch)
+		found, err = findTrailByBranchAtPath(ctx, client, basePath, branch)
 		if err != nil {
 			return trailReviewTarget{}, err
 		}
@@ -524,15 +552,20 @@ func resolveTrailReviewTarget(ctx context.Context, client *api.Client, selector,
 	if found.ID == "" {
 		return trailReviewTarget{}, errors.New("trail has no id yet")
 	}
+	if found.Number <= 0 {
+		return trailReviewTarget{}, errors.New("trail has no number yet")
+	}
+	// Review helpers carry the stable trail ID internally, but entire-api's
+	// public routes are repo/number addressed. Register that translation once
+	// when the target is resolved so findings, snapshots, and SSE all hit the
+	// owning cell's native route.
+	client.SetTrailRoute(found.ID, trailNumberPathForBase(basePath, found.Number))
 	return trailReviewTarget{Host: host, Owner: owner, Repo: repo, Trail: *found}, nil
 }
 
 func normalizeTrailReviewListOptions(opts trailReviewListOptions) (trailReviewListOptions, error) {
 	if opts.Limit <= 0 {
 		return opts, errors.New("limit must be greater than 0")
-	}
-	if opts.Offset < 0 {
-		return opts, errors.New("offset must be non-negative")
 	}
 	status, err := normalizeTrailReviewStatusFilter(opts.Status)
 	if err != nil {
@@ -557,7 +590,7 @@ func normalizeTrailReviewListOptions(opts trailReviewListOptions) (trailReviewLi
 	// `--include-dismissed` should do what it says for the common case: when the
 	// caller did not explicitly choose a status, do not keep the default open-only
 	// status filter that would still hide dismissed findings.
-	if opts.IncludeDismissed && !opts.StatusChanged && strings.TrimSpace(opts.Status) == trailReviewStatusOpen {
+	if opts.Cursor == "" && opts.IncludeDismissed && !opts.StatusChanged && strings.TrimSpace(opts.Status) == trailReviewStatusOpen {
 		opts.Status = trailReviewStatusAny
 	}
 	return opts, nil
@@ -598,25 +631,25 @@ func normalizeCommaSet(filter, name string, valid map[string]bool) (string, erro
 	return strings.Join(out, ","), nil
 }
 
-func fetchTrailReviewComments(ctx context.Context, client *api.Client, trailID string, opts trailReviewListOptions) ([]api.TrailReviewComment, bool, error) {
+func fetchTrailReviewComments(ctx context.Context, client *api.Client, trailID string, opts trailReviewListOptions) ([]api.TrailReviewComment, string, error) {
 	var err error
 	opts, err = normalizeTrailReviewListOptions(opts)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	resp, err := client.Get(ctx, trailReviewCommentsPath(trailID, opts))
 	if err != nil {
-		return nil, false, fmt.Errorf("list findings: %w", err)
+		return nil, "", fmt.Errorf("list findings: %w", err)
 	}
 	defer resp.Body.Close()
 	if err := checkTrailResponse(resp); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	var out api.TrailReviewCommentsResponse
 	if err := api.DecodeJSON(resp, &out); err != nil {
-		return nil, false, fmt.Errorf("decode findings: %w", err)
+		return nil, "", fmt.Errorf("decode findings: %w", err)
 	}
-	return out.Comments, out.HasMore, nil
+	return out.Comments, stringPtrValue(out.NextCursor), nil
 }
 
 func fetchAllTrailReviewComments(ctx context.Context, client *api.Client, trailID string, opts trailReviewListOptions) ([]api.TrailReviewComment, error) {
@@ -624,16 +657,24 @@ func fetchAllTrailReviewComments(ctx context.Context, client *api.Client, trailI
 		opts.Limit = defaultTrailReviewLimit
 	}
 	var all []api.TrailReviewComment
+	seenCursors := map[string]bool{opts.Cursor: true}
 	for {
-		comments, hasMore, err := fetchTrailReviewComments(ctx, client, trailID, opts)
+		comments, nextCursor, err := fetchTrailReviewComments(ctx, client, trailID, opts)
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, comments...)
-		if !hasMore {
+		if nextCursor == "" {
 			break
 		}
-		opts.Offset += opts.Limit
+		if seenCursors[nextCursor] {
+			return nil, fmt.Errorf("finding pagination repeated cursor %q", nextCursor)
+		}
+		seenCursors[nextCursor] = true
+		// Continuations carry only cursor+per_page: the opaque cursor holds the
+		// active filters (RFD-026 §8), the server restores them each page, and
+		// repeating them is at best redundant (a conflicting respelling is a 400).
+		opts = trailReviewListOptions{Limit: opts.Limit, Cursor: nextCursor}
 	}
 	return all, nil
 }
@@ -649,25 +690,31 @@ func trailReviewSummaryOptions() trailReviewListOptions {
 
 func trailReviewCommentsPath(trailID string, opts trailReviewListOptions) string {
 	q := url.Values{}
-	if opts.Status != "" && opts.Status != trailReviewStatusAny {
-		q.Set("status", opts.Status)
+	// A cursor restores the original filters server-side (RFD-026 §8), so
+	// continuations stay filtered without repeating them. Only repeat filters
+	// the user explicitly supplied so defaults cannot overwrite the cursor's
+	// scope.
+	status := opts.Status
+	if status == trailReviewStatusAny {
+		status = ""
 	}
-	if opts.Severity != "" {
-		q.Set("severity", opts.Severity)
+	if (opts.Cursor == "" && status != "") || opts.StatusChanged {
+		q.Set("status[eq]", status)
 	}
-	// Unlike status=any (which the API treats as no status filter), stale=any is
-	// semantically significant: omitting stale defaults to current-only server-side.
-	if opts.Freshness != "" {
+	if (opts.Cursor == "" && opts.Severity != "") || opts.SeverityChanged {
+		q.Set("severity[eq]", opts.Severity)
+	}
+	if (opts.Cursor == "" && opts.Freshness != "") || opts.FreshnessChanged {
 		q.Set("stale", opts.Freshness)
 	}
-	if opts.IncludeDismissed {
-		q.Set("include_dismissed", "true")
+	if (opts.Cursor == "" && opts.IncludeDismissed) || opts.IncludeDismissedChanged {
+		q.Set("include_dismissed", strconv.FormatBool(opts.IncludeDismissed))
 	}
 	if opts.Limit > 0 {
-		q.Set("limit", strconv.Itoa(opts.Limit))
+		q.Set("per_page", strconv.Itoa(opts.Limit))
 	}
-	if opts.Offset > 0 {
-		q.Set("offset", strconv.Itoa(opts.Offset))
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
 	}
 	path := trailReviewListCommentsPath(trailID)
 	if encoded := q.Encode(); encoded != "" {
@@ -735,7 +782,7 @@ func trailReviewCommentPatchHasFields(req api.TrailReviewCommentPatchRequest) bo
 	return req.Body != nil || req.Severity != nil || req.Confidence != nil || req.Status != "" || req.StatusReason != nil
 }
 
-func buildTrailReviewCommentInput(opts trailReviewCommentAddOptions) (api.TrailReviewCommentInput, error) {
+func buildTrailReviewCommentInput(opts trailReviewCommentAddOptions, anchor *trailReviewPatchAnchor) (api.TrailReviewCommentInput, error) {
 	body := strings.TrimSpace(opts.Body)
 	if body == "" {
 		return api.TrailReviewCommentInput{}, errors.New("finding body is required (pass --body)")
@@ -752,7 +799,7 @@ func buildTrailReviewCommentInput(opts trailReviewCommentAddOptions) (api.TrailR
 	if err != nil {
 		return api.TrailReviewCommentInput{}, err
 	}
-	loc, err := buildTrailReviewCommentLocation(opts)
+	loc, err := buildTrailReviewCommentLocation(opts, anchor)
 	if err != nil {
 		return api.TrailReviewCommentInput{}, err
 	}
@@ -773,10 +820,20 @@ func buildTrailReviewCommentInput(opts trailReviewCommentAddOptions) (api.TrailR
 		input.Confidence = &confidence
 	}
 	if patch := strings.TrimSpace(opts.Patch); patch != "" {
+		// The API rejects a unified_diff that carries no pre-image anchor, so a
+		// patch without one must not reach the wire.
+		if anchor == nil {
+			return api.TrailReviewCommentInput{}, errors.New("suggested-change patch has no resolved file anchor")
+		}
 		input.SuggestedChange = &api.TrailReviewSuggestedChangeCreateRequest{
-			ChangeType:  "unified_diff",
-			Patch:       stringPtr(patch),
-			Instruction: optionalStringPtr(strings.TrimSpace(opts.Instruction)),
+			ChangeType:        "unified_diff",
+			Patch:             stringPtr(patch),
+			Instruction:       optionalStringPtr(strings.TrimSpace(opts.Instruction)),
+			ExpectedFilePath:  stringPtr(anchor.FilePath),
+			ExpectedFileHash:  stringPtr(anchor.FileHash),
+			ExpectedStartLine: &anchor.StartLine,
+			ExpectedEndLine:   &anchor.EndLine,
+			ExpectedLines:     stringPtr(anchor.Lines),
 		}
 	} else if instruction := strings.TrimSpace(opts.Instruction); instruction != "" {
 		input.SuggestedChange = &api.TrailReviewSuggestedChangeCreateRequest{
@@ -803,7 +860,11 @@ func buildTrailReviewCommentConfidence(confidence float64) (float64, bool, error
 	return confidence, true, nil
 }
 
-func buildTrailReviewCommentLocation(opts trailReviewCommentAddOptions) (api.TrailReviewLocationCreateRequest, error) {
+// buildTrailReviewCommentLocation resolves where the finding sits. A patch
+// already names the file it rewrites and the lines it expects, so when the
+// caller gave no --file the anchor supplies both rather than the finding landing
+// on the trail as a whole; explicit flags always win over it.
+func buildTrailReviewCommentLocation(opts trailReviewCommentAddOptions, anchor *trailReviewPatchAnchor) (api.TrailReviewLocationCreateRequest, error) {
 	filePath := strings.TrimSpace(opts.FilePath)
 	line := opts.Line
 	if line < 0 || opts.StartLine < 0 || opts.EndLine < 0 {
@@ -827,7 +888,18 @@ func buildTrailReviewCommentLocation(opts trailReviewCommentAddOptions) (api.Tra
 
 	loc := api.TrailReviewLocationCreateRequest{Granularity: reviewTrailGranularityWholeChange}
 	if filePath == "" {
+		if anchor != nil {
+			return trailReviewLocationFromAnchor(anchor), nil
+		}
 		return loc, nil
+	}
+	// The API pins a suggested change to one file, so a --file naming a
+	// different one than the patch rewrites has no sensible reading: the finding
+	// would point at one place and its fix at another.
+	if anchor != nil && normalizeFindingPath(filePath) != normalizeFindingPath(anchor.FilePath) {
+		return api.TrailReviewLocationCreateRequest{}, fmt.Errorf(
+			"--file names %s but the patch modifies %s; a suggested change must target the file the finding is on",
+			filePath, anchor.FilePath)
 	}
 	loc.Granularity = reviewTrailGranularityFile
 	loc.FilePath = stringPtr(filePath)
@@ -844,9 +916,33 @@ func buildTrailReviewCommentLocation(opts trailReviewCommentAddOptions) (api.Tra
 	return loc, nil
 }
 
-// createTrailReviewFinding posts a single finding through the current API flow:
-// start a review session, then submit a one-item comment batch under it. It
-// returns the created (or already-existing) finding.
+// trailReviewLocationFromAnchor places the finding on the span the patch
+// rewrites: the whole hunk range, so a multi-hunk fix is not misreported as
+// sitting on its first line alone.
+func trailReviewLocationFromAnchor(anchor *trailReviewPatchAnchor) api.TrailReviewLocationCreateRequest {
+	// Copy rather than alias the anchor's fields; they are also handed to the
+	// suggested-change request.
+	startLine := anchor.StartLine
+	loc := api.TrailReviewLocationCreateRequest{
+		Granularity: reviewTrailGranularityLine,
+		FilePath:    stringPtr(anchor.FilePath),
+		StartLine:   &startLine,
+	}
+	if anchor.EndLine > anchor.StartLine {
+		endLine := anchor.EndLine
+		loc.Granularity = reviewTrailGranularityRange
+		loc.EndLine = &endLine
+	}
+	return loc
+}
+
+// normalizeFindingPath puts a caller-supplied path into the slash-separated,
+// cleaned form patch targets already use, so `./cmd/foo.go` and `cmd/foo.go`
+// compare equal.
+func normalizeFindingPath(p string) string {
+	return path.Clean(filepath.ToSlash(strings.TrimSpace(p)))
+}
+
 func prepareTrailReviewCommentInputsForCreate(worktreeRoot string, inputs []api.TrailReviewCommentInput) []api.TrailReviewCommentInput {
 	out := make([]api.TrailReviewCommentInput, len(inputs))
 	copy(out, inputs)
@@ -859,9 +955,8 @@ func prepareTrailReviewCommentInputsForCreate(worktreeRoot string, inputs []api.
 func prepareTrailReviewLocationForCreate(worktreeRoot string, loc api.TrailReviewLocationCreateRequest) api.TrailReviewLocationCreateRequest {
 	switch loc.Granularity {
 	case reviewTrailGranularityLine, reviewTrailGranularityRange:
-		if loc.SelectedText != nil && strings.TrimSpace(*loc.SelectedText) != "" {
-			return loc
-		}
+		// selected_text is always the worktree's text: a supplied value is an
+		// unverified quote the trail would show as code from this file.
 		filePath := ""
 		if loc.FilePath != nil {
 			filePath = strings.TrimSpace(*loc.FilePath)
@@ -875,7 +970,7 @@ func prepareTrailReviewLocationForCreate(worktreeRoot string, loc api.TrailRevie
 			endLine = *loc.EndLine
 		}
 		selected, fileOK, selectedOK := trailReviewSelectedTextFromWorktree(worktreeRoot, filePath, startLine, endLine)
-		if selectedOK {
+		if selectedOK && withinPostedFindingCap(selected) {
 			loc.SelectedText = stringPtr(selected)
 			return loc
 		}
@@ -895,12 +990,8 @@ func trailReviewSelectedTextFromWorktree(worktreeRoot, filePath string, startLin
 	if strings.TrimSpace(worktreeRoot) == "" || strings.TrimSpace(filePath) == "" || startLine <= 0 || endLine < startLine {
 		return "", false, false
 	}
-	fullPath, ok := safeWorktreeFilePath(worktreeRoot, filePath)
+	data, ok := readWorktreeFileSafely(worktreeRoot, filePath)
 	if !ok {
-		return "", false, false
-	}
-	data, err := os.ReadFile(fullPath) //nolint:gosec // path is constrained to the current worktree root.
-	if err != nil {
 		return "", false, false
 	}
 	contents := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -915,23 +1006,34 @@ func trailReviewSelectedTextFromWorktree(worktreeRoot, filePath string, startLin
 	return text, true, true
 }
 
-func safeWorktreeFilePath(worktreeRoot, filePath string) (string, bool) {
+// readWorktreeFileSafely reads filePath from the worktree at worktreeRoot
+// through that worktree's shared root.
+//
+// It replaces a safeWorktreeFilePath helper that validated a relative path and
+// returned a joined string for the caller to os.ReadFile. The validation was
+// correct and it was still the only thing keeping the read inside the tree:
+// filePath here is a review location, which arrives from the API, and lexical
+// checks say nothing about a symlink on the way down. Anchoring on the worktree
+// root and resolving filePath as a name inside it makes containment the
+// kernel's, and worktreedir.Name performs the same rejections this used to do
+// by hand.
+//
+// ok=false covers both "not a path inside the worktree" and "could not be
+// read"; every caller treats them the same way.
+func readWorktreeFileSafely(worktreeRoot, filePath string) ([]byte, bool) {
 	if filepath.IsAbs(filePath) {
-		return "", false
+		return nil, false
 	}
-	root := filepath.Clean(worktreeRoot)
-	cleanRel := filepath.Clean(filepath.FromSlash(filePath))
-	if cleanRel == "." || cleanRel == "" || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) {
-		return "", false
+	data, err := worktreedir.ReadFileNoFollow(worktreeRoot, filePath)
+	if err != nil {
+		return nil, false
 	}
-	fullPath := filepath.Join(root, cleanRel)
-	rel, err := filepath.Rel(root, fullPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return "", false
-	}
-	return fullPath, true
+	return data, true
 }
 
+// createTrailReviewFinding posts a single finding through the current API flow:
+// start a review session, then submit a one-item comment batch under it. It
+// returns the created (or already-existing) finding.
 func createTrailReviewFinding(ctx context.Context, client *api.Client, trailID string, input api.TrailReviewCommentInput) (api.TrailReviewComment, error) {
 	findings, err := createTrailReviewFindings(ctx, client, trailID, []api.TrailReviewCommentInput{input})
 	if err != nil {
@@ -954,7 +1056,11 @@ func createTrailReviewFindings(ctx context.Context, client *api.Client, trailID 
 		worktreeRoot = ""
 	}
 	inputs = prepareTrailReviewCommentInputsForCreate(worktreeRoot, inputs)
-	review, err := startTrailReview(ctx, client, trailID)
+	key, err := trailReviewStartKey(inputs)
+	if err != nil {
+		return nil, err
+	}
+	review, err := startTrailReview(ctx, client, trailID, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1014,8 +1120,9 @@ func postTrailReviewFindingBatch(ctx context.Context, client *api.Client, trailI
 // The API rejects a lone head_sha — base_sha and head_sha must be supplied
 // together or not at all — and computing a correct base SHA client-side is out
 // of scope for a single-finding add, so neither is sent.
-func startTrailReview(ctx context.Context, client *api.Client, trailID string) (api.TrailReviewStartResponse, error) {
-	resp, err := client.Post(ctx, trailReviewStartPath(trailID), api.TrailReviewStartRequest{})
+func startTrailReview(ctx context.Context, client *api.Client, trailID, key string) (api.TrailReviewStartResponse, error) {
+	resp, err := client.Request(ctx, http.MethodPost, trailReviewStartPath(trailID),
+		http.Header{"Idempotency-Key": {key}}, strings.NewReader("{}"))
 	if err != nil {
 		return api.TrailReviewStartResponse{}, fmt.Errorf("start review: %w", err)
 	}
@@ -1046,30 +1153,18 @@ func trailReviewListCommentsPath(trailID string) string {
 }
 
 func resolveTrailReviewComment(ctx context.Context, client *api.Client, trailID, commentID string) (api.TrailReviewComment, error) {
-	opts := trailReviewListOptions{
-		Status:           trailReviewStatusAny,
-		Freshness:        trailReviewFreshnessAny,
-		IncludeDismissed: true,
-		Limit:            defaultTrailReviewLimit,
+	comments, err := fetchAllTrailReviewComments(ctx, client, trailID, trailReviewSummaryOptions())
+	if err != nil {
+		return api.TrailReviewComment{}, err
 	}
 	var matches []api.TrailReviewComment
-	for {
-		comments, hasMore, err := fetchTrailReviewComments(ctx, client, trailID, opts)
-		if err != nil {
-			return api.TrailReviewComment{}, err
+	for _, comment := range comments {
+		if comment.ID == commentID {
+			return comment, nil
 		}
-		for _, comment := range comments {
-			if comment.ID == commentID {
-				return comment, nil
-			}
-			if strings.HasPrefix(comment.ID, commentID) {
-				matches = append(matches, comment)
-			}
+		if strings.HasPrefix(comment.ID, commentID) {
+			matches = append(matches, comment)
 		}
-		if !hasMore {
-			break
-		}
-		opts.Offset += opts.Limit
 	}
 	switch len(matches) {
 	case 0:
@@ -1145,12 +1240,12 @@ func fetchTrailReviewState(ctx context.Context, client *api.Client, trailID, rev
 }
 
 func trailReviewStatePath(trailID, reviewID, cursor string) string {
-	q := url.Values{}
-	q.Set("include_dismissed", "true")
-	q.Set("stale", trailReviewFreshnessAny)
-	q.Set("limit", strconv.Itoa(defaultTrailReviewLimit))
-	if strings.TrimSpace(cursor) != "" {
-		q.Set("cursor", strings.TrimSpace(cursor))
+	q := url.Values{"per_page": {strconv.Itoa(defaultTrailReviewLimit)}}
+	if cursor == "" {
+		q.Set("include_dismissed", "true")
+		q.Set("stale", trailReviewFreshnessAny)
+	} else {
+		q.Set("cursor", cursor)
 	}
 	return "/api/v1/trails/" + url.PathEscape(trailID) + "/reviews/" + url.PathEscape(reviewID) + "?" + q.Encode()
 }
@@ -1215,21 +1310,19 @@ func combinedSafeUnifiedDiffPatch(comment api.TrailReviewComment, w io.Writer) (
 	return combined.String(), supported, nil
 }
 
+// validateUnifiedDiffPatchPaths checks every path a patch's headers name. It
+// walks headers only: diff content is not a path, and a deleted line such as
+// "-- ../legacy" serializes as "--- ../legacy", which read as a header would
+// reject a perfectly safe patch.
 func validateUnifiedDiffPatchPaths(patchText string) error {
-	scanner := bufio.NewScanner(strings.NewReader(patchText))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for scanner.Scan() {
-		line := scanner.Text()
+	return forEachPatchHeaderLine(patchText, func(line string) error {
 		for _, p := range patchHeaderPaths(line) {
 			if err := validatePatchPath(p); err != nil {
 				return err
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("scan patch: %w", err)
-	}
-	return nil
+		return nil
+	})
 }
 
 func patchHeaderPaths(line string) []string {
@@ -1261,17 +1354,25 @@ func patchHeaderPath(raw string) string {
 	return raw
 }
 
-func validatePatchPath(raw string) error {
+// cleanPatchPath normalizes a diff header path to the repo-relative,
+// slash-separated form the working tree uses: quoted paths are unquoted, the a/
+// or b/ prefix git prepends is dropped, and separators are normalized.
+func cleanPatchPath(raw string) string {
 	p := strings.TrimSpace(raw)
-	if p == "" || p == "/dev/null" {
-		return nil
-	}
 	if unquoted, err := strconv.Unquote(p); err == nil {
 		p = unquoted
 	}
 	p = strings.TrimPrefix(p, "a/")
 	p = strings.TrimPrefix(p, "b/")
-	p = strings.ReplaceAll(p, "\\", "/")
+	return strings.ReplaceAll(p, "\\", "/")
+}
+
+func validatePatchPath(raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == patchDevNull {
+		return nil
+	}
+	p = cleanPatchPath(p)
 	if strings.HasPrefix(p, "/") {
 		return fmt.Errorf("absolute path %q is not allowed", raw)
 	}
@@ -1359,40 +1460,53 @@ func resolveGitRev(ctx context.Context, ref string) (string, error) {
 	return sha, nil
 }
 
-func encodeTrailReviewJSON(w io.Writer, target trailReviewTarget, comments []api.TrailReviewComment, hasMore bool, counts trailReviewCommentCounts) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(map[string]any{
-		"trail":    target.Trail,
-		"counts":   counts,
-		"findings": comments,
-		"has_more": hasMore,
-	}); err != nil {
-		return fmt.Errorf("encode trail findings JSON: %w", err)
-	}
-	return nil
+// encodeTrailReviewJSON prints findings as JSON. agents, the change's project
+// agents as the server sent them, is included when the dashboard read them.
+func encodeTrailReviewJSON(w io.Writer, target trailReviewTarget, comments []api.TrailReviewComment, nextCursor string, counts trailReviewCommentCounts, agents json.RawMessage) error {
+	return printJSON(w, struct {
+		Agents     json.RawMessage          `json:"agents,omitempty"`
+		Counts     trailReviewCommentCounts `json:"counts"`
+		Findings   []trailReviewCommentJSON `json:"findings"`
+		HasMore    bool                     `json:"has_more"`
+		NextCursor string                   `json:"next_cursor,omitempty"`
+		Trail      trailResourceJSON        `json:"trail"`
+	}{
+		Agents:     agents,
+		Counts:     counts,
+		Findings:   toTrailReviewCommentsJSON(comments),
+		HasMore:    nextCursor != "",
+		NextCursor: nextCursor,
+		Trail:      toTrailResourceJSON(trailForDisplay(target.Trail)),
+	})
 }
 
-func printTrailReviewDashboard(w io.Writer, target trailReviewTarget, comments []api.TrailReviewComment, hasMore bool, opts trailReviewListOptions, counts trailReviewCommentCounts) {
-	trail := target.Trail
-	if trail.Number > 0 {
-		fmt.Fprintf(w, "  Trail #%d  %s\n", trail.Number, trail.Title)
-	} else {
-		fmt.Fprintf(w, "  Trail %s  %s\n", trail.ID, trail.Title)
+func printTrailReviewDashboard(w io.Writer, target trailReviewTarget, comments []api.TrailReviewComment, nextCursor string, opts trailReviewListOptions, counts trailReviewCommentCounts, agents json.RawMessage) error {
+	if s := newStatusStyles(w); s.colorEnabled {
+		return renderTrailReviewDashboardStyled(w, newTrailReviewStyles(s), trailReviewWidth(w), target, comments, nextCursor, opts, counts, agents)
 	}
-	fmt.Fprintf(w, "  Status: %s · Branch: %s · Base: %s\n", trail.Status, trail.Branch, trail.Base)
-	fmt.Fprintf(w, "  ID: %s\n\n", trail.ID)
+	trail := trailForDisplay(target.Trail)
+	clean := trailReviewCleanLine
+	if trail.Number > 0 {
+		fmt.Fprintf(w, "  Trail #%d  %s\n", trail.Number, clean(trail.Title))
+	} else {
+		fmt.Fprintf(w, "  Trail %s  %s\n", clean(trail.ID), clean(trail.Title))
+	}
+	fmt.Fprintf(w, "  Status: %s · Branch: %s · Base: %s\n", clean(trail.Status), clean(trail.Branch), clean(trail.Base))
+	fmt.Fprintf(w, "  ID: %s\n\n", clean(trail.ID))
 
 	fmt.Fprintf(w, "  Open findings: %d  high %d  medium %d  low %d\n", counts.Open, counts.OpenHigh, counts.OpenMedium, counts.OpenLow)
 	fmt.Fprintf(w, "  Resolved: %d        Dismissed: %d     Stale: %d\n", counts.Resolved, counts.Dismissed, counts.Stale)
-	if hasMore {
-		fmt.Fprintf(w, "  Showing first %d findings; rerun with --offset for more.\n", opts.Limit)
+	if nextCursor != "" {
+		fmt.Fprintf(w, "  Showing up to %d findings; next page: --cursor %q\n", opts.Limit, nextCursor)
 	}
 	fmt.Fprintln(w)
+	if err := printTrailChangeAgents(w, agents); err != nil {
+		return err
+	}
 
 	if len(comments) == 0 {
 		fmt.Fprintln(w, "No findings match the current filters.")
-		return
+		return nil
 	}
 	printTrailReviewCommentsTable(w, comments)
 
@@ -1405,16 +1519,21 @@ func printTrailReviewDashboard(w io.Writer, target trailReviewTarget, comments [
 	fmt.Fprintln(w, "  entire trail finding resolve <finding-id> -m \"fixed in <sha>\"")
 	fmt.Fprintln(w, "  entire trail finding dismiss <finding-id> -m \"not applicable\"")
 	fmt.Fprintln(w, "  entire trail watch")
+	return nil
 }
 
-func printTrailReviewComments(w io.Writer, comments []api.TrailReviewComment, hasMore bool) {
-	if len(comments) == 0 {
-		fmt.Fprintln(w, "No findings found.")
+func printTrailReviewComments(w io.Writer, comments []api.TrailReviewComment, nextCursor string) {
+	if s := newStatusStyles(w); s.colorEnabled {
+		renderTrailReviewCommentsStyled(w, newTrailReviewStyles(s), trailReviewWidth(w), comments, nextCursor)
 		return
 	}
-	printTrailReviewCommentsTable(w, comments)
-	if hasMore {
-		fmt.Fprintln(w, "More findings available; rerun with --offset for the next page.")
+	if len(comments) == 0 {
+		fmt.Fprintln(w, "No findings found.")
+	} else {
+		printTrailReviewCommentsTable(w, comments)
+	}
+	if nextCursor != "" {
+		fmt.Fprintf(w, "More findings available; next page: --cursor %q\n", nextCursor)
 	}
 }
 
@@ -1424,10 +1543,10 @@ func printTrailReviewCommentsTable(w io.Writer, comments []api.TrailReviewCommen
 	fmt.Fprintln(tw, "ID\tSEV\tSTATUS\tFRESHNESS\tLOCATION\tSUMMARY")
 	for _, comment := range comments {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			abbreviate12(comment.ID),
-			severityTableDisplay(comment.Severity),
-			comment.Status,
-			trailReviewFreshnessDisplay(comment),
+			abbreviate12(trailReviewCleanLine(comment.ID)),
+			trailReviewCleanLine(severityTableDisplay(comment.Severity)),
+			trailReviewCleanLine(comment.Status),
+			trailReviewCleanLine(trailReviewFreshnessDisplay(comment)),
 			trailReviewLocationDisplay(comment.Location),
 			trailReviewCommentSummary(comment),
 		)
@@ -1443,35 +1562,54 @@ func printIndentedBlock(w io.Writer, block, indent string) {
 }
 
 func printTrailReviewCommentCreated(w io.Writer, target trailReviewTarget, comment api.TrailReviewComment) {
-	fmt.Fprintf(w, "Created finding %s on %s\n", comment.ID, trailReviewTargetDisplay(target))
-	fmt.Fprintf(w, "Status:   %s\n", comment.Status)
-	fmt.Fprintf(w, "Severity: %s\n", severityDisplay(comment.Severity))
+	if s := newStatusStyles(w); s.colorEnabled {
+		renderTrailReviewCommentCreatedStyled(w, newTrailReviewStyles(s), trailReviewWidth(w), target, comment)
+		return
+	}
+	clean := trailReviewCleanLine
+	fmt.Fprintf(w, "Created finding %s on %s\n", clean(comment.ID), clean(trailReviewTargetDisplay(target)))
+	fmt.Fprintf(w, "Status:   %s\n", clean(comment.Status))
+	fmt.Fprintf(w, "Severity: %s\n", clean(severityDisplay(comment.Severity)))
 	fmt.Fprintf(w, "Location: %s\n", trailReviewLocationDisplay(comment.Location))
 }
 
 func printTrailReviewCommentDetail(w io.Writer, comment api.TrailReviewComment) {
-	fmt.Fprintf(w, "Finding:   %s\n", comment.ID)
-	fmt.Fprintf(w, "Status:    %s\n", comment.Status)
-	fmt.Fprintf(w, "Freshness: %s\n", trailReviewFreshnessDisplay(comment))
-	fmt.Fprintf(w, "Severity:  %s\n", severityDisplay(comment.Severity))
+	if s := newStatusStyles(w); s.colorEnabled {
+		renderTrailReviewCommentDetailStyled(w, newTrailReviewStyles(s), trailReviewWidth(w), comment)
+		return
+	}
+	clean := trailReviewCleanLine
+	fmt.Fprintf(w, "Finding:   %s\n", clean(comment.ID))
+	if title := strings.TrimSpace(clean(stringPtrValue(comment.Title))); title != "" {
+		fmt.Fprintf(w, "Title:     %s\n", title)
+	}
+	fmt.Fprintf(w, "Status:    %s\n", clean(comment.Status))
+	fmt.Fprintf(w, "Freshness: %s\n", clean(trailReviewFreshnessDisplay(comment)))
+	fmt.Fprintf(w, "Severity:  %s\n", clean(severityDisplay(comment.Severity)))
 	if comment.Confidence != nil {
 		fmt.Fprintf(w, "Confidence: %.2f\n", *comment.Confidence)
 	}
 	fmt.Fprintf(w, "Location: %s\n", trailReviewLocationDisplay(comment.Location))
-	if body := stringPtrValue(comment.Body); body != "" {
+	// As before sanitizing: a non-empty body prints, trimmed, even when it is
+	// only whitespace.
+	if body := tuiutil.SanitizeTerminalText(stringPtrValue(comment.Body)); body != "" {
 		fmt.Fprintf(w, "\n%s\n", strings.TrimSpace(body))
 	}
 	if len(comment.SuggestedChanges) > 0 {
 		fmt.Fprintln(w, "\nSuggested changes:")
 		for _, change := range comment.SuggestedChanges {
-			fmt.Fprintf(w, "- %s (%s)\n", change.ID, change.ChangeType)
-			if change.ExpectedFilePath != nil && *change.ExpectedFilePath != "" {
-				fmt.Fprintf(w, "  file: %s\n", *change.ExpectedFilePath)
+			fmt.Fprintf(w, "- %s (%s)\n", clean(change.ID), clean(change.ChangeType))
+			if path := clean(stringPtrValue(change.ExpectedFilePath)); path != "" {
+				fmt.Fprintf(w, "  file: %s\n", path)
 			}
-			if patch := stringPtrValue(change.Patch); patch != "" {
-				fmt.Fprintf(w, "  patch:\n%s\n", strings.TrimSpace(patch))
+			if patch, altered := trailReviewPatchText(change.Patch); patch != "" {
+				fmt.Fprintf(w, "  patch:\n%s\n", patch)
+				if altered {
+					note, command := trailReviewPatchAlteredNote(comment.ID)
+					fmt.Fprintf(w, "  %s\n    %s\n", note, command)
+				}
 			}
-			if instruction := stringPtrValue(change.Instruction); instruction != "" {
+			if instruction := tuiutil.SanitizeTerminalText(stringPtrValue(change.Instruction)); instruction != "" {
 				fmt.Fprintf(w, "  instruction: %s\n", instruction)
 			}
 		}
@@ -1479,6 +1617,9 @@ func printTrailReviewCommentDetail(w io.Writer, comment api.TrailReviewComment) 
 }
 
 func trailReviewTargetDisplay(target trailReviewTarget) string {
+	if target.Trail.Parent != nil {
+		return describeTrailRef(&target.Trail)
+	}
 	if target.Trail.Number > 0 {
 		return fmt.Sprintf("trail #%d (%s)", target.Trail.Number, target.Trail.Title)
 	}
@@ -1524,10 +1665,72 @@ func countTrailReviewComments(comments []api.TrailReviewComment) trailReviewComm
 	return counts
 }
 
+// trailReviewPatchText returns a suggested change's patch for display, and
+// whether display sanitizing changed any character of it. ANSI sequences,
+// control characters, and bidi controls are stripped, since they could drive
+// or spoof the terminal. Tabs, line feeds, a carriage return that ends a CRLF
+// line, and every printable or space rune (NBSP, U+3000) are kept so the
+// printed patch still applies. A lone carriage return would let one line's
+// text hide another's on screen, so it shows as a visible ^M. Only surrounding
+// blank lines are trimmed, and that does not count as a change: a leading
+// space is a context line's prefix and part of the patch.
+func trailReviewPatchText(patch *string) (string, bool) {
+	raw := stringPtrValue(patch)
+	stripped := tuiutil.StripANSI(raw)
+	altered := stripped != raw
+	runes := []rune(stripped)
+	var b strings.Builder
+	b.Grow(len(runes))
+	for i, r := range runes {
+		switch {
+		case r == '\r' && i+1 < len(runes) && runes[i+1] == '\n':
+			b.WriteRune(r)
+		case r == '\r':
+			b.WriteString("^M")
+			altered = true
+		case r == '\t' || r == '\n':
+			b.WriteRune(r)
+		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r):
+			altered = true
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.Trim(b.String(), "\r\n"), altered
+}
+
+// trailReviewPatchAlteredNote tells the reader that a displayed patch is not
+// the exact patch, then gives the command that prints the exact bytes on a
+// line of its own so it can be copied whole.
+func trailReviewPatchAlteredNote(findingID string) (note, command string) {
+	// The command is meant to be copied and run, so an ID from the server goes
+	// in only when it is a plain identifier; anything else becomes a
+	// placeholder rather than shell text.
+	id := findingID
+	if id == "" || strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+		id = "<finding-id>"
+	}
+	return "note: this patch has characters not shown here; the exact patch (also what apply uses):",
+		fmt.Sprintf("entire trail finding show %s --json", id)
+}
+
+// trailReviewCleanLine sanitizes a single-line server field (title, ID,
+// status, severity, branch, location, summary) for the finding views.
+// tuiutil.SanitizeDisplayText drops ANSI and control runes, but bidi controls
+// are format runes it keeps, and they could visually reorder the line.
+func trailReviewCleanLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, tuiutil.SanitizeDisplayText(s))
+}
+
 func trailReviewLocationDisplay(loc api.TrailReviewLocation) string {
-	file := stringPtrValue(loc.FilePath)
+	file := trailReviewCleanLine(stringPtrValue(loc.FilePath))
 	if file == "" {
-		return loc.Granularity
+		return trailReviewCleanLine(loc.Granularity)
 	}
 	if loc.StartLine == nil {
 		return file
@@ -1539,7 +1742,7 @@ func trailReviewLocationDisplay(loc api.TrailReviewLocation) string {
 }
 
 func trailReviewCommentSummary(comment api.TrailReviewComment) string {
-	body := strings.TrimSpace(stringPtrValue(comment.Body))
+	body := strings.TrimSpace(trailReviewCleanLine(stringPtrValue(comment.Body)))
 	if body == "" {
 		return "(empty finding)"
 	}

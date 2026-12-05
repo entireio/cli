@@ -11,6 +11,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/spf13/cobra"
 )
 
@@ -159,25 +160,33 @@ func loadCheckpointTokensReport(ctx context.Context, cmd *cobra.Command, checkpo
 	return buildCheckpointTokensReport(cpID, summary, metas, metadataWarnings), lookup, nil
 }
 
-func readCheckpointTokenSessionMetadata(ctx context.Context, store reviewContextSessionMetadataReader, cpID id.CheckpointID, sessionCount int) ([]*checkpoint.Metadata, int, error) {
+// readCheckpointTokenSessionMetadata returns the readable sessions' metadata
+// and counts each unreadable session as a warning. sessionCount is the length
+// of the checkpoint's sessions list, which all count as warnings when none can
+// be read.
+func readCheckpointTokenSessionMetadata(ctx context.Context, store checkpoint.SessionsMetadataReader, cpID id.CheckpointID, sessionCount int) ([]*checkpoint.Metadata, int, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, 0, ctxErr //nolint:wrapcheck // Propagating context cancellation.
 	}
-	metas := make([]*checkpoint.Metadata, 0, sessionCount)
+	if sessionCount == 0 {
+		return []*checkpoint.Metadata{}, 0, nil
+	}
+	sessions, err := store.ReadSessionsMetadata(ctx, cpID)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, 0, ctxErr //nolint:wrapcheck // Propagating context cancellation.
+	}
+	if err != nil {
+		// As when each session fails on its own: every one is a warning.
+		return []*checkpoint.Metadata{}, sessionCount, nil //nolint:nilerr // reported as warnings, not a failure
+	}
+	metas := make([]*checkpoint.Metadata, 0, len(sessions))
 	var warnings int
-	for i := range sessionCount {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, warnings, ctxErr //nolint:wrapcheck // Propagating context cancellation.
-		}
-		meta, err := store.ReadSessionMetadata(ctx, cpID, i)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, warnings, ctxErr //nolint:wrapcheck // Propagating context cancellation.
-			}
+	for _, session := range sessions {
+		if session.Err != nil {
 			warnings++
 			continue
 		}
-		metas = append(metas, meta)
+		metas = append(metas, session.Metadata)
 	}
 	return metas, warnings, nil
 }
@@ -218,20 +227,20 @@ func buildCheckpointTokensReport(cpID id.CheckpointID, summary *checkpoint.Check
 		report.Tokens = tokens
 		if tokens.SubagentTotal > 0 {
 			report.Contributors = append(report.Contributors, sessionTokensContributor{
-				Kind:       "subagents",
+				Kind:       tokensKindSubagents,
 				Label:      "Subagents",
 				Tokens:     tokens.SubagentTotal,
-				Confidence: "reported",
-				Signals:    []string{"subagent_tokens"},
+				Confidence: tokensConfidenceReported,
+				Signals:    []string{tokensSignalSubagentTokens},
 			})
 		}
 	} else {
 		report.Limitations = append(report.Limitations, "No token usage recorded for this checkpoint.")
 		report.Recommendations = append(report.Recommendations, sessionTokensRecommendation{
 			ID:       "no-token-data",
-			Severity: "low",
+			Severity: tokensSeverityLow,
 			Message:  "Token usage is unavailable for this checkpoint; the agent may not expose token data yet, or this checkpoint predates token tracking.",
-			Signals:  []string{"missing_token_usage"},
+			Signals:  []string{tokensSignalMissingUsage},
 		})
 	}
 	if metadataWarnings > 0 {
@@ -251,11 +260,11 @@ func buildCheckpointTokensReport(cpID id.CheckpointID, summary *checkpoint.Check
 			if contextInfo := buildSessionTokensContext(metrics.ContextTokens, metrics.ContextWindowSize); contextInfo != nil {
 				report.Context = contextInfo
 				report.Contributors = append(report.Contributors, sessionTokensContributor{
-					Kind:       "context_pressure",
+					Kind:       tokensKindContextPressure,
 					Label:      "Context pressure",
 					Percent:    contextInfo.Percent,
-					Confidence: "reported",
-					Signals:    []string{"context_tokens"},
+					Confidence: tokensConfidenceReported,
+					Signals:    []string{tokensSignalContextTokens},
 				})
 			}
 		}
@@ -275,7 +284,7 @@ func buildCheckpointTokensReport(cpID id.CheckpointID, summary *checkpoint.Check
 		report.Contributors = append(report.Contributors, sessionTokensContributor{
 			Kind:       "skills",
 			Label:      "Skills/slash commands: " + strings.Join(labels, ", "),
-			Confidence: "reported",
+			Confidence: tokensConfidenceReported,
 			Signals:    []string{"skill_events"},
 		})
 	}
@@ -554,24 +563,24 @@ func writeCheckpointTokensText(w io.Writer, report checkpointTokensReport) {
 	case report.SessionCount > 1:
 		fmt.Fprintf(w, "Sessions:   %d\n", report.SessionCount)
 		if len(report.Agents) > 0 {
-			fmt.Fprintf(w, "Agents:     %s\n", strings.Join(report.Agents, ", "))
+			fmt.Fprintf(w, "Agents:     %s\n", tuiutil.SanitizeDisplayLine(strings.Join(report.Agents, ", ")))
 		}
 		if len(report.Models) > 0 {
-			fmt.Fprintf(w, "Models:     %s\n", strings.Join(report.Models, ", "))
+			fmt.Fprintf(w, "Models:     %s\n", tuiutil.SanitizeDisplayLine(strings.Join(report.Models, ", ")))
 		}
 	case report.SessionID != "":
-		fmt.Fprintf(w, "Session:    %s\n", report.SessionID)
+		fmt.Fprintf(w, "Session:    %s\n", tuiutil.SanitizeDisplayLine(report.SessionID))
 		if report.Agent != "" {
-			fmt.Fprintf(w, "Agent:      %s\n", report.Agent)
+			fmt.Fprintf(w, "Agent:      %s\n", tuiutil.SanitizeDisplayLine(report.Agent))
 		}
 		if report.Model != "" {
-			fmt.Fprintf(w, "Model:      %s\n", report.Model)
+			fmt.Fprintf(w, "Model:      %s\n", tuiutil.SanitizeDisplayLine(report.Model))
 		}
 	case report.Agent != "":
-		fmt.Fprintf(w, "Agent:      %s\n", report.Agent)
+		fmt.Fprintf(w, "Agent:      %s\n", tuiutil.SanitizeDisplayLine(report.Agent))
 	}
 	if report.Branch != "" {
-		fmt.Fprintf(w, "Branch:     %s\n", report.Branch)
+		fmt.Fprintf(w, "Branch:     %s\n", tuiutil.SanitizeDisplayLine(report.Branch))
 	}
 
 	writeTokenUsageSection(w, report.Tokens)

@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 
 	"github.com/spf13/cobra"
 )
 
 // SSE control events for the trail-wide event stream. Domain events
-// (for example "session.started" or "comment.created") are emitted as their
-// code_review_events.event_type values.
+// use public event names such as "review.started" or "comment.created".
 const (
 	sseEventReady     = "ready"
 	sseEventReconnect = "reconnect"
@@ -36,30 +36,39 @@ const (
 	reconnectBackoffCap     = 30 * time.Second
 )
 
-func newTrailWatchCmd() *cobra.Command {
+func newTrailWatchCmd(mode *trailMode) *cobra.Command {
 	var (
 		jsonOutput bool
 		showPings  bool
 		once       bool
+		follow     bool
 		branch     string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "watch [<trail>]",
-		Short: "Tail a trail's events live",
-		Long: `Subscribe to the trail-wide SSE stream and print events as they arrive.
+		Short: mode.help("Tail a trail's events live", "Tail events for a trail's selected repository branch"),
+		Long: mode.help(`Subscribe to the trail-wide SSE stream and print events as they arrive.
 Reconnects automatically when the server caps the connection (~50s) and on
-transient network errors.
+transient network errors. Stops once the Change has merged or closed, after
+printing its history; pass --follow to keep watching.
 
 <trail> may be a number, id, or branch name. If omitted, the trail for the
-current branch is used.
+current branch is used.`, `Subscribe to the selected repository/branch's SSE stream and print events as they arrive.
+Reconnects automatically when the server caps the connection (~50s) and on
+transient network errors. Stops once the Change has merged or closed, after
+printing its history; pass --follow to keep watching.
+
+<trail> is a project trail number, ID, or <repo>/<number>. If omitted, the current branch's
+parent is used. --repo and --branch select the working context; this does not
+aggregate streams from every repository.`) + `
 
 This command resolves the trail's id internally and streams
-GET /api/v1/trails/<id>/events with Accept: text/event-stream.
+GET /api/v1/repos/<repo_id>/changes/<number>/events with Accept: text/event-stream.
 
 Events emitted by the server:
-  ready              initial frame, includes trail and cursor
-  <event_type>       trail domain event (reviews, findings, runners, monitors, ...)
+  ready              initial frame, includes trail, cursor and latest event id
+  <event_type>       trail domain event (reviews, findings, agent runs, monitors, ...)
   reconnect          server cap reached; re-establishing
   forbidden          access was revoked; stream ends
   error              server-side error; treated as reconnect`,
@@ -71,40 +80,101 @@ Events emitted by the server:
 			}
 			// Delegates to the shared trail-review resolver so number/id/branch
 			// selectors and insecure-HTTP handling stay in one place.
-			return runTrailReviewWatch(cmd, selector, jsonOutput, showPings, once)
+			return runTrailReviewWatch(cmd, mode, selector, trailWatchOptions{JSON: jsonOutput, ShowPings: showPings, Once: once, Follow: follow})
 		},
 	}
 
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print each event as a single JSON line")
 	cmd.Flags().BoolVar(&showPings, "show-pings", false, "Print SSE keepalive pings (otherwise suppressed)")
 	cmd.Flags().BoolVar(&once, "once", false, "Open one SSE connection then exit instead of reconnecting")
-	cmd.Flags().StringVar(&branch, "branch", "", "Watch the trail for this branch instead of the current branch; cannot be combined with a trail selector")
+	cmd.Flags().BoolVar(&follow, "follow", false, "Keep watching after the Change merges or closes")
+	cmd.Flags().StringVar(&branch, "branch", "", mode.help(
+		"Watch the trail for this branch instead of the current branch; cannot be combined with a trail selector",
+		"Select a repository branch within the trail"))
 
 	return cmd
 }
 
-func runTrailReviewWatch(cmd *cobra.Command, selector string, jsonOutput, showPings, once bool) error {
-	client, target, err := authenticatedTrailReviewTarget(cmd, selector)
+// trailWatchOptions are the watch command's output and lifetime flags.
+type trailWatchOptions struct {
+	JSON      bool
+	ShowPings bool
+	Once      bool
+	// Follow keeps watching after the Change merges or closes.
+	Follow bool
+}
+
+func runTrailReviewWatch(cmd *cobra.Command, mode *trailMode, selector string, opts trailWatchOptions) error {
+	client, target, err := mode.reviewTarget(cmd, selector, false)
 	if err != nil {
 		return err
 	}
-	description := trailWatchDescription(target.Host, target.Owner, target.Repo, target.Trail.Number, target.Trail.ID)
-	return runTrailWatchResolved(cmd, client, target.Trail.ID, description, jsonOutput, showPings, once)
+	return runTrailWatchResolved(cmd, client, trailWatchSubjectFor(target), opts)
 }
 
-func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, description string, jsonOutput, showPings, once bool) error {
+// trailWatchSubject is what watch streams and how it names it.
+type trailWatchSubject struct {
+	TrailID     string
+	Description string
+	// StopLabel names the Change in the stop line, e.g. "cli/1909".
+	StopLabel string
+	// KnownStatus is merged or closed if the Change finished before watch started.
+	KnownStatus trail.Status
+}
+
+func trailWatchSubjectFor(target trailReviewTarget) trailWatchSubject {
+	description := trailWatchTargetDescription(target)
+	stopLabel := description
+	if target.Trail.Parent != nil && target.Trail.Number > 0 {
+		stopLabel = fmt.Sprintf("%s/%d", target.Repo, target.Trail.Number)
+	}
+	return trailWatchSubject{
+		TrailID:     target.Trail.ID,
+		Description: description,
+		StopLabel:   stopLabel,
+		KnownStatus: finishedChangeStatus(target.Trail),
+	}
+}
+
+func finishedChangeStatus(work api.TrailResource) trail.Status {
+	switch status := trail.Status(work.Status); {
+	case work.MergedAt != nil || status == trail.StatusMerged:
+		return trail.StatusMerged
+	case status == trail.StatusClosed:
+		return trail.StatusClosed
+	default:
+		return ""
+	}
+}
+
+// trailWatchTargetDescription labels the stream: the trail, plus the branch
+// for a project change (a merged change keeps its name in original_branch).
+func trailWatchTargetDescription(target trailReviewTarget) string {
+	display := trailForDisplay(target.Trail)
+	description := trailWatchDescription(target.Host, target.Owner, target.Repo, display.Number, display.ID)
+	if target.Trail.Parent != nil {
+		description += " / " + changeBranchName(target.Trail)
+	}
+	return description
+}
+
+func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, subject trailWatchSubject, opts trailWatchOptions) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	errW := cmd.ErrOrStderr()
-	streamPath := reviewEventsPath(trailID)
+	streamPath := reviewEventsPath(subject.TrailID)
 
-	fmt.Fprintf(errW, "Watching %s — Ctrl+C to stop\n", description)
+	fmt.Fprintf(errW, "Watching %s — Ctrl+C to stop\n", subject.Description)
 
 	backoff := reconnectBackoffInitial
 	lastEventID := ""
+	var status *changeStatusTracker
+	if !opts.Follow {
+		status = &changeStatusTracker{status: subject.KnownStatus}
+	}
 
 	for {
-		closeReason, lastSeenID, err := streamOnce(ctx, client, streamPath, lastEventID, jsonOutput, showPings, w, errW)
+		closeReason, lastSeenID, err := streamOnce(ctx, client, streamPath, lastEventID, opts.JSON, opts.ShowPings, w, errW, status)
 		if lastSeenID != "" {
 			lastEventID = lastSeenID
 		}
@@ -114,7 +184,12 @@ func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, desc
 			return nil //nolint:nilerr // ctx.Err() is the expected cancellation path; surface as clean exit
 		}
 
-		if once {
+		if closeReason == streamCloseFinished {
+			fmt.Fprintf(errW, "● %s %s, watch stopped. Pass --follow to keep watching.\n", subject.StopLabel, status.finishedPhrase())
+			return nil
+		}
+
+		if opts.Once {
 			switch closeReason {
 			case streamCloseTerminal:
 				return err
@@ -127,7 +202,7 @@ func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, desc
 				return NewSilentError(err)
 			case streamCloseTransport:
 				return err
-			case streamCloseReconnect, streamCloseDone:
+			case streamCloseReconnect, streamCloseDone, streamCloseFinished:
 				return nil
 			}
 		}
@@ -135,7 +210,7 @@ func runTrailWatchResolved(cmd *cobra.Command, client *api.Client, trailID, desc
 		switch closeReason {
 		case streamCloseTerminal:
 			return err
-		case streamCloseDone:
+		case streamCloseDone, streamCloseFinished:
 			return nil
 		case streamCloseForbidden:
 			return NewSilentError(errors.New("stream access revoked"))
@@ -186,6 +261,7 @@ const (
 	streamCloseError                              // server `event: error`
 	streamCloseDone                               // context cancellation
 	streamCloseTerminal                           // non-recoverable HTTP status (401/403/404/410)
+	streamCloseFinished                           // the watched Change merged or closed
 )
 
 // terminalHTTPStatuses are HTTP response codes for which retrying the SSE
@@ -210,7 +286,9 @@ func isTerminalHTTPError(err error) bool {
 
 // streamOnce opens a single SSE connection, prints events until it closes for
 // any reason, and returns the close reason plus the last `id:` observed (so
-// the caller can pass it as `Last-Event-ID` on reconnect).
+// the caller can pass it as `Last-Event-ID` on reconnect). It also closes with
+// streamCloseFinished once status reports the Change merged or closed; a nil
+// status never stops.
 //
 //nolint:cyclop,gocognit // SSE framing parser is naturally branchy; splitting hurts readability
 func streamOnce(
@@ -220,6 +298,7 @@ func streamOnce(
 	lastEventID string,
 	jsonOutput, showPings bool,
 	w, errW io.Writer,
+	status *changeStatusTracker,
 ) (streamCloseReason, string, error) {
 	headers := http.Header{}
 	headers.Set("Accept", "text/event-stream")
@@ -271,16 +350,7 @@ func streamOnce(
 		if eventID != "" {
 			lastSeenID = eventID
 		}
-
-		switch eventName {
-		case sseEventReconnect:
-			return streamCloseReconnect, true
-		case sseEventForbidden:
-			return streamCloseForbidden, true
-		case sseEventError:
-			return streamCloseError, true
-		}
-		return streamCloseTransport, false
+		return frameCloseReason(eventName, data, eventID, status)
 	}
 
 	for scanner.Scan() {
@@ -302,15 +372,7 @@ func streamOnce(
 			continue
 		}
 
-		field, value, ok := strings.Cut(line, ":")
-		if !ok {
-			// Field-only line (no colon) — per spec the value is empty.
-			field = line
-			value = ""
-		}
-		// Per SSE spec: a single leading space after the colon is ignored.
-		value = strings.TrimPrefix(value, " ")
-
+		field, value := parseSSEField(line)
 		switch field {
 		case "event":
 			eventName = value
@@ -331,6 +393,34 @@ func streamOnce(
 		return streamCloseTransport, lastSeenID, fmt.Errorf("read SSE stream: %w", err)
 	}
 	return streamCloseTransport, lastSeenID, nil
+}
+
+// frameCloseReason reports whether a dispatched frame ends the connection: a
+// server control event, or the watched Change merging or closing.
+func frameCloseReason(eventName, data, eventID string, status *changeStatusTracker) (streamCloseReason, bool) {
+	switch eventName {
+	case sseEventReconnect:
+		return streamCloseReconnect, true
+	case sseEventForbidden:
+		return streamCloseForbidden, true
+	case sseEventError:
+		return streamCloseError, true
+	}
+	if status.observe(eventName, data, eventID) {
+		return streamCloseFinished, true
+	}
+	return streamCloseTransport, false
+}
+
+// parseSSEField splits an SSE line into its field and value.
+func parseSSEField(line string) (string, string) {
+	field, value, ok := strings.Cut(line, ":")
+	if !ok {
+		// Field-only line (no colon) — per spec the value is empty.
+		return line, ""
+	}
+	// Per SSE spec: a single leading space after the colon is ignored.
+	return field, strings.TrimPrefix(value, " ")
 }
 
 // printSSEEvent renders a single SSE event in either human-readable or
@@ -385,13 +475,13 @@ func printSSEEvent(w, errW io.Writer, eventName, data string, jsonOutput bool) {
 
 type reviewReadyPayload struct {
 	TrailID string `json:"trail_id"`
-	Cursor  int    `json:"cursor"`
+	Cursor  int64  `json:"cursor"`
 }
 
 type reviewStreamEvent struct {
 	ID              any            `json:"id"`
 	TrailID         string         `json:"trail_id"`
-	ReviewSessionID *string        `json:"review_session_id"`
+	ReviewSessionID *string        `json:"review_id"`
 	ActorID         string         `json:"actor_id"`
 	EventType       string         `json:"event_type"`
 	TargetType      string         `json:"target_type"`
@@ -461,7 +551,7 @@ func printReviewStreamEvent(w io.Writer, ev reviewStreamEvent) {
 		fmt.Fprintf(w, "%scode version %s created (head %s)\n", prefix, ev.TargetID, payloadString(ev.Payload, "head_sha"))
 	case "code_version.base_sha_set":
 		fmt.Fprintf(w, "%scode version %s base set to %s\n", prefix, ev.TargetID, payloadString(ev.Payload, "base_sha"))
-	case "session.started":
+	case "review.started":
 		fmt.Fprintf(w, "%ssession started by %s (code version %s)\n", prefix, actor, payloadString(ev.Payload, "code_version_id"))
 	case "session.ended":
 		reason := payloadString(ev.Payload, "reason")
@@ -485,6 +575,8 @@ func printReviewStreamEvent(w io.Writer, ev reviewStreamEvent) {
 		fmt.Fprintf(w, "%sfinding %s status %s → %s\n", prefix, ev.TargetID, payloadString(ev.Payload, "from"), payloadString(ev.Payload, "to"))
 	case "comment.updated":
 		fmt.Fprintf(w, "%sfinding %s updated by %s\n", prefix, ev.TargetID, actor)
+	case changeStatusChangedEvent:
+		fmt.Fprintf(w, "%s%s\n", prefix, changeStatusLine(ev))
 	case "comment.stale_checked":
 		fmt.Fprintf(w, "%sfinding %s marked %s (%s)\n", prefix, ev.TargetID, payloadString(ev.Payload, "outcome"), payloadString(ev.Payload, "reason"))
 	case "suggested_change.created":
@@ -493,12 +585,12 @@ func printReviewStreamEvent(w io.Writer, ev reviewStreamEvent) {
 		fmt.Fprintf(w, "%ssuggested change %s updated by %s\n", prefix, ev.TargetID, actor)
 	case "suggested_change.check_result", "suggested_change.apply_result":
 		fmt.Fprintf(w, "%s%s for %s: %s\n", prefix, ev.EventType, payloadString(ev.Payload, "suggested_change_id"), payloadString(ev.Payload, "status"))
-	case "thread.created":
-		fmt.Fprintf(w, "%sthread %s created for finding %s\n", prefix, ev.TargetID, payloadString(ev.Payload, "review_comment_id"))
-	case "thread.message_added":
-		fmt.Fprintf(w, "%sthread message %s added by %s\n", prefix, ev.TargetID, actor)
-	case "thread.message_edited":
-		fmt.Fprintf(w, "%sthread message %s edited by %s\n", prefix, ev.TargetID, actor)
+	case "discussion.created":
+		fmt.Fprintf(w, "%sdiscussion %s created for finding %s\n", prefix, ev.TargetID, payloadString(ev.Payload, "review_comment_id"))
+	case "discussion.message_added":
+		fmt.Fprintf(w, "%sdiscussion message %s added by %s\n", prefix, ev.TargetID, actor)
+	case "discussion.message_edited":
+		fmt.Fprintf(w, "%sdiscussion message %s edited by %s\n", prefix, ev.TargetID, actor)
 	case "comment.linked":
 		fmt.Fprintf(w, "%sfinding link created: %s → %s\n", prefix, payloadString(ev.Payload, "source_comment_id"), payloadString(ev.Payload, "target_comment_id"))
 	case "comment.unlinked":
