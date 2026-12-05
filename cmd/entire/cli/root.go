@@ -141,34 +141,7 @@ func NewRootCmd() *cobra.Command {
 			ensureLogger(cmd)
 			return nil
 		},
-		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
-			for c := cmd; c != nil; c = c.Parent() {
-				if c.Hidden {
-					return
-				}
-			}
-
-			// Load settings once for telemetry and version check
-			var telemetryEnabled *bool
-			settings, err := LoadEntireSettings(cmd.Context())
-			if err == nil {
-				telemetryEnabled = settings.Telemetry
-			}
-
-			if telemetryEnabled != nil && *telemetryEnabled {
-				installedAgents := GetAgentsWithHooksInstalled(cmd.Context())
-				agentStr := JoinAgentNames(installedAgents)
-				telemetry.TrackCommandDetached(cmd, agentStr, settings.Enabled, versioninfo.Version)
-			}
-
-			// Version check and notification (synchronous with 2s timeout)
-			// Runs AFTER command completes to avoid interfering with interactive modes.
-			// Stderr, never stdout: this hook also fires after --json commands whose
-			// stdout is piped into jq or captured by scripts — a notice on stdout
-			// corrupts that output while staying invisible in the caller's logs.
-			versioncheck.CheckAndNotify(cmd.Context(), cmd.ErrOrStderr(), versioninfo.Version)
-		},
+		PersistentPostRun: rootPostRun,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			// If we're in a git repo but Entire isn't set up yet, start the setup flow
@@ -219,6 +192,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLoginCmd(), groupAccount)))
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLogoutCmd(), groupAccount)))
 	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newVersionCmd())))
+	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newChangelogCmd())))
 	cmd.AddCommand(inGroup(newDispatchCmd(), groupSessions))
 	cmd.AddCommand(inGroup(newActivityCmd(), groupSessions))
 	cmd.AddCommand(inGroup(newRecapCmd(), groupSessions))
@@ -318,4 +292,34 @@ func newSweepSessionsCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// rootPostRun performs optional telemetry and update checks.
+func rootPostRun(cmd *cobra.Command, _ []string) {
+	// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Hidden {
+			return
+		}
+	}
+
+	// Load settings once for telemetry and version check
+	var telemetryEnabled *bool
+	settings, err := LoadEntireSettings(cmd.Context())
+	if err == nil {
+		telemetryEnabled = settings.Telemetry
+	}
+
+	if telemetryEnabled != nil && *telemetryEnabled {
+		installedAgents := GetAgentsWithHooksInstalled(cmd.Context())
+		agentStr := JoinAgentNames(installedAgents)
+		telemetry.TrackCommandDetached(cmd, agentStr, settings.Enabled, versioninfo.Version)
+	}
+
+	// Version check and notification (synchronous with 2s timeout)
+	// Runs AFTER command completes to avoid interfering with interactive modes.
+	// Stderr, never stdout: this hook also fires after --json commands whose
+	// stdout is piped into jq or captured by scripts — a notice on stdout
+	// corrupts that output while staying invisible in the caller's logs.
+	versioncheck.CheckAndNotify(cmd.Context(), cmd.ErrOrStderr(), versioninfo.Version)
 }

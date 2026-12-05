@@ -158,12 +158,14 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail attachment remove": {agentHelpAudienceTaskDriven, false},
 
 	// ---- Unlisted: real commands, just not the default view. ---------------
-	"activity": {agentHelpAudienceReadOnly, false},
-	"blame":    {agentHelpAudienceReadOnly, false},
-	"labs":     {agentHelpAudienceReadOnly, false},
-	"recap":    {agentHelpAudienceReadOnly, false},
-	"version":  {agentHelpAudienceReadOnly, false},
-	"tokens":   {agentHelpAudienceReadOnly, false},
+	"changelog":        {agentHelpAudienceReadOnly, false},
+	"changelog search": {agentHelpAudienceReadOnly, false},
+	"activity":         {agentHelpAudienceReadOnly, false},
+	"blame":            {agentHelpAudienceReadOnly, false},
+	"labs":             {agentHelpAudienceReadOnly, false},
+	"recap":            {agentHelpAudienceReadOnly, false},
+	"version":          {agentHelpAudienceReadOnly, false},
+	"tokens":           {agentHelpAudienceReadOnly, false},
 	// tokens is read-only, which is a claim about its children too — classified
 	// rather than assumed, so a future mutating child cannot inherit the claim.
 	"tokens profile": {agentHelpAudienceReadOnly, false},
