@@ -86,7 +86,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 		return err //nolint:wrapcheck // already contextual; a bare %w only changes the concrete type
 	}
 
-	if !projectExists && !localExists && !userTierConfiguresWorktree(ctx) {
+	if !projectExists && !settings.IsSetUpAny(ctx) {
 		fmt.Fprintln(w, "○ not set up (run `entire enable` to get started)")
 		if strategy.AnyGitHookInstalled(ctx) {
 			fmt.Fprintln(w, "  "+leftoverGitHooksHint)
@@ -123,16 +123,6 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 // enabledByGlobal is status --json's enabled_by for a repository on only
 // through global enable.
 const enabledByGlobal = "global"
-
-// userTierConfiguresWorktree reports whether the user settings file configures
-// this repository. Both .entire files live in the WORKTREE, so a repository
-// configured through the user settings file has neither in a freshly added
-// worktree, and answering from them alone reports "not set up" for a
-// repository whose hooks are installed and running.
-func userTierConfiguresWorktree(ctx context.Context) bool {
-	root, err := paths.WorktreeRoot(ctx)
-	return err == nil && settings.UserTierConfiguresRepo(ctx, root)
-}
 
 // writeUserSettingsRejections names each part of the user settings file that
 // was dropped. Nothing else says so, and the user can see the setting in their
@@ -1401,13 +1391,13 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		return writeJSON(statusJSON{Error: "not a git repository"})
 	}
 
-	projectExists, localExists, presenceErr := settings.FilesPresent(ctx)
+	projectExists, _, presenceErr := settings.FilesPresent(ctx)
 	if presenceErr != nil {
 		return writeJSON(statusJSON{Error: presenceErr.Error()})
 	}
 
 	userSettingsErr := userSettingsErrorText(ctx)
-	if !projectExists && !localExists && !userTierConfiguresWorktree(ctx) {
+	if !projectExists && !settings.IsSetUpAny(ctx) {
 		return writeJSON(statusJSON{Error: "not set up", UserSettingsError: userSettingsErr})
 	}
 
