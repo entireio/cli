@@ -119,7 +119,7 @@ func NewRootCmd() *cobra.Command {
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if isShellCompletion(cmd) || isChangelogCommand(cmd) {
+			if isShellCompletion(cmd) {
 				return nil
 			}
 			if err := checkConfigBeforeRun(cmd); err != nil {
@@ -294,12 +294,8 @@ func newSweepSessionsCmd() *cobra.Command {
 	}
 }
 
-// rootPostRun performs optional repository-dependent telemetry and update checks.
+// rootPostRun performs optional telemetry and update checks.
 func rootPostRun(cmd *cobra.Command, _ []string) {
-	// Public product updates do not depend on repository or account state.
-	if isChangelogCommand(cmd) {
-		return
-	}
 	// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
 	for c := cmd; c != nil; c = c.Parent() {
 		if c.Hidden {

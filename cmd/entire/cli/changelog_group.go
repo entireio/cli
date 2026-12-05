@@ -63,22 +63,7 @@ func newChangelogCmdWithClient(client *changelog.Client) *cobra.Command {
 	cmd.PersistentFlags().IntVar(&limit, "limit", 5, "Maximum number of entries (positive integer)")
 	cmd.PersistentFlags().BoolVar(&onlyCLI, "only-cli", false, "Show only CLI releases")
 	cmd.PersistentFlags().BoolVar(&asJSON, "json", false, "Output full entries as a JSON array")
-	cmd.AddCommand(&cobra.Command{
-		Use:     "search <query>",
-		Short:   "Search the complete product changelog",
-		Long:    "Find a case-insensitive literal phrase in titles, descriptions, or full Markdown bodies.\nResults are newest first. Search covers product posts and CLI releases. A no-match search may fetch every published changelog post.",
-		Example: "  entire changelog search subagent\n  entire changelog search \"git network\" --limit 10 --json",
-		Args: func(cmd *cobra.Command, args []string) error {
-			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
-				return fmt.Errorf("changelog search: %w", err)
-			}
-			if strings.TrimSpace(args[0]) == "" {
-				return errors.New("search query must not be blank")
-			}
-			return nil
-		},
-		RunE: run,
-	})
+	cmd.AddCommand(newChangelogSearchCmd(run))
 	return cmd
 }
 
@@ -113,13 +98,4 @@ func writeChangelog(w io.Writer, entries []changelog.Entry, asJSON bool) error {
 		return fmt.Errorf("write changelog: %w", err)
 	}
 	return nil
-}
-
-func isChangelogCommand(cmd *cobra.Command) bool {
-	for c := cmd; c != nil; c = c.Parent() {
-		if c.Name() == "changelog" && c.Parent() != nil && c.Parent().Parent() == nil {
-			return true
-		}
-	}
-	return false
 }

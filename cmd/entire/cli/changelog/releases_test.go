@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -129,4 +130,13 @@ func TestSortMergedEntriesSameDate(t *testing.T) {
 		{Slug: "product", Date: "2026-09-02"},
 		{Slug: "older", Date: "2026-09-01"},
 	}, entries)
+}
+
+func TestParseRepositoryChangelog(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("../../../../CHANGELOG.md")
+	require.NoError(t, err)
+	entries, err := parseReleases(source, cliChangelogURL)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
 }
