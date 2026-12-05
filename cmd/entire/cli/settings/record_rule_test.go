@@ -150,6 +150,33 @@ func TestOrgRule_MatchesAnyRemote(t *testing.T) {
 	assert.Empty(t, s.NotRecordedReason())
 }
 
+// The reverse fork shape: origin in the org, upstream the developer's own.
+// Either remote in the org admits the repository.
+func TestOrgRule_OriginInOrgWithPersonalUpstream(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "add", "upstream", "https://github.com/me/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "origin is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
+// `entire disable` in a fork the org rule admitted through upstream turns
+// that clone off: the origin key it writes beats the org rule.
+func TestOrgRule_DisableInForkAdmittedThroughUpstream(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	testutil.RunGit(t, root, "remote", "add", "upstream", "git@github.com:acme/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	require.True(t, loadAt(t, root).Enabled)
+
+	keys, err := SetRepoEnabled(t.Context(), root, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gh/me/widgets"}, keys)
+	ClearOriginKeyCache()
+	assert.False(t, loadAt(t, root).Enabled, "disable turns the fork clone off")
+}
+
 // ParseRecordOrgs is the one check for --org, the prompt and the file.
 func TestParseRecordOrgs(t *testing.T) {
 	t.Parallel()
