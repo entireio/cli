@@ -82,21 +82,40 @@ func (c *ClaudeCodeAgent) InstallHooks(ctx context.Context, force bool) (int, er
 	if err != nil {
 		return 0, err
 	}
+	return installHooksIn(cfg, force, projectHookCommandPrefix, true)
+}
 
+// claudeSettingsFile is the read/write surface installHooksIn needs, so the
+// same merge serves the project file and the user-level one.
+type claudeSettingsFile interface {
+	Read() ([]byte, error)
+	Write(data []byte, perm os.FileMode) error
+	Path() string
+}
+
+// installHooksIn merges Entire's hooks into cfg. prefix starts every hook
+// command: projectHookCommandPrefix for a project file, the --scope'd user
+// prefix for the user-level one. scrubDenyRule drops the retired metadata deny
+// rule, which only a project install ever wrote; the user-level file leaves
+// permissions alone, since a rule there is the user's own.
+func installHooksIn(cfg claudeSettingsFile, force bool, prefix string, scrubDenyRule bool) (int, error) {
 	rawSettings, rawHooks, rawPermissions, err := loadRawClaudeSettingsForInstall(cfg)
 	if err != nil {
 		return 0, err
 	}
 
-	count, staleDropped, timeoutsSet := installHookEntries(rawHooks, force)
+	count, staleDropped, timeoutsSet := installHookEntries(rawHooks, force, prefix)
 
 	// Unconditional, like the stale-hook migration in installHookEntries: a
 	// plain `entire enable` must drop the retired metadata deny rule, not just
 	// --force. See agent.MetadataDenyRule for why it is retired. Removing it is
 	// the whole reason a normal enable still touches permissions.
-	permissionsChanged, err := agent.RemoveMetadataDenyRule(rawPermissions)
-	if err != nil {
-		return 0, fmt.Errorf("failed to update permissions in %s: %w", cfg.Path(), err)
+	permissionsChanged := false
+	if scrubDenyRule {
+		permissionsChanged, err = agent.RemoveMetadataDenyRule(rawPermissions)
+		if err != nil {
+			return 0, fmt.Errorf("failed to update permissions in %s: %w", cfg.Path(), err)
+		}
 	}
 
 	// staleDropped and timeoutsSet force a write even when nothing was added: a
@@ -127,7 +146,7 @@ func (c *ClaudeCodeAgent) HasStaleManagedHooks(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	_, staleDropped, timeoutsSet := installHookEntries(rawHooks, false)
+	_, staleDropped, timeoutsSet := installHookEntries(rawHooks, false, projectHookCommandPrefix)
 	return staleDropped || timeoutsSet
 }
 
@@ -164,7 +183,7 @@ func resolveInstallRepoRoot(ctx context.Context) (string, error) {
 // its top-level fields as raw JSON maps, ready for InstallHooks to mutate.
 // rawHooks and rawPermissions are always non-nil (empty maps when absent) so
 // callers never need a nil check before indexing them.
-func loadRawClaudeSettingsForInstall(cfg *agent.HookConfigFile) (rawSettings, rawHooks, rawPermissions map[string]json.RawMessage, err error) {
+func loadRawClaudeSettingsForInstall(cfg claudeSettingsFile) (rawSettings, rawHooks, rawPermissions map[string]json.RawMessage, err error) {
 	existingData, readErr := cfg.Read()
 	if readErr == nil {
 		if err := json.Unmarshal(existingData, &rawSettings); err != nil {
@@ -220,6 +239,10 @@ const (
 	checkpointHookTimeoutSec = 120
 )
 
+// projectHookCommandPrefix starts every hook command in a project's
+// .claude/settings.json. The user-level file uses userHookCommandPrefix.
+const projectHookCommandPrefix = "entire hooks claude-code "
+
 type entireSimpleHook struct {
 	hookType string
 	matcher  string
@@ -228,37 +251,38 @@ type entireSimpleHook struct {
 }
 
 // entireSimpleHooks lists the hooks Entire registers alone in their hook
-// type, each under one matcher (empty for all but SubagentStart).
-func entireSimpleHooks() []entireSimpleHook {
+// type, each under one matcher (empty for all but SubagentStart). prefix
+// starts each command (see installHooksIn).
+func entireSimpleHooks(prefix string) []entireSimpleHook {
 	return []entireSimpleHook{
-		{"SessionStart", "", agent.WrapProductionJSONWarningHookCommand("entire hooks claude-code session-start", agent.WarningFormatMultiLine), sessionStartHookTimeoutSec},
+		{"SessionStart", "", agent.WrapProductionJSONWarningHookCommand(prefix+HookNameSessionStart, agent.WarningFormatMultiLine), sessionStartHookTimeoutSec},
 		// No timeout: Claude Code gives SessionEnd a short exit grace by default,
 		// and an explicit timeout would make it wait longer on exit.
-		{"SessionEnd", "", agent.WrapProductionSilentHookCommand("entire hooks claude-code session-end"), 0},
-		{"Stop", "", agent.WrapProductionSilentHookCommand("entire hooks claude-code stop"), checkpointHookTimeoutSec},
-		{"StopFailure", "", agent.WrapProductionSilentHookCommand("entire hooks claude-code stop-failure"), checkpointHookTimeoutSec},
-		{"SubagentStart", workflowAgentMatcher, agent.WrapProductionSilentHookCommand("entire hooks claude-code subagent-start"), captureHookTimeoutSec},
-		{"SubagentStop", "", agent.WrapProductionSilentHookCommand("entire hooks claude-code subagent-stop"), checkpointHookTimeoutSec},
-		{"UserPromptSubmit", "", agent.WrapProductionSilentHookCommand("entire hooks claude-code user-prompt-submit"), captureHookTimeoutSec},
+		{"SessionEnd", "", agent.WrapProductionSilentHookCommand(prefix + HookNameSessionEnd), 0},
+		{"Stop", "", agent.WrapProductionSilentHookCommand(prefix + HookNameStop), checkpointHookTimeoutSec},
+		{"StopFailure", "", agent.WrapProductionSilentHookCommand(prefix + HookNameStopFailure), checkpointHookTimeoutSec},
+		{"SubagentStart", workflowAgentMatcher, agent.WrapProductionSilentHookCommand(prefix + HookNameSubagentStart), captureHookTimeoutSec},
+		{"SubagentStop", "", agent.WrapProductionSilentHookCommand(prefix + HookNameSubagentStop), checkpointHookTimeoutSec},
+		{"UserPromptSubmit", "", agent.WrapProductionSilentHookCommand(prefix + HookNameUserPromptSubmit), captureHookTimeoutSec},
 	}
 }
 
 // entireToolUseHookCommands returns Entire's pre-task and post-task commands.
-func entireToolUseHookCommands() (preTask, postTask string) {
-	return agent.WrapProductionSilentHookCommand("entire hooks claude-code pre-task"),
-		agent.WrapProductionSilentHookCommand("entire hooks claude-code post-task")
+func entireToolUseHookCommands(prefix string) (preTask, postTask string) {
+	return agent.WrapProductionSilentHookCommand(prefix + HookNamePreTask),
+		agent.WrapProductionSilentHookCommand(prefix + HookNamePostTask)
 }
 
 // entireHookTimeouts maps each Entire hook command to its timeout. SessionEnd
 // is left out because it runs without one.
-func entireHookTimeouts() map[string]int {
+func entireHookTimeouts(prefix string) map[string]int {
 	out := make(map[string]int)
-	for _, h := range entireSimpleHooks() {
+	for _, h := range entireSimpleHooks(prefix) {
 		if h.timeout != 0 {
 			out[h.command] = h.timeout
 		}
 	}
-	preTask, postTask := entireToolUseHookCommands()
+	preTask, postTask := entireToolUseHookCommands(prefix)
 	out[preTask] = captureHookTimeoutSec
 	out[postTask] = checkpointHookTimeoutSec
 	return out
@@ -296,7 +320,7 @@ func (c *ClaudeCodeAgent) RepairHookTimeouts(ctx context.Context) (bool, error) 
 		return false, err
 	}
 
-	timeouts := entireHookTimeouts()
+	timeouts := entireHookTimeouts(projectHookCommandPrefix)
 	changed := false
 	for hookType := range EntireHookCommands() {
 		raw, ok := rawHooks[hookType]
@@ -328,7 +352,7 @@ func (c *ClaudeCodeAgent) RepairHookTimeouts(ctx context.Context) (bool, error) 
 // registered and records nothing, so a checkout that still carries it runs
 // only Entire.
 func retiredPostTodoHookCommand() string {
-	return agent.WrapProductionSilentHookCommand("entire hooks claude-code " + HookNamePostTodo)
+	return agent.WrapProductionSilentHookCommand(projectHookCommandPrefix + HookNamePostTodo)
 }
 
 // EntireHookCommands returns the exact commands Entire installs, by event,
@@ -338,10 +362,10 @@ func retiredPostTodoHookCommand() string {
 // "entire hooks ...; curl".
 func EntireHookCommands() map[string][]string {
 	out := make(map[string][]string)
-	for _, h := range entireSimpleHooks() {
+	for _, h := range entireSimpleHooks(projectHookCommandPrefix) {
 		out[h.hookType] = append(out[h.hookType], h.command)
 	}
-	preTask, postTask := entireToolUseHookCommands()
+	preTask, postTask := entireToolUseHookCommands(projectHookCommandPrefix)
 	out["PreToolUse"] = append(out["PreToolUse"], preTask)
 	out["PostToolUse"] = append(out["PostToolUse"], postTask, retiredPostTodoHookCommand())
 	return out
@@ -353,7 +377,7 @@ func EntireHookCommands() map[string][]string {
 // hooks newly added, whether any stale entry was dropped, and whether any entry
 // gained a timeout (see the staleDropped comment at its InstallHooks call site
 // for why either forces a write on its own).
-func installHookEntries(rawHooks map[string]json.RawMessage, force bool) (count int, staleDropped, timeoutsSet bool) {
+func installHookEntries(rawHooks map[string]json.RawMessage, force bool, prefix string) (count int, staleDropped, timeoutsSet bool) {
 	var preToolUse, postToolUse []ClaudeHookMatcher
 	parseHookType(rawHooks, "PreToolUse", &preToolUse)
 	parseHookType(rawHooks, "PostToolUse", &postToolUse)
@@ -363,7 +387,7 @@ func installHookEntries(rawHooks map[string]json.RawMessage, force bool) (count 
 	// them data-driven (rather than one parse/strip/add/marshal block per type)
 	// keeps this function's complexity from growing linearly with each new
 	// simple hook type Entire registers.
-	simpleHooks := entireSimpleHooks()
+	simpleHooks := entireSimpleHooks(prefix)
 	simpleMatchers := make(map[string][]ClaudeHookMatcher, len(simpleHooks))
 	for _, h := range simpleHooks {
 		var m []ClaudeHookMatcher
@@ -382,7 +406,7 @@ func installHookEntries(rawHooks map[string]json.RawMessage, force bool) (count 
 
 	// Define tool-use hook commands (the simple hooks' commands live in
 	// simpleHooks above).
-	preTaskCmd, postTaskCmd := entireToolUseHookCommands()
+	preTaskCmd, postTaskCmd := entireToolUseHookCommands(prefix)
 
 	// Drop Entire hooks left by older versions before adding the current ones,
 	// so a stale command (e.g. the removed local-dev launcher, which ran a
@@ -405,7 +429,7 @@ func installHookEntries(rawHooks map[string]json.RawMessage, force bool) (count 
 	postToolUse = drop(postToolUse, postTaskCmd)
 
 	// Add hooks if they don't exist
-	timeouts := entireHookTimeouts()
+	timeouts := entireHookTimeouts(prefix)
 	for _, h := range simpleHooks {
 		m := simpleMatchers[h.hookType]
 		exists := hookCommandExists(m, h.command)
@@ -457,7 +481,7 @@ func installHookEntries(rawHooks map[string]json.RawMessage, force bool) (count 
 // writeClaudeSettingsFile marshals rawHooks and rawPermissions into
 // rawSettings and writes the result through cfg, creating the parent .claude
 // directory if needed.
-func writeClaudeSettingsFile(cfg *agent.HookConfigFile, rawSettings, rawHooks, rawPermissions map[string]json.RawMessage) error {
+func writeClaudeSettingsFile(cfg claudeSettingsFile, rawSettings, rawHooks, rawPermissions map[string]json.RawMessage) error {
 	hooksJSON, err := jsonutil.MarshalWithNoHTMLEscape(rawHooks)
 	if err != nil {
 		return fmt.Errorf("failed to marshal hooks: %w", err)
@@ -517,6 +541,13 @@ func (c *ClaudeCodeAgent) UninstallHooks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return uninstallHooksIn(cfg, true)
+}
+
+// uninstallHooksIn removes Entire's hooks from cfg, keeping everything else;
+// the project file and the user-level one share it, as they share
+// installHooksIn, and scrubDenyRule as there.
+func uninstallHooksIn(cfg claudeSettingsFile, scrubDenyRule bool) error {
 	data, err := cfg.Read()
 	if err != nil {
 		// Same split AreHooksInstalled makes: an absent file is an answer, an
@@ -588,7 +619,7 @@ func (c *ClaudeCodeAgent) UninstallHooks(ctx context.Context) error {
 		}
 	}
 
-	if rawPermissions != nil {
+	if rawPermissions != nil && scrubDenyRule {
 		// Same removal InstallHooks now performs; a marshal failure here leaves
 		// the rule in place, which uninstall reports through the write below
 		// rather than aborting the rest of the hook removal.
@@ -720,7 +751,7 @@ func CheckHookConfig(ctx context.Context) HookConfigState {
 	return HooksCurrent
 }
 
-// MissingRequiredHooks reports whether Entire is installed in this repo's
+// MissingRequiredHooks implements agent.RequiredHooksReporter: it reports whether Entire is installed in this repo's
 // Claude Code settings but a hook this CLI needs is missing: the half of
 // CheckHookConfig that says nothing about commands or timeouts it would
 // rewrite. A config a newer CLI wrote still has every hook this one requires,
@@ -730,7 +761,7 @@ func CheckHookConfig(ctx context.Context) HookConfigState {
 // That holds only while the required list grows. Removing or renaming a hook
 // from missingRequiredHooks would make older CLIs warn about a newer config,
 // and their `entire agent add` would rewrite it back.
-func MissingRequiredHooks(ctx context.Context) bool {
+func (c *ClaudeCodeAgent) MissingRequiredHooks(ctx context.Context) bool {
 	settings, err := loadClaudeSettings(ctx)
 	return err == nil && hasEntireHook(settings.Hooks.Stop) && missingRequiredHooks(settings)
 }
