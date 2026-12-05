@@ -18,6 +18,16 @@ import (
 
 func TestInstallFromFishWithMissingPathRunsPostInstallAndShowsFishSetup(t *testing.T) {
 	t.Parallel()
+	for _, postInstallExit := range []string{"0", "1"} {
+		t.Run("post_install_exit_"+postInstallExit, func(t *testing.T) {
+			t.Parallel()
+			testFishInstall(t, postInstallExit)
+		})
+	}
+}
+
+func testFishInstall(t *testing.T, postInstallExit string) {
+	t.Helper()
 
 	home := t.TempDir()
 	fixtureDir := t.TempDir()
@@ -29,9 +39,10 @@ case "$1" in
         exit 0
         ;;
     curl-bash-post-install)
-        printf 'shell=%s\nlegacy_shell=%s\nxdg=%s\npath_dir=%s\n' \
-            "$ENTIRE_INSTALLER_SHELL" "$SHELL" "$XDG_CONFIG_HOME" "$ENTIRE_INSTALLER_PATH_DIR" \
+        printf 'shell=%s\nxdg=%s\npath_dir=%s\n' \
+            "$SHELL" "$XDG_CONFIG_HOME" "$ENTIRE_INSTALLER_PATH_DIR" \
             > "$HOME/post-install-env"
+        exit "$POST_INSTALL_EXIT"
         ;;
 esac
 `,
@@ -99,6 +110,7 @@ esac
 	xdgConfigHome := filepath.Join(home, "xdg-config")
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", installerPath(t))
 	cmd.Env = []string{
+		"POST_INSTALL_EXIT=" + postInstallExit,
 		"FIXTURE_ARCHIVE=" + archivePath,
 		"FIXTURE_CHECKSUM=" + checksumPath,
 		"HOME=" + home,
@@ -118,12 +130,15 @@ esac
 	if err != nil {
 		t.Fatalf("post-install marker: %v", err)
 	}
-	wantPostInstallEnv := "shell=fish\nlegacy_shell=fish\nxdg=" + xdgConfigHome + "\npath_dir=" + filepath.Join(home, ".local", "bin") + "\n"
+	wantPostInstallEnv := "shell=fish\nxdg=" + xdgConfigHome + "\npath_dir=" + filepath.Join(home, ".local", "bin") + "\n"
 	if string(postInstallEnv) != wantPostInstallEnv {
 		t.Fatalf("post-install environment = %q, want %q", postInstallEnv, wantPostInstallEnv)
 	}
 
 	output := string(out)
+	if gotWarning := strings.Contains(output, "Post-install setup failed"); gotWarning != (postInstallExit != "0") {
+		t.Fatalf("unexpected post-install warning (exit %s):\n%s", postInstallExit, output)
+	}
 	if !strings.Contains(output, `fish_add_path "$HOME/.local/bin"`) {
 		t.Fatalf("installer did not show Fish PATH setup:\n%s", output)
 	}
@@ -172,6 +187,18 @@ func TestDetectUserShell(t *testing.T) {
 		{
 			name:       "padded_parent_fish_overrides_login_zsh",
 			parent:     "   /opt/homebrew/bin/fish   ",
+			loginShell: "/bin/zsh",
+			want:       "fish",
+		},
+		{
+			name:       "non_shell_parent_falls_back",
+			parent:     "/usr/bin/tmux",
+			loginShell: "/usr/bin/fish",
+			want:       "fish",
+		},
+		{
+			name:       "login_shell_prefix",
+			parent:     "-fish",
 			loginShell: "/bin/zsh",
 			want:       "fish",
 		},
@@ -261,6 +288,35 @@ func TestShowPathSetup_UnknownShellShowsFishAndPOSIXOptions(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("PATH instructions missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestShowPathSetup_POSIX(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		shell      string
+		profile    bool
+		wantConfig string
+	}{
+		{name: "zsh", shell: "zsh", wantConfig: "~/.zshrc"},
+		{name: "bash_rc", shell: "bash", wantConfig: "~/.bashrc"},
+		{name: "bash_profile", shell: "bash", profile: true, wantConfig: "~/.bash_profile"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			if tt.profile {
+				if err := os.WriteFile(filepath.Join(home, ".bash_profile"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := runInstallerHelper(t, map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}, "show_path_setup", tt.shell, filepath.Join(home, ".local", "bin"))
+			want := `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ` + tt.wantConfig
+			if !strings.Contains(out, want) {
+				t.Fatalf("PATH instructions missing %q:\n%s", want, out)
+			}
+		})
 	}
 }
 

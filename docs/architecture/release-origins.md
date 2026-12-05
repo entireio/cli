@@ -353,6 +353,15 @@ the resolved version, so a pinned stable tag hides them as a release does.
   path covers is currently inferred from `checksums.txt` download counts. See
   `docs/install-provenance-plan.md`.
 
+## Post-install setup
+
+The Bash installer runs optional completion setup through the installed binary's
+absolute path. A failure prints a warning without failing the installation or
+suppressing first-install PATH instructions. The child receives the detected
+invoking shell through `SHELL`, which also works with older released binaries.
+Fish's `fish_add_path` updates PATH immediately; restarting is only needed to
+load completion added to the shell configuration.
+
 ## Tests
 
 `scripts/test-release-origins.sh` (also `mise run test:release-origins`, and a

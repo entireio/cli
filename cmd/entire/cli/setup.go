@@ -2459,7 +2459,6 @@ var errUnsupportedShell = errors.New("unsupported shell")
 
 const (
 	completionExecutable = "entire"
-	installerShellEnv    = "ENTIRE_INSTALLER_SHELL"
 	installerPathDirEnv  = "ENTIRE_INSTALLER_PATH_DIR"
 )
 
@@ -2471,10 +2470,7 @@ func shellCompletionTarget() (shellName, rcFile, completionLine string, err erro
 		return "", "", "", fmt.Errorf("cannot determine home directory: %w", err)
 	}
 
-	shell := os.Getenv(installerShellEnv)
-	if shell == "" {
-		shell = os.Getenv("SHELL")
-	}
+	shell := os.Getenv("SHELL")
 
 	completionCommand := completionExecutable
 	if installDir := os.Getenv(installerPathDirEnv); installDir != "" {
@@ -2515,8 +2511,10 @@ func shellCompletionTarget() (shellName, rcFile, completionLine string, err erro
 }
 
 // quoteShellWord returns a single shell word that is safe in Bash, Zsh, and Fish.
+// Escape backslashes outside single quotes: Fish interprets pairs inside them,
+// whereas POSIX shells preserve them literally.
 func quoteShellWord(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	return "'" + strings.NewReplacer(`\`, `'\\'`, "'", `'\''`).Replace(value) + "'"
 }
 
 // promptShellCompletion offers to add shell completion to the user's rc file.
@@ -2563,13 +2561,15 @@ func promptShellCompletion(w io.Writer) error {
 	}
 
 	fmt.Fprintf(w, "✓ Shell completion added to %s\n", rcFile)
-	if os.Getenv(installerPathDirEnv) != "" {
-		fmt.Fprintln(w, "  Complete the installer's PATH setup, then restart your shell to activate")
-	} else {
-		fmt.Fprintln(w, "  Restart your shell to activate")
-	}
-
+	printShellCompletionActivation(w)
 	return nil
+}
+
+func printShellCompletionActivation(w io.Writer) {
+	if os.Getenv(installerPathDirEnv) != "" {
+		fmt.Fprintln(w, "  Complete the installer's PATH setup.")
+	}
+	fmt.Fprintln(w, "  Restart your shell to activate shell completion.")
 }
 
 // isCompletionConfigured checks if shell completion is already in the rc file.
