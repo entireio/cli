@@ -560,6 +560,31 @@ agent session start says so in the session banner (on stderr for agents
 without one), and `entire status` (`user_settings_error`
 in `--json`) and `entire doctor` name it.
 
+**Checkpoint backend.** A repository on only through global enable has no
+settings file to choose a backend, so the first time Entire prepares a
+checkpoint there (the first prompt's setup, or the first checkpoint ID) it
+decides once for the clone from its local refs, with no network access: the
+legacy `entire/checkpoints/v1` branch if the clone has it locally or as a
+remote-tracking ref, `git-refs` otherwise. The answer is recorded in the git
+common directory (`entire-checkpoint-backend.json`), reused by every worktree,
+and never changed afterwards on its own. Only refs already fetched count, so a
+fresh clone that has not fetched `entire/checkpoints/v1` yet, including a
+shallow or `--single-branch` clone that never fetches it, is recorded as
+`git-refs` (intended; no remote is asked, so hooks stay offline; a team on the legacy branch pins it in
+`.entire/settings.json`). If the ref lookup fails, the write uses `git-refs`,
+records nothing, and decides again next time; it never creates the v1 branch
+on a guess. An explicit setting is how a user pins where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
+`preferences.checkpoints` in the user settings file, which outranks the
+per-clone decision in a repository with no settings file (and is then recorded
+as that decision); without the flag an existing preference is kept and none
+is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
+`.entire/settings.local.json`, `.entire/settings.json` (a file pinning the v1
+branch keeps it); then, with no settings file, `preferences.checkpoints` and
+the per-clone decision; with a settings file but no `checkpoints` block, the
+recorded per-clone decision, else the legacy branch. A settings file created
+later therefore never moves a clone off the backend it was using. `entire status` shows the backend in effect and its source
+(`checkpoint_backend`, `checkpoint_backend_source` in `--json`).
+
 **Consent.** The command explains this and asks you to confirm. `--yes` accepts
 without asking and prints what was accepted; without a terminal and without
 `--yes` it refuses and writes nothing. It refuses outright from a detected agent

@@ -30,9 +30,19 @@ const flagGlobal = "global"
 // agent's user-level hooks now rather than on the next command. It does not
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
-func runEnableGlobal(cmd *cobra.Command, yes bool) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes"); err != nil {
+func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) error {
+	if err := rejectFlagsWithGlobal(cmd, "yes", flagCheckpointBackend); err != nil {
 		return err
+	}
+	// Resolved before the disclosure so a bad value agrees to nothing.
+	backendType := ""
+	if cmd.Flags().Changed(flagCheckpointBackend) {
+		typ, err := resolveCheckpointBackendType(checkpointBackend)
+		if err != nil {
+			cmd.SilenceUsage = true
+			return err
+		}
+		backendType = typ
 	}
 	// Before the already-on short-circuit: an agent re-running it is answering
 	// for the user just the same. Without a terminal --yes still works, for a
@@ -56,15 +66,25 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 			return err
 		}
 	}
-	path, err := usersettings.SetGlobalEnable(ctx, true)
+	// With --checkpoint-backend, the flag and the backend are one write, so a
+	// backend that cannot be recorded leaves global enable off too.
+	var path string
+	var err error
+	if backendType != "" {
+		path, err = settings.EnableGlobalWithCheckpointBackend(ctx, backendType)
+	} else {
+		path, err = usersettings.SetGlobalEnable(ctx, true)
+	}
 	if err != nil {
-		return err //nolint:wrapcheck // usersettings names the file and the reason
+		return err //nolint:wrapcheck // the settings packages name the file and the reason
 	}
 	if alreadyOn {
 		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", path)
 	} else {
 		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
 	}
+
+	reportGlobalCheckpointBackend(ctx, w, backendType, path)
 
 	// A warning, not a failure: global_enable is already written, and the
 	// hooks below must still be installed.
@@ -78,6 +98,25 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	warnIfPathEntireRejectsScope(ctx, cmd.ErrOrStderr())
 	writeGlobalEnableCoverage(ctx, w)
 	return nil
+}
+
+// reportGlobalCheckpointBackend says which backend repositories without a
+// setting of their own get: --checkpoint-backend's, recorded with the flag in
+// path, when given. Without the flag nothing is written: an existing
+// preference stays as the user wrote it, and with none each repository
+// decides for itself (the legacy branch where it already has one, refs
+// otherwise), which a machine-wide refs default would override for every
+// repository whose team is still on the legacy branch.
+func reportGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType, path string) {
+	if backendType != "" {
+		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (preferences.checkpoints in %s).\n", backendType, path)
+		return
+	}
+	if existing := settings.UserCheckpointBackend(ctx); existing != "" {
+		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (your existing preference).\n", existing)
+		return
+	}
+	fmt.Fprintln(w, "Repositories with no .entire settings file keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
 }
 
 // recordGlobalTelemetryChoice asks the telemetry question `entire enable`
@@ -180,10 +219,10 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 // runEnableGlobalOr is the enable command's RunE: with --global it runs
 // runEnableGlobal instead of run, so none of run's defers fire. They report
 // the current repository as enabled, and --global does not enable it.
-func runEnableGlobalOr(global, yes *bool, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+func runEnableGlobalOr(global, yes *bool, checkpointBackend *string, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		if *global {
-			return runEnableGlobal(cmd, *yes)
+			return runEnableGlobal(cmd, *yes, *checkpointBackend)
 		}
 		return run(cmd, args)
 	}

@@ -136,7 +136,7 @@ func agentFreeEnv() []string {
 // clone says it went through global enable.
 func TestGlobalEnable_PushesLikeAnEnabledRepo(t *testing.T) {
 	t.Parallel()
-	for name, store := range map[string]string{"git-branch": "", "git-refs": StoreGitRefs} {
+	for name, store := range map[string]string{"git-branch": StoreGitBranch, "git-refs": StoreGitRefs} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			env := newNeverEnabledRepo(t)
@@ -164,7 +164,7 @@ func TestGlobalEnable_PushesLikeAnEnabledRepo(t *testing.T) {
 			if after := remoteCheckpointRefNames(t, bare); after == first && store == StoreGitRefs {
 				t.Errorf("push from another worktree carried no new checkpoint ref:\n%s", after)
 			}
-			if store == "" {
+			if store == StoreGitBranch {
 				local := gitOutput(t, env.RepoDir, "rev-parse", "refs/heads/entire/checkpoints/v1")
 				if remote := gitOutput(t, bare, "rev-parse", "refs/heads/entire/checkpoints/v1"); remote != local {
 					t.Errorf("remote v1 %s, local %s: the second checkpoint did not go", remote, local)

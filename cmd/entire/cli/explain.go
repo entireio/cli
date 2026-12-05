@@ -794,6 +794,10 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 		// RefFetcher: the summary backfill's absence probe fetches a ref that
 		// exists remotely but not locally (written/migrated on another
 		// machine), bounded by the write-probe budget.
+		// The backfill writes, so settle and record this clone's backend
+		// first, as every other checkpoint write does; otherwise fetching v1
+		// below could flip a later process to the branch and hide the summary.
+		strategy.EnsureCheckpointBackendDecided(ctx)
 		writeStores, openErr := checkpoint.Open(ctx, lookup.repo, checkpoint.OpenOptions{
 			RefFetcher:  remote.BoundedCheckpointRefFetcher(remote.WriteProbeFetchBudget),
 			ReadRemotes: strategy.CheckpointReadRemotes(ctx),

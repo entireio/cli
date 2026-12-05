@@ -67,6 +67,12 @@ type UserPreferences struct {
 	// free-form map inside it is a hole in that boundary. Applied into
 	// StrategyOptions so every existing reader is unchanged.
 	CheckpointRemote *CheckpointRemoteConfig `json:"checkpoint_remote,omitempty"`
+
+	// Checkpoints is the developer's default checkpoint backend, the same
+	// shape as the project file's block. Read only from `preferences`, and
+	// only by LoadCheckpointsConfig, below both settings files: a repository
+	// whose settings pin a backend keeps it.
+	Checkpoints *CheckpointsConfig `json:"checkpoints,omitempty"`
 }
 
 // userOverlay is everything the user tier contributes to one settings load.
@@ -244,6 +250,10 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		if err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
 			continue
+		}
+		if prefs != nil && prefs.Checkpoints != nil {
+			rejected = append(rejected, fmt.Sprintf("%s[%q]: checkpoints is not read here; set it under %s", userReposBlock, name, userPreferencesBlock))
+			prefs.Checkpoints = nil
 		}
 		if prefs != nil {
 			matched = append(matched, repoMatch{key: name, group: group, prefs: prefs})

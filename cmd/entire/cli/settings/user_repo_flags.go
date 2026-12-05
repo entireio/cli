@@ -176,3 +176,54 @@ func UserReposEntryEnables(ctx context.Context, worktreeRoot string) bool {
 	}
 	return false
 }
+
+// EnableGlobalWithCheckpointBackend turns `global_enable` on and writes
+// `preferences.checkpoints`, selecting backendType as the primary for every
+// repository with no .entire settings file, in one write: when the backend
+// cannot be recorded, global enable is not turned on either. The rest of the
+// preferences block is kept as written. It returns the file's path.
+func EnableGlobalWithCheckpointBackend(ctx context.Context, backendType string) (string, error) {
+	cfg := CheckpointsConfig{Primary: BackendConfig{Type: backendType}}
+	if err := cfg.validate(); err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("encoding checkpoints: %w", err)
+	}
+	path, err := usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
+		prefs := map[string]json.RawMessage{}
+		if raw, ok := blocks[userPreferencesBlock]; ok && !usersettings.IsJSONNull(raw) {
+			if err := json.Unmarshal(raw, &prefs); err != nil || prefs == nil {
+				return fmt.Errorf("%s is not an object; not changing it", userPreferencesBlock)
+			}
+		}
+		prefs["checkpoints"] = encoded
+		out, err := json.Marshal(prefs)
+		if err != nil {
+			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)
+		}
+		// Reading drops a block that fails to decode as a whole, so the
+		// backend written into it would be silently ignored.
+		if _, err := decodeUserPreferences(out); err != nil {
+			return fmt.Errorf("%s in your user settings has a setting Entire rejects (%w); fix it before choosing a checkpoint backend", userPreferencesBlock, err)
+		}
+		blocks[userPreferencesBlock] = out
+		blocks[usersettings.GlobalEnableKey] = json.RawMessage("true")
+		return nil
+	})
+	if err != nil {
+		return path, err //nolint:wrapcheck // usersettings names the file and the reason
+	}
+	return path, nil
+}
+
+// UserCheckpointBackend returns the primary type `preferences.checkpoints`
+// selects, or "" when it selects none.
+func UserCheckpointBackend(ctx context.Context) string {
+	prefs := loadUserOverlay(ctx).preferences
+	if prefs == nil || prefs.Checkpoints == nil {
+		return ""
+	}
+	return prefs.Checkpoints.Primary.Type
+}

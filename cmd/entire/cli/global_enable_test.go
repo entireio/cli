@@ -17,6 +17,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -1015,4 +1016,48 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 		assert.JSONEq(t, `{"global_enable": true, "preferences": {"telemetry": false}}`, readUserSettingsFile(t, entireDir))
 		assert.NotContains(t, out, "Saved to")
 	})
+}
+
+// Under global enable IsSetUpAny is true everywhere. Enabling a repository
+// with no settings file of its own writes the backend already in effect, so
+// the new file does not drop it to the git-branch fallback; with settings of
+// its own nothing is written.
+func TestEnableCheckpointBackend_GlobalEnable(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	t.Chdir(repo)
+	paths.ClearWorktreeRootCache()
+	settings.ClearCheckpointBackendCache()
+	t.Cleanup(settings.ClearCheckpointBackendCache)
+	ctx := context.Background()
+	require.True(t, settings.IsSetUpAny(ctx))
+	assert.Equal(t, "git-refs", enableCheckpointBackend(ctx, "", false), "no legacy branch: refs")
+
+	testutil.RunGit(t, repo, "commit", "--allow-empty", "-m", "init")
+	testutil.RunGit(t, repo, "branch", paths.MetadataBranchName)
+	settings.ClearCheckpointBackendCache()
+	assert.Equal(t, "git-branch", enableCheckpointBackend(ctx, "", false), "legacy branch kept")
+	testutil.RunGit(t, repo, "branch", "-D", paths.MetadataBranchName)
+
+	entireDir := os.Getenv(userdirs.EnvConfigDir)
+	require.NoError(t, os.WriteFile(filepath.Join(entireDir, usersettings.FileName),
+		[]byte(`{"global_enable": true, "preferences": {"checkpoints": {"primary": {"type": "git-branch"}}}}`), 0o600))
+	settings.ClearCheckpointBackendCache()
+	assert.Equal(t, "git-branch", enableCheckpointBackend(ctx, "", false), "the user preference is kept")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.json"), []byte(`{"enabled": true}`), 0o600))
+	assert.Empty(t, enableCheckpointBackend(ctx, "", false), "the repository's own settings decide")
+}
+
+// `entire enable --agent` takes the same backend as the interactive path in
+// a repository on only through global enable.
+func TestEnableAgent_GlobalOnlyRepoWritesBackendInEffect(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	t.Cleanup(settings.ClearCheckpointBackendCache)
+	settings.ClearCheckpointBackendCache()
+	out, err := runRepoCmd(t, "enable", "--agent", "claude-code")
+	require.NoError(t, err, out)
+	data, err := os.ReadFile(filepath.Join(repo, ".entire", "settings.json"))
+	require.NoError(t, err, out)
+	assert.Contains(t, string(data), `"git-refs"`)
 }
