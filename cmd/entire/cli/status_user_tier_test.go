@@ -307,3 +307,31 @@ func TestAgentHookScopeLabel(t *testing.T) {
 		assert.Equal(t, want, agentHookScopeLabel(scopes, name), name)
 	}
 }
+
+// Entire writes keys such as commit_linking to .entire/settings.local.json on
+// its own in a repository on only through global enable. Once global enable is
+// off that file must not make status report the repository as enabled; the
+// hook gate (IsSetUpAny) already ignores it.
+func TestStatus_LocalFileWithoutEnabledIsNotSetUpWhenGlobalOff(t *testing.T) {
+	root := t.TempDir()
+	testutil.InitRepo(t, root)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".entire"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".entire", "settings.local.json"),
+		[]byte(`{"commit_linking":"always"}`), 0o600))
+
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName),
+		[]byte(`{"global_enable":false}`), 0o600))
+	t.Cleanup(settings.ClearOriginKeyCache)
+	t.Chdir(root)
+
+	var out bytes.Buffer
+	require.NoError(t, runStatus(t.Context(), &out, false, false))
+	assert.Contains(t, out.String(), "not set up")
+	assert.NotContains(t, out.String(), "Enabled")
+
+	var js bytes.Buffer
+	require.NoError(t, runStatus(t.Context(), &js, false, true))
+	assert.Contains(t, js.String(), "not set up")
+}
