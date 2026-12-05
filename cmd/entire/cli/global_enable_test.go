@@ -514,7 +514,7 @@ func TestEnable_ClaimsARepoEnabledOnlyByGlobal(t *testing.T) {
 	out, err := runRepoCmd(t, "enable")
 	require.NoError(t, err, out)
 	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
-	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	assert.Contains(t, out, "every clone of github.com/acme/widgets")
 	if local, err := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); err == nil {
 		assert.NotContains(t, string(local), `"enabled": true`, "the claim is clone-wide, not this worktree's")
 	}
@@ -573,7 +573,7 @@ func TestDisable_GlobalOnlyRepo(t *testing.T) {
 	}
 	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
-	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	assert.Contains(t, out, "every clone of github.com/acme/widgets")
 	assert.Contains(t, out, "global enable stays on for your other repositories")
 
 	settings.ClearOriginKeyCache()
@@ -646,10 +646,20 @@ func TestGlobalEnableBannerSuffix_FollowsTheUserFlag(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		newGlobalOnlyRepo(t, on)
 		got := globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode)
-		if on != strings.Contains(got, "through global enable") {
+		if on != strings.Contains(got, "Entire is recording this repository (global enable). Run `entire disable` here to stop.") {
 			t.Errorf("global_enable %v: banner suffix %q", on, got)
 		}
 	}
+}
+
+// The first-time notice shows once per repository: the session that installs
+// its git hooks is the last one to see it.
+func TestGlobalEnableBannerSuffix_OncePerRepo(t *testing.T) {
+	newGlobalOnlyRepo(t, true)
+	require.NotEmpty(t, globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode))
+	_, err := strategy.InstallGitHook(t.Context(), true, false)
+	require.NoError(t, err)
+	assert.Empty(t, globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode))
 }
 
 // A repository on only through global enable gets its git hooks on the first
@@ -821,7 +831,7 @@ func TestDisable_ClaimedRepoWritesTheReposEntry(t *testing.T) {
 	out, err = runRepoCmd(t, "disable")
 	require.NoError(t, err, out)
 	assert.Equal(t, false, userReposEntry(t, "gh/acme/gadgets")["enabled"])
-	assert.Contains(t, out, "every clone of gh/acme/gadgets")
+	assert.Contains(t, out, "every clone of github.com/acme/gadgets")
 	if local, readErr := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); readErr == nil {
 		assert.NotContains(t, string(local), `"enabled"`)
 	}
@@ -894,7 +904,7 @@ func TestEnable_CommittedDisabledUnderGlobalKeepsTheCommittedFile(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "the committed settings file was edited")
 	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
-	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	assert.Contains(t, out, "every clone of github.com/acme/widgets")
 
 	settings.ClearOriginKeyCache()
 	s, err := settings.Load(t.Context())
@@ -937,7 +947,7 @@ func TestUninstall_GlobalOnlyRepoRecordsExclusion(t *testing.T) {
 		t.Fatalf("uninstall: %v\n%s%s", err, stdout.String(), stderr.String())
 	}
 	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
-	assert.Contains(t, stdout.String(), "every clone of gh/acme/widgets")
+	assert.Contains(t, stdout.String(), "every clone of github.com/acme/widgets")
 
 	settings.ClearOriginKeyCache()
 	s, err := settings.Load(t.Context())
@@ -966,7 +976,7 @@ func TestUninstall_GlobalOffWritesNoExclusion(t *testing.T) {
 func TestDescribeRepoKeys(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "every worktree of ~/src/widgets", describeRepoKeys([]string{"~/src/widgets"}))
-	assert.Equal(t, "every clone of gh/acme/widgets and every worktree of /src/widgets",
+	assert.Equal(t, "every clone of github.com/acme/widgets and every worktree of /src/widgets",
 		describeRepoKeys([]string{"gh/acme/widgets", "/src/widgets"}))
 }
 
@@ -992,7 +1002,7 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 	t.Run("terminal answer saved", func(t *testing.T) {
 		t.Setenv(interactive.EnvTestTTY, "1")
 		asked := answerGlobalTelemetry(t, true)
-		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "other": {"k": 1}}`, "enable", "--global")
+		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "other": {"k": 1}}`, "enable", "--global", "--all")
 		require.NoError(t, err, out)
 		assert.Equal(t, 1, *asked)
 		assert.JSONEq(t, `{"global_enable": true, "other": {"k": 1}, "preferences": {"telemetry": true}}`, readUserSettingsFile(t, entireDir))
@@ -1009,7 +1019,7 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 	t.Run("existing value not asked again", func(t *testing.T) {
 		t.Setenv(interactive.EnvTestTTY, "1")
 		asked := answerGlobalTelemetry(t, true)
-		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "preferences": {"telemetry": false}}`, "enable", "--global")
+		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "preferences": {"telemetry": false}}`, "enable", "--global", "--all")
 		require.NoError(t, err, out)
 		assert.Zero(t, *asked)
 		assert.JSONEq(t, `{"global_enable": true, "preferences": {"telemetry": false}}`, readUserSettingsFile(t, entireDir))

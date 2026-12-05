@@ -395,9 +395,8 @@ func turnStartMayRepeat(ctx context.Context, ag agent.Agent, event *agent.Event)
 // globalEnableBannerLines tell the developer, in the session that is about to
 // install Entire's git hooks, that global enable is the only reason.
 var globalEnableBannerLines = []string{
-	"Entire is on in this repository through global enable (you have not run `entire enable` here).",
+	"Entire is recording this repository (global enable). Run `entire disable` here to stop.",
 	"It installs its git hooks here, and its session checkpoints are pushed with your git pushes.",
-	"Run `entire disable` here to stop.",
 }
 
 // globalEnableBannerSuffix is the SessionStart banner addition for a

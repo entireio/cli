@@ -127,6 +127,10 @@ type EntireSettings struct {
 	enabledOnlyByGlobal                 bool
 	unclaimedByDeveloper                bool
 	committedKeysIgnoredForGlobalEnable []string
+	// notRecordedReason is why the developer's own settings leave this
+	// repository unrecorded (their org rule, or a `repos` entry or folder
+	// rule with enabled:false). See NotRecordedReason.
+	notRecordedReason string
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -835,13 +839,25 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	}
 
 	overlay := loadUserOverlay(ctx)
-	repoPrefs := overlay.repoPreferences(ctx, worktreeRootOfSettingsFile(settingsFileAbs))
+	repoRoot := worktreeRootOfSettingsFile(settingsFileAbs)
+	repoMatches := overlay.repoMatches(ctx, repoRoot)
+	repoPrefs := matchPreferences(repoMatches)
 	// unclaimed: global enable is on and the developer never claimed this
 	// repository through a repos entry or an honored local file. Decided
 	// without the committed file, which anyone who can push may write.
 	unclaimed := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
 	settings.unclaimedByDeveloper = unclaimed
+	var orgExcluded string
 	if unclaimed {
+		orgExcluded = overlay.orgRuleExcludes(ctx, repoRoot)
+	}
+	if reason := orgExcluded; reason != "" {
+		// The org rule narrows global enable only: a repository the developer
+		// turned on themselves, or that the committed settings turn off, is
+		// decided before it.
+		settings.Enabled = false
+		settings.notRecordedReason = reason
+	} else if unclaimed {
 		// A committed `enabled: true` is the repository asking to be tracked,
 		// so the repository reads as normally enabled; the keys that act on
 		// the developer's behalf are still withheld below.
@@ -866,6 +882,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		if err := mergeJSON(settings, localData); err != nil {
 			return nil, fmt.Errorf("merging local settings: %w", err)
 		}
+	}
+	if key := lastEnabledKey(repoMatches); key != "" && !settings.Enabled && !localSetsEnabled(localData) {
+		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(key))
 	}
 
 	// openai_privacy_filter.command is executed, so it is honored only from a

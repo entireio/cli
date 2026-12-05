@@ -647,6 +647,36 @@ and pointing at `entire disable`; it does not hold or prompt.
   other's user-level copies, each to its own version; the copy matches
   whichever ran last.
 
+### Which repositories global enable records
+
+All of this lives only in the user settings file, which a repository cannot
+write to. First match wins:
+
+1. this worktree's `.entire/settings.local.json` `enabled`;
+2. a `repos` entry naming this repository (origin key, then a sibling
+   worktree's path, then this worktree's path);
+3. the closest folder rule: a `repos` key ending in `/` (absolute or `~/`)
+   covers every repository at or under that folder, with `"enabled": true` or
+   `false`. Matching is on a separator boundary (`~/a/` does not cover
+   `~/ab`), on raw and symlink-resolved paths, case-folded on macOS and
+   Windows. Folder rules are written by hand; commands never write them, and
+   `entire enable`/`entire disable` inside a covered repository write that
+   repository's own entry, which beats the folder;
+4. the committed `.entire/settings.json` `"enabled": false`;
+5. the org rule, `record_orgs` (a list such as `["gh/entireio"]`): with it
+   set, a repository on only through global enable is recorded only when any
+   of its remotes (origin, upstream, ...) is in one of the orgs. An invalid `record_orgs` records none of
+   them;
+6. otherwise global enable records it.
+
+`entire enable --global` asks once, after consent, whether to record all
+repositories or only those in your organizations; `--org <host/org>`
+(repeatable) and `--all` set the rule without asking, and `--yes` records all
+on a first run and keeps the rule on a re-run. It ends by listing what is
+turned off. `entire status --global [--json]` shows the same from settings
+alone; `entire status` in a repository shows only that repository, as `Not
+recorded (<reason>)` when your settings leave it out.
+
 ## Reporting a vulnerability
 
 For vulnerability disclosure, see [SECURITY.md](../SECURITY.md) at the repo root: email `security@entire.io`, expect acknowledgment within 48 hours and resolution of criticals within 90 days.

@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -283,11 +284,28 @@ func NormalizeOrigin(rawURL string) string {
 	if err != nil || info == nil || info.Owner == "" || info.Repo == "" {
 		return ""
 	}
+	if !plainPathSegments(info.Owner + "/" + info.Repo) {
+		return ""
+	}
 	prefix, ok := forgePrefix(info)
 	if !ok {
 		return ""
 	}
 	return strings.ToLower(prefix + "/" + info.Owner + "/" + info.Repo)
+}
+
+// plainPathSegments reports whether every segment of an owner/repo path names
+// itself: not empty, "." or "..", and no "/" once percent-decoded. A remote
+// like host/myorg/../evil/x would otherwise key under myorg while git talks
+// to evil.
+func plainPathSegments(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		decoded, err := url.PathUnescape(seg)
+		if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\") {
+			return false
+		}
+	}
+	return true
 }
 
 // OriginKeys returns the normalized origin keys for a worktree, derived from
@@ -302,14 +320,47 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	// IsSetUpAndEnabled reaches here, git exports GIT_DIR and GIT_WORK_TREE to
 	// its hooks, and those outrank cmd.Dir. An unscrubbed child would read the
 	// hook's repository and match another repository's `repos` entry.
-	env := gitrepo.EnvWithoutRepoOverrides()
-	fetchURLs, fetchFound, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, env, "origin")
+	return remoteKeys(ctx, worktreeRoot, gitrepo.EnvWithoutRepoOverrides(), "origin")
+}
+
+// RemoteKeys returns the normalized keys of every configured remote with a
+// fetch URL (origin, upstream, a fork's parent...), for rules that ask whether
+// a repository belongs somewhere rather than which repository it is. A remote
+// whose URLs name no forge repository contributes nothing; a git failure
+// reading a remote is returned.
+func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
+	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
+	names, err := gitremote.RemotesInConfigOrderInDir(ctx, worktreeRoot, env)
 	if err != nil {
-		return nil, false, fmt.Errorf("reading origin remote: %w", err)
+		return nil, err //nolint:wrapcheck // gitremote names the command
 	}
-	pushURLs, pushFound, err := gitremote.GetRemotePushURLsInDirIfSet(ctx, worktreeRoot, env, "origin")
+	var keys []string
+	for _, name := range names {
+		remote, present, err := remoteKeys(ctx, worktreeRoot, env, name)
+		if err != nil {
+			if present {
+				continue // URLs that name no forge repository
+			}
+			return nil, err // a git failure: never cache it as "no keys"
+		}
+		for _, key := range remote {
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys, nil
+}
+
+// remoteKeys is OriginKeys for any remote name.
+func remoteKeys(ctx context.Context, worktreeRoot string, env []string, name string) (keys []string, present bool, err error) {
+	fetchURLs, fetchFound, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, env, name)
 	if err != nil {
-		return nil, false, fmt.Errorf("reading origin pushurl: %w", err)
+		return nil, false, fmt.Errorf("reading %s remote: %w", name, err)
+	}
+	pushURLs, pushFound, err := gitremote.GetRemotePushURLsInDirIfSet(ctx, worktreeRoot, env, name)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading %s pushurl: %w", name, err)
 	}
 	if !fetchFound && !pushFound {
 		return nil, false, nil
@@ -317,14 +368,14 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	// A URL that names no forge repository (a local mirror, a `no_push` guard)
 	// is skipped rather than fatal: the other URLs still identify this
 	// repository, and aborting would drop the developer's `repos` entry for it.
-	for _, origin := range append(fetchURLs, pushURLs...) {
-		normalized := NormalizeOrigin(origin)
+	for _, url := range append(fetchURLs, pushURLs...) {
+		normalized := NormalizeOrigin(url)
 		if normalized != "" && !slices.Contains(keys, normalized) {
 			keys = append(keys, normalized)
 		}
 	}
 	if len(keys) == 0 {
-		return nil, true, errors.New("origin remote cannot be normalized")
+		return nil, true, fmt.Errorf("%s remote cannot be normalized", name)
 	}
 	return keys, true, nil
 }
@@ -403,8 +454,11 @@ var (
 // create or remove repositories at a reused path within one process call it.
 func ClearCommonDirCache() {
 	commonDirMu.Lock()
-	defer commonDirMu.Unlock()
 	clear(commonDirByPath)
+	commonDirMu.Unlock()
+	pathFormsMu.Lock()
+	clear(pathFormsByPath)
+	pathFormsMu.Unlock()
 }
 
 func commonDirCached(ctx context.Context, dir string) (string, error) {
@@ -487,4 +541,61 @@ func forgePrefix(info *gitremote.Info) (string, bool) {
 		prefix = info.CanonicalHost()
 	}
 	return prefix, prefix != ""
+}
+
+// IsFolderKey reports whether a `repos` key is a folder rule: an absolute or
+// ~-relative path ending in a separator, which covers every repository at or
+// under that folder rather than naming one.
+func IsFolderKey(key string) bool {
+	key = strings.TrimSpace(key)
+	if !strings.HasSuffix(key, "/") && !strings.HasSuffix(key, `\`) {
+		return false
+	}
+	return strings.HasPrefix(key, "/") || strings.HasPrefix(key, "~") || filepath.IsAbs(key) || filepath.VolumeName(key) != ""
+}
+
+// FolderCovers reports whether the folder rule key covers worktreeRoot (the
+// root is the folder or lies under it, on a separator boundary), and how
+// specific it is: the length of the matching folder path, so the closest of
+// several matching folders is the longest. Both sides are compared in raw and
+// symlink-resolved form, case-folded where the filesystem folds case.
+func FolderCovers(key, worktreeRoot string) (int, bool) {
+	expanded, err := ExpandTilde(key)
+	if err != nil || expanded == "" {
+		return 0, false
+	}
+	rootForms := cachedPathForms(worktreeRoot)
+	best, ok := 0, false
+	for _, folder := range cachedPathForms(expanded) {
+		prefix := strings.TrimSuffix(folder, "/") + "/"
+		for _, root := range rootForms {
+			if root == folder || strings.HasPrefix(root, prefix) {
+				best, ok = max(best, len(folder)), true
+			}
+		}
+	}
+	return best, ok
+}
+
+// pathFormsByPath memoizes pathForms (one EvalSymlinks per path) for the
+// process lifetime, folded where the filesystem folds case: folder rules are
+// checked on every settings.Load, several times per hook.
+var (
+	pathFormsMu     sync.Mutex
+	pathFormsByPath = map[string][]string{}
+)
+
+func cachedPathForms(path string) []string {
+	key := filepath.Clean(path)
+	pathFormsMu.Lock()
+	defer pathFormsMu.Unlock()
+	if forms, ok := pathFormsByPath[key]; ok {
+		return forms
+	}
+	forms := pathForms(key)
+	if caseInsensitivePaths {
+		foldForms(forms)
+	}
+	pathFormsByPath[key] = forms
+	return forms
 }
