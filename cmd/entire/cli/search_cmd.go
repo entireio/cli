@@ -80,8 +80,8 @@ checkpoints, and sessions stay separate results. --file-path and
 --trail-status filter trail results and need --types to include trails.
 --trail-status matches the parent Trail's status (open or closed), not its
 Changes'. To find one Trail, put its Trail ID (or a Change ID) in the query: it
-is looked up exactly and listed first. A project Trail number such as #166 in
-the query is matched as text.`,
+is looked up exactly. A project Trail number such as #166 in the query is
+matched as text.`,
 		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --types trails --file-path internal/auth/token.go --compact\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
