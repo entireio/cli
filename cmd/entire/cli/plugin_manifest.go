@@ -67,22 +67,6 @@ func readFileLimitedIn(root *os.Root, name string, limit int64) ([]byte, error) 
 	return readWithinLimit(f, limit)
 }
 
-func readFileLimited(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // paths here are inside the managed plugin tree or our cache
-	if err != nil {
-		// Returned bare so callers can still test it with errors.Is against
-		// os.ErrNotExist — LoadPluginManifest depends on that to report an
-		// absent manifest as (nil, nil) rather than a failure.
-		return nil, err //nolint:wrapcheck // see above
-	}
-	defer f.Close()
-	data, err := readWithinLimit(f, limit)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
-	}
-	return data, nil
-}
-
 // pluginBinaryName returns the on-disk executable name for a bare plugin
 // name: entire-<name>, plus the Windows extension where the host needs it.
 func pluginBinaryName(name string) string {
@@ -123,6 +107,17 @@ type PluginManifest struct {
 	// Requires is the dependency list from the plugin's entire-plugin.yml
 	// at the installed tag.
 	Requires []PluginRequirement `yaml:"requires,omitempty"`
+	// Description is the one-line summary from the plugin's entire-plugin.yml
+	// at the installed tag. Root help lists a plugin only when this is set (see
+	// pluginHelpEntries), so it is recorded here to keep `entire --help`
+	// offline and free of plugin execution.
+	Description string `yaml:"description,omitempty"`
+	// AgentHelp records entire-plugin.yml's agent_help at the installed tag
+	// (true: the plugin answers `entire-<name> agent-help`, so
+	// `entire agent-help` points agents at it). nil when never recorded, as
+	// in a manifest written before the field existed, which a no-op upgrade
+	// fills in (backfillManifestMetadata); false is a recorded "no".
+	AgentHelp *bool `yaml:"agent_help,omitempty"`
 }
 
 // PluginRequirement declares a dependency on another plugin. Shared between
@@ -158,8 +153,13 @@ type PluginMetadata struct {
 	// Name is the bare plugin name. When empty, derived from the repo URL
 	// basename (entire-run → run).
 	Name string `yaml:"name,omitempty"`
-	// Description is a one-line summary shown by info/search.
+	// Description is a one-line summary shown by info/search, and in root
+	// help once installed (copied into PluginManifest.Description).
 	Description string `yaml:"description,omitempty"`
+	// AgentHelp declares that the plugin answers `entire-<name> agent-help`,
+	// so `entire agent-help` points agents at it. Opt-in, since that command
+	// runs the plugin.
+	AgentHelp lenientBool `yaml:"agent_help,omitempty"`
 	// DownloadURL overrides the per-forge release-asset URL convention.
 	// Template placeholders: {name} {tag} {version} {os} {arch} {asset}.
 	// When {asset} is present, candidate asset filenames are substituted;
@@ -167,6 +167,17 @@ type PluginMetadata struct {
 	DownloadURL string `yaml:"download_url,omitempty"`
 	// Requires lists plugins this plugin needs at runtime.
 	Requires []PluginRequirement `yaml:"requires,omitempty"`
+}
+
+// lenientBool is a YAML boolean that reads anything but a boolean true as
+// false (a string such as "yes" included), so a malformed optional flag can't
+// fail the whole entire-plugin.yml, and with it the install.
+type lenientBool bool
+
+func (b *lenientBool) UnmarshalYAML(node *yaml.Node) error { //nolint:unparam // yaml.Unmarshaler's signature; leniency means never failing
+	var v bool
+	*b = lenientBool(node.ShortTag() == "!!bool" && node.Decode(&v) == nil && v)
+	return nil
 }
 
 // pluginMetadataFileName is the well-known path of the author-side metadata

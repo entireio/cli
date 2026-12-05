@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/mdrender"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
 const reviewCommandBinary = "entire review"
@@ -35,7 +36,7 @@ func runReviewFindings(ctx context.Context, cmd *cobra.Command, handle string, s
 		manifest, findErr := findReviewManifestByHandle(manifests, handle)
 		if findErr != nil {
 			cmd.SilenceUsage = true
-			fmt.Fprintln(cmd.ErrOrStderr(), findErr.Error())
+			tuiutil.FprintfTerminalText(cmd.ErrOrStderr(), "%s\n", findErr.Error())
 			printReviewFindingsHandles(cmd.ErrOrStderr(), manifests)
 			return wrapReviewSilentError(silentErr, findErr)
 		}
@@ -73,6 +74,16 @@ func findReviewManifestByHandle(manifests []LocalReviewManifest, handle string) 
 	default:
 		return LocalReviewManifest{}, fmt.Errorf("local review findings handle %q is ambiguous", handle)
 	}
+}
+
+// printReviewSilentError writes err's message on its own line to w and
+// returns err wrapped by silentErr. A self-printed error never reaches the
+// filter main.go applies to the errors it prints, and review errors name
+// profiles, agents and paths from settings files a repository can commit, so
+// the message gets the same terminal filter here.
+func printReviewSilentError(w io.Writer, silentErr func(error) error, err error) error {
+	tuiutil.FprintfTerminalText(w, "%s\n", err.Error())
+	return wrapReviewSilentError(silentErr, err)
 }
 
 func wrapReviewSilentError(silentErr func(error) error, err error) error {
@@ -197,10 +208,10 @@ func reviewManifestHandleCounts(manifests []LocalReviewManifest) map[string]int 
 func printReviewManifestDetail(w io.Writer, manifest LocalReviewManifest) {
 	fmt.Fprintf(w, "Review findings from %s\n\n", reviewManifestListLabel(manifest))
 	for _, source := range manifest.Sources {
-		printRenderedReviewSection(w, source.Label, source.Output)
+		printRenderedReviewSection(w, source.Label, stripTrailJSON(source.Output, manifest.TrailFindingsJSON))
 	}
 	if strings.TrimSpace(manifest.AggregateOutput) != "" {
-		printRenderedReviewSection(w, "Aggregate summary", manifest.AggregateOutput)
+		printRenderedReviewSection(w, "Aggregate summary", stripTrailJSON(manifest.AggregateOutput, manifest.TrailFindingsJSON))
 	}
 }
 
@@ -239,11 +250,11 @@ func reviewManifestListLabel(manifest LocalReviewManifest) string {
 
 func reviewManifestPreview(manifest LocalReviewManifest) string {
 	for _, source := range manifest.Sources {
-		if text := strings.TrimSpace(source.Output); text != "" {
+		if text := strings.TrimSpace(stripTrailJSON(source.Output, manifest.TrailFindingsJSON)); text != "" {
 			return stringutil.TruncateRunes(strings.Join(strings.Fields(text), " "), 70, "...")
 		}
 	}
-	if text := strings.TrimSpace(manifest.AggregateOutput); text != "" {
+	if text := strings.TrimSpace(stripTrailJSON(manifest.AggregateOutput, manifest.TrailFindingsJSON)); text != "" {
 		return stringutil.TruncateRunes(strings.Join(strings.Fields(text), " "), 70, "...")
 	}
 	return ""

@@ -22,7 +22,7 @@ invalid
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := extractTranscriptMetadataForAgent(codexagent.NewCodexAgent(), "", []byte(tc.data))
+			got := extractTranscriptMetadataForAgent(codexagent.NewCodexAgent(), "", []byte(tc.data), 0)
 			if got.Model != tc.want {
 				t.Errorf("model = %q, want %q", got.Model, tc.want)
 			}

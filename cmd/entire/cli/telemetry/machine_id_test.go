@@ -50,7 +50,7 @@ func TestTelemetryMachineID_ResolvesOncePerProcess(t *testing.T) {
 		}
 	}
 	// Other event types share the same cache.
-	if p := BuildPluginEventPayload("entire-review", true, "1.0.0"); p == nil {
+	if p := BuildPluginEventPayload("entire-review", "", true, "1.0.0"); p == nil {
 		t.Fatal("BuildPluginEventPayload returned nil")
 	}
 
@@ -128,4 +128,11 @@ func TestTelemetryMachineID_ConcurrentCallersResolveOnce(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("platform lookup ran %d times under concurrency, want 1", calls)
 	}
+}
+
+// resetMachineIDCacheForTest clears the memoized value so a test can install a
+// different resolver. Not safe for concurrent use; callers must not run in
+// parallel with anything that builds a payload.
+func resetMachineIDCacheForTest() {
+	cachedMachineID = sync.OnceValues(func() (string, error) { return machineIDResolver() })
 }

@@ -29,7 +29,7 @@ func TestPrepareCommitMsg_AmendPreservesExistingTrailer(t *testing.T) {
 	s := &ManualCommitStrategy{}
 
 	sessionID := "test-session-amend-preserve"
-	err := s.InitializeSession(context.Background(), sessionID, agent.AgentTypeClaudeCode, "", "", "")
+	err := s.startTurn(context.Background(), sessionID, agent.AgentTypeClaudeCode, "", "", "")
 	require.NoError(t, err)
 
 	// Write a commit message file that already has the trailer
@@ -62,7 +62,7 @@ func TestPrepareCommitMsg_AmendRestoresTrailerFromLastCheckpointID(t *testing.T)
 	s := &ManualCommitStrategy{}
 
 	sessionID := "test-session-amend-restore"
-	err := s.InitializeSession(context.Background(), sessionID, agent.AgentTypeClaudeCode, "", "", "")
+	err := s.startTurn(context.Background(), sessionID, agent.AgentTypeClaudeCode, "", "", "")
 	require.NoError(t, err)
 
 	// Simulate state after condensation: LastCheckpointID is set
@@ -103,7 +103,7 @@ func TestPrepareCommitMsg_AmendNoTrailerNoLastCheckpointID(t *testing.T) {
 	s := &ManualCommitStrategy{}
 
 	sessionID := "test-session-amend-no-id"
-	err := s.InitializeSession(context.Background(), sessionID, agent.AgentTypeClaudeCode, "", "", "")
+	err := s.startTurn(context.Background(), sessionID, agent.AgentTypeClaudeCode, "", "", "")
 	require.NoError(t, err)
 
 	// Verify LastCheckpointID is empty (default)
@@ -136,7 +136,7 @@ func TestPrepareCommitMsg_AmendNoTrailerNoLastCheckpointID(t *testing.T) {
 
 // TestPrepareCommitMsg_StaleTaskRecordOnly_NoTrailerButStillCondensable pins the
 // split between "condensable" and "may claim a trailer". An IDLE session whose
-// only content is a task record past idleWithTaskContent's 24h bound used to be
+// only content is a task record past idleWithLiveTaskRecord's 24h bound used to be
 // stamped by the slow path (sessionHasNewContent says yes on HasTaskContent with
 // no bound) and then refused by PostCommit's overlap check, leaving
 // Entire-Checkpoint pointing at a checkpoint nothing ever wrote. The trailer is

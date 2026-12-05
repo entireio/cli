@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 func TestMaybeRunPlugin_MissingGraphNonInteractive(t *testing.T) { //nolint:paralleltest // isolates PATH and terminal detection
@@ -73,7 +75,7 @@ func TestMaybeRunPlugin_InstallGraphAndRun(t *testing.T) { //nolint:paralleltest
 			withIndexCache(t)
 			indexURL, _ := newIndexRepo(t, `{"version":1,"plugins":[{"name":"graph","repo_url":"https://github.com/entireio/entire-graph"}]}`)
 			t.Setenv(pluginIndexEnvVar, indexURL)
-			interceptVersionCheck(t)
+			interceptPluginNotices(t)
 			argFile := filepath.Join(dir, "args.txt")
 			sourceDir := t.TempDir()
 			source := writePluginBinary(t, sourceDir, "entire-graph", argFile, tc.pluginCode)
@@ -86,7 +88,7 @@ func TestMaybeRunPlugin_InstallGraphAndRun(t *testing.T) { //nolint:paralleltest
 				if tc.cancelInstall {
 					cancel()
 				}
-				if src.Kind != installFromIndex || src.Ref != "graph" || flags != (remoteInstallFlags{}) {
+				if src.Kind != installFromIndex || src.Ref != "graph" || flags != (remoteInstallFlags{method: pluginInstallMethodOnDemand}) {
 					t.Fatalf("unexpected install request: %+v %+v", src, flags)
 				}
 				// The entry the prompt named travels with the request, so the
@@ -98,7 +100,7 @@ func TestMaybeRunPlugin_InstallGraphAndRun(t *testing.T) { //nolint:paralleltest
 				if tc.installErr != nil {
 					return tc.installErr
 				}
-				_, err := InstallPluginFromPath(InstallPluginOptions{SourcePath: source})
+				_, err := InstallPluginFromPath(t.Context(), InstallPluginOptions{SourcePath: source})
 				fmt.Fprintln(cmd.OutOrStdout(), "Installed graph")
 				return err
 			}
@@ -158,7 +160,7 @@ func TestMaybeRunPlugin_GraphInstalledSkipsPrompt(t *testing.T) { //nolint:paral
 	argFile := filepath.Join(dir, "args.txt")
 	writePluginBinary(t, dir, "entire-graph", argFile, 0)
 	t.Setenv("PATH", dir)
-	interceptVersionCheck(t)
+	interceptPluginNotices(t)
 	root := newTestRoot()
 	var stderr bytes.Buffer
 	root.SetErr(&stderr)
@@ -189,7 +191,7 @@ func TestResolvePlugin_OnDemandEligibility(t *testing.T) { //nolint:paralleltest
 // and got "already installed; use --force to replace".
 func TestMaybeRunPlugin_GraphInManagedDirIsRunNotReinstalled(t *testing.T) { //nolint:paralleltest // isolates PATH and managed plugins
 	withIsolatedPluginEnv(t)
-	interceptVersionCheck(t)
+	interceptPluginNotices(t)
 	binDir, err := EnsurePluginBinDir()
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +247,7 @@ func TestMaybeRunPlugin_GraphInManagedDirIsRunNotReinstalled(t *testing.T) { //n
 // a token that then lands in any log capturing stderr.
 func TestMaybeRunPlugin_AnnouncementNeverEchoesArguments(t *testing.T) { //nolint:paralleltest // isolates PATH and managed plugins
 	withIsolatedPluginEnv(t)
-	interceptVersionCheck(t)
+	interceptPluginNotices(t)
 	binDir, err := EnsurePluginBinDir()
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +280,7 @@ func TestMaybeRunPlugin_AnnouncementNeverEchoesArguments(t *testing.T) { //nolin
 // not the index release a bare-name reinstall would fetch over the symlink.
 func TestMaybeRunPlugin_BrokenManagedEntryReportsARemedy(t *testing.T) { //nolint:paralleltest // isolates PATH and managed plugins
 	withIsolatedPluginEnv(t)
-	interceptVersionCheck(t)
+	interceptPluginNotices(t)
 	binDir, err := EnsurePluginBinDir()
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +337,7 @@ func TestMaybeRunPlugin_BrokenManagedEntryReportsARemedy(t *testing.T) { //nolin
 // repair is the recorded source with its options, not a bare name.
 func TestMaybeRunPlugin_EmptyManagedEntryOnPathReportsARemedy(t *testing.T) { //nolint:paralleltest // isolates PATH and managed plugins
 	withIsolatedPluginEnv(t)
-	interceptVersionCheck(t)
+	interceptPluginNotices(t)
 	binDir, err := EnsurePluginBinDir()
 	if err != nil {
 		t.Fatal(err)
@@ -493,5 +495,125 @@ func TestMaybeRunPlugin_UnlistedNameIsNotOffered(t *testing.T) { //nolint:parall
 	}
 	if !strings.Contains(stderr.String(), "not listed in the plugin index") {
 		t.Errorf("missing diagnosis: %q", stderr.String())
+	}
+}
+
+// TestMaybeRunPlugin_MissingInvestigateNonInteractive pins that `investigate`
+// gets the same on-demand treatment as `graph`.
+//
+// It was a built-in until it moved to the entire-investigate plugin, so a user
+// typing it has every reason to expect the command to exist; falling through
+// to Cobra would answer an established command with "unknown command for
+// entire" and no way forward.
+func TestMaybeRunPlugin_MissingInvestigateNonInteractive(t *testing.T) { //nolint:paralleltest // isolates PATH and terminal detection
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("ENTIRE_TEST_TTY", "0")
+	withPluginDir(t)
+	root := newTestRoot()
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+
+	handled, code, _ := MaybeRunPlugin(t.Context(), root, []string{"investigate", "--findings"})
+	if !handled || code != 1 {
+		t.Fatalf("handled=%v code=%d, want true, 1", handled, code)
+	}
+	if !strings.Contains(stderr.String(), "entire plugin install investigate") {
+		t.Fatalf("missing installation hint: %q", stderr.String())
+	}
+}
+
+// TestOffersOnDemandInstall_IsNarrow pins that the offer is not extended to
+// arbitrary names. The prompt defaults to Yes and ends in a downloaded binary
+// linked onto $PATH, so it belongs only to former built-ins and to commands
+// Entire's docs or generated agent guides tell people to run as
+// `entire <name>`.
+func TestOffersOnDemandInstall_IsNarrow(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"graph", "brain", "investigate", "rsl", "stream"} {
+		if !offersOnDemandInstall(name) {
+			t.Errorf("offersOnDemandInstall(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"run", "upgrade", "ci", "definitely-not-a-plugin", ""} {
+		if offersOnDemandInstall(name) {
+			t.Errorf("offersOnDemandInstall(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestInstallMissingPlugin_RefreshesStaleIndexOnMiss reproduces the window
+// right after a plugin is added to the index: the local clone still holds the
+// catalog from before the entry landed.
+//
+// The clone refreshes on a 24-hour TTL, so without the forced retry the user
+// is told the plugin "is not listed in the plugin index" for up to a day after
+// it demonstrably is — the error blames the index when the local copy is
+// merely old.
+func TestInstallMissingPlugin_RefreshesStaleIndexOnMiss(t *testing.T) { //nolint:paralleltest // mutates env via cache and PATH isolation
+	dir := t.TempDir()
+	withIsolatedPath(t)
+	withPathDir(t, dir)
+	t.Setenv("ENTIRE_PLUGIN_DIR", filepath.Join(dir, "managed"))
+	t.Setenv("ENTIRE_TEST_TTY", "1")
+	t.Setenv("ACCESSIBLE", "1")
+	t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "1")
+	withIndexCache(t)
+
+	// The catalog as it was before investigate was published.
+	indexURL, indexDir := newIndexRepo(t, `{"version":1,"plugins":[{"name":"graph","repo_url":"https://github.com/entireio/entire-graph"}]}`)
+	t.Setenv(pluginIndexEnvVar, indexURL)
+
+	// Prime the cache with that stale copy, exactly as an earlier command would.
+	if _, err := SyncPluginIndex(t.Context(), indexURL, false); err != nil {
+		t.Fatalf("prime index cache: %v", err)
+	}
+
+	// The entry lands upstream. The cached clone is now stale and, without a
+	// forced refresh, stays stale until the TTL expires.
+	testutil.WriteFile(t, indexDir, pluginIndexFileName,
+		`{"version":1,"plugins":[{"name":"graph","repo_url":"https://github.com/entireio/entire-graph"},`+
+			`{"name":"investigate","repo_url":"https://github.com/entireio/entire-investigate"}]}`)
+	testutil.GitAdd(t, indexDir, pluginIndexFileName)
+	testutil.GitCommit(t, indexDir, "add investigate")
+
+	// A real binary to place, so the install completes and the caller's own
+	// "was it actually installed?" check passes.
+	sourceDir := t.TempDir()
+	source := writePluginBinary(t, sourceDir, "entire-investigate", filepath.Join(dir, "args.txt"), 0)
+
+	var installed bool
+	restore := onDemandPluginInstall
+	onDemandPluginInstall = func(_ context.Context, _ *cobra.Command, src installSource, _ remoteInstallFlags) error {
+		installed = true
+		// The entry only exists in the refreshed catalog, so resolving to it
+		// is the proof that the retry re-read the index rather than the
+		// stale clone.
+		if src.Resolved == nil || src.Resolved.RepoURL != "https://github.com/entireio/entire-investigate" {
+			t.Errorf("resolved source = %+v, want the freshly indexed repo", src.Resolved)
+		}
+		_, err := InstallPluginFromPath(t.Context(), InstallPluginOptions{SourcePath: source})
+		return err
+	}
+	t.Cleanup(func() { onDemandPluginInstall = restore })
+
+	root := newTestRoot()
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	root.SetOut(&bytes.Buffer{})
+
+	// The confirmation reads the controlling terminal rather than stdin, so
+	// the answer has to arrive through that seam.
+	originalInput := openPluginPromptTerminal
+	openPluginPromptTerminal = func() (pluginPromptTerminal, error) {
+		return pluginPromptTerminal{in: io.NopCloser(strings.NewReader("\n"))}, nil
+	}
+	t.Cleanup(func() { openPluginPromptTerminal = originalInput })
+
+	_, err := installMissingPlugin(t.Context(), root, "investigate")
+	if err != nil {
+		t.Fatalf("installMissingPlugin: %v\nstderr: %s", err, stderr.String())
+	}
+	if !installed {
+		t.Fatalf("install was never reached; stderr: %s", stderr.String())
 	}
 }

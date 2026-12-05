@@ -38,11 +38,21 @@ func (f *fakePrimary) ReadSessionContent(context.Context, id.CheckpointID, int) 
 func (f *fakePrimary) ReadSessionMetadata(context.Context, id.CheckpointID, int) (*Metadata, error) {
 	return &Metadata{}, nil
 }
+func (f *fakePrimary) ReadSessionsMetadata(context.Context, id.CheckpointID) ([]SessionMetadataResult, error) {
+	return nil, nil
+}
 func (f *fakePrimary) ReadSessionPrompts(context.Context, id.CheckpointID, int) (string, error) {
 	return "", nil
 }
 func (f *fakePrimary) ReadSessionMetadataAndPrompts(context.Context, id.CheckpointID, int) (*Metadata, string, error) {
 	return &Metadata{}, "", nil
+}
+
+func (f *fakePrimary) ListTasks(context.Context, id.CheckpointID) ([]TaskEntry, error) {
+	return []TaskEntry{}, nil
+}
+func (f *fakePrimary) ReadTaskTranscript(context.Context, id.CheckpointID, string) ([]byte, error) {
+	return nil, ErrTaskNotFound
 }
 
 func (f *fakePrimary) Write(_ context.Context, req WriteRequest) error {

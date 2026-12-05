@@ -34,7 +34,7 @@ Every agent must implement all 19 methods on the `Agent` interface:
 | | `SupportsHooks()` | Whether agent supports lifecycle hooks |
 | | `ParseHookInput()` | Parse hook callback input from stdin |
 | | `GetSessionID()` | Extract session ID from hook input |
-| | `GetSessionDir()` | Where agent stores session data |
+| | `GetSessionDir()` | Where agent stores session data. If the agent has a relocation variable, honor it here so resume writes where the agent reads (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`). Check what it replaces: Droid appends `.factory` under its, Claude does not, and Pi's `PI_CODING_AGENT_SESSION_DIR` is the session directory itself with no per-repo nesting (use `agent.LookupOverride` when the fallback is derived rather than a fixed path under the home). If the agent can also be relocated from its own settings files, only its CLI knows the answer: Claude Code asks `claude` through the SDK initialize reply, and only in commands that call `agent.EnableHomeProbes` (resume, trail resume, attach); hooks inherit the agent's settings env and need no probe. Cursor keeps `agent-transcripts` under `~/.cursor` even when `CURSOR_DATA_DIR` relocates its other data, so it has none to honor |
 | | `ResolveSessionFile()` | Path to session transcript file |
 | | `ReadSession()` | Read session data from agent's storage |
 | | `WriteSession()` | Write session data for resumption |
@@ -44,22 +44,30 @@ Every agent must implement all 19 methods on the `Agent` interface:
 
 | Interface | Methods | When to implement |
 |-----------|---------|-------------------|
-| `HookSupport` | `InstallHooks`, `UninstallHooks`, `AreHooksInstalled`, `GetSupportedHooks` | Agent uses a config file for hook registration (e.g., `settings.json`) |
+| `HookSupport` | `InstallHooks`, `UninstallHooks`, `AreHooksInstalled` | Agent uses a config file for hook registration (e.g., `settings.json`) |
+| `HookFreshness` | `CheckHookConfig` | Agent can tell whether its installed hook config still matches what this CLI writes (read-only). `entire status` points drift at `entire doctor`, which names the fix: `entire agent add <agent>`, then `--force` if that does not fix it. Claude Code also warns in its SessionStart banner, but only when a hook this CLI requires is missing (`claudecode.MissingRequiredHooks`); stale commands, missing timeouts and every other agent's check (Codex, OpenCode, Pi, Copilot, Cursor, Factory Droid, Antigravity) stay out of the banner because they also fire when a teammate's newer CLI wrote the config. |
 | `HookHandler` | `GetHookNames` | **Required for CLI hook registration** — `entire hooks <agent> <verb>` subcommands are only created for agents implementing this interface. Typically delegates to `HookNames()`. |
 | `TranscriptAnalyzer` | `GetTranscriptPosition`, `ExtractModifiedFilesFromOffset` | You want richer checkpoints with transcript-derived file lists |
 | `TranscriptPreparer` | `PrepareTranscript` | Agent writes transcripts asynchronously and needs a flush/sync step |
 | `TokenCalculator` | `CalculateTokenUsage` | Agent's transcript contains token usage data |
+| `UsageCounterSource` | `NewUsageCounter` | Agent records token usage in files Entire can read (transcript, files beside it). Sessions of such agents count tokens with the token ledger; see below. Built-in agents only |
+| `OutOfBandTokenSource` | `SnapshotTokenBaseline`, `CalculateTokenUsageSince` | Agent keeps token usage only outside its transcript, as a running total: the lifecycle snapshots it at turn start and records the difference at turn end, falling back to it when the transcript reports no usage (Antigravity's title tee, Factory AI Droid's per-session `.settings.json`). Built-in agents only |
 | `SubagentAwareExtractor` | `ExtractAllModifiedFiles`, `CalculateTotalTokenUsage` | Agent spawns subagents (like Claude Code's Task tool) |
 | `SubagentSessionResolver` | `ResolveSubagentSession` | Agent runs subagents as **detached sessions of their own** rather than as a blocking tool call (Factory AI Droid's Workers) |
 | `HookResponseWriter` | `WriteHookResponse` | Agent can display messages from hook responses (e.g., session start banner). Claude Code uses JSON `systemMessage` on stdout; Factory AI Droid uses plain text on stdout. |
-| `ContextInjector` | `InjectionEvent`, `RenderContextInjection` | Agent can inject text into the **model's** context window (distinct from `HookResponseWriter`, which targets the *user*). The agent declares which lifecycle event it injects at and renders a native stdout payload. The dispatcher (`emitContextInjection`) emits it once per normal session via `session.State.ContextInjectionDecided`, skipping review/investigate sessions, and only when fresh clone-local preferences say trails are enabled for the current repo/API/auth target. The API check happens before the prompt path (`entire enable`, successful `entire trail ...` commands, and stale/missing cache refresh on SessionStart all refresh `ClonePreferences.TrailsEnabled` using `api.Client.TrailsEnabled`); TurnStart performs no auth/network work and leaves unknown/stale caches undecided so a later refresh can still inject. Claude Code / Codex / Gemini inject at `TurnStart` using `hookSpecificOutput.additionalContext` (UserPromptSubmit / BeforeAgent); Pi and OpenCode emit a `{"inject_context":...}` envelope that their embedded extension applies (Pi via a `before_agent_start` message, OpenCode via `experimental.chat.system.transform`). |
+| `ContextInjector` | `InjectionEvent`, `RenderContextInjection` | Agent can inject text into the **model's** context window (distinct from `HookResponseWriter`, which targets the *user*). The agent declares which lifecycle event it injects at and renders a native stdout payload. A hook writes one payload, so the dispatcher (`emitContextInjection`) joins everything due on a turn into one text: the turn anchor first (see `TurnAnchorInjector`), then the pointer text. The pointer text skips review/investigate sessions. It is the base text (agent-help pointer, checkpoint and setup/destructive rules, repo line) once per normal session on the first turn, recorded in `session.State.ContextInjectionBaseDone`, and adds the trails paragraph once fresh clone-local preferences say trails are enabled for the current repo/API/auth target, recorded in `session.State.ContextInjectionDecided`. The API check happens before the prompt path (`entire enable`, successful `entire trail ...` commands, and stale/missing cache refresh on SessionStart all refresh `ClonePreferences.TrailsEnabled` using `api.Client.TrailsEnabled`); TurnStart performs no auth/network work and leaves unknown/stale caches undecided, so when a later refresh says enabled the trails paragraph follows on its own on that turn. Claude Code / Codex inject at `TurnStart` using `hookSpecificOutput.additionalContext` (UserPromptSubmit); Pi and OpenCode emit a `{"inject_context":...}` envelope that their embedded extension applies (Pi via a `before_agent_start` message, OpenCode via `experimental.chat.system.transform`). |
+| `TurnAnchorInjector` | `StoresInjectedContext` | `ContextInjector` whose injected text the agent stores in its own transcript as a separate entry on every turn, and keeps through resume, fork and compaction. Only these agents get the per-turn anchor described in [Turn anchors](sessions-and-checkpoints.md#turn-anchors). Claude Code (`hook_additional_context` attachment), Codex (developer message) and Pi (`custom_message` of type `entire-context`) implement it; OpenCode does not, because its injection goes to the system prompt, which it does not store. Implement it only after checking a real transcript, and check that the agent's `TranscriptSanitizer` keeps that entry. Built-in agents only |
 | `FileWatcher` | `GetWatchPaths`, `OnFileChange` | Agent doesn't support hooks; uses file-based detection instead |
+| `HomeLayoutProvider` | `SessionHome`, `HomeLayout` | Built-in agent keeps transcripts in one or more stores beneath a relocatable home (e.g. Codex's `sessions` and `archived_sessions` beneath `CODEX_HOME`). Transcript discovery for `attach` then searches every store, session initialization and turn start record the home in `State.AgentHome` and the per-user registry, and a test checks that `GetSessionDir` lies in the first one |
+| `HomeScopedInventoryExtractor` | `ExtractWithSubagentInventoryUnderHome` | Agent keeps a child-session inventory (`InventoryAwareExtractor`) and can look up child transcripts beneath a session's recorded home rather than the active one (Codex) |
+| `SessionFileCandidatesProvider` | `ResolveSessionFileCandidates` | One session can live in more than one file (dated restores, nested and flat layouts). Discovery takes the first candidate that is a regular file; include the path `ResolveSessionFile` returns. That path must stay inside the session directory, which `SessionStore` enforces, so a file in a sibling store such as Codex's `archived_sessions` is listed only here |
 
 ### Declaring a subagent transcript
 
 Not an interface — a field. On `SubagentEnd`, set `Event.SubagentTranscriptPath` when
 the agent's hook payload names the subagent's own transcript (Codex and Cursor both
-send `agent_transcript_path`). Leave it empty and the framework probes the layout
+send `agent_transcript_path`; for OpenCode the framework's capture runs `opencode export` for the child and declares
+that file). Leave it empty and the framework probes the layout
 Claude Code and Factory AI Droid share, which finds nothing for any other agent and
 fails silently — the task checkpoint simply stores no subagent transcript. See the
 field's doc comment in `cmd/entire/cli/agent/event.go`.
@@ -191,7 +199,7 @@ func (a *YourAgent) ReadTranscript(sessionRef string) ([]byte, error) {
 func (a *YourAgent) ChunkTranscript(content []byte, maxSize int) ([][]byte, error) {
     // Use JSONL chunking for line-based formats
     return agent.ChunkJSONL(content, maxSize)
-    // Or implement format-specific chunking (see geminicli for JSON example)
+    // Or implement format-specific chunking (see opencode for a JSON example)
 }
 
 func (a *YourAgent) ReassembleTranscript(chunks [][]byte) ([]byte, error) {
@@ -380,7 +388,7 @@ var (
 
 ### Step 8: Implement Hook Installation (if `HookSupport`)
 
-If your agent uses a JSON config file for hooks (like Claude Code's `.claude/settings.json`, Gemini's `.gemini/settings.json`, Cursor's `.cursor/hooks.json`, Factory AI Droid's `.factory/settings.json`, or Copilot CLI's `.github/hooks/entire.json`), implement `HookSupport`:
+If your agent uses a JSON config file for hooks (like Claude Code's `.claude/settings.json`, Cursor's `.cursor/hooks.json`, Factory AI Droid's `.factory/settings.json`, or Copilot CLI's `.github/hooks/entire.json`), implement `HookSupport`:
 
 ```go
 // HookConfigRelPath implements agent.HookConfigLocator: the same
@@ -436,7 +444,6 @@ func (a *YourAgent) InstallHooks(ctx context.Context, force bool) (int, error) {
 
 func (a *YourAgent) UninstallHooks() error         { /* reverse of install */ }
 func (a *YourAgent) AreHooksInstalled() bool        { /* check settings file */ }
-func (a *YourAgent) GetSupportedHooks() []agent.HookType { /* list supported types */ }
 ```
 
 #### Choosing the hook wrapper
@@ -447,8 +454,11 @@ so the command is cut apart and `entire` never runs — at **exit code 0**, so
 nothing reports a problem. Never install an unconditional
 `WrapProductionSilentHookCommand`; choose per host with the `*ForOS` selectors
 (`WrapProductionSilentHookCommandForOS`,
-`WrapProductionJSONWarningHookCommandForOS`,
-`WrapProductionPlainTextWarningHookCommandForOS`), passing one of two gates:
+`WrapProductionPlainTextWarningHookCommandForOS`), passing one of two gates.
+There is no Windows JSON-warning form: JSON's quotes cannot sit inside the
+nested `cmd.exe` block a PowerShell hook shell needs, so codex's SessionStart
+uses the silent nested wrapper on native Windows (see
+`codex.jsonWarningHookCommand`):
 
 | Gate | Use it when | Adopters |
 | --- | --- | --- |
@@ -462,6 +472,16 @@ real wrapper is still cut apart. That is exactly how droid shipped broken on
 Windows — see `agent.HookHostIsWindows`'s doc comment for how its runner was
 read out of the shipped binaries, and for why codex and cursor are on the other
 gate for reasons of evidence rather than mechanism.
+
+Pick the silent selector by how the agent runs the line on Windows: factoryai-droid uses `WrapProductionSilentHookCommandForCmdHostOS`, codex and cursor use `WrapProductionSilentHookCommandForOS`, and antigravity uses `WrapWindowsProductionSilentHookCommandDirect`. The rules are in the comment above `WrapWindowsProductionSilentHookCommand`, and why every Windows wrapper sets `NoDefaultCurrentDirectoryInExePath` is in "Hook Commands Resolve Programs from PATH" in [Git and subprocess safety](../development/git-safety.md).
+
+Put a warning wrapper on one hook that fires every session (usually session
+start) so a broken install is visible. The sh-based warning wrappers warn both
+when `entire` is missing from PATH and when it is on PATH but `entire --version`
+fails, such as a version-manager shim with no version selected, and exit 0
+either way. Otherwise they `exec` the hook, so an agent's timeout signal reaches
+`entire` itself and the hook's exit code and output pass through unchanged. The
+silent and Windows wrappers still check only that `entire` is on PATH.
 
 Both gates are overridable in tests via `agent.SetWindowsHookProbeForTesting`;
 key install-test expectations to the host rather than hardcoding one wrapper, or
@@ -483,15 +503,15 @@ Test `ParseHookEvent` for every hook name your agent supports. See [Testing Patt
 
 The framework dispatcher (`DispatchLifecycleEvent` in `lifecycle.go`) handles each event type as follows:
 
-| Event Type | Framework Actions | Claude Code Hook | Gemini CLI Hook | Cursor Hook | OpenCode Hook | Factory AI Droid Hook | Copilot CLI Hook |
-|------------|-------------------|------------------|-----------------|-----------------|---------------|----------------------|-----------------|
-| `SessionStart` | Shows banner, checks concurrent sessions, fires state machine transition | `session-start` | `session-start` | `session-start` | `session-start` | `session-start` | `session-start` |
-| `TurnStart` | Captures pre-prompt state (git status, transcript position), ensures strategy setup, initializes session | `user-prompt-submit` | `before-agent` | `before-submit-prompt` | `turn-start` | `user-prompt-submit` | `user-prompt-submitted` |
-| `TurnEnd` | Validates transcript, extracts metadata (prompts, summary, files), detects file changes via git status, saves step + checkpoint, transitions phase to IDLE | `stop` | `after-agent` | `stop` | `turn-end` | `stop` | `agent-stop` |
-| `Compaction` | Fires compaction transition (stays ACTIVE), resets transcript offset | *(not used)* | `pre-compress` | `pre-compact` | `compaction` | `pre-compact` | *(not used)* |
-| `SessionEnd` | Marks session as ENDED in state machine | `session-end` | `session-end` | `session-end` | `session-end` | `session-end` | `session-end` |
-| `SubagentStart` | Captures pre-task state (git status snapshot) | `pre-task` (PreToolUse[Task]) | *(not used)* | `subagent-start` | *(not used)* | `pre-tool-use` (config-level `matcher: Task`) | `subagent-start` (observed pass-through; no child identity) |
-| `SubagentEnd` | Extracts subagent modified files and completes the task record (see the "Task Records (Subagent Work)" section of [Sessions and Checkpoints](sessions-and-checkpoints.md) for the launch-stub vs. `Final` split) | `post-task` (PostToolUse[Task], `Final: false`) + `subagent-stop` (SubagentStop, `Final: true`) | *(not used)* | `subagent-stop` | *(not used)* | `post-tool-use` (config-level `matcher: Task`) | `subagent-stop` (`agentId` joined to parent `subagent.started.toolCallId`) |
+| Event Type | Framework Actions | Claude Code Hook | Cursor Hook | OpenCode Hook | Factory AI Droid Hook | Copilot CLI Hook  | Antigravity Hook |
+|------------|-------------------|------------------|-----------------|---------------|----------------------|----------------- |------------------|
+| `SessionStart` | Shows banner, checks concurrent sessions, fires state machine transition | `session-start` | `session-start` | `session-start` | `session-start` | `session-start`  | `session-start` |
+| `TurnStart` | Captures pre-prompt state (git status, transcript position), ensures strategy setup, initializes session | `user-prompt-submit` | `before-submit-prompt` | `turn-start` | `user-prompt-submit` | `user-prompt-submitted`  | `pre-invocation` (`invocationNum == 0`; conditional for `> 0`) |
+| `TurnEnd` | Validates transcript, extracts metadata (prompts, summary, files), detects file changes via git status, saves step + checkpoint, transitions phase to IDLE | `stop`, `stop-failure` | `stop` | `turn-end` | `stop` | `agent-stop`  | `stop` (`fullyIdle: true`) |
+| `Compaction` | Fires compaction transition (stays ACTIVE), resets transcript offset | *(not used)* | `pre-compact` | `compaction` | `pre-compact` | *(not used)*  | *(not used)* |
+| `SessionEnd` | Marks session as ENDED in state machine | `session-end` | `session-end` | `session-end` | `session-end` | `session-end`  | *(not used)* |
+| `SubagentStart` | Captures pre-task state (git status snapshot) — or, for a `DeferredCompletion` start (OpenCode), records an in-flight task record and skips the snapshot | `pre-task` (PreToolUse[Task]) | `subagent-start` | `subagent-start` (plugin: parent task part `running` with `metadata.sessionId`; `DeferredCompletion`) | `pre-tool-use` (config-level `matcher: Task`) | `subagent-start` (observed pass-through; no child identity)  | *(not used)* |
+| `SubagentEnd` | Extracts subagent modified files and completes the task record (see the "Task Records (Subagent Work)" section of [Sessions and Checkpoints](sessions-and-checkpoints.md) for the launch-stub vs. `Final` split) | `post-task` (PostToolUse[Agent] and PostToolUse[Skill] for a `context: fork` skill's agent, `Final: false`) + `subagent-start` (SubagentStart, matcher `workflow-subagent`: a Workflow agent's background launch, keyed by its agent ID, `Final: false`) + `subagent-stop` (SubagentStop, `Final: true`) | `subagent-stop` | `subagent-stop` (plugin: `tool.execute.after` for `task`, or the child's own idle for a background task; `Final` + `CompletionWithoutLaunch`, child exported and declared) | `post-tool-use` (config-level `matcher: Task`) | `subagent-stop` (`agentId` joined to parent `subagent.started.toolCallId`)  | *(not used)* |
 
 ### Event Field Requirements
 
@@ -503,7 +523,9 @@ The framework dispatcher (`DispatchLifecycleEvent` in `lifecycle.go`) handles ea
 | `Compaction` | `SessionID` | `SessionRef`, `Metadata` |
 | `SessionEnd` | `SessionID` | `SessionRef`, `Metadata` |
 | `SubagentStart` | `SessionID`, `SessionRef`, `ToolUseID` | `ToolInput`, `Metadata` |
-| `SubagentEnd` | `SessionID`, `SessionRef`, `ToolUseID` | `SubagentID`, `ToolInput`, `Metadata`, `SubagentTranscript` (authoritative subagent transcript path when the hook payload supplies one), `Final` (only for agents with a two-signal subagent model — a launch-time stub plus a separate true-completion signal, e.g. Claude Code's `SubagentStop`: the stub sets false, the completion signal sets true; single-signal agents leave it false) |
+| `SubagentEnd` | `SessionID`, `SessionRef`, and `ToolUseID` or `SubagentID` | `ToolInput`, `Metadata`, `SubagentTranscript` (authoritative subagent transcript path when the hook payload supplies one), `Final` (only for agents with a two-signal subagent model — a launch-time stub plus a separate true-completion signal, e.g. Claude Code's `SubagentStop`: the stub sets false, the completion signal sets true; single-signal agents leave it false), `SubagentLaunch` (launch-time events only: `Foreground`/`Background` when the agent's tool result says how the subagent ran, which wins over `run_in_background` in `ToolInput`), `SubagentLaunchIdempotent` (background launches keyed by the subagent itself rather than a fresh tool call: keep an existing record instead of replacing it) |
+
+A launch-time `SubagentEnd` needs `ToolUseID`, and should carry `SubagentID` whenever the agent reports one: a `Final` event that has only `SubagentID` (Claude Code's `SubagentStop` has no `tool_use_id`) is matched to the launch record by it. A subagent launched without a tool call of its own (a Claude Code Workflow agent: the Workflow's tool result names a run, not its agents) uses its agent ID as `ToolUseID`, so its task record lands under `tasks/<agent_id>/`.
 
 `Metadata` (`map[string]string`) holds agent-specific state that the framework stores and makes available on subsequent events. Use it for agent-internal tracking (e.g., cursor positions, background agent flags) that doesn't map to a dedicated Event field.
 
@@ -543,6 +565,19 @@ The framework dispatcher (`DispatchLifecycleEvent` in `lifecycle.go`) handles ea
 **Method:**
 - `CalculateTokenUsage(sessionRef, fromOffset) (*TokenUsage, error)` - Sum token usage from offset to end of transcript.
 
+### `UsageCounterSource`
+
+**What it enables:** The token ledger (`session.TokenLedger`, `strategy.ObserveTokenLedger`): the session's token usage is the agent's own running total, and each checkpoint stores what it grew by since the last checkpoint, instead of re-scoping each read to a transcript offset. Readings happen under the session lock at turn start, every Stop and every condensation, so a repeated Stop or a commit in the middle of a turn cannot count a call twice.
+
+**Implement when:** Your agent records usage in files Entire can read.
+
+**How:** `agent.ReadCumulativeUsage` owns the files: it reads only the bytes appended since the last reading, hands over complete lines, detects a rewritten transcript (and reports `Restarted`, which is how the ledger tells a rewrite from a stale copy), and refuses a symlink or FIFO beside the transcript. The agent supplies a `UsageCounter`, saved between readings as JSON:
+- `Files(in)` - the transcript first, then files beside it (subagent transcripts, a settings file). Mark a file rewritten rather than appended (`Whole`), such as an export, so it is re-read whole and never reported as a restart. It is called again after its files were read, so it can name files their lines revealed.
+- `Add(path, lines)` / `Reset(path)` - fold appended lines in; forget a file being read again.
+- `Totals(ctx, in)` - the main agent's total (no `SubagentTokens`) and each child's, keyed by a stable child ID; nil means no data.
+
+Build it from the shared parts in `agent/usage_counting.go`: `KeyedUsage` counts per-call records once per key, with the agent's rule for a repeated record (`KeepFirst` for replays, `KeepLast` for records re-written in place, `KeepMostOutput` for streamed messages) and per-child sums; `RunningTotal` sums running totals across counter restarts; `KeyedUsage.CoveredBy` combines the two where an agent writes both. Report `InputTokens` without cache shares and include reasoning in `OutputTokens`. Add a fixture to `cmd/entire/cli/testdata/usage/<agent>/`: `TestUsageCounters_Conformance` fails without one, and checks that reading it whole, in pieces cut anywhere, and after a rewrite all give its totals.
+
 ### `SubagentAwareExtractor`
 
 **What it enables:** Includes files modified by spawned subagents in the checkpoint file list and aggregates subagent token usage.
@@ -558,11 +593,12 @@ The framework dispatcher (`DispatchLifecycleEvent` in `lifecycle.go`) handles ea
 ### `SubagentSessionResolver`
 
 **What it enables:** Attributing a detached subagent session's turn to the parent
-task invocation, as a task checkpoint under `.entire/metadata/<parent>/tasks/<tool-use-id>/`.
+task invocation, as a task record on the parent session that condensation
+materializes into the parent's checkpoint under `tasks/<tool-use-id>/`.
 
 **Without it:** Turn-end treats the subagent's session as an ordinary top-level
-session and mints a session checkpoint for it — the subagent's files land on the
-shadow branch under a session the user never drove, and no task checkpoint exists.
+session and records a turn end for it — the subagent's files are tracked under a
+session the user never drove, and no task record exists.
 
 **Implement when:** Your agent dispatches subagents as sessions of their own,
 firing a full SessionStart/UserPromptSubmit/Stop cycle for each. Factory AI
@@ -589,7 +625,7 @@ rather than from hook ordering, so it survives asynchronous dispatch.
 
 **Without it:** Users must manually configure hooks to call `entire hooks <agent> <verb>`.
 
-**Implement when:** Your agent supports a config file with hook definitions (e.g., `.claude/settings.json`, `.gemini/settings.json`).
+**Implement when:** Your agent supports a config file with hook definitions (e.g., `.claude/settings.json`, `.cursor/hooks.json`).
 
 ### `HookResponseWriter`
 
@@ -628,28 +664,15 @@ One JSON object per line. Each line is a transcript entry (user message, assista
 **Position:** Line count (`bufio.Reader` + count `\n`).
 **Offset:** Start parsing at line N (skip first N lines).
 
-### JSON Format (Gemini CLI pattern)
-
-Single JSON object with a `messages` array:
-
-```json
-{"messages": [{"type": "user", "content": "..."}, {"type": "gemini", "content": "..."}]}
-```
-
-**Chunking:** Parse the JSON, split the messages array across chunks, marshal each chunk as a complete JSON object with a subset of messages.
-**Reassembly:** Parse each chunk, concatenate all message arrays, marshal back.
-**Position:** Message count (`len(transcript.Messages)`).
-**Offset:** Start iterating messages at index N.
-
 ### JSON Format (OpenCode pattern)
 
-Single JSON object with `info` and `messages` array. Messages contain `parts` (text, tool calls with state). Similar to Gemini's pattern but with a different schema:
+Single JSON object with `info` and `messages` array. Messages contain `parts` (text, tool calls with state):
 
 ```json
 {"info": {"id": "...", "title": "..."}, "messages": [{"info": {"role": "user"}, "parts": [{"type": "text", "text": "..."}]}]}
 ```
 
-Key difference: OpenCode stores transcripts in a database, not files. The transcript is fetched via `opencode export <sessionID>` at turn-end and cached to `.entire/tmp/<sessionID>.json`.
+Key difference: OpenCode stores transcripts in a database, not files. The transcript is fetched via `opencode export <sessionID>` (OpenCode 2: `opencode session export --standalone <sessionID>`, converted to the 1.x shape) at turn-end and cached to `.entire/tmp/<sessionID>.json`.
 
 **Chunking:** Parse JSON, distribute messages across chunks (each chunk is complete JSON with `info` + subset of `messages`).
 **Reassembly:** Merge message arrays from all chunks, preserve `info` from first chunk.
@@ -727,7 +750,7 @@ agent.SortChunkFiles(files, "full.jsonl")  // sorted by chunk index
 
 ### JSON Config File Pattern
 
-Claude Code, Gemini CLI, Cursor, Factory AI Droid, and Copilot CLI use a JSON settings file in their config directory. The installation pattern is:
+Claude Code, Cursor, Factory AI Droid, and Copilot CLI use a JSON settings file in their config directory. The installation pattern is:
 
 1. **Read existing settings** as `map[string]json.RawMessage` to preserve unknown fields
 2. **Parse only the hook types you modify** into typed slices
@@ -753,20 +776,6 @@ Key principles:
   }
 }
 ```
-
-### Example: Gemini CLI Hook Config
-
-```json
-{
-  "hooksConfig": {"enabled": true},
-  "hooks": {
-    "SessionStart": [{"hooks": [{"name": "entire-session-start", "type": "command", "command": "entire hooks gemini session-start"}]}],
-    "AfterAgent": [{"hooks": [{"name": "entire-after-agent", "type": "command", "command": "entire hooks gemini after-agent"}]}]
-  }
-}
-```
-
-Note: Gemini CLI requires `hooksConfig.enabled: true` and each hook entry requires a `name` field.
 
 ### Example: Cursor Hook Config
 
@@ -829,9 +838,8 @@ Pi extension hooks fire via `execFile` (non-blocking) to avoid blocking the agen
 Key differences from JSON config agents:
 - Extension file is written/removed entirely (not partial JSON edits)
 - Uses `node:child_process.execFile` for all hook invocations
-- Session ID is written to `.entire/tmp/pi/pi-active-session` at `session_start` / `before_agent_start` and cleared at `session_shutdown`. It was meant to bridge races where a later hook arrives without an ID, but nothing reads it any more — see the nesting note below
 - On `agent_end`, the Pi JSONL transcript is captured to `.entire/tmp/pi/<id>.json` for stable reference even if native Pi sessions are deleted
-- `session_shutdown` is cleanup-only (no `SessionEnd` event) to avoid a race with `agent_end`'s checkpoint save
+- `session_shutdown` does not emit `SessionEnd`, avoiding a race with `agent_end`'s checkpoint save
 - Idempotency via marker string check: `"Auto-generated by \`entire enable --agent pi\`"`
 - **Nested Pi processes do not forward session lifecycle.** Pi has no subagent
   events; subagents come from an extension (Pi's `subagent/` example) that spawns
@@ -839,29 +847,29 @@ Key differences from JSON config agents:
   auto-discovers this same extension, so the child would otherwise forward its own
   lifecycle as the user's session. Two independent guards:
 
-  1. **Extension**: sets `ENTIRE_PI_NESTED` on its process (inherited by any Pi it
-     spawns) and, when it is already set, registers only the `tool_call` bash
-     hardening and skips the lifecycle handlers. The hardening stays on purpose — a
-     nested Pi is non-interactive while inheriting the parent's TTY, and Entire's git
-     hooks fire from `.git/hooks` regardless of this extension. The marker is read
+  1. **Extension**: sets `ENTIRE_PI_NESTED` to its own PID on its process
+     (inherited by any Pi it spawns) and, when it is already set to a different
+     value, registers only the `tool_call` bash hardening and skips the lifecycle
+     handlers. Comparing against the PID keeps a top-level Pi forwarding after
+     `/reload`, `/new` or `/resume`, which build a new extension instance in the
+     same process; a nested Pi never overwrites the marker. The hardening stays on
+     purpose — a nested Pi is non-interactive while inheriting the parent's TTY, and
+     Entire's git hooks fire from `.git/hooks` regardless of this extension. The
+     marker is read
      **only** here: Entire's own hook subprocesses inherit it from the parent, so
      treating it as a skip signal in Go would disable tracking for everyone.
   2. **CLI**: `ParseHookEvent` skips any hook whose payload carries no resolvable
-     session ID, rather than resolving it against the per-repo session-ID cache —
-     that single-slot cache is what handed a sessionless child its *parent's* ID,
-     letting the nested turn overwrite the parent's prompt and turn window.
-     `session_shutdown` is exempt (it carries no session identity at all and must
-     still clear the cache). Same shape as Copilot CLI's subordinate-session guard.
-
-  The guard removed the cache's only two readers, so it is now write-only; removing
-  it outright is a follow-up, tracked with the separate problem that a single-slot
-  per-repo store cannot represent two concurrent Pi sessions in one worktree.
+     session ID. There is no per-repo identity fallback: the former single-slot
+     cache handed a sessionless child its *parent's* ID, letting the nested turn
+     overwrite the parent's prompt and turn window. `session_shutdown` is exempt
+     because it carries no session identity and is deliberately not a lifecycle
+     event. Same shape as Copilot CLI's subordinate-session guard.
 
 See `cmd/entire/cli/agent/pi/entire_extension.ts` for the full extension source.
 
 ### Plugin File Pattern (OpenCode)
 
-OpenCode uses a TypeScript plugin file (`.opencode/plugins/entire.ts`) instead of a JSON config. The plugin is auto-generated by `entire enable --agent opencode`.
+OpenCode uses a TypeScript plugin file (`.opencode/plugin/entire.ts`) instead of a JSON config. The plugin is auto-generated by `entire enable --agent opencode`. One file serves OpenCode 1 (`server`) and OpenCode 2 (`setup`); see `cmd/entire/cli/agent/opencode/AGENT.md`.
 
 Key differences from JSON config agents:
 - Plugin file is written/removed entirely (not partial JSON edits)
@@ -991,9 +999,6 @@ func TestInstallHooks_Idempotent(t *testing.T) {
 - Claude Code lifecycle tests: `cmd/entire/cli/agent/claudecode/lifecycle_test.go`
 - Claude Code hooks tests: `cmd/entire/cli/agent/claudecode/hooks_test.go`
 - Claude Code transcript tests: `cmd/entire/cli/agent/claudecode/transcript_test.go`
-- Gemini CLI lifecycle tests: `cmd/entire/cli/agent/geminicli/lifecycle_test.go`
-- Gemini CLI hooks tests: `cmd/entire/cli/agent/geminicli/hooks_test.go`
-- Gemini CLI transcript tests: `cmd/entire/cli/agent/geminicli/transcript_test.go`
 - Cursor IDE & CLI lifecycle tests: `cmd/entire/cli/agent/cursor/lifecycle_test.go`
 - Cursor IDE & CLI hooks tests: `cmd/entire/cli/agent/cursor/hooks_test.go`
 - Cursor IDE & CLI session tests: `cmd/entire/cli/agent/cursor/cursor_test.go`
@@ -1028,6 +1033,46 @@ absPath := filepath.Join(repoRoot, file)
 
 Some agents write transcripts asynchronously. If `ReadTranscript` is called before the write completes, the transcript will be incomplete. Implement `TranscriptPreparer` if your agent has this behavior. Claude Code solves this by writing a sentinel entry and polling for it (see `waitForTranscriptFlush` in `claudecode/lifecycle.go`).
 
+### Antigravity (agy) Wire-Format Quirks
+
+Captured from real agy stdin (1.0.x); all enforced by tests in `agent/antigravity/`:
+
+- **`invocationNum` is 0-indexed** — the first model invocation of a conversation is `0`. PreInvocation fires per *model invocation*, not per user prompt, so only `invocationNum == 0` maps directly to TurnStart; `invocationNum > 0` emits a TurnStart with `Event.SuppressIfSessionActive` and the dispatcher drops it when a turn is genuinely mid-flight (resumes via `agy --conversation` start at `> 0` and must still be tracked).
+- **Transcript is written AFTER the Stop hook** — `PrepareTranscript` briefly waits, then materialises an empty placeholder; condensation degrades to a files/prompt-only checkpoint and re-extracts prompts late (`resolvePromptsFromLateFlushedTranscript`). The hook payload's `transcriptPath` points at `transcript_full.jsonl` under `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/`.
+- **Tool args can be double-encoded** — `toolCall.args` values sometimes arrive as JSON strings containing JSON; see `decodeAgyString`/`decodeAgyBool`.
+- **Token usage has exactly one surface** — the statusline/title JSON payload (`context_window`). The integration tees it to disk via the global settings.json `title` slot (`entire hooks antigravity title-tee`) and implements `OutOfBandTokenSource`.
+- **SessionStart is installed but silent** — `session-start` (agy 1.1.1+) fires once per new conversation, not on `agy --conversation` resumes, and maps to `SessionStart` for the model hint and the zombie-session sweep. `AntigravityAgent` is not a `HookResponseWriter`, so no banner is written and agy tracks silently like Cursor/OpenCode/Copilot/Pi. Only SessionStart, PreToolUse, PreInvocation, and Stop are installed — agy's PostToolUse/PostInvocation have no lifecycle mapping and are deliberately not installed.
+
+#### Antigravity status: Preview
+
+The integration is preview status. That is a documentation statement, not a
+code flag: `agent.IsPreview` was removed from the Agent interface (#2554), so
+nothing in the CLI renders a label. Known limitations while in preview:
+
+- **No in-agy banner**: tracking is silent inside the agy UI (SessionStart is
+  installed but writes no banner). `entire status` is the visibility surface.
+- **Mid-turn commit token scoping is coarse**: a checkpoint created by a
+  mid-turn agy commit records zero tokens; the turn's delta lands on the next
+  condensation. Session totals stay correct.
+- **First-turn mid-turn commits may checkpoint without transcript content**
+  (files + prompt only): agy writes its transcript after the Stop hook, so the
+  condensation can run against the empty placeholder. Prompts are recovered on
+  the next condensation via the late-flush fallback.
+- **Token capture depends on the global title slot**: `entire hooks antigravity
+  title-tee` must own (or wrap) agy's `title` command in the global
+  settings.json. `entire doctor` checks this and setup repairs it.
+- **Live E2E / CI runs in agy's Gemini API-key mode** (≥ 1.1.13 for auth,
+  ≥ 1.1.25 for hooks to execute on that route — earlier releases loaded them
+  and never ran them, upstream #893). CI installs the latest agy. The default
+  `cloudcode-pa` backend (OAuth/ADC) remains entitlement-gated. See
+  `e2e/README.md` → "Antigravity credentials".
+- **Wire format captured on agy 1.0.14/1.0.15, re-verified unchanged on agy
+  1.1.1** (2026-07-13, docs + binary + live run): hook payloads, hooks.json
+  shape, and the statusline/title schema are stable so far, but agy is
+  fast-moving — skill directories already moved in 1.1 (now
+  `<workspace>/.agents/skills` and `~/.gemini/config/skills`; discovery scans
+  new and legacy roots). Re-verify the contract when agy versions bump.
+
 ### Nil Event Return Pattern
 
 `ParseHookEvent` returning `(nil, nil)` is **not an error** - it means the hook has no lifecycle significance. The framework (in `hook_registry.go`) checks:
@@ -1044,8 +1089,8 @@ Use `//nolint:nilnil` to suppress the linter warning on intentional nil returns.
 
 ### Agent Name vs Agent Type
 
-- `AgentName` is the **registry key** used in code (`"claude-code"`, `"gemini"`, `"opencode"`, `"cursor"`, `"factoryai-droid"`, `"copilot-cli"`). It appears in CLI commands: `entire hooks cursor stop`.
-- `AgentType` is the **display name** stored in metadata and commit trailers (`"Claude Code"`, `"Gemini CLI"`, `"OpenCode"`, `"Cursor"`, `"Factory AI Droid"`, `"Copilot CLI"`). It's what users see.
+- `AgentName` is the **registry key** used in code (`"claude-code"`, `"codex"`, `"opencode"`, `"cursor"`, `"factoryai-droid"`, `"copilot-cli"`, `"antigravity"`). It appears in CLI commands: `entire hooks cursor stop`.
+- `AgentType` is the **display name** stored in metadata and commit trailers (`"Claude Code"`, `"Codex"`, `"OpenCode"`, `"Cursor"`, `"Factory AI Droid"`, `"Copilot CLI"`, `"Antigravity"`). It's what users see.
 
 Register constants for both in `cmd/entire/cli/agent/registry.go` when adding a new agent.
 

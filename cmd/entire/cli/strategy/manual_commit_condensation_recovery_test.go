@@ -68,6 +68,11 @@ func (s *interruptedRecoveryStore) ReadSessionMetadata(context.Context, id.Check
 	}, nil
 }
 
+func (s *interruptedRecoveryStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]cpkg.SessionMetadataResult, error) {
+	meta, err := s.ReadSessionMetadata(ctx, checkpointID, 0)
+	return []cpkg.SessionMetadataResult{{Metadata: meta, Err: err}}, nil
+}
+
 func (s *interruptedRecoveryStore) ReadSessionContent(context.Context, id.CheckpointID, int) (*cpkg.SessionContent, error) {
 	if s.failAt == "content" {
 		return nil, errors.New("content read failed")
@@ -140,15 +145,14 @@ func TestPostCommitProcessSessionLocked_PreservesDifferentReservedAttempt(t *tes
 		BaseCommit: "base-commit",
 	}
 	state.BeginCondensationAttempt(reservedID)
-	preservedBranches := make(map[string]bool)
 
-	(&ManualCommitStrategy{}).postCommitProcessSessionLocked(
+	_, _, condensed := (&ManualCommitStrategy{}).postCommitProcessSessionLocked(
 		context.Background(), nil, state, nil, commitID, nil, nil, "", "",
-		nil, nil, nil, nil, preservedBranches, nil, 0, nil,
+		nil, nil, nil, 0, nil, false,
 	)
 
+	require.False(t, condensed)
 	require.Equal(t, reservedID, state.PendingCondensationID())
-	require.True(t, preservedBranches[getShadowBranchNameForCommit(state.BaseCommit, state.WorktreeID)])
 }
 
 func TestReserveDoctorCondensationAttempt_PreservesLegacyRecoveryAcrossRetries(t *testing.T) {

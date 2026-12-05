@@ -10,13 +10,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 
 	"charm.land/huh/v2"
 	"github.com/go-git/go-git/v6"
@@ -56,11 +59,19 @@ func (r resumableSession) unresumableReason() string {
 	return "no committed checkpoint"
 }
 
+// unresumableSessionMessage explains why the picked session can't be resumed.
+func unresumableSessionMessage(item resumableSession) string {
+	return fmt.Sprintf("Session %s can't be resumed: %s.", tuiutil.SanitizeDisplayLine(item.state.SessionID), item.unresumableReason())
+}
+
 // runResumePicker lists stopped sessions across all worktrees and lets the user
 // pick one to resume. Selecting a session checks out its branch (or, when the
 // branch is already checked out in another worktree, points there), restores its
 // checkpoint session log, and offers to start the agent.
 func runResumePicker(ctx context.Context, cmd *cobra.Command, force bool) error {
+	// Restores and looks up agent transcripts from the user's shell, where a
+	// home an agent reads from its own settings is invisible to the environment.
+	agent.EnableHomeProbes()
 	w := cmd.OutOrStdout()
 
 	// The picker is interactive. Without a usable terminal (CI, piped, agent
@@ -133,7 +144,7 @@ func runResumePicker(ctx context.Context, cmd *cobra.Command, force bool) error 
 	chosen := items[idx]
 
 	if !chosen.isResumable() {
-		fmt.Fprintf(w, "Session %s can't be resumed: %s.\n", chosen.state.SessionID, chosen.unresumableReason())
+		fmt.Fprintln(w, unresumableSessionMessage(chosen))
 		return nil
 	}
 
@@ -270,7 +281,7 @@ const (
 // This deliberately avoids go-git's MergeBase (which walks full history and,
 // run once per branch, becomes O(branches × history) and hangs on large repos);
 // the precomputed default-commit set is a cheap stand-in for branch-only scoping.
-// Internal entire/ refs (checkpoint metadata + shadow branches) are never
+// Internal entire/ refs (checkpoint metadata, trails, legacy shadow branches) are never
 // indexed — they are not resumable and number in the hundreds.
 func buildCheckpointBranchIndex(repo *git.Repository) map[string]string {
 	index := map[string]string{}
@@ -399,12 +410,12 @@ func buildResumeOptions(items []resumableSession) ([]huh.Option[string], bool) {
 func resumeOptionLabel(item resumableSession) string {
 	s := item.state
 
-	agentLabel := string(s.AgentType)
+	agentLabel := tuiutil.SanitizeDisplayLine(string(s.AgentType))
 	if agentLabel == "" {
 		agentLabel = unknownAgentLabel
 	}
 
-	prompt := strings.TrimSpace(s.LastPrompt)
+	prompt := strings.TrimSpace(tuiutil.SanitizeDisplayLine(s.LastPrompt))
 	if prompt == "" {
 		prompt = "(no prompt recorded)"
 	} else {
@@ -416,7 +427,7 @@ func resumeOptionLabel(item resumableSession) string {
 	if !item.isResumable() {
 		return fmt.Sprintf("(%s) · \"%s\" · %s · last active %s — can't resume", item.unresumableReason(), prompt, agentLabel, when)
 	}
-	return fmt.Sprintf("%s · \"%s\" · %s · last active %s", item.branch, prompt, agentLabel, when)
+	return fmt.Sprintf("%s · \"%s\" · %s · last active %s", tuiutil.SanitizeDisplayLine(item.branch), prompt, agentLabel, when)
 }
 
 // shellQuote wraps a string in single quotes for safe inclusion in a copy-paste
@@ -475,25 +486,11 @@ func branchCheckedOutElsewhere(ctx context.Context, branch string) (string, bool
 
 // parseWorktreeForBranch scans `git worktree list --porcelain` output and returns
 // the path of a worktree (other than currentRoot) that has branch checked out.
-//
-// Each worktree is a block beginning with a `worktree <path>` line and separated
-// by a blank line; a `branch <ref>` line only appears for non-detached worktrees.
-// curPath is reset at each block boundary and a branch line is only considered
-// when a worktree line was seen in the same block, so a detached worktree (no
-// branch line) can never pair a branch with a stale path or return an empty one.
+// See gitrepo.ParseWorktreeBranches for how blocks are paired.
 func parseWorktreeForBranch(porcelain, branch, currentRoot string) (string, bool) {
-	var curPath string
-	for _, line := range strings.Split(porcelain, "\n") {
-		switch {
-		case line == "":
-			curPath = "" // block boundary
-		case strings.HasPrefix(line, "worktree "):
-			curPath = strings.TrimPrefix(line, "worktree ")
-		case strings.HasPrefix(line, "branch ") && curPath != "":
-			name := strings.TrimPrefix(strings.TrimPrefix(line, "branch "), "refs/heads/")
-			if name == branch && normalizeWorktreePath(curPath) != currentRoot {
-				return curPath, true
-			}
+	for _, wt := range gitrepo.ParseWorktreeBranches(porcelain) {
+		if wt.Branch == branch && normalizeWorktreePath(wt.Path) != currentRoot {
+			return wt.Path, true
 		}
 	}
 	return "", false

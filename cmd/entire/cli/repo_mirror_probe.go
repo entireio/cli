@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"regexp"
 	"strings"
@@ -54,12 +53,17 @@ var (
 	// that must not guess a forge can still recognise `github.com/owner/repo`.
 	gitHubHostedBareRe = regexp.MustCompile(`^github\.com/` + gitHubOwnerRepoPat + `(?:\.git)?$`)
 
-	// gitHubDotOnlyRe matches repo segments that are entirely dots
+	// dotOnlyRe matches repo segments that are entirely dots
 	// (".", "..", ...). The tightened owner charset already excludes
 	// dots, but gitHubRepoPat allows ".", and a dot-only repo name would
 	// embed a literal ".." in both /gh/<owner>/<repo> and the
 	// token-exchange audience. Reject at the boundary.
-	gitHubDotOnlyRe = regexp.MustCompile(`^\.+$`)
+	//
+	// Not forge-specific, despite living beside the GitHub patterns: dropping
+	// `.git` can MANUFACTURE a dot-only name out of one that was not (`..git`
+	// → `.`, `...git` → `..`), so every grammar that trims the suffix has to
+	// re-check afterwards, native ones included.
+	dotOnlyRe = regexp.MustCompile(`^\.+$`)
 )
 
 func parseGitHubURL(rawURL string) (owner, repo string, err error) {
@@ -83,7 +87,7 @@ func matchGitHubURL(rawURL string, res ...*regexp.Regexp) (owner, repo string, e
 			continue
 		}
 		owner, repo = strings.ToLower(m[1]), strings.ToLower(m[2])
-		if gitHubDotOnlyRe.MatchString(repo) {
+		if dotOnlyRe.MatchString(repo) {
 			return "", "", fmt.Errorf("invalid GitHub URL: repo cannot be dot-only: %s", rawURL)
 		}
 		return owner, repo, nil
@@ -104,8 +108,13 @@ var (
 	// terminal "failed" status — the server gave up cloning the upstream.
 	errMirrorCloneFailed = errors.New("initial clone failed")
 	// errMirrorSuspended reports the placement is suspended: registered, but the
-	// cluster won't serve it. Recovery is operator-side (explainSuspendedMirror).
+	// cluster won't serve it. Recovery is operator-side.
 	errMirrorSuspended = errors.New("mirror is suspended")
+	// errMirrorStillCloning reports the wait deadline passed while the latest
+	// poll still saw the initial clone processing. The server keeps cloning
+	// after the CLI stops waiting, so this is not a failure. It deliberately
+	// does not wrap context.DeadlineExceeded, which callers report as one.
+	errMirrorStillCloning = errors.New("initial clone still running")
 )
 
 // mirrorStatusGetter is the slice of *coreapi.Client that awaitMirrorReady
@@ -118,7 +127,7 @@ type mirrorRequestGetter interface {
 	GetMirrorRequest(ctx context.Context, params coreapi.GetMirrorRequestParams) (*coreapi.MirrorRequest, error)
 }
 
-func awaitMirrorPlacement(ctx context.Context, c mirrorRequestGetter, initial coreapi.MirrorRequest, location string, onStatus func(coreapi.MirrorRequestStatus)) (*coreapi.CreatedMirror, error) {
+func awaitMirrorPlacement(ctx context.Context, c mirrorRequestGetter, initial coreapi.MirrorRequest, location string, onStatus func(coreapi.MirrorRequestStatus)) (*coreapi.MirrorRequestResult, error) {
 	serverURL, requestID, err := mirrorRequestPollTarget(location)
 	if err != nil {
 		return nil, err
@@ -145,11 +154,7 @@ func awaitMirrorPlacement(ctx context.Context, c mirrorRequestGetter, initial co
 			if !ok || result.MirrorId == "" || result.MirrorUrl == "" {
 				return nil, errors.New("mirror request succeeded without a mirror id and URL")
 			}
-			return &coreapi.CreatedMirror{
-				MirrorId:  result.MirrorId,
-				MirrorUrl: result.MirrorUrl,
-				PublicUrl: result.PublicUrl,
-			}, nil
+			return &result, nil
 		case coreapi.MirrorRequestStatusFailed:
 			return nil, mirrorRequestFailureError(*request)
 		case coreapi.MirrorRequestStatusPending, coreapi.MirrorRequestStatusProcessing:
@@ -243,8 +248,11 @@ func mirrorRequestFailureError(request coreapi.MirrorRequest) error {
 //   - nil                     when ready (the repo is clonable)
 //   - errMirrorCloneFailed    when the initial clone failed
 //   - errMirrorSuspended      when the placement is suspended
-//   - a timeout/transport err when the wait deadline passed, or polls kept
-//     erroring past maxConsecutivePollErrors (transient glitches are retried)
+//   - errMirrorStillCloning   when the wait deadline passed and the most
+//     recent poll succeeded and answered "processing"
+//   - a timeout/transport err when the wait deadline passed in any other
+//     state, or polls kept erroring past maxConsecutivePollErrors (transient
+//     glitches are retried)
 //
 // "processing" keeps the loop running. This replaces the old smart-HTTP
 // info/refs probe: the control plane now reports clone readiness directly via
@@ -261,12 +269,32 @@ func awaitMirrorReady(ctx context.Context, c mirrorStatusGetter, mirrorID string
 
 	var last coreapi.MirrorStatus
 	var consecutiveErrs int
+	// latestProcessing is whether the most recent poll succeeded and answered
+	// "processing". A failed poll, or an answer with no status, clears it: the
+	// clone's state is then unknown, whatever `last` still says.
+	var latestProcessing bool
+	// stopped classifies the end of the wait. Only a deadline whose most recent
+	// answer was "processing" is a clone still running; cancellation is the
+	// user stopping the command, so it keeps its existing error.
+	stopped := func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && latestProcessing {
+			return errMirrorStillCloning
+		}
+		return classifyWaitContextErr(ctx.Err(), "waiting for initial clone")
+	}
 	for {
 		m, err := c.GetMirror(ctx, coreapi.GetMirrorParams{MirrorId: mirrorID})
 		switch {
 		case err != nil:
+			// Preserve the last answer only when this wait's context ended
+			// and the poll error matches it. Credential failures are distinct:
+			// their own timeout can finish after this wait's deadline too.
+			var credentialErr *coreapi.CredentialError
+			if waitErr := ctx.Err(); waitErr == nil || !errors.Is(err, waitErr) || errors.As(err, &credentialErr) {
+				latestProcessing = false
+			}
 			if ctx.Err() != nil {
-				return last, classifyWaitContextErr(ctx.Err(), "waiting for initial clone")
+				return last, stopped()
 			}
 			// Tolerate transient glitches: the clone may still be progressing,
 			// so retry on the next tick. Only give up once errors persist.
@@ -276,7 +304,9 @@ func awaitMirrorReady(ctx context.Context, c mirrorStatusGetter, mirrorID string
 			}
 		default:
 			consecutiveErrs = 0
-			if s, ok := m.Status.Get(); ok {
+			s, ok := m.Status.Get()
+			latestProcessing = ok && s == coreapi.MirrorStatusProcessing
+			if ok {
 				last = s
 				switch s {
 				case coreapi.MirrorStatusReady:
@@ -292,7 +322,7 @@ func awaitMirrorReady(ctx context.Context, c mirrorStatusGetter, mirrorID string
 		}
 		select {
 		case <-ctx.Done():
-			return last, classifyWaitContextErr(ctx.Err(), "waiting for initial clone")
+			return last, stopped()
 		case <-ticker.C:
 		}
 	}
@@ -303,18 +333,4 @@ func classifyWaitContextErr(err error, what string) error {
 		return NewSilentError(err)
 	}
 	return fmt.Errorf("timed out %s: %w", what, err)
-}
-
-// explainSuspendedMirror tells the user a suspended placement can't be served
-// and to contact support. Suspension usually follows a loss of upstream GitHub
-// access (App uninstalled, repo went private, or a transient API error); the
-// fix is operator-side, so we point at support rather than leaking an internal
-// admin command.
-func explainSuspendedMirror(w io.Writer, mirrorID string) {
-	fmt.Fprintf(w,
-		"\nMirror %s is registered but suspended, so it can't be cloned yet.\n"+
-			"This usually means upstream GitHub access was lost (App uninstalled,\n"+
-			"the repo went private, or a transient API error). Contact support to\n"+
-			"restore it.\n",
-		mirrorID)
 }

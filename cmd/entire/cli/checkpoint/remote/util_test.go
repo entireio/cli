@@ -2,24 +2,31 @@ package remote
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/go-git/go-git/v6"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFetchURL(t *testing.T) {
 	tests := []struct {
-		name         string
-		originURL    string
-		settingsJSON string
-		token        string
-		wantURL      string
-		wantErr      bool
+		name              string
+		originURL         string
+		settingsJSON      string
+		settingsLocalJSON string
+		token             string
+		wantURL           string
+		wantErr           bool
 	}{
 		{
 			name:         "checkpoint remote with token and https origin returns https checkpoint url",
@@ -34,6 +41,14 @@ func TestFetchURL(t *testing.T) {
 			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
 			token:        "secret-token",
 			wantURL:      "https://github.com/acme/checkpoints.git",
+		},
+		{
+			// Cross-forge, so it must be declared per-clone; see TestPushURL.
+			name:              "github.com origin with gitlab provider reads from gitlab.com",
+			originURL:         "https://github.com/acme/app.git",
+			settingsJSON:      `{"enabled":true}`,
+			settingsLocalJSON: `{"strategy_options":{"checkpoint_remote":{"provider":"gitlab","repo":"acme/checkpoints"}}}`,
+			wantURL:           "git@gitlab.com:acme/checkpoints.git",
 		},
 		{
 			name:         "gitlab checkpoint remote with token returns https url on gitlab.com",
@@ -80,6 +95,29 @@ func TestFetchURL(t *testing.T) {
 			token:        "secret-token",
 			wantURL:      "https://git.example.com:8443/acme/app.git",
 		},
+		{
+			// The seam, not the helper: FetchURL is one of the five callers
+			// that gate on the token alone, so this fails if the transport
+			// guard moves back out of deriveTokenOriginURL or a new caller
+			// rewrites the URL itself. An entire:// host is an Entire cluster,
+			// and coercing it to HTTPS made it the fetch target with the
+			// token attached. See COR-1892.
+			name:         "token does not coerce entire:// origin to https",
+			originURL:    "entire://aws-us-east-2.entire.io/gh/acme/app",
+			settingsJSON: `{"enabled":true}`,
+			token:        "secret-token",
+			wantURL:      "entire://aws-us-east-2.entire.io/gh/acme/app",
+		},
+		{
+			// The other half of that seam: an origin git dials over ssh must
+			// reach the token whichever of git's three ssh spellings named it.
+			// Left as configured, the fetch carries no credential at all.
+			name:         "token coerces a git+ssh origin to https",
+			originURL:    "git+ssh://git@github.com/acme/app.git",
+			settingsJSON: `{"enabled":true}`,
+			token:        "secret-token",
+			wantURL:      "https://github.com/acme/app.git",
+		},
 	}
 
 	for _, tt := range tests {
@@ -88,6 +126,9 @@ func TestFetchURL(t *testing.T) {
 			testutil.InitRepo(t, repoDir)
 			runGit(t, repoDir, "remote", "add", "origin", tt.originURL)
 			writeSettings(t, repoDir, tt.settingsJSON)
+			if tt.settingsLocalJSON != "" {
+				writeLocalSettings(t, repoDir, tt.settingsLocalJSON)
+			}
 			t.Chdir(repoDir)
 			if tt.token != "" {
 				t.Setenv(CheckpointTokenEnvVar, tt.token)
@@ -480,6 +521,22 @@ func TestPushURL(t *testing.T) {
 			wantEnabled:  true,
 		},
 		{
+			// The push side of the same coercion (isDirectGitTransport),
+			// reached through a spelling of ssh:// rather than ssh:// itself.
+			// The host is deliberately not github.com: an unrecognized
+			// transport fails the coercion, fails deriveCheckpointURLFromInfo,
+			// and lands on the provider-host fallback — which on github.com
+			// returns the right URL by accident and pins nothing. Here that
+			// fallback sends an enterprise host's checkpoints to github.com.
+			name:         "token forces https for push url with git+ssh remote",
+			originURL:    "git+ssh://git@ghe.example.com/acme/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			token:        "push-token",
+			wantURL:      "https://ghe.example.com/acme/checkpoints.git",
+			wantEnabled:  true,
+		},
+		{
 			name:         "token drops ssh port when coercing ssh origin to https",
 			originURL:    "ssh://git@git.example.com:2222/acme/app.git",
 			pushRemote:   "origin",
@@ -546,12 +603,75 @@ func TestPushURL(t *testing.T) {
 			wantEnabled:  true,
 		},
 		{
-			name:         "non-derivable origin with unknown provider falls back to origin",
+			// The owner names match, so the store is adopted; its URL must be
+			// built on the configured provider's host, not on github.com.
+			// Cross-forge, so it must be declared per-clone: a COMMITTED
+			// cross-forge store is refused, because an owner name on one forge
+			// says nothing about the same name on another.
+			name:              "github.com origin with gitlab provider routes to gitlab.com",
+			originURL:         "https://github.com/acme/app.git",
+			pushRemote:        "origin",
+			settingsJSON:      `{"enabled":true}`,
+			settingsLocalJSON: `{"strategy_options":{"checkpoint_remote":{"provider":"gitlab","repo":"acme/checkpoints"}}}`,
+			wantURL:           "git@gitlab.com:acme/checkpoints.git",
+			wantEnabled:       true,
+		},
+		{
+			// The credential case: the token is for the provider, so it must
+			// ride to gitlab.com, never to the origin's github.com.
+			// Cross-forge, so it must be declared per-clone: a COMMITTED
+			// cross-forge store is refused, because an owner name on one forge
+			// says nothing about the same name on another.
+			name:              "token with github.com origin and gitlab provider targets gitlab.com",
+			originURL:         "git@github.com:acme/app.git",
+			pushRemote:        "origin",
+			settingsJSON:      `{"enabled":true}`,
+			settingsLocalJSON: `{"strategy_options":{"checkpoint_remote":{"provider":"gitlab","repo":"acme/checkpoints"}}}`,
+			token:             "secret-token",
+			wantURL:           "https://gitlab.com/acme/checkpoints.git",
+			wantEnabled:       true,
+		},
+		{
+			// Cross-forge, so it must be declared per-clone: a COMMITTED
+			// cross-forge store is refused, because an owner name on one forge
+			// says nothing about the same name on another.
+			name:              "gitlab.com origin with github provider routes to github.com",
+			originURL:         "git@gitlab.com:acme/app.git",
+			pushRemote:        "origin",
+			settingsJSON:      `{"enabled":true}`,
+			settingsLocalJSON: `{"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			wantURL:           "git@github.com:acme/checkpoints.git",
+			wantEnabled:       true,
+		},
+		{
+			// Enterprise installations keep their own host: only public forge
+			// hosts are known to belong to one provider.
+			name:         "enterprise host keeps its host for the github provider",
+			originURL:    "https://ghe.example.com/acme/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			wantURL:      "https://ghe.example.com/acme/checkpoints.git",
+			wantEnabled:  true,
+		},
+		{
+			// A provider with no host of its own cannot be served from github.com
+			// either, so pushes fall back to origin instead of inventing a
+			// github.com checkpoint URL.
+			name:         "github.com origin with unknown provider falls back to origin",
+			originURL:    "https://github.com/acme/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`,
+			wantURL:      "https://github.com/acme/app.git",
+			wantEnabled:  false,
+		},
+		{
+			// Owned store, no URL for its provider: withheld, never sent to the
+			// push remote. See TestPushURL_WithholdsWhenProviderHasNoURL.
+			name:         "non-derivable origin with unknown provider withholds rather than falling back to origin",
 			originURL:    "entire://app.entire.io/gh/acme/app",
 			pushRemote:   "origin",
 			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`,
-			wantURL:      "entire://app.entire.io/gh/acme/app",
-			wantEnabled:  false,
+			wantErr:      true,
 		},
 		{
 			name:         "token with entire:// origin routes to provider host not origin host",
@@ -563,11 +683,28 @@ func TestPushURL(t *testing.T) {
 			wantEnabled:  true,
 		},
 		{
-			name:         "missing push remote falls back to origin when checkpoint remote configured",
+			// Nothing pushes to the returned URL when enabled is false, so
+			// returning origin here would only mislead a caller into using it.
+			name:         "missing push remote returns no url when checkpoint remote configured",
 			originURL:    "https://github.com/acme/app.git",
 			pushRemote:   "upstream",
 			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
-			wantURL:      "https://github.com/acme/app.git",
+			wantURL:      "",
+			wantEnabled:  false,
+		},
+		{
+			name:         "raw url push target returns no url when checkpoint remote configured",
+			originURL:    "https://github.com/acme/app.git",
+			pushRemote:   "https://github.com/acme/app.git",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			wantURL:      "",
+			wantEnabled:  false,
+		},
+		{
+			name:         "raw url push target returns no url when origin is missing",
+			pushRemote:   "git@github.com:acme/app.git",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			wantURL:      "",
 			wantEnabled:  false,
 		},
 		{
@@ -847,6 +984,165 @@ func TestPushURL_EntireOriginDerivesMirrorURL(t *testing.T) {
 	}
 }
 
+// TestPushURL_WithholdsWhenProviderHasNoURL: a checkpoint_remote this
+// developer owns (declared in settings.local.json) whose provider has no known
+// host cannot be routed. It used to fall back to the push remote, sending
+// checkpoints to the code repository the user had explicitly moved them away
+// from. It must now report ErrCheckpointRemoteUnroutable and no URL.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_WithholdsWhenProviderHasNoURL(t *testing.T) {
+	const localEntire = `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
+	tests := []struct {
+		name      string
+		originURL string
+		// pushPath, when set, is a bare filesystem path added as the push
+		// remote "local": a URL that does not parse at all.
+		pushPath string
+		token    string
+	}{
+		{name: "github https origin", originURL: "https://github.com/acme/app.git"},
+		{name: "bare path push remote", originURL: "https://github.com/acme/app.git", pushPath: "/srv/repos/app.git"},
+		{name: "github ssh origin", originURL: "git@github.com:acme/app.git"},
+		{name: "github origin with checkpoint token", originURL: "git@github.com:acme/app.git", token: "ci-token"},
+		{name: "entire mirror origin", originURL: "entire://aws-us-east-2.entire.io/gh/acme/app"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", tt.originURL)
+			writeSettings(t, repoDir, `{"enabled":true}`)
+			writeLocalSettings(t, repoDir, localEntire)
+			pushRemote := "origin"
+			if tt.pushPath != "" {
+				pushRemote = "local"
+				runGit(t, repoDir, "remote", "add", pushRemote, tt.pushPath)
+			}
+			t.Chdir(repoDir)
+			if tt.token != "" {
+				t.Setenv(CheckpointTokenEnvVar, tt.token)
+			}
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), pushRemote)
+			if !errors.Is(err, ErrCheckpointRemoteUnroutable) {
+				t.Fatalf("PushURL() error = %v, want ErrCheckpointRemoteUnroutable", err)
+			}
+			if !gotEnabled {
+				t.Fatal("PushURL() enabled = false, want true: the store is configured and owned")
+			}
+			if gotURL != "" {
+				t.Fatalf("PushURL() URL = %q, want none", gotURL)
+			}
+		})
+	}
+}
+
+// TestPushURL_UnknownProviderOnSelfHostedOriginStillDerives is the control for
+// the test above: a self-hosted origin is trusted to serve whatever provider is
+// configured, so its host is a URL to build on and nothing is withheld.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_UnknownProviderOnSelfHostedOriginStillDerives(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "https://git.corp.example/acme/app.git")
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	t.Chdir(repoDir)
+
+	gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+	require.NoError(t, err)
+	require.True(t, gotEnabled)
+	require.Equal(t, "https://git.corp.example/acme/checkpoints.git", gotURL)
+}
+
+// TestPushURL_BarePathPushRemoteRoutesToProvider: a push remote that is a bare
+// filesystem path has no transport to derive from, so an owned store is built
+// on origin's — keeping a self-hosted origin's store on its own host — and on
+// the provider's host only when origin has none either.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_BarePathPushRemoteRoutesToProvider(t *testing.T) {
+	tests := []struct {
+		name      string
+		originURL string
+		want      string
+	}{
+		{name: "github origin", originURL: "https://github.com/acme/app.git", want: "https://github.com/acme/checkpoints.git"},
+		{name: "self-hosted origin", originURL: "git@ghe.corp.example:acme/app.git", want: "git@ghe.corp.example:acme/checkpoints.git"},
+		{name: "origin without a parseable URL", originURL: "/srv/repos/origin.git", want: "git@github.com:acme/checkpoints.git"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", tt.originURL)
+			runGit(t, repoDir, "remote", "add", "local", "/srv/repos/app.git")
+			writeSettings(t, repoDir, `{"enabled":true}`)
+			writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`)
+			t.Chdir(repoDir)
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "local")
+			require.NoError(t, err)
+			require.True(t, gotEnabled)
+			require.Equal(t, tt.want, gotURL)
+		})
+	}
+}
+
+// TestPushURL_UnroutableErrorQuotesNoRemoteURL: status, enable and attach print
+// the unroutable error as-is, so it must not carry a remote URL's raw bytes —
+// here a terminal escape in the push URL — and it must say what to do.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_UnroutableErrorQuotesNoRemoteURL(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "host:\x1b]0;PWNED\x07")
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	t.Chdir(repoDir)
+
+	_, _, err := PushURL(context.Background(), "origin")
+	require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+	require.NotContains(t, err.Error(), "\x1b")
+	require.NotContains(t, err.Error(), "PWNED")
+	require.Contains(t, err.Error(), "set checkpoint_remote to a github or gitlab repository, or remove it")
+}
+
+// A raw-URL push never syncs checkpoints, so PushURL must not log a fallback
+// destination for it: users read that line as checkpoints going to origin. The
+// target can carry credentials, so no line may contain them either.
+func TestPushURL_RawURLTargetLogsNoFallback(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/acme/app.git")
+	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`)
+	t.Chdir(repoDir)
+
+	l, err := logging.New(logging.Config{Root: entiredir.OpenerAt(repoDir), Dir: logging.LogsName, Level: slog.LevelDebug})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	ctx := logging.WithLogger(context.Background(), l)
+	// Proves the sink captures warn lines, so the absence below is not vacuous.
+	logging.Warn(ctx, "sentinel")
+
+	gotURL, gotEnabled, err := PushURL(ctx, "https://user:s3cret@github.com/acme/app.git")
+	require.NoError(t, err)
+	require.Empty(t, gotURL)
+	require.False(t, gotEnabled)
+
+	require.NoError(t, l.Close())
+	content, err := os.ReadFile(filepath.Join(repoDir, ".entire", logging.LogsName, "entire.log"))
+	require.NoError(t, err)
+	require.Contains(t, string(content), "sentinel")
+	require.Contains(t, string(content), "checkpoint_remote not applied")
+	require.NotContains(t, string(content), "s3cret")
+	require.NotContains(t, string(content), "fallback_url")
+	require.Equal(t, 1, strings.Count(string(content), `"level":"WARN"`), "only the sentinel may warn:\n%s", content)
+}
+
 func TestPushURL_ErrorsWhenNoCheckpointRemoteAndOriginMissing(t *testing.T) {
 	repoDir := t.TempDir()
 	testutil.InitRepo(t, repoDir)
@@ -959,6 +1255,15 @@ func TestDeriveCheckpointURLFromInfo(t *testing.T) {
 			want:           "git@github.com:org/checkpoints.git",
 		},
 		{
+			// Same transport as the ssh:// row above, so it must derive the
+			// same checkpoint URL. Unnormalized it reaches the switch's
+			// default and errors out.
+			name:           "git+ssh alias push remote",
+			pushRemoteURL:  "git+ssh://git@github.com/org/main-repo.git",
+			checkpointRepo: "org/checkpoints",
+			want:           "git@github.com:org/checkpoints.git",
+		},
+		{
 			name:           "different host",
 			pushRemoteURL:  "git@github.example.com:org/main-repo.git",
 			checkpointRepo: "org/checkpoints",
@@ -991,6 +1296,21 @@ func TestDeriveCheckpointURLFromInfo(t *testing.T) {
 		{
 			name:           "entire push remote with forge not matching provider",
 			pushRemoteURL:  "entire://aws-ap-southeast-2.entire.io/et/org/main-repo",
+			checkpointRepo: "org/checkpoints",
+			wantDeriveErr:  true,
+		},
+		{
+			// A public forge's host names its provider, so a github
+			// checkpoint_remote must not be derived on gitlab.com. The error
+			// sends callers to the provider's own host.
+			name:           "public forge of another provider over SSH",
+			pushRemoteURL:  "git@gitlab.com:org/main-repo.git",
+			checkpointRepo: "org/checkpoints",
+			wantDeriveErr:  true,
+		},
+		{
+			name:           "public forge of another provider over HTTPS",
+			pushRemoteURL:  "https://GitLab.com/org/main-repo.git",
 			checkpointRepo: "org/checkpoints",
 			wantDeriveErr:  true,
 		},
@@ -1035,6 +1355,172 @@ func TestDeriveCheckpointURLFromInfo(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("deriveCheckpointURLFromInfo(%q) = %q, want %q", tt.pushRemoteURL, got, tt.want)
 			}
+		})
+	}
+}
+
+// TestCheckpointRemoteIsInherited_NoReadableOwnerIsUnprovable pins that absence
+// of evidence never adopts the store: when every identity is present but none
+// yields an owner, the vote is Unprovable, not Ours. Only an identity that
+// parsed and matched may leave the loop without a verdict.
+//
+// Not parallel: CheckpointRemoteIsLocalOnly resolves settings from CWD.
+// TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing pins that a
+// matching owner name on a DIFFERENT public forge cannot vouch for the store.
+// "alice" on github.com and "alice" on gitlab.com are unrelated accounts, and
+// the checkpoint URL is built on the configured provider's host — so comparing
+// names across forges would approve a namespace the identity says nothing
+// about. Unprovable, not Disproved: a real owner still reaches the enable
+// claim prompt.
+// TestCheckpointRemoteIsInherited_CrossForgeNormalizesProvider pins that the
+// cross-forge check normalizes the provider the same way providerHost and
+// checkPublicForgeMatchesProvider do, so a stray space cannot flip the verdict,
+// and that the reason quotes it — the provider is committed-settings text and
+// the reason reaches a terminal through the pre-push warning.
+func TestCheckpointRemoteIsInherited_CrossForgeNormalizesProvider(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	t.Chdir(repoDir)
+
+	config := &settings.CheckpointRemoteConfig{Provider: " github ", Repo: "alice/checkpoints"}
+	verdict, reason := checkpointRemoteIsInherited(context.Background(), config,
+		"https://github.com/alice/app.git", nil)
+	if verdict != OwnershipOurs {
+		t.Fatalf("verdict = %v (%q), want OwnershipOurs: a padded provider is still github", verdict, reason)
+	}
+
+	esc := &settings.CheckpointRemoteConfig{Provider: "gitlab\x1b[31m", Repo: "alice/checkpoints"}
+	verdict, reason = checkpointRemoteIsInherited(context.Background(), esc,
+		"https://github.com/alice/app.git", nil)
+	if verdict != OwnershipUnprovable {
+		t.Fatalf("verdict = %v, want OwnershipUnprovable", verdict)
+	}
+	if strings.Contains(reason, "\x1b[") {
+		t.Fatalf("reason carries a raw escape sequence: %q", reason)
+	}
+}
+
+func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	t.Chdir(repoDir)
+
+	for _, tc := range []struct {
+		name     string
+		provider string
+		origin   string
+		want     OwnershipVerdict
+	}{
+		{"gitlab store, github origin", "gitlab", "https://github.com/alice/app.git", OwnershipUnprovable},
+		{"github store, gitlab origin", "github", "https://gitlab.com/alice/app.git", OwnershipUnprovable},
+		// Same forge still compares names, both ways.
+		{"same forge, same owner", "github", "https://github.com/alice/app.git", OwnershipOurs},
+		{"same forge, other owner", "github", "https://github.com/bob/app.git", OwnershipDisproved},
+		// A self-managed host is the user's own installation and is trusted to
+		// serve whatever provider they configured.
+		{"self-managed host", "gitlab", "https://git.acme.io/alice/app.git", OwnershipOurs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "alice/checkpoints"}
+			verdict, reason := checkpointRemoteIsInherited(context.Background(), config, tc.origin, nil)
+			if verdict != tc.want {
+				t.Fatalf("verdict = %v (%q), want %v", verdict, reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckpointRemoteIsInherited_NoReadableOwnerIsUnprovable(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	t.Chdir(repoDir)
+
+	config := &settings.CheckpointRemoteConfig{Provider: "github", Repo: "acme/checkpoints"}
+	for _, tc := range []struct {
+		name   string
+		origin string
+		push   []string
+	}{
+		{"origin_only", "git@selfhosted.example:app.git", nil},
+		{"origin_and_push_remotes", "git@selfhosted.example:app.git", []string{"https://selfhosted.example/app.git", "/srv/git/app.git"}},
+		{"push_remotes_only", "", []string{"git@selfhosted.example:app.git", "https://selfhosted.example/app.git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict, reason := checkpointRemoteIsInherited(context.Background(), config, tc.origin, tc.push)
+			if verdict != OwnershipUnprovable {
+				t.Fatalf("verdict = %v (%q), want OwnershipUnprovable", verdict, reason)
+			}
+			if !strings.Contains(reason, "could not be determined") {
+				t.Fatalf("reason = %q, want an undetermined-owner reason", reason)
+			}
+		})
+	}
+}
+
+// TestDeriveTokenOriginURL_RefusesNonGitHostTransports pins that an origin whose
+// host is not the git host is never rewritten into a token-bearing HTTPS URL.
+//
+// This is a credential guard, not URL hygiene: the URL this function returns
+// is one a checkpoint token will be attached to, so a transport the token
+// should never reach must not produce one. An entire:// remote names a
+// cluster rather than a git endpoint, and file:// names no host at all.
+//
+// Most callers gate only on the token being set, never on protocol, which is
+// why the guard belongs in the function rather than at each call site.
+// See COR-1892 for the analysis.
+//
+// The file:// case would also be refused by the empty-host check further down,
+// so it does not discriminate on its own; the entire:// cases are the ones
+// that fail if the guard is removed.
+func TestDeriveTokenOriginURL_RefusesNonGitHostTransports(t *testing.T) {
+	t.Parallel()
+	for _, rawURL := range []string{
+		"entire://aws-us-east-2.entire.io/et/acme/app",
+		"entire://aws-us-east-2.entire.io/gh/acme/app",
+		"file:///srv/mirrors/app.git",
+	} {
+		t.Run(rawURL, func(t *testing.T) {
+			t.Parallel()
+			got, ok := deriveTokenOriginURL(rawURL)
+			require.False(t, ok, "a non-direct transport must not be rewritten into a token-bearing URL")
+			require.Empty(t, got)
+		})
+	}
+}
+
+// TestDeriveTokenOriginURL_RewritesGitHostTransports pins that the guard did not
+// disturb the case the function exists for.
+//
+// http:// and git:// are here because the guard is an allow-list and they were
+// rewritable before it existed: their host is the git host, so dropping them
+// would have turned checkpoint auth on such a remote into a bare 401 — the
+// token is simply not injected, and no call site on that path warns.
+func TestDeriveTokenOriginURL_RewritesGitHostTransports(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "scp ssh", in: "git@github.com:acme/app.git", want: "https://github.com/acme/app.git"},
+		{name: "https", in: "https://github.com/acme/app.git", want: "https://github.com/acme/app.git"},
+		{name: "https with port", in: "https://ghe.example.com:8443/acme/app.git", want: "https://ghe.example.com:8443/acme/app.git"},
+		{name: "http upgrades to https", in: "http://git.example.com/acme/app.git", want: "https://git.example.com/acme/app.git"},
+		{name: "git upgrades to https", in: "git://git.example.com/acme/app.git", want: "https://git.example.com/acme/app.git"},
+		// git's own ssh aliases: an ordinary SSH remote the token can
+		// authenticate over HTTPS, so refusing them was the same silent
+		// no-credential fetch as dropping http:// would be.
+		{name: "git+ssh alias", in: "git+ssh://git@github.com/acme/app.git", want: "https://github.com/acme/app.git"},
+		{name: "ssh+git alias drops the ssh port", in: "ssh+git://git@git.example.com:2222/acme/app.git", want: "https://git.example.com/acme/app.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := deriveTokenOriginURL(tc.in)
+			require.True(t, ok)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

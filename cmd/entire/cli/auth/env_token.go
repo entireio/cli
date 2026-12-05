@@ -12,22 +12,23 @@ import (
 // contexts.json and the keyring entirely: its value is used verbatim as the
 // bearer for control-plane and git data-plane requests. This is the CI /
 // workload-identity path — a runner injects a short-lived login or sa-session
-// JWT and clones without an interactive `entire login`. The explicit
-// `entire auth token --jurisdiction` command remains a separate path and uses
-// the value as the subject of its requested jurisdiction-token exchange.
+// JWT and clones without an interactive `entire login`. `entire auth token`
+// prints the value verbatim. A service account secret (ent_svc_) is the one
+// exception: ResolveEnvToken exchanges it, and the exchanged JWT is the bearer.
 const EnvTokenVar = "ENTIRE_TOKEN"
 
 // ParseEnvToken is the single owner of the ENTIRE_TOKEN validation sequence
 // shared by coreapi.New's bypass and `entire auth status`: it trims the raw
-// value, enforces fail-closed that it is non-blank, and derives the control-
+// value, enforces fail-closed that it is non-blank, exchanges a service account
+// secret through ResolveEnvToken, and derives the control-
 // plane core origin from its aud via CoreURLFromEnvToken. Callers pass the raw
 // env value (presence is the caller's LookupEnv decision) and send the returned
 // token verbatim as the bearer to coreURL. A blank or aud-less value is an
 // error, never a silent fall-back to context resolution.
 func ParseEnvToken(raw string) (coreURL, token string, err error) {
-	token = strings.TrimSpace(raw)
-	if token == "" {
-		return "", "", fmt.Errorf("%s is set but blank", EnvTokenVar)
+	token, err = ResolveEnvToken(raw)
+	if err != nil {
+		return "", "", err
 	}
 	coreURL, err = CoreURLFromEnvToken(token)
 	if err != nil {
@@ -45,9 +46,8 @@ func ParseEnvToken(raw string) (coreURL, token string, err error) {
 // enforces the *shape* of a safe core origin (https, bare origin). The git
 // helper uses the result only after checking it against the target cluster's
 // advertised CoreURLs, then sends the env token directly to the data plane.
-// Control-plane clients use the result as their bearer target, while the
-// explicit `entire auth token --jurisdiction` path uses it as the STS host for
-// that command's requested exchange.
+// Control-plane clients use the result as their bearer target; cell routing
+// lists clusters at it when no data host is configured.
 //
 // Structural rules, all required:
 //   - the aud is a well-formed absolute URL,

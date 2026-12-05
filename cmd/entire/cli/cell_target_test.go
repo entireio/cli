@@ -76,23 +76,21 @@ func TestMatchClusterBySlug(t *testing.T) {
 	}
 }
 
-// fakeCellCore is a stub control plane for resolveRepoCellTarget /
-// resolveRepoCellPlacement tests.
+// fakeCellCore is a stub control plane for resolveRepoCellPlacement /
+// resolveForgeRepoCellPlacement tests.
 type fakeCellCore struct {
-	repo         *coreapi.Repo
-	repoErr      error
-	projects     *coreapi.ListProjectsOutputBody
-	projectsErr  error
-	projectRepos *coreapi.ListProjectReposOutputBody
-	projectErr   error
-	clusters     []coreapi.Cluster
-	clustersErr  error
-	repos        *coreapi.ListReposOutputBody
-	reposErr     error
-	// blockUntilCtxDone makes ListRepos and GetRepo hang until the caller's
-	// deadline fires, standing in for a reachable-but-slow control plane —
-	// both, so the owner/repo and ULID paths can each be tested. Off by
-	// default, so existing tests are unaffected.
+	repo    *coreapi.Repo
+	repoErr error
+	// resolution answers POST /repos/resolve; nil resolves nothing.
+	resolution  *coreapi.ResolveReposResponse
+	resolveErr  error
+	clusters    []coreapi.Cluster
+	clustersErr error
+	repos       *coreapi.ListReposOutputBody
+	reposErr    error
+	// blockUntilCtxDone makes ListRepos, ResolveRepos and GetRepo hang until
+	// the caller's deadline fires, standing in for a reachable-but-slow control plane. Off
+	// by default, so existing tests are unaffected.
 	blockUntilCtxDone bool
 	// lastListReposParams records the params passed to the most recent
 	// ListRepos call, so a test can assert the resolver actually sets Filter
@@ -111,37 +109,57 @@ func (f *fakeCellCore) waitIfBlocking(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeCellCore) GetRepo(ctx context.Context, _ coreapi.GetRepoParams) (*coreapi.Repo, error) {
+func (f *fakeCellCore) GetRepo(ctx context.Context, _ coreapi.GetRepoParams) (*coreapi.RepoHeaders, error) {
 	if err := f.waitIfBlocking(ctx); err != nil {
 		return nil, err
 	}
-	return f.repo, f.repoErr
+	return repoHeaders(f.repo, f.repoErr)
 }
 
-func (f *fakeCellCore) ListProjects(ctx context.Context, _ coreapi.ListProjectsParams) (*coreapi.ListProjectsOutputBody, error) {
-	if err := f.waitIfBlocking(ctx); err != nil {
+// repoHeaders wraps a fake's Repo the way the generated client returns it: the
+// body under Response, alongside response headers the fakes never set.
+func repoHeaders(repo *coreapi.Repo, err error) (*coreapi.RepoHeaders, error) {
+	if repo == nil {
 		return nil, err
 	}
-	if f.projectsErr != nil {
-		return nil, f.projectsErr
-	}
-	if f.projects != nil {
-		return f.projects, nil
-	}
-	return &coreapi.ListProjectsOutputBody{}, nil
+	return &coreapi.RepoHeaders{Response: *repo}, err
 }
 
-func (f *fakeCellCore) ListProjectRepos(ctx context.Context, _ coreapi.ListProjectReposParams) (*coreapi.ListProjectReposOutputBody, error) {
+func (f *fakeCellCore) ResolveRepos(ctx context.Context, _ *coreapi.ResolveReposInputBody) (*coreapi.ResolveReposResponse, error) {
 	if err := f.waitIfBlocking(ctx); err != nil {
 		return nil, err
 	}
-	if f.projectErr != nil {
-		return nil, f.projectErr
+	if f.resolveErr != nil {
+		return nil, f.resolveErr
 	}
-	if f.projectRepos != nil {
-		return f.projectRepos, nil
+	if f.resolution != nil {
+		return f.resolution, nil
 	}
-	return &coreapi.ListProjectReposOutputBody{}, nil
+	return &coreapi.ResolveReposResponse{}, nil
+}
+
+// errProjectLookupRan fails a native-ref resolution that reaches a
+// project-scoped lookup. Those need project#inspect, which a repo-only grant
+// lacks.
+var errProjectLookupRan = errors.New("project lookup must not run for a native ref")
+
+func (f *fakeCellCore) ListProjects(context.Context, coreapi.ListProjectsParams) (*coreapi.ListProjectsOutputBody, error) {
+	return nil, errProjectLookupRan
+}
+
+func (f *fakeCellCore) ListProjectRepos(context.Context, coreapi.ListProjectReposParams) (*coreapi.ListProjectReposOutputBody, error) {
+	return nil, errProjectLookupRan
+}
+
+// nativeResolution is the POST /repos/resolve answer for one ready native repo.
+func nativeResolution(fullName, repoID string) *coreapi.ResolveReposResponse {
+	return &coreapi.ResolveReposResponse{Resolutions: []coreapi.RepoResolution{{
+		Provider:          repoProviderEntire,
+		RequestedFullName: fullName,
+		FullName:          coreapi.NewOptString(fullName),
+		Status:            coreapi.RepoResolutionStatusReady,
+		RepoId:            coreapi.NewOptString(repoID),
+	}}}
 }
 
 func (f *fakeCellCore) ListClusters(context.Context) (*coreapi.ListClustersOutputBody, error) {
@@ -186,12 +204,7 @@ func TestResolveForgeRepoCellPlacement_NativeDoesNotSelectSameNamedGitHubMirror(
 		legacyGHID = "01LEGACYGHMIRROR000000000"
 	)
 	withFakeCellCore(t, &fakeCellCore{
-		projects: &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{
-			ID: projectID, Name: "entirehq",
-		})},
-		projectRepos: &coreapi.ListProjectReposOutputBody{Repo: coreapi.NewOptRepo(coreapi.Repo{
-			ID: nativeID, Name: "marvin", OwningProjectId: projectID,
-		})},
+		resolution: nativeResolution("entirehq/marvin", nativeID),
 		repo: &coreapi.Repo{
 			ID: nativeID, Name: "marvin", OwningProjectId: projectID,
 			ClusterHost: coreapi.NewOptString("eu.entire.io"),
@@ -235,9 +248,6 @@ func TestResolveNativeRepoCellPlacement_ClassifiesDefinitiveMisses(t *testing.T)
 		projectID = "01NATIVEPROJECT00000000000"
 		repoID    = "01NATIVEREPOSITORY00000000"
 	)
-	project := &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{ID: projectID, Name: "entirehq"})}
-	projectRepo := &coreapi.ListProjectReposOutputBody{Repo: coreapi.NewOptRepo(coreapi.Repo{ID: repoID, Name: "marvin", OwningProjectId: projectID})}
-
 	tests := []struct {
 		name               string
 		core               *fakeCellCore
@@ -245,26 +255,20 @@ func TestResolveNativeRepoCellPlacement_ClassifiesDefinitiveMisses(t *testing.T)
 		wantMessageSnippet string
 	}{
 		{
-			name:               "project does not exist",
+			name:               "repo does not resolve",
 			core:               &fakeCellCore{},
 			wantNotOnboarded:   true,
-			wantMessageSnippet: "no project named",
-		},
-		{
-			name:               "repo does not exist in project",
-			core:               &fakeCellCore{projects: project},
-			wantNotOnboarded:   true,
-			wantMessageSnippet: "no repo named",
+			wantMessageSnippet: "not found or not shared",
 		},
 		{
 			name:               "repo has no cluster host",
-			core:               &fakeCellCore{projects: project, projectRepos: projectRepo, repo: &coreapi.Repo{ID: repoID, Name: "marvin", OwningProjectId: projectID}},
+			core:               &fakeCellCore{resolution: nativeResolution("entirehq/marvin", repoID), repo: &coreapi.Repo{ID: repoID, Name: "marvin", OwningProjectId: projectID}},
 			wantNotOnboarded:   true,
 			wantMessageSnippet: "repo has no cluster host",
 		},
 		{
 			name:               "control plane failure remains retryable",
-			core:               &fakeCellCore{projectsErr: errors.New("core unavailable")},
+			core:               &fakeCellCore{resolveErr: errors.New("core unavailable")},
 			wantNotOnboarded:   false,
 			wantMessageSnippet: "core unavailable",
 		},
@@ -287,8 +291,8 @@ func TestResolveNativeRepoCellPlacement_ClassifiesDefinitiveMisses(t *testing.T)
 	}
 }
 
-// euClusters is keyed by PublicUrl host, the join the ULID path uses
-// (cellTargetForClusterHost / matchClusterByHost).
+// euClusters is keyed by PublicUrl host, the join the native-repo path uses
+// (cellTargetForClusterHostInCatalog / matchClusterByHost).
 func euClusters() []coreapi.Cluster {
 	return []coreapi.Cluster{
 		{PublicUrl: "https://us.entire.io", Jurisdiction: "us", ApiUrl: coreapi.NewOptString("https://us.api.entire.io")},
@@ -399,65 +403,7 @@ func candidateRepoIndexFixture(fullName string) coreapi.RepoIndexEntry {
 	}
 }
 
-func TestResolveRepoCellTarget_ULID(t *testing.T) {
-	withFakeCellCore(t, &fakeCellCore{
-		repo:     &coreapi.Repo{ID: "ULID", ClusterHost: coreapi.NewOptString("eu.entire.io")},
-		clusters: euClusters(),
-	})
-	target, err := resolveRepoCellTarget(context.Background(), "", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-	if err != nil {
-		t.Fatalf("resolveRepoCellTarget: %v", err)
-	}
-	if target == nil {
-		t.Fatal("expected a target for a resolvable ULID")
-	}
-	if target.BaseURL != euCellAPIURL || target.Jurisdiction != "eu" {
-		t.Fatalf("target = %+v, want eu cell", target)
-	}
-}
-
-func TestResolveRepoCellTarget_ULIDError_ReturnsError(t *testing.T) {
-	withFakeCellCore(t, &fakeCellCore{repoErr: errors.New("boom"), clusters: euClusters()})
-	target, err := resolveRepoCellTarget(context.Background(), "", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-	if err == nil {
-		t.Fatalf("expected an error on GetRepo failure, got target=%+v", target)
-	}
-	if target != nil {
-		t.Fatalf("expected a nil target alongside the error, got %+v", target)
-	}
-}
-
-func TestResolveRepoCellTarget_NoClusterMatch_ReturnsError(t *testing.T) {
-	withFakeCellCore(t, &fakeCellCore{
-		repo:     &coreapi.Repo{ClusterHost: coreapi.NewOptString("ap.entire.io")}, // not in catalog
-		clusters: euClusters(),
-	})
-	target, err := resolveRepoCellTarget(context.Background(), "", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-	if err == nil {
-		t.Fatalf("expected an error when no cluster matches, got target=%+v", target)
-	}
-	if target != nil {
-		t.Fatalf("expected a nil target alongside the error, got %+v", target)
-	}
-}
-
-func TestResolveRepoCellTarget_JurisdictionLowercased(t *testing.T) {
-	withFakeCellCore(t, &fakeCellCore{
-		repo: &coreapi.Repo{ClusterHost: coreapi.NewOptString("eu.entire.io")},
-		clusters: []coreapi.Cluster{
-			{PublicUrl: "https://eu.entire.io", Jurisdiction: "EU", ApiUrl: coreapi.NewOptString(euCellAPIURL)},
-		},
-	})
-	target, err := resolveRepoCellTarget(context.Background(), "", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-	if err != nil {
-		t.Fatalf("resolveRepoCellTarget: %v", err)
-	}
-	if target == nil || target.Jurisdiction != "eu" {
-		t.Fatalf("target = %+v, want lowercased jurisdiction eu", target)
-	}
-}
-
-func TestResolveRepoCellTarget_OwnerRepo_SingleHomedRepo(t *testing.T) {
+func TestResolveRepoCellPlacement_SingleHomedRepo(t *testing.T) {
 	fake := &fakeCellCore{
 		repos: reposOutput(repoIndexFixture("acme/widget", "mirror-eu",
 			placementFixture{id: "mirror-eu", slug: euClusterSlug},
@@ -465,10 +411,11 @@ func TestResolveRepoCellTarget_OwnerRepo_SingleHomedRepo(t *testing.T) {
 		clusters: clustersWithSlugs(),
 	}
 	withFakeCellCore(t, fake)
-	target, err := resolveRepoCellTarget(context.Background(), "acme/widget", "")
+	placement, err := resolveRepoCellPlacement(context.Background(), "acme", "widget")
 	if err != nil {
-		t.Fatalf("resolveRepoCellTarget: %v", err)
+		t.Fatalf("resolveRepoCellPlacement: %v", err)
 	}
+	target := placement.Target
 	if target == nil || target.Jurisdiction != "eu" || target.BaseURL != euCellAPIURL {
 		t.Fatalf("target = %+v, want eu cell", target)
 	}
@@ -480,38 +427,7 @@ func TestResolveRepoCellTarget_OwnerRepo_SingleHomedRepo(t *testing.T) {
 	}
 }
 
-// This is the regression test for the actual production bug: a repo mirrored
-// in 4 regions (entirehq/entire.io's real topology) used to make
-// resolveRepoClusterHost see >1 distinct cluster host and refuse, falling
-// back to home-jurisdiction routing (wrong-region silent failure for `entire
-// trail`/`entire experts`). It must resolve to the PROCESSING placement's
-// cell (us) regardless of how many other regions the repo is mirrored in.
-func TestResolveRepoCellTarget_OwnerRepo_MultiHomedRepo_ResolvesProcessingCell(t *testing.T) {
-	fixtures := map[string]coreapi.RepoIndexEntry{
-		"processing last":   fourRegionFixture(),
-		"processing middle": fourRegionFixtureProcessingInMiddle(),
-	}
-	for name, fixture := range fixtures {
-		t.Run(name, func(t *testing.T) {
-			withFakeCellCore(t, &fakeCellCore{
-				repos:    reposOutput(fixture),
-				clusters: clustersWithSlugs(),
-			})
-			target, err := resolveRepoCellTarget(context.Background(), "entirehq/entire.io", "")
-			if err != nil {
-				t.Fatalf("resolveRepoCellTarget: %v", err)
-			}
-			if target == nil {
-				t.Fatal("expected a target for a multi-homed repo's processing cell")
-			}
-			if target.Jurisdiction != "us" || target.BaseURL != usCellAPIURL {
-				t.Fatalf("target = %+v, want the us processing cell, not any of the other 3 mirrored regions", target)
-			}
-		})
-	}
-}
-
-func TestResolveRepoCellTarget_OwnerRepo_JurisdictionLowercased(t *testing.T) {
+func TestResolveRepoCellPlacement_JurisdictionLowercased(t *testing.T) {
 	withFakeCellCore(t, &fakeCellCore{
 		repos: reposOutput(repoIndexFixture("acme/widget", "mirror-eu",
 			placementFixture{id: "mirror-eu", slug: euClusterSlug},
@@ -520,18 +436,18 @@ func TestResolveRepoCellTarget_OwnerRepo_JurisdictionLowercased(t *testing.T) {
 			{Slug: euClusterSlug, Jurisdiction: "EU", PublicUrl: "https://eu.entire.io", ApiUrl: coreapi.NewOptString(euCellAPIURL)},
 		},
 	})
-	target, err := resolveRepoCellTarget(context.Background(), "acme/widget", "")
+	placement, err := resolveRepoCellPlacement(context.Background(), "acme", "widget")
 	if err != nil {
-		t.Fatalf("resolveRepoCellTarget: %v", err)
+		t.Fatalf("resolveRepoCellPlacement: %v", err)
 	}
+	target := placement.Target
 	if target == nil || target.Jurisdiction != "eu" {
 		t.Fatalf("target = %+v, want lowercased jurisdiction eu", target)
 	}
 }
 
 // processingResolutionErrorCase names one way processing-placement
-// resolution can fail. Shared between resolveRepoCellTarget's owner/repo path
-// and resolveRepoCellPlacement, since both now go through
+// resolution can fail in resolveRepoCellPlacement, which goes through
 // resolveProcessingPlacement + cellTargetForPlacement.
 type processingResolutionErrorCase struct {
 	name        string
@@ -634,24 +550,6 @@ func processingResolutionErrorCases() []processingResolutionErrorCase {
 	}
 }
 
-func TestResolveRepoCellTarget_OwnerRepo_ProcessingResolutionErrors(t *testing.T) {
-	for _, tc := range processingResolutionErrorCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			withFakeCellCore(t, &fakeCellCore{repos: tc.repos, reposErr: tc.reposErr, clusters: tc.clusters, clustersErr: tc.clustersErr})
-			target, err := resolveRepoCellTarget(context.Background(), "acme/widget", "")
-			if err == nil {
-				t.Fatalf("expected an error, got target=%+v", target)
-			}
-			if target != nil {
-				t.Fatalf("expected a nil target alongside the error, got %+v", target)
-			}
-			if got := errors.Is(err, errRepoNotOnboarded); got != tc.wantNotOnboarded {
-				t.Fatalf("errors.Is(err, errRepoNotOnboarded) = %v, want %v (err: %v)", got, tc.wantNotOnboarded, err)
-			}
-		})
-	}
-}
-
 func TestResolveRepoCellPlacement_ProcessingResolutionErrors(t *testing.T) {
 	for _, tc := range processingResolutionErrorCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -715,11 +613,11 @@ func TestResolveRepoCellPlacement_ToleratesPaddedPlacementID(t *testing.T) {
 }
 
 // A multi-homed repo must resolve to its PROCESSING placement specifically,
-// not merely "some" placement (the pre-fix behavior in resolveRepoCellTarget
-// was to refuse; resolveRepoCellPlacement's pre-fix behavior was to take
-// whichever active mirror came first). The fixture orders the processing
-// placement (mirror-us) last, so a resolver that still picked "first active"
-// would fail this test.
+// not merely "some" placement (the pre-fix behavior was to take whichever
+// active mirror came first, or to refuse and fall back to home-jurisdiction
+// routing — a wrong-region silent failure for `entire trail`). The fixtures put
+// the processing placement (mirror-us) last and in the middle, so a resolver
+// that still picked "first active" would fail this test.
 func TestResolveRepoCellPlacement_MultiHomedRepo_ResolvesProcessingPlacement(t *testing.T) {
 	fixtures := map[string]coreapi.RepoIndexEntry{
 		"processing last":   fourRegionFixture(),
@@ -812,24 +710,23 @@ func TestResolveRepoCellPlacement_BoundedByDeadline(t *testing.T) {
 	}
 }
 
-// The ULID path resolves a placement the caller already named, so it skips the
-// processing-placement lookup entirely — but a stalled control plane must still
-// report a timeout as a timeout, in the same words as the owner/repo path. The
-// two paths reaching different wording for the same failure is what made the
-// shared cellPlacementError worth routing both through.
-func TestResolveRepoCellTarget_ULIDPathReportsTimeoutAsTimeout(t *testing.T) {
+// The native /et/ path has its own deadline and cellPlacementError wraps, and
+// a stalled control plane there must be bounded and reported as a timeout in
+// the same words as the owner/repo path. The blocking happens on
+// ResolveRepos, the native path lookup.
+func TestResolveNativeRepoCellPlacement_BoundedByDeadline(t *testing.T) {
 	withFakeCellCore(t, &fakeCellCore{blockUntilCtxDone: true, clusters: euClusters()})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
-	_, err := resolveRepoCellTarget(ctx, "", "01J000000000000000000000")
+	_, err := resolveNativeRepoCellPlacement(ctx, "entirehq", "marvin")
 	if err == nil {
 		t.Fatal("expected a timeout error from a stalled control plane")
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("resolveRepoCellTarget waited %s; the ULID lookup is not bounded", elapsed)
+		t.Fatalf("resolveNativeRepoCellPlacement waited %s; the lookup is not bounded", elapsed)
 	}
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Errorf("error = %q, want it to name a timeout like the owner/repo path does", err)
@@ -874,9 +771,9 @@ func TestRequiredCellResolveTimeoutIsItsOwnBudget(t *testing.T) {
 // via its Cell name, the way the repo-SET path (resolveCellBaseURLs ->
 // matchClusterByCellInURL) already does. Before this tier existed, the
 // single-repo path hard-failed on exactly the catalog gap the fan-out was
-// written to tolerate, making `entire trail`/`experts`/`explain --repo`
+// written to tolerate, making `entire trail`/`explain --repo`
 // strictly narrower than `entire search` on the same data.
-func TestResolveRepoCellTarget_OwnerRepo_FallsBackToCellNameWhenSlugMissing(t *testing.T) {
+func TestResolveRepoCellPlacement_FallsBackToCellNameWhenSlugMissing(t *testing.T) {
 	withFakeCellCore(t, &fakeCellCore{
 		repos: reposOutput(repoIndexFixture("acme/widget", "placement-1",
 			placementFixture{id: "placement-1", slug: "slug-not-in-catalog", cell: "aws-ap-south-1"},
@@ -884,10 +781,11 @@ func TestResolveRepoCellTarget_OwnerRepo_FallsBackToCellNameWhenSlugMissing(t *t
 		clusters: clustersWithSlugs(),
 	})
 
-	target, err := resolveRepoCellTarget(context.Background(), "acme/widget", "")
+	placement, err := resolveRepoCellPlacement(context.Background(), "acme", "widget")
 	if err != nil {
-		t.Fatalf("resolveRepoCellTarget: %v", err)
+		t.Fatalf("resolveRepoCellPlacement: %v", err)
 	}
+	target := placement.Target
 	if target == nil {
 		t.Fatal("expected a target resolved via the placement's cell name")
 	}
@@ -898,7 +796,7 @@ func TestResolveRepoCellTarget_OwnerRepo_FallsBackToCellNameWhenSlugMissing(t *t
 
 // The slug join still wins when it matches, so adding the cell tier cannot
 // silently reroute a placement whose slug is in the catalog.
-func TestResolveRepoCellTarget_OwnerRepo_PrefersSlugOverCellName(t *testing.T) {
+func TestResolveRepoCellPlacement_PrefersSlugOverCellName(t *testing.T) {
 	withFakeCellCore(t, &fakeCellCore{
 		repos: reposOutput(repoIndexFixture("acme/widget", "placement-1",
 			// Slug says EU; the cell name would match the ap-south cluster's
@@ -908,10 +806,11 @@ func TestResolveRepoCellTarget_OwnerRepo_PrefersSlugOverCellName(t *testing.T) {
 		clusters: clustersWithSlugs(),
 	})
 
-	target, err := resolveRepoCellTarget(context.Background(), "acme/widget", "")
+	placement, err := resolveRepoCellPlacement(context.Background(), "acme", "widget")
 	if err != nil {
-		t.Fatalf("resolveRepoCellTarget: %v", err)
+		t.Fatalf("resolveRepoCellPlacement: %v", err)
 	}
+	target := placement.Target
 	if target.Jurisdiction != "eu" {
 		t.Errorf("jurisdiction = %q, want eu (the slug match, not the cell-name fallback)", target.Jurisdiction)
 	}
@@ -920,7 +819,7 @@ func TestResolveRepoCellTarget_OwnerRepo_PrefersSlugOverCellName(t *testing.T) {
 // Neither join matching is still a loud failure: the deliberate difference from
 // the fan-out, which degrades to jurisdiction routing here. That degradation is
 // the wrong-region "success" this resolver exists to refuse.
-func TestResolveRepoCellTarget_OwnerRepo_NoJurisdictionFallback(t *testing.T) {
+func TestResolveRepoCellPlacement_NoJurisdictionFallback(t *testing.T) {
 	withFakeCellCore(t, &fakeCellCore{
 		repos: reposOutput(repoIndexFixture("acme/widget", "placement-1",
 			placementFixture{id: "placement-1", slug: "slug-not-in-catalog", cell: "cell-not-in-any-url"},
@@ -928,12 +827,12 @@ func TestResolveRepoCellTarget_OwnerRepo_NoJurisdictionFallback(t *testing.T) {
 		clusters: clustersWithSlugs(),
 	})
 
-	target, err := resolveRepoCellTarget(context.Background(), "acme/widget", "")
+	placement, err := resolveRepoCellPlacement(context.Background(), "acme", "widget")
 	if err == nil {
-		t.Fatalf("expected an error rather than jurisdiction-default routing, got target %+v", target)
+		t.Fatalf("expected an error rather than jurisdiction-default routing, got target %+v", placement.Target)
 	}
-	if target != nil {
-		t.Errorf("target = %+v, want nil", target)
+	if placement.Target != nil {
+		t.Errorf("target = %+v, want nil", placement.Target)
 	}
 	if !strings.Contains(err.Error(), "cell-not-in-any-url") {
 		t.Errorf("error = %q, want it to name the cell it could not place", err)

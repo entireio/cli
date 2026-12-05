@@ -21,7 +21,9 @@ var (
 	_ agent.EffectiveHookDiagnostics = (*CodexAgent)(nil)
 	_ agent.HookResponseWriter       = (*CodexAgent)(nil)
 	_ agent.ContextInjector          = (*CodexAgent)(nil)
+	_ agent.TurnAnchorInjector       = (*CodexAgent)(nil)
 	_ agent.SessionEndBudgeter       = (*CodexAgent)(nil)
+	_ agent.TaskTranscriptMatcher    = (*CodexAgent)(nil)
 )
 
 // OwnsEffectiveHookDiagnostics keeps Codex's discovered-file state out of the
@@ -54,6 +56,11 @@ func (c *CodexAgent) RenderContextInjection(inj agent.ContextInjection) ([]byte,
 	}
 	return out, nil
 }
+
+// StoresInjectedContext reports that Codex stores each injection in its rollout
+// as a developer message, so the per-turn anchor can be found again in the
+// session log.
+func (c *CodexAgent) StoresInjectedContext() bool { return true }
 
 // Codex hook names — these become subcommands under `entire hooks codex`
 const (

@@ -17,7 +17,7 @@ func (a *CodexAgent) ExtractModel(transcriptData []byte) (string, error) {
 				Model string `json:"model"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(raw, &line) == nil && line.Type == "turn_context" && line.Payload.Model != "" {
+		if json.Unmarshal(raw, &line) == nil && line.Type == rolloutLineTypeTurnContext && line.Payload.Model != "" {
 			model = line.Payload.Model
 		}
 	}
