@@ -20,6 +20,8 @@ const (
 	codexTypeReasoning            = "reasoning"
 	codexTypeTurnContext          = "turn_context"
 	codexTypeInputText            = "input_text"
+	codexTypeOutputText           = "output_text"
+	codexTypeAgentMessage         = "agent_message"
 )
 
 // isCodexFormat checks whether JSONL content uses the Codex format.
@@ -282,7 +284,7 @@ func (c *codexConverter) responseItem(cl codexLine) {
 	case p.Type == transcriptTypeMessage && p.Role == TypeUser:
 		c.user(cl.ts(), codexUserText(p.Content))
 	case (p.Type == transcriptTypeMessage && p.Role == TypeAssistant) ||
-		(p.Type == "agent_message" && p.Author.Role == TypeAssistant):
+		(p.Type == codexTypeAgentMessage && p.Author.Role == TypeAssistant):
 		text := codexAssistantText(p.Content)
 		if text == "" {
 			return
@@ -522,7 +524,7 @@ func codexAssistantText(raw json.RawMessage) string {
 	}
 	var texts []string
 	for _, b := range blocks {
-		if (b.Type == "output_text" || b.Type == codexTypeInputText) && b.Text != "" {
+		if (b.Type == codexTypeOutputText || b.Type == codexTypeInputText) && b.Text != "" {
 			texts = append(texts, b.Text)
 		}
 	}

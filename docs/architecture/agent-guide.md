@@ -685,10 +685,9 @@ Codex implements `ModelExtractor`: manual attachment and missing-model
 backfill use the latest non-empty `turn_context.payload.model`, skipping malformed
 records. Its compact transcript reader accepts desktop `agent_message` assistant
 response items and custom-tool text-block arrays; event mirrors and encrypted
-reasoning are excluded. The readable condensed view shows custom-tool `input`
-as a fallback detail. Tool outputs remain in compact/raw transcripts;
-`checkpoint explain --full` expands session scope while retaining the condensed
-tool-call presentation.
+reasoning are excluded. Only explicitly typed text blocks are included from
+object or array tool outputs. The readable condensed view shows custom-tool
+`input` as a fallback detail.
 
 ### JSONL Format (Pi pattern)
 
