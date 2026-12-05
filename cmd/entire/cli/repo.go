@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +65,32 @@ func newRepoCmd() *cobra.Command {
 // costs every reader something one reader wants.
 var repoColumns = []string{
 	colName.header, colHeaderCluster, colVisibility.header, colStatus.header,
+}
+
+// repoListFlagShowObjectFormat opts the `repo list` table into an OBJECT FORMAT
+// column. It is off by default because nearly every repository is sha1, and a
+// column that says the same thing on every row costs every reader something.
+// --json carries the server's objectFormat either way.
+const repoListFlagShowObjectFormat = "show-object-format"
+
+// repoListTable builds the `repo list` table's styled headers and row func.
+// projectName is read at render time, after the project ref is resolved.
+//
+// With showObjectFormat the table gains an OBJECT FORMAT column. A format the
+// server did not send prints as a dash. It is unknown, and assuming sha1 for
+// it would be the one wrong guess (COR-1631).
+func repoListTable(st statusStyles, projectName *string, showObjectFormat bool) ([]string, func(coreapi.Repo) []string) {
+	columns := repoColumns
+	if showObjectFormat {
+		columns = append(slices.Clone(repoColumns), colHeaderObjectFormat)
+	}
+	return styledHeaders(st, columns), func(r coreapi.Repo) []string {
+		cells := repoRowStyled(st, *projectName)(r)
+		if showObjectFormat {
+			cells = append(cells, orDash(r.ObjectFormat.Or("")))
+		}
+		return cells
+	}
 }
 
 // repoRow renders one row against the project the listing was scoped to. The
@@ -328,7 +355,7 @@ and recovery instructions go to stderr.`,
 
 func newRepoListCmd() *cobra.Command {
 	var limit, pageSize int
-	var all, noPager bool
+	var all, noPager, showObjectFormat bool
 	var pageToken, project string
 	cmd := &cobra.Command{
 		Use:   cmdList,
@@ -340,7 +367,10 @@ func newRepoListCmd() *cobra.Command {
 			"has no local filters or sort).\n\n" +
 			"For manual paging, --page-size/--page-token fetch exactly one page and " +
 			"report the cursor to resume from (--json wraps rows in an {items, " +
-			"nextPageToken} envelope).",
+			"nextPageToken} envelope).\n\n" +
+			"--" + repoListFlagShowObjectFormat + " adds an OBJECT FORMAT column (sha1 or " +
+			"sha256, a dash when the server did not say). --json always carries " +
+			"objectFormat when the server sends it.",
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			if limit < 0 {
@@ -357,9 +387,7 @@ func newRepoListCmd() *cobra.Command {
 			// headers via styledHeaders, cells via this view's own styler. The
 			// two directories show the same facts and should not look unalike.
 			var projectName string
-			st := newStatusStyles(cmd.OutOrStdout())
-			headers := styledHeaders(st, repoColumns)
-			row := func(r coreapi.Repo) []string { return repoRowStyled(st, projectName)(r) }
+			headers, row := repoListTable(newStatusStyles(cmd.OutOrStdout()), &projectName, showObjectFormat)
 			if pageModeRequested(cmd) {
 				return flushThroughPager(cmd, noPager, func() error {
 					return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
@@ -436,11 +464,12 @@ func newRepoListCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 0, "Fetch and show only the first N repositories (0 uses the default fetch budget)")
 	cmd.Flags().BoolVar(&all, "all", false, "Fetch every repository instead of the first "+strconv.Itoa(coreListFetchBudget)+" (slower on large projects)")
 	cmd.Flags().BoolVar(&noPager, "no-pager", false, "Print directly to stdout instead of a pager for long output")
+	cmd.Flags().BoolVar(&showObjectFormat, repoListFlagShowObjectFormat, false, "Add an OBJECT FORMAT column (sha1 or sha256) to the table")
 	pageModeFlags(cmd, &pageSize, &pageToken)
 	addJSONFlag(cmd)
 	setFlagGroup(cmd, flagGroupScope, projectFlagName)
 	setFlagGroup(cmd, flagGroupNavigation, "all", "limit", "page-size", "page-token")
-	setFlagGroup(cmd, flagGroupFormatting, "json", "no-pager")
+	setFlagGroup(cmd, flagGroupFormatting, "json", "no-pager", repoListFlagShowObjectFormat)
 	useGroupedFlagHelp(cmd,
 		flagGroup{name: flagGroupScope},
 		flagGroup{name: flagGroupNavigation},
