@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
 )
@@ -25,6 +29,22 @@ func pushFeatureBranch(t *testing.T) (remote, head string) {
 	return remote, headCommitOf(t).Hash.String()
 }
 
+func remoteTip(t *testing.T, remote, ref string) string {
+	t.Helper()
+	return strings.TrimSpace(testutil.RunGit(t, remote, "rev-parse", ref))
+}
+
+// runPrintedForcePush checks attach printed the force-push of the feature
+// branch to remote with lease oldTip, and runs it.
+func runPrintedForcePush(t *testing.T, out, remote, oldTip string) {
+	t.Helper()
+	f := attachForcePush{remote: remote, localRef: "refs/heads/feature", ref: "refs/heads/feature", oldTip: oldTip}
+	if !strings.Contains(out, f.command()) {
+		t.Fatalf("output doesn't give the force-push %q:\n%s", f.command(), out)
+	}
+	testutil.RunGit(t, mustGetwd(t), f.args()...)
+}
+
 func TestAttachRewritePushed_AddsTheTrailerAndPrintsTheForcePush(t *testing.T) {
 	setupAttachTestRepo(t)
 	remote, oldHead := pushFeatureBranch(t)
@@ -41,26 +61,157 @@ func TestAttachRewritePushed_AddsTheTrailerAndPrintsTheForcePush(t *testing.T) {
 	if summary := readSummary(t, cpID.String()); len(summary.LinkedCommits) != 0 {
 		t.Errorf("LinkedCommits = %v: a trailer-linked checkpoint needs no recorded link", summary.LinkedCommits)
 	}
-	want := "git push --force-with-lease=refs/heads/feature:" + oldHead + " origin HEAD:refs/heads/feature"
-	if !strings.Contains(out, want) {
-		t.Fatalf("output doesn't give the force-push %q:\n%s", want, out)
-	}
-	if got := strings.TrimSpace(testutil.RunGit(t, remote, "rev-parse", "refs/heads/feature")); got != oldHead {
+	if got := remoteTip(t, remote, "refs/heads/feature"); got != oldHead {
 		t.Fatalf("attach pushed: remote feature = %s, want it left at %s", got, oldHead)
 	}
-	// The printed command is the one that works.
-	args := strings.Fields(strings.TrimPrefix(want, "git "))
-	testutil.RunGit(t, mustGetwd(t), args...)
-	if got := strings.TrimSpace(testutil.RunGit(t, remote, "rev-parse", "refs/heads/feature")); got != head.Hash.String() {
+	// The printed command is right even after checking out another branch.
+	testutil.RunGit(t, mustGetwd(t), "checkout", "-q", "main")
+	runPrintedForcePush(t, out, "origin", oldHead)
+	if got := remoteTip(t, remote, "refs/heads/feature"); got != head.Hash.String() {
 		t.Fatalf("remote feature = %s after the force-push, want %s", got, head.Hash)
+	}
+}
+
+// --commit can name an older commit of the branch; the commits after it are
+// replayed too.
+func TestAttachRewritePushed_OlderCommit(t *testing.T) {
+	setupAttachTestRepo(t)
+	pushFeatureBranch(t)
+	commitAt(t, "more.txt")
+	testutil.RunGit(t, mustGetwd(t), "push", "-q", "origin", "feature")
+	target := commitByHash(t, headCommitOf(t).ParentHashes[0])
+
+	out, err := attachHeadless(t, "attach-rewrite-older", attachOptions{RewritePushed: true, Commit: "HEAD~1"})
+	if err != nil {
+		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+	parent := commitByHash(t, headCommitOf(t).ParentHashes[0])
+	if _, ok := trailers.ParseCheckpoint(parent.Message); !ok || parent.Hash == target.Hash {
+		t.Fatalf("HEAD~1 was not rewritten with a trailer:\n%s", out)
+	}
+}
+
+// A fork: the branch pushes to "fork" while its upstream is origin's main.
+// git's push.default=simple then pushes it under its own name to fork.
+func TestAttachRewritePushed_TriangularFork(t *testing.T) {
+	setupAttachTestRepo(t)
+	commitAt(t, "base.txt")
+	pushToOrigin(t)
+	dir := mustGetwd(t)
+	fork := t.TempDir()
+	testutil.RunGit(t, fork, "init", "--bare", "-q")
+	testutil.RunGit(t, dir, "remote", "add", "fork", fork)
+	testutil.RunGit(t, dir, "config", "remote.pushDefault", "fork")
+	testutil.RunGit(t, dir, "checkout", "-q", "-b", "feature", "--track", "origin/main")
+	commitAt(t, "work.txt")
+	oldHead := headCommitOf(t).Hash.String()
+	testutil.RunGit(t, dir, "push", "-q", "fork", "feature")
+	testutil.RunGit(t, dir, "fetch", "-q", "fork")
+
+	out, err := attachHeadless(t, "attach-rewrite-fork", attachOptions{RewritePushed: true})
+	if err != nil {
+		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+	runPrintedForcePush(t, out, "fork", oldHead)
+	if got := remoteTip(t, fork, "refs/heads/feature"); got != headCommitOf(t).Hash.String() {
+		t.Fatalf("fork feature = %s after the force-push, want the rewritten HEAD", got)
+	}
+}
+
+// A branch pushed without -u still has a push target: origin, by name.
+func TestAttachRewritePushed_PushedWithoutUpstream(t *testing.T) {
+	setupAttachTestRepo(t)
+	commitAt(t, "base.txt")
+	pushToOrigin(t)
+	dir := mustGetwd(t)
+	testutil.RunGit(t, dir, "checkout", "-q", "-b", "feature")
+	commitAt(t, "work.txt")
+	oldHead := headCommitOf(t).Hash.String()
+	testutil.RunGit(t, dir, "push", "-q", "origin", "feature")
+
+	out, err := attachHeadless(t, "attach-rewrite-no-upstream", attachOptions{RewritePushed: true})
+	if err != nil {
+		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+	runPrintedForcePush(t, out, "origin", oldHead)
+}
+
+// The won't-link warning suggests a rerun with --rewrite-pushed after a plain
+// attach recorded a link. The rerun must link that same checkpoint, which
+// holds the session, rather than start an empty second one.
+func TestAttachRewritePushed_RerunAfterRecordedLinkReusesTheCheckpoint(t *testing.T) {
+	setupAttachTestRepo(t)
+	_, oldHead := pushFeatureBranch(t)
+
+	out, err := attachHeadless(t, "attach-rewrite-rerun", attachOptions{})
+	if err != nil {
+		t.Fatalf("first attach: %v\n%s", err, out)
+	}
+	state, err := loadAttachState(t, "attach-rewrite-rerun")
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	recorded := state.LastCheckpointID
+
+	out, err = attachHeadless(t, "attach-rewrite-rerun", attachOptions{RewritePushed: true})
+	if err != nil {
+		t.Fatalf("rerun: %v\n%s", err, out)
+	}
+	cpID, ok := trailers.ParseCheckpoint(headCommitOf(t).Message)
+	if !ok || cpID != recorded {
+		t.Fatalf("trailer = %v (ok %v), want the recorded-link checkpoint %s:\n%s", cpID, ok, recorded, out)
+	}
+	runPrintedForcePush(t, out, "origin", oldHead)
+}
+
+// A rerun after the rewrite but before the force-push says again how to push.
+func TestAttachRewritePushed_RerunBeforeThePushRepeatsTheCommand(t *testing.T) {
+	setupAttachTestRepo(t)
+	_, oldHead := pushFeatureBranch(t)
+	if out, err := attachHeadless(t, "attach-rewrite-repeat", attachOptions{RewritePushed: true}); err != nil {
+		t.Fatalf("first attach: %v\n%s", err, out)
+	}
+
+	out, err := attachHeadless(t, "attach-rewrite-repeat", attachOptions{RewritePushed: true})
+	if err != nil {
+		t.Fatalf("rerun: %v\n%s", err, out)
+	}
+	runPrintedForcePush(t, out, "origin", oldHead)
+}
+
+// The remote branch moves while the confirmation is open: nothing is
+// rewritten. Not parallel: sets ENTIRE_TEST_TTY and the confirmation seam.
+func TestAttachRewritePushed_RemoteMovedDuringThePrompt(t *testing.T) {
+	setupAttachTestRepo(t)
+	remote, oldHead := pushFeatureBranch(t)
+	setupClaudeTranscript(t, "attach-rewrite-moved", attachCommitTranscript)
+	t.Setenv(interactive.EnvTestTTY, "1")
+	old := askAttachConfirmation
+	t.Cleanup(func() { askAttachConfirmation = old })
+	askAttachConfirmation = func() (bool, error) {
+		other := t.TempDir()
+		testutil.RunGit(t, other, "clone", "-q", "-b", "feature", remote, ".")
+		testutil.RunGit(t, other, "-c", "user.name=T", "-c", "user.email=teammate@example.com", "commit", "-q", "--allow-empty", "-m", "theirs")
+		testutil.RunGit(t, other, "push", "-q", "origin", "feature")
+		return true, nil
+	}
+
+	var out bytes.Buffer
+	err := runAttach(context.Background(), &out, &out, "attach-rewrite-moved", agent.AgentNameClaudeCode, attachOptions{RewritePushed: true})
+	if err == nil || !strings.Contains(err.Error(), "while attach was waiting") {
+		t.Fatalf("err = %v, want a refusal because the remote moved\n%s", err, out.String())
+	}
+	if got := headCommitOf(t).Hash.String(); got != oldHead {
+		t.Fatalf("HEAD was rewritten to %s after the remote moved", got)
 	}
 }
 
 func TestAttachRewritePushed_Refuses(t *testing.T) {
 	tests := []struct {
-		name  string
-		setup func(t *testing.T, remote string)
-		want  string
+		name   string
+		setup  func(t *testing.T, remote string)
+		commit string
+		want   string
 	}{
 		{
 			name: "default branch",
@@ -79,7 +230,7 @@ func TestAttachRewritePushed_Refuses(t *testing.T) {
 				t.Helper()
 				testutil.RunGit(t, mustGetwd(t), "push", "-q", "origin", "HEAD:refs/heads/teammate")
 			},
-			want: "also on origin teammate",
+			want: "also on origin",
 		},
 		{
 			name: "a remote tag has it",
@@ -109,9 +260,29 @@ func TestAttachRewritePushed_Refuses(t *testing.T) {
 				dir := mustGetwd(t)
 				testutil.RunGit(t, dir, "-c", "user.name=T", "-c", "user.email=teammate@example.com", "commit", "-q", "--allow-empty", "-m", "theirs")
 				testutil.RunGit(t, dir, "push", "-q", "origin", "feature")
-				testutil.RunGit(t, dir, "reset", "-q", "--soft", "HEAD")
 			},
-			want: "committed by teammate@example.com",
+			// The user's own commit below the teammate's, so the teammate's
+			// is in the rewrite.
+			commit: "HEAD~1",
+			want:   "committed by teammate@example.com",
+		},
+		{
+			name: "detached HEAD",
+			setup: func(t *testing.T, _ string) {
+				t.Helper()
+				testutil.RunGit(t, mustGetwd(t), "checkout", "-q", "--detach")
+			},
+			want: "not on a branch",
+		},
+		{
+			name: "shallow clone",
+			setup: func(t *testing.T, _ string) {
+				t.Helper()
+				dir := mustGetwd(t)
+				base := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD~1"))
+				testutil.WriteFile(t, dir, ".git/shallow", base+"\n")
+			},
+			want: "shallow clone",
 		},
 	}
 	for _, tt := range tests {
@@ -121,13 +292,7 @@ func TestAttachRewritePushed_Refuses(t *testing.T) {
 			tt.setup(t, remote)
 			before := headCommitOf(t).Hash
 
-			opts := attachOptions{RewritePushed: true}
-			if tt.name == "a rewritten commit is someone else's" {
-				// Target the user's own commit below the teammate's, so the
-				// teammate's is in the rewrite.
-				opts.Commit = "HEAD~1"
-			}
-			out, err := attachHeadless(t, "attach-rewrite-refused", opts)
+			out, err := attachHeadless(t, "attach-rewrite-refused", attachOptions{RewritePushed: true, Commit: tt.commit})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want it to say %q\n%s", err, tt.want, out)
 			}
@@ -135,6 +300,14 @@ func TestAttachRewritePushed_Refuses(t *testing.T) {
 				t.Fatalf("HEAD moved to %s on a refused rewrite", got)
 			}
 		})
+	}
+}
+
+func TestAttachForcePush_CommandQuotesShellCharacters(t *testing.T) {
+	t.Parallel()
+	f := attachForcePush{remote: "origin", localRef: "refs/heads/x$(touch pwned)", ref: "refs/heads/x$(touch pwned)", oldTip: "abc"}
+	if cmd := f.command(); !strings.Contains(cmd, "'refs/heads/x$(touch pwned):refs/heads/x$(touch pwned)'") {
+		t.Fatalf("command doesn't quote the ref: %s", cmd)
 	}
 }
 

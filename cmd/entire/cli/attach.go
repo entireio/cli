@@ -334,6 +334,11 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 		return err
 	}
 	plan.linkReason = askAttachLinkCheck(logCtx, opts.linkCheck, plan, cp)
+	if cp.holdsSession && plan.forcePush != nil {
+		// An earlier attach recorded a link to this commit with the session;
+		// --rewrite-pushed now links that same checkpoint by trailer.
+		return finishPushedRewriteOnly(ctx, w, errW, plan, sessionID, cp.id, opts)
+	}
 	if cp.holdsSession {
 		return finishAlreadyAttached(ctx, w, errW, plan, sessionID, cp.id, opts)
 	}
@@ -423,6 +428,13 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 // session.
 func finishAlreadyAttached(ctx context.Context, w, errW io.Writer, plan attachLinkPlan, sessionID string, checkpointID id.CheckpointID, opts attachOptions) error {
 	reportAlreadyAttached(w, errW, plan, sessionID, checkpointID)
+	// A rerun after --rewrite-pushed rewrote the commit but the branch wasn't
+	// pushed yet: say again how to push it.
+	if opts.RewritePushed && plan.mode == attachJoinExisting && plan.holder == "" {
+		if f := pendingForcePush(ctx); f != nil {
+			fmt.Fprintf(w, "Commit %s isn't on %s's %s yet. Update that branch with:\n  %s\n", plan.target.Hash.String()[:12], f.remote, strings.TrimPrefix(f.ref, "refs/heads/"), f.command())
+		}
+	}
 	// An earlier attach may have written it but failed to push it; for a
 	// pushed commit, push it now — after the same confirmation as any
 	// other attach, since that sends the transcript.
@@ -491,7 +503,7 @@ func resolveAttachCheckpoint(ctx, logCtx context.Context, repo *git.Repository, 
 	// trailer paths do, rather than start a second checkpoint for the commit.
 	// The lookup reads every copy, remote-tracking included, so a fresh clone
 	// joins the commit's checkpoint instead of starting a duplicate.
-	if plan.mode == attachRecordLink && !isExistingCheckpoint {
+	if (plan.mode == attachRecordLink || plan.forcePush != nil) && !isExistingCheckpoint {
 		if readStore, openErr := openAttachStore(ctx, repo, refs); openErr == nil {
 			if linkedID, ok := checkpointLinkedTo(ctx, readStore, plan.target); ok {
 				checkpointID, isExistingCheckpoint = linkedID, true
@@ -601,6 +613,8 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 	target := plan.target
 	var lines []string
 	switch {
+	case plan.forcePush != nil:
+		lines = append(lines, pushedRewriteWarning(ctx, plan, sessionID, checkpointID, isExistingCheckpoint)...)
 	case isExistingCheckpoint:
 		lines = append(lines, fmt.Sprintf("Adds session %s to checkpoint %s, which commit %s already has. Git history is not changed.", sessionID, checkpointID, describeCommit(target)))
 		if plan.mode == attachRecordLink {
@@ -619,12 +633,6 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 			}
 			lines = append(lines, line)
 		}
-	case plan.forcePush != nil:
-		lines = append(lines, rewriteWarning(ctx, plan.rewrite, nil)...)
-		lines = append(lines,
-			fmt.Sprintf("It is already on %s's %s, and nowhere else. attach doesn't push: afterwards, update that branch (and any open pull request from it) with:", plan.forcePush.remote, strings.TrimPrefix(plan.forcePush.ref, "refs/heads/")),
-			"  "+plan.forcePush.command(),
-			fmt.Sprintf("Session %s goes into a new checkpoint linked by that trailer.", sessionID))
 	default:
 		lines = append(lines, rewriteWarning(ctx, plan.rewrite, plan.checkedRemotes)...)
 		lines = append(lines, fmt.Sprintf("Session %s goes into a new checkpoint linked by that trailer.", sessionID))
@@ -650,9 +658,12 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 func finishAttachLink(ctx context.Context, w, errW io.Writer, plan attachLinkPlan, checkpointID id.CheckpointID, isExistingCheckpoint bool) error {
 	if isExistingCheckpoint {
 		fmt.Fprintf(w, "  Added to existing checkpoint %s\n", checkpointID)
-		return redeliverAttachedCheckpoint(ctx, w, errW, plan, checkpointID)
+		if plan.forcePush == nil {
+			return redeliverAttachedCheckpoint(ctx, w, errW, plan, checkpointID)
+		}
+	} else {
+		fmt.Fprintf(w, "  Created checkpoint %s\n", checkpointID)
 	}
-	fmt.Fprintf(w, "  Created checkpoint %s\n", checkpointID)
 	if plan.mode == attachRecordLink {
 		return reportLinkedCommit(ctx, w, errW, plan, checkpointID)
 	}
@@ -776,7 +787,7 @@ func planAttachLink(ctx context.Context, repo *git.Repository, headCommit *objec
 	}
 	if holder != "" {
 		if opts.RewritePushed {
-			return planPushedRewrite(ctx, repo, target, headCommit)
+			return planPushedRewrite(ctx, repo, target, headCommit, remotes)
 		}
 		return attachLinkPlan{target: target, mode: attachRecordLink, remote: pushTo, holder: holder, checkedRemotes: remotes}, nil
 	}
@@ -1003,28 +1014,61 @@ func branchesWithMissingTips(ctx context.Context, branches, tips []string) []str
 
 // remoteBranchTips lists remote's branches and the commit at each tip.
 func remoteBranchTips(ctx context.Context, remote string) (branches, tips []string, err error) {
-	lsCtx, cancel := context.WithTimeout(ctx, attachFetchTimeout)
-	defer cancel()
-	out, err := attachGitCommand(lsCtx, "ls-remote", "--heads", "--", remote).Output()
-	if err != nil {
-		return nil, nil, fmt.Errorf("ls-remote %s: %w", remote, err)
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if fields := strings.Fields(line); len(fields) == 2 && isRemoteBranchName(fields[1]) {
-			tips = append(tips, fields[0])
-			branches = append(branches, fields[1])
-		}
-	}
-	return branches, tips, nil
+	branches, tips, _, err = remoteRefTips(ctx, remote, false)
+	return branches, tips, err
 }
 
-// isRemoteBranchName reports whether name, as a remote advertised it, is a
-// well-formed branch ref that is safe to fetch by name. The names become
-// fetch refspecs, so a hostile remote's "refs/heads/a:refs/heads/main" would
-// otherwise write a local ref; ":" and the other refspec characters are
-// invalid in ref names, which Validate refuses.
-func isRemoteBranchName(name string) bool {
-	return strings.HasPrefix(name, "refs/heads/") && plumbing.ReferenceName(name).Validate() == nil
+// remoteHEAD is the symbolic ref a remote names its default branch with.
+const remoteHEAD = "HEAD"
+
+// remoteRefTips lists remote's branches, and with withTags also its tags and
+// default branch (from its HEAD), with the commit each points at: an annotated
+// tag's peeled commit. defaultRef is "" when not asked for or not advertised.
+func remoteRefTips(ctx context.Context, remote string, withTags bool) (names, tips []string, defaultRef string, err error) {
+	lsCtx, cancel := context.WithTimeout(ctx, attachFetchTimeout)
+	defer cancel()
+	args := []string{"ls-remote", "--heads", "--", remote}
+	if withTags {
+		args = []string{"ls-remote", "--symref", "--", remote, remoteHEAD, "refs/heads/*", "refs/tags/*"}
+	}
+	out, err := attachGitCommand(lsCtx, args...).Output()
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("ls-remote %s: %w", remote, err)
+	}
+	index := map[string]int{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(line, "ref: "); ok {
+			if target, name, _ := strings.Cut(rest, "\t"); strings.TrimSpace(name) == remoteHEAD {
+				defaultRef = strings.TrimSpace(target)
+			}
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		sha, name := fields[0], strings.TrimSuffix(fields[1], "^{}")
+		if !isRemoteRefName(name, withTags) {
+			continue
+		}
+		if i, seen := index[name]; seen {
+			tips[i] = sha // the peeled line follows its tag
+			continue
+		}
+		index[name] = len(names)
+		names, tips = append(names, name), append(tips, sha)
+	}
+	return names, tips, defaultRef, nil
+}
+
+// isRemoteRefName reports whether name, as a remote advertised it, is a
+// well-formed branch (or, with tags, tag) ref that is safe to fetch by name.
+// The names become fetch refspecs, so a hostile remote's
+// "refs/heads/a:refs/heads/main" would otherwise write a local ref; ":" and the
+// other refspec characters are invalid in ref names, which Validate refuses.
+func isRemoteRefName(name string, tags bool) bool {
+	ok := strings.HasPrefix(name, "refs/heads/") || (tags && strings.HasPrefix(name, "refs/tags/"))
+	return ok && plumbing.ReferenceName(name).Validate() == nil
 }
 
 // remoteHoldingCommit returns a remote whose tracking branches contain target
