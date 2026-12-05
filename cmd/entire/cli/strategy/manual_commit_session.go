@@ -834,14 +834,6 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 		worktreeIncarnation = ""
 	}
 
-	// Capture untracked files at session start so checkpoint bookkeeping can tell
-	// them apart from files the session created
-	untrackedFiles, err := collectUntrackedFiles(ctx)
-	if err != nil {
-		// Non-fatal: continue even if we can't collect untracked files
-		untrackedFiles = nil
-	}
-
 	// Generate TurnID for the first turn
 	turnID, err := id.Generate()
 	if err != nil {
@@ -851,21 +843,20 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 	now := time.Now()
 	headHash := head.Hash().String()
 	state := &SessionState{
-		SessionID:             sessionID,
-		CLIVersion:            versioninfo.Version,
-		BaseCommit:            headHash,
-		WorktreePath:          worktreePath,
-		WorktreeID:            worktreeID,
-		WorktreeIncarnation:   worktreeIncarnation,
-		StartedAt:             now,
-		LastInteractionTime:   &now,
-		TurnID:                turnID.String(),
-		StepCount:             0,
-		UntrackedFilesAtStart: untrackedFiles,
-		AgentType:             agentType,
-		ModelName:             model,
-		TranscriptPath:        transcriptPath,
-		LastPrompt:            truncatePromptForStorage(userPrompt),
+		SessionID:           sessionID,
+		CLIVersion:          versioninfo.Version,
+		BaseCommit:          headHash,
+		WorktreePath:        worktreePath,
+		WorktreeID:          worktreeID,
+		WorktreeIncarnation: worktreeIncarnation,
+		StartedAt:           now,
+		LastInteractionTime: &now,
+		TurnID:              turnID.String(),
+		StepCount:           0,
+		AgentType:           agentType,
+		ModelName:           model,
+		TranscriptPath:      transcriptPath,
+		LastPrompt:          truncatePromptForStorage(userPrompt),
 	}
 	state.TokenLedger = newTokenLedger(ctx, agentType, sessionID, transcriptPath)
 	if agentType == agent.AgentTypeCodex {
@@ -920,9 +911,6 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			}
 			if userPrompt != "" {
 				state.LastPrompt = truncatePromptForStorage(userPrompt)
-			}
-			if state.UntrackedFilesAtStart == nil {
-				state.UntrackedFilesAtStart = untrackedFiles
 			}
 
 			// This is a repair, not an authoritative SessionStart inventory.
