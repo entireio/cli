@@ -443,6 +443,8 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 
 // crossRepoHomeID is the marker's opaque home repository reference: a hash of
 // its repo key, never the key itself, which may name a private repository.
+// Unkeyed, so it obscures the name rather than hiding it: a guessed key can be
+// confirmed against it.
 func crossRepoHomeID(repoKey string) string {
 	if repoKey == "" {
 		return ""

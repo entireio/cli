@@ -514,8 +514,10 @@ other repository's own git hooks; nothing scans for it later.
   `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
   written. Repository names come from `publicRepoKey`: the normalized origin,
   else the directory name, never a local path; the home repository appears
-  only as `HomeRepoID`, a hash of its key, so a public B never names a
-  private A. `entire checkpoint explain`
+  only as `HomeRepoID`, a hash of its key, so a public B does not spell out
+  a private A's name. The hash is unkeyed: anyone who guesses A's name can
+  confirm it, and no command maps the ID back, so it obscures rather than
+  hides. `entire checkpoint explain`
   shows the marker and where the session's log lives.
 - **Gap**: a repository that never had Entire's git hooks (no session there and
   no `entire enable`) has nothing to run at commit time, so its commits are not
