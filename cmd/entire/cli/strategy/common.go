@@ -1503,8 +1503,7 @@ func isOnlySeparators(s string) bool {
 }
 
 // ReadLatestSessionPromptFromCommittedTree reads the first prompt from a committed checkpoint's
-// latest session on the metadata branch tree. This navigates the sharded directory layout:
-// <cpID.Path()>/<latestSessionIndex>/prompt.txt
+// latest session on the metadata branch tree, the last entry of the checkpoint's sessions[].
 //
 // Falls back through earlier sessions when the latest has no prompt.
 // Avoids reading full transcripts — only reads prompt.txt files.
@@ -1516,16 +1515,14 @@ func ReadLatestSessionPromptFromCommittedTree(tree *object.Tree, cpID id.Checkpo
 		return ""
 	}
 
-	// Find the latest session subdirectory with a prompt.
-	// Sessions use 0-based indexing: 0/, 1/, 2/, etc.
-	// Start from the latest and fall back through earlier sessions
-	// when the latest has no prompt (e.g. a test or empty session was
-	// condensed alongside a real one).
-	latestIndex := max(sessionCount-1, 0)
-
-	for i := latestIndex; i >= 0; i-- {
-		sessionPath := strconv.Itoa(i)
-		sessionTree, err := cpTree.Tree(sessionPath)
+	// Fall back through earlier sessions when the latest has no prompt (e.g. a
+	// test or empty session was condensed alongside a real one).
+	folders := committedSessionFolders(cpTree, sessionCount)
+	for i := len(folders) - 1; i >= 0; i-- {
+		if folders[i] == "" {
+			continue
+		}
+		sessionTree, err := cpTree.Tree(folders[i])
 		if err != nil {
 			continue
 		}
@@ -1548,12 +1545,43 @@ func ReadLatestSessionPromptFromCommittedTree(tree *object.Tree, cpID id.Checkpo
 	return ""
 }
 
+// committedSessionFolders names each session's folder in a committed
+// checkpoint tree, in sessions[] order. Folders can have gaps (0, 2, 3), so
+// they come from root metadata.json. A checkpoint without one falls back to
+// folders 0..sessionCount-1 (at least folder 0); one whose metadata.json
+// cannot be read has no folders, rather than guessed ones.
+func committedSessionFolders(cpTree *object.Tree, sessionCount int) []string {
+	folders, err := checkpoint.SessionFolders(cpTree)
+	if err != nil {
+		return nil
+	}
+	if folders != nil {
+		return folders
+	}
+	folders = make([]string, max(sessionCount, 1))
+	for i := range folders {
+		folders[i] = strconv.Itoa(i)
+	}
+	return folders
+}
+
 // ReadAllSessionPromptsFromTree reads the first prompt for all sessions in a multi-session checkpoint.
 // Returns a slice of prompts parallel to sessionIDs (oldest to newest).
 // For single-session checkpoints, returns a slice with just the session prompt.
 func ReadAllSessionPromptsFromTree(tree *object.Tree, checkpointPath string, sessionCount int, sessionIDs []string) []string {
+	var folders []string
+	if cpTree, err := tree.Tree(checkpointPath); err == nil {
+		folders = committedSessionFolders(cpTree, sessionCount)
+	}
+	sessionPrompt := func(i int) string {
+		if i >= len(folders) || folders[i] == "" {
+			return ""
+		}
+		return ReadSessionPromptFromTree(tree, checkpointPath+"/"+folders[i])
+	}
+
 	if sessionCount <= 1 || len(sessionIDs) <= 1 {
-		prompt := ReadSessionPromptFromTree(tree, checkpointPath+"/0")
+		prompt := sessionPrompt(0)
 		if prompt == "" {
 			prompt = ReadSessionPromptFromTree(tree, checkpointPath)
 		}
@@ -1565,10 +1593,9 @@ func ReadAllSessionPromptsFromTree(tree *object.Tree, checkpointPath string, ses
 
 	prompts := make([]string, len(sessionIDs))
 
-	sessionLimit := min(sessionCount, len(prompts))
+	sessionLimit := min(len(folders), len(prompts))
 	for i := range sessionLimit {
-		sessionPath := fmt.Sprintf("%s/%d", checkpointPath, i)
-		prompts[i] = ReadSessionPromptFromTree(tree, sessionPath)
+		prompts[i] = sessionPrompt(i)
 	}
 
 	// Older committed metadata stored the latest prompt at the checkpoint root.

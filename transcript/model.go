@@ -11,6 +11,9 @@ const (
 	BlockText    = ContentTypeText
 	BlockToolUse = ContentTypeToolUse
 	BlockImage   = "image"
+	// BlockSessionIntent carries a session intent:
+	// {"type":"session_intent","text":"<goal>"}. See SessionIntentFromCommand.
+	BlockSessionIntent = "session_intent"
 )
 
 // Tool result statuses.
@@ -40,7 +43,7 @@ type Line struct {
 
 // Block is one content block of a Line.
 type Block struct {
-	Type   string // BlockText, BlockToolUse, BlockImage, or a passthrough type
+	Type   string // BlockText, BlockToolUse, BlockImage, BlockSessionIntent, or a passthrough type
 	ID     string
 	Text   string
 	Name   string

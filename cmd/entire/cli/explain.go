@@ -2595,8 +2595,8 @@ func hydrateListedBranchCheckpoints(
 	ctx context.Context,
 	store interface {
 		checkpoint.SessionReader
+		checkpoint.SessionsMetadataReader
 		Read(ctx context.Context, checkpointID id.CheckpointID) (*checkpoint.CheckpointSummary, error)
-		ReadSessionMetadata(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*checkpoint.Metadata, error)
 	},
 	points []strategy.PendingCheckpoint,
 	committedByID map[id.CheckpointID]checkpoint.CheckpointInfo,

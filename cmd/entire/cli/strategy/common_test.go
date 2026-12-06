@@ -1894,3 +1894,46 @@ func TestPIIConfigFromSettings_CategoryDefaults(t *testing.T) {
 		})
 	}
 }
+
+// Some older checkpoints hold session folders 0, 2, 3 while root metadata.json
+// lists exactly those folders. Prompt readers must follow sessions[], not
+// assume session i lives in folder i.
+func gappedPromptTree(t *testing.T, latestPrompt string) *object.Tree {
+	t.Helper()
+	const cpPath = "a3/b2c4d5e6f7"
+	return buildCommittedTree(t, map[string]string{
+		cpPath + "/metadata.json": `{"sessions":[` +
+			`{"metadata":"/` + cpPath + `/0/metadata.json"},` +
+			`{"metadata":"/` + cpPath + `/2/metadata.json"},` +
+			`{"metadata":"/` + cpPath + `/3/metadata.json"}]}`,
+		cpPath + "/0/metadata.json": `{"session_id":"sess-0"}`,
+		cpPath + "/0/prompt.txt":    "first session",
+		cpPath + "/2/metadata.json": `{"session_id":"sess-2"}`,
+		cpPath + "/2/prompt.txt":    "second session",
+		cpPath + "/3/metadata.json": `{"session_id":"sess-3"}`,
+		cpPath + "/3/prompt.txt":    latestPrompt,
+	})
+}
+
+func TestSessionPromptReaders_GappedSessionFolders(t *testing.T) {
+	t.Parallel()
+	cpID := id.MustCheckpointID("a3b2c4d5e6f7")
+
+	t.Run("latest prompt is the last sessions entry", func(t *testing.T) {
+		t.Parallel()
+		got := ReadLatestSessionPromptFromCommittedTree(gappedPromptTree(t, "third session"), cpID, 3)
+		assert.Equal(t, "third session", got)
+	})
+
+	t.Run("latest prompt falls back through sessions entries", func(t *testing.T) {
+		t.Parallel()
+		got := ReadLatestSessionPromptFromCommittedTree(gappedPromptTree(t, ""), cpID, 3)
+		assert.Equal(t, "second session", got)
+	})
+
+	t.Run("all prompts in sessions order", func(t *testing.T) {
+		t.Parallel()
+		got := ReadAllSessionPromptsFromTree(gappedPromptTree(t, "third session"), cpID.Path(), 3, []string{"sess-0", "sess-2", "sess-3"})
+		assert.Equal(t, []string{"first session", "second session", "third session"}, got)
+	})
+}
