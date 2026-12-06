@@ -55,6 +55,57 @@ func TestConfigureCustomRules_SkipsInvalidRegexAndContinues(t *testing.T) {
 	}
 }
 
+// The configured count is what the user wrote; the active count is what
+// scans. The gap between them is the rules that never run, and it is the only
+// way a reader can tell an inert configuration from "no custom rules".
+func TestCustomRulesStatus_ConfiguredVersusActive(t *testing.T) {
+	resetCustomRulesForTest(t)
+
+	configured, active := CustomRulesStatus()
+	if configured != 0 || active != 0 {
+		t.Fatalf("unconfigured: want (0, 0), have (%d, %d)", configured, active)
+	}
+
+	ConfigureCustomRules(CustomRulesConfig{
+		Inline: map[string]string{
+			"valid":   `[A-Z]{8}`,
+			"invalid": `[unterminated`,
+			"empty":   `x*`,
+		},
+	})
+
+	configured, active = CustomRulesStatus()
+	if configured != 3 {
+		t.Errorf("configured: want 3, have %d", configured)
+	}
+	if active != 1 {
+		t.Errorf("active: want 1, have %d", active)
+	}
+}
+
+// A pack's rules count as configured even when none of them compiles.
+func TestCustomRulesStatus_CountsPackRules(t *testing.T) {
+	resetCustomRulesForTest(t)
+
+	ConfigureCustomRules(CustomRulesConfig{
+		Packs: []*Pack{{
+			Name: "acme",
+			Rules: []Rule{
+				{ID: "token", Regex: `ACME_[0-9]{4}`},
+				{ID: "broken", Regex: `[unterminated`},
+			},
+		}},
+	})
+
+	configured, active := CustomRulesStatus()
+	if configured != 2 {
+		t.Errorf("configured: want 2, have %d", configured)
+	}
+	if active != 1 {
+		t.Errorf("active: want 1, have %d", active)
+	}
+}
+
 func TestConfigureCustomRules_ConcurrentReadsAndWrites(t *testing.T) {
 	resetCustomRulesForTest(t)
 

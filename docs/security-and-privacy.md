@@ -267,9 +267,9 @@ To reduce over-redaction, Entire preserves structural transcript fields such as 
 
 Each checkpoint records how many values redaction replaced in its stored transcript (`full.jsonl`) and how many matches each detection layer found. That transcript holds the whole session up to the checkpoint, so a session's counts grow from one checkpoint to the next; to total what a push sends, take each session's latest checkpoint rather than adding its checkpoints together. The layers are `entropy`, `betterleaks`, `goredact`, `provider_token`, `credentialed_uri`, `connection_string`, `custom`, `shell_stdin` (a literal piped into a secret-management command), `credential_value`, `pii`, `key_context` (a JSON value redacted because of its key), and `credential_key` (a password value under a credential key). A layer that ran and found nothing reports 0. A layer that did not run, such as custom rules when none are configured, is left out. A layer counts each place it flags once, however many of its rules match there. Overlapping matches count in every layer that found them but are replaced once, so the layer counts can add up to more than the number of replacements. A value found in one JSON field is also replaced where the same text appears in a field redaction does not scan, such as an ID, so the layer counts can also add up to less.
 
-The counts never include the redacted values. Custom rules are reported as one total plus the number of rules that ran, without their names, because a rule's label can name something a team keeps out of shared metadata. PII is counted per built-in category (`EMAIL`, `PHONE`, `ADDRESS`, `IP`), and custom PII patterns share one `custom` bucket, except a pattern named after a built-in category (such as `ip`), which counts under that category.
+The counts never include the redacted values. Custom rules are reported as one total plus the number of rules that ran, without their names, because a rule's label can name something a team keeps out of shared metadata. When custom rules were configured but none of them ran, the counts also carry the configured total, so a checkpoint written while the rules were inert is distinguishable from one written with no custom rules at all. PII is counted per built-in category (`EMAIL`, `PHONE`, `ADDRESS`, `IP`), and custom PII patterns share one `custom` bucket, except a pattern named after a built-in category (such as `ip`), which counts under that category.
 
-`entire checkpoint explain` shows the counts in its header, for example `redacted 5 replacements in this session so far · matches: entropy 2, betterleaks 1, custom 2 (1 rule)`, and `--json` includes them for each session and for the whole checkpoint. Checkpoints written by older versions have no counts and show no row. Prompts (`prompt.txt`), summaries, and subagent transcripts are not counted.
+`entire checkpoint explain` shows the counts in its header, for example `redacted 5 replacements in this session so far · matches: entropy 2, betterleaks 1, custom 2 (1 rule)`, and `--json` includes them for each session and for the whole checkpoint. A checkpoint written while custom rules were configured but inert shows `custom 0 (2 rules configured, none active)` instead. Checkpoints written by older versions have no counts and show no row. Prompts (`prompt.txt`), summaries, and subagent transcripts are not counted.
 
 ## Customizing redaction
 
@@ -294,6 +294,7 @@ Add a label → regex map under `redaction.custom_redactions` in `.entire/settin
 - Regexes follow [Go's RE2 syntax](https://pkg.go.dev/regexp/syntax). No lookarounds, no backreferences.
 - A failed compile is logged once at startup and the rule is skipped — it will never crash the redactor.
 - A pattern that can match the empty string is skipped the same way. That covers `""`, `x*`, a trailing `|` as in `ACME-[0-9]{8}|`, an optional group like `(EMP-\d{6})?`, and a bare `\b`. Left active, such a pattern would insert `REDACTED` between characters throughout the transcript. The warning names the label and the reason, never the pattern.
+- If none of your rules loads, custom redaction is inert — the setting says it is on while nothing scans. Entire reports that and withholds checkpoint pushes until you fix it; see [When custom redaction is configured but inactive](#when-custom-redaction-is-configured-but-inactive).
 - Override in `.entire/settings.local.json` for personal additions; entries merge per-key (override replaces the same key, leaves other keys intact).
 - An empty value is not a supported way to disable a rule. It is a pattern that matches the empty string, so it is skipped with a warning each time Entire loads the rules. Because the override replaces the rule with the same label, an empty value in `.entire/settings.local.json` still turns that `.entire/settings.json` rule off for you, and text only that rule would catch is stored unredacted.
 
@@ -391,9 +392,32 @@ Write a rule for:
 
 File an issue when the rule would benefit every Entire user (e.g., a major SaaS issued a new token format), when a built-in is producing false positives on common idioms in your codebase, or when a built-in is *not* catching a well-known shared format (we'd rather fix the built-in than have everyone ship the same custom rule).
 
+### When custom redaction is configured but inactive
+
+Custom redaction is one layer among the secret-detection passes, and the layers
+can disagree. The built-in ones (entropy, provider token shapes, credentialed
+URIs, connection strings, and the scanner engines) always run. Your own rules
+run only if they compile.
+
+If you configured custom rules and *none* of them is active — every inline
+pattern failed to compile, every pack rule was rejected, or every pack file
+failed to load — then custom redaction protects nothing while the setting still
+says it is on. Entire treats that as a misconfiguration worth reporting:
+
+- A warning is written to the log (`component=redaction`) and, on an interactive run, printed on stderr.
+- Checkpoint pushes are **withheld**: the checkpoints stay queued for the next push, and your own `git push` is not blocked. `entire checkpoint push` refuses instead, and says the refs stay queued.
+- `entire checkpoint explain` shows `custom 0 (N rules configured, none active)` for checkpoints written while the rules were inert, and the stored metadata keeps the configured count, so the state stays visible after you fix the rules.
+
+A configuration where *some* rules are active is not inert: the rules that work
+still protect you, so pushes are not withheld. A broken rule only costs itself.
+
+Built-in detection is unaffected either way. Zero active custom rules never means
+zero secret protection — it means the patterns you wrote for the secrets the
+built-ins miss are not being applied.
+
 ### Troubleshooting
 
-- **My rule doesn't redact anything.** Warnings about invalid patterns or sample mismatches are emitted by the redaction layer when Entire initializes it. In the hook path (where checkpoints are actually written) these go to `.entire/logs/entire.log` — `grep component=redaction` and look for lines mentioning your label or pack path. `error="pattern can match the empty string"` means the rule was skipped because it can match zero characters; change it so every match consumes at least one character, for example by dropping a trailing `|` or `?`, or using `+` instead of `*`. When a hard pack-discovery failure happens during an interactive command, Entire also prints a one-line breadcrumb on stderr pointing back at the log. `entire checkpoint explain` on a recent checkpoint tells the cases apart: `custom 0 (2 rules)` means your rules ran and matched nothing, and no `custom` entry means no rule loaded.
+- **My rule doesn't redact anything.** Warnings about invalid patterns or sample mismatches are emitted by the redaction layer when Entire initializes it. In the hook path (where checkpoints are actually written) these go to `.entire/logs/entire.log` — `grep component=redaction` and look for lines mentioning your label or pack path. `error="pattern can match the empty string"` means the rule was skipped because it can match zero characters; change it so every match consumes at least one character, for example by dropping a trailing `|` or `?`, or using `+` instead of `*`. When a hard pack-discovery failure happens during an interactive command, Entire also prints a one-line breadcrumb on stderr pointing back at the log. `entire checkpoint explain` on a recent checkpoint tells the cases apart: `custom 0 (2 rules)` means your rules ran and matched nothing, `custom 0 (2 rules configured, none active)` means they never ran at all, and no `custom` entry means no rule was configured.
 - **My pack file is silently ignored.** Filenames must end in `.yaml`, `.yml`, or `.json`. Other extensions are skipped.
 - **I want to disable a rule temporarily.** Comment it out (prefix the YAML key with `#`) or remove the entry from `custom_redactions`. The rule reloads on the next CLI invocation.
 

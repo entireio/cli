@@ -48,6 +48,15 @@ func TestFormatCheckpointHeader_RedactionRow(t *testing.T) {
 			want:   "  redacted 1 replacement in this session so far · matches: entropy 1, custom 0 (3 rules)\n",
 		},
 		{
+			// Custom rules that were configured but never ran must not render
+			// like "no custom rules were configured": the custom layer is left
+			// out of Layers either way, so this row is the only place the
+			// difference can show.
+			name:   "custom rules configured but none active",
+			counts: &redact.Counts{Replacements: 1, Layers: map[string]int{"entropy": 1}, CustomRulesConfigured: 2},
+			want:   "  redacted 1 replacement in this session so far · matches: entropy 1, custom 0 (2 rules configured, none active)\n",
+		},
+		{
 			name:   "nothing redacted",
 			counts: &redact.Counts{Layers: map[string]int{"entropy": 0}},
 			want:   "  redacted 0 replacements in this session so far\n",

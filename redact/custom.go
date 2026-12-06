@@ -40,6 +40,12 @@ type compiledCustomRule struct {
 
 type customRulesState struct {
 	rules []compiledCustomRule
+
+	// configured is how many rules the caller supplied — inline patterns plus
+	// the rules of every loaded pack — before any of them were rejected.
+	// rules is how many survived into the detection pipeline. The gap
+	// between the two is the number of rules the user wrote that never run.
+	configured int
 }
 
 var (
@@ -145,11 +151,29 @@ func canMatchEmpty(re *syntax.Regexp) bool {
 // how many were configured, which silently diverges when a rule is rejected:
 // its regex fails to compile or can match the empty string.
 func ActiveCustomRules() int {
+	_, active := CustomRulesStatus()
+	return active
+}
+
+// CustomRulesStatus reports how many user-defined rules were configured and
+// how many are live in the detection pipeline.
+//
+// Configured counts what the caller supplied — inline patterns plus the rules
+// of every loaded pack — and Active counts the rules that compiled and now
+// scan. The gap between the two is the rules the user wrote that never run,
+// because their regex failed to compile or can match the empty string.
+//
+// Both are zero when ConfigureCustomRules has never been called, which is how
+// "no custom redaction is configured" reads. A configured count above zero
+// with no active rules means the user's own patterns are not being applied;
+// it does not mean secrets go unredacted, because the built-in layers are
+// always on.
+func CustomRulesStatus() (configured, active int) {
 	cfg := getCustomRulesConfig()
 	if cfg == nil {
-		return 0
+		return 0, 0
 	}
-	return len(cfg.rules)
+	return cfg.configured, len(cfg.rules)
 }
 
 // ConfigureCustomRules compiles user-defined redaction rules and stores the
@@ -158,8 +182,12 @@ func ActiveCustomRules() int {
 //
 // Call once at process startup after loading settings. Thread-safe.
 func ConfigureCustomRules(cfg CustomRulesConfig) {
-	state := &customRulesState{}
+	state := &customRulesState{configured: len(cfg.Inline)}
 	logger := loggerOrDefault(cfg.Logger)
+
+	for _, pack := range cfg.Packs {
+		state.configured += len(pack.Rules)
+	}
 
 	for label, pattern := range cfg.Inline {
 		compiled, ok := compileCustomRule(
