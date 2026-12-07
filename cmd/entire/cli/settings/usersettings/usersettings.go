@@ -330,23 +330,15 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 // reading a remote is returned.
 func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
 	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
-	names, err := gitremote.RemotesInEffectiveConfigInDir(ctx, worktreeRoot, env)
+	urls, err := gitremote.RemoteURLsInEffectiveConfigInDir(ctx, worktreeRoot, env)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // gitremote names the command
 	}
 	var keys []string
-	for _, name := range names {
-		remote, present, err := remoteKeys(ctx, worktreeRoot, env, name)
-		if err != nil {
-			if present {
-				continue // URLs that name no forge repository
-			}
-			return nil, err // a git failure: never cache it as "no keys"
-		}
-		for _, key := range remote {
-			if !slices.Contains(keys, key) {
-				keys = append(keys, key)
-			}
+	for _, url := range urls {
+		// A URL that names no forge repository contributes nothing.
+		if key := NormalizeOrigin(url); key != "" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
 		}
 	}
 	return keys, nil

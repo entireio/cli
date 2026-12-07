@@ -206,6 +206,19 @@ func TestOrgRule_MatchesWorktreeConfigRemote(t *testing.T) {
 	assert.Empty(t, s.NotRecordedReason())
 }
 
+// A remote defined only in global config (or a global include), which
+// `git remote get-url` does not see, still admits the repository.
+func TestOrgRule_MatchesGlobalConfigRemote(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[remote \"upstream\"]\n\turl = https://github.com/acme/widgets.git\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "upstream in global config is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
 // A trailing-slash key naming a sibling worktree of this clone is a path
 // key, as it was before folder rules: it applies here, ranked as a path.
 func TestFolderKeyNamingSiblingWorktree_IsAPathKey(t *testing.T) {
