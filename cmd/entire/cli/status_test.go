@@ -24,7 +24,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
@@ -3046,6 +3048,35 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	out := stdout.String()
 	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, `provider "entire"`) {
 		t.Errorf("expected not-syncing line naming the provider, got:\n%s", out)
+	}
+	if strings.Contains(out, "Checkpoints sync to:") {
+		t.Errorf("a withheld store must not report a destination, got:\n%s", out)
+	}
+}
+
+// TestRunStatus_CheckpointSyncWithheldCommittedStore: in a repository on only
+// through global enable, the committed checkpoint_remote is withheld and
+// pre-push keeps checkpoints local, so status must not name origin as their
+// destination.
+func TestRunStatus_CheckpointSyncWithheldCommittedStore(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/app-checkpoints"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+
+	out := stdout.String()
+	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, "entire enable") {
+		t.Errorf("expected not-syncing line naming the remedy, got:\n%s", out)
 	}
 	if strings.Contains(out, "Checkpoints sync to:") {
 		t.Errorf("a withheld store must not report a destination, got:\n%s", out)
