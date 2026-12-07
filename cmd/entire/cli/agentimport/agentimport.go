@@ -384,7 +384,7 @@ func (si *sessionImporter) importLocked(ctx context.Context, sessionIndex int, s
 		// read-only checkpoints are the primary artifact, so a state-write
 		// failure must not abort the import. Not canceled with ctx: a
 		// Ctrl-C stops the turns, not the record of those written.
-		if serr := writeSessionState(context.WithoutCancel(ctx), si.imp, sf, turns[:processed], history.CheckpointIDs, si.opts.RepoRoot); serr != nil {
+		if serr := writeSessionState(context.WithoutCancel(ctx), si.imp, sf, turns[:processed], processed == len(turns), history.CheckpointIDs, si.opts.RepoRoot); serr != nil {
 			// Warn, not Debug: the user-visible symptom is an imported
 			// session missing from `entire sessions list` after a
 			// successful-looking import. Not aborting is correct (the
@@ -496,9 +496,13 @@ func existingCheckpointHistory(ctx context.Context, repoRoot, sessionID string) 
 // later commit-SHA link purely additive. It never clobbers a live or
 // manually-attached session that happens to share the ID: such a state only
 // takes the merged checkpoint list, so its next checkpoint follows the
-// imported ones. The store is scoped to repoRoot — the repo being imported
-// into — never the process CWD. The caller holds the session's state lock.
-func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, checkpointIDs []id.CheckpointID, repoRoot string) error {
+// imported ones. An incomplete pass (complete false: the import stopped before
+// its last turn) treats an existing imported state the same way, since turns
+// covers only a prefix of the session and would roll back the totals an
+// earlier, complete import recorded. The store is scoped to repoRoot — the
+// repo being imported into — never the process CWD. The caller holds the
+// session's state lock.
+func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, complete bool, checkpointIDs []id.CheckpointID, repoRoot string) error {
 	if len(turns) == 0 || len(checkpointIDs) == 0 {
 		return nil
 	}
@@ -510,8 +514,9 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 	if err != nil {
 		return fmt.Errorf("load session state %s: %w", sf.SessionID, err)
 	}
-	if existing != nil && !existing.Kind.IsImported() {
-		// A real (live/attached) session: keep everything but the list.
+	if existing != nil && (!existing.Kind.IsImported() || !complete) {
+		// A real (live/attached) session, or an imported one this pass did
+		// not cover in full: keep everything but the list.
 		if slices.Equal(existing.CheckpointIDs, checkpointIDs) {
 			return nil
 		}

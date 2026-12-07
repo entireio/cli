@@ -126,7 +126,7 @@ func TestWriteSessionState_CreatesListableImportedState(t *testing.T) {
 		{UUID: "b", Prompt: "latest prompt", Model: "claude-x", CreatedAt: ended, Tokens: &types.TokenUsage{InputTokens: 3, OutputTokens: 2}},
 	}
 
-	if err := writeSessionState(ctx, fakeImporter{}, sf, turns, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a"), DeriveCheckpointID(sf.SessionID, "b")}, dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, turns, true, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a"), DeriveCheckpointID(sf.SessionID, "b")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -163,7 +163,7 @@ func TestWriteSessionState_CollapsesAndTruncatesLastPrompt(t *testing.T) {
 
 	longPrompt := "please   fix\n\n\tthe   login   bug " + strings.Repeat("x", 300)
 	sf := SessionFile{Path: "session.jsonl", SessionID: "claude-long-prompt-session"}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: longPrompt, CreatedAt: time.Now()}}, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: longPrompt, CreatedAt: time.Now()}}, true, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -195,7 +195,7 @@ func TestWriteSessionState_DoesNotClobberLiveSession(t *testing.T) {
 
 	sf := SessionFile{Path: "session.jsonl", SessionID: sid}
 	merged := []id.CheckpointID{live, DeriveCheckpointID(sf.SessionID, "a")}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, merged, dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, true, merged, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -279,7 +279,7 @@ func TestWriteSessionState_SurvivesListingWhenOld(t *testing.T) {
 
 	old := time.Now().Add(-30 * 24 * time.Hour) // 30 days > 7-day stale threshold
 	sf := SessionFile{Path: "session.jsonl", SessionID: "claude-old-session"}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: old}}, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: old}}, true, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -429,6 +429,49 @@ func TestRun_StoppedImportListsTheTurnsItWrote(t *testing.T) {
 	}
 	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a")}; !slices.Equal(st.CheckpointIDs, want) {
 		t.Errorf("state lists %v, want only the written turn %v", st.CheckpointIDs, want)
+	}
+}
+
+// Re-importing an imported session and stopping before its last turn keeps
+// the totals the earlier, complete import recorded: the stopped pass saw only
+// a prefix of the session's turns.
+func TestRun_StoppedReimportKeepsTheSessionTotals(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	const sid = "claude-stopped-reimport-session"
+	base := time.Now().Add(-time.Hour)
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{
+			{UUID: "a", Prompt: "one", CreatedAt: base},
+			{UUID: "b", Prompt: "two", CreatedAt: base.Add(time.Minute)},
+		},
+	}
+	opts := Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()}
+	if _, err := Run(context.Background(), repo, imp, opts); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	before := loadState(t, sid)
+	if before == nil || before.StepCount != 2 {
+		t.Fatalf("first import state = %+v, want both turns", before)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts.Progress = &Progress{TurnSkipped: func(int, int, int) { cancel() }}
+	if _, err := Run(ctx, repo, imp, opts); err == nil {
+		t.Fatal("second Run: want the cancellation error")
+	}
+
+	after := loadState(t, sid)
+	if after == nil {
+		t.Fatal("the stopped re-import removed the session state")
+	}
+	if after.StepCount != 2 || after.LastPrompt != "two" || !after.EndedAt.Equal(*before.EndedAt) {
+		t.Errorf("state after the stopped re-import: steps %d, last prompt %q, ended %v; want 2, %q, %v",
+			after.StepCount, after.LastPrompt, after.EndedAt, "two", before.EndedAt)
+	}
+	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a"), DeriveCheckpointID(sid, "b")}; !slices.Equal(after.CheckpointIDs, want) {
+		t.Errorf("state lists %v, want %v", after.CheckpointIDs, want)
 	}
 }
 
