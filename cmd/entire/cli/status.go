@@ -635,6 +635,13 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		return info // no remotes configured: only report disabled pushing, if set
 	}
 
+	if s.GetCheckpointRemote() == nil && s.CheckpointRemoteWithheldForGlobalEnable() && !info.PushDisabled {
+		// Pre-push keeps checkpoints local rather than send them to the
+		// elected remote (resolvePushSettings), so do not name it.
+		info.Err = checkpointremote.ErrCheckpointRemoteUnclaimed.Error()
+		return info
+	}
+
 	// Dedicated checkpoint_remote mode is reported only when the direction
 	// this line describes actually resolves to it; otherwise the gate applies
 	// normal single-remote sync, so status reports that instead.
@@ -654,12 +661,6 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	// follow-up metadata fetch dials, and status must stay network-free.
 	// Accepted divergence: a real push to a different named remote may derive
 	// PushURL differently than this elected-remote probe does.
-	if s.GetCheckpointRemote() == nil && s.CheckpointRemoteWithheldForGlobalEnable() && !info.PushDisabled {
-		// Pre-push keeps checkpoints local rather than send them to the
-		// elected remote (resolvePushSettings), so do not name it.
-		info.Err = checkpointremote.ErrCheckpointRemoteUnclaimed.Error()
-		return info
-	}
 	if cr := s.GetCheckpointRemote(); cr != nil {
 		dedicated, done := dedicatedCheckpointStoreInUse(ctx, s, elected.Name, &info)
 		if done {
