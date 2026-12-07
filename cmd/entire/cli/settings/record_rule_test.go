@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -177,13 +178,56 @@ func TestOrgRule_DisableInForkAdmittedThroughUpstream(t *testing.T) {
 	assert.False(t, loadAt(t, root).Enabled, "disable turns the fork clone off")
 }
 
+// A repository the org rule leaves out is still unclaimed: committed keys
+// that act on the developer's behalf, telemetry among them (command telemetry
+// is sent even while recording is off), stay withheld.
+func TestOrgRule_ExcludedRepoWithholdsCommittedTelemetry(t *testing.T) {
+	_, root := newFolderRepo(t)
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/other"]}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, EntireSettingsFile),
+		[]byte(`{"telemetry": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "x/y"}}}`), 0o644))
+	s := loadAt(t, root)
+	assert.False(t, s.Enabled)
+	assert.Nil(t, s.Telemetry, "committed telemetry must not opt this developer in")
+	assert.NotContains(t, s.StrategyOptions, "checkpoint_remote")
+}
+
+// A remote git recognizes only through config.worktree (with
+// extensions.worktreeConfig) still admits the repository to the org rule.
+func TestOrgRule_MatchesWorktreeConfigRemote(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	testutil.RunGit(t, root, "config", "extensions.worktreeConfig", "true")
+	testutil.RunGit(t, root, "config", "--worktree", "remote.upstream.url", "https://github.com/acme/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "upstream in config.worktree is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
+// A trailing-slash key naming a sibling worktree of this clone is a path
+// key, as it was before folder rules: it applies here, ranked as a path.
+func TestFolderKeyNamingSiblingWorktree_IsAPathKey(t *testing.T) {
+	base, root := newFolderRepo(t)
+	testutil.WriteFile(t, root, "f.txt", "x")
+	testutil.GitAdd(t, root, "f.txt")
+	testutil.GitCommit(t, root, "init")
+	sibling := filepath.Join(base, "sibling")
+	testutil.RunGit(t, root, "worktree", "add", "-b", "side", sibling)
+	usersettings.ClearCommonDirCache()
+	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(sibling+"/")+`: {"enabled": false}}}`)
+	assert.False(t, loadAt(t, root).Enabled, "the sibling path key outranks the origin entry")
+}
+
 // ParseRecordOrgs is the one check for --org, the prompt and the file.
 func TestParseRecordOrgs(t *testing.T) {
 	t.Parallel()
 	got, err := ParseRecordOrgs([]string{"github.com/acme", "gh/acme", "https://gitlab.example.com/team"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"gh/acme", "gitlab.example.com/team"}, got)
-	for _, orgs := range [][]string{nil, {}, {""}, {" "}, {"gh/acme", ""}, {"nope"}} {
+	for _, orgs := range [][]string{nil, {}, {""}, {" "}, {"gh/acme", ""}, {"nope"},
+		{"github.com/entireio/cli"}, {"gh/entireio/cli"}, {"entireio/cli"}, {"https://github.com/entireio/cli"}} {
 		_, err := ParseRecordOrgs(orgs)
 		require.Error(t, err, "%q", orgs)
 	}

@@ -561,7 +561,21 @@ func remoteURLsIfSet(ctx context.Context, dir string, env []string, remoteName s
 // cancelled context, a locked config) is an error. env, when non-nil, replaces
 // the child's environment, as for GetRemoteURLsInDirIfSet.
 func RemotesInConfigOrderInDir(ctx context.Context, dir string, env []string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "config", "--local", "--includes", "--get-regexp", `^remote\..*\.url$`)
+	return remotesInConfig(ctx, dir, env, "--local", "--includes", "--get-regexp", `^remote\..*\.url$`)
+}
+
+// RemotesInEffectiveConfigInDir is RemotesInConfigOrderInDir across every
+// config scope git reads (system, global and its includes, local, and the
+// worktree's config.worktree), counting remotes configured with only a
+// pushurl too: the remotes git itself recognizes in dir, for rules that ask
+// whether a repository belongs somewhere. The sync path keeps the local-only
+// enumerator.
+func RemotesInEffectiveConfigInDir(ctx context.Context, dir string, env []string) ([]string, error) {
+	return remotesInConfig(ctx, dir, env, "--includes", "--get-regexp", `^remote\..*\.(url|pushurl)$`)
+}
+
+func remotesInConfig(ctx context.Context, dir string, env []string, args ...string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"config"}, args...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -572,7 +586,7 @@ func RemotesInConfigOrderInDir(ctx context.Context, dir string, env []string) ([
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, nil // no remote.*.url keys: a real, cacheable answer
+			return nil, nil // no matching keys: a real, cacheable answer
 		}
 		return nil, fmt.Errorf("list configured remotes: %w", err)
 	}
@@ -580,13 +594,17 @@ func RemotesInConfigOrderInDir(ctx context.Context, dir string, env []string) ([
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		// line: "remote.<name>.url <url>"; <name> may contain dots, so trim
-		// the fixed prefix and the ".url <value>" suffix instead of splitting.
+		// the fixed prefix and the ".url"/".pushurl" suffix instead of splitting.
 		key, value, ok := strings.Cut(line, " ")
 		if !ok || strings.TrimSpace(value) == "" {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url")
-		if name == "" || name == key || seen[name] {
+		trimmed := strings.TrimPrefix(key, "remote.")
+		name := strings.TrimSuffix(trimmed, ".url")
+		if name == trimmed {
+			name = strings.TrimSuffix(trimmed, ".pushurl")
+		}
+		if name == "" || name == key || name == trimmed || seen[name] {
 			continue
 		}
 		seen[name] = true

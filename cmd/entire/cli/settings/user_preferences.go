@@ -253,7 +253,7 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	for name, raw := range o.repos {
 		group, depth := repoKeyFolder, 0
 		var ok bool
-		if usersettings.IsFolderKey(name) && !usersettings.PathIsRoot(name, worktreeRoot) {
+		if usersettings.IsFolderKey(name) && !usersettings.NamesWorktreeOfClone(ctx, name, worktreeRoot) {
 			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
 		} else {
 			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
@@ -391,6 +391,10 @@ func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, wor
 		// reading and for writing, so an origin entry cannot override it.
 		if usersettings.PathIsRoot(key, worktreeRoot) {
 			return repoKeyExactPath, true
+		}
+		// So does a path to a sibling worktree of this clone.
+		if usersettings.NamesWorktreeOfClone(ctx, key, worktreeRoot) {
+			return repoKeySiblingPath, true
 		}
 		// Any other folder rule names no single repository; repoMatches
 		// handles it.

@@ -323,14 +323,14 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	return remoteKeys(ctx, worktreeRoot, gitrepo.EnvWithoutRepoOverrides(), "origin")
 }
 
-// RemoteKeys returns the normalized keys of every configured remote with a
-// fetch URL (origin, upstream, a fork's parent...), for rules that ask whether
+// RemoteKeys returns the normalized keys of every remote git recognizes in
+// the worktree, from any config scope (origin, upstream, a fork's parent...), for rules that ask whether
 // a repository belongs somewhere rather than which repository it is. A remote
 // whose URLs name no forge repository contributes nothing; a git failure
 // reading a remote is returned.
 func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
 	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
-	names, err := gitremote.RemotesInConfigOrderInDir(ctx, worktreeRoot, env)
+	names, err := gitremote.RemotesInEffectiveConfigInDir(ctx, worktreeRoot, env)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // gitremote names the command
 	}
@@ -459,6 +459,9 @@ func ClearCommonDirCache() {
 	pathFormsMu.Lock()
 	clear(pathFormsByPath)
 	pathFormsMu.Unlock()
+	worktreesMu.Lock()
+	clear(worktreesByRoot)
+	worktreesMu.Unlock()
 }
 
 func commonDirCached(ctx context.Context, dir string) (string, error) {
@@ -553,6 +556,36 @@ func IsFolderKey(key string) bool {
 	}
 	return strings.HasPrefix(key, "/") || strings.HasPrefix(key, "~") || filepath.IsAbs(key) || filepath.VolumeName(key) != ""
 }
+
+// NamesWorktreeOfClone reports whether a trailing-slash path key names the
+// root of any worktree of the clone worktreeRoot belongs to. Such a key was a
+// path key before folder rules existed and keeps that meaning, so a key for a
+// sibling worktree still matches this one. Worktree lists are memoized per
+// root for the process, like common directories.
+func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
+	if PathIsRoot(key, worktreeRoot) {
+		return true
+	}
+	worktreesMu.Lock()
+	roots, ok := worktreesByRoot[worktreeRoot]
+	worktreesMu.Unlock()
+	if !ok {
+		listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
+		if err != nil {
+			return false
+		}
+		roots = listed
+		worktreesMu.Lock()
+		worktreesByRoot[worktreeRoot] = roots
+		worktreesMu.Unlock()
+	}
+	return slices.ContainsFunc(roots, func(root string) bool { return PathIsRoot(key, root) })
+}
+
+var (
+	worktreesMu     sync.Mutex
+	worktreesByRoot = map[string][]string{}
+)
 
 // FolderCovers reports whether the folder rule key covers worktreeRoot (the
 // root is the folder or lies under it, on a separator boundary), and how
