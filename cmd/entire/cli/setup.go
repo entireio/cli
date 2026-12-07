@@ -1762,7 +1762,12 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 	// Already off through a `repos` entry: writing a local file too would add
 	// .entire settings to a working tree the user never enabled.
 	if !useProjectSettings {
-		if key, off := reposEntryTurnsOffHere(ctx); off {
+		if key, folder, off := reposEntryTurnsOffHere(ctx); off {
+			if folder {
+				// A folder rule leaves clones outside the folder recording;
+				// turn this repository itself off, by its own entry.
+				return disableInUserSettings(ctx, w, false)
+			}
 			fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", key, usersettings.Path())
 			return nil
 		}
@@ -1785,15 +1790,15 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 }
 
 // reposEntryTurnsOffHere returns the `repos` entry that keeps this repository
-// off, when the merged settings agree it is off.
-func reposEntryTurnsOffHere(ctx context.Context) (string, bool) {
+// off, when the merged settings agree it is off, and whether it is a folder rule.
+func reposEntryTurnsOffHere(ctx context.Context) (key string, folder, off bool) {
 	s, err := LoadEntireSettings(ctx)
 	if err != nil || s.Enabled {
-		return "", false
+		return "", false, false
 	}
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	return settings.UserReposEntryTurnsOff(ctx, root)
 }
