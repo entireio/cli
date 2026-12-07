@@ -582,8 +582,8 @@ var (
 
 // FolderCovers reports whether the folder rule key covers worktreeRoot (the
 // root is the folder or lies under it, on a separator boundary), and how
-// specific it is: the length of the matching folder path, so the closest of
-// several matching folders is the longest. Both sides are compared in raw and
+// specific it is: the length of the folder's symlink-resolved path, so the
+// closest of several matching folders is the longest. Both sides are compared in raw and
 // symlink-resolved form, case-folded where the filesystem folds case.
 func FolderCovers(key, worktreeRoot string) (int, bool) {
 	expanded, err := ExpandTilde(key)
@@ -591,16 +591,19 @@ func FolderCovers(key, worktreeRoot string) (int, bool) {
 		return 0, false
 	}
 	rootForms := cachedPathForms(worktreeRoot)
-	best, ok := 0, false
-	for _, folder := range cachedPathForms(expanded) {
+	folderForms := cachedPathForms(expanded)
+	for _, folder := range folderForms {
 		prefix := strings.TrimSuffix(folder, "/") + "/"
 		for _, root := range rootForms {
 			if root == folder || strings.HasPrefix(root, prefix) {
-				best, ok = max(best, len(folder)), true
+				// Ranked by the symlink-resolved spelling (the last form), so
+				// every rule is measured in one coordinate system and a long
+				// alias of an outer folder cannot outrank a closer one.
+				return len(folderForms[len(folderForms)-1]), true
 			}
 		}
 	}
-	return best, ok
+	return 0, false
 }
 
 // pathFormsByPath memoizes pathForms (one EvalSymlinks per path) for the
