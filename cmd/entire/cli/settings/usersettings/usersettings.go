@@ -553,7 +553,7 @@ func IsFolderKey(key string) bool {
 // root of any worktree of the clone worktreeRoot belongs to. Such a key was a
 // path key before folder rules existed and keeps that meaning, so a key for a
 // sibling worktree still matches this one. Worktree lists are memoized per
-// root for the process, like common directories.
+// root for the process, failures included (as no worktrees).
 func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
 	if PathIsRoot(key, worktreeRoot) {
 		return true
@@ -562,11 +562,9 @@ func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
 	roots, ok := worktreesByRoot[worktreeRoot]
 	worktreesMu.Unlock()
 	if !ok {
-		listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
-		if err != nil {
-			return false
-		}
-		roots = listed
+		// A failure is cached as no worktrees, so a broken listing costs one
+		// subprocess per process rather than one per folder key per Load.
+		roots, _ = gitrepo.ListWorktreePaths(ctx, worktreeRoot) //nolint:errcheck // failure reads as no siblings
 		worktreesMu.Lock()
 		worktreesByRoot[worktreeRoot] = roots
 		worktreesMu.Unlock()

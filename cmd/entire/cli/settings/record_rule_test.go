@@ -270,6 +270,15 @@ func TestFolderKeyNamingSiblingWorktree_IsAPathKey(t *testing.T) {
 	usersettings.ClearCommonDirCache()
 	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(sibling+"/")+`: {"enabled": false}}}`)
 	assert.False(t, loadAt(t, root).Enabled, "the sibling path key outranks the origin entry")
+
+	// The same holds when the key is the main checkout and this worktree lies
+	// under it: the key names a worktree of this clone, so it ranks as a path
+	// above the origin entry rather than as a folder rule below it.
+	nested := filepath.Join(root, ".worktrees", "x")
+	testutil.RunGit(t, root, "worktree", "add", "-b", "nested", nested)
+	ClearOriginKeyCache()
+	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(root+"/")+`: {"enabled": false}}}`)
+	assert.False(t, loadAt(t, nested).Enabled, "the main checkout's path key outranks the origin entry")
 }
 
 // ParseRecordOrgs is the one check for --org, the prompt and the file.
