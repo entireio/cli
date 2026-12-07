@@ -156,6 +156,118 @@ func AssertSpawns(t *testing.T, calls []SpawnCall, n int, file, pathOnly string)
 	}
 }
 
+// RunShPathLookupCases runs the subtests that pin which program a hook script
+// starts as `sh`. On Windows it is the first sh on PATH by full path, never
+// one in the working directory or a relative PATH entry, looked up once per
+// process, with NoDefaultCurrentDirectoryInExePath=1 in its environment, and
+// in the order of the runtime (Node: .com then .exe in each directory; Bun:
+// .exe in each directory, then .com in each); with no sh on PATH nothing
+// starts. Other platforms keep the bare name.
+//
+// Each subtest writes script to scriptName in a fresh working directory that
+// also holds sh.com and sh.exe, as does its relative entry "rel", and calls
+// run from there. A run that finds sh records starts starts. Subtest names
+// begin with prefix.
+func RunShPathLookupCases(t *testing.T, prefix string, starts int, script, scriptName string, run func(t *testing.T, dir string, cfg SpawnLookupConfig) []SpawnCall) {
+	t.Helper()
+	const (
+		rel   = "rel" // a relative PATH entry
+		win32 = "win32"
+		shExe = "sh.exe"
+		shCom = "sh.com"
+	)
+	type dirs struct{ work, empty, both, exeOnly, comOnly string }
+	setup := func(t *testing.T) dirs {
+		t.Helper()
+		d := dirs{t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()}
+		if err := os.WriteFile(filepath.Join(d.work, scriptName), []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// What a repository could carry.
+		WriteEmptyFiles(t, d.work, shCom, shExe)
+		WriteEmptyFiles(t, filepath.Join(d.work, rel), shExe)
+		WriteEmptyFiles(t, d.both, shExe, shCom)
+		WriteEmptyFiles(t, d.exeOnly, shExe)
+		WriteEmptyFiles(t, d.comOnly, shCom)
+		return d
+	}
+	for _, c := range []struct {
+		name string
+		cfg  func(d dirs) SpawnLookupConfig
+		want func(d dirs) string // "" when nothing starts
+	}{
+		{
+			"windows skips empty and relative entries",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Path: []string{"", ".", rel, d.empty, d.both, d.exeOnly}}
+			},
+			func(d dirs) string { return filepath.Join(d.both, shCom) },
+		},
+		{
+			"windows looks sh up once per process",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Path: []string{d.exeOnly}, PathAfterFirst: []string{d.both}}
+			},
+			func(d dirs) string { return filepath.Join(d.exeOnly, shExe) },
+		},
+		{
+			"windows without sh on PATH starts nothing",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Path: []string{"", ".", rel, d.empty}}
+			},
+			func(dirs) string { return "" },
+		},
+		{
+			"windows under node tries .com in each directory",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Path: []string{d.comOnly, d.exeOnly}}
+			},
+			func(d dirs) string { return filepath.Join(d.comOnly, shCom) },
+		},
+		{
+			"windows under bun tries .exe before .com",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Bun: true, Path: []string{d.both}}
+			},
+			func(d dirs) string { return filepath.Join(d.both, shExe) },
+		},
+		{
+			"windows under bun tries .com only after all of PATH",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Bun: true, Path: []string{d.comOnly, d.exeOnly}}
+			},
+			func(d dirs) string { return filepath.Join(d.exeOnly, shExe) },
+		},
+		{
+			"windows under bun falls back to .com",
+			func(d dirs) SpawnLookupConfig {
+				return SpawnLookupConfig{Platform: win32, Bun: true, Path: []string{"", ".", rel, d.comOnly}}
+			},
+			func(d dirs) string { return filepath.Join(d.comOnly, shCom) },
+		},
+		{
+			"other platforms start sh by name",
+			func(d dirs) SpawnLookupConfig { return SpawnLookupConfig{Platform: "linux", Path: []string{d.both}} },
+			func(dirs) string { return "sh" },
+		},
+	} {
+		t.Run(prefix+c.name, func(t *testing.T) {
+			t.Parallel()
+			d := setup(t)
+			cfg := c.cfg(d)
+			calls := run(t, d.work, cfg)
+			switch want := c.want(d); {
+			case want == "":
+				AssertSpawns(t, calls, 0, "", "")
+			case cfg.Platform == win32:
+				AssertSpawns(t, calls, starts, want, "1")
+			default:
+				AssertSpawns(t, calls, starts, want, "")
+			}
+		})
+	}
+}
+
 // RecordingEntireScript is an `entire` stand-in for RunNodeWithHookLog: it
 // drains its stdin and appends its third argument (the hook name in
 // `entire hooks <agent> <hook>`) and the NoDefaultCurrentDirectoryInExePath
