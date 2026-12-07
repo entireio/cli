@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 )
 
 var (
@@ -111,9 +114,12 @@ var hookEventByVerb = map[string]string{
 
 // ProjectHooksSupersede implements agent.UserHookInstaller: the project
 // settings take over every event Entire installs (see
-// ProjectHookSupersedesVerb). The hooks command asks per event instead.
+// ProjectHookSupersedesVerb). The hooks command asks per event instead, so
+// this serves status and doctor, which run outside a Claude session: without
+// $CLAUDE_PROJECT_DIR they answer for a session launched in the current
+// directory.
 func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
-	hooks, ok := projectEntireHookEvents(ctx)
+	hooks, ok := projectEntireHookEvents(ctx, true)
 	if !ok {
 		return false
 	}
@@ -134,25 +140,41 @@ func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb st
 	if !known {
 		return false
 	}
-	hooks, ok := projectEntireHookEvents(ctx)
+	hooks, ok := projectEntireHookEvents(ctx, false)
 	return ok && hooks[event]
 }
 
-// projectEntireHookEvents reports which hook events this project's Claude
-// settings (shared and local) carry an Entire hook for. ok is false only when
-// the repository root cannot be resolved. A project file that is the
-// user-level one (a repository at the home directory) is skipped, as is one
-// that is absent, unreadable, or malformed: it contributes no events, so the
-// user-level hook keeps running rather than nobody's.
-func projectEntireHookEvents(ctx context.Context) (map[string]bool, bool) {
+// projectEntireHookEvents reports which hook events the project Claude
+// settings that Claude Code actually loads for this session carry an Entire
+// hook for. ok is false only when the repository root cannot be resolved.
+//
+// The two project files have different anchors (see
+// https://code.claude.com/docs/en/settings.md):
+//   - .claude/settings.json is read from the session's launch directory,
+//     which Claude Code exports to hooks as $CLAUDE_PROJECT_DIR. Without it
+//     (or outside this worktree) the launch directory is unknown and the
+//     shared file contributes nothing: the user-level hooks keep recording
+//     rather than step aside for a file Claude Code may not load.
+//   - .claude/settings.local.json is read from the repository root, the
+//     main checkout's root in a linked worktree; a file older versions left
+//     in the launch directory is still read alongside it.
+//
+// A project file that is the user-level one (a repository at the home
+// directory) is skipped, as is one that is absent, unreadable, or malformed:
+// it contributes no events, so the user-level hook keeps running rather than
+// nobody's.
+//
+// cwdIsLaunchDir stands the process working directory in for an unset
+// $CLAUDE_PROJECT_DIR; only reports outside a session pass it.
+func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[string]bool, bool) {
 	repoRoot, err := resolveInstallRepoRoot(ctx)
 	if err != nil {
 		return nil, false
 	}
 	userPath, userErr := userClaudeSettingsPath()
 	events := map[string]bool{}
-	for _, rel := range []string{".claude/" + ClaudeSettingsFileName, ".claude/settings.local.json"} {
-		cfg, err := agent.OpenHookConfig(repoRoot, rel)
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
+		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
 		if err != nil {
 			continue
 		}
@@ -177,6 +199,70 @@ func projectEntireHookEvents(ctx context.Context) (map[string]bool, bool) {
 		}
 	}
 	return events, true
+}
+
+// projectSettingsLocation is one project settings file, as a root and a path
+// relative to it for agent.OpenHookConfig.
+type projectSettingsLocation struct{ root, rel string }
+
+// claudeLocalSettingsRel is Claude Code's personal per-project settings file.
+const claudeLocalSettingsRel = ".claude/settings.local.json"
+
+// projectSettingsLocations lists the project settings files Claude Code
+// loads for this session; see projectEntireHookEvents.
+func projectSettingsLocations(ctx context.Context, repoRoot string, cwdIsLaunchDir bool) []projectSettingsLocation {
+	locs := []projectSettingsLocation{{root: claudeMainCheckoutRoot(ctx, repoRoot), rel: claudeLocalSettingsRel}}
+	launchRel, ok := claudeLaunchDirRel(repoRoot, cwdIsLaunchDir)
+	if !ok {
+		return locs
+	}
+	locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, ".claude", ClaudeSettingsFileName)})
+	if launchRel != "." {
+		// The legacy local file in a subdirectory launch directory.
+		locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, claudeLocalSettingsRel)})
+	}
+	return locs
+}
+
+// claudeLaunchDirRel returns $CLAUDE_PROJECT_DIR (the session's launch
+// directory) relative to repoRoot, slash-separated, or the working directory
+// when it is unset and cwdIsLaunchDir. ok is false when neither applies or
+// the directory lies outside repoRoot.
+func claudeLaunchDirRel(repoRoot string, cwdIsLaunchDir bool) (string, bool) {
+	launchDir := os.Getenv("CLAUDE_PROJECT_DIR")
+	if launchDir == "" && cwdIsLaunchDir {
+		if wd, err := os.Getwd(); err == nil { //nolint:forbidigo // status answers for a session launched here
+			launchDir = wd
+		}
+	}
+	if launchDir == "" {
+		return "", false
+	}
+	resolvedLaunch, err := filepath.EvalSymlinks(launchDir)
+	if err != nil {
+		return "", false
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedLaunch)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// claudeMainCheckoutRoot returns the root Claude Code keeps
+// settings.local.json at: the main checkout's root, which differs from
+// repoRoot in a linked worktree. Anything else (a bare common directory, an
+// unresolvable one) falls back to repoRoot.
+func claudeMainCheckoutRoot(ctx context.Context, repoRoot string) string {
+	common, err := gitdir.CommonDir(ctx)
+	if err != nil || filepath.Base(common) != ".git" {
+		return repoRoot
+	}
+	return filepath.Dir(common)
 }
 
 // sameExistingFile reports whether a and b name one existing file.

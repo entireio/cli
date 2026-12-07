@@ -614,6 +614,16 @@ func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 	return s.committedKeysIgnoredForGlobalEnable
 }
 
+// CheckpointRemoteWithheldForGlobalEnable reports whether Load set aside a
+// committed strategy_options.checkpoint_remote because the developer never
+// claimed the repository. Checkpoints must then stay local: falling back to
+// the push remote would widen where transcripts go.
+func (s *EntireSettings) CheckpointRemoteWithheldForGlobalEnable() bool {
+	return slices.Contains(s.CommittedKeysIgnoredForGlobalEnable(), committedCheckpointRemoteKey)
+}
+
+const committedCheckpointRemoteKey = "strategy_options.checkpoint_remote"
+
 // ignoreCommittedForGlobalOnly clears the committed settings that would act on
 // the developer's behalf in a repository they never enabled, and returns the
 // keys it cleared. Summarization sends transcripts to a model provider and
@@ -651,7 +661,7 @@ func ignoreCommittedForGlobalOnly(settings *EntireSettings) []string {
 	}
 	if _, ok := settings.StrategyOptions["checkpoint_remote"]; ok {
 		delete(settings.StrategyOptions, "checkpoint_remote")
-		ignored = append(ignored, "strategy_options.checkpoint_remote")
+		ignored = append(ignored, committedCheckpointRemoteKey)
 	}
 	return ignored
 }

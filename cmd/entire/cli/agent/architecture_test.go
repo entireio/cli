@@ -284,6 +284,9 @@ func TestAgentPackages_NoForbiddenImports(t *testing.T) {
 			// Entire process (including parallel hooks) may add hooks to the
 			// user-level settings.json, so the read-merge-write is locked.
 			repoPrefix + "internal/flock",
+			// Claude Code keeps settings.local.json at the main checkout's
+			// root in a linked worktree; the git common directory names it.
+			repoPrefix + "gitdir",
 		},
 		"antigravity": {
 			// Cross-process advisory locks. agy fires its title command on

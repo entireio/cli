@@ -203,6 +203,7 @@ func TestProjectHookSupersedesVerb(t *testing.T) {
 			repo := t.TempDir()
 			testutil.InitRepo(t, repo)
 			t.Chdir(repo)
+			t.Setenv("CLAUDE_PROJECT_DIR", repo)
 			if tc.file != "" {
 				writeClaudeSettings(t, filepath.Join(repo, ".claude"), tc.command)
 				if tc.file != ClaudeSettingsFileName {
@@ -226,6 +227,7 @@ func TestProjectHookSupersedesVerb(t *testing.T) {
 // project hooks as taking over.
 func TestProjectHooksSupersede_FullInstall(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	repo := t.TempDir()
 	testutil.InitRepo(t, repo)
 	t.Chdir(repo)
@@ -235,6 +237,51 @@ func TestProjectHooksSupersede_FullInstall(t *testing.T) {
 	}
 	if !ag.ProjectHooksSupersede(context.Background()) {
 		t.Error("ProjectHooksSupersede() = false with a full project install")
+	}
+}
+
+// Claude Code reads the shared .claude/settings.json only from the session's
+// launch directory ($CLAUDE_PROJECT_DIR), so root-only project hooks cover a
+// session launched at the root but not one launched in a subdirectory, nor one
+// whose launch directory is unknown: there the user-level hooks keep running.
+// settings.local.json is read at the repository root wherever the session
+// starts.
+func TestProjectHookSupersedesVerb_LaunchDirectory(t *testing.T) {
+	older := "entire hooks claude-code user-prompt-submit"
+	for name, tc := range map[string]struct {
+		file   string
+		launch string // relative to the repo; "-" leaves CLAUDE_PROJECT_DIR unset
+		want   bool
+	}{
+		"shared file, launched at root":         {ClaudeSettingsFileName, ".", true},
+		"shared file, launched in subdirectory": {ClaudeSettingsFileName, "pkg", false},
+		"shared file, launch dir unknown":       {ClaudeSettingsFileName, "-", false},
+		"local file, launched in subdirectory":  {"settings.local.json", "pkg", true},
+		"local file, launch dir unknown":        {"settings.local.json", "-", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			repo := t.TempDir()
+			testutil.InitRepo(t, repo)
+			if err := os.MkdirAll(filepath.Join(repo, "pkg"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(filepath.Join(repo, "pkg"))
+			if tc.launch == "-" {
+				t.Setenv("CLAUDE_PROJECT_DIR", "")
+			} else {
+				t.Setenv("CLAUDE_PROJECT_DIR", filepath.Join(repo, tc.launch))
+			}
+			writeClaudeSettings(t, filepath.Join(repo, ".claude"), older)
+			if tc.file != ClaudeSettingsFileName {
+				if err := os.Rename(filepath.Join(repo, ".claude", ClaudeSettingsFileName), filepath.Join(repo, ".claude", tc.file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := (&ClaudeCodeAgent{}).ProjectHookSupersedesVerb(context.Background(), HookNameUserPromptSubmit); got != tc.want {
+				t.Errorf("ProjectHookSupersedesVerb() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
