@@ -318,3 +318,81 @@ func TestAttachWontLinkLine_SuggestsRewritePushed(t *testing.T) {
 		t.Fatalf("line doesn't suggest --rewrite-pushed: %q", line)
 	}
 }
+
+// push.default=upstream pushes to the upstream branch even when it is named
+// differently; nothing refuses.
+func TestAttachRewritePushed_PushDefaultModes(t *testing.T) {
+	t.Run("upstream with a different name", func(t *testing.T) {
+		setupAttachTestRepo(t)
+		commitAt(t, "base.txt")
+		remote := pushToOrigin(t)
+		dir := mustGetwd(t)
+		testutil.RunGit(t, dir, "checkout", "-q", "-b", "local-name")
+		commitAt(t, "work.txt")
+		oldHead := headCommitOf(t).Hash.String()
+		testutil.RunGit(t, dir, "push", "-q", "-u", "origin", "local-name:refs/heads/remote-name")
+		testutil.RunGit(t, dir, "config", "push.default", "upstream")
+
+		out, err := attachHeadless(t, "attach-rewrite-upstream", attachOptions{RewritePushed: true})
+		if err != nil {
+			t.Fatalf("runAttach: %v\n%s", err, out)
+		}
+		f := attachForcePush{remote: "origin", localRef: "refs/heads/local-name", ref: "refs/heads/remote-name", oldTip: oldHead}
+		if !strings.Contains(out, f.command()) {
+			t.Fatalf("output doesn't give %q:\n%s", f.command(), out)
+		}
+		testutil.RunGit(t, dir, f.args()...)
+		if got := remoteTip(t, remote, "refs/heads/remote-name"); got != headCommitOf(t).Hash.String() {
+			t.Fatalf("remote-name = %s after the force-push, want the rewritten HEAD", got)
+		}
+	})
+	t.Run("nothing", func(t *testing.T) {
+		setupAttachTestRepo(t)
+		pushFeatureBranch(t)
+		testutil.RunGit(t, mustGetwd(t), "config", "push.default", "nothing")
+		out, err := attachHeadless(t, "attach-rewrite-nothing", attachOptions{RewritePushed: true})
+		if err == nil || !strings.Contains(err.Error(), "push.default is nothing") {
+			t.Fatalf("err = %v, want a push.default=nothing refusal\n%s", err, out)
+		}
+	})
+}
+
+// A pushed commit on another branch is refused for what it is, not as
+// "not pushed".
+func TestAttachRewritePushed_CommitOffTheBranch(t *testing.T) {
+	setupAttachTestRepo(t)
+	pushFeatureBranch(t)
+	dir := mustGetwd(t)
+	testutil.RunGit(t, dir, "checkout", "-q", "-b", "other", "HEAD~1")
+	commitAt(t, "other.txt")
+	testutil.RunGit(t, dir, "push", "-q", "-u", "origin", "other")
+	testutil.RunGit(t, dir, "checkout", "-q", "feature")
+
+	out, err := attachHeadless(t, "attach-rewrite-off-branch", attachOptions{RewritePushed: true, Commit: "other"})
+	if err == nil || !strings.Contains(err.Error(), "isn't on the current branch") || strings.Contains(err.Error(), "not pushed") {
+		t.Fatalf("err = %v, want an off-branch refusal\n%s", err, out)
+	}
+}
+
+// After the rewrite a teammate pushes to the old branch and the user fetches.
+// A rerun must not offer a force-push whose lease is the teammate's commit.
+func TestAttachRewritePushed_RerunAfterATeammatePushOffersNoForcePush(t *testing.T) {
+	setupAttachTestRepo(t)
+	remote, _ := pushFeatureBranch(t)
+	if out, err := attachHeadless(t, "attach-rewrite-teammate", attachOptions{RewritePushed: true}); err != nil {
+		t.Fatalf("first attach: %v\n%s", err, out)
+	}
+	other := t.TempDir()
+	testutil.RunGit(t, other, "clone", "-q", "-b", "feature", remote, ".")
+	testutil.RunGit(t, other, "-c", "user.name=T", "-c", "user.email=teammate@example.com", "commit", "-q", "--allow-empty", "-m", "theirs")
+	testutil.RunGit(t, other, "push", "-q", "origin", "feature")
+	testutil.RunGit(t, mustGetwd(t), "fetch", "-q", "origin")
+
+	out, err := attachHeadless(t, "attach-rewrite-teammate", attachOptions{RewritePushed: true})
+	if err != nil {
+		t.Fatalf("rerun: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "--force-with-lease") {
+		t.Fatalf("rerun offered a force-push over a teammate's commit:\n%s", out)
+	}
+}

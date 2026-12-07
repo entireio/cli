@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,11 +63,13 @@ func planPushedRewrite(ctx context.Context, repo *git.Repository, target, head *
 	if out, err := exec.CommandContext(ctx, "git", "rev-parse", "--is-shallow-repository").Output(); err != nil || strings.TrimSpace(string(out)) != "false" {
 		return refuse("this is a shallow clone, so attach can't see which remote branches hold it")
 	}
-	branch, err := exec.CommandContext(ctx, "git", "symbolic-ref", "-q", "HEAD").Output()
+	localRef, remote, ref, err := currentPushTarget(ctx)
 	if err != nil {
-		return refuse("HEAD is not on a branch")
+		return refuse(err.Error())
 	}
-	localRef := strings.TrimSpace(string(branch))
+	if exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", target.Hash.String(), head.Hash.String()).Run() != nil {
+		return refuse("it isn't on the current branch; check out the branch that has it")
+	}
 	chain, err := attachRewriteChain(ctx, repo, target, head)
 	if err != nil {
 		return attachLinkPlan{}, err
@@ -76,10 +79,6 @@ func planPushedRewrite(ctx context.Context, repo *git.Repository, target, head *
 		if !committedBy(c, yourEmail) {
 			return refuse(fmt.Sprintf("commit %s was committed by %s, not you", describeCommit(c), c.Committer.Email))
 		}
-	}
-	remote, ref, err := branchPushTarget(ctx, localRef)
-	if err != nil {
-		return refuse(err.Error())
 	}
 	name := strings.TrimPrefix(ref, "refs/heads/")
 	if others := trackingRefsHolding(ctx, target, remote, name); len(others) > 0 {
@@ -91,7 +90,7 @@ func planPushedRewrite(ctx context.Context, repo *git.Repository, target, head *
 		return refuse(err.Error())
 	}
 	switch {
-	case held.defaultRef == ref || (held.defaultRef == "" && (name == "main" || name == "master")):
+	case held.defaultRef == ref || (held.defaultRef == "" && (name == defaultBaseBranch || name == masterBaseBranch)):
 		return refuse(fmt.Sprintf("%s is the default branch of %s", name, remote))
 	case len(held.others) > 0:
 		return refuse("it is also on " + strings.Join(held.others, ", ") + ", so others may have it")
@@ -110,27 +109,39 @@ func planPushedRewrite(ctx context.Context, repo *git.Repository, target, head *
 	}, nil
 }
 
+// currentPushTarget returns the checked-out branch (refs/heads/...) and the
+// remote and remote branch a plain git push sends it to.
+func currentPushTarget(ctx context.Context) (localRef, remote, ref string, err error) {
+	branch, err := exec.CommandContext(ctx, "git", "symbolic-ref", "-q", "HEAD").Output()
+	if err != nil {
+		return "", "", "", errors.New("HEAD is not on a branch")
+	}
+	localRef = strings.TrimSpace(string(branch))
+	remote, ref, err = branchPushTarget(ctx, localRef)
+	return localRef, remote, ref, err
+}
+
 // branchPushTarget returns the remote and remote branch (refs/heads/...) that
-// a plain git push sends localRef to, following git's rules: the remote is
-// branch.<b>.pushRemote, remote.pushDefault or branch.<b>.remote (else
-// origin); the branch is the push refspec's destination when there is one,
-// else what push.default picks.
+// a plain git push sends localRef to. git resolves the remote
+// (%(push:remotename): pushRemote, pushDefault, the upstream's remote) and,
+// with a push refspec, the branch; otherwise the branch follows push.default.
+// With nothing configured git pushes to origin.
 func branchPushTarget(ctx context.Context, localRef string) (remote, ref string, err error) {
-	b := strings.TrimPrefix(localRef, "refs/heads/")
-	upstreamRemote := gitConfig(ctx, "branch."+b+".remote")
-	merge := gitConfig(ctx, "branch."+b+".merge")
-	remote = firstNonEmpty(gitConfig(ctx, "branch."+b+".pushRemote"), gitConfig(ctx, "remote.pushDefault"), upstreamRemote)
+	out, err := exec.CommandContext(ctx, "git", "for-each-ref",
+		"--format=%(push:remotename)%00%(push:remoteref)%00%(upstream:remotename)%00%(upstream:remoteref)", "--", localRef).Output()
+	f := strings.Split(strings.TrimRight(string(out), "\n"), "\x00")
+	if err != nil || len(f) != 4 {
+		return "", "", fmt.Errorf("couldn't read where %s pushes to", strings.TrimPrefix(localRef, "refs/heads/"))
+	}
+	remote, ref, upstreamRemote, merge := f[0], f[1], f[2], f[3]
 	if remote == "" && slices.Contains(attachRemotes(ctx), gitDefaultRemote) {
 		remote = gitDefaultRemote
 	}
 	if remote == "" || remote == "." {
 		return "", "", errors.New("the current branch has no push remote")
 	}
-	if out, err := exec.CommandContext(ctx, "git", "for-each-ref", "--format=%(push:remoteref)", localRef).Output(); err == nil {
-		ref = strings.TrimSpace(string(out))
-	}
 	if ref == "" {
-		switch mode := firstNonEmpty(gitConfig(ctx, "push.default"), "simple"); mode {
+		switch cmp.Or(getGitConfigValue(ctx, "push.default"), "simple") {
 		case "nothing":
 			return "", "", errors.New("push.default is nothing, so the current branch doesn't push anywhere")
 		case "upstream", "tracking":
@@ -156,24 +167,6 @@ func branchPushTarget(ctx context.Context, localRef string) (remote, ref string,
 // gitDefaultRemote is the remote git pushes to when nothing configures one.
 const gitDefaultRemote = "origin"
 
-// gitConfig reads one git config value, "" when unset.
-func gitConfig(ctx context.Context, key string) string {
-	out, err := exec.CommandContext(ctx, "git", "config", "--get", key).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 // recheckPushedRewrite confirms, after the prompt, that the remote branch is
 // where attach found it and still the only ref holding the commit.
 func recheckPushedRewrite(ctx context.Context, plan attachLinkPlan) error {
@@ -189,16 +182,12 @@ func recheckPushedRewrite(ctx context.Context, plan attachLinkPlan) error {
 }
 
 // pendingForcePush is the force-push still owed after an earlier
-// --rewrite-pushed: the current branch's push branch has diverged from HEAD,
-// so the remote still has the commits attach rewrote. Nil when it hasn't, or
-// that can't be told.
+// --rewrite-pushed: the push branch's tip isn't in HEAD, and every commit it has
+// that HEAD lacks is one the user committed and HEAD holds a rewritten copy of
+// (git cherry: same patch). Anything else there, like a teammate's push, means
+// a force-push would drop it, so nil; nil too when it can't be told.
 func pendingForcePush(ctx context.Context) *attachForcePush {
-	branch, err := exec.CommandContext(ctx, "git", "symbolic-ref", "-q", "HEAD").Output()
-	if err != nil {
-		return nil
-	}
-	localRef := strings.TrimSpace(string(branch))
-	remote, ref, err := branchPushTarget(ctx, localRef)
+	localRef, remote, ref, err := currentPushTarget(ctx)
 	if err != nil {
 		return nil
 	}
@@ -210,10 +199,35 @@ func pendingForcePush(ctx context.Context) *attachForcePush {
 	}
 	tip, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
 	if tip == "" || exec.CommandContext(ctx, "git", "cat-file", "-e", tip+"^{commit}").Run() != nil ||
-		exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", tip, "HEAD").Run() == nil {
+		exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", tip, "HEAD").Run() == nil ||
+		!onlyRewrittenCopies(ctx, tip) {
 		return nil
 	}
 	return &attachForcePush{remote: remote, localRef: localRef, ref: ref, oldTip: tip}
+}
+
+// onlyRewrittenCopies reports whether every commit tip has and HEAD lacks was
+// committed by the user and has a patch-equivalent copy in HEAD.
+func onlyRewrittenCopies(ctx context.Context, tip string) bool {
+	cherry, err := exec.CommandContext(ctx, "git", "cherry", "HEAD", tip).Output()
+	if err != nil {
+		return false
+	}
+	yourEmail := yourGitEmail(ctx)
+	lines := strings.Fields(strings.ReplaceAll(string(cherry), "\n", " "))
+	if len(lines) == 0 {
+		return false
+	}
+	for i := 0; i+1 < len(lines); i += 2 {
+		if lines[i] != "-" {
+			return false
+		}
+		email, err := exec.CommandContext(ctx, "git", "show", "-s", "--format=%ce", lines[i+1]).Output()
+		if err != nil || !strings.EqualFold(strings.TrimSpace(string(email)), yourEmail) || yourEmail == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // trackingRefsHolding lists, without asking any remote, the remote-tracking
@@ -342,7 +356,7 @@ func refsHolding(ctx context.Context, target *object.Commit, remote string, name
 func pushedRewriteWarning(ctx context.Context, plan attachLinkPlan, sessionID string, checkpointID fmt.Stringer, joins bool) []string {
 	lines := rewriteWarning(ctx, plan.rewrite, nil)
 	lines = append(lines,
-		fmt.Sprintf("It is already on %s's %s, and nowhere else. attach doesn't push: afterwards, update that branch (and any open pull request from it) with:", plan.forcePush.remote, strings.TrimPrefix(plan.forcePush.ref, "refs/heads/")),
+		fmt.Sprintf("It is already on %s's %s, and on no other branch or tag. attach doesn't push: afterwards, update that branch (and any open pull request from it) with:", plan.forcePush.remote, strings.TrimPrefix(plan.forcePush.ref, "refs/heads/")),
 		"  "+plan.forcePush.command())
 	if joins {
 		return append(lines, fmt.Sprintf("Session %s goes into checkpoint %s, which already records a link to the commit; the trailer links it instead.", sessionID, checkpointID))
