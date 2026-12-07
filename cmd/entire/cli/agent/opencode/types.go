@@ -18,6 +18,14 @@ type turnStartRaw struct {
 	NoContext bool `json:"no_context"`
 }
 
+// compactionRaw matches the JSON payload for compaction.
+type compactionRaw struct {
+	SessionID string `json:"session_id"`
+	// ContextDropped is set by the OpenCode 1 plugin, whose compaction drops
+	// the context Entire added to the session.
+	ContextDropped bool `json:"context_dropped"`
+}
+
 // turnEndRaw matches the JSON payload for turn-end (session idle).
 // Extends sessionInfoRaw with model info captured during the turn.
 type turnEndRaw struct {

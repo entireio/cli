@@ -623,8 +623,11 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
           case "session.compacted": {
             const sessionID = props?.sessionID
             if (!sessionID) break
+            // Compaction drops the messages before it, and with them the
+            // context Entire added to a user message: Entire sends it again.
             await callHook("compaction", {
               session_id: sessionID,
+              context_dropped: true,
             })
             break
           }

@@ -135,7 +135,7 @@ func (a *OpenCodeAgent) ParseHookEvent(ctx context.Context, hookName string, std
 		}, nil
 
 	case HookNameCompaction:
-		raw, err := agent.ReadAndParseHookInput[sessionInfoRaw](stdin)
+		raw, err := agent.ReadAndParseHookInput[compactionRaw](stdin)
 		if err != nil {
 			return nil, err
 		}
@@ -143,6 +143,8 @@ func (a *OpenCodeAgent) ParseHookEvent(ctx context.Context, hookName string, std
 			Type:      agent.Compaction,
 			SessionID: raw.SessionID,
 			Timestamp: time.Now(),
+
+			ContextDropped: raw.ContextDropped,
 		}, nil
 
 	case HookNameSessionEnd:

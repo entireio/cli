@@ -403,3 +403,22 @@ func TestPluginV2_EntryFailureFallsBackToSynthetic(t *testing.T) {
 		t.Errorf("stored = %v, want %s", got, want)
 	}
 }
+
+// OpenCode 1: compaction drops the context Entire added to a user message, so
+// the plugin tells Entire, which sends it again on the next turn.
+func TestPlugin_CompactionReportsContextDropped(t *testing.T) {
+	t.Parallel()
+	hooks, _ := runPluginContext(t, v1Scenario(map[string]string{"ses_a": ""},
+		chat("ses_a", "msg_1", textPart("prt_1", "hi", false)),
+		v1Event("session.compacted", map[string]any{"sessionID": "ses_a"}),
+	), testEnvelope)
+	var compactions []v2Hook
+	for _, h := range hooks {
+		if h.Name == "compaction" {
+			compactions = append(compactions, h)
+		}
+	}
+	if len(compactions) != 1 || compactions[0].Payload["context_dropped"] != true {
+		t.Errorf("compaction hooks = %v, want one with context_dropped", compactions)
+	}
+}

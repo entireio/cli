@@ -5142,3 +5142,32 @@ func TestHandleLifecycleTurnStart_ContextInjectionEntries(t *testing.T) {
 		contextEntryIntent,
 	}, keys)
 }
+
+// A compaction that dropped Entire's context sends the base text again on the
+// next turn; any other compaction does not.
+func TestHandleLifecycleCompaction_ContextDroppedSendsBaseAgain(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-compaction-context-dropped"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), false))
+	ag := newMockContextInjectorAgent()
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 1)
+
+	compact := func(dropped bool) {
+		event := &agent.Event{Type: agent.Compaction, SessionID: sessionID, Timestamp: time.Now(), ContextDropped: dropped}
+		require.NoError(t, handleLifecycleCompaction(context.Background(), ag, event))
+	}
+	compact(false)
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 1, "a compaction that keeps the context sends nothing new")
+
+	compact(true)
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 2)
+	require.Contains(t, (*ag.injected)[1], "entire agent-help")
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 2, "the base text is sent once after the compaction")
+}

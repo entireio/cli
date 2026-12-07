@@ -1638,6 +1638,10 @@ func handleLifecycleCompaction(ctx context.Context, ag agent.Agent, event *agent
 	var appendedSkillEvents []agent.SkillEvent
 	mutErr := strategy.MutateSessionStateOnSaved(ctx, event.SessionID, func(state *strategy.SessionState) error {
 		appendedSkillEvents = persistEventMetadataToState(event, state)
+		if event.ContextDropped {
+			state.ContextInjectionBaseDone = false
+			state.ContextInjectionDecided = false
+		}
 		if transErr := strategy.TransitionAndLog(ctx, state, session.EventCompaction, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logCtx, "compaction transition failed",
 				slog.String("error", transErr.Error()))
