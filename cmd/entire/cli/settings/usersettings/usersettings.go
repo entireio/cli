@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -553,7 +555,7 @@ func IsFolderKey(key string) bool {
 // root of any worktree of the clone worktreeRoot belongs to. Such a key was a
 // path key before folder rules existed and keeps that meaning, so a key for a
 // sibling worktree still matches this one. Worktree lists are memoized per
-// root for the process, failures included (as no worktrees).
+// root for the process; failures are not cached.
 func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
 	if PathIsRoot(key, worktreeRoot) {
 		return true
@@ -562,9 +564,14 @@ func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
 	roots, ok := worktreesByRoot[worktreeRoot]
 	worktreesMu.Unlock()
 	if !ok {
-		// A failure is cached as no worktrees, so a broken listing costs one
-		// subprocess per process rather than one per folder key per Load.
-		roots, _ = gitrepo.ListWorktreePaths(ctx, worktreeRoot) //nolint:errcheck // failure reads as no siblings
+		listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
+		if err != nil {
+			// Not cached: the failure may be transient.
+			logging.Debug(ctx, "repos: cannot list worktrees; trailing-slash keys match as folders",
+				slog.String("error", err.Error()))
+			return false
+		}
+		roots = listed
 		worktreesMu.Lock()
 		worktreesByRoot[worktreeRoot] = roots
 		worktreesMu.Unlock()
