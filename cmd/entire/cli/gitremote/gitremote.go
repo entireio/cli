@@ -590,7 +590,7 @@ func RemoteURLsInEffectiveConfigInDir(ctx context.Context, dir string, env []str
 		}
 	}
 	for _, line := range lines {
-		key, raw, ok := strings.Cut(line, " ")
+		key, raw, ok := strings.Cut(line, "\n")
 		raw = strings.TrimSpace(raw)
 		if !ok || raw == "" || strings.HasPrefix(raw, "-") {
 			continue
@@ -608,9 +608,10 @@ func RemoteURLsInEffectiveConfigInDir(ctx context.Context, dir string, env []str
 }
 
 // configRegexp runs `git config --includes --get-regexp pattern` and returns
-// its "key value" lines; no match is an empty answer, not an error.
+// its entries as "key\nvalue" (from -z output, so a subsection with spaces
+// cannot be split wrongly); no match is an empty answer, not an error.
 func configRegexp(ctx context.Context, dir string, env []string, pattern string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "config", "--includes", "--get-regexp", pattern)
+	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--includes", "--get-regexp", pattern)
 	cmd.Dir, cmd.Env = dir, env
 	out, err := cmd.Output()
 	if err != nil {
@@ -621,9 +622,9 @@ func configRegexp(ctx context.Context, dir string, env []string, pattern string)
 		return nil, err //nolint:wrapcheck // callers name the command
 	}
 	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line != "" {
-			lines = append(lines, line)
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if entry != "" {
+			lines = append(lines, entry)
 		}
 	}
 	return lines, nil
@@ -641,20 +642,21 @@ func lsRemoteGetURL(ctx context.Context, dir string, env []string, raw string) (
 }
 
 // applyLongestPrefixRewrite applies the longest matching
-// "url.<base>.pushinsteadof <prefix>" line to raw, or returns "" when none
+// "url.<base>.pushinsteadof\n<prefix>" entry to raw, or returns "" when none
 // matches (the fetch rewrite already covers that URL).
 func applyLongestPrefixRewrite(raw string, rewrites []string) string {
 	best, bestPrefix := "", ""
 	for _, line := range rewrites {
-		key, prefix, ok := strings.Cut(line, " ")
+		key, prefix, ok := strings.Cut(line, "\n")
 		if !ok || prefix == "" || !strings.HasPrefix(raw, prefix) || len(prefix) <= len(bestPrefix) {
 			continue
 		}
+		const head, tail = "url.", ".pushinsteadof"
 		lower := strings.ToLower(key)
-		base := key[len("url.") : len(key)-len(".pushinsteadof")]
-		if !strings.HasPrefix(lower, "url.") || base == "" {
+		if !strings.HasPrefix(lower, head) || !strings.HasSuffix(lower, tail) || len(key) <= len(head)+len(tail) {
 			continue
 		}
+		base := key[len(head) : len(key)-len(tail)]
 		best, bestPrefix = base+strings.TrimPrefix(raw, prefix), prefix
 	}
 	return best

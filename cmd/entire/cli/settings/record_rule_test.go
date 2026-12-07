@@ -225,13 +225,24 @@ func TestOrgRule_AppliesURLRewrites(t *testing.T) {
 	for name, cfg := range map[string][]string{
 		"insteadOf":     {"url.https://github.com/.insteadOf", "gh:"},
 		"pushInsteadOf": {"url.https://github.com/.pushInsteadOf", "gh:"},
+		// A subsection with a space once split the key at the space, so the
+		// remote URL below matched the misread prefix and slicing panicked.
+		"spaced base": {"url.x zz:.pushInsteadOf", "y"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, root := newFolderRepo(t)
 			testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
 			testutil.RunGit(t, root, "config", cfg[0], cfg[1])
-			testutil.RunGit(t, root, "config", "remote.upstream.url", "gh:acme/widgets.git")
+			upstream := "gh:acme/widgets.git"
+			if name == "spaced base" {
+				upstream = "zz:.pushinsteadof y/acme/widgets.git"
+			}
+			testutil.RunGit(t, root, "config", "remote.upstream.url", upstream)
 			writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+			if name == "spaced base" {
+				assert.False(t, loadAt(t, root).Enabled)
+				return
+			}
 			assert.True(t, loadAt(t, root).Enabled, "rewritten upstream is in the org")
 		})
 	}
