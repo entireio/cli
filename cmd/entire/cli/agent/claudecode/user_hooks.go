@@ -136,6 +136,11 @@ func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
 // hook (any command version) for the event verb runs under, so Claude Code
 // runs that one and the user-level copy must do nothing.
 func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb string) bool {
+	if os.Getenv(ReviewHooksOwnSessionEnvVar) != "" {
+		// An `entire review` session carries its own Entire hooks
+		// (reviewProfileSettings); they record every event.
+		return true
+	}
 	event, known := hookEventByVerb[verb]
 	if !known {
 		return false
@@ -143,6 +148,11 @@ func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb st
 	hooks, ok := projectEntireHookEvents(ctx, false)
 	return ok && hooks[event]
 }
+
+// ReviewHooksOwnSessionEnvVar is set, through the injected settings' env, in
+// an `entire review` Claude session whose settings carry Entire's hooks, so
+// the user-level copies step aside rather than record each event twice.
+const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
 
 // projectEntireHookEvents reports which hook events the project Claude
 // settings that Claude Code actually loads for this session carry an Entire

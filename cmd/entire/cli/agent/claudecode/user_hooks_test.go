@@ -323,6 +323,26 @@ func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 	}
 }
 
+// In an `entire review` session the injected settings carry Entire's hooks
+// and mark the session, so user-level hooks step aside even with no project
+// install: otherwise both copies record each prompt.
+func TestProjectHookSupersedesVerb_ReviewSession(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	ag := &ClaudeCodeAgent{}
+	t.Setenv(ReviewHooksOwnSessionEnvVar, "")
+	if ag.ProjectHookSupersedesVerb(context.Background(), HookNameUserPromptSubmit) {
+		t.Fatal("stepped aside with no project hooks and no review marker")
+	}
+	t.Setenv(ReviewHooksOwnSessionEnvVar, "1")
+	if !ag.ProjectHookSupersedesVerb(context.Background(), HookNameUserPromptSubmit) {
+		t.Error("user-level hook did not step aside in a review session")
+	}
+}
+
 // writeClaudeSettings writes a Claude settings file whose UserPromptSubmit
 // runs command (none when empty).
 func writeClaudeSettings(t *testing.T, dir, command string) {
