@@ -99,13 +99,15 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"direct echo -n argv", `{"command":["echo","-n","Entire-Session-Intent: D"]}`, ""},
 		{"sh argv with echo -n", `{"command":["sh","-c","echo -n \"Entire-Session-Intent: D\""]}`, ""},
 		{"other tool", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, ""},
+		{"input not an object", `["echo","Entire-Session-Intent: F"]`, ""},
+		{"shell argv in cmd", `{"cmd":["bash","-lc","echo \"Entire-Session-Intent: H\""]}`, "H"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, _ := sessionIntentFromToolInput([]byte(tt.input))
+			got, _ := SessionIntentFromToolInput([]byte(tt.input))
 			if got != tt.want {
-				t.Fatalf("sessionIntentFromToolInput(%s) = %q, want %q", tt.input, got, tt.want)
+				t.Fatalf("SessionIntentFromToolInput(%s) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}

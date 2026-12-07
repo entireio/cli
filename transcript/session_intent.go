@@ -91,11 +91,13 @@ func sessionIntentFromArgv(argv []string) (string, bool) {
 	return "", false
 }
 
-// sessionIntentFromToolInput reads the intent from a tool_use block's input.
-// Agents name their shell tools differently (Bash, bash, Execute,
-// run_shell_command, shell, exec_command), but all of them put the command in
-// a "command" or "cmd" field, as a string or an argument vector.
-func sessionIntentFromToolInput(input json.RawMessage) (string, bool) {
+// SessionIntentFromToolInput returns the intent a tool_use block's input
+// publishes, and whether it publishes one. Agents name their shell tools
+// differently (Bash, bash, Execute, run_shell_command, shell, exec_command),
+// but all of them put the command in a "command" or "cmd" field, as a string
+// or an argument vector; any other input, or one that isn't a JSON object,
+// publishes none.
+func SessionIntentFromToolInput(input json.RawMessage) (string, bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(input, &fields) != nil {
 		return "", false
@@ -253,7 +255,7 @@ func annotateSessionIntents(content json.RawMessage) json.RawMessage {
 		if json.Unmarshal(raw, &b) != nil || b.Type != ContentTypeToolUse || len(b.Input) == 0 {
 			continue
 		}
-		intent, ok := sessionIntentFromToolInput(b.Input)
+		intent, ok := SessionIntentFromToolInput(b.Input)
 		if !ok || (i+1 < len(blocks) && blockTypeOf(blocks[i+1]) == BlockSessionIntent) {
 			continue
 		}
