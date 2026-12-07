@@ -859,9 +859,13 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		settings.notRecordedReason = reason
 	} else if unclaimed {
 		// A committed `enabled: true` is the repository asking to be tracked,
-		// so the repository reads as normally enabled; the keys that act on
-		// the developer's behalf are still withheld below.
+		// so the repository reads as normally enabled.
 		settings.enabledOnlyByGlobal = !committedSetsEnabledTrue(settingsFileAbs)
+	}
+	if unclaimed {
+		// The keys that act on the developer's behalf (telemetry among them,
+		// which is sent even while recording is off) are withheld whenever
+		// the developer has not claimed the repository, org-excluded or not.
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",

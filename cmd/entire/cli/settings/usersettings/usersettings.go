@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -320,47 +322,14 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	// IsSetUpAndEnabled reaches here, git exports GIT_DIR and GIT_WORK_TREE to
 	// its hooks, and those outrank cmd.Dir. An unscrubbed child would read the
 	// hook's repository and match another repository's `repos` entry.
-	return remoteKeys(ctx, worktreeRoot, gitrepo.EnvWithoutRepoOverrides(), "origin")
-}
-
-// RemoteKeys returns the normalized keys of every configured remote with a
-// fetch URL (origin, upstream, a fork's parent...), for rules that ask whether
-// a repository belongs somewhere rather than which repository it is. A remote
-// whose URLs name no forge repository contributes nothing; a git failure
-// reading a remote is returned.
-func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
-	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
-	names, err := gitremote.RemotesInConfigOrderInDir(ctx, worktreeRoot, env)
+	env := gitrepo.EnvWithoutRepoOverrides()
+	fetchURLs, fetchFound, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, env, "origin")
 	if err != nil {
-		return nil, err //nolint:wrapcheck // gitremote names the command
+		return nil, false, fmt.Errorf("reading origin remote: %w", err)
 	}
-	var keys []string
-	for _, name := range names {
-		remote, present, err := remoteKeys(ctx, worktreeRoot, env, name)
-		if err != nil {
-			if present {
-				continue // URLs that name no forge repository
-			}
-			return nil, err // a git failure: never cache it as "no keys"
-		}
-		for _, key := range remote {
-			if !slices.Contains(keys, key) {
-				keys = append(keys, key)
-			}
-		}
-	}
-	return keys, nil
-}
-
-// remoteKeys is OriginKeys for any remote name.
-func remoteKeys(ctx context.Context, worktreeRoot string, env []string, name string) (keys []string, present bool, err error) {
-	fetchURLs, fetchFound, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, env, name)
+	pushURLs, pushFound, err := gitremote.GetRemotePushURLsInDirIfSet(ctx, worktreeRoot, env, "origin")
 	if err != nil {
-		return nil, false, fmt.Errorf("reading %s remote: %w", name, err)
-	}
-	pushURLs, pushFound, err := gitremote.GetRemotePushURLsInDirIfSet(ctx, worktreeRoot, env, name)
-	if err != nil {
-		return nil, false, fmt.Errorf("reading %s pushurl: %w", name, err)
+		return nil, false, fmt.Errorf("reading origin pushurl: %w", err)
 	}
 	if !fetchFound && !pushFound {
 		return nil, false, nil
@@ -368,16 +337,37 @@ func remoteKeys(ctx context.Context, worktreeRoot string, env []string, name str
 	// A URL that names no forge repository (a local mirror, a `no_push` guard)
 	// is skipped rather than fatal: the other URLs still identify this
 	// repository, and aborting would drop the developer's `repos` entry for it.
-	for _, url := range append(fetchURLs, pushURLs...) {
-		normalized := NormalizeOrigin(url)
+	for _, origin := range append(fetchURLs, pushURLs...) {
+		normalized := NormalizeOrigin(origin)
 		if normalized != "" && !slices.Contains(keys, normalized) {
 			keys = append(keys, normalized)
 		}
 	}
 	if len(keys) == 0 {
-		return nil, true, fmt.Errorf("%s remote cannot be normalized", name)
+		return nil, true, errors.New("origin remote cannot be normalized")
 	}
 	return keys, true, nil
+}
+
+// RemoteKeys returns the normalized keys of every fetch and push URL of every
+// remote git recognizes in the worktree (origin, upstream, a fork's
+// parent...), from any config scope and with git's URL rewrites applied, for
+// rules that ask whether a repository belongs somewhere rather than which
+// repository it is. A URL that names no forge repository contributes nothing;
+// a git failure is returned.
+func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
+	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
+	urls, err := gitremote.RemoteURLsAllScopesInDir(ctx, worktreeRoot, env)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // gitremote names the command
+	}
+	var keys []string
+	for _, url := range urls {
+		if key := NormalizeOrigin(url); key != "" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
 }
 
 // ExpandTilde expands a `repos` path key to an absolute, slash-separated path.
@@ -459,6 +449,9 @@ func ClearCommonDirCache() {
 	pathFormsMu.Lock()
 	clear(pathFormsByPath)
 	pathFormsMu.Unlock()
+	worktreesMu.Lock()
+	clear(worktreesByRoot)
+	worktreesMu.Unlock()
 }
 
 func commonDirCached(ctx context.Context, dir string) (string, error) {
@@ -553,6 +546,39 @@ func IsFolderKey(key string) bool {
 	}
 	return strings.HasPrefix(key, "/") || strings.HasPrefix(key, "~") || filepath.IsAbs(key) || filepath.VolumeName(key) != ""
 }
+
+// NamesWorktreeOfClone reports whether a trailing-slash path key names the
+// root of any worktree of the clone worktreeRoot belongs to. Such a key was a
+// path key before folder rules existed and keeps that meaning, so a key for a
+// sibling worktree still matches this one. Worktree lists are memoized per
+// root for the process; failures are not cached.
+func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
+	if PathIsRoot(key, worktreeRoot) {
+		return true
+	}
+	worktreesMu.Lock()
+	roots, ok := worktreesByRoot[worktreeRoot]
+	worktreesMu.Unlock()
+	if !ok {
+		listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
+		if err != nil {
+			// Not cached: the failure may be transient.
+			logging.Debug(ctx, "repos: cannot list worktrees; trailing-slash keys match as folders",
+				slog.String("error", err.Error()))
+			return false
+		}
+		roots = listed
+		worktreesMu.Lock()
+		worktreesByRoot[worktreeRoot] = roots
+		worktreesMu.Unlock()
+	}
+	return slices.ContainsFunc(roots, func(root string) bool { return PathIsRoot(key, root) })
+}
+
+var (
+	worktreesMu     sync.Mutex
+	worktreesByRoot = map[string][]string{}
+)
 
 // FolderCovers reports whether the folder rule key covers worktreeRoot (the
 // root is the folder or lies under it, on a separator boundary), and how

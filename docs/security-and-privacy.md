@@ -672,8 +672,9 @@ write to. First match wins:
 `entire enable --global` asks once, after consent, whether to record all
 repositories or only those in your organizations; `--org <host/org>`
 (repeatable) and `--all` set the rule without asking, and `--yes` records all
-on a first run and keeps the rule on a re-run. It ends by listing what is
-turned off. `entire status --global [--json]` shows the same from settings
+on a first run and keeps the rule on a re-run. It ends by counting what is
+turned off and pointing to `entire status --global`, which lists it.
+`entire status --global [--json]` shows the same from settings
 alone; `entire status` in a repository shows only that repository, as `Not
 recorded (<reason>)` when your settings leave it out.
 

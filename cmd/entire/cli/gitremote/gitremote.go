@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -552,16 +553,16 @@ func remoteURLsIfSet(ctx context.Context, dir string, env []string, remoteName s
 	return urls, true, nil
 }
 
-// RemotesInConfigOrderInDir lists the remote names with a fetch URL in dir's
-// local config and its includes, in traversal order (approximates "first
-// remote added"; `git remote` output is alphabetical). Remotes configured with
-// only pushurl are deliberately invisible. "No remotes" (nil, nil) is kept
-// apart from "the read failed": `git config --get-regexp` exits 1 for no match,
-// so that exit code alone is the empty answer; anything else (a fork failure, a
-// cancelled context, a locked config) is an error. env, when non-nil, replaces
-// the child's environment, as for GetRemoteURLsInDirIfSet.
-func RemotesInConfigOrderInDir(ctx context.Context, dir string, env []string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "config", "--local", "--includes", "--get-regexp", `^remote\..*\.url$`)
+// RemoteURLsAllScopesInDir returns every fetch and push URL of every remote
+// git recognizes in dir, as `git remote -v` prints them: remotes from any
+// config scope (system, global and its includes, local, config.worktree),
+// with url.<base>.insteadOf and pushInsteadOf applied under git's own
+// precedence (an explicit pushurl is not push-rewritten). One subprocess. A
+// remote with no URL contributes nothing; a failed git call is an error.
+// env, when non-nil, replaces the child's environment, as for
+// GetRemoteURLsInDirIfSet.
+func RemoteURLsAllScopesInDir(ctx context.Context, dir string, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "remote", "-v")
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -570,27 +571,19 @@ func RemotesInConfigOrderInDir(ctx context.Context, dir string, env []string) ([
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, nil // no remote.*.url keys: a real, cacheable answer
-		}
-		return nil, fmt.Errorf("list configured remotes: %w", err)
+		return nil, fmt.Errorf("list remotes: %w", err)
 	}
-	var names []string
-	seen := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		// line: "remote.<name>.url <url>"; <name> may contain dots, so trim
-		// the fixed prefix and the ".url <value>" suffix instead of splitting.
-		key, value, ok := strings.Cut(line, " ")
-		if !ok || strings.TrimSpace(value) == "" {
+	var urls []string
+	for _, line := range strings.Split(string(out), "\n") {
+		// line: "<name>\t<url> (fetch)" or "... (push)"
+		_, rest, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if !ok {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url")
-		if name == "" || name == key || seen[name] {
-			continue
+		url := strings.TrimSuffix(strings.TrimSuffix(rest, " (fetch)"), " (push)")
+		if url = strings.TrimSpace(url); url != "" && !slices.Contains(urls, url) {
+			urls = append(urls, url)
 		}
-		seen[name] = true
-		names = append(names, name)
 	}
-	return names, nil
+	return urls, nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -150,13 +151,144 @@ func TestOrgRule_MatchesAnyRemote(t *testing.T) {
 	assert.Empty(t, s.NotRecordedReason())
 }
 
+// The reverse fork shape: origin in the org, upstream the developer's own.
+// Either remote in the org admits the repository.
+func TestOrgRule_OriginInOrgWithPersonalUpstream(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "add", "upstream", "https://github.com/me/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "origin is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
+// `entire disable` in a fork the org rule admitted through upstream turns
+// that clone off: the origin key it writes beats the org rule.
+func TestOrgRule_DisableInForkAdmittedThroughUpstream(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	testutil.RunGit(t, root, "remote", "add", "upstream", "git@github.com:acme/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	require.True(t, loadAt(t, root).Enabled)
+
+	keys, err := SetRepoEnabled(t.Context(), root, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gh/me/widgets"}, keys)
+	ClearOriginKeyCache()
+	assert.False(t, loadAt(t, root).Enabled, "disable turns the fork clone off")
+}
+
+// A repository the org rule leaves out is still unclaimed: committed keys
+// that act on the developer's behalf, telemetry among them (command telemetry
+// is sent even while recording is off), stay withheld.
+func TestOrgRule_ExcludedRepoWithholdsCommittedTelemetry(t *testing.T) {
+	_, root := newFolderRepo(t)
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/other"]}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, EntireSettingsFile),
+		[]byte(`{"telemetry": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "x/y"}}}`), 0o644))
+	s := loadAt(t, root)
+	assert.False(t, s.Enabled)
+	assert.Nil(t, s.Telemetry, "committed telemetry must not opt this developer in")
+	assert.NotContains(t, s.StrategyOptions, "checkpoint_remote")
+}
+
+// A remote git recognizes only through config.worktree (with
+// extensions.worktreeConfig) still admits the repository to the org rule.
+func TestOrgRule_MatchesWorktreeConfigRemote(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	testutil.RunGit(t, root, "config", "extensions.worktreeConfig", "true")
+	testutil.RunGit(t, root, "config", "--worktree", "remote.upstream.url", "https://github.com/acme/widgets.git")
+	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "upstream in config.worktree is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
+// A remote defined only in global config (or a global include), which
+// `git remote get-url` does not see, still admits the repository.
+func TestOrgRule_MatchesGlobalConfigRemote(t *testing.T) {
+	_, root := newFolderRepo(t)
+	testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[remote \"upstream\"]\n\turl = https://github.com/acme/widgets.git\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	s := loadAt(t, root)
+	assert.True(t, s.Enabled, "upstream in global config is in the org")
+	assert.Empty(t, s.NotRecordedReason())
+}
+
+// Remote URLs are resolved by git itself: insteadOf for every URL,
+// pushInsteadOf only where git applies it (not to an explicit pushurl).
+func TestOrgRule_AppliesURLRewrites(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config [][2]string
+		want   bool
+	}{
+		"insteadOf": {config: [][2]string{
+			{"url.https://github.com/.insteadOf", "gh:"},
+			{"remote.upstream.url", "gh:acme/widgets.git"},
+		}, want: true},
+		"pushInsteadOf": {config: [][2]string{
+			{"url.https://github.com/acme/.pushInsteadOf", "https://example.com/mirror/"},
+			{"remote.upstream.url", "https://example.com/mirror/widgets.git"},
+		}, want: true},
+		"explicit pushurl is not push-rewritten": {config: [][2]string{
+			{"url.https://github.com/acme/.pushInsteadOf", "https://github.com/me/"},
+			{"remote.upstream.url", "https://github.com/me/widgets.git"},
+			{"remote.upstream.pushurl", "https://github.com/me/widgets-push.git"},
+			{"remote.origin.pushurl", "https://github.com/me/widgets.git"},
+		}},
+		"remote with no url": {config: [][2]string{{"remote.bare.fetch", "+refs/heads/*:refs/remotes/bare/*"}}},
+		"spaced url subsection": {config: [][2]string{
+			{"url.x zz:.pushInsteadOf", "y"},
+			{"remote.upstream.url", "zz:.pushinsteadof y/acme/widgets.git"},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, root := newFolderRepo(t)
+			testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+			for _, kv := range tc.config {
+				testutil.RunGit(t, root, "config", kv[0], kv[1])
+			}
+			writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+			assert.Equal(t, tc.want, loadAt(t, root).Enabled)
+		})
+	}
+}
+
+// A trailing-slash key naming a sibling worktree of this clone is a path
+// key, as it was before folder rules: it applies here, ranked as a path.
+func TestFolderKeyNamingSiblingWorktree_IsAPathKey(t *testing.T) {
+	base, root := newFolderRepo(t)
+	testutil.WriteFile(t, root, "f.txt", "x")
+	testutil.GitAdd(t, root, "f.txt")
+	testutil.GitCommit(t, root, "init")
+	sibling := filepath.Join(base, "sibling")
+	testutil.RunGit(t, root, "worktree", "add", "-b", "side", sibling)
+	usersettings.ClearCommonDirCache()
+	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(sibling+"/")+`: {"enabled": false}}}`)
+	assert.False(t, loadAt(t, root).Enabled, "the sibling path key outranks the origin entry")
+
+	// The same holds when the key is the main checkout and this worktree lies
+	// under it: the key names a worktree of this clone, so it ranks as a path
+	// above the origin entry rather than as a folder rule below it.
+	nested := filepath.Join(root, ".worktrees", "x")
+	testutil.RunGit(t, root, "worktree", "add", "-b", "nested", nested)
+	ClearOriginKeyCache()
+	writeUserSettings(t, `{"repos": {"gh/acme/widgets": {"enabled": true}, `+jsonString(root+"/")+`: {"enabled": false}}}`)
+	assert.False(t, loadAt(t, nested).Enabled, "the main checkout's path key outranks the origin entry")
+}
+
 // ParseRecordOrgs is the one check for --org, the prompt and the file.
 func TestParseRecordOrgs(t *testing.T) {
 	t.Parallel()
 	got, err := ParseRecordOrgs([]string{"github.com/acme", "gh/acme", "https://gitlab.example.com/team"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"gh/acme", "gitlab.example.com/team"}, got)
-	for _, orgs := range [][]string{nil, {}, {""}, {" "}, {"gh/acme", ""}, {"nope"}} {
+	for _, orgs := range [][]string{nil, {}, {""}, {" "}, {"gh/acme", ""}, {"nope"},
+		{"github.com/entireio/cli"}, {"gh/entireio/cli"}, {"entireio/cli"}, {"https://github.com/entireio/cli"}} {
 		_, err := ParseRecordOrgs(orgs)
 		require.Error(t, err, "%q", orgs)
 	}

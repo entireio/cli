@@ -25,7 +25,8 @@ const RecordOrgsKey = "record_orgs"
 
 // NormalizeOrg turns "github.com/entireio", "https://github.com/entireio" or
 // "gh/entireio" into the key shape origin keys start with ("gh/entireio"), or
-// "" when it names no owner.
+// "" when it names no owner, names a repository rather than an org, or has
+// no host.
 func NormalizeOrg(org string) string {
 	org = strings.Trim(strings.TrimSpace(org), "/")
 	if org == "" {
@@ -33,10 +34,25 @@ func NormalizeOrg(org string) string {
 	}
 	for _, candidate := range []string{org + "/x", "https://" + org + "/x"} {
 		if key := usersettings.NormalizeOrigin(candidate); key != "" {
-			return strings.TrimSuffix(key, "/x")
+			return orgKeyOrEmpty(strings.TrimSuffix(key, "/x"))
 		}
 	}
 	return ""
+}
+
+// orgKeyOrEmpty keeps key only when it is exactly host/owner with a real
+// host (a known forge token, or a name with a dot or port). A repository path
+// ("github.com/entireio/cli") or a host-less "entireio/cli" would be saved as
+// an org that matches no repository.
+func orgKeyOrEmpty(key string) string {
+	host, owner, ok := strings.Cut(key, "/")
+	if !ok || owner == "" || strings.Contains(owner, "/") {
+		return ""
+	}
+	if !gitremote.IsForgePathToken(host) && !strings.ContainsAny(host, ".:") {
+		return ""
+	}
+	return key
 }
 
 // ErrNoOrgs is ParseRecordOrgs' error for an empty list.

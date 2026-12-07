@@ -401,21 +401,17 @@ func TestEnableGlobal_RefusesWithoutConfirmation(t *testing.T) {
 // writes nothing, accepting writes the flag.
 func TestEnableGlobal_PromptAnswers(t *testing.T) {
 	for name, tc := range map[string]struct {
-		answer string
-		want   bool
+		answers []string // one per prompt: consent, then the recording rule
+		want    bool
 	}{
-		"accept":  {"y\n", true},
-		"decline": {"n\n", false},
+		"accept":  {[]string{"y\n", "1\n"}, true},
+		"decline": {[]string{"n\n"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(interactive.EnvTestTTY, "1")
 			t.Setenv("ACCESSIBLE", "1")
 			var terminal bytes.Buffer
-			prev := openPromptTerminal
-			openPromptTerminal = func() (promptTerminal, error) {
-				return promptTerminal{in: strings.NewReader(tc.answer), out: &terminal}, nil
-			}
-			t.Cleanup(func() { openPromptTerminal = prev })
+			answerPrompts(t, &terminal, tc.answers...)
 			answerGlobalTelemetry(t, false)
 
 			entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
@@ -431,6 +427,37 @@ func TestEnableGlobal_PromptAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The recording-rule picker renders on the prompt terminal, not on the
+// command's streams: with stdout or stderr redirected it is still seen and
+// answered.
+func TestEnableGlobal_RecordingPickerUsesPromptTerminal(t *testing.T) {
+	t.Setenv(interactive.EnvTestTTY, "1")
+	t.Setenv("ACCESSIBLE", "1")
+	var terminal bytes.Buffer
+	answerPrompts(t, &terminal, "y\n", "1\n")
+	answerGlobalTelemetry(t, false)
+
+	entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, terminal.String(), "Which repositories should Entire record?")
+	assert.NotContains(t, out, "Which repositories should Entire record?")
+	assert.Contains(t, readUserSettingsFile(t, entireDir), `"global_enable": true`)
+}
+
+// answerPrompts serves each prompt terminal opened in turn one answer,
+// rendering every prompt on terminal.
+func answerPrompts(t *testing.T, terminal *bytes.Buffer, answers ...string) {
+	t.Helper()
+	prev := openPromptTerminal
+	openPromptTerminal = func() (promptTerminal, error) {
+		require.NotEmpty(t, answers, "unexpected extra prompt")
+		in := answers[0]
+		answers = answers[1:]
+		return promptTerminal{in: strings.NewReader(in), out: terminal}, nil
+	}
+	t.Cleanup(func() { openPromptTerminal = prev })
 }
 
 // newGlobalOnlyRepo is a git repository with no settings of its own, in a
