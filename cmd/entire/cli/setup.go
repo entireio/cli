@@ -1745,7 +1745,7 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 	// settings file, is turned off there, so every clone and worktree of it
 	// stays off; the per-worktree local file would leave the others recording.
 	globalOnly := false
-	if s, err := LoadEntireSettings(ctx); err == nil && s.Enabled && (s.UnclaimedByDeveloper() || s.RepoRule().UserTierTurnsOn()) {
+	if s, err := LoadEntireSettings(ctx); err == nil && (s.UnclaimedByDeveloper() || s.RepoRule().UserTierTurnsOn()) {
 		if !useProjectSettings {
 			if err := disableInUserSettings(ctx, w, s.UnclaimedByDeveloper()); err != nil {
 				return err
@@ -3024,8 +3024,14 @@ func userTierKeepsRepoOn(ctx context.Context) bool {
 	if settings.UserTierEnablesEverywhere(ctx) {
 		return true
 	}
-	s, err := LoadEntireSettings(ctx)
-	return err == nil && s.RepoRule().UserTierTurnsOn()
+	// From the user settings file alone, so a broken repository settings
+	// file cannot hide an entry or folder rule that keeps the repository on.
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		logging.Debug(ctx, "uninstall: cannot resolve the worktree root", slog.String("error", err.Error()))
+		return false
+	}
+	return settings.UserTierRepoRule(ctx, root).UserTierTurnsOn()
 }
 
 // uninstallGitHooks removes Entire's git hooks and reports what it did.

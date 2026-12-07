@@ -1,6 +1,9 @@
 package settings
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+)
 
 // RuleSource is the tier of the developer's own settings that decides whether
 // a repository is on. From highest to lowest: an honored settings.local.json
@@ -40,6 +43,9 @@ type RepoRule struct {
 	// exact and folder are the `enabled` of the deciding exact entry and
 	// folder rule, if any.
 	exact, folder *bool
+	// global is global_enable, kept so UserTierTurnsOn does not depend on
+	// whether a local file decided.
+	global bool
 }
 
 // ExactOff reports that this repository's own `repos` entry turns it off
@@ -48,15 +54,10 @@ func (r RepoRule) ExactOff() bool {
 	return r.Source == RuleExact && !*r.Enabled
 }
 
-// ExactOn reports that this repository's own `repos` entry turns it on,
-// whatever a local file says.
-func (r RepoRule) ExactOn() bool {
-	return r.exact != nil && *r.exact
-}
-
-// UserTierTurnsOn reports that the user settings file (global enable, a
-// folder rule, or this repository's entry) would keep the repository on
-// without a local file.
+// UserTierTurnsOn reports that the user settings file alone (this
+// repository's entry, else the closest folder rule, else global enable)
+// turns the repository on, whatever a local file says. The org rule is not
+// consulted: uninstall and disable write an exclusion either way.
 func (r RepoRule) UserTierTurnsOn() bool {
 	switch {
 	case r.exact != nil:
@@ -64,7 +65,7 @@ func (r RepoRule) UserTierTurnsOn() bool {
 	case r.folder != nil:
 		return *r.folder
 	}
-	return r.Source == RuleGlobal
+	return r.global
 }
 
 // resolveRepoRule decides the RepoRule from this repository's `repos` matches
@@ -73,7 +74,7 @@ func (r RepoRule) UserTierTurnsOn() bool {
 // applied by the caller, since it reads git remotes and is needed only when
 // global enable alone would decide.
 func resolveRepoRule(matches []repoMatch, localData []byte, globalEnable bool) RepoRule {
-	var rule RepoRule
+	rule := RepoRule{global: globalEnable}
 	var exactKey, folderKey string
 	for _, m := range matches {
 		if m.prefs.Enabled == nil {
@@ -96,7 +97,9 @@ func resolveRepoRule(matches []repoMatch, localData []byte, globalEnable bool) R
 		on := true
 		rule.Source, rule.Enabled = RuleGlobal, &on
 	}
-	rule.Claimed = rule.Source == RuleLocal || rule.Source == RuleExact
+	// A local `"enabled": null` is still what `entire enable` wrote:
+	// it claims the repository, as localSetsEnabled has always counted it.
+	rule.Claimed = rule.Source == RuleExact || localSetsEnabled(localData)
 	return rule
 }
 
@@ -121,4 +124,12 @@ func localEnabled(localData []byte) *bool {
 		return nil
 	}
 	return raw.Enabled
+}
+
+// UserTierRepoRule resolves the RepoRule from the user settings file alone
+// (no local or committed file), for callers that must work when the merged
+// settings do not load.
+func UserTierRepoRule(ctx context.Context, worktreeRoot string) RepoRule {
+	overlay := loadUserOverlay(ctx)
+	return resolveRepoRule(overlay.repoMatches(ctx, worktreeRoot), nil, overlay.globalEnable)
 }

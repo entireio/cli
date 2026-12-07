@@ -27,26 +27,28 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 		exactOff  bool
 		withheld  bool
 		label     bool // EnabledOnlyByGlobal
+		unclaimed bool // UnclaimedByDeveloper (hook guards, disable via user settings)
+		userOn    bool // UserTierTurnsOn (disable and uninstall write an exclusion)
 	}{
 		"none":                          {user: `{}`, enabled: true},
-		"global only":                   {user: `{"global_enable": true}`, enabled: true, source: RuleGlobal, withheld: true, label: true},
-		"exact origin on":               {user: `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true},
+		"global only":                   {user: `{"global_enable": true}`, enabled: true, source: RuleGlobal, withheld: true, label: true, unclaimed: true, userOn: true},
+		"exact origin on":               {user: `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
 		"exact origin off":              {user: `{"repos": {"gh/acme/widgets": {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
-		"exact path on":                 {user: `{"global_enable": true, "repos": {ROOT: {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true},
+		"exact path on":                 {user: `{"global_enable": true, "repos": {ROOT: {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
 		"trailing-slash worktree key":   {user: `{"global_enable": true, "repos": {ROOTSLASH: {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
-		"folder on":                     {user: `{"repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true},
-		"folder on under global":        {user: `{"global_enable": true, "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true},
+		"folder on":                     {user: `{"repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"folder on under global":        {user: `{"global_enable": true, "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 		"folder off":                    {user: `{"repos": {OUTER: {"enabled": false}}}`, source: RuleFolder, withheld: true},
-		"folder via symlink alias":      {user: `{"repos": {ALIAS: {"enabled": true}}}`, alias: true, enabled: true, source: RuleFolder, withheld: true},
-		"org include":                   {user: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, enabled: true, source: RuleGlobal, withheld: true, label: true},
-		"org exclude":                   {user: `{"global_enable": true, "record_orgs": ["gh/other"]}`, source: RuleOrg, withheld: true},
-		"local enabled":                 {user: `{"global_enable": true}`, local: `{"enabled": true}`, enabled: true, source: RuleLocal, claimed: true},
-		"committed enabled:true":        {user: `{"global_enable": true}`, committed: `{"enabled": true, "telemetry": true}`, enabled: true, source: RuleGlobal, withheld: true},
+		"folder via symlink alias":      {user: `{"repos": {ALIAS: {"enabled": true}}}`, alias: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"org include":                   {user: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, enabled: true, source: RuleGlobal, withheld: true, label: true, unclaimed: true, userOn: true},
+		"org exclude":                   {user: `{"global_enable": true, "record_orgs": ["gh/other"]}`, source: RuleOrg, withheld: true, unclaimed: true, userOn: true},
+		"local enabled":                 {user: `{"global_enable": true}`, local: `{"enabled": true}`, enabled: true, source: RuleLocal, claimed: true, userOn: true},
+		"committed enabled:true":        {user: `{"global_enable": true}`, committed: `{"enabled": true, "telemetry": true}`, enabled: true, source: RuleGlobal, withheld: true, unclaimed: true, userOn: true},
 		"folder on + exact off":         {user: `{"repos": {OUTER: {"enabled": true}, "gh/acme/widgets": {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
-		"folder off + exact on":         {user: `{"repos": {OUTER: {"enabled": false}, "gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true},
-		"org exclude + folder on":       {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true},
+		"folder off + exact on":         {user: `{"repos": {OUTER: {"enabled": false}, "gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
+		"org exclude + folder on":       {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 		"alias folder vs closer real":   {user: `{"repos": {ALIAS: {"enabled": true}, INNER: {"enabled": false}}}`, alias: true, source: RuleFolder, withheld: true},
-		"folder on beats committed off": {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true},
+		"folder on beats committed off": {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, root := newFolderRepo(t)
@@ -78,6 +80,9 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 			assert.Equal(t, tc.claimed, rule.Claimed, "claimed")
 			assert.Equal(t, tc.exactOff, rule.ExactOff(), "exact off")
 			assert.Equal(t, tc.label, s.EnabledOnlyByGlobal(), "label")
+			assert.Equal(t, tc.unclaimed, s.UnclaimedByDeveloper(), "unclaimed")
+			assert.Equal(t, tc.userOn, rule.UserTierTurnsOn(), "user tier on")
+			assert.Equal(t, tc.userOn, UserTierRepoRule(t.Context(), root).UserTierTurnsOn(), "user tier on, user file only")
 			if tc.withheld {
 				assert.NotEmpty(t, s.CommittedKeysIgnoredForGlobalEnable(), "withheld")
 				assert.Nil(t, s.GetCheckpointRemote(), "committed checkpoint_remote must not apply")

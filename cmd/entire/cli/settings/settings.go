@@ -847,19 +847,24 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	repoPrefs := matchPreferences(repoMatches)
 	rule := resolveRepoRule(repoMatches, localData, overlay.globalEnable)
 	settings.repoRule = rule
-	// unclaimed: the repository is on only through global enable. Decided
-	// without the committed file's `enabled: true`, which anyone who can
-	// push may write.
-	unclaimed := rule.Source == RuleGlobal && settings.Enabled
+	// unclaimed: the repository is on through a broad rule (global enable or
+	// a folder rule) the developer never confirmed here. Decided without the
+	// committed file's `enabled: true`, which anyone who can push may write.
+	onBeforeOrg := settings.Enabled
+	if rule.Source == RuleFolder {
+		onBeforeOrg = *rule.Enabled
+	}
+	unclaimed := !rule.Claimed && (overlay.globalEnable || rule.folder != nil) && onBeforeOrg
 	settings.unclaimedByDeveloper = unclaimed
-	if unclaimed {
+	if unclaimed && rule.Source == RuleGlobal {
 		if reason := overlay.orgRuleExcludes(ctx, repoRoot); reason != "" {
 			// The org rule narrows global enable only: a repository the
 			// developer turned on themselves, or by a folder rule, or that the
 			// committed settings turn off, is decided before it.
 			settings.Enabled = false
 			settings.notRecordedReason = reason
-			settings.repoRule.Source, settings.repoRule.Enabled = RuleOrg, &settings.Enabled
+			off := false
+			settings.repoRule.Source, settings.repoRule.Enabled = RuleOrg, &off
 		} else {
 			// A committed `enabled: true` is the repository asking to be
 			// tracked, so the repository reads as normally enabled.
