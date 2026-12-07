@@ -35,12 +35,13 @@ const ctx = {
     hook: async (name, fn) => { hooks["session." + name] = fn },
     get: async ({ sessionID }) => (sessionID in parents ? { id: sessionID, parentID: parents[sessionID] ?? undefined } : undefined),
     // entries: "none" leaves the instructions API out (OpenCode 2.1);
-    // "neither" also leaves out synthetic; "throw" makes put fail.
+    // "neither" also leaves out synthetic; "throw" makes put fail for the
+    // intent entry.
     synthetic: entryAPI === "neither" ? undefined : async (input) => { stored.push({ synthetic: input }) },
     instructions: entryAPI === "none" || entryAPI === "neither" ? undefined : {
       entry: {
         put: async (input) => {
-          if (entryAPI === "throw") throw new Error("put failed")
+          if (entryAPI === "throw" && input.key === "entire-session-intent") throw new Error("put failed")
           stored.push(input)
         },
       },

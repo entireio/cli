@@ -383,11 +383,23 @@ func TestPluginV2_NoContextAPI(t *testing.T) {
 	}
 }
 
-// OpenCode 2: a failure to store the context does not stop the turn.
-func TestPluginV2_EntryFailureKeepsTurn(t *testing.T) {
+// OpenCode 2: an entry that cannot be stored goes into a synthetic message,
+// the other entries are still stored, and the turn goes on.
+func TestPluginV2_EntryFailureFallsBackToSynthetic(t *testing.T) {
 	t.Parallel()
-	hooks, _ := v2EntriesScenario(t, "throw")
+	hooks, stored := v2EntriesScenario(t, "throw")
 	if got := hookNames(hooks); !strings.HasPrefix(got, "session-start,turn-start,turn-end,turn-start,turn-end") {
 		t.Errorf("hooks = %s, want both turns started and ended", got)
+	}
+	var got []string
+	for _, s := range stored {
+		if msg, ok := s["synthetic"].(map[string]any); ok {
+			got = append(got, fmt.Sprint("synthetic=", msg["text"]))
+		} else {
+			got = append(got, fmt.Sprint(s["key"], "=", s["value"]))
+		}
+	}
+	if want := "entire=BASE,synthetic=INTENT,entire=BASE,synthetic=INTENT"; strings.Join(got, ",") != want {
+		t.Errorf("stored = %v, want %s", got, want)
 	}
 }

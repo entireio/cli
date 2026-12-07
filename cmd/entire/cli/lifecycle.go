@@ -729,11 +729,11 @@ const (
 	contextEntryBase   = "entire"
 	contextEntryTrails = "entire-trails"
 	contextEntryIntent = "entire-session-intent"
-	contextEntryAnchor = "entire-turn-anchor"
 )
 
-// contextInjectionEntries returns the pieces of contextInjectionText, each
-// under its key, in order.
+// contextInjectionEntries returns the pieces of Entire's pointer text that
+// emitContextInjection joins into the injected text, each under its key, in
+// order.
 func contextInjectionEntries(scope trailEnablementScope, base, trails, intent bool) []agent.ContextEntry {
 	var entries []agent.ContextEntry
 	if text := entireContextInjection(scope, base, trails); text != "" {
@@ -803,9 +803,6 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 	text := joinContextInjection(anchor, joinContextEntries(entries, " "))
 	if text == "" {
 		return
-	}
-	if anchor != "" {
-		entries = append([]agent.ContextEntry{{Key: contextEntryAnchor, Text: anchor}}, entries...)
 	}
 	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: text, Entries: entries})
 	if err != nil {

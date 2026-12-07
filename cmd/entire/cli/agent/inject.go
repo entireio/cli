@@ -11,10 +11,10 @@ import (
 // nothing to inject.
 type ContextInjection struct {
 	Text string
-	// Entries holds the same content as Text in named pieces, for agents that
-	// store context under keys and replace a key's value when it is set again
-	// (OpenCode 2's session instructions). Agents that store Text as is can
-	// ignore it.
+	// Entries holds Entire's pointer text, the part of Text after any turn
+	// anchor, in named pieces, for agents that store context under keys and
+	// replace a key's value when it is set again (OpenCode 2's session
+	// instructions). Agents that store Text as is can ignore it.
 	Entries []ContextEntry
 }
 

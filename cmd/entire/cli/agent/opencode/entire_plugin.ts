@@ -910,11 +910,22 @@ async function entireSetup(ctx: any) {
     if (!canPut && !canSynthesize) payload.no_context = true
     const injected = parseInjectedContext(await runHook("turn-start", payload))
     if (!injected) return
+    // Entire has already recorded this context as sent, so each entry that
+    // cannot be stored goes into one synthetic message instead.
+    const unstored = canPut ? [] : injected.entries
     if (canPut) {
-      for (const entry of injected.entries) await entries.put({ sessionID, key: entry.key, value: entry.text })
-    } else if (canSynthesize) {
+      for (const entry of injected.entries) {
+        try {
+          await entries.put({ sessionID, key: entry.key, value: entry.text })
+        } catch {
+          unstored.push(entry)
+        }
+      }
+    }
+    if (unstored.length && canSynthesize) {
+      const text = unstored.length === injected.entries.length ? injected.text : unstored.map((e) => e.text).join(" ")
       // resume: false leaves running the turn to OpenCode.
-      await ctx.session.synthetic({ sessionID, text: injected.text, resume: false, ...(delivery ? { delivery } : {}) })
+      await ctx.session.synthetic({ sessionID, text, resume: false, ...(delivery ? { delivery } : {}) })
     }
   }
 
