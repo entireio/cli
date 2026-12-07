@@ -669,6 +669,12 @@ write to. First match wins:
    them;
 6. otherwise global enable records it.
 
+Only 1 and 2 claim a repository as yours. In a repository covered only by a
+folder rule, the org rule or global enable, the committed keys that act on
+your behalf (`telemetry: true`, summarization settings and
+`checkpoint_remote`) are ignored until you run `entire enable` there. One
+resolver (`settings.RepoRule`) decides all of this for every consumer.
+
 `entire enable --global` asks once, after consent, whether to record all
 repositories or only those in your organizations; `--org <host/org>`
 (repeatable) and `--all` set the rule without asking, and `--yes` records all

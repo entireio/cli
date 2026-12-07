@@ -131,6 +131,9 @@ type EntireSettings struct {
 	// repository unrecorded (their org rule, or a `repos` entry or folder
 	// rule with enabled:false). See NotRecordedReason.
 	notRecordedReason string
+	// repoRule is how the developer's own settings decide this repository.
+	// See RepoRule.
+	repoRule RepoRule
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -842,30 +845,32 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	repoRoot := worktreeRootOfSettingsFile(settingsFileAbs)
 	repoMatches := overlay.repoMatches(ctx, repoRoot)
 	repoPrefs := matchPreferences(repoMatches)
-	// unclaimed: global enable is on and the developer never claimed this
-	// repository through a repos entry or an honored local file. Decided
-	// without the committed file, which anyone who can push may write.
-	unclaimed := overlay.globalEnable && settings.Enabled && !reposSetEnabled(repoPrefs) && !localSetsEnabled(localData)
+	rule := resolveRepoRule(repoMatches, localData, overlay.globalEnable)
+	settings.repoRule = rule
+	// unclaimed: the repository is on only through global enable. Decided
+	// without the committed file's `enabled: true`, which anyone who can
+	// push may write.
+	unclaimed := rule.Source == RuleGlobal && settings.Enabled
 	settings.unclaimedByDeveloper = unclaimed
-	var orgExcluded string
 	if unclaimed {
-		orgExcluded = overlay.orgRuleExcludes(ctx, repoRoot)
+		if reason := overlay.orgRuleExcludes(ctx, repoRoot); reason != "" {
+			// The org rule narrows global enable only: a repository the
+			// developer turned on themselves, or by a folder rule, or that the
+			// committed settings turn off, is decided before it.
+			settings.Enabled = false
+			settings.notRecordedReason = reason
+			settings.repoRule.Source, settings.repoRule.Enabled = RuleOrg, &settings.Enabled
+		} else {
+			// A committed `enabled: true` is the repository asking to be
+			// tracked, so the repository reads as normally enabled.
+			settings.enabledOnlyByGlobal = !committedSetsEnabledTrue(settingsFileAbs)
+		}
 	}
-	if reason := orgExcluded; reason != "" {
-		// The org rule narrows global enable only: a repository the developer
-		// turned on themselves, or that the committed settings turn off, is
-		// decided before it.
-		settings.Enabled = false
-		settings.notRecordedReason = reason
-	} else if unclaimed {
-		// A committed `enabled: true` is the repository asking to be tracked,
-		// so the repository reads as normally enabled.
-		settings.enabledOnlyByGlobal = !committedSetsEnabledTrue(settingsFileAbs)
-	}
-	if unclaimed {
-		// The keys that act on the developer's behalf (telemetry among them,
-		// which is sent even while recording is off) are withheld whenever
-		// the developer has not claimed the repository, org-excluded or not.
+	// The keys that act on the developer's behalf (telemetry among them,
+	// which is sent even while recording is off) are withheld whenever a
+	// broad rule (global enable or a folder rule) rather than the developer's
+	// own claim covers the repository, org-excluded or not.
+	if !rule.Claimed && (overlay.globalEnable || rule.folder != nil) {
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",
@@ -887,8 +892,8 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 			return nil, fmt.Errorf("merging local settings: %w", err)
 		}
 	}
-	if key := lastEnabledKey(repoMatches); key != "" && !settings.Enabled && !localSetsEnabled(localData) {
-		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(key))
+	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
+		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(rule.Key))
 	}
 
 	// openai_privacy_filter.command is executed, so it is honored only from a
