@@ -319,7 +319,7 @@ func buildCondensedTranscriptFromOpenCode(redacted redact.RedactedBytes) ([]Entr
 			if opencode.OnlySyntheticText(msg.Parts) {
 				continue
 			}
-			text := opencode.ExtractTextFromParts(msg.Parts)
+			text := opencode.ExtractPromptText(msg.Parts)
 			if text != "" {
 				entries = append(entries, Entry{
 					Type:    EntryTypeUser,

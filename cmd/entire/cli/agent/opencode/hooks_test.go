@@ -173,32 +173,24 @@ func TestInstallHooks_AppliesContextInjection(t *testing.T) {
 	}
 
 	content := string(data)
-	// The plugin must read the injection envelope from the turn-start hook's
-	// stdout and apply it to the system prompt via the chat system transform.
-	if !strings.Contains(content, `inject_context`) {
-		t.Fatal("plugin file should parse the inject_context envelope")
-	}
-	if !strings.Contains(content, `"experimental.chat.system.transform"`) {
-		t.Fatal("plugin file should apply injection via experimental.chat.system.transform")
-	}
-	if !strings.Contains(content, `output.system.push(pendingInjection)`) {
-		t.Fatal("plugin file should push the injection onto the system prompt")
-	}
-	// Every session-reset site must clear the stashed injection so a session
-	// change cannot leak the prior session's context into the next session.
-	resetSites := []struct{ name, start, end string }{
-		{"resetSessionTracking", "function resetSessionTracking", "return true"},
-		{"session.deleted", `case "session.deleted"`, `callHookSync("session-end"`},
-		{"server.instance.disposed", `case "server.instance.disposed"`, `callHookSync("session-end"`},
-	}
-	for _, site := range resetSites {
-		_, after, found := strings.Cut(content, site.start)
-		if !found {
-			t.Fatalf("plugin file missing reset site %q", site.name)
+	// The plugin reads the injection envelope from the turn-start hook's stdout
+	// and stores it in the session's history, once: on OpenCode 1 as a tagged
+	// synthetic part of the user's message, on OpenCode 2 as a synthetic message.
+	// It never re-adds context to each call's system prompt.
+	for _, want := range []string{
+		`inject_context`,
+		`"chat.message": async (input: any, output: any) => {`,
+		`output.parts.push({ id: newPartID(), sessionID, messageID, type: "text", text: injected, synthetic: true, metadata: entireContextMetadata })`,
+		`await ctx.session.synthetic({ sessionID, text: injected, resume: false, metadata: entireContextMetadata })`,
+		`const entireContextMetadata = { entire: "context" }`,
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("plugin missing %q", want)
 		}
-		body, _, _ := strings.Cut(after, site.end)
-		if !strings.Contains(body, `pendingInjection = null`) {
-			t.Fatalf("%s should clear pendingInjection to avoid cross-session leakage", site.name)
+	}
+	for _, gone := range []string{"experimental.chat.system.transform", "pendingInjection", "e.system.push"} {
+		if strings.Contains(content, gone) {
+			t.Errorf("plugin should not use %q: context is stored in the session, not re-added per call", gone)
 		}
 	}
 }
@@ -468,9 +460,9 @@ func TestInstallHooks_ChildSessionsNeverFireLifecycleHooks(t *testing.T) {
 	if finishIdx := strings.Index(content, "finishBackgroundTask(props.sessionID)"); finishIdx == -1 || finishIdx >= guardIdx {
 		t.Fatalf("background completion must be checked before the child guard: finish=%d guard=%d", finishIdx, guardIdx)
 	}
-	// The one-time context injection is for the user's session only.
-	if !strings.Contains(content, "if (input?.sessionID && childSessions.has(input.sessionID)) return") {
-		t.Fatal("system.transform must not spend the parent's injection on a child session")
+	// A child's prompt never starts a turn or receives Entire's context.
+	if !strings.Contains(content, "if (!sessionID || !messageID || await isChildSession(sessionID)) return") {
+		t.Fatal("chat.message must skip child sessions")
 	}
 }
 

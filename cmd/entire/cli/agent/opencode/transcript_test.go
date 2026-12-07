@@ -929,3 +929,20 @@ func TestExtractAllUserPrompts_SkipsInjectedBackgroundResult(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"Create red.md in the background", "Review @notes.md\nCalled the Read tool"}, prompts)
 }
+
+// The context Entire's plugin adds to a user message at turn start (tagged
+// {"entire": "context"}) is not part of the prompt; an attachment's synthetic
+// text still is.
+func TestExtractAllUserPrompts_DropsEntireContext(t *testing.T) {
+	t.Parallel()
+
+	data := []byte(`{"info":{"id":"ses_a"},"messages":[` +
+		`{"info":{"id":"m1","role":"user"},"parts":[{"type":"text","text":"Review @notes.md"},` +
+		`{"type":"text","synthetic":true,"text":"Called the Read tool"},` +
+		`{"type":"text","synthetic":true,"text":"Entire is enabled for this repo.","metadata":{"entire":"context"}}]},` +
+		`{"info":{"id":"m2","role":"user"},"parts":[{"type":"text","text":"not synthetic, so it stays","metadata":{"entire":"context"}}]}]}`)
+
+	prompts, err := ExtractAllUserPrompts(data)
+	require.NoError(t, err)
+	require.Equal(t, []string{"Review @notes.md\nCalled the Read tool", "not synthetic, so it stays"}, prompts)
+}

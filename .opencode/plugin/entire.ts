@@ -64,8 +64,13 @@ function shadowedByLegacyCopy(): boolean {
   }
 }
 
+// entireContextMetadata marks the context Entire adds at turn start, so
+// Entire's own readers can tell it from other synthetic text, such as an
+// attachment's contents, which stays part of the prompt.
+const entireContextMetadata = { entire: "context" }
+
 // OpenCode 1 plugin.
-const EntirePlugin: Plugin = async ({ directory }) => {
+const EntirePlugin: Plugin = async ({ directory, client }) => {
   if (shadowedByLegacyCopy()) return {}
   // Track seen user messages to fire turn-start only once per message
   const seenUserMessages = new Set<string>()
@@ -75,9 +80,6 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   let currentModel: string | null = null
   // In-memory store for message metadata (role, tokens, etc.)
   const messageStore = new Map<string, any>()
-  // One-time model-context injection captured from the turn-start hook's stdout,
-  // applied on the next LLM call via experimental.chat.system.transform.
-  let pendingInjection: string | null = null
   // Child (subagent) sessions. OpenCode's task tool runs each subagent as a
   // real session, so without this set a child would register as the user's
   // session: its write would take the checkpoint and the parent would log
@@ -181,10 +183,9 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   }
 
   // fireTurnStart fires turn-start synchronously (state must be ready before
-  // mid-turn commits) and stashes any model-context injection emitted on stdout
-  // for experimental.chat.system.transform to apply. Entire emits the injection
-  // at most once per session, so pendingInjection is set on the first turn only.
-  function fireTurnStart(payload: Record<string, unknown>) {
+  // mid-turn commits) and returns the model context Entire emitted on stdout
+  // for this turn, or null.
+  function fireTurnStart(payload: Record<string, unknown>): string | null {
     try {
       const json = JSON.stringify(payload)
       const [cmd, ...args] = hookCmd("turn-start")
@@ -195,11 +196,48 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         stdio: ["pipe", "pipe", "ignore"],
       })
       const out = typeof proc.stdout === "string" ? proc.stdout : ""
-      const injected = parseInjectedContext(out)
-      if (injected) pendingInjection = injected
+      return parseInjectedContext(out)
     } catch {
       // Silently ignore — plugin failures must not crash OpenCode
+      return null
     }
+  }
+
+  // newPartID makes an ascending part ID in OpenCode 1's format
+  // ("prt_" + 6 bytes of ms*4096+counter + 14 base62 chars), so a part added
+  // after OpenCode assigned the prompt's IDs sorts after them.
+  let lastPartMs = 0
+  let partCounter = 0
+  function newPartID(): string {
+    const now = Date.now()
+    if (now !== lastPartMs) { lastPartMs = now; partCounter = 0 }
+    partCounter++
+    let n = BigInt(now) * 4096n + BigInt(partCounter)
+    let hex = ""
+    for (let i = 0; i < 6; i++) hex += Number((n >> BigInt(40 - 8 * i)) & 255n).toString(16).padStart(2, "0")
+    const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let rand = ""
+    for (let i = 0; i < 14; i++) rand += chars[Math.floor(Math.random() * 62)]
+    return "prt_" + hex + rand
+  }
+
+  // isChildSession reports whether a session the plugin has not seen yet is a
+  // subagent's: its chat.message can run before session.created reaches the
+  // event handler.
+  async function isChildSession(sessionID: string): Promise<boolean> {
+    if (childSessions.has(sessionID)) return true
+    if (sessionID === currentSessionID) return false
+    try {
+      const res: any = await (client as any)?.session?.get?.({ path: { id: sessionID } })
+      const parentID = res?.data?.parentID
+      if (typeof parentID === "string" && parentID) {
+        trackChild(sessionID, parentID)
+        return true
+      }
+    } catch {
+      // Unknown: treat as top-level, as the event path does.
+    }
+    return false
   }
 
   // trackChild records a child and the top-level session it descends from.
@@ -348,20 +386,39 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     messageStore.clear()
     currentModel = null
     currentSessionID = sessionID
-    // Drop any turn-start injection captured for the prior session so it
-    // can't leak into the new session's system prompt.
-    pendingInjection = null
     return true
   }
 
   return {
-    // Apply the one-time Entire context injection captured at turn-start by
-    // appending it to the system prompt for this LLM call.
-    "experimental.chat.system.transform": async (input: { sessionID?: string }, output: { system: string[] }) => {
-      if (input?.sessionID && childSessions.has(input.sessionID)) return
-      if (pendingInjection && Array.isArray(output.system)) {
-        output.system.push(pendingInjection)
-        pendingInjection = null
+    // A user message is about to be saved: start the turn here, before
+    // OpenCode stores the message, and add the context Entire emits for the
+    // turn to the message as a synthetic text part. OpenCode saves the parts
+    // this hook leaves in output.parts, so the context stays in the session's
+    // history and every later model call, including after a restart, sees it,
+    // as with Claude Code's additionalContext.
+    "chat.message": async (input: any, output: any) => {
+      try {
+        const sessionID: string | undefined = input?.sessionID
+        const messageID: string | undefined = output?.message?.id
+        if (!sessionID || !messageID || await isChildSession(sessionID)) return
+        if (resetSessionTracking(sessionID)) callHookSync("session-start", { session_id: sessionID })
+        if (seenUserMessages.has(messageID)) return
+        seenUserMessages.add(messageID)
+        const parts: any[] = Array.isArray(output?.parts) ? output.parts : []
+        const prompt = parts
+          .filter((p) => p?.type === "text" && p.synthetic !== true && typeof p.text === "string")
+          .map((p) => p.text)
+          .join("\n")
+        const injected = fireTurnStart({
+          session_id: sessionID,
+          prompt,
+          model: input?.model?.modelID ?? currentModel ?? "",
+        })
+        if (injected && Array.isArray(output?.parts)) {
+          output.parts.push({ id: newPartID(), sessionID, messageID, type: "text", text: injected, synthetic: true, metadata: entireContextMetadata })
+        }
+      } catch {
+        // Silently ignore — plugin failures must not crash OpenCode
       }
     },
     // Subagent call start. No child ID exists yet, so this only records the
@@ -564,7 +621,6 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             seenUserMessages.clear()
             messageStore.clear()
             currentSessionID = null
-            pendingInjection = null
             // childSessions/announcedTasks are NOT cleared here: a child's own
             // deletion never reaches this case (the guard above returns first),
             // so this only ever fires for an unrelated top-level session, and
@@ -585,7 +641,6 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             seenUserMessages.clear()
             messageStore.clear()
             currentSessionID = null
-            pendingInjection = null
             childSessions.clear()
             rootOf.clear()
             parentOf.clear()
@@ -661,9 +716,6 @@ async function entireSetup(ctx: any) {
   const activeTurns = new Set<string>()
   // Session -> model ID of its latest LLM call (from the context hook).
   const models = new Map<string, string>()
-  // Session -> one-time context injection from turn-start, applied on the
-  // session's next LLM call.
-  const pendingInjection = new Map<string, string>()
   // Session -> its detached hooks still running (turn-end, session-end,
   // compaction, held subagent stops). Each new detached hook waits for these
   // by PID (it may outlive this process) and the next turn-start awaits them,
@@ -826,7 +878,10 @@ async function entireSetup(ctx: any) {
     }
     const out = await runHook("turn-start", { session_id: sessionID, prompt, model: models.get(sessionID) ?? "" })
     const injected = parseInjectedContext(out)
-    if (injected) pendingInjection.set(sessionID, injected)
+    // A synthetic message is stored in the session's history, so the model
+    // sees the context on every later call and after a restart. resume: false
+    // leaves running the turn to OpenCode.
+    if (injected) await ctx.session.synthetic({ sessionID, text: injected, resume: false, metadata: entireContextMetadata })
   }
 
   function endTurn(sessionID: string) {
@@ -927,7 +982,6 @@ async function entireSetup(ctx: any) {
     for (const id of owners) {
       sessions.delete(id)
       models.delete(id)
-      pendingInjection.delete(id)
       rootOf.delete(id)
       parentOf.delete(id)
       busySessions.delete(id)
@@ -970,11 +1024,6 @@ async function entireSetup(ctx: any) {
       const sessionID: string | undefined = e?.sessionID
       if (!sessionID || !sessions.has(sessionID)) return
       if (typeof e?.model?.id === "string") models.set(sessionID, e.model.id)
-      const injection = pendingInjection.get(sessionID)
-      if (injection && Array.isArray(e.system)) {
-        e.system.push({ type: "text", text: injection })
-        pendingInjection.delete(sessionID)
-      }
     } catch {
       // Silently ignore — plugin failures must not crash OpenCode
     }

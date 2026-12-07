@@ -35,8 +35,9 @@ var (
 )
 
 // InjectionEvent reports that OpenCode injects model context at TurnStart. The
-// embedded plugin reads the turn-start hook's stdout and applies the injection
-// via experimental.chat.system.transform.
+// embedded plugin reads the turn-start hook's stdout and stores the text in the
+// session's history: on OpenCode 1 as a synthetic part of the user's message
+// (chat.message), on OpenCode 2 as a synthetic message (session.synthetic).
 func (a *OpenCodeAgent) InjectionEvent() agent.EventType { return agent.TurnStart }
 
 // RenderContextInjection emits a {"inject_context":"..."} envelope on stdout for

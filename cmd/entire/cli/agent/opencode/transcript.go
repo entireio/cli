@@ -194,6 +194,26 @@ func ExtractTextFromParts(parts []Part) string {
 	return strings.Join(texts, "\n")
 }
 
+// ExtractPromptText returns a user message's text without the context Entire
+// added to it at turn start (IsEntireContext). Other synthetic text, such as
+// an attachment's contents, stays.
+func ExtractPromptText(parts []Part) string {
+	var texts []string
+	for _, part := range parts {
+		if part.Type == partTypeText && part.Text != "" && !IsEntireContext(part) {
+			texts = append(texts, part.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// IsEntireContext reports whether part is the context Entire's plugin added
+// to a user message at turn start: synthetic text tagged with metadata
+// {"entire": "context"}.
+func IsEntireContext(part Part) bool {
+	return part.Synthetic && part.Metadata["entire"] == "context"
+}
+
 // OnlySyntheticText reports whether every text part is synthetic: a user
 // message OpenCode wrote itself (a background task's `<task … state=…>`
 // result), not a prompt. A real prompt carrying synthetic attachment text
@@ -268,7 +288,7 @@ func ExtractAllUserPrompts(data []byte) ([]string, error) {
 		if msg.Info.Role != roleUser || OnlySyntheticText(msg.Parts) {
 			continue
 		}
-		content := ExtractTextFromParts(msg.Parts)
+		content := ExtractPromptText(msg.Parts)
 		if content == "" {
 			continue
 		}

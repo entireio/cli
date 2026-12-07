@@ -126,10 +126,13 @@ type Part struct {
 	Text string `json:"text,omitempty"`
 	// Synthetic marks text OpenCode wrote into the conversation itself, such
 	// as a background task's result injected as a user message.
-	Synthetic bool       `json:"synthetic,omitempty"`
-	Tool      string     `json:"tool,omitempty"`
-	CallID    string     `json:"callID,omitempty"`
-	State     *ToolState `json:"state,omitempty"`
+	Synthetic bool `json:"synthetic,omitempty"`
+	// Metadata is a part's free-form metadata; Entire's plugin tags the
+	// context it adds at turn start with {"entire": "context"}.
+	Metadata map[string]any `json:"metadata,omitempty"`
+	Tool     string         `json:"tool,omitempty"`
+	CallID   string         `json:"callID,omitempty"`
+	State    *ToolState     `json:"state,omitempty"`
 }
 
 // ToolState represents tool execution state.

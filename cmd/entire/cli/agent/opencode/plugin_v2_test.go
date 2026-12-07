@@ -20,11 +20,12 @@ import (
 // handled in sequence.
 const pluginV2Driver = `
 import { pathToFileURL } from "node:url"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 
 const { default: plugin } = await import(pathToFileURL(process.argv[2]).href)
-const { parents, steps, reduced } = JSON.parse(readFileSync(process.argv[3], "utf8"))
+const { parents, steps, reduced, syntheticOut } = JSON.parse(readFileSync(process.argv[3], "utf8"))
 const hooks = {}
+const synthetic = []
 const pending = []
 let waiting = null
 let handled = null
@@ -33,6 +34,7 @@ const ctx = {
   session: {
     hook: async (name, fn) => { hooks["session." + name] = fn },
     get: async ({ sessionID }) => (sessionID in parents ? { id: sessionID, parentID: parents[sessionID] ?? undefined } : undefined),
+    synthetic: async (input) => { synthetic.push(input) },
   },
   tool: { hook: async (name, fn) => { hooks["tool." + name] = fn } },
   event: {
@@ -84,6 +86,7 @@ for (const step of steps) {
   }
 }
 if (cleanup) await cleanup()
+if (syntheticOut) writeFileSync(syntheticOut, JSON.stringify(synthetic))
 `
 
 type v2Hook struct {
@@ -149,7 +152,10 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	// races between detached hooks visible.
 	script := "#!/bin/sh\nbody=$(cat)\n" +
 		"[ \"$3\" = subagent-start ] && [ -n \"$SLOW_SUBAGENT_START\" ] && sleep 1\n" +
-		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n" +
+		// INJECT: the turn-start hook emits Entire's context envelope.
+		"[ \"$3\" = turn-start ] && [ -n \"$INJECT\" ] && printf '{\"inject_context\":\"%s\"}\\n' \"$INJECT\"\n" +
+		"exit 0\n"
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +168,9 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=")
 	if slow, _ := scenario["slowSubagentStart"].(bool); slow { //nolint:errcheck // absent means false
 		cmd.Env = append(cmd.Env, "SLOW_SUBAGENT_START=1")
+	}
+	if inject, _ := scenario["inject"].(string); inject != "" { //nolint:errcheck // absent means none
+		cmd.Env = append(cmd.Env, "INJECT="+inject)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("node driver failed: %v\n%s", err, out)

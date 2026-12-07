@@ -925,6 +925,24 @@ func TestBuildCondensedTranscriptFromBytes_OpenCodeSkipsInjectedTaskResult(t *te
 	}
 }
 
+// The context Entire's plugin adds to the user's message is not shown as the
+// user's words.
+func TestBuildCondensedTranscriptFromBytes_OpenCodeDropsEntireContext(t *testing.T) {
+	t.Parallel()
+	ocExportJSON := `{"info":{"id":"s"},"messages":[` +
+		`{"info":{"id":"m1","role":"user"},"parts":[{"type":"text","text":"please write hello"},` +
+		`{"type":"text","synthetic":true,"text":"Entire is enabled for this repo.","metadata":{"entire":"context"}}]},` +
+		`{"info":{"id":"m2","role":"assistant"},"parts":[{"type":"text","text":"Done."}]}]}`
+
+	entries, err := BuildCondensedTranscriptFromBytes(redact.AlreadyRedacted([]byte(ocExportJSON)), agent.AgentTypeOpenCode)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(entries) != 2 || entries[0].Type != EntryTypeUser || entries[0].Content != "please write hello" {
+		t.Fatalf("entries = %+v, want the prompt without Entire's context, then the reply", entries)
+	}
+}
+
 func TestBuildCondensedTranscriptFromBytes_OpenCodeToolCalls(t *testing.T) {
 	// OpenCode export JSON format with tool calls
 	ocExportJSON := `{
