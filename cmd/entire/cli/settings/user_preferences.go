@@ -644,9 +644,10 @@ func (s *EntireSettings) EnabledOnlyByGlobal() bool {
 	return s != nil && s.enabledOnlyByGlobal
 }
 
-// UnclaimedByDeveloper reports that global enable is on and the developer never
-// claimed this repository (no repos entry or honored local file setting
-// `enabled`, no `entire enable`). Unlike EnabledOnlyByGlobal, a committed
+// UnclaimedByDeveloper reports that a broad rule (global enable or a folder
+// rule) turns this repository on and the developer never claimed it (no
+// exact repos entry or honored local file setting `enabled`, no `entire
+// enable`). See RepoRule. Unlike EnabledOnlyByGlobal, a committed
 // `"enabled": true` does not clear it: anyone who can push may write that
 // file, so it must not unlock hook installs, working-tree writes, or the
 // withheld committed keys, nor silence the push notice.

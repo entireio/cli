@@ -1747,7 +1747,7 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 	globalOnly := false
 	if s, err := LoadEntireSettings(ctx); err == nil && (s.UnclaimedByDeveloper() || s.RepoRule().UserTierTurnsOn()) {
 		if !useProjectSettings {
-			if err := disableInUserSettings(ctx, w, s.UnclaimedByDeveloper()); err != nil {
+			if err := disableInUserSettings(ctx, w, s.RepoRule().Source == settings.RuleGlobal); err != nil {
 				return err
 			}
 			// A local file still enabling this worktree outranks the

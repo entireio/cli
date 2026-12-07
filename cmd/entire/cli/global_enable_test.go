@@ -1084,3 +1084,32 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 		assert.NotContains(t, out, "Saved to")
 	})
 }
+
+// With global enable off, a folder rule turning this clone on is not the
+// developer's claim: disable writes the repository's own entry without
+// mentioning global enable, and enable undoes it.
+func TestDisableEnable_FolderRuleWithoutGlobalEnable(t *testing.T) {
+	for _, folderOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("folder enabled %v", folderOn), func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, false)
+			testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+			folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+			path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			content := fmt.Sprintf(`{"repos": {%q: {"enabled": %v}}}`, folder, folderOn)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+			out, err := runRepoCmd(t, "disable")
+			require.NoError(t, err, out)
+			assert.NotContains(t, out, "global enable")
+			assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
+			settings.ClearOriginKeyCache()
+
+			out, err = runRepoCmd(t, "enable")
+			require.NoError(t, err, out)
+			settings.ClearOriginKeyCache()
+			s, err := settings.Load(t.Context())
+			require.NoError(t, err)
+			assert.True(t, s.Enabled, out)
+		})
+	}
+}

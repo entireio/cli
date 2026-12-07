@@ -479,8 +479,8 @@ func globalOnlyWithSharedHooksDir(ctx context.Context) bool {
 	return onOnlyByGlobal(ctx) && strategy.HooksDirOutsideGitDir(ctx)
 }
 
-// onOnlyByGlobal reports a repository on only through global enable: the user
-// never claimed it (see settings.UnclaimedByDeveloper; a committed
+// onOnlyByGlobal reports a repository on only through global enable or a
+// folder rule: the user never claimed it (see settings.UnclaimedByDeveloper; a committed
 // `enabled: true` does not count). A settings read error counts as false.
 func onOnlyByGlobal(ctx context.Context) bool {
 	s, err := LoadEntireSettings(ctx)

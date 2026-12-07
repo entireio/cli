@@ -467,8 +467,9 @@ func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer) {
 	}
 }
 
-// enableInUserSettings is `entire enable` in a repository while global enable
-// is on: when the repository is on only through global enable, or (with
+// enableInUserSettings is `entire enable` in a repository the user settings
+// file decides (global enable, a folder rule, or its own entry): when the
+// repository is on only through global enable or a folder rule, or (with
 // includeDisabled) off, it writes `enabled: true` to the repository's `repos`
 // entry in the user settings file. That claims every clone and worktree, lets
 // the committed settings global enable set aside apply, and never edits the
@@ -476,12 +477,15 @@ func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer) {
 // cannot enable a repository for the developer; for a repository that is off,
 // it is told so and nothing changes.
 func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool) (bool, error) {
-	if !settings.UserTierEnablesEverywhere(ctx) {
-		return false, nil
-	}
 	s, err := LoadEntireSettings(ctx)
 	if err != nil {
 		return false, nil //nolint:nilerr // the regular enable path reports a settings error
+	}
+	// Without global enable, only a folder rule or this repository's own
+	// entry can keep it off over the settings files the regular path writes.
+	rule := s.RepoRule()
+	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact {
+		return false, nil
 	}
 	onlyByGlobal := s.UnclaimedByDeveloper()
 	// A local file that turned this worktree off outranks a repos entry; the
@@ -495,6 +499,9 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 			return false, nil // the regular path runs, and the claim after it says so
 		}
 		state := "enabled here only through global enable"
+		if rule.Source == settings.RuleFolder {
+			state = "enabled here only through a folder rule"
+		}
 		if off {
 			state = "disabled here"
 		}
