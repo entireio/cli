@@ -79,6 +79,7 @@ func TestUserScopeStepsAside_ClaudeCodePerEvent(t *testing.T) {
 	repo := t.TempDir()
 	testutil.InitRepo(t, repo)
 	t.Chdir(repo)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".claude"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".claude", "settings.json"), []byte(
 		`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}]}}`), 0o600))

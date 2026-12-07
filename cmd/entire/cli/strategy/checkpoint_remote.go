@@ -142,6 +142,11 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		if s.CheckpointRemoteWithheldForGlobalEnable() {
+			// The committed checkpoint_remote was set aside, not absent:
+			// keep checkpoints local rather than send them to the push remote.
+			ps.withheld = remote.ErrCheckpointRemoteUnclaimed
+		}
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true
