@@ -18,7 +18,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/telemetry"
 	"github.com/entireio/cli/cmd/entire/cli/versioncheck"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/procsignal"
@@ -39,6 +38,10 @@ const (
 // selfUpdatePluginName is the plugin that replaces the entire binary on
 // disk (`entire upgrade` → entire-upgrade).
 const selfUpdatePluginName = "upgrade"
+
+// investigatePluginName is the former built-in now shipped as the
+// entire-investigate plugin. Named because several plugin lists carry it.
+const investigatePluginName = "investigate"
 
 // onDemandInstallPluginNames are the missing plugins the dispatcher offers to
 // install rather than falling through to Cobra's unknown-command path. Kept
@@ -62,7 +65,7 @@ const selfUpdatePluginName = "upgrade"
 // into a failure that the fall-through would have reported more plainly.
 //
 //nolint:gochecknoglobals // package-level set; a slice because there is no const slice in Go.
-var onDemandInstallPluginNames = []string{"graph", "brain", "investigate", "rsl", "stream"}
+var onDemandInstallPluginNames = []string{"graph", "brain", investigatePluginName, "rsl", "stream"}
 
 // offersOnDemandInstall reports whether a missing plugin by this name should
 // be offered for installation.
@@ -174,7 +177,7 @@ func MaybeRunPlugin(ctx context.Context, rootCmd *cobra.Command, args []string) 
 	}
 	exitCode, killedBy = runPlugin(ctx, pluginName, binPath, pluginArgs)
 	if exitCode == 0 {
-		maybeTrackPluginInvocation(ctx, pluginName)
+		maybeTrackPluginInvocation(ctx, pluginName, binPath)
 		// Stderr, matching the built-in PersistentPostRun: the plugin's own
 		// stdout may be machine-readable and piped.
 		//
@@ -187,23 +190,6 @@ func MaybeRunPlugin(ctx context.Context, rootCmd *cobra.Command, args []string) 
 		postPluginUpdateCheck(ctx, os.Stderr, pluginName)
 	}
 	return true, exitCode, killedBy
-}
-
-// maybeTrackPluginInvocation fires telemetry only for plugins on the
-// official allowlist. Third-party plugin names are never sent — see
-// IsOfficialPlugin for the rationale.
-func maybeTrackPluginInvocation(ctx context.Context, pluginName string) {
-	if !IsOfficialPlugin(pluginName) {
-		return
-	}
-	s, err := LoadEntireSettings(ctx)
-	if err != nil {
-		return
-	}
-	if !s.IsTelemetryEnabled() {
-		return
-	}
-	telemetry.TrackPluginDetached(pluginName, s.Enabled, versioninfo.Version)
 }
 
 // resolvePlugin returns an empty binary path for a missing plugin named by
