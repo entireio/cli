@@ -219,31 +219,41 @@ func TestOrgRule_MatchesGlobalConfigRemote(t *testing.T) {
 	assert.Empty(t, s.NotRecordedReason())
 }
 
-// Shorthand remotes are rewritten the way git rewrites them: insteadOf for
-// every URL, pushInsteadOf for a remote's url.
+// Remote URLs are resolved by git itself: insteadOf for every URL,
+// pushInsteadOf only where git applies it (not to an explicit pushurl).
 func TestOrgRule_AppliesURLRewrites(t *testing.T) {
-	for name, cfg := range map[string][]string{
-		"insteadOf":     {"url.https://github.com/.insteadOf", "gh:"},
-		"pushInsteadOf": {"url.https://github.com/.pushInsteadOf", "gh:"},
-		// A subsection with a space once split the key at the space, so the
-		// remote URL below matched the misread prefix and slicing panicked.
-		"spaced base": {"url.x zz:.pushInsteadOf", "y"},
+	for name, tc := range map[string]struct {
+		config [][2]string
+		want   bool
+	}{
+		"insteadOf": {config: [][2]string{
+			{"url.https://github.com/.insteadOf", "gh:"},
+			{"remote.upstream.url", "gh:acme/widgets.git"},
+		}, want: true},
+		"pushInsteadOf": {config: [][2]string{
+			{"url.https://github.com/acme/.pushInsteadOf", "https://example.com/mirror/"},
+			{"remote.upstream.url", "https://example.com/mirror/widgets.git"},
+		}, want: true},
+		"explicit pushurl is not push-rewritten": {config: [][2]string{
+			{"url.https://github.com/acme/.pushInsteadOf", "https://github.com/me/"},
+			{"remote.upstream.url", "https://github.com/me/widgets.git"},
+			{"remote.upstream.pushurl", "https://github.com/me/widgets-push.git"},
+			{"remote.origin.pushurl", "https://github.com/me/widgets.git"},
+		}},
+		"remote with no url": {config: [][2]string{{"remote.bare.fetch", "+refs/heads/*:refs/remotes/bare/*"}}},
+		"spaced url subsection": {config: [][2]string{
+			{"url.x zz:.pushInsteadOf", "y"},
+			{"remote.upstream.url", "zz:.pushinsteadof y/acme/widgets.git"},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, root := newFolderRepo(t)
 			testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
-			testutil.RunGit(t, root, "config", cfg[0], cfg[1])
-			upstream := "gh:acme/widgets.git"
-			if name == "spaced base" {
-				upstream = "zz:.pushinsteadof y/acme/widgets.git"
+			for _, kv := range tc.config {
+				testutil.RunGit(t, root, "config", kv[0], kv[1])
 			}
-			testutil.RunGit(t, root, "config", "remote.upstream.url", upstream)
 			writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
-			if name == "spaced base" {
-				assert.False(t, loadAt(t, root).Enabled)
-				return
-			}
-			assert.True(t, loadAt(t, root).Enabled, "rewritten upstream is in the org")
+			assert.Equal(t, tc.want, loadAt(t, root).Enabled)
 		})
 	}
 }

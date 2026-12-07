@@ -553,6 +553,41 @@ func remoteURLsIfSet(ctx context.Context, dir string, env []string, remoteName s
 	return urls, true, nil
 }
 
+// RemoteURLsAllScopesInDir returns every fetch and push URL of every remote
+// git recognizes in dir, as `git remote -v` prints them: remotes from any
+// config scope (system, global and its includes, local, config.worktree),
+// with url.<base>.insteadOf and pushInsteadOf applied under git's own
+// precedence (an explicit pushurl is not push-rewritten). One subprocess. A
+// remote with no URL contributes nothing; a failed git call is an error.
+// env, when non-nil, replaces the child's environment, as for
+// GetRemoteURLsInDirIfSet.
+func RemoteURLsAllScopesInDir(ctx context.Context, dir string, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "remote", "-v")
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if env != nil {
+		cmd.Env = env
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list remotes: %w", err)
+	}
+	var urls []string
+	for _, line := range strings.Split(string(out), "\n") {
+		// line: "<name>\t<url> (fetch)" or "... (push)"
+		_, rest, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if !ok {
+			continue
+		}
+		url := strings.TrimSuffix(strings.TrimSuffix(rest, " (fetch)"), " (push)")
+		if url = strings.TrimSpace(url); url != "" && !slices.Contains(urls, url) {
+			urls = append(urls, url)
+		}
+	}
+	return urls, nil
+}
+
 // RemotesInConfigOrderInDir lists the remote names with a fetch URL in dir's
 // local config and its includes, in traversal order (approximates "first
 // remote added"; `git remote` output is alphabetical). Remotes configured with
@@ -562,108 +597,7 @@ func remoteURLsIfSet(ctx context.Context, dir string, env []string, remoteName s
 // cancelled context, a locked config) is an error. env, when non-nil, replaces
 // the child's environment, as for GetRemoteURLsInDirIfSet.
 func RemotesInConfigOrderInDir(ctx context.Context, dir string, env []string) ([]string, error) {
-	return remotesInConfig(ctx, dir, env, "--local", "--includes", "--get-regexp", `^remote\..*\.url$`)
-}
-
-// RemoteURLsInEffectiveConfigInDir returns the URLs of every remote across
-// every config scope git reads (system, global and its includes, local, and
-// the worktree's config.worktree), for rules that ask whether a repository
-// belongs somewhere. `git remote get-url` ignores remotes defined outside the
-// repository's own config, so the values are read from config and rewritten
-// the way git rewrites them: url.<base>.insteadOf for every value (via `git
-// ls-remote --get-url`, which does not touch the network), plus
-// url.<base>.pushInsteadOf for a remote.<name>.url, which git also pushes to.
-// The sync path keeps the local-only enumerator.
-func RemoteURLsInEffectiveConfigInDir(ctx context.Context, dir string, env []string) ([]string, error) {
-	lines, err := configRegexp(ctx, dir, env, `^remote\..*\.(url|pushurl)$`)
-	if err != nil {
-		return nil, fmt.Errorf("list configured remote URLs: %w", err)
-	}
-	pushRewrites, err := configRegexp(ctx, dir, env, `^url\..*\.pushinsteadof$`)
-	if err != nil {
-		return nil, fmt.Errorf("list pushInsteadOf rewrites: %w", err)
-	}
-	var urls []string
-	add := func(u string) {
-		if u != "" && !slices.Contains(urls, u) {
-			urls = append(urls, u)
-		}
-	}
-	for _, line := range lines {
-		key, raw, ok := strings.Cut(line, "\n")
-		raw = strings.TrimSpace(raw)
-		if !ok || raw == "" || strings.HasPrefix(raw, "-") {
-			continue
-		}
-		rewritten, err := lsRemoteGetURL(ctx, dir, env, raw)
-		if err != nil {
-			return nil, err
-		}
-		add(rewritten)
-		if strings.HasSuffix(key, ".url") {
-			add(applyLongestPrefixRewrite(raw, pushRewrites))
-		}
-	}
-	return urls, nil
-}
-
-// configRegexp runs `git config --includes --get-regexp pattern` and returns
-// its entries as "key\nvalue" (from -z output, so a subsection with spaces
-// cannot be split wrongly); no match is an empty answer, not an error.
-func configRegexp(ctx context.Context, dir string, env []string, pattern string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--includes", "--get-regexp", pattern)
-	cmd.Dir, cmd.Env = dir, env
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, nil
-		}
-		return nil, err //nolint:wrapcheck // callers name the command
-	}
-	var lines []string
-	for _, entry := range strings.Split(string(out), "\x00") {
-		if entry != "" {
-			lines = append(lines, entry)
-		}
-	}
-	return lines, nil
-}
-
-// lsRemoteGetURL applies url.<base>.insteadOf to raw as git does for fetch.
-func lsRemoteGetURL(ctx context.Context, dir string, env []string, raw string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--get-url", "--", raw)
-	cmd.Dir, cmd.Env = dir, env
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("resolve remote URL: %w", err)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// applyLongestPrefixRewrite applies the longest matching
-// "url.<base>.pushinsteadof\n<prefix>" entry to raw, or returns "" when none
-// matches (the fetch rewrite already covers that URL).
-func applyLongestPrefixRewrite(raw string, rewrites []string) string {
-	best, bestPrefix := "", ""
-	for _, line := range rewrites {
-		key, prefix, ok := strings.Cut(line, "\n")
-		if !ok || prefix == "" || !strings.HasPrefix(raw, prefix) || len(prefix) <= len(bestPrefix) {
-			continue
-		}
-		const head, tail = "url.", ".pushinsteadof"
-		lower := strings.ToLower(key)
-		if !strings.HasPrefix(lower, head) || !strings.HasSuffix(lower, tail) || len(key) <= len(head)+len(tail) {
-			continue
-		}
-		base := key[len(head) : len(key)-len(tail)]
-		best, bestPrefix = base+strings.TrimPrefix(raw, prefix), prefix
-	}
-	return best
-}
-
-func remotesInConfig(ctx context.Context, dir string, env []string, args ...string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"config"}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", "config", "--local", "--includes", "--get-regexp", `^remote\..*\.url$`)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -674,7 +608,7 @@ func remotesInConfig(ctx context.Context, dir string, env []string, args ...stri
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, nil // no matching keys: a real, cacheable answer
+			return nil, nil // no remote.*.url keys: a real, cacheable answer
 		}
 		return nil, fmt.Errorf("list configured remotes: %w", err)
 	}
