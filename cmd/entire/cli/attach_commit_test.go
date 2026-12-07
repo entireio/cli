@@ -1253,7 +1253,7 @@ func TestReachableFromAny_FailedWalkIsAnError(t *testing.T) {
 
 // Branch names a remote advertises become fetch refspecs, so only well-formed
 // branch refs are used: a ":" would name a local destination.
-func TestIsRemoteRefName(t *testing.T) {
+func TestIsRemoteBranchName(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]bool{
 		"refs/heads/main":                  true,
@@ -1266,18 +1266,8 @@ func TestIsRemoteRefName(t *testing.T) {
 		"refs/heads/..":                    false,
 		"+refs/heads/main:refs/heads/main": false,
 	} {
-		if got := isRemoteRefName(name, false); got != want {
-			t.Errorf("isRemoteRefName(%q, false) = %v, want %v", name, got, want)
-		}
-	}
-	for name, want := range map[string]bool{
-		"refs/tags/v1":             true,
-		"refs/tags/a:refs/heads/x": false,
-		"refs/heads/main":          true,
-		"refs/remotes/origin/main": false,
-	} {
-		if got := isRemoteRefName(name, true); got != want {
-			t.Errorf("isRemoteRefName(%q, true) = %v, want %v", name, got, want)
+		if got := isRemoteBranchName(name); got != want {
+			t.Errorf("isRemoteBranchName(%q) = %v, want %v", name, got, want)
 		}
 	}
 }
