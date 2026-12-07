@@ -322,7 +322,31 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	// IsSetUpAndEnabled reaches here, git exports GIT_DIR and GIT_WORK_TREE to
 	// its hooks, and those outrank cmd.Dir. An unscrubbed child would read the
 	// hook's repository and match another repository's `repos` entry.
-	return remoteKeys(ctx, worktreeRoot, gitrepo.EnvWithoutRepoOverrides(), "origin")
+	env := gitrepo.EnvWithoutRepoOverrides()
+	fetchURLs, fetchFound, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, env, "origin")
+	if err != nil {
+		return nil, false, fmt.Errorf("reading origin remote: %w", err)
+	}
+	pushURLs, pushFound, err := gitremote.GetRemotePushURLsInDirIfSet(ctx, worktreeRoot, env, "origin")
+	if err != nil {
+		return nil, false, fmt.Errorf("reading origin pushurl: %w", err)
+	}
+	if !fetchFound && !pushFound {
+		return nil, false, nil
+	}
+	// A URL that names no forge repository (a local mirror, a `no_push` guard)
+	// is skipped rather than fatal: the other URLs still identify this
+	// repository, and aborting would drop the developer's `repos` entry for it.
+	for _, origin := range append(fetchURLs, pushURLs...) {
+		normalized := NormalizeOrigin(origin)
+		if normalized != "" && !slices.Contains(keys, normalized) {
+			keys = append(keys, normalized)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, true, errors.New("origin remote cannot be normalized")
+	}
+	return keys, true, nil
 }
 
 // RemoteKeys returns the normalized keys of every fetch and push URL of every
@@ -344,34 +368,6 @@ func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
 		}
 	}
 	return keys, nil
-}
-
-// remoteKeys is OriginKeys for any remote name.
-func remoteKeys(ctx context.Context, worktreeRoot string, env []string, name string) (keys []string, present bool, err error) {
-	fetchURLs, fetchFound, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, env, name)
-	if err != nil {
-		return nil, false, fmt.Errorf("reading %s remote: %w", name, err)
-	}
-	pushURLs, pushFound, err := gitremote.GetRemotePushURLsInDirIfSet(ctx, worktreeRoot, env, name)
-	if err != nil {
-		return nil, false, fmt.Errorf("reading %s pushurl: %w", name, err)
-	}
-	if !fetchFound && !pushFound {
-		return nil, false, nil
-	}
-	// A URL that names no forge repository (a local mirror, a `no_push` guard)
-	// is skipped rather than fatal: the other URLs still identify this
-	// repository, and aborting would drop the developer's `repos` entry for it.
-	for _, url := range append(fetchURLs, pushURLs...) {
-		normalized := NormalizeOrigin(url)
-		if normalized != "" && !slices.Contains(keys, normalized) {
-			keys = append(keys, normalized)
-		}
-	}
-	if len(keys) == 0 {
-		return nil, true, fmt.Errorf("%s remote cannot be normalized", name)
-	}
-	return keys, true, nil
 }
 
 // ExpandTilde expands a `repos` path key to an absolute, slash-separated path.

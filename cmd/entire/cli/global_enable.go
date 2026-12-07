@@ -142,9 +142,18 @@ func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) error {
 			Validate(validateOrgList)).
 			WithHideFunc(func() bool { return !onlyOrgs }),
 	)
-	if err := form.RunWithContext(ctx); err != nil {
+	// Rendered where the user can see it, like every other prompt: with
+	// stdout redirected the form would otherwise draw nowhere and wait.
+	var skipped bool
+	if _, err := runPromptFormThen(ctx, cmd.ErrOrStderr(), form, nil, func(render io.Writer, formErr error) error {
+		if formErr == nil {
+			return nil
+		}
 		// Global enable is already on; a skipped choice keeps the rule.
-		return handleFormCancellation(cmd.ErrOrStderr(), "Recording choice", err)
+		skipped = true
+		return handleFormCancellation(render, "Recording choice", formErr)
+	}); err != nil || skipped {
+		return err
 	}
 	if !onlyOrgs {
 		return settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
