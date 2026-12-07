@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -627,6 +628,36 @@ func TestDisable_AlreadyOffByReposEntry(t *testing.T) {
 	}
 	assert.Contains(t, out, `already off here: turned off by "gh/acme/widgets"`)
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+}
+
+// A folder rule turning this clone off does not count as already off: it
+// leaves clones outside the folder recording, so `entire disable` writes the
+// repository's own entry, which turns off a clone outside the folder too.
+func TestDisable_FolderRuleOffWritesRepoEntry(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	content := fmt.Sprintf(`{"global_enable": true, "repos": {%q: {"enabled": false}}}`, folder)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	out, err := runRepoCmd(t, "disable")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "already off here")
+	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+
+	// Not t.TempDir: those share the folder the rule covers.
+	other, err := os.MkdirTemp("", "widgets-clone-") //nolint:usetesting // must sit outside the t.TempDir folder the rule covers
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	testutil.InitRepo(t, other)
+	testutil.RunGit(t, other, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Chdir(other)
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.False(t, s.Enabled, "a clone outside the folder")
 }
 
 // `entire disable --project` in a global-only repository writes the committed

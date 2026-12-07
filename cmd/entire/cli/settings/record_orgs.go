@@ -154,20 +154,6 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 	return "not in your organizations (" + DisplayKeys(o.recordOrgs) + "); run `entire enable` here to record it"
 }
 
-// lastEnabledKey is the key of the `repos` entry or folder rule that decides
-// `enabled` for these matches when it turns the repository off, else "".
-func lastEnabledKey(matches []repoMatch) string {
-	for i := len(matches) - 1; i >= 0; i-- {
-		if enabled := matches[i].prefs.Enabled; enabled != nil {
-			if *enabled {
-				return ""
-			}
-			return matches[i].key
-		}
-	}
-	return ""
-}
-
 // NotRecordedReason is why the developer's own user settings leave this
 // repository unrecorded, or "": the org rule, or the `repos` entry or folder
 // rule that sets enabled:false.
