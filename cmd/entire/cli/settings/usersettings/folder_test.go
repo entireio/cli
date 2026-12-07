@@ -51,6 +51,16 @@ func TestFolderCovers(t *testing.T) {
 	assert.True(t, ok, "symlinked folder key")
 	_, ok = FolderCovers("~/a/", filepath.Join(link, "repo"))
 	assert.True(t, ok, "symlinked repository root")
+
+	// Specificity is measured on resolved paths: a long alias of an outer
+	// folder does not outrank a closer real folder.
+	longAlias := filepath.Join(t.TempDir(), "a-very-long-alias-name-for-the-home-folder-that-is-long")
+	require.NoError(t, os.Symlink(home, longAlias))
+	ClearCommonDirCache()
+	aliased, ok := FolderCovers(longAlias+"/", repo)
+	require.True(t, ok)
+	closer, _ := FolderCovers("~/a/", repo)
+	assert.Greater(t, closer, aliased, "the closer real folder wins over a long alias of an outer one")
 }
 
 func TestFolderCovers_CaseFolding(t *testing.T) {
