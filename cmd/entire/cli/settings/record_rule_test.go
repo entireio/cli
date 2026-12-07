@@ -219,6 +219,24 @@ func TestOrgRule_MatchesGlobalConfigRemote(t *testing.T) {
 	assert.Empty(t, s.NotRecordedReason())
 }
 
+// Shorthand remotes are rewritten the way git rewrites them: insteadOf for
+// every URL, pushInsteadOf for a remote's url.
+func TestOrgRule_AppliesURLRewrites(t *testing.T) {
+	for name, cfg := range map[string][]string{
+		"insteadOf":     {"url.https://github.com/.insteadOf", "gh:"},
+		"pushInsteadOf": {"url.https://github.com/.pushInsteadOf", "gh:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, root := newFolderRepo(t)
+			testutil.RunGit(t, root, "remote", "set-url", "origin", "https://github.com/me/widgets.git")
+			testutil.RunGit(t, root, "config", cfg[0], cfg[1])
+			testutil.RunGit(t, root, "config", "remote.upstream.url", "gh:acme/widgets.git")
+			writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/acme"]}`)
+			assert.True(t, loadAt(t, root).Enabled, "rewritten upstream is in the org")
+		})
+	}
+}
+
 // A trailing-slash key naming a sibling worktree of this clone is a path
 // key, as it was before folder rules: it applies here, ranked as a path.
 func TestFolderKeyNamingSiblingWorktree_IsAPathKey(t *testing.T) {
