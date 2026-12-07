@@ -1915,12 +1915,13 @@ type mockContextInjectorAgent struct {
 	mockLifecycleAgent
 
 	injected *[]string
+	entries  *[][]agent.ContextEntry
 }
 
 var _ agent.ContextInjector = (*mockContextInjectorAgent)(nil)
 
 func newMockContextInjectorAgent() *mockContextInjectorAgent {
-	return &mockContextInjectorAgent{mockLifecycleAgent: *newMockAgent(), injected: &[]string{}}
+	return &mockContextInjectorAgent{mockLifecycleAgent: *newMockAgent(), injected: &[]string{}, entries: &[][]agent.ContextEntry{}}
 }
 
 func (m *mockContextInjectorAgent) InjectionEvent() agent.EventType { return agent.TurnStart }
@@ -1929,6 +1930,7 @@ func (m *mockContextInjectorAgent) InjectionEvent() agent.EventType { return age
 // writes no payload to the test's stdout.
 func (m *mockContextInjectorAgent) RenderContextInjection(inj agent.ContextInjection) ([]byte, error) {
 	*m.injected = append(*m.injected, inj.Text)
+	*m.entries = append(*m.entries, inj.Entries)
 	return nil, nil
 }
 
@@ -5086,4 +5088,57 @@ func TestSubagentTokenUsage_EmptyTranscriptIsUnknown(t *testing.T) {
 	ag, err := agent.Get(agent.AgentNameClaudeCode)
 	require.NoError(t, err)
 	assert.Nil(t, subagentTokenUsage(context.Background(), ag, &agent.Event{SessionID: "s", ToolUseID: "t"}, path))
+}
+
+// A turn that says it cannot take context gets none and spends none: the base
+// text goes out on the next turn that can take it.
+func TestHandleLifecycleTurnStart_NoContextInjectionKeepsContext(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-no-context-injection"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), true))
+	ag := newMockContextInjectorAgent()
+
+	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: "from an event", Timestamp: time.Now(), NoContextInjection: true}
+	require.NoError(t, handleLifecycleTurnStart(context.Background(), ag, event))
+	state, err := strategy.LoadSessionState(context.Background(), sessionID)
+	require.NoError(t, err)
+	require.False(t, state.ContextInjectionBaseDone)
+	require.False(t, state.ContextInjectionDecided)
+	require.Empty(t, *ag.injected)
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 1)
+	require.Contains(t, (*ag.injected)[0], "entire agent-help")
+}
+
+// The injection also comes in keyed pieces, the same text as Text: the base
+// text (with trails when decided together) under one key, a trails paragraph
+// decided later under its own, and the intent request under its own.
+func TestHandleLifecycleTurnStart_ContextInjectionEntries(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-context-injection-entries"
+	setupContextInjectionRepo(t, sessionID, true)
+	writeSessionIntentSetting(t, true)
+	ag := newMockContextInjectorAgent()
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), true))
+	runContextInjectionTurn(t, ag, sessionID)
+	runContextInjectionTurn(t, ag, sessionID)
+
+	keys := make([]string, len(*ag.entries))
+	for i, entries := range *ag.entries {
+		var k []string
+		for _, e := range entries {
+			k = append(k, e.Key)
+		}
+		keys[i] = strings.Join(k, "+")
+		require.Equal(t, (*ag.injected)[i], joinContextEntries(entries, " "), "entries hold the same text")
+	}
+	require.Equal(t, []string{
+		contextEntryBase + "+" + contextEntryIntent,
+		contextEntryTrails + "+" + contextEntryIntent,
+		contextEntryIntent,
+	}, keys)
 }

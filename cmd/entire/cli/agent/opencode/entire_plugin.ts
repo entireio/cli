@@ -28,17 +28,24 @@ function hookCmd(hookName: string): string[] {
   return ["sh", "-c", `if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks opencode ${hookName}`]
 }
 
+type InjectedContext = { text: string; entries: { key: string; text: string }[] }
+
 // parseInjectedContext scans a hook's stdout for Entire's injection envelope
-// ({"inject_context":"..."}) and returns the text to inject, or null.
-function parseInjectedContext(stdout: string): string | null {
+// ({"inject_context":"...","inject_entries":[{"key":"...","text":"..."}]})
+// and returns the context to inject, or null. entries holds the same content
+// as text in named pieces.
+function parseInjectedContext(stdout: string): InjectedContext | null {
   if (!stdout) return null
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim()
     if (!trimmed.startsWith("{")) continue
     try {
-      const parsed = JSON.parse(trimmed) as { inject_context?: unknown }
+      const parsed = JSON.parse(trimmed) as { inject_context?: unknown; inject_entries?: unknown }
       if (typeof parsed.inject_context === "string" && parsed.inject_context.length > 0) {
-        return parsed.inject_context
+        const entries = Array.isArray(parsed.inject_entries)
+          ? parsed.inject_entries.filter((e: any) => typeof e?.key === "string" && typeof e?.text === "string" && e.text)
+          : []
+        return { text: parsed.inject_context, entries: entries.length ? entries : [{ key: "entire", text: parsed.inject_context }] }
       }
     } catch {
       // not our envelope — ignore
@@ -65,9 +72,9 @@ function shadowedByLegacyCopy(): boolean {
   }
 }
 
-// entireContextMetadata marks the context Entire adds at turn start, so
-// Entire's own readers can tell it from other synthetic text, such as an
-// attachment's contents, which stays part of the prompt.
+// entireContextMetadata marks the context Entire adds to a user message on
+// OpenCode 1, so Entire's own readers can tell it from other synthetic text,
+// such as an attachment's contents, which stays part of the prompt.
 const entireContextMetadata = { entire: "context" }
 
 // OpenCode 1 plugin.
@@ -187,7 +194,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
   // fireTurnStart fires turn-start synchronously (state must be ready before
   // mid-turn commits) and returns the model context Entire emitted on stdout
   // for this turn, or null.
-  function fireTurnStart(payload: Record<string, unknown>): string | null {
+  function fireTurnStart(payload: Record<string, unknown>): InjectedContext | null {
     try {
       const json = JSON.stringify(payload)
       const [cmd, ...args] = hookCmd("turn-start")
@@ -223,23 +230,25 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
     return "prt_" + hex + rand
   }
 
-  // isChildSession reports whether a session the plugin has not seen yet is a
-  // subagent's: its chat.message can run before session.created reaches the
-  // event handler.
-  async function isChildSession(sessionID: string): Promise<boolean> {
-    if (childSessions.has(sessionID)) return true
-    if (sessionID === currentSessionID) return false
+  // classifySession reports whether a session is top-level or a subagent's
+  // ("child"): its chat.message can run before session.created reaches the
+  // event handler. "unknown" when the lookup fails; the caller then leaves
+  // the turn to the event path, which knows children from session.created.
+  async function classifySession(sessionID: string): Promise<"top" | "child" | "unknown"> {
+    if (childSessions.has(sessionID)) return "child"
+    if (sessionID === currentSessionID) return "top"
     try {
       const res: any = await (client as any)?.session?.get?.({ path: { id: sessionID } })
-      const parentID = res?.data?.parentID
-      if (typeof parentID === "string" && parentID) {
-        trackChild(sessionID, parentID)
-        return true
+      const info = res?.data
+      if (!info) return "unknown"
+      if (typeof info.parentID === "string" && info.parentID) {
+        trackChild(sessionID, info.parentID)
+        return "child"
       }
+      return "top"
     } catch {
-      // Unknown: treat as top-level, as the event path does.
+      return "unknown"
     }
-    return false
   }
 
   // trackChild records a child and the top-level session it descends from.
@@ -396,13 +405,14 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
     // OpenCode stores the message, and add the context Entire emits for the
     // turn to the message as a synthetic text part. OpenCode saves the parts
     // this hook leaves in output.parts, so the context stays in the session's
-    // history and every later model call, including after a restart, sees it,
-    // as with Claude Code's additionalContext.
+    // history and every later model call sees it, including after a restart,
+    // until OpenCode compacts the session.
     "chat.message": async (input: any, output: any) => {
       try {
-        const sessionID: string | undefined = input?.sessionID
+        // OpenCode before 1.0.50 passes an empty input.
+        const sessionID: string | undefined = input?.sessionID ?? output?.message?.sessionID
         const messageID: string | undefined = output?.message?.id
-        if (!sessionID || !messageID || await isChildSession(sessionID)) return
+        if (!sessionID || !messageID || (await classifySession(sessionID)) !== "top") return
         if (resetSessionTracking(sessionID)) callHookSync("session-start", { session_id: sessionID })
         if (seenUserMessages.has(messageID)) return
         seenUserMessages.add(messageID)
@@ -417,7 +427,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
           model: input?.model?.modelID ?? currentModel ?? "",
         })
         if (injected && Array.isArray(output?.parts)) {
-          output.parts.push({ id: newPartID(), sessionID, messageID, type: "text", text: injected, synthetic: true, metadata: entireContextMetadata })
+          output.parts.push({ id: newPartID(), sessionID, messageID, type: "text", text: injected.text, synthetic: true, metadata: entireContextMetadata })
         }
       } catch {
         // Silently ignore — plugin failures must not crash OpenCode
@@ -559,10 +569,13 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
               seenUserMessages.add(msg.id)
               const sessionID = msg.sessionID ?? currentSessionID
               if (sessionID) {
+                // The message is already saved, so there is nowhere to put
+                // Entire's context: Entire keeps it for a later turn.
                 fireTurnStart({
                   session_id: sessionID,
                   prompt: "",
                   model: currentModel ?? "",
+                  no_context: true,
                 })
               }
             }
@@ -586,6 +599,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
                   session_id: sessionID,
                   prompt: part.synthetic === true ? "" : (part.text ?? ""),
                   model: currentModel ?? "",
+                  no_context: true,
                 })
               }
             }
@@ -872,19 +886,36 @@ async function entireSetup(ctx: any) {
     return "top"
   }
 
-  async function startTurn(sessionID: string, prompt: string) {
+  // Entire's context is stored as the session's instruction entries, one per
+  // key: OpenCode adds them to the instructions of every model request, keeps
+  // them through undo, compaction and restarts, copies them to forks, and
+  // setting a key again with the same text changes nothing. Where plugins do
+  // not get that API (OpenCode 2.1), the context is stored as one synthetic
+  // message, which the model also sees on every later call but which an undo
+  // can remove.
+  const entries = ctx.session?.instructions?.entry
+  const canPut = typeof entries?.put === "function"
+  const canSynthesize = typeof ctx.session?.synthetic === "function"
+
+  // startTurn starts a turn; delivery is the prompt's, so a synthetic message
+  // reaches the model with the prompt rather than ahead of a queued one.
+  async function startTurn(sessionID: string, prompt: string, delivery?: string) {
     activeTurns.add(sessionID)
     await settled(sessionID)
     if (!startedSessions.has(sessionID)) {
       startedSessions.add(sessionID)
       await runHook("session-start", { session_id: sessionID })
     }
-    const out = await runHook("turn-start", { session_id: sessionID, prompt, model: models.get(sessionID) ?? "" })
-    const injected = parseInjectedContext(out)
-    // A synthetic message is stored in the session's history, so the model
-    // sees the context on every later call and after a restart. resume: false
-    // leaves running the turn to OpenCode.
-    if (injected) await ctx.session.synthetic({ sessionID, text: injected, resume: false, metadata: entireContextMetadata })
+    const payload: Record<string, unknown> = { session_id: sessionID, prompt, model: models.get(sessionID) ?? "" }
+    if (!canPut && !canSynthesize) payload.no_context = true
+    const injected = parseInjectedContext(await runHook("turn-start", payload))
+    if (!injected) return
+    if (canPut) {
+      for (const entry of injected.entries) await entries.put({ sessionID, key: entry.key, value: entry.text })
+    } else if (canSynthesize) {
+      // resume: false leaves running the turn to OpenCode.
+      await ctx.session.synthetic({ sessionID, text: injected.text, resume: false, ...(delivery ? { delivery } : {}) })
+    }
   }
 
   function endTurn(sessionID: string) {
@@ -1016,7 +1047,7 @@ async function entireSetup(ctx: any) {
       const queued = eventQueues.get(sessionID)
       if (queued) await within(queued, v2CleanupWaitMs)
       if (activeTurns.has(sessionID)) return
-      await startTurn(sessionID, typeof e?.prompt?.text === "string" ? e.prompt.text : "")
+      await startTurn(sessionID, typeof e?.prompt?.text === "string" ? e.prompt.text : "", typeof e?.delivery === "string" ? e.delivery : undefined)
     } catch {
       // Silently ignore — plugin failures must not crash OpenCode
     }

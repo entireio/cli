@@ -164,3 +164,26 @@ func TestCompact_OpenCodeV2Export(t *testing.T) {
 		t.Fatalf("Convert of the 2.x export:\n%s\nwant (normalized):\n%s", got, want)
 	}
 }
+
+// The context Entire's plugin adds to a user message is not the user's: it is
+// left out, while other synthetic text, such as an attachment's contents, stays.
+func TestCompact_OpenCodeDropsEntireContext(t *testing.T) {
+	t.Parallel()
+
+	input := []byte(`{"info":{"id":"ses-1"},"messages":[
+		{"info":{"id":"msg-u1","role":"user","time":{"created":1700000001000}},
+		 "parts":[{"id":"p1","type":"text","text":"fix the bug"},
+		          {"id":"p2","type":"text","text":"Called the Read tool","synthetic":true},
+		          {"id":"p3","type":"text","text":"Entire is enabled","synthetic":true,"metadata":{"entire":"context"}}]}
+	]}`)
+
+	expected := []string{
+		`{"v":1,"agent":"opencode","cli_version":"0.5.1","type":"user","ts":"2023-11-14T22:13:21Z","content":[{"id":"p1","text":"fix the bug"},{"id":"p2","text":"Called the Read tool"}]}`,
+	}
+
+	result, err := Convert(input, agentOpts("opencode"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertJSONLines(t, result, expected)
+}

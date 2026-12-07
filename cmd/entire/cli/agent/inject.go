@@ -11,12 +11,23 @@ import (
 // nothing to inject.
 type ContextInjection struct {
 	Text string
+	// Entries holds the same content as Text in named pieces, for agents that
+	// store context under keys and replace a key's value when it is set again
+	// (OpenCode 2's session instructions). Agents that store Text as is can
+	// ignore it.
+	Entries []ContextEntry
+}
+
+// ContextEntry is one named piece of a ContextInjection.
+type ContextEntry struct {
+	Key  string `json:"key"`
+	Text string `json:"text"`
 }
 
 // ContextInjector is implemented by agents that can place additional context
 // into the *model* at a specific lifecycle event — for example Pi's
-// before_agent_start (TurnStart) message injection or OpenCode's
-// experimental.chat.system.transform.
+// before_agent_start (TurnStart) message injection or OpenCode's stored
+// session context.
 //
 // This is deliberately distinct from HookResponseWriter: a hook response shows
 // a banner to the *user*, whereas a ContextInjection reaches the *model*. An

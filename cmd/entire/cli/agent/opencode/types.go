@@ -13,6 +13,9 @@ type turnStartRaw struct {
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt"`
 	Model     string `json:"model"`
+	// NoContext is set when the plugin starts the turn from an event, after
+	// OpenCode 1 saved the message, so it has nowhere to put Entire's context.
+	NoContext bool `json:"no_context"`
 }
 
 // turnEndRaw matches the JSON payload for turn-end (session idle).

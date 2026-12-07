@@ -671,7 +671,7 @@ func normalizeToolUsePaths(files []string, eventCWD, repoRoot string) []string {
 // The base text goes out in every session; the trails paragraph only where
 // trails are enabled for the repo. Either part can be omitted: trails
 // enablement may be decided on a later turn than the base injection (see
-// contextInjectionPointerText), and then only the trails paragraph is sent.
+// contextInjectionPointer), and then only the trails paragraph is sent.
 //
 // Deliberately NOT here: per-task command recommendations. An earlier revision
 // urged `entire why <file>:<line>` and `entire checkpoint search` "before large
@@ -721,16 +721,41 @@ const sessionIntentInjection = "Entire session intent: keep one line saying what
 	"Follow-ups, fixes, tests, reviews and commits need no new intent. " +
 	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 characters, no secrets, and do not mention it in your reply."
 
-// contextInjectionText joins the parts of one turn's injection.
-func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
-	text := entireContextInjection(scope, base, trails)
-	if !intent {
-		return text
+// Keys of the pieces of Entire's injected context. An agent that stores
+// context under keys (OpenCode 2's session instructions) replaces a key's
+// value, so a piece that goes out once keeps its own key: the trails
+// paragraph sent on a later turn must not replace the base text.
+const (
+	contextEntryBase   = "entire"
+	contextEntryTrails = "entire-trails"
+	contextEntryIntent = "entire-session-intent"
+	contextEntryAnchor = "entire-turn-anchor"
+)
+
+// contextInjectionEntries returns the pieces of contextInjectionText, each
+// under its key, in order.
+func contextInjectionEntries(scope trailEnablementScope, base, trails, intent bool) []agent.ContextEntry {
+	var entries []agent.ContextEntry
+	if text := entireContextInjection(scope, base, trails); text != "" {
+		key := contextEntryBase
+		if !base {
+			key = contextEntryTrails
+		}
+		entries = append(entries, agent.ContextEntry{Key: key, Text: text})
 	}
-	if text == "" {
-		return sessionIntentInjection
+	if intent {
+		entries = append(entries, agent.ContextEntry{Key: contextEntryIntent, Text: sessionIntentInjection})
 	}
-	return text + " " + sessionIntentInjection
+	return entries
+}
+
+// joinContextEntries joins the entries' text with sep.
+func joinContextEntries(entries []agent.ContextEntry, sep string) string {
+	texts := make([]string, len(entries))
+	for i, e := range entries {
+		texts[i] = e.Text
+	}
+	return strings.Join(texts, sep)
 }
 
 // contextInjectionEnabledLine opens the base text and names the auto-detected
@@ -763,24 +788,26 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 //     turn ID.
 //   - Entire's pointer text goes out once per normal session, and with
 //     session_intent on the session intent request joins every turn of a
-//     normal session (see contextInjectionPointerText).
+//     normal session (see contextInjectionPointer).
 //
 // Best-effort: an injection failure never fails the hook.
 func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event, turn strategy.StartedTurn) {
 	injector, ok := agent.AsContextInjector(ag)
-	if !ok || injector.InjectionEvent() != event.Type || event.SessionID == "" {
+	if !ok || injector.InjectionEvent() != event.Type || event.SessionID == "" || event.NoContextInjection {
 		return
 	}
 	logCtx := injectionLogCtx(ctx, ag)
 
-	text := joinContextInjection(
-		turnAnchorText(logCtx, ag, event.SessionID, turn),
-		contextInjectionPointerText(ctx, ag, event.SessionID),
-	)
+	anchor := turnAnchorText(logCtx, ag, event.SessionID, turn)
+	entries := contextInjectionPointer(ctx, ag, event.SessionID)
+	text := joinContextInjection(anchor, joinContextEntries(entries, " "))
 	if text == "" {
 		return
 	}
-	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: text})
+	if anchor != "" {
+		entries = append([]agent.ContextEntry{{Key: contextEntryAnchor, Text: anchor}}, entries...)
+	}
+	payload, err := injector.RenderContextInjection(agent.ContextInjection{Text: text, Entries: entries})
 	if err != nil {
 		logging.Warn(logCtx, "failed to render context injection",
 			slog.String("error", err.Error()))
@@ -841,15 +868,15 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 	return anchor
 }
 
-// contextInjectionPointerText returns Entire's pointer text to inject on this
-// turn, or "" when none is due. The base text goes out on the first normal turn
+// contextInjectionPointer returns the pieces of Entire's pointer text to
+// inject on this turn, or none when none is due. The base text goes out on the first normal turn
 // of every session; the trails paragraph joins it once the clone-local cache
 // says trails are enabled for the repo, which may be a later turn (the
 // SessionStart refresh is detached). With session_intent on, the session intent
 // request joins every turn of a normal session. Review/investigate sessions get
 // none. The decision is persisted before the text is returned, so a failed save
 // leaves a later turn free to retry rather than injecting twice.
-func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
+func contextInjectionPointer(ctx context.Context, ag agent.Agent, sessionID string) []agent.ContextEntry {
 	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
 	// decides trails. Unknown cache leaves the trails decision retryable.
@@ -857,7 +884,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	if scopeErr != nil {
 		logging.Warn(logCtx, "failed to load trails scope hint",
 			slog.String("error", scopeErr.Error()))
-		return ""
+		return nil
 	}
 	var injectBase, injectTrails, normalSession bool
 	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
@@ -893,9 +920,9 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	// leaves both flags false; a failed save leaves a later turn free to retry.
 	// The intent request needs no state, only a normal session.
 	if mutErr != nil {
-		return ""
+		return nil
 	}
-	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
+	return contextInjectionEntries(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the

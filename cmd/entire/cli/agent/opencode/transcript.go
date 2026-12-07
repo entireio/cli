@@ -183,34 +183,23 @@ func extractFilePaths(state *ToolState) []string {
 	return nil
 }
 
-// ExtractTextFromParts extracts text content from message parts.
+// ExtractTextFromParts extracts text content from message parts, without the
+// context Entire's plugin added to a user message at turn start. Other
+// synthetic text, such as an attachment's contents, stays.
 func ExtractTextFromParts(parts []Part) string {
 	var texts []string
 	for _, part := range parts {
-		if part.Type == partTypeText && part.Text != "" {
+		if part.Type == partTypeText && part.Text != "" && !isEntireContext(part) {
 			texts = append(texts, part.Text)
 		}
 	}
 	return strings.Join(texts, "\n")
 }
 
-// ExtractPromptText returns a user message's text without the context Entire
-// added to it at turn start (IsEntireContext). Other synthetic text, such as
-// an attachment's contents, stays.
-func ExtractPromptText(parts []Part) string {
-	var texts []string
-	for _, part := range parts {
-		if part.Type == partTypeText && part.Text != "" && !IsEntireContext(part) {
-			texts = append(texts, part.Text)
-		}
-	}
-	return strings.Join(texts, "\n")
-}
-
-// IsEntireContext reports whether part is the context Entire's plugin added
-// to a user message at turn start: synthetic text tagged with metadata
+// isEntireContext reports whether part is the context Entire's plugin added
+// to a user message on OpenCode 1: synthetic text tagged with metadata
 // {"entire": "context"}.
-func IsEntireContext(part Part) bool {
+func isEntireContext(part Part) bool {
 	return part.Synthetic && part.Metadata["entire"] == "context"
 }
 
@@ -288,7 +277,7 @@ func ExtractAllUserPrompts(data []byte) ([]string, error) {
 		if msg.Info.Role != roleUser || OnlySyntheticText(msg.Parts) {
 			continue
 		}
-		content := ExtractPromptText(msg.Parts)
+		content := ExtractTextFromParts(msg.Parts)
 		if content == "" {
 			continue
 		}

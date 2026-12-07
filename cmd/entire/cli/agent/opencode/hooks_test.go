@@ -173,20 +173,10 @@ func TestInstallHooks_AppliesContextInjection(t *testing.T) {
 	}
 
 	content := string(data)
-	// The plugin reads the injection envelope from the turn-start hook's stdout
-	// and stores it in the session's history, once: on OpenCode 1 as a tagged
-	// synthetic part of the user's message, on OpenCode 2 as a synthetic message.
-	// It never re-adds context to each call's system prompt.
-	for _, want := range []string{
-		`inject_context`,
-		`"chat.message": async (input: any, output: any) => {`,
-		`output.parts.push({ id: newPartID(), sessionID, messageID, type: "text", text: injected, synthetic: true, metadata: entireContextMetadata })`,
-		`await ctx.session.synthetic({ sessionID, text: injected, resume: false, metadata: entireContextMetadata })`,
-		`const entireContextMetadata = { entire: "context" }`,
-	} {
-		if !strings.Contains(content, want) {
-			t.Errorf("plugin missing %q", want)
-		}
+	// The plugin stores Entire's context in the session (plugin_context_test.go
+	// covers how). It never re-adds it to each call's system prompt.
+	if !strings.Contains(content, `inject_context`) {
+		t.Error("plugin should read the inject_context envelope")
 	}
 	for _, gone := range []string{"experimental.chat.system.transform", "pendingInjection", "e.system.push"} {
 		if strings.Contains(content, gone) {
@@ -459,10 +449,6 @@ func TestInstallHooks_ChildSessionsNeverFireLifecycleHooks(t *testing.T) {
 	// A background child's idle is a child event too.
 	if finishIdx := strings.Index(content, "finishBackgroundTask(props.sessionID)"); finishIdx == -1 || finishIdx >= guardIdx {
 		t.Fatalf("background completion must be checked before the child guard: finish=%d guard=%d", finishIdx, guardIdx)
-	}
-	// A child's prompt never starts a turn or receives Entire's context.
-	if !strings.Contains(content, "if (!sessionID || !messageID || await isChildSession(sessionID)) return") {
-		t.Fatal("chat.message must skip child sessions")
 	}
 }
 

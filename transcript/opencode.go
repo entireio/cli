@@ -147,12 +147,12 @@ func openCodeRecord(key string, msg openCodeMessage) (Record, bool) {
 	return r, true
 }
 
-// openCodeUserBlocks is a user message's text blocks, IDE context tags
-// stripped; nil when it has none.
+// openCodeUserBlocks is a user message's text blocks, IDE context tags and
+// Entire's own context stripped; nil when it has none.
 func openCodeUserBlocks(msg openCodeMessage) []json.RawMessage {
 	var blocks []json.RawMessage
 	for _, part := range msg.Parts {
-		if unquote(part["type"]) != ContentTypeText {
+		if unquote(part["type"]) != ContentTypeText || isOpenCodeEntireContext(part) {
 			continue
 		}
 		text := StripIDEContextTags(unquote(part[ContentTypeText]))
@@ -170,6 +170,20 @@ func openCodeUserBlocks(msg openCodeMessage) []json.RawMessage {
 		blocks = append(blocks, b)
 	}
 	return blocks
+}
+
+// isOpenCodeEntireContext reports whether part is the context Entire's plugin
+// adds to a user message on OpenCode 1: synthetic text tagged
+// {"entire":"context"}. It is not the user's.
+func isOpenCodeEntireContext(part map[string]json.RawMessage) bool {
+	var synthetic bool
+	var meta struct {
+		Entire string `json:"entire"`
+	}
+	if json.Unmarshal(part["synthetic"], &synthetic) != nil || !synthetic {
+		return false
+	}
+	return json.Unmarshal(part["metadata"], &meta) == nil && meta.Entire == "context"
 }
 
 // openCodeAssistantBlocks is an assistant message's text and tool_use

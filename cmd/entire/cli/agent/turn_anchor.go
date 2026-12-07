@@ -12,8 +12,9 @@ import (
 // resume, fork and compaction. Only these agents get the per-turn anchor
 // (FormatTurnAnchor): the anchor exists to be found again in the stored
 // session log, so injecting it where the text is not kept would spend model
-// context for nothing. (OpenCode stores its injection, but OpenCode 1 drops it
-// at compaction and keeps it inside the user's message, not as its own entry.)
+// context for nothing. (OpenCode 1 keeps its injection inside the user's message
+// and drops it at compaction; OpenCode 2 keeps it in the session's
+// instructions, outside the transcript.)
 type TurnAnchorInjector interface {
 	ContextInjector
 

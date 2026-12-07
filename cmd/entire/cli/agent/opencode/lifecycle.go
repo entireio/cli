@@ -35,20 +35,23 @@ var (
 )
 
 // InjectionEvent reports that OpenCode injects model context at TurnStart. The
-// embedded plugin reads the turn-start hook's stdout and stores the text in the
-// session's history: on OpenCode 1 as a synthetic part of the user's message
-// (chat.message), on OpenCode 2 as a synthetic message (session.synthetic).
+// embedded plugin reads the turn-start hook's stdout and stores the context in
+// the session: on OpenCode 1 as a synthetic part of the user's message
+// (chat.message), on OpenCode 2 as session instruction entries, one per key,
+// which survive undo and compaction.
 func (a *OpenCodeAgent) InjectionEvent() agent.EventType { return agent.TurnStart }
 
-// RenderContextInjection emits a {"inject_context":"..."} envelope on stdout for
-// the plugin to apply. Returns (nil, nil) for empty text.
+// RenderContextInjection emits a {"inject_context":"...","inject_entries":[...]}
+// envelope on stdout for the plugin to apply: OpenCode 1 stores the text,
+// OpenCode 2 the entries. Returns (nil, nil) for empty text.
 func (a *OpenCodeAgent) RenderContextInjection(inj agent.ContextInjection) ([]byte, error) {
 	if strings.TrimSpace(inj.Text) == "" {
 		return nil, nil
 	}
 	b, err := json.Marshal(struct {
-		InjectContext string `json:"inject_context"`
-	}{InjectContext: inj.Text})
+		InjectContext string               `json:"inject_context"`
+		InjectEntries []agent.ContextEntry `json:"inject_entries,omitempty"`
+	}{InjectContext: inj.Text, InjectEntries: inj.Entries})
 	if err != nil {
 		return nil, fmt.Errorf("marshal opencode context injection: %w", err)
 	}
@@ -109,6 +112,8 @@ func (a *OpenCodeAgent) ParseHookEvent(ctx context.Context, hookName string, std
 			Prompt:     raw.Prompt,
 			Model:      raw.Model,
 			Timestamp:  time.Now(),
+
+			NoContextInjection: raw.NoContext,
 		}, nil
 
 	case HookNameTurnEnd:
