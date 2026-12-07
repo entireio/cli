@@ -1443,24 +1443,15 @@ func (s *GitStore) Read(ctx context.Context, checkpointID id.CheckpointID) (*Che
 // readSummaryFromCheckpointTree reads the root CheckpointSummary from a checkpoint
 // tree (the tree holding metadata.json plus the numbered session dirs). It is
 // shared by the git-branch store (which descends to <shard>/<id>) and the
-// git-refs store (whose ref tree is the checkpoint tree directly). It returns
-// (nil, nil) when metadata.json is absent so callers normalize a missing
-// checkpoint to ErrCheckpointNotFound via the contract.
+// git-refs store (whose ref tree is the checkpoint tree directly).
+//
+// It returns (nil, nil) only when metadata.json is absent from the tree, so
+// callers normalize a missing checkpoint to ErrCheckpointNotFound via the
+// contract. A metadata.json that is listed but cannot be read (its blob could
+// not be fetched) is an error: the checkpoint exists, and reporting it absent
+// sends the user after the wrong cause, while a session lookup would fall back
+// to position and, on gapped session folders, read the wrong session.
 func readSummaryFromCheckpointTree(checkpointTree *FetchingTree) (*CheckpointSummary, error) {
-	// Read root metadata.json as CheckpointSummary (auto-fetches blob if needed)
-	metadataFile, err := checkpointTree.File(paths.MetadataFileName)
-	if err != nil {
-		return nil, nil //nolint:nilnil,nilerr // metadata.json not found
-	}
-	return parseSummaryFile(metadataFile)
-}
-
-// readSummaryForSessionLookup returns (nil, nil) only when metadata.json is
-// absent from the tree. Unlike readSummaryFromCheckpointTree, a metadata.json
-// that exists but cannot be read (a failed blob fetch) is an error: the session
-// lookup would otherwise fall back to position and, on a checkpoint with gapped
-// session folders, silently read the wrong session.
-func readSummaryForSessionLookup(checkpointTree *FetchingTree) (*CheckpointSummary, error) {
 	if _, err := checkpointTree.inner.FindEntry(paths.MetadataFileName); err != nil {
 		if errors.Is(err, object.ErrEntryNotFound) {
 			return nil, nil //nolint:nilnil // metadata.json absent
@@ -1506,7 +1497,7 @@ func (s *GitStore) getSessionTree(ctx context.Context, checkpointID id.Checkpoin
 // sessionTreeAt resolves the session at position sessionIndex of the
 // checkpoint's sessions list. Shared by both persistent backends.
 func sessionTreeAt(checkpointTree *FetchingTree, sessionIndex int) (*FetchingTree, error) {
-	summary, err := readSummaryForSessionLookup(checkpointTree)
+	summary, err := readSummaryFromCheckpointTree(checkpointTree)
 	if err != nil {
 		return nil, err
 	}
@@ -1593,7 +1584,7 @@ func (s *GitStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.Che
 // backends. A session that cannot be read carries its error in its result so
 // the others are still returned.
 func readSessionsMetadataFromTree(ctx context.Context, checkpointTree *FetchingTree) ([]SessionMetadataResult, error) {
-	summary, err := readSummaryForSessionLookup(checkpointTree)
+	summary, err := readSummaryFromCheckpointTree(checkpointTree)
 	if err != nil {
 		return nil, err
 	}

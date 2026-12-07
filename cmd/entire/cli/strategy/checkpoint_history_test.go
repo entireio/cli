@@ -111,7 +111,7 @@ func TestCheckpointHistory_SurvivesTurnsAndCarryForward(t *testing.T) {
 	requirePrevious(t, sessionMetadataFor(t, repo, cp2, sessionID), cp1)
 
 	// A new prompt clears LastCheckpointID and TurnCheckpointIDs.
-	_, err = s.InitializeSession(ctx, sessionID, agent.AgentTypeClaudeCode, "", "next prompt", "")
+	_, err = s.InitializeSessionForPrompt(ctx, sessionID, agent.AgentTypeClaudeCode, "", "next prompt", "", "", false)
 	require.NoError(t, err)
 	state, err = s.loadSessionState(ctx, sessionID)
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestCheckpointHistory_TurnStartOnBaseLessStateKeepsTheList(t *testing.T) {
 		CheckpointIDs: imported,
 	}))
 
-	_, err := s.InitializeSession(ctx, sessionID, agent.AgentTypeClaudeCode, "", "resumed prompt", "")
+	_, err := s.InitializeSessionForPrompt(ctx, sessionID, agent.AgentTypeClaudeCode, "", "resumed prompt", "", "", false)
 	require.NoError(t, err)
 	state, err := s.loadSessionState(ctx, sessionID)
 	require.NoError(t, err)
