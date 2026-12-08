@@ -113,9 +113,10 @@ func NewRootCmd() *cobra.Command {
 		// stop the command. Everything below that check reads or writes through
 		// `.entire` — IsSetUpAny stats .entire/settings.json and ensureLogger
 		// opens .entire/logs/entire.log — so it has to precede them. Only
-		// checkConfigBeforeRun and validateContextFlag are allowed above it,
-		// because they touch nothing under `.entire`: they read config.json,
-		// the flag, and the saved logins in the user's config dir.
+		// checkConfigBeforeRun, validateContextFlag and ensureGlobalEnableHooks
+		// are allowed above it, because they touch nothing under `.entire`: they
+		// read config.json, the flag, and the saved logins in the user's config
+		// dir, and the last one writes the agents' user-level config dirs.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -128,6 +129,7 @@ func NewRootCmd() *cobra.Command {
 			if err := validateContextFlag(cmd); err != nil {
 				return err
 			}
+			ensureGlobalEnableHooks(cmd)
 			safe, err := checkEntireDirBeforeRun(cmd)
 			if err != nil {
 				return err
@@ -226,9 +228,6 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newAgentHelpCmd(cmd)))                       // visible: agents on transports without context injection discover it via `entire help`
 	cmd.AddCommand(inGroup(newSearchCmd(), groupSessions))                            // 'search' — canonical top-level spelling; 'checkpoint search' stays a working alias
 
-	// Experimental labs commands (listed via `entire labs`; not deprecation shortcuts).
-	experimental.Register(cmd, newExpertsCmd()) // 'experts' (experimental); agent/workflow provenance
-
 	// Hidden infrastructure.
 	cmd.AddCommand(exemptFromConfigCheck(newMCPCmd(cmd))) // MCP stdio server for MCP-host agents
 	cmd.AddCommand(exemptFromConfigCheck(newHooksCmd()))
@@ -239,6 +238,9 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newBackgroundUploadCmd()))
 
 	cmd.SetVersionTemplate(versionString())
+
+	// List described managed plugins in root help only (see plugin_help.go).
+	usePluginCommandsInRootHelp(cmd)
 
 	// Replace default help command with custom one that supports -t flag
 	cmd.SetHelpCommand(exemptFromConfigCheck(NewHelpCmd(cmd)))

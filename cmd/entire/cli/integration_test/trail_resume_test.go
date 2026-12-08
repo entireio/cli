@@ -143,7 +143,7 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 				"expires_in":   3600,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos":
-			// Backs resolveRepoCellTarget/resolveRepoCellPlacement's
+			// Backs resolveRepoCellPlacement's
 			// processing-placement lookup (cell_target.go): a single placement,
 			// named as this repo's processing placement, joined to the cluster
 			// below by ClusterSlug.

@@ -1755,6 +1755,23 @@ func TestEnsureRedactionConfigured_NarrowedScanners(t *testing.T) {
 	}
 }
 
+// EnsureSetupReport reports a fresh install of the git hooks, and only that:
+// a later call with the hooks already in reports nothing, so a TurnStart that
+// merely confirms them says nothing.
+func TestEnsureSetupReport_ReportsOnlyAFreshInstall(t *testing.T) {
+	initHooksTestRepo(t)
+
+	for i, want := range []bool{true, false} {
+		installed, err := EnsureSetupReport(t.Context(), true)
+		if err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+		if installed != want {
+			t.Errorf("call %d: installed = %v, want %v", i+1, installed, want)
+		}
+	}
+}
+
 func TestPIIConfigFromSettings_CategoryDefaults(t *testing.T) {
 	t.Parallel()
 	off := false
@@ -1789,4 +1806,89 @@ func TestPIIConfigFromSettings_CategoryDefaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A repository Entire sets up only because global enable is on has neither
+// settings file; its .entire/.gitignore ignores itself so the developer sees
+// nothing untracked. Once a settings file exists, the self-ignore goes, so
+// `entire enable` leaves .entire/.gitignore to commit as before.
+func TestEnsureEntireGitignore_SelfIgnoresUntilEnabled(t *testing.T) {
+	// Cannot t.Parallel(): t.Chdir.
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	ctx := context.Background()
+
+	if err := EnsureEntireGitignore(ctx); err != nil {
+		t.Fatalf("EnsureEntireGitignore: %v", err)
+	}
+	out, err := exec.CommandContext(ctx, "git", "--no-optional-locks", "-C", dir, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("never-enabled repo shows untracked files:\n%s", out)
+	}
+
+	writeSettingsJSON(t, dir, `{"enabled":true}`)
+	if err := EnsureEntireGitignore(ctx); err != nil {
+		t.Fatalf("EnsureEntireGitignore: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, ".entire", ".gitignore"))
+	if err != nil {
+		t.Fatalf("read .entire/.gitignore: %v", err)
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		if line == ".gitignore" {
+			t.Fatalf("self-ignore kept after enable:\n%s", body)
+		}
+	}
+	if !strings.Contains(string(body), "settings.local.json") {
+		t.Fatalf("required entries lost:\n%s", body)
+	}
+}
+
+// Some older checkpoints hold session folders 0, 2, 3 while root metadata.json
+// lists exactly those folders. Prompt readers must follow sessions[], not
+// assume session i lives in folder i.
+func gappedPromptTree(t *testing.T, latestPrompt string) *object.Tree {
+	t.Helper()
+	const cpPath = "a3/b2c4d5e6f7"
+	return buildCommittedTree(t, map[string]string{
+		cpPath + "/metadata.json": `{"sessions":[` +
+			`{"metadata":"/` + cpPath + `/0/metadata.json"},` +
+			`{"metadata":"/` + cpPath + `/2/metadata.json"},` +
+			`{"metadata":"/` + cpPath + `/3/metadata.json"}]}`,
+		cpPath + "/0/metadata.json": `{"session_id":"sess-0"}`,
+		cpPath + "/0/prompt.txt":    "first session",
+		cpPath + "/2/metadata.json": `{"session_id":"sess-2"}`,
+		cpPath + "/2/prompt.txt":    "second session",
+		cpPath + "/3/metadata.json": `{"session_id":"sess-3"}`,
+		cpPath + "/3/prompt.txt":    latestPrompt,
+	})
+}
+
+func TestSessionPromptReaders_GappedSessionFolders(t *testing.T) {
+	t.Parallel()
+	cpID := id.MustCheckpointID("a3b2c4d5e6f7")
+
+	t.Run("latest prompt is the last sessions entry", func(t *testing.T) {
+		t.Parallel()
+		got := ReadLatestSessionPromptFromCommittedTree(gappedPromptTree(t, "third session"), cpID, 3)
+		assert.Equal(t, "third session", got)
+	})
+
+	t.Run("latest prompt falls back through sessions entries", func(t *testing.T) {
+		t.Parallel()
+		got := ReadLatestSessionPromptFromCommittedTree(gappedPromptTree(t, ""), cpID, 3)
+		assert.Equal(t, "second session", got)
+	})
+
+	t.Run("all prompts in sessions order", func(t *testing.T) {
+		t.Parallel()
+		got := ReadAllSessionPromptsFromTree(gappedPromptTree(t, "third session"), cpID.Path(), 3, []string{"sess-0", "sess-2", "sess-3"})
+		assert.Equal(t, []string{"first session", "second session", "third session"}, got)
+	})
 }

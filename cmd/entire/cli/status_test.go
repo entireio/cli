@@ -24,7 +24,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
@@ -1433,6 +1435,39 @@ func TestRunStatus_ScannerSelectionLine(t *testing.T) {
 			output := stdout.String()
 			if got := strings.Contains(output, tc.want); got != tc.wantPresent {
 				t.Errorf("strings.Contains(output, %q) = %v, want %v; output: %s", tc.want, got, tc.wantPresent, output)
+			}
+		})
+	}
+}
+
+// With session_intent on, status says so: the agent's echo of the intent shows
+// in the user's terminal, and status is where they look to see why.
+func TestRunStatus_SessionIntentLine(t *testing.T) {
+	tests := []struct {
+		name        string
+		settings    string
+		detailed    bool
+		wantPresent bool
+	}{
+		{name: "on, short", settings: `{"enabled": true, "session_intent": true}`, wantPresent: true},
+		{name: "on, detailed", settings: `{"enabled": true, "session_intent": true}`, detailed: true, wantPresent: true},
+		{name: "off, short", settings: testSettingsEnabled, wantPresent: false},
+		{name: "on but Entire disabled", settings: `{"enabled": false, "session_intent": true}`, wantPresent: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, tc.detailed, false); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+
+			output := stdout.String()
+			if got := strings.Contains(output, "Session intent · on"); got != tc.wantPresent {
+				t.Errorf("output contains %q = %v, want %v; output: %s", "Session intent · on", got, tc.wantPresent, output)
 			}
 		})
 	}
@@ -3046,6 +3081,35 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	out := stdout.String()
 	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, `provider "entire"`) {
 		t.Errorf("expected not-syncing line naming the provider, got:\n%s", out)
+	}
+	if strings.Contains(out, "Checkpoints sync to:") {
+		t.Errorf("a withheld store must not report a destination, got:\n%s", out)
+	}
+}
+
+// TestRunStatus_CheckpointSyncWithheldCommittedStore: in a repository on only
+// through global enable, the committed checkpoint_remote is withheld and
+// pre-push keeps checkpoints local, so status must not name origin as their
+// destination.
+func TestRunStatus_CheckpointSyncWithheldCommittedStore(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/app-checkpoints"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+
+	out := stdout.String()
+	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, "entire enable") {
+		t.Errorf("expected not-syncing line naming the remedy, got:\n%s", out)
 	}
 	if strings.Contains(out, "Checkpoints sync to:") {
 		t.Errorf("a withheld store must not report a destination, got:\n%s", out)

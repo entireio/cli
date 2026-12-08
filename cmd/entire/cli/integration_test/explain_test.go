@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -355,6 +357,60 @@ func TestExplain_CheckpointSucceedsAfterTreelessFetch(t *testing.T) {
 	}
 	require.Contains(t, output, "Treeless v1 prompt",
 		"explain should succeed and surface the prompt despite blobs being absent locally")
+}
+
+// TestExplain_GitRefsUnfetchableDataIsNotReportedAsNotFound covers a clone
+// whose checkpoint ref arrived through a blob-filtered fetch from a remote that
+// can no longer serve the blobs. The checkpoint exists here, so explain must
+// say its data could not be fetched, not that the checkpoint was not found.
+func TestExplain_GitRefsUnfetchableDataIsNotReportedAsNotFound(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	env.CheckpointStore = StoreGitRefs
+	barePath := env.SetupBareRemote()
+	checkpointID := createCheckpointedCommit(t, env, "Add unfetchable", "unfetchable.go", "package unfetchable", "Add unfetchable")
+	env.RunPrePush("origin")
+	require.True(t, env.CheckpointExistsOnRemote(barePath, checkpointID))
+
+	clone := NewTestEnv(t)
+	clone.CheckpointStore = StoreGitRefs
+	enableFilterOnBare(t, barePath, testutil.GitIsolatedEnv())
+	testutil.RunGit(t, clone.RepoDir, "init", "-q")
+	testutil.RunGit(t, clone.RepoDir, "remote", "add", "origin", "file://"+barePath)
+	testutil.RunGit(t, clone.RepoDir, "-c", "protocol.file.allow=always", "fetch", "--filter=blob:none", "--no-tags",
+		"origin", "+"+checkpointRefPrefix+"*:"+checkpointRefPrefix+"*")
+	require.NoError(t, writeMinimalEntireSettings(clone.RepoDir))
+
+	// The bare holds the only copy of the blobs; once it is gone no remote can
+	// serve them.
+	require.NoError(t, os.RemoveAll(barePath))
+	requireRefMetadataBlobMissing(t, clone.RepoDir, checkpointID)
+
+	cmd := execx.NonInteractive(t.Context(), getTestBinary(), "checkpoint", "explain", "--checkpoint", checkpointID, "--no-pager")
+	cmd.Dir, cmd.Env = clone.RepoDir, clone.cliEnv()
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "explain must fail when the checkpoint data cannot be fetched:\n%s", out)
+	require.NotContains(t, string(out), checkpoint.ErrCheckpointNotFound.Error())
+	require.Contains(t, string(out), checkpoint.ErrCheckpointDataUnavailable.Error())
+}
+
+// requireRefMetadataBlobMissing asserts the checkpoint ref and its tree are
+// local while its root metadata.json blob is not, so the test exercises the
+// unfetchable-data path rather than a missing ref.
+func requireRefMetadataBlobMissing(t *testing.T, dir, checkpointID string) {
+	t.Helper()
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	ref, err := repo.Reference(plumbing.ReferenceName(checkpointRefName(checkpointID)), true)
+	require.NoError(t, err, "checkpoint ref should exist after the filtered fetch")
+	commit, err := repo.CommitObject(ref.Hash())
+	require.NoError(t, err)
+	tree, err := commit.Tree()
+	require.NoError(t, err)
+	entry, err := tree.FindEntry(paths.MetadataFileName)
+	require.NoError(t, err, "metadata.json should be listed in the local tree")
+	_, err = repo.BlobObject(entry.Hash)
+	require.Error(t, err, "metadata.json blob should be missing after the filtered fetch")
 }
 
 func traceCatFileLazyFetchEnv(t *testing.T) ([]string, string) {

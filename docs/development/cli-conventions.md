@@ -184,7 +184,7 @@ always runnable in every build.
   account that does carry a display name grows the row like any other. In JSON
   the field is `display_name`, not `name`: `sessions[].name` in the same
   envelope is a session's name, and one document must not spell two subjects
-  the same way — it also matches `entire experts` and /me's own `displayName`.
+  the same way — it also matches /me's own `displayName`.
   It is uncollapsed, as `--json` never applies a text-view collapse.
   The same mapping runs in reverse wherever a grantee is typed:
   `/identity/handles` resolves only the stored `google-<subject id>`, so
@@ -251,7 +251,19 @@ always runnable in every build.
   output lines and exit codes for scripts, is absent from `org grant --help`,
   completions and `agent-help`, and its own help and the `org grant` help name
   `invite send`. The repo has no alias helper; a compatibility spelling is a
-  hidden command, as `trail delete` is
+  hidden command, as `trail delete` is.
+  `team` (`list`/`create`/`rename`/`delete`, and `member`
+  `list`/`add`/`remove`) manages the org's teams. A team is addressed by name.
+  Core routes take the team ULID, so each command resolves the name through
+  the org's team list (`resolveOrgTeam`). A member is a `provider:handle`,
+  resolved to its account ULID. `member add` without a user opens a picker of
+  the org's active members who are not on the team (`teamMemberPicker`).
+  Without a terminal it is refused before any request. `member remove`
+  confirms on a terminal unless `--yes` is given; without a terminal it
+  removes unprompted, like a typed `grant remove`. `delete` confirms like
+  `org delete`. Core's 409 types (`team/name-in-use`,
+  `team/directory-managed`, `invitation/required`) become messages that say
+  what to do next
 - `project`: control-plane project management — `create`, `list`, `get`, `delete`,
   plus `agent` (`list`/`add`): the project's review agents, configured in
   entire-api rather than repository files (they replaced the trail runners).
@@ -582,11 +594,33 @@ always runnable in every build.
   rewrite the ref as the one shape that repository can never have. The branch is one optional `listBranch` field on
   `grantTarget`, so the shared builder stays forge-unaware for `org` and
   `project`.
-  **A repository is named `/<forge>/<a>/<b>` and no other way**, across the
-  mirror subtree and `clone` alike: a bare `<a>/<b>` is refused because both
-  forges take that shape, and a GitHub URL is refused because it would be a
-  second spelling for one repo. Both are recognised only to name the ref they
-  should have been. One parser reads both grammars, `parseMirrorRepoRef`, and
+  **A repository is named `/<forge>/<a>/<b>`, or by its `entire.com` URL**,
+  across the mirror subtree and `clone` alike. `https://entire.com/et/<project>/<repo>`
+  and the scheme-less `entire.com/gh/<owner>/<repo>` are an accepted second
+  spelling of the `/et/...` and `/gh/...` paths: it is the product's own origin
+  and what a browser shows, so refusing it costs more than the extra spelling.
+  The host is exactly `entire.com`, read from `api.DefaultWebBaseURL`;
+  `ENTIRE_WEB_BASE_URL` is not honored, and `http://`, `www.` or any subdomain,
+  userinfo, a port, and extra path segments are refused. A bare `<a>/<b>` is
+  still refused because both forges take that shape, and a `https://github.com/...`
+  URL is still refused because it is another vendor's origin and `/gh/` is how
+  a mirror is named. Both are recognised only to name the ref they should have
+  been. The URL names its forge like any other ref, so `entire.com/foo/bar` is
+  refused with the usual hint (see the namesquatting guard below). The URL
+  spelling covers the typed repo refs of the commands named here only: `trail`
+  and `search` `--repo`, and the org and project grant refs, do not take it.
+
+  A typed ref is canonicalized **once, at the command's typed argument**
+  (`newTypedRef`, over `canonicalizeRepoRef`), before anything dispatches on its
+  forge. The strict parsers (`parseNativeCloneRef`, `parseMirrorCloneRef`) and
+  every parser of server text (detached answers, `entire://` clone URLs) never
+  accept the URL form, so a URL in a server answer is never read as a ref the
+  user typed. `TestCanonicalizeRepoRefSitesAreAudited` keeps the list of
+  canonicalizing files: add a site there with a reason, and do not
+  canonicalize deeper. Errors echo the ref as typed, with credentials
+  redacted; success output is the canonical path.
+
+  One parser reads both grammars, `parseMirrorRepoRef`, and
   it takes the forges the *calling verb* serves — the same contract
   `bareRefSuggestions` uses, so a verb can never suggest a ref it refuses on the
   next line. A ref naming a forge the verb does not serve is refused **without
@@ -605,7 +639,8 @@ always runnable in every build.
   its own change.
   `clone`
   accepts a native `/et/<project>/<repo>` ref, a mirror `/gh/<owner>/<repo>`
-  ref, or a full `entire://` URL passed through verbatim. **Every ref names its
+  ref (either also as its `entire.com` URL), or a full `entire://` URL passed
+  through verbatim. **Every ref names its
   forge**: the leading token alone decides which grammar is tried, and the bare
   `<project>/<repo>` shorthand was removed because both forges take that shape
   and nothing in it says which was meant (#2252).
@@ -617,12 +652,12 @@ always runnable in every build.
   *intent* —
   lookups are already unambiguous because native rows are stored prefixed in the
   same `full_name` index (`et/<project>/<repo>`), which is why the bare-pair
-  `--repo` filters on `search`/`experts`/`explain` cannot cross namespaces
+  `--repo` filters on `search`/`explain` cannot cross namespaces
   either.
   The native `/et/<project>/<repo>` path is **not** clone-only: it is the
   `path` the API returns, and `resolveRepoRef` accepts it for every command
   that takes a repo ref — `view`, `edit`, `delete`, and the `visibility` and
-  `protection` subtrees (COR-1632). `repo grant` takes that path and nothing else — no
+  `protection` subtrees (COR-1632). `repo grant` takes that path or its `entire.com` URL spelling — no
   `--project`, no bare name, no ULID (its `list` reads a `/gh/` mirror ref from
   the mirror endpoint instead, never through this resolver) — through
   `resolveRepoPath`, which parses
@@ -695,7 +730,7 @@ always runnable in every build.
   A trailing `.git` is **never part of a repo name**, on either backend
   (`gitDirSuffix` documents the mechanics). One rule, three mechanics. Every ref
   parser drops it on the way in — `parseNativeCloneRef`, `parseMirrorCloneRef`,
-  `parseTrailRepoShape`, `parseExpertsRepo`, `parseEntireCloneURL`, and
+  `parseTrailRepoShape`, `parseEntireCloneURL`, and
   `gitremote.splitOwnerRepo` for a remote read back from git config; the one
   deliberate exception is a bare name under `--project`, which is a name and not
   a path, so `resolveRepoRef` looks it up verbatim and names the suffix in its
@@ -716,6 +751,14 @@ always runnable in every build.
   generic builder plus three target descriptions in `grant.go`; a new target is
   a `grantTarget` value, not a fourth copy of the leaves.
 
+  **A project or repo grantee can be a team, spelled `team:<name>`.** The name
+  resolves in the org that owns the target (`owningOrg`), so an account-owned
+  target refuses a team before any write. A team grant is always direct and
+  sends no `allow_invitation`. `remove` revokes it through the typed-id route
+  with `granteeType=team`, and the remove picker offers direct team grants.
+  `grant list` shows a team row as `team:<name>`. `org grant` refuses a team
+  before any request (`grantTeam` is nil there).
+
   **`add` and `remove` take the grantee optionally**: omitted on a terminal,
   they open a multi-select (`grant_picker.go`). `add` then collects a role **per
   grantee**, so one run can add a reader and an admin; `--role` fixes every row,
@@ -732,6 +775,12 @@ always runnable in every build.
   such grant; nothing to revoke". `directHolders` is the one place `source` is
   read for this. `remove` also drops the `owner` row, the owning org itself,
   which holds the target through the authz schema rather than a grant.
+
+  **The `list` table shows one row per grantee; `--json` shows one per source.**
+  ROLE is the effective (strongest) role. SOURCE names every source, strongest
+  first and `direct` first among equals; a weaker source carries its own role,
+  e.g. `project:web, direct (reader)`. `effectiveGrants` does the fold; org
+  membership has one row per member already.
 
   Both earlier versions of the add pool were wrong in opposite directions, so do
   not "simplify" back to either. Subtracting every holder emptied the pool on any
@@ -916,7 +965,7 @@ browser URLs keep their separate routing conventions.
 Experimental commands (gated by the build version as described above — visible
 and grouped under "Experimental commands:" in developer/nightly builds, hidden
 in stable releases, always runnable): `tokens`, `import`, `review`,
-`blame`, `why`, and `experts`.
+`blame`, and `why`.
 `tokens` is also advertised through `entire labs`.
 
 Top-level lifecycle and standalone commands: `enable`, `disable`, `status`,
@@ -969,14 +1018,17 @@ with a token.
 `agent-help` renders machine-readable, agent-facing usage live from the Cobra
 command tree (so it always matches the installed binary): bare prints a curated
 "when to use entire" map; `agent-help <command>` drills into one command's
-current flags; `--json` emits structured output. It is the single source of
+current flags; `--json` emits structured output. Bare text also names the
+installed plugins that declare agent guidance (`entire agent-help <plugin>`
+runs a plugin's own; see
+[external commands](../architecture/external-commands.md#agent-help)). It is the single source of
 truth the first-turn context injection and the `--agent-help-skill` skill point
 agents at, instead of enumerating a surface that goes stale.
 
 When trails are enabled, the first-turn injection introduces a trail as
 project-level intent across repositories and branches. It asks agents to inspect
 the current branch's trail, reuse intent where appropriate, and keep the trail's
-description current. Command details come from `entire agent-help trail`; the
+intent current. Command details come from `entire agent-help trail`; the
 injection retains auto-detected repository context without listing unrelated
 checkpoint or setup workflows.
 
@@ -1107,8 +1159,6 @@ Existing good patterns:
   include a `view: ...` hint naming the detail command.
 - `entire repo clone /gh/...` prompts only when several clusters are possible;
   without a TTY it asks for `--cluster`.
-- `entire experts --tui` is safe because the TUI is opt-in and non-TTY output
-  falls back to deterministic plain text.
 - `entire explain --no-pager` is the local pattern for avoiding pager-only long
   text output.
 - `entire status --json`, `entire agent-help --json`, `entire sessions list --json`,
