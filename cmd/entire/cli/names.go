@@ -38,16 +38,18 @@ const (
 	colHeaderCreated  = "CREATED"
 	colHeaderGrantee  = "GRANTEE"
 	colHeaderName     = "NAME"
-	colHeaderProject  = "PROJECT"
-	colHeaderRegion   = "REGION"
-	colHeaderModel    = "MODEL"
-	colHeaderRepo     = "REPO"
-	colHeaderRole     = "ROLE"
-	colHeaderSource   = "SOURCE"
-	colHeaderStatus   = "STATUS"
-	colHeaderTitle    = "TITLE"
-	colHeaderURL      = "URL"
-	colHeaderType     = "TYPE"
+	// colHeaderObjectFormat heads `repo list --show-object-format`.
+	colHeaderObjectFormat = "OBJECT FORMAT"
+	colHeaderProject      = "PROJECT"
+	colHeaderRegion       = "REGION"
+	colHeaderModel        = "MODEL"
+	colHeaderRepo         = "REPO"
+	colHeaderRole         = "ROLE"
+	colHeaderSource       = "SOURCE"
+	colHeaderStatus       = "STATUS"
+	colHeaderTitle        = "TITLE"
+	colHeaderURL          = "URL"
+	colHeaderType         = "TYPE"
 )
 
 // Display nouns selected by a count. Spelled here rather than inline because
