@@ -268,7 +268,8 @@ func checkpointFetchFailed(prefix string, cause error) error {
 // A miss is returned without error only when the remote answered without the
 // checkpoint, or no fetch was possible (no remotes, or a short prefix under a
 // refs primary). When the remote could not be read, the error wraps
-// errCheckpointFetchFailed.
+// errCheckpointFetchFailed. A fetch that worked but whose checkpoints could
+// not be reloaded returns that reload error, which does not wrap it.
 func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer, lookup *explainCheckpointLookup, prefix string) ([]id.CheckpointID, *explainCheckpointLookup, error) {
 	matches := matchCheckpointPrefix(lookup, prefix)
 	if len(matches) > 0 {

@@ -633,13 +633,13 @@ func (r *attributionResolver) fetchCheckpointContext(cpID id.CheckpointID, file 
 	}
 	defer lookup.Close()
 
-	// Attribution reports a fetch failure as no match; the cause goes to the log.
+	// Attribution reports a failed remote fallback as no match; the cause goes to the log.
 	matches, fresh, fetchErr := matchCheckpointPrefixWithRemoteFallback(r.ctx, io.Discard, lookup, cpID.String())
 	if fresh != lookup {
 		defer fresh.Close()
 	}
 	if fetchErr != nil {
-		logging.Debug(r.ctx, "attribution: checkpoint fetch failed; treating as no match",
+		logging.Debug(r.ctx, "attribution: checkpoint remote fallback failed; treating as no match",
 			slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", fetchErr.Error()))
 	}

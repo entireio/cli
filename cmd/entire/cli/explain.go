@@ -572,9 +572,10 @@ func (e *explainTargetNotFoundError) Error() string {
 func (e *explainTargetNotFoundError) Unwrap() error { return checkpoint.ErrCheckpointNotFound }
 
 // explainTargetFetchFailedError reports that the target matched no local
-// checkpoint and the remote could not be read. The target may still be a
-// commit, so the commit fallback runs; if it is not one, err is the answer
-// rather than "not found", because the remote never said the checkpoint is
+// checkpoint and the remote fallback failed: the remote could not be read, or
+// the checkpoints could not be reloaded after the fetch. The target may still
+// be a commit, so the commit fallback runs; if it is not one, err is the
+// answer rather than "not found", because nothing showed the checkpoint is
 // absent.
 type explainTargetFetchFailedError struct{ err error }
 
@@ -583,7 +584,7 @@ func (e *explainTargetFetchFailedError) Error() string { return e.err.Error() }
 func (e *explainTargetFetchFailedError) Unwrap() error { return e.err }
 
 // explainTargetMiss is the error for a target that matched no checkpoint:
-// a fetch failure when the remote could not be read, not-found otherwise.
+// the remote fallback's failure when it has one, not-found otherwise.
 func explainTargetMiss(target string, fetchErr error) error {
 	if fetchErr != nil {
 		return &explainTargetFetchFailedError{err: fetchErr}
