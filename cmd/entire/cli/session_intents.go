@@ -52,8 +52,7 @@ an intent only when the session_intent setting is on.`,
 		},
 	}
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the intents as JSON")
-	cmd.Flags().BoolVar(&insecureHTTP, "insecure-http-auth", false, "Allow plain HTTP (local development only)")
-	_ = cmd.Flags().MarkHidden("insecure-http-auth") //nolint:errcheck // flag exists
+	addInsecureHTTPAuthFlag(cmd, &insecureHTTP)
 	return cmd
 }
 
@@ -66,13 +65,15 @@ func writeSessionIntents(w io.Writer, repo string, rows []sessionIntentRow) {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintln(w, row.Intent)
-		parts := []string{row.Agent, shortSessionIntentID(row.SessionID)}
+		// Anyone who can write a session intent sets these fields, so no
+		// escape sequence they hold may reach the terminal.
+		fmt.Fprintln(w, terminalSafe(row.Intent))
+		parts := []string{terminalSafe(row.Agent), terminalSafe(shortSessionIntentID(row.SessionID))}
 		if row.Branch != "" {
-			parts = append(parts, row.Branch)
+			parts = append(parts, terminalSafe(row.Branch))
 		}
 		if who := row.Owner.name(); who != "" {
-			parts = append(parts, who)
+			parts = append(parts, terminalSafe(who))
 		}
 		if row.Status != "" {
 			parts = append(parts, row.Status)

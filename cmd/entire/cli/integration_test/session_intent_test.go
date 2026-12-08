@@ -573,8 +573,9 @@ func TestSessionIntent_ResumedSessionSendsIntentAfterEnd(t *testing.T) {
 	require.True(t, intentAt.After(endedAt))
 }
 
-// A body entire-api refuses will be refused again, so the sender settles it
-// instead of resending it every turn. A transient failure stays pending.
+// A body entire-api refuses (400, 413, 422) will be refused again, so the
+// sender settles it instead of resending it every turn. Any other failure
+// stays pending.
 func TestSessionIntent_RefusedSendIsNotRetried(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -587,6 +588,9 @@ func TestSessionIntent_RefusedSendIsNotRetried(t *testing.T) {
 		{http.StatusConflict, false},
 		{http.StatusTooManyRequests, false},
 		{http.StatusServiceUnavailable, false},
+		// A proxy or a server without the route: not a refusal of this body.
+		{http.StatusMethodNotAllowed, false},
+		{http.StatusGone, false},
 	} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			t.Parallel()
@@ -742,6 +746,36 @@ func TestSessionIntents_ListRestartsOnlyOnce(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, out, "invalid cursor")
 	require.Equal(t, []string{"", "0", "", "0"}, server.listCursorsSeen())
+}
+
+// Anyone who can write a session intent can put escape sequences in it, so
+// the text list prints none of them; --json keeps the server's values.
+func TestSessionIntents_ListStripsTerminalControls(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	const intent = "ship \x1b]52;c;aGk=\x07it\x1b[2J\u202e"
+	server.set(func(s *sessionIntentServer) {
+		s.rows = []map[string]any{{
+			"agent": "claude-code\x1b[31m", "session_id": "6f1d0c2e-1111", "intent": intent,
+			"intent_at": time.Now().UTC().Format(time.RFC3339), "branch": "main\x1b[0m",
+			"last_seen_at": time.Now().UTC().Format(time.RFC3339),
+			"owner":        map[string]any{"kind": "account", "account_id": "acc_1", "username": "octo\x07dev"},
+		}}
+	})
+
+	text := env.RunCLI("session", "intents", "--insecure-http-auth")
+	require.NotContains(t, text, "\x1b")
+	require.NotContains(t, text, "\x07")
+	require.NotContains(t, text, "\u202e")
+	for _, want := range []string{"ship ]52;c;aGk=it[2J", "claude-code[31m", "main[0m", "octodev"} {
+		require.Contains(t, text, want)
+	}
+
+	var parsed struct {
+		SessionIntents []map[string]any `json:"session_intents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(env.RunCLI("session", "intents", "--json", "--insecure-http-auth")), &parsed))
+	require.Equal(t, intent, parsed.SessionIntents[0]["intent"])
 }
 
 func TestSessionIntents_ListEdgeCases(t *testing.T) {

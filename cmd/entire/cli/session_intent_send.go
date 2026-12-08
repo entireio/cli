@@ -187,6 +187,7 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 // newSendSessionIntentCmd is the hidden command hooks start detached to send a
 // session's intent, "still here" or "ended" to entire-api.
 func newSendSessionIntentCmd() *cobra.Command {
+	var insecureHTTP bool
 	cmd := &cobra.Command{
 		Use:    sendSessionIntentCmdName + " <session-id>",
 		Hidden: true,
@@ -195,16 +196,15 @@ func newSendSessionIntentCmd() *cobra.Command {
 			// Detached with discarded output: the log file is the only trace.
 			ensureLogger(cmd)
 			ctx := logging.WithComponent(cmd.Context(), "session-intent")
-			insecure, _ := cmd.Flags().GetBool("insecure-http-auth") //nolint:errcheck // flag is registered below
-			if err := runSendSessionIntent(ctx, args[0], insecure); err != nil {
+			if err := runSendSessionIntent(ctx, args[0], insecureHTTP); err != nil {
 				logging.Warn(ctx, "session intent send failed", slog.String("session_id", args[0]), slog.String("error", err.Error()))
 				return err
 			}
 			return nil
 		},
 	}
-	cmd.Flags().Bool("insecure-http-auth", false, "Allow plain HTTP (local development only)")
-	_ = cmd.Flags().MarkHidden("insecure-http-auth") //nolint:errcheck // flag exists
+	// Hooks never pass this: it lets tests reach a plain HTTP server.
+	addInsecureHTTPAuthFlag(cmd, &insecureHTTP)
 	return cmd
 }
 
@@ -276,27 +276,27 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		blockSessionIntent(ctx, sessionID, now)
 		logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.Int("status", status))
 		return nil
-	case sessionIntentRetryable(status):
-		return fmt.Errorf("session intent send: status %d", status)
-	default:
+	case sessionIntentRefused(status):
 		// entire-api refuses the same body the same way every time, so it is
 		// settled rather than resent at every turn end.
 		if err := recordSessionIntentSent(ctx, sessionID, body, now); err != nil {
 			return err
 		}
 		return fmt.Errorf("session intent send refused: status %d", status)
+	default:
+		return fmt.Errorf("session intent send: status %d", status)
 	}
 }
 
-// sessionIntentRetryable reports whether a failed send may succeed if sent
-// again: a timeout, a conflict such as a request that reached the wrong cell,
-// rate limiting, or a server error.
-func sessionIntentRetryable(status int) bool {
+// sessionIntentRefused reports whether entire-api refused the body itself, so
+// sending it again would be refused again. Every other failure, including a
+// status from a proxy or a server without the route, is retried.
+func sessionIntentRefused(status int) bool {
 	switch status {
-	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooEarly, http.StatusTooManyRequests:
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return true
 	}
-	return status >= http.StatusInternalServerError
+	return false
 }
 
 // prepareSessionIntentAttempt sets body's seen_at and saves the body before it

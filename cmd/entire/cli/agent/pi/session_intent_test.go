@@ -16,8 +16,17 @@ const intentEcho = `echo "Entire-Session-Intent: ship the intent sender"`
 // payloadEntire logs each hook name and its stdin payload on one line.
 const payloadEntire = "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> \"$ENTIRE_TEST_HOOK_LOG\"\n"
 
-func bashCall(command string) fireEvent {
-	return fireEvent{Event: "tool_call", Data: map[string]any{"toolName": "bash", "input": map[string]any{"command": command}}}
+func bashCall(id, command string) fireEvent {
+	return fireEvent{Event: "tool_call", Data: map[string]any{"toolCallId": id, "toolName": "bash", "input": map[string]any{"command": command}}}
+}
+
+// bashResult is Pi's tool_result for a bash call. Its input is the command as
+// it ran, after the extension's hardening rewrote it.
+func bashResult(id, command string, isError bool) fireEvent {
+	return fireEvent{Event: "tool_result", Data: map[string]any{
+		"toolCallId": id, "toolName": "bash", "isError": isError,
+		"input": map[string]any{"command": "export GIT_TERMINAL_PROMPT=0\n" + command},
+	}}
 }
 
 func intentPayloads(t *testing.T, log string) []map[string]any {
@@ -35,14 +44,17 @@ func intentPayloads(t *testing.T, log string) []map[string]any {
 	return out
 }
 
-// The extension forwards a marked echo as the agent wrote it, before its own
-// GIT_TERMINAL_PROMPT hardening rewrites the command, and ignores other bash
-// calls.
+// The extension forwards a marked echo once it has run, as the agent wrote it
+// (before its own GIT_TERMINAL_PROMPT hardening rewrote the command), and
+// ignores other bash calls.
 func TestExtension_SessionIntentEcho(t *testing.T) {
 	t.Parallel()
 	res := runExtension(t, driverConfig{
 		Instances: 1,
-		Fire:      []fireEvent{bashCall("echo hello"), bashCall(intentEcho)},
+		Fire: []fireEvent{
+			bashCall("c1", "echo hello"), bashResult("c1", "echo hello", false),
+			bashCall("c2", intentEcho), bashResult("c2", intentEcho, false),
+		},
 	}, payloadEntire)
 
 	got := intentPayloads(t, res.HookLog)
@@ -51,12 +63,26 @@ func TestExtension_SessionIntentEcho(t *testing.T) {
 	require.Equal(t, "/tmp/pi-session.jsonl", got[0]["session_file"])
 }
 
+// An echo that did not run, or failed, states nothing: the call may have been
+// blocked or denied after tool_call.
+func TestExtension_SessionIntentNeedsASuccessfulResult(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			bashCall("c1", intentEcho),
+			bashCall("c2", intentEcho), bashResult("c2", intentEcho, true),
+		},
+	}, payloadEntire)
+	require.Empty(t, intentPayloads(t, res.HookLog), "hook log: %q", res.HookLog)
+}
+
 // A nested Pi (a subagent) never publishes the user's intent.
 func TestExtension_SessionIntentNestedIsIgnored(t *testing.T) {
 	t.Parallel()
 	res := runExtension(t, driverConfig{
 		Instances: 1,
-		Fire:      []fireEvent{bashCall(intentEcho)},
+		Fire:      []fireEvent{bashCall("c1", intentEcho), bashResult("c1", intentEcho, false)},
 	}, payloadEntire, piNestedEnvVar+"=1")
 	require.Empty(t, intentPayloads(t, res.HookLog), "hook log: %q", res.HookLog)
 }
