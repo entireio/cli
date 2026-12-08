@@ -295,10 +295,10 @@ func runCheckpointUploadPass(ctx context.Context, repo *git.Repository, coord *c
 	}
 
 	// A push recorded since the wait above (OPF can take a while) or during a
-	// long upload is waited for before each chunk, within the budget.
+	// long upload is waited for before each ref push, within the budget.
+	ctx = withBeforeRefPush(ctx, func(ctx context.Context) { waitForUserPushes(ctx, coord) })
 	res, err := flushCheckpointRefsQueue(ctx, repo, ps, flushOptions{
-		budget: checkpointUploadDeliveryBudget, boundBatch: true,
-		beforeChunk: func(ctx context.Context) { waitForUserPushes(ctx, coord) }})
+		budget: checkpointUploadDeliveryBudget, boundBatch: true})
 	if err != nil {
 		logging.Warn(ctx, "background checkpoint upload: refs left queued", slog.String("error", err.Error()))
 	}

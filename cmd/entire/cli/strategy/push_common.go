@@ -308,6 +308,7 @@ func batchPushCheckpointRefs(ctx context.Context, target string, refs []checkpoi
 		refSpecs = append(refSpecs, ref.refSpec())
 	}
 	for attempt := 0; ; attempt++ {
+		waitBeforeRefPush(ctx)
 		res, err := pushCheckpointRefs(ctx, remote.PushOptions{Remote: target, RefSpecs: refSpecs})
 		if err == nil {
 			return nil
@@ -320,6 +321,21 @@ func batchPushCheckpointRefs(ctx context.Context, target string, refs []checkpoi
 		if sleepCtx(ctx, pushRaceRetryDelays[attempt]); ctx.Err() != nil {
 			return fmt.Errorf("push %d checkpoint refs: %w", len(refs), err)
 		}
+	}
+}
+
+type beforeRefPushKey struct{}
+
+// withBeforeRefPush runs wait before every checkpoint ref push under ctx:
+// batch chunks, per-ref retries and recovery pushes alike. Its time counts
+// against the push's own deadline.
+func withBeforeRefPush(ctx context.Context, wait func(context.Context)) context.Context {
+	return context.WithValue(ctx, beforeRefPushKey{}, wait)
+}
+
+func waitBeforeRefPush(ctx context.Context) {
+	if wait, ok := ctx.Value(beforeRefPushKey{}).(func(context.Context)); ok {
+		wait(ctx)
 	}
 }
 
@@ -364,18 +380,10 @@ type chunkPushResult struct {
 // row does, and so does an unreachable remote before any chunk landed: per-ref
 // retries cannot reach it either, and each would wait out its own connect
 // timeout. The first chunk is always attempted, matching the per-ref fallback.
-//
-// beforeChunk, when set, runs before every chunk, ahead of the stop check, so
-// its time counts against ctx.
-func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush, size int,
-	beforeChunk func(context.Context), onLanded func([]checkpointRefPush),
-) chunkPushResult {
+func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush, size int, onLanded func([]checkpointRefPush)) chunkPushResult {
 	var res chunkPushResult
 	consecutive := 0
 	for start := 0; start < len(refs); start += size {
-		if beforeChunk != nil {
-			beforeChunk(ctx)
-		}
 		if start > 0 {
 			if reason := chunkStopReason(ctx, consecutive); reason != "" {
 				res.untried = refs[start:]

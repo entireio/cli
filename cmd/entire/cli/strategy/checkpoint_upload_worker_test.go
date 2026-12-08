@@ -16,7 +16,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // enableBackgroundUpload opts this test into the hand-off, which in-process
@@ -597,21 +599,71 @@ func TestInCI_HonoursFalse(t *testing.T) {
 	assert.True(t, inCI())
 }
 
-// TestFlush_BeforeChunkRunsBeforeFirstChunk: a push recorded after the
-// worker's initial wait (OPF can take a while) is waited for before the first
-// chunk too, not only between chunks.
-func TestFlush_BeforeChunkRunsBeforeFirstChunk(t *testing.T) {
-	shrinkRefPushChunkSize(t, 3)
-	workDir, bareDir, refs := setupRepoWithNCheckpointRefs(t, 8)
+// TestFlush_WaitsBeforeEveryRefPush: a push recorded after the worker's
+// initial wait (OPF can take a while) is waited for before every checkpoint
+// ref push — the first chunk, later chunks, and the per-ref fallback.
+func TestFlush_WaitsBeforeEveryRefPush(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocked bool
+		want    int
+	}{
+		{name: "chunks", want: 3}, // 8 refs in chunks of 3
+		// The blocked ref fails the first chunk; its 3 refs are then retried
+		// one at a time.
+		{name: "per-ref fallback", blocked: true, want: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shrinkRefPushChunkSize(t, 3)
+			workDir, bareDir, refs := setupRepoWithNCheckpointRefs(t, 8)
+			prepareGitRefsPrePush(t, workDir, bareDir)
+			if tc.blocked {
+				installBlockRefHook(t, bareDir, refs[0].String())
+			}
+			repo := openUploadTestRepo(t, workDir)
+			enqueueRefs(t, repo, refs)
+
+			calls := 0
+			ctx := withBeforeRefPush(t.Context(), func(context.Context) { calls++ })
+			restore := captureStderr(t)
+			_, err := flushCheckpointRefsQueue(ctx, repo, resolvePushSettings(ctx, "origin"), flushOptions{boundBatch: true})
+			restore()
+			if !tc.blocked {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.want, calls)
+		})
+	}
+}
+
+// TestPrePush_GlobalEnableNoticeBeforeHandOff: the first-push notice for a
+// repository on only through global enable is printed by the hook, where it is
+// read, and the worker, whose output goes nowhere, does not use it up.
+func TestPrePush_GlobalEnableNoticeBeforeHandOff(t *testing.T) {
+	workDir, bareDir, refs := setupRepoWithNCheckpointRefs(t, 2)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600))
 	prepareGitRefsPrePush(t, workDir, bareDir)
+	spawned := enableBackgroundUpload(t)
 	repo := openUploadTestRepo(t, workDir)
 	enqueueRefs(t, repo, refs)
+	require.True(t, resolvePushSettings(t.Context(), "origin").globalOnly)
 
-	calls := 0
+	notices := captureHintStderr(t)
 	restore := captureStderr(t)
-	_, err := flushCheckpointRefsQueue(t.Context(), repo, resolvePushSettings(t.Context(), "origin"),
-		flushOptions{boundBatch: true, beforeChunk: func(context.Context) { calls++ }})
+	require.NoError(t, NewManualCommitStrategy().PrePushFromGitHook(t.Context(), "origin"))
+	hookOut := restore()
+	require.Len(t, *spawned, 1)
+	assert.Contains(t, hookOut, "Uploading checkpoints in the background")
+	assert.Contains(t, notices.String(), "on through global enable", "the hook prints the notice")
+
+	notices.Reset()
+	restore = captureStderr(t)
+	runCheckpointUploadPass(withinUploadWorker(t.Context()), repo, uploadCoordinator(t, repo))
 	restore()
-	require.NoError(t, err)
-	assert.Equal(t, 3, calls, "8 refs in chunks of 3: one wait before each chunk")
+	assert.NotContains(t, notices.String(), "on through global enable", "shown once, by the hook")
+	for _, ref := range refs {
+		assert.Equal(t, refHashOf(t, repo, ref), remoteRefHash(t, bareDir, ref))
+	}
 }

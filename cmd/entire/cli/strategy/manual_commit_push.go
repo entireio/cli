@@ -1010,7 +1010,7 @@ func flushCheckpointRefsWith(
 	if opts.boundBatch {
 		chunkSize = queue.ChunkSizeHint(checkpointRefPushChunkSize)
 	}
-	batch := pushRefChunks(batchCtx, dest.target, existing, chunkSize, opts.beforeChunk, onLanded)
+	batch := pushRefChunks(batchCtx, dest.target, existing, chunkSize, onLanded)
 	if !opts.boundBatch {
 		flushCtx, cancelFlush = context.WithTimeout(withFlushBudget(pushCtx, budget), budget)
 	}
@@ -1153,8 +1153,6 @@ type flushOptions struct {
 	// set; 0 means checkpointFlushBudget.
 	budget     time.Duration
 	boundBatch bool
-	// beforeChunk runs before every chunk after the first (see pushRefChunks).
-	beforeChunk func(context.Context)
 }
 
 // flushResult is what one flushCheckpointRefsQueue did, for callers that act on
