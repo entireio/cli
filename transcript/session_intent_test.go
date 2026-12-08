@@ -82,18 +82,19 @@ func TestSessionIntentFromCommand(t *testing.T) {
 	}
 }
 
-// codeModeSample is Codex's JavaScript "code mode" input: the intent echo is
-// its own exec_command call, next to unrelated ones.
-const codeModeSample = `const r = await tools.exec_command({"cmd":"echo \"Entire-Session-Intent: Understand the upload retry behavior and recommend a safe exponential backoff with jitter design\"","workdir":"/Users/x/dev/repo","yield_time_ms":1000,"max_output_tokens":2000});
-const s = await tools.exec_command({"cmd":"cat /a/SKILL.md && cat /b/SKILL.md","workdir":"/Users/x/dev/repo","yield_time_ms":1000,"max_output_tokens":20000});
+// codeModeSample is Codex's JavaScript "code mode" input, in the shape Codex
+// writes it: object literals with bare keys. The intent echo is its own
+// exec_command call, next to unrelated ones.
+const codeModeSample = `const r = await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Understand the upload retry behavior and recommend a safe exponential backoff with jitter design\"", workdir: "/Users/x/dev/repo", yield_time_ms: 1000, max_output_tokens: 2000});
+const s = await tools.exec_command({cmd: "cat /a/SKILL.md && cat /b/SKILL.md", workdir: "/Users/x/dev/repo", yield_time_ms: 1000, max_output_tokens: 20000});
 text(r.output);
 text(s.output);
 `
 
 // codeModeCall returns a code-mode exec_command call running cmd, which is
-// written as the JSON string's content.
+// written as a double-quoted string literal's content.
 func codeModeCall(cmd string) string {
-	return `await tools.exec_command({"cmd":"` + cmd + `","workdir":"/Users/x/dev/repo"});` + "\n"
+	return `await tools.exec_command({cmd: "` + cmd + `", workdir: "/Users/x/dev/repo"});` + "\n"
 }
 
 // codeModeInput wraps code as the tool_use input the CLI builds from a Codex
@@ -140,7 +141,19 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode", "exec", codeModeInput(codeModeSample), "Understand the upload retry behavior and recommend a safe exponential backoff with jitter design", true},
 		{"codex code mode, two intents", "exec", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: First\"`) + codeModeCall(`echo \"Entire-Session-Intent: Second\"`)), "Second", true},
 		{"codex code mode, chained echo", "exec", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: X\" && ls`)), "", false},
-		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo hi"; await tools.exec_command({cmd: c});`), "", false},
+		{"codex code mode, quoted keys", "exec", codeModeInput(`await tools.exec_command({"cmd":"echo \"Entire-Session-Intent: Quoted\"","workdir":"/r"});`), "Quoted", true},
+		{"codex code mode, single-quoted command", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Single"'});`), "Single", true},
+		{"codex code mode, single-quoted key and trailing comma", "exec", codeModeInput(`await tools.exec_command({'cmd': "echo \"Entire-Session-Intent: Trailing\"",});`), "Trailing", true},
+		{"codex code mode, command key", "exec", codeModeInput(`await tools.exec_command({command: "echo \"Entire-Session-Intent: Command\""});`), "Command", true},
+		{"codex code mode, other properties around", "exec", codeModeInput(`await tools.exec_command({env: {A: "1", B: [1, 2]}, cmd: "echo \"Entire-Session-Intent: Around\"", note: ` + "`a ${b} c`" + `, n: f(1, 2)});`), "Around", true},
+		{"codex code mode, unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u0022Entire-Session-Intent: Escaped\u0022"});`), "Escaped", true},
+		{"codex code mode, literal argument", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Literal\""});`), "Literal", true},
+		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo \"Entire-Session-Intent: Dynamic\""; await tools.exec_command({cmd: c});`), "", false},
+		{"codex code mode, shorthand property", "exec", codeModeInput(`const cmd = "echo \"Entire-Session-Intent: Short\""; await tools.exec_command({cmd});`), "", false},
+		{"codex code mode, concatenated command", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: X\"" + suffix});`), "", false},
+		{"codex code mode, template command", "exec", codeModeInput("await tools.exec_command({cmd: `echo \"Entire-Session-Intent: X\"`});"), "", false},
+		{"codex code mode, later command wins", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: X\"", cmd: "pwd"});`), "", false},
+		{"codex code mode, spread argument", "exec", codeModeInput(`await tools.exec_command({...base, cmd: "echo \"Entire-Session-Intent: X\""});`), "", false},
 		{"codex code mode, call in a line comment", "exec", codeModeInput("// " + codeModeCall(`echo \"Entire-Session-Intent: X\"`)), "", false},
 		{"codex code mode, call in a block comment", "exec", codeModeInput("/* " + codeModeCall(`echo \"Entire-Session-Intent: X\"`) + " */"), "", false},
 		{"codex code mode, call in a string", "exec", codeModeInput(`const s = 'x; tools.exec_command({"cmd":"echo \"Entire-Session-Intent: X\""})';`), "", false},

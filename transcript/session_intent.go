@@ -104,6 +104,11 @@ func sessionIntentFromArgv(argv []string) (string, bool) {
 // is never run. Any other input, or one that isn't a JSON object, publishes
 // none.
 func SessionIntentFromToolInput(toolName string, input json.RawMessage) (string, bool) {
+	// Most tool inputs hold no marker; skip decoding them, as a large file
+	// write would otherwise be decoded in full.
+	if !bytes.Contains(input, sessionIntentMarkerBytes) {
+		return "", false
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(input, &fields) != nil {
 		return "", false
@@ -138,175 +143,6 @@ func sessionIntentFromCommandFields(fields map[string]json.RawMessage) (string, 
 		}
 	}
 	return "", false
-}
-
-// codexCodeModeTool is the name of Codex's code-mode tool, whose input is
-// JavaScript.
-const codexCodeModeTool = "exec"
-
-const codeModeExecCall = "tools.exec_command("
-
-// sessionIntentFromCodeMode reads the intent from Codex code mode's
-// JavaScript: the JSON object right after each tools.exec_command( is one
-// call's input. Only calls in code are read: comments and string and template
-// literals are skipped, though a ${...} substitution in a template is code.
-// A call whose argument is not a JSON object (a variable, a template string)
-// is skipped; nothing else of the JavaScript is read. Regular expression
-// literals are not recognized, so a quote inside one can hide later calls.
-func sessionIntentFromCodeMode(code string) (string, bool) {
-	var intent string
-	found := false
-	// substitutions holds, for each open ${...} in a template literal, how
-	// many braces inside it are open.
-	var substitutions []int
-	inTemplate := false
-	for i := 0; i < len(code); {
-		if inTemplate {
-			var substitution bool
-			i, substitution = skipTemplateText(code, i)
-			inTemplate = false
-			if substitution {
-				substitutions = append(substitutions, 0)
-			}
-			continue
-		}
-		if next, ok := skipJSComment(code, i); ok {
-			i = next
-			continue
-		}
-		switch c := code[i]; {
-		case c == '\'' || c == '"':
-			i = skipJSQuoted(code, i)
-		case c == '`':
-			inTemplate = true
-			i++
-		case c == '{':
-			if n := len(substitutions); n > 0 {
-				substitutions[n-1]++
-			}
-			i++
-		case c == '}':
-			n := len(substitutions)
-			switch {
-			case n > 0 && substitutions[n-1] == 0:
-				substitutions = substitutions[:n-1]
-				inTemplate = true
-			case n > 0:
-				substitutions[n-1]--
-			}
-			i++
-		case strings.HasPrefix(code[i:], codeModeExecCall) && (i == 0 || !isJSNameChar(code[i-1])):
-			var text string
-			var ok bool
-			i, text, ok = readCodeModeCall(code, i+len(codeModeExecCall))
-			if ok {
-				intent, found = text, true
-			}
-		default:
-			i++
-		}
-	}
-	return intent, found
-}
-
-// readCodeModeCall reads the intent from the exec_command call whose argument
-// starts at code[i], and returns the index just past a JSON object argument,
-// or i when the argument is not one. The object must be the whole argument,
-// followed only by space and comments before the call's closing parenthesis,
-// so {...} && {...} or {...}.x is not read.
-func readCodeModeCall(code string, i int) (next int, intent string, ok bool) {
-	dec := json.NewDecoder(strings.NewReader(code[i:]))
-	var fields map[string]json.RawMessage
-	if dec.Decode(&fields) != nil {
-		return i, "", false
-	}
-	end := i + int(dec.InputOffset())
-	if !closesCall(code, end) {
-		return i, "", false
-	}
-	intent, ok = sessionIntentFromCommandFields(fields)
-	return end, intent, ok
-}
-
-// closesCall reports whether code[i:] is space and comments up to a closing
-// parenthesis.
-func closesCall(code string, i int) bool {
-	for i < len(code) {
-		if next, ok := skipJSComment(code, i); ok {
-			i = next
-			continue
-		}
-		switch code[i] {
-		case ' ', '\t', '\n', '\r':
-			i++
-		case ')':
-			return true
-		default:
-			return false
-		}
-	}
-	return false
-}
-
-// skipJSComment returns the index just past the JavaScript comment that
-// starts at code[i], and whether one starts there.
-func skipJSComment(code string, i int) (int, bool) {
-	switch {
-	case strings.HasPrefix(code[i:], "//"):
-		if n := strings.IndexByte(code[i:], '\n'); n >= 0 {
-			return i + n + 1, true
-		}
-		return len(code), true
-	case strings.HasPrefix(code[i:], "/*"):
-		if n := strings.Index(code[i+2:], "*/"); n >= 0 {
-			return i + 2 + n + 2, true
-		}
-		return len(code), true
-	}
-	return i, false
-}
-
-// skipTemplateText returns the index just past the template literal text
-// that starts at code[i]: past its closing backquote, or past a ${ that opens
-// a substitution, as substitution reports.
-func skipTemplateText(code string, i int) (next int, substitution bool) {
-	for j := i; j < len(code); j++ {
-		switch {
-		case code[j] == '\\':
-			j++
-		case code[j] == '`':
-			return j + 1, false
-		case strings.HasPrefix(code[j:], "${"):
-			return j + 2, true
-		}
-	}
-	return len(code), false
-}
-
-// skipJSQuoted returns the index just past the JavaScript string literal that
-// starts at code[i], a quote, or past the end of its line if it is unclosed.
-func skipJSQuoted(code string, i int) int {
-	quote := code[i]
-	for j := i + 1; j < len(code); j++ {
-		switch code[j] {
-		case '\\':
-			// An escaped CRLF continues the string, like an escaped LF.
-			if strings.HasPrefix(code[j+1:], "\r\n") {
-				j++
-			}
-			j++
-		case quote, '\n':
-			return j + 1
-		}
-	}
-	return len(code)
-}
-
-// isJSNameChar reports whether c can come right before a name in a property
-// access or identifier, so that mytools.exec_command( or
-// x.tools.exec_command( isn't taken for a call of tools.exec_command.
-func isJSNameChar(c byte) bool {
-	return c == '_' || c == '$' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // isShell reports whether program, a bare name or a path, is a POSIX shell.

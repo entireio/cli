@@ -105,7 +105,15 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   from several pieces (`ACME-""1234`) is not an intent, so each word of `text` appears whole in the command. An
   argument vector is either `echo` with its arguments or a shell (`sh`,
   `bash`, `zsh`, `dash` or `ksh`, bare or as a path) with `-c` or `-lc` and a
-  script. `text` still has its whitespace collapsed, so it can hold text
+  script. Codex's code mode is the one tool read differently: its `exec`
+  tool's input is `{"input": "<JavaScript>"}`, and each
+  `tools.exec_command({...})` call in that code whose argument is an object
+  literal (bare or quoted keys) with a `cmd` or `command` string literal is
+  read like a shell tool's command; the last such intent in the input wins.
+  Calls inside comments or string and template literals, commands built from
+  variables, templates or concatenation, and any other tool's `input` text
+  (such as `apply_patch`) publish nothing. `SessionIntentFromToolInput(name,
+  input)` is this reader for one `tool_use` block. `text` still has its whitespace collapsed, so it can hold text
   that redaction of the command did not match: redact a line that has a
   `session_intent` block again before storing it. The latest block in a transcript is the session's current
   intent; `SessionIntents` lists them in order.
