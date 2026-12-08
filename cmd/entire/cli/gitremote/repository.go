@@ -295,9 +295,10 @@ func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, va
 		return "", "", false, errors.As(err, &exitErr) && exitErr.ExitCode() == 1
 	}
 	// Last entry wins, as for git's own single-valued lookups. With -z each
-	// entry is "key\nvalue\x00", so a multi-line value stays whole; a key with
-	// no value has no newline, and git then treats the setting as unset, so it
-	// clears any earlier value.
+	// entry is "key\nvalue\x00", so a multi-line value stays whole. A key with
+	// no value has no newline; git rejects such config outright ("missing
+	// value"), so nothing it runs depends on our reading, which only has to
+	// avoid taking the key for a value.
 	for _, entry := range strings.Split(string(out), "\x00") {
 		key, value, hasValue := strings.Cut(entry, "\n")
 		switch key {

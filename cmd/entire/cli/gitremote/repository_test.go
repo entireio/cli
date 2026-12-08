@@ -166,20 +166,20 @@ func TestResolveSSH(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name:   "valueless ssh.variant is unset, as in git",
+			name:   "valueless ssh.variant (git rejects it) is not read as a value",
 			config: "[ssh]\n\tvariant\n",
 			extra:  []string{"GIT_SSH=plink.exe"},
 			want:   SSHInvocation{Command: "plink.exe", Variant: SSHVariantPlink},
 			wantOK: true,
 		},
 		{
-			name:   "a later valueless ssh.variant clears an earlier one",
+			name:   "a later valueless ssh.variant (git rejects it) is not read as a value",
 			config: "[ssh]\n\tvariant = plink\n[ssh]\n\tvariant\n",
 			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
 			wantOK: true,
 		},
 		{
-			name:   "a later valueless core.sshCommand clears an earlier one",
+			name:   "a later valueless core.sshCommand (git rejects it) is not read as a value",
 			config: "[core]\n\tsshCommand = my-wrapper\n[core]\n\tsshCommand\n",
 			extra:  []string{"GIT_SSH=plink"},
 			want:   SSHInvocation{Command: "plink", Variant: SSHVariantPlink},
@@ -228,9 +228,15 @@ func TestFirstCmdlineWord(t *testing.T) {
 		// As in git's split_cmdline, a backslash escapes outside single quotes.
 		{in: `"C:\Program Files\plink.exe"`, want: `C:Program Filesplink.exe`, ok: true},
 		{in: `/opt/my\ ssh -v`, want: `/opt/my ssh`, ok: true},
+		{in: `"/opt/my dir/ssh" -v`, want: "/opt/my dir/ssh", ok: true},
+		// The form shellQuoteProgram gives a GIT_SSH path containing a quote.
+		{in: `'C:\Program Files\it'\''s\ssh.exe' -v`, want: `C:\Program Files\it's\ssh.exe`, ok: true},
 		{in: `'unterminated`, ok: false},
+		{in: `ssh\`, ok: false},
+		{in: "", ok: false},
 		{in: "   ", ok: false},
 	}
+	assert.Equal(t, `'C:\Program Files\it'\''s\ssh.exe'`, shellQuoteProgram(`C:\Program Files\it's\ssh.exe`))
 	for _, tt := range tests {
 		got, ok := firstCmdlineWord(tt.in)
 		assert.Equal(t, tt.ok, ok, tt.in)
