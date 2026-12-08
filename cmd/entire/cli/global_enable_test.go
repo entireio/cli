@@ -430,6 +430,28 @@ func TestEnableGlobal_PromptAnswers(t *testing.T) {
 	}
 }
 
+// On a first run the recording choice is asked before global_enable is
+// written: when it cannot be answered, nothing is saved and the command fails
+// rather than recording every repository.
+func TestEnableGlobal_FirstRunUnansweredRecordingChoiceWritesNothing(t *testing.T) {
+	t.Setenv(interactive.EnvTestTTY, "1")
+	t.Setenv("ACCESSIBLE", "1")
+	var terminal bytes.Buffer
+	answerPrompts(t, &terminal, "y\n")
+	answered := openPromptTerminal
+	openPromptTerminal = func() (promptTerminal, error) {
+		if strings.Contains(terminal.String(), "records your coding agent sessions") {
+			return promptTerminal{}, errors.New("no terminal")
+		}
+		return answered()
+	}
+
+	entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
+	require.Error(t, err, out)
+	assert.NoFileExists(t, filepath.Join(entireDir, usersettings.FileName))
+	assert.NotContains(t, out, "now enabled in every repository")
+}
+
 // The recording-rule picker renders on the prompt terminal, not on the
 // command's streams: with stdout or stderr redirected it is still seen and
 // answered.
@@ -626,7 +648,7 @@ func TestDisable_AlreadyOffByReposEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second disable: %v\n%s", err, out)
 	}
-	assert.Contains(t, out, `already off here: turned off by "gh/acme/widgets"`)
+	assert.Contains(t, out, `already off here: turned off by "github.com/acme/widgets"`)
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
 }
 
@@ -1112,4 +1134,50 @@ func TestDisableEnable_FolderRuleWithoutGlobalEnable(t *testing.T) {
 			assert.True(t, s.Enabled, out)
 		})
 	}
+}
+
+// `entire disable` then `entire enable` in a clone whose local file enabled it
+// turns the other clones back on too: enable flips the repository's own
+// `enabled: false` entry that disable wrote, not only the local file that
+// outranks it here.
+func TestDisableEnable_LocalClaimRestoresOtherClones(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, EntireSettingsLocalFile), []byte(`{"enabled": true}`), 0o644))
+
+	out, err := runRepoCmd(t, "disable")
+	require.NoError(t, err, out)
+	require.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
+	settings.ClearOriginKeyCache()
+	out, err = runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"], out)
+
+	other := t.TempDir()
+	testutil.InitRepo(t, other)
+	testutil.RunGit(t, other, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Chdir(other)
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.Enabled, "the other clone records again")
+}
+
+// An agent running `entire enable` in a repository the org rule leaves out
+// changes nothing: no settings file in the worktree, and one message saying
+// the user must enable it, as in a repository its own entry turns off.
+func TestEnable_AgentInOrgExcludedRepoWritesNothing(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(`{"global_enable": true, "record_orgs": ["gh/other"]}`), 0o600))
+	t.Setenv("CLAUDECODE", "1")
+
+	out, err := runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Entire stays disabled here")
+	assert.NotContains(t, out, "now enabled")
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsFile))
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
 }

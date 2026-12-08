@@ -297,8 +297,10 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		b.WriteString(sty.render(sty.green, "●"))
 		b.WriteString(" ")
 		b.WriteString(sty.render(sty.bold, "Enabled"))
-		if s.EnabledOnlyByGlobal() {
-			b.WriteString(" (global enable)")
+		// A committed `enabled: true` reads as normally enabled under global
+		// enable (EnabledOnlyByGlobal); a folder rule is always named.
+		if label := broadRuleLabel(s); label != "" && (s.EnabledOnlyByGlobal() || s.RepoRule().Source == settings.RuleFolder) {
+			b.WriteString(" (" + label + ")")
 		}
 	} else if reason := s.NotRecordedReason(); reason != "" {
 		b.WriteString(sty.render(sty.red, "○"))

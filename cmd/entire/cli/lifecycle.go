@@ -393,10 +393,26 @@ func turnStartMayRepeat(ctx context.Context, ag agent.Agent, event *agent.Event)
 }
 
 // globalEnableBannerLines tell the developer, in the session that is about to
-// install Entire's git hooks, that global enable is the only reason.
-var globalEnableBannerLines = []string{
-	"Entire is recording this repository (global enable). Run `entire disable` here to stop.",
-	"It installs its git hooks here, and its session checkpoints are pushed with your git pushes.",
+// install Entire's git hooks, that a broad rule (label: global enable or a
+// folder rule) is the only reason.
+func globalEnableBannerLines(label string) []string {
+	return []string{
+		"Entire is recording this repository (" + label + "). Run `entire disable` here to stop.",
+		"It installs its git hooks here, and its session checkpoints are pushed with your git pushes.",
+	}
+}
+
+// broadRuleLabel names the broad rule a repository is on through without the
+// developer's claim, from RepoRule's source: "global enable", or the folder
+// rule's key. Empty when the developer claimed it (or it is off).
+func broadRuleLabel(s *EntireSettings) string {
+	if !s.Enabled || !s.UnclaimedByDeveloper() {
+		return ""
+	}
+	if rule := s.RepoRule(); rule.Source == settings.RuleFolder {
+		return fmt.Sprintf("folder rule %q", tuiutil.SanitizeDisplayText(rule.Key))
+	}
+	return "global enable"
 }
 
 // globalEnableBannerSuffix is the SessionStart banner addition for a
@@ -407,10 +423,15 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 	if !settings.UserTierEnablesEverywhere(ctx) || strategy.IsGitHookInstalled(ctx) {
 		return ""
 	}
-	if !onOnlyByGlobal(ctx) {
+	s, err := LoadEntireSettings(ctx)
+	if err != nil {
 		return ""
 	}
-	return bannerSuffix(agentName, globalEnableBannerLines...)
+	label := broadRuleLabel(s)
+	if label == "" {
+		return ""
+	}
+	return bannerSuffix(agentName, globalEnableBannerLines(label)...)
 }
 
 // bannerSuffix formats lines to end a SessionStart banner: indented lines,

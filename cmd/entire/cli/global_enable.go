@@ -74,10 +74,22 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	}
 	// Turning it on again adds nothing to agree to.
 	alreadyOn := settings.UserTierEnablesEverywhere(ctx)
+	var ruleErr error
 	if !alreadyOn {
 		confirmed, err := confirmGlobalEnable(cmd, yes, globalEnableDisclosure)
 		if err != nil || !confirmed {
 			return err
+		}
+		// On a first run the recording choice comes before global_enable is
+		// written: with no rule saved yet, a cancelled choice would otherwise
+		// record every repository.
+		skipped, err := chooseRecordingRule(cmd, orgs, yes)
+		if err != nil {
+			return err
+		}
+		if skipped {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Global enable was not turned on.")
+			return NewSilentError(errors.New("recording choice cancelled"))
 		}
 	}
 	path, err := usersettings.SetGlobalEnable(ctx, true)
@@ -90,9 +102,11 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", displayHomePath(path))
 	}
 
-	// The hooks go in even when the rule could not be saved: global_enable
-	// is already on.
-	ruleErr := chooseRecordingRule(cmd, orgs, yes)
+	// On a re-run, the hooks go in even when the rule could not be saved:
+	// global_enable is already on, and a skipped choice keeps the rule.
+	if alreadyOn {
+		_, ruleErr = chooseRecordingRule(cmd, orgs, yes)
+	}
 	// A warning, not a failure: global_enable is already written, and the
 	// hooks below must still be installed.
 	if err := recordGlobalTelemetryChoice(cmd, yes); err != nil {
@@ -112,16 +126,17 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 // sets the org rule and --all clears it; otherwise, with a terminal and no
 // --yes, it asks. --yes and a run with no terminal keep the saved rule: with
 // none saved that records every repository, and a rule kept from before
-// `entire disable --global` is not dropped silently.
-func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) error {
+// `entire disable --global` is not dropped silently. skipped reports a
+// cancelled prompt, which saves nothing.
+func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) (skipped bool, err error) {
 	ctx := cmd.Context()
 	switch {
 	case cmd.Flags().Changed(flagRecordOrg):
-		return settings.SetRecordOrgs(ctx, orgs) //nolint:wrapcheck // settings names the file and the reason
+		return false, settings.SetRecordOrgs(ctx, orgs) //nolint:wrapcheck // settings names the file and the reason
 	case cmd.Flags().Changed(flagRecordAll):
-		return settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
+		return false, settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
 	case yes || !interactive.CanPromptInteractively():
-		return nil
+		return false, nil
 	}
 	rule := settings.LoadRecordingRule(ctx)
 	current := rule.Orgs
@@ -144,21 +159,19 @@ func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) error {
 	)
 	// Rendered where the user can see it, like every other prompt: with
 	// stdout redirected the form would otherwise draw nowhere and wait.
-	var skipped bool
 	if _, err := runPromptFormThen(ctx, cmd.ErrOrStderr(), form, nil, func(render io.Writer, formErr error) error {
 		if formErr == nil {
 			return nil
 		}
-		// Global enable is already on; a skipped choice keeps the rule.
 		skipped = true
 		return handleFormCancellation(render, "Recording choice", formErr)
 	}); err != nil || skipped {
-		return err
+		return skipped, err
 	}
 	if !onlyOrgs {
-		return settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
+		return false, settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
 	}
-	return settings.SetRecordOrgs(ctx, splitOrgList(orgText)) //nolint:wrapcheck // settings names the file and the reason
+	return false, settings.SetRecordOrgs(ctx, splitOrgList(orgText)) //nolint:wrapcheck // settings names the file and the reason
 }
 
 func splitOrgList(text string) []string {
@@ -480,17 +493,24 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 	// Without global enable, only a folder rule or this repository's own
 	// entry can keep it off over the settings files the regular path writes.
 	rule := s.RepoRule()
-	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact {
+	// After the regular path rewrote a local file that outranks this
+	// repository's own `enabled: false` entry, the entry still turns every
+	// other clone off: flip it as well, as `entire disable` wrote it.
+	staleExactOff := !includeDisabled && rule.Source == settings.RuleLocal && rule.ExactEntryOff()
+	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact && !staleExactOff {
 		return false, nil
 	}
 	onlyByGlobal := s.UnclaimedByDeveloper()
 	// A local file that turned this worktree off outranks a repos entry; the
 	// regular path rewrites it.
 	off := includeDisabled && !s.Enabled && !scopeExplicitlyDisabled(ctx, false)
-	if !onlyByGlobal && !off {
+	if !onlyByGlobal && !off && !staleExactOff {
 		return false, nil
 	}
 	if caller := review.DetectAgentSession(); caller != "" {
+		if staleExactOff && !onlyByGlobal && !off {
+			return false, nil // the agent cannot turn other clones on; this worktree's enable stands
+		}
 		if onlyByGlobal && includeDisabled {
 			return false, nil // the regular path runs, and the claim after it says so
 		}

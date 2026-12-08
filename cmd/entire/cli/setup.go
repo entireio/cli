@@ -1765,7 +1765,7 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 		if s, err := LoadEntireSettings(ctx); err == nil && !s.Enabled {
 			switch rule := s.RepoRule(); {
 			case rule.ExactOff():
-				fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", rule.Key, usersettings.Path())
+				fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", settings.DisplayKey(rule.Key), usersettings.Path())
 				return nil
 			case rule.Source == settings.RuleFolder:
 				// A folder rule leaves clones outside the folder recording;

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,6 +22,7 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 		committed string // replaces committedActing when set
 		local     string
 		alias     bool // create base/alias -> base/outer
+		worktree  bool // read from a linked worktree at base/elsewhere/wt, outside OUTER
 		enabled   bool
 		source    RuleSource
 		claimed   bool
@@ -30,30 +32,41 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 		unclaimed bool // UnclaimedByDeveloper (hook guards, disable via user settings)
 		userOn    bool // UserTierTurnsOn (disable and uninstall write an exclusion)
 	}{
-		"none":                          {user: `{}`, enabled: true},
-		"global only":                   {user: `{"global_enable": true}`, enabled: true, source: RuleGlobal, withheld: true, label: true, unclaimed: true, userOn: true},
-		"exact origin on":               {user: `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
-		"exact origin off":              {user: `{"repos": {"gh/acme/widgets": {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
-		"exact path on":                 {user: `{"global_enable": true, "repos": {ROOT: {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
-		"trailing-slash worktree key":   {user: `{"global_enable": true, "repos": {ROOTSLASH: {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
-		"folder on":                     {user: `{"repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
-		"folder on under global":        {user: `{"global_enable": true, "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
-		"folder off":                    {user: `{"repos": {OUTER: {"enabled": false}}}`, source: RuleFolder, withheld: true},
-		"folder via symlink alias":      {user: `{"repos": {ALIAS: {"enabled": true}}}`, alias: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
-		"org include":                   {user: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, enabled: true, source: RuleGlobal, withheld: true, label: true, unclaimed: true, userOn: true},
-		"org exclude":                   {user: `{"global_enable": true, "record_orgs": ["gh/other"]}`, source: RuleOrg, withheld: true, unclaimed: true, userOn: true},
-		"local enabled":                 {user: `{"global_enable": true}`, local: `{"enabled": true}`, enabled: true, source: RuleLocal, claimed: true, userOn: true},
-		"committed enabled:true":        {user: `{"global_enable": true}`, committed: `{"enabled": true, "telemetry": true}`, enabled: true, source: RuleGlobal, withheld: true, unclaimed: true, userOn: true},
-		"folder on + exact off":         {user: `{"repos": {OUTER: {"enabled": true}, "gh/acme/widgets": {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
-		"folder off + exact on":         {user: `{"repos": {OUTER: {"enabled": false}, "gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
-		"org exclude + folder on":       {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
-		"alias folder vs closer real":   {user: `{"repos": {ALIAS: {"enabled": true}, INNER: {"enabled": false}}}`, alias: true, source: RuleFolder, withheld: true},
-		"folder on beats committed off": {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"none":                        {user: `{}`, enabled: true},
+		"global only":                 {user: `{"global_enable": true}`, enabled: true, source: RuleGlobal, withheld: true, label: true, unclaimed: true, userOn: true},
+		"exact origin on":             {user: `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
+		"exact origin off":            {user: `{"repos": {"gh/acme/widgets": {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
+		"exact path on":               {user: `{"global_enable": true, "repos": {ROOT: {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
+		"trailing-slash worktree key": {user: `{"global_enable": true, "repos": {ROOTSLASH: {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
+		"folder on":                   {user: `{"repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"folder on under global":      {user: `{"global_enable": true, "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"folder off":                  {user: `{"repos": {OUTER: {"enabled": false}}}`, source: RuleFolder, withheld: true},
+		"folder via symlink alias":    {user: `{"repos": {ALIAS: {"enabled": true}}}`, alias: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"org include":                 {user: `{"global_enable": true, "record_orgs": ["gh/acme"]}`, enabled: true, source: RuleGlobal, withheld: true, label: true, unclaimed: true, userOn: true},
+		"org exclude":                 {user: `{"global_enable": true, "record_orgs": ["gh/other"]}`, source: RuleOrg, withheld: true, userOn: true},
+		"local enabled":               {user: `{"global_enable": true}`, local: `{"enabled": true}`, enabled: true, source: RuleLocal, claimed: true, userOn: true},
+		"committed enabled:true":      {user: `{"global_enable": true}`, committed: `{"enabled": true, "telemetry": true}`, enabled: true, source: RuleGlobal, withheld: true, unclaimed: true, userOn: true},
+		"folder on + exact off":       {user: `{"repos": {OUTER: {"enabled": true}, "gh/acme/widgets": {"enabled": false}}}`, source: RuleExact, claimed: true, exactOff: true},
+		"folder off + exact on":       {user: `{"repos": {OUTER: {"enabled": false}, "gh/acme/widgets": {"enabled": true}}}`, enabled: true, source: RuleExact, claimed: true, userOn: true},
+		"org exclude + folder on":     {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"alias folder vs closer real": {user: `{"repos": {ALIAS: {"enabled": true}, INNER: {"enabled": false}}}`, alias: true, source: RuleFolder, withheld: true},
+		// A linked worktree outside the folder (the Codex app's, herdr's)
+		// inherits the rule covering its clone's main checkout.
+		"worktree outside folder off":         {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
+		"worktree outside folder on":          {user: `{"repos": {OUTER: {"enabled": true}}}`, worktree: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"worktree: closest folder across all": {user: `{"repos": {OUTER: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
+		"folder on beats committed off":       {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, root := newFolderRepo(t)
 			if tc.alias {
 				require.NoError(t, os.Symlink(filepath.Join(base, "outer"), filepath.Join(base, "alias")))
+			}
+			if tc.worktree {
+				testutil.RunGit(t, root, "commit", "--allow-empty", "-m", "init")
+				wt := filepath.Join(base, "elsewhere", "wt")
+				testutil.RunGit(t, root, "worktree", "add", wt)
+				root = wt
 			}
 			user := strings.NewReplacer(
 				"OUTER", jsonString(filepath.Join(base, "outer")+"/"),

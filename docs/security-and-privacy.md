@@ -649,15 +649,20 @@ and pointing at `entire disable`; it does not hold or prompt.
 
 ### Which repositories global enable records
 
-All of this lives only in the user settings file, which a repository cannot
-write to. First match wins:
+Global enable, `repos` entries, folder rules and the org rule (2, 3, 5 and 6
+below) live only in the user settings file, which a repository cannot write
+to; 1 and 4 are files in the repository. The first tier that sets `enabled`
+decides, and within a tier the most specific entry wins:
 
 1. this worktree's `.entire/settings.local.json` `enabled`;
-2. a `repos` entry naming this repository (origin key, then a sibling
-   worktree's path, then this worktree's path);
+2. a `repos` entry naming this repository (this worktree's path, then a
+   sibling worktree's path, then the origin key);
 3. the closest folder rule: a `repos` key ending in `/` (absolute or `~/`)
    covers every repository at or under that folder, with `"enabled": true` or
-   `false`. Matching is on a separator boundary (`~/a/` does not cover
+   `false`. A folder covering any worktree of a clone (its main checkout or a
+   linked worktree) covers all of them, so a worktree created outside the
+   folder (`~/.codex/worktrees`, for example) follows it. Matching is on a
+   separator boundary (`~/a/` does not cover
    `~/ab`), on raw and symlink-resolved paths, case-folded on macOS and
    Windows. Folder rules are written by hand; commands never write them, and
    `entire enable`/`entire disable` inside a covered repository write that
@@ -665,8 +670,11 @@ write to. First match wins:
 4. the committed `.entire/settings.json` `"enabled": false`;
 5. the org rule, `record_orgs` (a list such as `["gh/entireio"]`): with it
    set, a repository on only through global enable is recorded only when any
-   of its remotes (origin, upstream, ...) is in one of the orgs. An invalid `record_orgs` records none of
-   them;
+   of its remotes (origin, upstream, ...) is in one of the orgs. The match is
+   on any remote, not where checkpoints go: they follow your `git push`, so a
+   fork whose `upstream` is in the org but whose `origin` is personal is
+   recorded, and its checkpoints are pushed to the personal fork. An invalid
+   `record_orgs` records none of them;
 6. otherwise global enable records it.
 
 Only 1 and 2 claim a repository as yours. In a repository covered only by a
