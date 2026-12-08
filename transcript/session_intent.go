@@ -162,34 +162,19 @@ func sessionIntentFromCodeMode(code string) (string, bool) {
 	inTemplate := false
 	for i := 0; i < len(code); {
 		if inTemplate {
-			switch {
-			case code[i] == '\\':
-				i += 2
-			case code[i] == '`':
-				inTemplate = false
-				i++
-			case strings.HasPrefix(code[i:], "${"):
+			var substitution bool
+			i, substitution = skipTemplateText(code, i)
+			inTemplate = false
+			if substitution {
 				substitutions = append(substitutions, 0)
-				inTemplate = false
-				i += 2
-			default:
-				i++
 			}
 			continue
 		}
+		if next, ok := skipJSComment(code, i); ok {
+			i = next
+			continue
+		}
 		switch c := code[i]; {
-		case strings.HasPrefix(code[i:], "//"):
-			if n := strings.IndexByte(code[i:], '\n'); n >= 0 {
-				i += n + 1
-			} else {
-				i = len(code)
-			}
-		case strings.HasPrefix(code[i:], "/*"):
-			if n := strings.Index(code[i+2:], "*/"); n >= 0 {
-				i += 2 + n + 2
-			} else {
-				i = len(code)
-			}
 		case c == '\'' || c == '"':
 			i = skipJSQuoted(code, i)
 		case c == '`':
@@ -201,24 +186,20 @@ func sessionIntentFromCodeMode(code string) (string, bool) {
 			}
 			i++
 		case c == '}':
-			if n := len(substitutions); n > 0 {
-				if substitutions[n-1] == 0 {
-					substitutions = substitutions[:n-1]
-					inTemplate = true
-				} else {
-					substitutions[n-1]--
-				}
+			n := len(substitutions)
+			switch {
+			case n > 0 && substitutions[n-1] == 0:
+				substitutions = substitutions[:n-1]
+				inTemplate = true
+			case n > 0:
+				substitutions[n-1]--
 			}
 			i++
 		case strings.HasPrefix(code[i:], codeModeExecCall) && (i == 0 || !isJSNameChar(code[i-1])):
-			i += len(codeModeExecCall)
-			dec := json.NewDecoder(strings.NewReader(code[i:]))
-			var fields map[string]json.RawMessage
-			if dec.Decode(&fields) != nil {
-				continue
-			}
-			i += int(dec.InputOffset())
-			if text, ok := sessionIntentFromCommandFields(fields); ok {
+			var text string
+			var ok bool
+			i, text, ok = readCodeModeCall(code, i+len(codeModeExecCall))
+			if ok {
 				intent, found = text, true
 			}
 		default:
@@ -226,6 +207,54 @@ func sessionIntentFromCodeMode(code string) (string, bool) {
 		}
 	}
 	return intent, found
+}
+
+// readCodeModeCall reads the intent from the exec_command call whose argument
+// starts at code[i], and returns the index just past a JSON object argument,
+// or i when the argument is not one.
+func readCodeModeCall(code string, i int) (next int, intent string, ok bool) {
+	dec := json.NewDecoder(strings.NewReader(code[i:]))
+	var fields map[string]json.RawMessage
+	if dec.Decode(&fields) != nil {
+		return i, "", false
+	}
+	intent, ok = sessionIntentFromCommandFields(fields)
+	return i + int(dec.InputOffset()), intent, ok
+}
+
+// skipJSComment returns the index just past the JavaScript comment that
+// starts at code[i], and whether one starts there.
+func skipJSComment(code string, i int) (int, bool) {
+	switch {
+	case strings.HasPrefix(code[i:], "//"):
+		if n := strings.IndexByte(code[i:], '\n'); n >= 0 {
+			return i + n + 1, true
+		}
+		return len(code), true
+	case strings.HasPrefix(code[i:], "/*"):
+		if n := strings.Index(code[i+2:], "*/"); n >= 0 {
+			return i + 2 + n + 2, true
+		}
+		return len(code), true
+	}
+	return i, false
+}
+
+// skipTemplateText returns the index just past the template literal text
+// that starts at code[i]: past its closing backquote, or past a ${ that opens
+// a substitution, as substitution reports.
+func skipTemplateText(code string, i int) (next int, substitution bool) {
+	for j := i; j < len(code); j++ {
+		switch {
+		case code[j] == '\\':
+			j++
+		case code[j] == '`':
+			return j + 1, false
+		case strings.HasPrefix(code[j:], "${"):
+			return j + 2, true
+		}
+	}
+	return len(code), false
 }
 
 // skipJSQuoted returns the index just past the JavaScript string literal that
