@@ -299,6 +299,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += globalEnableBannerSuffix(ctx, ag.Name())
 			message += missingHooksBannerSuffix(ctx, ag)
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
+			message += sessionIntentBannerSuffix(ctx, ag)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -413,6 +414,23 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 		return ""
 	}
 	return bannerSuffix(agentName, globalEnableBannerLines...)
+}
+
+// sessionIntentBannerLines tell people session intent is on and how to turn it
+// off for themselves.
+var sessionIntentBannerLines = []string{
+	"Session intent is on: your agent keeps a one-line goal for this session that people who can see this repo's sessions can read.",
+	"To turn it off for yourself: entire configure --local --session-intent=false",
+}
+
+// sessionIntentBannerSuffix says session intent is on, for agents that are
+// asked for one. Only context injectors get the request, so any other agent
+// would be told about an intent it never shares.
+func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent) string {
+	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
+		return ""
+	}
+	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
 }
 
 // bannerSuffix formats lines to end a SessionStart banner: indented lines,

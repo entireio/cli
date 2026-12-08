@@ -1950,6 +1950,9 @@ func setupContextInjectionRepo(t *testing.T, sessionID string, withHint bool) {
 	t.Chdir(tmpDir)
 	paths.ClearWorktreeRootCache()
 	session.ClearGitCommonDirCache()
+	// Session intent is on by default and would join every turn's text; the
+	// intent tests turn it back on themselves.
+	writeSessionIntentSetting(t, false)
 	if withHint {
 		scope, err := currentTrailEnablementScope(context.Background())
 		require.NoError(t, err)
@@ -2123,7 +2126,7 @@ func TestHandleLifecycleTurnStart_SessionIntentFollowsTurnAnchor(t *testing.T) {
 		(*ag.injected)[1])
 }
 
-func TestHandleLifecycleTurnStart_SessionIntentOffByDefault(t *testing.T) {
+func TestHandleLifecycleTurnStart_SessionIntentOffWhenTurnedOff(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir().
 	sessionID := "test-session-intent-off"
 	setupContextInjectionRepo(t, sessionID, true)

@@ -247,13 +247,16 @@ type EntireSettings struct {
 
 	// SessionIntent asks every agent session to keep a one-line session intent:
 	// what the whole session is working toward, not the latest prompt. When
-	// true, each prompt's model-context injection tells the agent to run
+	// on, each prompt's model-context injection tells the agent to run
 	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
 	// yet or its overall direction changes or widens; the
 	// transcript converters turn that call into a session_intent block.
-	// Defaults to false. Either settings layer may turn it on: the injected
-	// text is fixed by the CLI, never taken from settings.
-	SessionIntent bool `json:"session_intent,omitempty"`
+	// On unless a layer sets it to false (see IsSessionIntentEnabled), and the
+	// local layer wins over the project's in either direction. A pointer, so
+	// an explicit false survives the load-and-save configure does: a dropped
+	// false would turn intent back on. The injected text is fixed by the CLI,
+	// never taken from settings.
+	SessionIntent *bool `json:"session_intent,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
@@ -1588,7 +1591,7 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {
 		return err
 	}
-	if err := mergeRawBool(raw, "session_intent", &settings.SessionIntent); err != nil {
+	if err := mergeRawBoolPtrSkipNull(raw, "session_intent", &settings.SessionIntent); err != nil {
 		return err
 	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
@@ -1654,6 +1657,15 @@ func mergeRawBoolPtr(raw map[string]json.RawMessage, key string, dst **bool) err
 	}
 	*dst = &b
 	return nil
+}
+
+// mergeRawBoolPtrSkipNull is mergeRawBoolPtr for a key whose null means unset,
+// as it does when the project layer decodes it, rather than false.
+func mergeRawBoolPtrSkipNull(raw map[string]json.RawMessage, key string, dst **bool) error {
+	if v, ok := raw[key]; ok && string(bytes.TrimSpace(v)) == "null" {
+		return nil
+	}
+	return mergeRawBoolPtr(raw, key, dst)
 }
 
 func mergeRawStringNonEmpty(raw map[string]json.RawMessage, key string, dst *string) error {
@@ -2540,14 +2552,20 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
-// their session intent (session_intent). Off by default and when settings
-// cannot be loaded.
+// their session intent (session_intent): on unless a layer set it to false.
+func (s *EntireSettings) IsSessionIntentEnabled() bool {
+	return s != nil && (s.SessionIntent == nil || *s.SessionIntent)
+}
+
+// IsSessionIntentEnabled reports whether agent sessions are asked to publish
+// their session intent. Off when settings cannot be loaded, since a person's
+// opt-out cannot be read then either.
 func IsSessionIntentEnabled(ctx context.Context) bool {
 	s, err := Load(ctx)
 	if err != nil {
 		return false
 	}
-	return s.SessionIntent
+	return s.IsSessionIntentEnabled()
 }
 
 // IsExternalAgentsEnabled checks if external agent discovery is enabled in settings.

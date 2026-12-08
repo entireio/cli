@@ -55,6 +55,7 @@ const (
 	flagSummarizeModel       = "summarize-model"
 	flagSummarizeAgent       = "summarize-provider"
 	flagSummarizeTimeout     = "summarize-timeout-seconds"
+	flagSessionIntent        = "session-intent"
 	flagTelemetry            = "telemetry"
 	flagAbsoluteGitHookPath  = "absolute-git-hook-path"
 	flagForce                = "force"
@@ -166,6 +167,10 @@ func hasSummaryTimeoutFlag(cmd *cobra.Command) bool {
 	return cmd.Flags().Changed(flagSummarizeTimeout)
 }
 
+func hasSessionIntentFlag(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed(flagSessionIntent)
+}
+
 // hasGlobalSettingsFlags reports whether any flag affects telemetry or
 // the entire-managed git hook (force / absolute path).
 func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
@@ -177,7 +182,7 @@ func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
 // hasConfigureSettingsFlags reports whether configure was invoked with any
 // flag that mutates settings or hooks. Bare invocation prints help instead.
 func hasConfigureSettingsFlags(cmd *cobra.Command) bool {
-	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasGlobalSettingsFlags(cmd)
+	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasSessionIntentFlag(cmd) || hasGlobalSettingsFlags(cmd)
 }
 
 // enableUsesSetupFlow reports whether `entire enable` should delegate to the
@@ -325,7 +330,23 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 	if timeoutSeconds < 0 {
 		return errors.New("--summarize-timeout-seconds must be non-negative")
 	}
+	return updateTargetSettings(ctx, w, opts, func(s *EntireSettings) {
+		s.SummaryTimeoutSeconds = timeoutSeconds
+	})
+}
 
+// updateSessionIntentSetting writes session_intent as an explicit value, so a
+// false stays an opt-out even though a missing key means on.
+func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
+	return updateTargetSettings(ctx, w, opts, func(s *EntireSettings) {
+		s.SessionIntent = &enabled
+	})
+}
+
+// updateTargetSettings applies change to the one settings file --local or
+// --project selects, loading and saving only that file so no other layer's
+// values leak into it.
+func updateTargetSettings(ctx context.Context, w io.Writer, opts EnableOptions, change func(*EntireSettings)) error {
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
 	if err != nil {
@@ -337,16 +358,10 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 
-	s.SummaryTimeoutSeconds = timeoutSeconds
+	change(s)
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := saveSettingsToTarget(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
@@ -845,14 +860,15 @@ func newSetupCmd() *cobra.Command {
 	var summarizeModel string
 	var summarizeTimeoutSeconds int
 	var checkpointPushPolicy string
+	var sessionIntent bool
 
 	cmd := &cobra.Command{
 		Use:   "configure",
 		Short: "Update Entire settings in the current repository",
 		Long: `Update non-agent Entire settings in the current repository.
 
-Manages telemetry, git-hook installation mode, strategy options, and summary
-provider configuration. Agent installation is handled by 'entire agent'.
+Manages telemetry, git-hook installation mode, strategy options, summary
+provider configuration, and session intent. Agent installation is handled by 'entire agent'.
 
 Examples:
   entire configure                                # Show this help
@@ -863,7 +879,8 @@ Examples:
   entire configure --checkpoint-backend refs      # Move a legacy repo to per-checkpoint git refs
   entire configure --checkpoint-push-policy manual   # Keep checkpoints local until 'entire checkpoint push'
   entire configure --summarize-provider claude-code
-  entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate`,
+  entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate
+  entire configure --local --session-intent=false    # Stop sharing session intent yourself`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
@@ -922,6 +939,11 @@ Examples:
 					return err
 				}
 			}
+			if hasSessionIntentFlag(cmd) {
+				if err := updateSessionIntentSetting(ctx, cmd.OutOrStdout(), sessionIntent, opts); err != nil {
+					return err
+				}
+			}
 			if hasGlobalSettingsFlags(cmd) {
 				if err := updateGlobalSettings(ctx, cmd, cmd.OutOrStdout(), opts); err != nil {
 					return err
@@ -948,6 +970,7 @@ Examples:
 	cmd.Flags().IntVar(&summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
+	cmd.Flags().BoolVar(&sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). With --local, --session-intent=false turns it off for you only")
 
 	return cmd
 }

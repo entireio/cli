@@ -1440,19 +1440,20 @@ func TestRunStatus_ScannerSelectionLine(t *testing.T) {
 	}
 }
 
-// With session_intent on, status says so: the agent's echo of the intent shows
-// in the user's terminal, and status is where they look to see why.
+// Status says whether session intent is on, so users who see their agent echo
+// the intent can find out why, and users who opted out can confirm it.
 func TestRunStatus_SessionIntentLine(t *testing.T) {
 	tests := []struct {
-		name        string
-		settings    string
-		detailed    bool
-		wantPresent bool
+		name     string
+		settings string
+		detailed bool
+		want     string // empty: no session intent line
 	}{
-		{name: "on, short", settings: `{"enabled": true, "session_intent": true}`, wantPresent: true},
-		{name: "on, detailed", settings: `{"enabled": true, "session_intent": true}`, detailed: true, wantPresent: true},
-		{name: "off, short", settings: testSettingsEnabled, wantPresent: false},
-		{name: "on but Entire disabled", settings: `{"enabled": false, "session_intent": true}`, wantPresent: false},
+		{name: "on by default, short", settings: testSettingsEnabled, want: "Session intent · on"},
+		{name: "on by default, detailed", settings: testSettingsEnabled, detailed: true, want: "Session intent · on"},
+		{name: "turned on", settings: `{"enabled": true, "session_intent": true}`, want: "Session intent · on"},
+		{name: "turned off", settings: `{"enabled": true, "session_intent": false}`, want: "Session intent · off"},
+		{name: "Entire disabled", settings: `{"enabled": false, "session_intent": true}`},
 	}
 
 	for _, tc := range tests {
@@ -1466,8 +1467,14 @@ func TestRunStatus_SessionIntentLine(t *testing.T) {
 			}
 
 			output := stdout.String()
-			if got := strings.Contains(output, "Session intent · on"); got != tc.wantPresent {
-				t.Errorf("output contains %q = %v, want %v; output: %s", "Session intent · on", got, tc.wantPresent, output)
+			if tc.want == "" {
+				if strings.Contains(output, "Session intent") {
+					t.Errorf("unexpected session intent line; output: %s", output)
+				}
+				return
+			}
+			if !strings.Contains(output, tc.want) {
+				t.Errorf("output missing %q; output: %s", tc.want, output)
 			}
 		})
 	}
