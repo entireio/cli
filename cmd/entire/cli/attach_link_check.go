@@ -24,6 +24,12 @@ import (
 // link to it, so the session would never show on the commit's trail.
 const linkCheckNotAuthor = "not_author"
 
+// linkCheckClaimed is entire-api's link-check reason for the same commit when
+// the server keeps the link as an unverified claim instead of dropping it: the
+// session shows on the trail, flagged unverified, until the commit's author
+// email is verified on the caller's account.
+const linkCheckClaimed = "claimed"
+
 // attachLinkCheckTimeout bounds the whole check (cell resolution, token, and
 // request). It runs before the confirmation, so a slow answer is no answer.
 const attachLinkCheckTimeout = 5 * time.Second
@@ -110,13 +116,17 @@ func requestAttachLinkCheck(ctx context.Context, client *api.Client, repoID, sha
 	return body.Reason, nil
 }
 
-// attachWontLinkLine says Entire won't link the session to plan's commit, or
-// is "" when it hasn't said so.
-func attachWontLinkLine(plan attachLinkPlan) string {
-	if plan.linkReason != linkCheckNotAuthor {
-		return ""
+// attachLinkCheckLine is what Entire said about linking the session to plan's
+// commit, "" when it said nothing to report. wontLink is set when the session
+// would never show on the trail, the only case where declining helps.
+func attachLinkCheckLine(plan attachLinkPlan) (line string, wontLink bool) {
+	switch plan.linkReason {
+	case linkCheckNotAuthor:
+		return fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account.", describeCommit(plan.target)), true
+	case linkCheckClaimed:
+		return fmt.Sprintf("This session will show on the trail as unverified: the author email of commit %s isn't verified on your Entire account. It becomes a normal link once that email is verified.", describeCommit(plan.target)), false
 	}
-	return fmt.Sprintf("Entire won't link this session to commit %s: its author email isn't verified on your Entire account.", describeCommit(plan.target))
+	return "", false
 }
 
 // reportAlreadyAttached says the checkpoint already holds the session and, when
@@ -124,7 +134,7 @@ func attachWontLinkLine(plan attachLinkPlan) string {
 // missing from the trail.
 func reportAlreadyAttached(w, errW io.Writer, plan attachLinkPlan, sessionID string, checkpointID id.CheckpointID) {
 	fmt.Fprintf(w, "Session %s is already in checkpoint %s on commit %s.\n", sessionID, checkpointID, plan.target.Hash.String()[:12])
-	if line := attachWontLinkLine(plan); line != "" {
+	if line, _ := attachLinkCheckLine(plan); line != "" {
 		fmt.Fprintln(errW, "Note: "+line)
 	}
 }

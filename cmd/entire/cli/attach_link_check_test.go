@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -278,5 +279,27 @@ func TestAttachLinkCheck_NotAskedForSomeoneElsesCommit(t *testing.T) {
 	}
 	if !strings.Contains(out, "someone@example.com") {
 		t.Errorf("local author warning missing:\n%s", out)
+	}
+}
+
+// A server that keeps the link as an unverified claim answers "claimed": the
+// warning says the session will show as unverified, and never suggests
+// declining, which is the one choice that keeps it off the trail.
+func TestAttachWarning_ClaimedSaysUnverifiedWithoutAnswerNo(t *testing.T) {
+	setupAttachTestRepo(t)
+	head := commitAt(t, "work.txt")
+	plan := attachLinkPlan{target: head, mode: attachRecordLink, remote: "origin", holder: "origin",
+		linkReason: linkCheckClaimed, asksConfirmation: true}
+	text := strings.Join(attachWarning(context.Background(), plan, "s1", "", false, attachTranscriptWindow{}), "\n")
+	if !strings.Contains(text, "will show on the trail as unverified") {
+		t.Fatalf("claimed line missing:\n%s", text)
+	}
+	if strings.Contains(text, linkWontCount) || strings.Contains(text, "Answer No") {
+		t.Errorf("claimed warning says it won't link or suggests declining:\n%s", text)
+	}
+	var out, errOut bytes.Buffer
+	reportAlreadyAttached(&out, &errOut, plan, "s1", "")
+	if !strings.Contains(errOut.String(), "Note: This session will show on the trail as unverified") {
+		t.Errorf("rerun note = %q, want the unverified line", errOut.String())
 	}
 }

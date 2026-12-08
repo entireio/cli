@@ -602,8 +602,8 @@ func attachWarning(ctx context.Context, plan attachLinkPlan, sessionID string, c
 		if author, err := GetGitAuthor(ctx); err == nil && !strings.EqualFold(author.Email, target.Author.Email) {
 			lines = append(lines, fmt.Sprintf("The commit was authored by %s. A recorded link counts only when the commit's author attaches it.", target.Author.Email))
 		}
-		if line := attachWontLinkLine(plan); line != "" {
-			if plan.asksConfirmation {
+		if line, wontLink := attachLinkCheckLine(plan); line != "" {
+			if wontLink && plan.asksConfirmation {
 				line += " Answer No to leave everything unchanged."
 			}
 			lines = append(lines, line)
