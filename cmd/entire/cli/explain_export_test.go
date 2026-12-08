@@ -1057,6 +1057,36 @@ func TestExplainJSONErrorCode(t *testing.T) {
 	}
 }
 
+// Only metadata that does not decode is metadata_invalid. A read that failed in
+// the repository or object store says nothing about the metadata, so scripts
+// must not see it as corrupt.
+func TestCheckpointReadErrorCode(t *testing.T) {
+	t.Parallel()
+	var summary struct {
+		Count int `json:"count"`
+	}
+	syntaxErr := json.Unmarshal([]byte("{not json"), &summary)
+	typeErr := json.Unmarshal([]byte(`{"count":"three"}`), &summary)
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"metadata.json does not parse", fmt.Errorf("failed to parse metadata.json: %w", syntaxErr), explainErrMetadataInvalid},
+		{"session metadata has the wrong type", fmt.Errorf("failed to parse session metadata: %w", typeErr), explainErrMetadataInvalid},
+		{"object store read fails", fmt.Errorf("failed to read metadata.json: %w", errors.New("packfile: unexpected EOF")), explainErrOther},
+		{"repository cannot be opened", fmt.Errorf("open repository: %w", os.ErrPermission), explainErrOther},
+		{"not found", checkpoint.ErrCheckpointNotFound, explainErrCheckpointNotFound},
+		{"files unavailable", checkpoint.ErrCheckpointDataUnavailable, explainErrFetchFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, explainJSONErrorCode(checkpointReadError(tt.err)))
+		})
+	}
+}
+
 // A checkpoint whose metadata.json no longer parses was found, so it must not
 // read as absent or as a fetch failure.
 func TestRunExplainExport_JSONUnreadableMetadataIsMetadataInvalid(t *testing.T) {

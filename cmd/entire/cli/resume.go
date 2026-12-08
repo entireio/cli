@@ -426,9 +426,10 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 	return read.tree, read.repo, err
 }
 
-// metadataTreeRead is what readMetadataTree found. fetchErr is the first fetch
-// that failed for a reason other than the remote lacking the branch: when it is
-// set, the tree may be stale or missing because a remote could not be read.
+// metadataTreeRead is what readMetadataTree found. fetchErr is a fetch that
+// failed for a reason other than the remote lacking the branch and that no
+// later fetch of the same remotes made up for: when it is set, the tree may be
+// stale or missing because a remote could not be read.
 type metadataTreeRead struct {
 	tree     *object.Tree
 	repo     *git.Repository
@@ -450,14 +451,28 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 	logCtx := logging.WithComponent(ctx, "resume.getMetadataTree")
 
 	refs := checkpoint.ResolveRefs(ctx)
-	var fetchErr error
-	noteFetchFailure := func(err error) {
-		if fetchErr == nil && !errors.Is(err, errNoCheckpointRemote) && !errors.Is(err, plumbing.ErrReferenceNotFound) {
-			fetchErr = err
+	// The checkpoint remote and the read candidates are different remotes, so
+	// a candidate fetch that succeeds clears only an earlier candidate failure.
+	var checkpointRemoteErr, candidateErr error
+	isFailure := func(err error) bool {
+		return err != nil && !errors.Is(err, errNoCheckpointRemote) && !errors.Is(err, plumbing.ErrReferenceNotFound)
+	}
+	noteCandidateFetch := func(err error) {
+		switch {
+		case err == nil:
+			candidateErr = nil
+		case candidateErr == nil && isFailure(err):
+			candidateErr = err
 		}
 	}
+	fetchFailure := func() error {
+		if checkpointRemoteErr != nil {
+			return checkpointRemoteErr
+		}
+		return candidateErr
+	}
 	found := func(tree *object.Tree, repo *git.Repository) (metadataTreeRead, error) {
-		return metadataTreeRead{tree: tree, repo: repo, fetchErr: fetchErr}, nil
+		return metadataTreeRead{tree: tree, repo: repo, fetchErr: fetchFailure()}, nil
 	}
 
 	// When checkpoint_remote is configured, try it first — that's where
@@ -468,7 +483,9 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 			return found(tree, repo)
 		}
 	} else {
-		noteFetchFailure(tierErr)
+		if isFailure(tierErr) {
+			checkpointRemoteErr = tierErr
+		}
 		logging.Debug(logCtx, "checkpoint remote fetch skipped or failed",
 			slog.String("error", tierErr.Error()),
 		)
@@ -476,12 +493,13 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 
 	// Tip-only fetch (--depth=1) is cheap and always runs so the local lookup
 	// below doesn't return stale data.
-	if tierErr := FetchMetadataTreeOnly(ctx); tierErr == nil {
+	tierErr := FetchMetadataTreeOnly(ctx)
+	noteCandidateFetch(tierErr)
+	if tierErr == nil {
 		if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "treeless-fetch", "treeless fetch"); tree != nil {
 			return found(tree, repo)
 		}
 	} else {
-		noteFetchFailure(tierErr)
 		logging.Debug(logCtx, "treeless fetch failed, trying local",
 			slog.String("error", tierErr.Error()),
 		)
@@ -505,12 +523,13 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 	}
 
 	// Fallback: full fetch from the read candidates
-	if tierErr := FetchMetadataBranch(ctx); tierErr == nil {
+	tierErr = FetchMetadataBranch(ctx)
+	noteCandidateFetch(tierErr)
+	if tierErr == nil {
 		if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "full-fetch", "full fetch"); tree != nil {
 			return found(tree, repo)
 		}
 	} else {
-		noteFetchFailure(tierErr)
 		logging.Debug(logCtx, "full fetch failed",
 			slog.String("error", tierErr.Error()),
 		)
@@ -523,7 +542,7 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 	// primary from the read-only origin tier.
 	remoteRepo, repoErr := openRepository(ctx)
 	if repoErr != nil {
-		return metadataTreeRead{fetchErr: fetchErr}, fmt.Errorf("failed to open repository: %w", repoErr)
+		return metadataTreeRead{fetchErr: fetchFailure()}, fmt.Errorf("failed to open repository: %w", repoErr)
 	}
 	logPrimaryRefHash(logCtx, remoteRepo, refs.Primary, "remote-tracking")
 	remoteTree, remoteErr := strategy.GetRemotePrimaryTree(ctx, remoteRepo)
@@ -536,7 +555,7 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 	)
 	_ = remoteRepo.Close()
 
-	return metadataTreeRead{fetchErr: fetchErr}, fmt.Errorf("metadata branch not available: %w", remoteErr)
+	return metadataTreeRead{fetchErr: fetchFailure()}, fmt.Errorf("metadata branch not available: %w", remoteErr)
 }
 
 // fetchedPrimaryTree reads the primary metadata tree from a freshly opened

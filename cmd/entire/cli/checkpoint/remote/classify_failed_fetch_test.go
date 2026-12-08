@@ -57,11 +57,12 @@ func TestClassifyFailedRefFetch_HangingRemoteIsBoundedByTheProbeBudget(t *testin
 	assert.Less(t, time.Since(start), 30*time.Second)
 }
 
-// A fetch that stalled or ran out of time already showed the remote hangs, so
-// the check is skipped rather than paying for that again.
+// A fetch that stalled or ran out of time already showed the remote hangs, and
+// one that ssh refused already showed it cannot be read, so the check is skipped
+// rather than paying for another connection (and another key prompt).
 //
 // Not parallel: sets env vars.
-func TestClassifyFailedRefFetch_TimedOutFetchSkipsTheProbe(t *testing.T) {
+func TestClassifyFailedRefFetch_SkipsTheProbeWhenTheFetchAlreadyAnswered(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "dialed")
 	target := fakeSSH(t, fmt.Sprintf("touch %q\nexit 255\n", marker))
 	ref := plumbing.ReferenceName("refs/heads/entire/checkpoints/v1")
@@ -69,6 +70,7 @@ func TestClassifyFailedRefFetch_TimedOutFetchSkipsTheProbe(t *testing.T) {
 	for _, fetchErr := range []error{
 		fmt.Errorf("fetch: %w", ErrFetchStalled),
 		fmt.Errorf("fetch: %w", context.DeadlineExceeded),
+		errors.New("fetch from origin: git@example.invalid: Permission denied (publickey)"),
 	} {
 		err := ClassifyFailedRefFetch(context.Background(), target, ref, fetchErr)
 		require.ErrorIs(t, err, fetchErr)

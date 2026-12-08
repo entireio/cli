@@ -213,3 +213,49 @@ func TestCheckpointResume_SSHDenialIsNotReportedAsNoMatch(t *testing.T) {
 		}
 	})
 }
+
+// flakySSHOrigin points origin at an ssh URL for bareDir whose fake ssh refuses
+// the first connection and serves the rest from bareDir, the way a transient
+// failure clears up between two fetches of one read.
+func flakySSHOrigin(t *testing.T, env *TestEnv, bareDir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake ssh is a shell script")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "ssh")
+	body := `#!/bin/sh
+count="` + filepath.Join(dir, "count") + `"
+n=$(cat "$count" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$count"
+if [ "$n" -eq 1 ]; then
+  echo 'git@example.invalid: Permission denied (publickey).' >&2
+  exit 255
+fi
+for last; do :; done
+exec sh -c "$last"
+`
+	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	env.ExtraEnv = append(env.ExtraEnv, "GIT_SSH_COMMAND="+script)
+	testutil.RunGit(t, env.RepoDir, "remote", "set-url", "origin", "ssh://git@example.invalid"+filepath.ToSlash(bareDir))
+	env.setGitConfigBaseline()
+}
+
+// A failed fetch says nothing once a later fetch of the same remotes succeeds:
+// the miss against the fresh tree is real.
+func TestExplainJSON_MissAfterARetriedFetchSucceedsIsNotFound(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	env.CheckpointStore = StoreGitBranch
+	createCheckpointedCommit(t, env, "Add remote", "remote.go", "package remote", "Add remote")
+	bareDir := env.SetupBareRemote()
+	metadataRef := "refs/heads/" + paths.MetadataBranchName
+	testutil.RunGit(t, env.RepoDir, "push", "--no-verify", "origin", metadataRef+":"+metadataRef)
+	testutil.RunGit(t, env.RepoDir, "update-ref", "-d", metadataRef)
+	testutil.RunGit(t, env.RepoDir, "update-ref", "-d", "refs/remotes/origin/"+paths.MetadataBranchName)
+	flakySSHOrigin(t, env, bareDir)
+
+	got := requireExplainJSONError(t, env, "checkpoint_not_found", missingLegacyCheckpointID)
+	require.NotContains(t, got.Error.Message, "Permission denied")
+}

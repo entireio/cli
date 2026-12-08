@@ -600,10 +600,7 @@ func runExplainCheckpointJSON(ctx context.Context, w, errW io.Writer, opts expla
 	store := lookup.store
 	summary, err := checkpoint.ReadCheckpoint(ctx, store, cpID)
 	if err != nil {
-		if !errors.Is(err, checkpoint.ErrCheckpointNotFound) && !errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) && ctx.Err() == nil {
-			err = fmt.Errorf("%w: %w", errCheckpointMetadataUnreadable, err)
-		}
-		return writeExplainJSONError(w, errW, opts, fmt.Errorf("failed to read checkpoint: %w", err))
+		return writeExplainJSONError(w, errW, opts, fmt.Errorf("failed to read checkpoint: %w", checkpointReadError(err)))
 	}
 	envelope, failedSessions := buildCheckpointJSONEnvelope(ctx, store, summary, cpID)
 
@@ -629,6 +626,18 @@ const (
 )
 
 var errCheckpointMetadataUnreadable = errors.New("checkpoint metadata could not be read")
+
+// checkpointReadError marks a ReadCheckpoint failure as unreadable metadata only
+// when the metadata failed to decode. Repository and object store failures say
+// nothing about the metadata itself, so they stay plain errors.
+func checkpointReadError(err error) error {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		return fmt.Errorf("%w: %w", errCheckpointMetadataUnreadable, err)
+	}
+	return err
+}
 
 func explainJSONErrorCode(err error) string {
 	switch {
