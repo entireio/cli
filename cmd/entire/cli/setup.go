@@ -854,13 +854,48 @@ func applyAgentChanges(ctx context.Context, w io.Writer, selectedAgentNames []st
 	return errors.Join(errs...)
 }
 
+// configureValues holds the configure flag values that are not EnableOptions.
+type configureValues struct {
+	summarizeProvider       string
+	summarizeModel          string
+	summarizeTimeoutSeconds int
+	sessionIntent           bool
+}
+
+// updateConfigureFileSettings applies, in order, the configure flags that
+// write the settings file --local or --project selects.
+func updateConfigureFileSettings(ctx context.Context, cmd *cobra.Command, values configureValues, opts EnableOptions) error {
+	w := cmd.OutOrStdout()
+	if hasStrategyFlags(cmd) {
+		if err := updateStrategyOptions(ctx, w, opts); err != nil {
+			return err
+		}
+	}
+	if hasCheckpointBackendFlag(cmd) {
+		if err := updateCheckpointBackend(ctx, w, opts); err != nil {
+			return err
+		}
+	}
+	if hasSummaryProviderFlags(cmd) {
+		if err := updateSummaryGenerationSettings(ctx, w, values.summarizeProvider, values.summarizeModel, opts); err != nil {
+			return err
+		}
+	}
+	if hasSummaryTimeoutFlag(cmd) {
+		if err := updateSummaryTimeoutSetting(ctx, w, values.summarizeTimeoutSeconds, opts); err != nil {
+			return err
+		}
+	}
+	if hasSessionIntentFlag(cmd) {
+		return updateSessionIntentSetting(ctx, w, values.sessionIntent, opts)
+	}
+	return nil
+}
+
 func newSetupCmd() *cobra.Command {
 	var opts EnableOptions
-	var summarizeProvider string
-	var summarizeModel string
-	var summarizeTimeoutSeconds int
+	var values configureValues
 	var checkpointPushPolicy string
-	var sessionIntent bool
 
 	cmd := &cobra.Command{
 		Use:   "configure",
@@ -919,30 +954,8 @@ Examples:
 				}
 				pushPolicy = policy
 			}
-			if hasStrategyFlags(cmd) {
-				if err := updateStrategyOptions(ctx, cmd.OutOrStdout(), opts); err != nil {
-					return err
-				}
-			}
-			if hasCheckpointBackendFlag(cmd) {
-				if err := updateCheckpointBackend(ctx, cmd.OutOrStdout(), opts); err != nil {
-					return err
-				}
-			}
-			if hasSummaryProviderFlags(cmd) {
-				if err := updateSummaryGenerationSettings(ctx, cmd.OutOrStdout(), summarizeProvider, summarizeModel, opts); err != nil {
-					return err
-				}
-			}
-			if hasSummaryTimeoutFlag(cmd) {
-				if err := updateSummaryTimeoutSetting(ctx, cmd.OutOrStdout(), summarizeTimeoutSeconds, opts); err != nil {
-					return err
-				}
-			}
-			if hasSessionIntentFlag(cmd) {
-				if err := updateSessionIntentSetting(ctx, cmd.OutOrStdout(), sessionIntent, opts); err != nil {
-					return err
-				}
+			if err := updateConfigureFileSettings(ctx, cmd, values, opts); err != nil {
+				return err
 			}
 			if hasGlobalSettingsFlags(cmd) {
 				if err := updateGlobalSettings(ctx, cmd, cmd.OutOrStdout(), opts); err != nil {
@@ -965,12 +978,12 @@ Examples:
 	cmd.Flags().StringVar(&opts.CheckpointRemote, flagCheckpointRemote, "", checkpointRemoteFlagUsage)
 	cmd.Flags().StringVar(&opts.CheckpointBackend, flagCheckpointBackend, "", checkpointBackendFlagUsage)
 	cmd.Flags().StringVar(&checkpointPushPolicy, flagCheckpointPushPolicy, "", "When checkpoints upload for this clone: automatic (on git push) or manual (only with 'entire checkpoint push'). Applies to the whole clone; --local and --project don't change where it is saved")
-	cmd.Flags().StringVar(&summarizeProvider, flagSummarizeAgent, "", "Set the provider used by explain --generate (e.g., claude-code, codex, antigravity, pi, opencode, cursor, copilot-cli)")
-	cmd.Flags().StringVar(&summarizeModel, flagSummarizeModel, "", "Set the model hint used by explain --generate")
-	cmd.Flags().IntVar(&summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
+	cmd.Flags().StringVar(&values.summarizeProvider, flagSummarizeAgent, "", "Set the provider used by explain --generate (e.g., claude-code, codex, antigravity, pi, opencode, cursor, copilot-cli)")
+	cmd.Flags().StringVar(&values.summarizeModel, flagSummarizeModel, "", "Set the model hint used by explain --generate")
+	cmd.Flags().IntVar(&values.summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
-	cmd.Flags().BoolVar(&sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). With --local, --session-intent=false turns it off for you only")
+	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). With --local, --session-intent=false turns it off for you only")
 
 	return cmd
 }

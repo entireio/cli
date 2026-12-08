@@ -423,14 +423,27 @@ var sessionIntentBannerLines = []string{
 	"To turn it off for yourself: entire configure --local --session-intent=false",
 }
 
-// sessionIntentBannerSuffix says session intent is on, for agents that are
-// asked for one. Only context injectors get the request, so any other agent
-// would be told about an intent it never shares.
+// sessionIntentBannerSuffix says session intent is on, for sessions that are
+// asked for one: only context injectors get the request, and only in normal
+// sessions.
 func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent) string {
 	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
 		return ""
 	}
+	if spawnedForReviewOrInvestigate(ag.Name()) {
+		return ""
+	}
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
+}
+
+// spawnedForReviewOrInvestigate reports whether `entire review` or
+// `entire investigate` started this agent. The session's kind is only recorded
+// at its first TurnStart (adoptReviewEnv, adoptInvestigateEnv), so SessionStart
+// reads the same env markers those use, without their starting-SHA check.
+func spawnedForReviewOrInvestigate(agentName types.AgentName) bool {
+	name := string(agentName)
+	return (os.Getenv(provenance.ReviewSession) == "1" && os.Getenv(provenance.ReviewAgent) == name) ||
+		(os.Getenv(provenance.InvestigateSession) == "1" && os.Getenv(provenance.InvestigateAgent) == name)
 }
 
 // bannerSuffix formats lines to end a SessionStart banner: indented lines,

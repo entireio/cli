@@ -10,6 +10,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
@@ -70,6 +71,7 @@ func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 		agentName  types.AgentName
 		injector   bool
 		response   string
+		env        map[string]string
 		wantLine   bool
 		singleLine bool
 	}{
@@ -78,10 +80,17 @@ func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 		{name: "claude, turned off", settings: `{"enabled": true, "session_intent": false}`, agentName: agent.AgentNameClaudeCode, injector: true},
 		{name: "agent without injection never asked", agentName: agent.AgentNameFactoryAIDroid},
 		{name: "agent banner override keeps the line", agentName: agent.AgentNameClaudeCode, injector: true, response: "Custom banner.", wantLine: true},
+		// Review and investigate sessions are never asked for an intent.
+		{name: "review session", agentName: agent.AgentNameClaudeCode, injector: true, env: map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: string(agent.AgentNameClaudeCode)}},
+		{name: "investigate session", agentName: agent.AgentNameClaudeCode, injector: true, env: map[string]string{provenance.InvestigateSession: "1", provenance.InvestigateAgent: string(agent.AgentNameClaudeCode)}},
+		{name: "review env for another agent", agentName: agent.AgentNameClaudeCode, injector: true, env: map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: string(agent.AgentNameCodex)}, wantLine: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupStopTestRepo(t)
+			for _, name := range []string{provenance.ReviewSession, provenance.ReviewAgent, provenance.InvestigateSession, provenance.InvestigateAgent} {
+				t.Setenv(name, tt.env[name])
+			}
 			if tt.settings != "" {
 				writeSettings(t, tt.settings)
 			}
