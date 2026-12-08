@@ -1267,7 +1267,11 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 	latest := entries[0]
 	action := reflogAction(latest.msg)
 	if strings.HasPrefix(action, "commit") {
-		for f := range resetDroppedPaths(ctx, repoDir, entries[1:]) {
+		dropped, ok := resetDroppedPaths(ctx, repoDir, entries[1:])
+		if !ok {
+			return nil
+		}
+		for f := range dropped {
 			if _, ok := committed[f]; ok {
 				// e.g. `git reset --soft HEAD~N && git commit [--amend]`: the
 				// commit carries the replaced commits' work.
@@ -1317,8 +1321,9 @@ func reflogAction(msg string) string {
 // before the commit that moved HEAD (looking past earlier commits, stashes and
 // branch switches that leave HEAD where it is) is a reset; nil otherwise. The
 // paths are the tree diff between the reset's old and new HEAD, so dropped
-// commits still on a remote count too.
-func resetDroppedPaths(ctx context.Context, repoDir string, entries []reflogEntry) map[string]struct{} {
+// commits still on a remote count too. ok is false when that diff cannot be
+// read, so the caller withholds credit.
+func resetDroppedPaths(ctx context.Context, repoDir string, entries []reflogEntry) (map[string]struct{}, bool) {
 	for _, e := range entries {
 		switch action := reflogAction(e.msg); {
 		case strings.HasPrefix(action, "commit"), e.oldHash == e.newHash:
@@ -1326,13 +1331,13 @@ func resetDroppedPaths(ctx context.Context, repoDir string, entries []reflogEntr
 		case action == "reset":
 			dropped, err := gitops.DiffTreeFiles(ctx, repoDir, e.newHash.String(), e.oldHash.String())
 			if err != nil {
-				return nil
+				return nil, false
 			}
-			return dropped
+			return dropped, true
 		}
-		return nil
+		return nil, true
 	}
-	return nil
+	return nil, true
 }
 
 // checkpointSessionFiles returns the files_touched sessionID already has in
