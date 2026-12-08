@@ -120,34 +120,36 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 
 	tests := []struct {
 		name   string
+		tool   string
 		input  string
 		want   string
 		wantOK bool
 	}{
-		{"command string", `{"command":"echo \"Entire-Session-Intent: A\""}`, "A", true},
-		{"cmd string", `{"cmd":"echo \"Entire-Session-Intent: B\""}`, "B", true},
-		{"shell argv", `{"command":["bash","-lc","echo \"Entire-Session-Intent: C\""]}`, "C", true},
-		{"shell argv, absolute path", `{"command":["/bin/zsh","-lc","echo \"Entire-Session-Intent: C\""]}`, "C", true},
-		{"argv of a non-shell with -c", `{"command":["grep","-c","echo \"Entire-Session-Intent: Search target\""]}`, "", false},
-		{"direct echo argv", `{"command":["echo","Entire-Session-Intent: D"]}`, "D", true},
-		{"direct echo -e argv", `{"command":["echo","-e","Entire-Session-Intent: D"]}`, "", false},
-		{"direct echo -n argv", `{"command":["echo","-n","Entire-Session-Intent: D"]}`, "", false},
-		{"sh argv with echo -n", `{"command":["sh","-c","echo -n \"Entire-Session-Intent: D\""]}`, "", false},
-		{"other tool", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, "", false},
-		{"input not an object", `["echo","Entire-Session-Intent: F"]`, "", false},
-		{"shell argv in cmd", `{"cmd":["bash","-lc","echo \"Entire-Session-Intent: H\""]}`, "H", true},
-		{"codex code mode", codeModeInput(codeModeSample), "Understand the upload retry behavior and recommend a safe exponential backoff with jitter design", true},
-		{"codex code mode, two intents", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: First\"`) + codeModeCall(`echo \"Entire-Session-Intent: Second\"`)), "Second", true},
-		{"codex code mode, chained echo", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: X\" && ls`)), "", false},
-		{"codex code mode, dynamic argument", codeModeInput(`const c = "echo hi"; await tools.exec_command({cmd: c});`), "", false},
-		{"input string without exec_command", codeModeInput("*** Begin Patch\n+echo \"Entire-Session-Intent: Y\"\n*** End Patch"), "", false},
+		{"command string", "Bash", `{"command":"echo \"Entire-Session-Intent: A\""}`, "A", true},
+		{"cmd string", "Bash", `{"cmd":"echo \"Entire-Session-Intent: B\""}`, "B", true},
+		{"shell argv", "Bash", `{"command":["bash","-lc","echo \"Entire-Session-Intent: C\""]}`, "C", true},
+		{"shell argv, absolute path", "Bash", `{"command":["/bin/zsh","-lc","echo \"Entire-Session-Intent: C\""]}`, "C", true},
+		{"argv of a non-shell with -c", "Bash", `{"command":["grep","-c","echo \"Entire-Session-Intent: Search target\""]}`, "", false},
+		{"direct echo argv", "Bash", `{"command":["echo","Entire-Session-Intent: D"]}`, "D", true},
+		{"direct echo -e argv", "Bash", `{"command":["echo","-e","Entire-Session-Intent: D"]}`, "", false},
+		{"direct echo -n argv", "Bash", `{"command":["echo","-n","Entire-Session-Intent: D"]}`, "", false},
+		{"sh argv with echo -n", "Bash", `{"command":["sh","-c","echo -n \"Entire-Session-Intent: D\""]}`, "", false},
+		{"other tool", "Bash", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, "", false},
+		{"input not an object", "Bash", `["echo","Entire-Session-Intent: F"]`, "", false},
+		{"shell argv in cmd", "Bash", `{"cmd":["bash","-lc","echo \"Entire-Session-Intent: H\""]}`, "H", true},
+		{"codex code mode", "exec", codeModeInput(codeModeSample), "Understand the upload retry behavior and recommend a safe exponential backoff with jitter design", true},
+		{"codex code mode, two intents", "exec", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: First\"`) + codeModeCall(`echo \"Entire-Session-Intent: Second\"`)), "Second", true},
+		{"codex code mode, chained echo", "exec", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: X\" && ls`)), "", false},
+		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo hi"; await tools.exec_command({cmd: c});`), "", false},
+		{"codex code mode in another tool", "apply_patch", codeModeInput("*** Begin Patch\n+await tools.exec_command({\"cmd\":\"echo \\\"Entire-Session-Intent: Z\\\"\"});\n*** End Patch"), "", false},
+		{"input string without exec_command", "exec", codeModeInput("*** Begin Patch\n+echo \"Entire-Session-Intent: Y\"\n*** End Patch"), "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := SessionIntentFromToolInput([]byte(tt.input))
+			got, ok := SessionIntentFromToolInput(tt.tool, []byte(tt.input))
 			if got != tt.want || ok != tt.wantOK {
-				t.Fatalf("SessionIntentFromToolInput(%s) = (%q, %v), want (%q, %v)", tt.input, got, ok, tt.want, tt.wantOK)
+				t.Fatalf("SessionIntentFromToolInput(%q, %s) = (%q, %v), want (%q, %v)", tt.tool, tt.input, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

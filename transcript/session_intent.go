@@ -91,28 +91,31 @@ func sessionIntentFromArgv(argv []string) (string, bool) {
 	return "", false
 }
 
-// SessionIntentFromToolInput returns the intent a tool_use block's input
-// publishes, and whether it publishes one. Agents name their shell tools
-// differently (Bash, bash, Execute, run_shell_command, shell, exec_command),
-// but all of them put the command in a "command" or "cmd" field, as a string
-// or an argument vector. Codex's code mode records its shell commands as
-// JavaScript in an "input" string instead, as tools.exec_command({...}) calls
-// whose argument is a JSON object literal; each such call is read like a
-// shell tool's input, and the last intent among them wins. Any other input,
-// or one that isn't a JSON object, publishes none.
-func SessionIntentFromToolInput(input json.RawMessage) (string, bool) {
+// SessionIntentFromToolInput returns the intent a tool_use block publishes,
+// given the block's tool name and input, and whether it publishes one. Agents
+// name their shell tools differently (Bash, bash, Execute, run_shell_command,
+// shell, exec_command), but all of them put the command in a "command" or
+// "cmd" field, as a string or an argument vector. Codex's code mode, its
+// "exec" tool, records its shell commands as JavaScript in an "input" string
+// instead, as tools.exec_command({...}) calls whose argument is a JSON object
+// literal; each such call is read like a shell tool's input, and the last
+// intent among them wins. Only the exec tool's input is read that way: other
+// tools with an "input" string, such as Codex's apply_patch, carry text that
+// is never run. Any other input, or one that isn't a JSON object, publishes
+// none.
+func SessionIntentFromToolInput(toolName string, input json.RawMessage) (string, bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(input, &fields) != nil {
 		return "", false
 	}
-	if _, ok := fields["command"]; !ok {
-		if _, ok := fields["cmd"]; !ok {
-			var code string
-			if raw, ok := fields["input"]; ok && json.Unmarshal(raw, &code) == nil {
-				return sessionIntentFromCodeMode(code)
-			}
-			return "", false
+	_, hasCommand := fields["command"]
+	_, hasCmd := fields["cmd"]
+	if !hasCommand && !hasCmd {
+		var code string
+		if raw, ok := fields["input"]; ok && toolName == codexCodeModeTool && json.Unmarshal(raw, &code) == nil {
+			return sessionIntentFromCodeMode(code)
 		}
+		return "", false
 	}
 	return sessionIntentFromCommandFields(fields)
 }
@@ -136,6 +139,10 @@ func sessionIntentFromCommandFields(fields map[string]json.RawMessage) (string, 
 	}
 	return "", false
 }
+
+// codexCodeModeTool is the name of Codex's code-mode tool, whose input is
+// JavaScript.
+const codexCodeModeTool = "exec"
 
 const codeModeExecCall = "tools.exec_command("
 
@@ -297,12 +304,13 @@ func annotateSessionIntents(content json.RawMessage) json.RawMessage {
 		out = append(out, raw)
 		var b struct {
 			Type  string          `json:"type"`
+			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		}
 		if json.Unmarshal(raw, &b) != nil || b.Type != ContentTypeToolUse || len(b.Input) == 0 {
 			continue
 		}
-		intent, ok := SessionIntentFromToolInput(b.Input)
+		intent, ok := SessionIntentFromToolInput(b.Name, b.Input)
 		if !ok || (i+1 < len(blocks) && blockTypeOf(blocks[i+1]) == BlockSessionIntent) {
 			continue
 		}
