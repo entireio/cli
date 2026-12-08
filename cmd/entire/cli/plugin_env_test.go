@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
 func TestPluginEnv(t *testing.T) {
@@ -64,16 +66,18 @@ func TestPluginEnv(t *testing.T) {
 			wantHave: []string{"ENTIRE_CLI_VERSION", "ENTIRE_REPO_ROOT", "PATH"},
 		},
 		{
-			name: "coding agents' markers pass, their tokens don't",
+			name: "coding agents' markers, session IDs and folders pass, their tokens don't",
 			parent: []string{
 				"CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt",
 				"OPENCODE=1", "OPENCODE_SESSION_ID=ses_x", "PI_CODING_AGENT=true",
 				"CODEX_SESSION_ID=r", "PI_SESSION_ID=p", "CURSOR_CONVERSATION_ID=c", "COPILOT_AGENT_SESSION_ID=g",
+				"CLAUDE_CONFIG_DIR=/c", "CODEX_HOME=/x", "PI_CODING_AGENT_SESSION_DIR=/s",
 				"CLAUDE_CODE_OAUTH_TOKEN=secret", "CODEX_API_KEY=secret", "OPENCODE_API_KEY=secret",
 			},
 			wantHave: []string{
 				"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "OPENCODE", "OPENCODE_SESSION_ID", "PI_CODING_AGENT",
 				"CODEX_SESSION_ID", "PI_SESSION_ID", "CURSOR_CONVERSATION_ID", "COPILOT_AGENT_SESSION_ID",
+				"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_SESSION_DIR",
 			},
 			wantMiss: []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENCODE_API_KEY"},
 		},
@@ -185,5 +189,17 @@ func TestPluginEnv_CallerSessionIDsIgnoreCaseOnWindows(t *testing.T) {
 	got := envNames(pluginEnv([]string{"Codex_Session_Id=r", "Path=C:\\bin"}))
 	if !slices.Contains(got, "Codex_Session_Id") {
 		t.Fatalf("Codex_Session_Id filtered out: %v", got)
+	}
+}
+
+// Every session ID an agent publishes (agent.CallerSessionEnvVars) is in
+// pluginEnvAllowed: a new agent's ID fails here until it is added there,
+// rather than reaching plugins without the allowlist changing.
+func TestPluginEnvAllowed_EveryCallerSessionID(t *testing.T) {
+	t.Parallel()
+	for _, name := range agent.CallerSessionEnvVars() {
+		if _, ok := pluginEnvAllowed[name]; !ok {
+			t.Errorf("%s (agent.CallerSessionEnvVars) isn't in pluginEnvAllowed", name)
+		}
 	}
 }

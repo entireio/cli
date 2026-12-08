@@ -2,10 +2,7 @@ package cli
 
 import (
 	"runtime"
-	"slices"
 	"strings"
-
-	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
 // Plugin process environment is filtered, not inherited wholesale, so that
@@ -16,8 +13,11 @@ import (
 // explicit user opt-in.
 
 // pluginEnvAllowed is the exact-match allowlist of OS-plumbing and
-// TUI-detection variables that virtually every program needs. Add entries
-// here only when the whole namespace is unambiguously non-credential.
+// TUI-detection variables that virtually every program needs, and of
+// variables whose values are never credentials (an agent's marker, session
+// ID or folder). Names are exact: add one only when its value can't be a
+// credential, even where its namespace holds some (CLAUDE_CODE_* has
+// CLAUDE_CODE_OAUTH_TOKEN), and never a prefix of such a namespace.
 var pluginEnvAllowed = map[string]struct{}{
 	// POSIX basics
 	"PATH": {}, "HOME": {}, "USER": {}, "LOGNAME": {},
@@ -60,18 +60,22 @@ var pluginEnvAllowed = map[string]struct{}{
 	// <agent>` asks to stream the session it runs in; without these the
 	// plugin can't tell, and launches the agent instead. Exact names only:
 	// the agents' namespaces also hold tokens (CLAUDE_CODE_OAUTH_TOKEN).
-	// The session IDs the CLI itself keys on pass too
-	// (agent.CallerSessionEnvVars, isPluginEnvAllowed).
-	"CLAUDECODE": {}, "CLAUDE_CODE_SESSION_ID": {},
-	"CODEX_THREAD_ID": {}, "CODEX_SANDBOX": {},
-	"OPENCODE": {}, "OPENCODE_SESSION_ID": {},
-	"PI_CODING_AGENT": {},
+	"CLAUDECODE": {}, "CODEX_THREAD_ID": {}, "CODEX_SANDBOX": {},
+	"OPENCODE": {}, "OPENCODE_SESSION_ID": {}, "PI_CODING_AGENT": {},
+	// The session IDs agents publish to the commands they run, which the
+	// CLI itself keys on: every agent.CallerSessionEnvVars() name
+	// (TestPluginEnvAllowed_EveryCallerSessionID), listed here so that a
+	// new one reaches plugins only by being added here.
+	"CLAUDE_CODE_SESSION_ID": {}, "CODEX_SESSION_ID": {}, "COPILOT_AGENT_SESSION_ID": {},
+	"CURSOR_CONVERSATION_ID": {}, "PI_SESSION_ID": {},
+	// Where an agent keeps its sessions when the user moved it from the
+	// default folder (a second account, a test home). Each holds a folder
+	// path, never a credential (agent.RelocationEnvVars, read by
+	// agent.ResolveHome). The entire-stream plugin reads these to find the
+	// session it streams; filtered out, it would look in ~/.claude, ~/.codex
+	// or Pi's default session folder.
+	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {}, "PI_CODING_AGENT_SESSION_DIR": {},
 }
-
-// callerSessionEnv are the session IDs coding agents publish to the commands
-// they run (CODEX_SESSION_ID, PI_SESSION_ID, ...), which plugins get like the
-// agents' markers in pluginEnvAllowed.
-var callerSessionEnv = agent.CallerSessionEnvVars()
 
 // pluginEnvPrefixes are namespaces we either own (ENTIRE_*) or that are
 // long-standing passthrough conventions (LC_*, XDG_*).
@@ -110,12 +114,6 @@ func pluginEnv(parent []string, extra ...string) []string {
 
 func isPluginEnvAllowed(name string, userExact map[string]struct{}, userPrefixes []string) bool {
 	if _, ok := pluginEnvAllowed[name]; ok {
-		return true
-	}
-	if slices.ContainsFunc(callerSessionEnv, func(n string) bool {
-		// Case-insensitive on Windows, like the allowlist above.
-		return n == name || (runtime.GOOS == windowsGOOS && strings.EqualFold(n, name))
-	}) {
 		return true
 	}
 	if runtime.GOOS == windowsGOOS {
