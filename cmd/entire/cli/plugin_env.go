@@ -69,13 +69,12 @@ var pluginEnvAllowed = map[string]struct{}{
 	"CLAUDE_CODE_SESSION_ID": {}, "CODEX_SESSION_ID": {}, "COPILOT_AGENT_SESSION_ID": {},
 	"CURSOR_CONVERSATION_ID": {}, "PI_SESSION_ID": {},
 	// Where an agent keeps its sessions when the user moved it from the
-	// default folder (a second account, a test home). Each holds a folder
-	// path, never a credential (agent.RelocationEnvVars, read by
-	// agent.ResolveHome). The entire-stream plugin reads these to find the
-	// session it streams; filtered out, it would look in ~/.claude, ~/.codex
-	// or Pi's default folders. Pi has two: its home (PI_CODING_AGENT_DIR),
-	// which its session store falls back to, and the session folder itself.
-	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {},
+	// default folder (a second account, a test home): every
+	// agent.RelocationEnvVars() name (TestPluginEnvAllowed_EveryRelocationEnvVar),
+	// each a folder path, never a credential (read by agent.ResolveHome). The
+	// entire-stream plugin reads these to find the session it streams;
+	// filtered out, it would look in the agent's default folder.
+	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {}, "COPILOT_HOME": {}, "FACTORY_HOME_OVERRIDE": {},
 	"PI_CODING_AGENT_DIR": {}, "PI_CODING_AGENT_SESSION_DIR": {},
 }
 
