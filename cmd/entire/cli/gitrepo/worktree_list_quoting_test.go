@@ -1,6 +1,7 @@
 package gitrepo_test
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -44,4 +45,34 @@ func TestListWorktreePaths_PathsAsOnDisk(t *testing.T) {
 	wantWT, err := filepath.EvalSymlinks(wt)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{wantRepo, wantWT}, resolved)
+}
+
+// Git before 2.36 rejects `worktree list -z`; the listing must fall back to
+// plain --porcelain rather than fail. A wrapper ahead of git on PATH plays
+// the old git. Not parallel: it changes PATH.
+func TestListWorktreePaths_FallsBackWithoutZ(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	testutil.WriteFile(t, repo, "a.txt", "a")
+	testutil.GitAdd(t, repo, "a.txt")
+	testutil.GitCommit(t, repo, "init")
+
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = -z ] && { echo \"error: unknown switch\" >&2; exit 129; }; done\nexec '" + realGit + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	listed, err := gitrepo.ListWorktreePaths(t.Context(), repo)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	got, err := filepath.EvalSymlinks(listed[0])
+	require.NoError(t, err)
+	want, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
