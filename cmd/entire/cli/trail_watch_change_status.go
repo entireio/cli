@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"strconv"
+
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 )
 
 // changeStatusChangedEvent is recorded each time a Change moves between draft,
@@ -10,20 +12,13 @@ import (
 // forge changes, agents and the system.
 const changeStatusChangedEvent = "change.status_changed"
 
-const (
-	changeStatusDraft  = "draft"
-	changeStatusOpen   = "open"
-	changeStatusClosed = "closed"
-	changeStatusMerged = "merged"
-)
-
 // changeStatusLine renders a change.status_changed event, for example
 // "change merged (open → merged, head 3f9c2a1b)".
 func changeStatusLine(ev reviewStreamEvent) string {
 	from := payloadString(ev.Payload, "from")
 	to := payloadString(ev.Payload, "to")
 
-	line := changeStatusVerb(from, to)
+	line := changeStatusVerb(trail.Status(from), trail.Status(to))
 	if ev.ActorID != "" {
 		line += " by " + ev.ActorID
 	}
@@ -34,17 +29,17 @@ func changeStatusLine(ev reviewStreamEvent) string {
 	return line + " (" + detail + ")"
 }
 
-func changeStatusVerb(from, to string) string {
+func changeStatusVerb(from, to trail.Status) string {
 	switch {
-	case to == changeStatusMerged:
+	case to == trail.StatusMerged:
 		return "change merged"
-	case to == changeStatusClosed:
+	case to == trail.StatusClosed:
 		return "change closed"
-	case to == changeStatusDraft:
+	case to == trail.StatusDraft:
 		return "change moved to draft"
-	case from == changeStatusDraft && to == changeStatusOpen:
+	case from == trail.StatusDraft && to == trail.StatusOpen:
 		return "change opened from draft"
-	case from == changeStatusClosed && to == changeStatusOpen:
+	case from == trail.StatusClosed && to == trail.StatusOpen:
 		return "change reopened"
 	default:
 		return "change status changed"
@@ -62,7 +57,7 @@ func changeStatusVerb(from, to string) string {
 // tell replay from live, so it never reports finished. A nil tracker never
 // reports finished.
 type changeStatusTracker struct {
-	status    string
+	status    trail.Status
 	latestID  int64
 	hasLatest bool
 	caughtUp  bool
@@ -92,7 +87,7 @@ func (t *changeStatusTracker) observe(eventName, data, eventID string) bool {
 	case changeStatusChangedEvent:
 		if ev, ok := parseReviewStreamEvent(eventName, data); ok {
 			if to := payloadString(ev.Payload, "to"); to != "" {
-				t.status = to
+				t.status = trail.Status(to)
 			}
 		}
 	}
@@ -106,13 +101,13 @@ func (t *changeStatusTracker) observe(eventName, data, eventID string) bool {
 }
 
 func (t *changeStatusTracker) finished() bool {
-	return t.status == changeStatusMerged || t.status == changeStatusClosed
+	return t.status == trail.StatusMerged || t.status == trail.StatusClosed
 }
 
 // finishedPhrase completes "● <change> …, watch stopped."
 func (t *changeStatusTracker) finishedPhrase() string {
-	if t.status == changeStatusClosed {
+	if t.status == trail.StatusClosed {
 		return "closed without merging"
 	}
-	return t.status
+	return string(t.status)
 }
