@@ -21,8 +21,9 @@ import (
 //	POST /api/v0/repos/{repo_id}/session-intents/{agent}/{session_id}
 //	GET  /api/v0/repos/{repo_id}/session-intents
 //
-// A POST keeps every field it leaves out, and any POST marks the session
-// seen, so an empty body is a "still here".
+// A POST keeps every field it leaves out. Every POST carries seen_at, when the
+// cli sent it; a body of seen_at alone is a "still here", and a retry resends
+// the same body, seen_at included, so it changes nothing.
 const sessionIntentsAPIPrefix = "/api/v0/repos/"
 
 // sessionIntentMaxRunes is entire-api's limit on an intent, in characters.
@@ -39,6 +40,7 @@ var errSessionIntentsUnsupported = errors.New("this Entire server does not suppo
 // sessionIntentSet is the POST body. Branch goes only with an intent, which
 // entire-api saves it with.
 type sessionIntentSet struct {
+	SeenAt   time.Time  `json:"seen_at"`
 	Intent   string     `json:"intent,omitempty"`
 	IntentAt *time.Time `json:"intent_at,omitempty"`
 	Branch   string     `json:"branch,omitempty"`

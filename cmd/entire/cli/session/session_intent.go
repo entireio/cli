@@ -32,6 +32,33 @@ type IntentState struct {
 	// BlockedUntil holds back sends after a refusal that retrying soon will
 	// not fix: not logged in, or a repository entire-api does not know.
 	BlockedUntil *time.Time `json:"blocked_until,omitempty"`
+
+	// Attempt is the last send that may not have landed. entire-api treats a
+	// write with an already-seen seen_at as a retry that changes nothing, so a
+	// retry of the same content resends this body, seen_at included.
+	Attempt *IntentAttempt `json:"attempt,omitempty"`
+}
+
+// IntentAttempt is one send's body as sent.
+type IntentAttempt struct {
+	SeenAt   time.Time  `json:"seen_at"`
+	Intent   string     `json:"intent,omitempty"`
+	IntentAt *time.Time `json:"intent_at,omitempty"`
+	Branch   string     `json:"branch,omitempty"`
+	EndedAt  *time.Time `json:"ended_at,omitempty"`
+}
+
+// SameContent reports whether a carries the same intent, branch and end as b,
+// ignoring when each was sent.
+func (a *IntentAttempt) SameContent(b *IntentAttempt) bool {
+	return a.Intent == b.Intent && a.Branch == b.Branch && sameTime(a.IntentAt, b.IntentAt) && sameTime(a.EndedAt, b.EndedAt)
+}
+
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }
 
 // Pending reports whether the latest intent has not been accepted yet.

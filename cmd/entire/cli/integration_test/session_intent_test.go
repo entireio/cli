@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,7 +50,7 @@ type recordedIntentPost struct {
 }
 
 // sessionIntentBodyFields are the only fields entire-api accepts on a set.
-var sessionIntentBodyFields = map[string]bool{"intent": true, "intent_at": true, "branch": true, "ended_at": true}
+var sessionIntentBodyFields = map[string]bool{"seen_at": true, "intent": true, "intent_at": true, "branch": true, "ended_at": true}
 
 func newSessionIntentServer(t *testing.T) *sessionIntentServer {
 	t.Helper()
@@ -123,6 +124,10 @@ func checkSessionIntentBody(body map[string]any) int {
 		if !sessionIntentBodyFields[k] {
 			return http.StatusUnprocessableEntity
 		}
+	}
+	seenAt, ok := body["seen_at"].(string)
+	if _, err := time.Parse(time.RFC3339Nano, seenAt); !ok || err != nil {
+		return http.StatusUnprocessableEntity
 	}
 	intent, hasIntent := body["intent"].(string)
 	_, hasIntentAt := body["intent_at"]
@@ -405,6 +410,7 @@ func TestSessionIntent_SenderSendsIntent(t *testing.T) {
 	require.Equal(t, "ship the intent sender", posts[0].Body["intent"])
 	require.Equal(t, "feature/test-branch", posts[0].Body["branch"])
 	require.NotContains(t, posts[0].Body, "ended_at")
+	require.Contains(t, posts[0].Body, "seen_at")
 	rawIntentAt, ok := posts[0].Body["intent_at"].(string)
 	require.True(t, ok, "intent_at is a string")
 	intentAt, err := time.Parse(time.RFC3339Nano, rawIntentAt)
@@ -442,6 +448,19 @@ func TestSessionIntent_TurnEndResendsFailedIntent(t *testing.T) {
 	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
 	runSender(t, env, sess.ID)
 	require.Equal(t, "ship it", sessionIntentState(t, env, sess.ID).SentText)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, posts[0].Body, posts[1].Body, "a retry resends the same body, seen_at included")
+
+	runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it and the docs"))
+	runSender(t, env, sess.ID)
+	posts = server.recordedPosts()
+	require.Len(t, posts, 3)
+	retried, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "seen_at"))
+	require.NoError(t, err)
+	fresh, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[2].Body, "seen_at"))
+	require.NoError(t, err)
+	require.True(t, fresh.After(retried), "a new write gets a new seen_at")
 
 	ageSpawn(t, env, sess.ID)
 	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "and the link"))
@@ -470,7 +489,7 @@ func TestSessionIntent_TurnStartSendsStillHere(t *testing.T) {
 	runSender(t, env, sessionID)
 	posts := server.recordedPosts()
 	require.Len(t, posts, 2)
-	require.Empty(t, posts[1].Body, "still-here is an empty body")
+	require.Equal(t, []string{"seen_at"}, bodyKeys(posts[1].Body), "still-here is seen_at alone")
 }
 
 // Session end marks a sent intent ended, and the sender reports it once. A
@@ -494,7 +513,7 @@ func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
 	runSender(t, env, sessionID)
 	posts := server.recordedPosts()
 	require.Len(t, posts, 2)
-	require.Equal(t, map[string]any{"ended_at": posts[1].Body["ended_at"]}, posts[1].Body, "ended sends only ended_at")
+	require.Equal(t, []string{"ended_at", "seen_at"}, bodyKeys(posts[1].Body), "ended sends ended_at and seen_at")
 	sentEnd, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "ended_at"))
 	require.NoError(t, err)
 	require.True(t, endedAt.Equal(sentEnd))
@@ -587,6 +606,15 @@ func TestSessionIntent_RefusedSendIsNotRetried(t *testing.T) {
 			require.Equal(t, !tc.settled, spawnedRecently(t, env, sess.ID))
 		})
 	}
+}
+
+func bodyKeys(body map[string]any) []string {
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func bodyString(t *testing.T, body map[string]any, key string) string {

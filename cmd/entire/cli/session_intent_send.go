@@ -259,6 +259,10 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("open repo client: %w", err)
 	}
 
+	body, err = prepareSessionIntentAttempt(ctx, sessionID, body, now)
+	if err != nil {
+		return err
+	}
 	status, err := postSessionIntent(ctx, client, repoID, string(ag.Name()), sessionID, body)
 	if err != nil {
 		return err
@@ -295,6 +299,33 @@ func sessionIntentRetryable(status int) bool {
 	return status >= http.StatusInternalServerError
 }
 
+// prepareSessionIntentAttempt sets body's seen_at and saves the body before it
+// is sent, so a send that fails, or a sender that dies mid-send, is retried
+// with the same body: entire-api ignores a retry, and a fresh seen_at would
+// make it count as a new sign of life.
+func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet, now time.Time) (sessionIntentSet, error) {
+	attempt := &session.IntentAttempt{
+		SeenAt: now.UTC(), Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
+	}
+	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
+		si := st.SessionIntent
+		if si == nil {
+			return strategy.ErrMutationSkip
+		}
+		if si.Attempt != nil && si.Attempt.SameContent(attempt) {
+			attempt.SeenAt = si.Attempt.SeenAt
+			return strategy.ErrMutationSkip
+		}
+		si.Attempt = attempt
+		return nil
+	})
+	if err != nil {
+		return body, fmt.Errorf("save session intent attempt: %w", err)
+	}
+	body.SeenAt = attempt.SeenAt
+	return body, nil
+}
+
 // trimSessionIntent cuts an intent to entire-api's limit. The parser already
 // caps it, but redaction can make it longer.
 func trimSessionIntent(s string) string {
@@ -320,6 +351,7 @@ func recordSessionIntentSent(ctx context.Context, sessionID string, sent session
 		}
 		si.SeenAt = &now
 		si.BlockedUntil = nil
+		si.Attempt = nil
 		return nil
 	})
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
@@ -335,6 +367,7 @@ func blockSessionIntent(ctx context.Context, sessionID string, now time.Time) {
 			return strategy.ErrMutationSkip
 		}
 		st.SessionIntent.BlockedUntil = &until
+		st.SessionIntent.Attempt = nil
 		return nil
 	})
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
