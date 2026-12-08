@@ -85,29 +85,30 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		input string
-		want  string
+		name   string
+		input  string
+		want   string
+		wantOK bool
 	}{
-		{"command string", `{"command":"echo \"Entire-Session-Intent: A\""}`, "A"},
-		{"cmd string", `{"cmd":"echo \"Entire-Session-Intent: B\""}`, "B"},
-		{"shell argv", `{"command":["bash","-lc","echo \"Entire-Session-Intent: C\""]}`, "C"},
-		{"shell argv, absolute path", `{"command":["/bin/zsh","-lc","echo \"Entire-Session-Intent: C\""]}`, "C"},
-		{"argv of a non-shell with -c", `{"command":["grep","-c","echo \"Entire-Session-Intent: Search target\""]}`, ""},
-		{"direct echo argv", `{"command":["echo","Entire-Session-Intent: D"]}`, "D"},
-		{"direct echo -e argv", `{"command":["echo","-e","Entire-Session-Intent: D"]}`, ""},
-		{"direct echo -n argv", `{"command":["echo","-n","Entire-Session-Intent: D"]}`, ""},
-		{"sh argv with echo -n", `{"command":["sh","-c","echo -n \"Entire-Session-Intent: D\""]}`, ""},
-		{"other tool", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, ""},
-		{"input not an object", `["echo","Entire-Session-Intent: F"]`, ""},
-		{"shell argv in cmd", `{"cmd":["bash","-lc","echo \"Entire-Session-Intent: H\""]}`, "H"},
+		{"command string", `{"command":"echo \"Entire-Session-Intent: A\""}`, "A", true},
+		{"cmd string", `{"cmd":"echo \"Entire-Session-Intent: B\""}`, "B", true},
+		{"shell argv", `{"command":["bash","-lc","echo \"Entire-Session-Intent: C\""]}`, "C", true},
+		{"shell argv, absolute path", `{"command":["/bin/zsh","-lc","echo \"Entire-Session-Intent: C\""]}`, "C", true},
+		{"argv of a non-shell with -c", `{"command":["grep","-c","echo \"Entire-Session-Intent: Search target\""]}`, "", false},
+		{"direct echo argv", `{"command":["echo","Entire-Session-Intent: D"]}`, "D", true},
+		{"direct echo -e argv", `{"command":["echo","-e","Entire-Session-Intent: D"]}`, "", false},
+		{"direct echo -n argv", `{"command":["echo","-n","Entire-Session-Intent: D"]}`, "", false},
+		{"sh argv with echo -n", `{"command":["sh","-c","echo -n \"Entire-Session-Intent: D\""]}`, "", false},
+		{"other tool", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, "", false},
+		{"input not an object", `["echo","Entire-Session-Intent: F"]`, "", false},
+		{"shell argv in cmd", `{"cmd":["bash","-lc","echo \"Entire-Session-Intent: H\""]}`, "H", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, _ := SessionIntentFromToolInput([]byte(tt.input))
-			if got != tt.want {
-				t.Fatalf("SessionIntentFromToolInput(%s) = %q, want %q", tt.input, got, tt.want)
+			got, ok := SessionIntentFromToolInput([]byte(tt.input))
+			if got != tt.want || ok != tt.wantOK {
+				t.Fatalf("SessionIntentFromToolInput(%s) = (%q, %v), want (%q, %v)", tt.input, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}
