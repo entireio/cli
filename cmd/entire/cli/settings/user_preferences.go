@@ -219,6 +219,10 @@ func matchPreferences(matches []repoMatch) []*UserPreferences {
 	return prefs
 }
 
+// siblingFolderPenalty ranks a folder rule that covers only a sibling worktree
+// below any folder rule covering this worktree (depths are path lengths).
+const siblingFolderPenalty = 1 << 20
+
 // repoMatches returns the `repos` entries that name this worktree, each decoded
 // like `preferences`. An entry is keyed either by a normalized origin
 // (forge/owner/repo for recognized Entire forges, otherwise host/owner/repo,
@@ -252,9 +256,13 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	var rejected []string
 	for name, raw := range o.repos {
 		group, depth := repoKeyFolder, 0
-		var ok bool
+		var ok, siblingOnly bool
 		if usersettings.IsFolderKey(name) && !usersettings.NamesWorktreeOfClone(ctx, name, worktreeRoot) {
-			depth, ok = usersettings.FolderCoversClone(ctx, name, worktreeRoot)
+			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
+			if !ok {
+				depth, ok = usersettings.FolderCoversSibling(ctx, name, worktreeRoot)
+				siblingOnly = ok
+			}
 		} else {
 			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
 		}
@@ -265,6 +273,16 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		if err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
 			continue
+		}
+		if siblingOnly {
+			// A folder covering only another worktree of this clone turns
+			// it off (never on: the worktree list comes from the
+			// repository's own git directory), and ranks below every
+			// folder covering this worktree itself.
+			if prefs == nil || prefs.Enabled == nil || *prefs.Enabled {
+				continue
+			}
+			depth -= siblingFolderPenalty
 		}
 		if prefs != nil {
 			matched = append(matched, repoMatch{key: name, group: group, depth: depth, prefs: prefs})

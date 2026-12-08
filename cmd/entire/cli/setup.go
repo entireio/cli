@@ -1001,7 +1001,7 @@ current repository.`,
 				if runErr != nil {
 					return
 				}
-				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.UseLocalSettings || opts.UseProjectSettings)
 				cacheTrailsEnablementAfterEnable(ctx, insecureHTTPAuth)
 			}()
 
@@ -1342,7 +1342,7 @@ func enableUnscopedInUserSettings(ctx context.Context, w io.Writer, opts EnableO
 	if opts.UseLocalSettings || opts.UseProjectSettings {
 		return false, nil
 	}
-	handled, err := enableInUserSettings(ctx, w, true)
+	handled, err := enableInUserSettings(ctx, w, true, false)
 	if err != nil || !handled {
 		return handled, err
 	}

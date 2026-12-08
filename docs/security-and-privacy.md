@@ -659,9 +659,10 @@ decides, and within a tier the most specific entry wins:
    sibling worktree's path, then the origin key);
 3. the closest folder rule: a `repos` key ending in `/` (absolute or `~/`)
    covers every repository at or under that folder, with `"enabled": true` or
-   `false`. A folder covering any worktree of a clone (its main checkout or a
-   linked worktree) covers all of them, so a worktree created outside the
-   folder (`~/.codex/worktrees`, for example) follows it. Matching is on a
+   `false`. A folder rule turning recording off also covers the other worktrees
+   of a clone it covers (its main checkout or a linked worktree), so a
+   worktree created outside the folder (`~/.codex/worktrees`, for example)
+   stays off; a folder covering the worktree itself still ranks first. Matching is on a
    separator boundary (`~/a/` does not cover
    `~/ab`), on raw and symlink-resolved paths, case-folded on macOS and
    Windows. Folder rules are written by hand; commands never write them, and

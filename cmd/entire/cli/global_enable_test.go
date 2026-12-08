@@ -606,7 +606,7 @@ func TestClaimRepoFromGlobalEnable_WarnsWhenTheWriteFails(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	claimRepoFromGlobalEnable(t.Context(), &out, &errOut)
+	claimRepoFromGlobalEnable(t.Context(), &out, &errOut, false)
 	assert.Empty(t, out.String())
 	assert.Contains(t, errOut.String(), "Warning: Entire stays enabled here only through global enable")
 }
@@ -1180,4 +1180,45 @@ func TestEnable_AgentInOrgExcludedRepoWritesNothing(t *testing.T) {
 	assert.NotContains(t, out, "now enabled")
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsFile))
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+}
+
+// A repository turned on by a folder rule names that rule in status, with
+// global enable on or off, and in the session banner under global enable.
+func TestStatusAndBanner_NameTheFolderRule(t *testing.T) {
+	for _, global := range []bool{true, false} {
+		t.Run(fmt.Sprintf("global %v", global), func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, global)
+			folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+			path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			content := fmt.Sprintf(`{"global_enable": %v, "repos": {%q: {"enabled": true}}}`, global, folder)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			settings.ClearOriginKeyCache()
+
+			var status bytes.Buffer
+			require.NoError(t, runStatus(t.Context(), &status, false, false))
+			assert.Contains(t, status.String(), fmt.Sprintf("Enabled (folder rule %q)", folder))
+			assert.NotContains(t, status.String(), "(global enable)")
+			if global {
+				assert.Contains(t, globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode),
+					fmt.Sprintf("recording this repository (folder rule %q)", folder))
+			}
+		})
+	}
+}
+
+// `entire enable --local` writes only this worktree's file: it does not flip
+// the repository's own `enabled: false` entry, so other clones stay off.
+func TestEnableLocal_KeepsTheExactOffEntry(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(`{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`), 0o600))
+
+	out, err := runRepoCmd(t, "enable", "--local")
+	require.NoError(t, err, out)
+	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"], out)
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.Enabled, "this worktree is on through its local file")
 }
