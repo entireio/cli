@@ -110,6 +110,10 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   `tools.exec_command({...})` call in that code whose argument is an object
   literal (bare or quoted keys) with a `cmd` or `command` string literal is
   read like a shell tool's command; the last such intent in the input wins.
+  The string literal may escape only a quote or a backslash; any other
+  escape (`\x41`, `\u0041`, a line continuation) makes it unreadable, so
+  the intent's words appear whole in the code. A `shell` property, if
+  present, must be a string literal naming a POSIX shell.
   Calls inside comments or string and template literals, commands built from
   variables, templates or concatenation, and any other tool's `input` text
   (such as `apply_patch`) publish nothing. `SessionIntentFromToolInput(name,

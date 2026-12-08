@@ -151,6 +151,21 @@ func TestSessionIntentFromCodeMode_UnfinishedCallsLinear(t *testing.T) {
 	}
 }
 
+// Deeply nested template substitutions in a skipped property value neither
+// overflow the stack nor take long: the skipper keeps its state in a bounded
+// slice and gives up past maxJSNesting.
+func TestSessionIntentFromCodeMode_DeepTemplatesBounded(t *testing.T) {
+	t.Parallel()
+	code := `tools.exec_command({cmd: "echo \"Entire-Session-Intent: X\"", a: ` + strings.Repeat("`${", 8_000_000)
+	start := time.Now()
+	if got, ok := sessionIntentFromCodeMode(code); ok {
+		t.Fatalf("unfinished call published %q", got)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("scanning 8M nested templates took %v", d)
+	}
+}
+
 func TestSessionIntentFromToolInput(t *testing.T) {
 	t.Parallel()
 
@@ -181,13 +196,21 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode, single-quoted key and trailing comma", "exec", codeModeInput(`await tools.exec_command({'cmd': "echo \"Entire-Session-Intent: Trailing\"",});`), "Trailing", true},
 		{"codex code mode, command key", "exec", codeModeInput(`await tools.exec_command({command: "echo \"Entire-Session-Intent: Command\""});`), "Command", true},
 		{"codex code mode, other properties around", "exec", codeModeInput(`await tools.exec_command({env: {A: "1", B: [1, 2]}, cmd: "echo \"Entire-Session-Intent: Around\"", note: ` + "`a ${b} c`" + `, n: f(1, 2)});`), "Around", true},
-		{"codex code mode, unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u0022Entire-Session-Intent: Escaped\u0022"});`), "Escaped", true},
-		{"codex code mode, braced unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u{22}Entire-Session-Intent: Braced\u{22}"});`), "Braced", true},
-		{"codex code mode, braced escape outside the basic plane", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \u{1F600}"'});`), "Fix \U0001F600", true},
-		{"codex code mode, surrogate pair escape", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \uD83D\uDE00"'});`), "Fix \U0001F600", true},
-		{"codex code mode, unclosed braced escape", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Open \u{41"'});`), "Open u{41", true},
+		{"codex code mode, unicode escape is not read", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u0022Entire-Session-Intent: Escaped\u0022"});`), "", false},
+		{"codex code mode, braced unicode escape is not read", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u{22}Entire-Session-Intent: Braced\u{22}"});`), "", false},
+		{"codex code mode, braced escape outside the basic plane is not read", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \u{1F600}"'});`), "", false},
+		{"codex code mode, surrogate pair escape is not read", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \uD83D\uDE00"'});`), "", false},
+		{"codex code mode, unclosed braced escape is not read", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Open \u{41"'});`), "", false},
 		{"codex code mode, call nested in another call's argument", "exec", codeModeInput(`await tools.exec_command({cmd: "pwd", note: await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Nested\""})});`), "", false},
 		{"codex code mode, call after an unfinished one", "exec", codeModeInput(`tools.exec_command({a: 1 b});` + "\n" + codeModeCall(`echo \"Entire-Session-Intent: After broken\"`)), "After broken", true},
+		{"codex code mode, hex escape is not read", "exec", codeModeInput(`await tools.exec_command({cmd: "echo 'Entire-Session-Intent: AC\x4dE-1234'"});`), "", false},
+		{"codex code mode, line continuation is not read", "exec", codeModeInput("await tools.exec_command({cmd: \"echo 'Entire-Session-Intent: AC\\\nME'\"});"), "", false},
+		{"codex code mode, escaped quotes are read", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo \'Entire-Session-Intent: Quoted\''});`), "Quoted", true},
+		{"codex code mode, non-ASCII name before tools", "exec", codeModeInput(`ñtools.exec_command({cmd: "echo \"Entire-Session-Intent: X\""});`), "", false},
+		{"codex code mode, non-shell shell property", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: X\"", shell: "python3"});`), "", false},
+		{"codex code mode, dynamic shell property", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: X\"", shell: sh});`), "", false},
+		{"codex code mode, POSIX shell property", "exec", codeModeInput(`await tools.exec_command({shell: "/bin/zsh", cmd: "echo \"Entire-Session-Intent: Zsh\""});`), "Zsh", true},
+		{"codex code mode, comma inside a template substitution", "exec", codeModeInput("await tools.exec_command({note: `${f(a, b)} and ${[c, d]}`, cmd: \"echo \\\"Entire-Session-Intent: After template\\\"\"});"), "After template", true},
 		{"codex code mode, literal argument", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Literal\""});`), "Literal", true},
 		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo \"Entire-Session-Intent: Dynamic\""; await tools.exec_command({cmd: c});`), "", false},
 		{"codex code mode, shorthand property", "exec", codeModeInput(`const cmd = "echo \"Entire-Session-Intent: Short\""; await tools.exec_command({cmd});`), "", false},

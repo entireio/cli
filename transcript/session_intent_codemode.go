@@ -1,10 +1,8 @@
 package transcript
 
 import (
-	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Codex's code mode runs one "exec" tool whose input is JavaScript; its shell
@@ -164,10 +162,12 @@ func skipJSQuoted(code string, i int) int {
 }
 
 // isJSNameChar reports whether c can come right before a name in a property
-// access or identifier, so that mytools.exec_command( or
-// x.tools.exec_command( isn't taken for a call of tools.exec_command.
+// access or identifier, so that mytools.exec_command(, x.tools.exec_command(
+// or ñtools.exec_command( isn't taken for a call of tools.exec_command. Any
+// byte of a non-ASCII character counts, since such characters can be part of
+// a JavaScript name.
 func isJSNameChar(c byte) bool {
-	return c == '_' || c == '$' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	return c == '_' || c == '$' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= utf8.RuneSelf
 }
 
 // codeModeCommand reads the object literal that starts at code[i] and returns
@@ -176,27 +176,32 @@ func isJSNameChar(c byte) bool {
 // there, and next is then as far as the read got. Keys may be bare or quoted,
 // and a trailing comma is allowed. A later cmd or command property replaces
 // an earlier one, as in JavaScript; one whose value is not a string literal,
-// or a shorthand {cmd}, leaves no command.
+// or a shorthand {cmd}, leaves no command. A shell property must name a POSIX
+// shell (sh, bash, zsh, dash or ksh) as a string literal, else the command
+// runs somewhere the echo may not print and there is none.
 func codeModeCommand(code string, i int) (command string, next int, complete, found bool) {
 	if i >= len(code) || code[i] != '{' {
 		return "", i, false, false
 	}
 	i = skipJSSpace(code, i+1)
+	posixShell := true
 	for i < len(code) && code[i] != '}' {
 		key, after, ok := readJSKey(code, i)
 		if !ok {
 			return "", i, false, false
 		}
-		isCommand := key == "cmd" || key == "command"
+		var value string
 		i = skipJSSpace(code, after)
 		if i < len(code) && code[i] == ':' {
-			var value string
 			i, value, ok = readJSValue(code, skipJSSpace(code, i+1))
-			if isCommand {
-				command, found = value, ok
-			}
-		} else if isCommand {
-			command, found = "", false
+		} else {
+			ok = false // a shorthand property's value is a variable
+		}
+		switch key {
+		case "cmd", "command":
+			command, found = value, ok
+		case "shell":
+			posixShell = ok && isShell(value)
 		}
 		i = skipJSSpace(code, i)
 		if i < len(code) && code[i] == ',' {
@@ -208,7 +213,7 @@ func codeModeCommand(code string, i int) (command string, next int, complete, fo
 	if i >= len(code) {
 		return "", i, false, false
 	}
-	return command, i + 1, true, found
+	return command, i + 1, true, found && posixShell
 }
 
 // readJSKey reads the property key that starts at code[i]: a name, a number,
@@ -236,59 +241,66 @@ func readJSValue(code string, i int) (next int, value string, isString bool) {
 	return skipJSExpression(code, i), "", false
 }
 
-// skipJSExpression returns the index of the comma or closing brace that ends
-// the property value starting at code[i], skipping strings, templates,
-// comments and anything bracketed.
+// maxJSNesting bounds how many template substitutions a skipped property
+// value may nest; deeper input fails the read, so hostile input can't grow
+// the scan's state without limit.
+const maxJSNesting = 256
+
+// skipJSExpression returns the index of the comma or closing bracket that
+// ends the property value starting at code[i], skipping strings, comments,
+// bracketed code and template literals with their ${...} substitutions. It
+// keeps its state in a slice, never recursing, and returns len(code) when the
+// value never ends or nests deeper than maxJSNesting.
 func skipJSExpression(code string, i int) int {
-	depth := 0
+	depth := 0          // open brackets in the current code
+	var outer []int     // for each open ${...}, the depth around it
+	inTemplate := false // in a template literal's text
 	for i < len(code) {
+		if inTemplate {
+			next, substitution := skipTemplateText(code, i)
+			i, inTemplate = next, substitution
+			if substitution {
+				if len(outer) == maxJSNesting {
+					return len(code)
+				}
+				outer = append(outer, depth)
+				depth, inTemplate = 0, false
+			}
+			continue
+		}
 		if next, ok := skipJSComment(code, i); ok {
 			i = next
 			continue
 		}
-		switch c := code[i]; c {
-		case '\'', '"':
+		switch c := code[i]; {
+		case c == '\'' || c == '"':
 			i = skipJSQuoted(code, i)
 			continue
-		case '`':
-			i = skipJSTemplate(code, i+1)
-			continue
-		case '(', '[', '{':
+		case c == '`':
+			inTemplate = true
+		case c == '(' || c == '[' || c == '{':
 			depth++
-		case ')', ']', '}':
-			if depth == 0 {
+		case c == '}' && depth == 0 && len(outer) > 0:
+			depth, outer, inTemplate = outer[len(outer)-1], outer[:len(outer)-1], true
+		case c == ')' || c == ']' || c == '}':
+			if depth == 0 && len(outer) == 0 {
 				return i
 			}
-			depth--
-		case ',':
-			if depth == 0 {
-				return i
-			}
+			depth = max(depth-1, 0)
+		case c == ',' && depth == 0 && len(outer) == 0:
+			return i
 		}
 		i++
 	}
 	return i
 }
 
-// skipJSTemplate returns the index just past the template literal whose text
-// starts at code[i], after its opening backquote, substitutions included.
-func skipJSTemplate(code string, i int) int {
-	for i < len(code) {
-		next, substitution := skipTemplateText(code, i)
-		if !substitution {
-			return next
-		}
-		i = skipJSExpression(code, next)
-		if i < len(code) {
-			i++ // the substitution's closing brace
-		}
-	}
-	return i
-}
-
 // readJSString reads the single- or double-quoted string literal that starts
-// at code[i] and returns its value and the index just past it. ok is false
-// when no string starts there or it is unclosed.
+// at code[i] and returns its value and the index just past it. The only
+// escapes read are a backslash before a quote or another backslash; any other
+// escape (\x41, \u0041, a line continuation, \n) fails the read, like an
+// unclosed string, so a published intent's words appear whole in the code
+// that redaction saw, as the shell reader requires of a command.
 func readJSString(code string, i int) (value string, next int, ok bool) {
 	if i >= len(code) || (code[i] != '"' && code[i] != '\'') {
 		return "", i, false
@@ -302,88 +314,16 @@ func readJSString(code string, i int) (value string, next int, ok bool) {
 		case '\n', '\r':
 			return "", i, false
 		case '\\':
-			j = readJSEscape(code, j+1, &b)
+			if j+1 >= len(code) || (code[j+1] != '"' && code[j+1] != '\'' && code[j+1] != '\\') {
+				return "", i, false
+			}
+			j++
+			b.WriteByte(code[j])
 		default:
 			b.WriteByte(c)
 		}
 	}
 	return "", i, false
-}
-
-// jsSimpleEscapes maps the letter after a backslash to the character it
-// stands for, for JavaScript's one-letter escapes.
-var jsSimpleEscapes = map[byte]string{'n': "\n", 't': "\t", 'r': "\r", 'b': "\b", 'f': "\f", 'v': "\v", '0': "\x00"}
-
-// readJSEscape writes the character the escape after a backslash, at code[i],
-// stands for, and returns the index of its last byte.
-func readJSEscape(code string, i int, b *strings.Builder) int {
-	if i >= len(code) {
-		return i
-	}
-	switch c := code[i]; {
-	case jsSimpleEscapes[c] != "":
-		b.WriteString(jsSimpleEscapes[c])
-	case c == '\r' && strings.HasPrefix(code[i:], "\r\n"):
-		return i + 1 // a line continuation
-	case c == '\n' || c == '\r':
-		// a line continuation
-	case c == 'x' && i+2 < len(code):
-		b.WriteRune(jsHexRune(code[i+1 : i+3]))
-		return i + 2
-	case c == 'u' && strings.HasPrefix(code[i+1:], "{"):
-		// A code point has at most six hex digits, so the closing brace is
-		// looked for only past those, which keeps the scan linear.
-		start := i + 2
-		end := start
-		for end < len(code) && end < start+maxJSCodePointDigits && isHexDigit(code[end]) {
-			end++
-		}
-		if end > start && end < len(code) && code[end] == '}' {
-			b.WriteRune(jsHexRune(code[start:end]))
-			return end // the closing brace
-		}
-		b.WriteByte(c)
-	case c == 'u' && i+4 < len(code):
-		return readJSUTF16Escape(code, i, b)
-	default:
-		b.WriteByte(c)
-	}
-	return i
-}
-
-// maxJSCodePointDigits is the most hex digits a \u{...} escape needs.
-const maxJSCodePointDigits = 6
-
-// readJSUTF16Escape writes the character of the \uXXXX escape whose u is at
-// code[i], joining a high surrogate with a \uXXXX low surrogate right after
-// it, as JavaScript strings hold characters outside the basic plane, and
-// returns the index of the escape's last byte.
-func readJSUTF16Escape(code string, i int, b *strings.Builder) int {
-	r := jsHexRune(code[i+1 : i+5])
-	if utf16.IsSurrogate(r) && i+10 < len(code) && strings.HasPrefix(code[i+5:], "\\u") {
-		if pair := utf16.DecodeRune(r, jsHexRune(code[i+7:i+11])); pair != unicode.ReplacementChar {
-			b.WriteRune(pair)
-			return i + 10
-		}
-	}
-	b.WriteRune(r)
-	return i + 4
-}
-
-// isHexDigit reports whether c is a hex digit.
-func isHexDigit(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
-}
-
-// jsHexRune is the character whose hex code is digits, or the replacement
-// character, which no intent echo contains, when digits isn't valid hex or a
-// valid code point. A lone surrogate is written as the replacement too.
-func jsHexRune(digits string) rune {
-	r, err := strconv.ParseUint(digits, 16, 32)
-	if err != nil || r > unicode.MaxRune {
-		return unicode.ReplacementChar
-	}
-	return rune(r)
 }
 
 // skipJSSpace returns the index of the first byte at or after i that is
