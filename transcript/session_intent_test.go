@@ -148,6 +148,9 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode, call in a template substitution", "exec", codeModeInput("text(`${(await tools.exec_command({\"cmd\":\"echo \\\"Entire-Session-Intent: Sub\\\"\"})).output}`);"), "Sub", true},
 		{"codex code mode, call after a comment and a string", "exec", codeModeInput("// a comment with a ' quote\nconst q = \"it's\";\n" + codeModeCall(`echo \"Entire-Session-Intent: After\"`)), "After", true},
 		{"codex code mode, another object's exec_command", "exec", codeModeInput(`await mytools.exec_command({"cmd":"echo \"Entire-Session-Intent: X\""});`), "", false},
+		{"codex code mode, object followed by more argument", "exec", codeModeInput(`await tools.exec_command({"cmd":"echo Entire-Session-Intent: X"} && {"cmd":"pwd"});`), "", false},
+		{"codex code mode, comment before the closing parenthesis", "exec", codeModeInput(`await tools.exec_command({"cmd":"echo Entire-Session-Intent: Commented"} /* shell */ );`), "Commented", true},
+		{"codex code mode, escaped CRLF in a string", "exec", codeModeInput("const s = 'a\\\r\n" + `tools.exec_command({"cmd":"echo Entire-Session-Intent: X"})';`), "", false},
 		{"codex code mode in another tool", "apply_patch", codeModeInput("*** Begin Patch\n+await tools.exec_command({\"cmd\":\"echo \\\"Entire-Session-Intent: Z\\\"\"});\n*** End Patch"), "", false},
 		{"input string without exec_command", "exec", codeModeInput("*** Begin Patch\n+echo \"Entire-Session-Intent: Y\"\n*** End Patch"), "", false},
 	}

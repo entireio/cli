@@ -211,15 +211,41 @@ func sessionIntentFromCodeMode(code string) (string, bool) {
 
 // readCodeModeCall reads the intent from the exec_command call whose argument
 // starts at code[i], and returns the index just past a JSON object argument,
-// or i when the argument is not one.
+// or i when the argument is not one. The object must be the whole argument,
+// followed only by space and comments before the call's closing parenthesis,
+// so {...} && {...} or {...}.x is not read.
 func readCodeModeCall(code string, i int) (next int, intent string, ok bool) {
 	dec := json.NewDecoder(strings.NewReader(code[i:]))
 	var fields map[string]json.RawMessage
 	if dec.Decode(&fields) != nil {
 		return i, "", false
 	}
+	end := i + int(dec.InputOffset())
+	if !closesCall(code, end) {
+		return i, "", false
+	}
 	intent, ok = sessionIntentFromCommandFields(fields)
-	return i + int(dec.InputOffset()), intent, ok
+	return end, intent, ok
+}
+
+// closesCall reports whether code[i:] is space and comments up to a closing
+// parenthesis.
+func closesCall(code string, i int) bool {
+	for i < len(code) {
+		if next, ok := skipJSComment(code, i); ok {
+			i = next
+			continue
+		}
+		switch code[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+		case ')':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // skipJSComment returns the index just past the JavaScript comment that
@@ -264,6 +290,10 @@ func skipJSQuoted(code string, i int) int {
 	for j := i + 1; j < len(code); j++ {
 		switch code[j] {
 		case '\\':
+			// An escaped CRLF continues the string, like an escaped LF.
+			if strings.HasPrefix(code[j+1:], "\r\n") {
+				j++
+			}
 			j++
 		case quote, '\n':
 			return j + 1
