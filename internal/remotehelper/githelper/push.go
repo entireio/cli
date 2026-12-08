@@ -131,7 +131,7 @@ func handlePush(ctx context.Context, t Transport, adv *refAdvCache, firstLine st
 	var requestBody gitproto.RequestBody
 	if err := gitproto.ReadSendPackRequest(spOutReader, &requestBody); err != nil {
 		close(respCh)
-		return sendPackRequestFailure(sp, err)
+		return sendPackRequestFailure(ctx, sp, err)
 	}
 	// A dry-run push — or a batch where send-pack rejected every update
 	// client-side — produces no receive-pack request: send-pack guards
@@ -265,9 +265,9 @@ const sendPackExitGrace = 5 * time.Second
 // and returns the error to report. Stdout ending early usually means
 // send-pack refused the push and exited after printing why, which is
 // reported as ErrSendPackFailed. Anything else is a malformed request.
-func sendPackRequestFailure(sp *exec.Cmd, readErr error) error {
+func sendPackRequestFailure(ctx context.Context, sp *exec.Cmd, readErr error) error {
 	if errors.Is(readErr, io.ErrUnexpectedEOF) {
-		if exitErr := sendPackExitedEarly(sp); exitErr != nil {
+		if exitErr := sendPackExitedEarly(ctx, sp, sendPackExitGrace); exitErr != nil {
 			return exitErr
 		}
 	} else {
@@ -276,22 +276,22 @@ func sendPackRequestFailure(sp *exec.Cmd, readErr error) error {
 	return fmt.Errorf("reading send-pack request: %w", readErr)
 }
 
-// sendPackExitedEarly waits briefly for a send-pack whose stdout ended
-// before a complete request. It returns ErrSendPackFailed when send-pack
-// exited with an error, and nil when it exited cleanly or did not exit in
-// time. A send-pack still running is killed and reaped, so the caller must
-// not wait on sp again.
-func sendPackExitedEarly(sp *exec.Cmd) error {
+// sendPackExitedEarly waits up to grace for a send-pack whose stdout ended
+// before a complete request. It returns the classified exit error when
+// send-pack exited with an error, and nil when it exited cleanly or did not
+// exit in time. A send-pack still running is killed and reaped, so the
+// caller must not wait on sp again.
+func sendPackExitedEarly(ctx context.Context, sp *exec.Cmd, grace time.Duration) error {
 	done := make(chan error, 1)
 	go func() { done <- sp.Wait() }()
 	select {
 	case err := <-done:
 		if err != nil {
 			debuglog.Printf("send-pack exited before writing a request: %v", err)
-			return fmt.Errorf("%w: %w", ErrSendPackFailed, err)
+			return sendPackExitError(ctx, err)
 		}
 		return nil
-	case <-time.After(sendPackExitGrace):
+	case <-time.After(grace):
 		if err := sp.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			debuglog.Printf("send-pack cleanup after closing stdout: kill: %v", err)
 		}
@@ -300,6 +300,21 @@ func sendPackExitedEarly(sp *exec.Cmd) error {
 		}
 		return nil
 	}
+}
+
+// sendPackExitError classifies a send-pack that exited with err before
+// writing a request. Only a plain non-zero exit is a refusal that send-pack
+// has already explained on stderr. A cancelled context or a kill by signal
+// leaves nothing on stderr, so those keep their cause for the caller to print.
+func sendPackExitError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("send-pack exited before writing a request: %w: %w", ctxErr, err)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+		return fmt.Errorf("%w: %w", ErrSendPackFailed, err)
+	}
+	return fmt.Errorf("send-pack exited before writing a request: %w", err)
 }
 
 func killAndWaitSendPack(sp *exec.Cmd, reason string) {
