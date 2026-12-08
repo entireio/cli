@@ -1313,6 +1313,13 @@ func ReadAgentTypeFromTree(tree *object.Tree, checkpointPath string) types.Agent
 		detected = agent.AgentTypeFactoryAIDroid
 		detectedCount++
 	}
+	if _, err := tree.Tree(".zcode"); err == nil {
+		detected = agent.AgentTypeZCode
+		detectedCount++
+	} else if _, err := tree.File("zcode.json"); err == nil {
+		detected = agent.AgentTypeZCode
+		detectedCount++
+	}
 
 	if detectedCount == 1 {
 		return detected

@@ -20,6 +20,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/antigravity"
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/agent/zcode"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
@@ -214,6 +215,9 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	// Agent-specific: does agy actually load the workspace hooks?
 	checkAntigravityHooksLoaded(cmd)
+
+	// Agent-specific: ZCode workspace hook trust state.
+	checkZCodeHookTrust(cmd)
 
 	// Hook timeouts that configs from older CLIs lack. Fixes rather than only
 	// reporting: it only fills in a timeout on a hook Entire wrote. Runs before
@@ -1909,6 +1913,47 @@ func checkAntigravityHooksLoaded(cmd *cobra.Command) {
 		fmt.Fprintln(w, "  .agents/hooks.json exists but agy does not load it for this workspace,")
 		fmt.Fprintln(w, "  so Entire's hooks never fire. Trust the folder in an interactive `agy`")
 		fmt.Fprintln(w, "  session, and pass `--add-dir <repo>` to `agy -p` runs.")
+	}
+}
+
+func checkZCodeHookTrust(cmd *cobra.Command) {
+	ctx := cmd.Context()
+	ag := &zcode.ZCodeAgent{}
+	installed, err := ag.AreHooksInstalled(ctx)
+	if err != nil || !installed {
+		return
+	}
+	if disabled, err := ag.HooksDisabled(ctx); err != nil || disabled {
+		return
+	}
+	if _, err := exec.LookPath("zcode"); err != nil {
+		return
+	}
+	repoRoot, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	status, err := zcode.InspectWorkspaceTrust(ctx, repoRoot)
+	w := cmd.OutOrStdout()
+	if err != nil {
+		fmt.Fprintf(w, "ZCode hook trust: NOT VERIFIED (%v)\n", err)
+		return
+	}
+	switch {
+	case status.IsTrusted():
+		fmt.Fprintln(w, "✓ ZCode workspace hook trust: GRANTED")
+	case status.ReasonCode == "workspace_hooks_trust_store_corrupt":
+		fmt.Fprintln(w, "ZCode hook trust: TRUST STORE CORRUPT")
+		fmt.Fprintln(w, "  ZCode reported workspace_hooks_trust_store_corrupt; project hooks are blocked fail-closed.")
+		fmt.Fprintf(w, "  Inspect with: zcode hooks trust status --workspace %q\n", repoRoot)
+	default:
+		fmt.Fprintln(w, "ZCode hook trust: REVIEW NEEDED")
+		fmt.Fprintln(w, "  .zcode/config.json hooks are not yet trusted by ZCode, so ZCode skips them.")
+		fmt.Fprintf(w, "  Review with: zcode hooks trust review --workspace %q\n", repoRoot)
+		if status.BundleDigest != "" {
+			fmt.Fprintf(w, "  Grant all current hooks with:\n    zcode hooks trust grant --workspace %q --all-current --bundle-digest %s\n",
+				repoRoot, status.BundleDigest)
+		}
 	}
 }
 

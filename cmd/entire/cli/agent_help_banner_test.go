@@ -29,6 +29,7 @@ func TestAgentHelpBannerSuffix(t *testing.T) {
 		agent.AgentNameCopilotCLI,
 		agent.AgentNameOpenCode,
 		agent.AgentNamePi,
+		agent.AgentNameZCode,
 		vogon.AgentNameVogon, // the deterministic test agent must stay banner-free
 	} {
 		if suffix := agentHelpBannerSuffix(name); suffix != "" {

@@ -14,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/factoryaidroid"
 	"github.com/entireio/cli/cmd/entire/cli/agent/opencode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/agent/zcode"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/transcript"
 	"github.com/entireio/cli/cmd/entire/cli/transcript/compact"
@@ -167,6 +168,8 @@ func BuildCondensedTranscriptFromBytes(content redact.RedactedBytes, agentType t
 		return buildCondensedTranscriptFromPi(content)
 	case agent.AgentTypeAntigravity:
 		return buildCondensedTranscriptFromAntigravity(content), nil
+	case agent.AgentTypeZCode:
+		return buildCondensedTranscriptFromZCode(content)
 	case agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeUnknown:
 		// Claude/cursor format - fall through to shared logic below
 	}
@@ -299,6 +302,30 @@ func buildCondensedTranscriptFromAntigravity(redacted redact.RedactedBytes) []En
 		}
 	}
 	return entries
+}
+
+// buildCondensedTranscriptFromZCode condenses ZCode's SQLite-exported JSONL snapshot.
+func buildCondensedTranscriptFromZCode(redacted redact.RedactedBytes) ([]Entry, error) {
+	items, err := zcode.CondenseTranscript(redacted.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ZCode transcript: %w", err)
+	}
+	entries := make([]Entry, 0, len(items))
+	for _, item := range items {
+		switch item.Role {
+		case zcode.CondensedRoleUser:
+			entries = append(entries, Entry{Type: EntryTypeUser, Content: item.Text})
+		case zcode.CondensedRoleAssistant:
+			entries = append(entries, Entry{Type: EntryTypeAssistant, Content: item.Text})
+		case zcode.CondensedRoleTool:
+			entries = append(entries, Entry{
+				Type:       EntryTypeTool,
+				ToolName:   item.ToolName,
+				ToolDetail: extractGenericToolDetail(item.ToolArgs),
+			})
+		}
+	}
+	return entries, nil
 }
 
 // buildCondensedTranscriptFromOpenCode parses OpenCode export JSON transcript and extracts a condensed view.
