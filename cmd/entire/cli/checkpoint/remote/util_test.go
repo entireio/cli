@@ -13,7 +13,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/go-git/go-git/v6"
 	"github.com/stretchr/testify/require"
 )
@@ -1384,14 +1386,14 @@ func TestCheckpointRemoteIsInherited_CrossForgeNormalizesProvider(t *testing.T) 
 	t.Chdir(repoDir)
 
 	config := &settings.CheckpointRemoteConfig{Provider: " github ", Repo: "alice/checkpoints"}
-	verdict, reason := checkpointRemoteIsInherited(context.Background(), config,
+	verdict, reason := checkpointRemoteIsInherited(context.Background(), nil, config,
 		"https://github.com/alice/app.git", nil)
 	if verdict != OwnershipOurs {
 		t.Fatalf("verdict = %v (%q), want OwnershipOurs: a padded provider is still github", verdict, reason)
 	}
 
 	esc := &settings.CheckpointRemoteConfig{Provider: "gitlab\x1b[31m", Repo: "alice/checkpoints"}
-	verdict, reason = checkpointRemoteIsInherited(context.Background(), esc,
+	verdict, reason = checkpointRemoteIsInherited(context.Background(), nil, esc,
 		"https://github.com/alice/app.git", nil)
 	if verdict != OwnershipUnprovable {
 		t.Fatalf("verdict = %v, want OwnershipUnprovable", verdict)
@@ -1424,7 +1426,7 @@ func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "alice/checkpoints"}
-			verdict, reason := checkpointRemoteIsInherited(context.Background(), config, tc.origin, nil)
+			verdict, reason := checkpointRemoteIsInherited(context.Background(), nil, config, tc.origin, nil)
 			if verdict != tc.want {
 				t.Fatalf("verdict = %v (%q), want %v", verdict, reason, tc.want)
 			}
@@ -1449,7 +1451,7 @@ func TestCheckpointRemoteIsInherited_NoReadableOwnerIsUnprovable(t *testing.T) {
 		{"push_remotes_only", "", []string{"git@selfhosted.example:app.git", "https://selfhosted.example/app.git"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict, reason := checkpointRemoteIsInherited(context.Background(), config, tc.origin, tc.push)
+			verdict, reason := checkpointRemoteIsInherited(context.Background(), nil, config, tc.origin, tc.push)
 			if verdict != OwnershipUnprovable {
 				t.Fatalf("verdict = %v (%q), want OwnershipUnprovable", verdict, reason)
 			}
@@ -1522,5 +1524,32 @@ func TestDeriveTokenOriginURL_RewritesGitHostTransports(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, tc.want, got)
 		})
+	}
+}
+
+// TestPushURL_WithholdsUnclaimedCommittedRemote: with global enable on and the
+// repository never claimed, settings withhold the committed checkpoint_remote.
+// PushURL must not then fall back to the push remote (which would send
+// checkpoints to the code repository); it reports the store as unroutable.
+//
+// Not parallel: t.Setenv and t.Chdir.
+func TestPushURL_WithholdsUnclaimedCommittedRemote(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/myorg/app.git")
+	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/app-checkpoints"}}}`)
+	t.Chdir(repoDir)
+
+	gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+	if !errors.Is(err, ErrCheckpointRemoteUnroutable) || !errors.Is(err, ErrCheckpointRemoteUnclaimed) {
+		t.Fatalf("PushURL() error = %v, want ErrCheckpointRemoteUnclaimed", err)
+	}
+	if gotEnabled || gotURL != "" {
+		t.Fatalf("PushURL() = (%q, %v), want no URL", gotURL, gotEnabled)
 	}
 }
