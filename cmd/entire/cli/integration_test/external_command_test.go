@@ -344,6 +344,8 @@ func TestExternalCommand_EnvFiltered_AgentMarkersPass(t *testing.T) {
 		"OPENCODE": "1", "OPENCODE_SESSION_ID": "ses_1",
 		"PI_CODING_AGENT":  "true",
 		"CODEX_SESSION_ID": "r1", "PI_SESSION_ID": "p1",
+		"CURSOR_CONVERSATION_ID": "c1", "COPILOT_AGENT_SESSION_ID": "g1",
+		"COPILOT_HOME": "/copilot-home", "FACTORY_HOME_OVERRIDE": "/factory-home",
 		"CLAUDE_CONFIG_DIR": "/claude-home", "CODEX_HOME": "/codex-home",
 		"PI_CODING_AGENT_DIR": "/pi-home", "PI_CODING_AGENT_SESSION_DIR": "/pi-sessions",
 	}

@@ -70,9 +70,9 @@ var pluginEnvAllowed = map[string]struct{}{
 	"CURSOR_CONVERSATION_ID": {}, "PI_SESSION_ID": {},
 	// Where an agent keeps its sessions when the user moved it from the
 	// default folder (a second account, a test home): every
-	// agent.RelocationEnvVars() name (TestPluginEnvAllowed_EveryRelocationEnvVar;
-	// XDG_CONFIG_HOME passes by the XDG_ prefix),
-	// each a folder path, never a credential (read by agent.ResolveHome). The
+	// agent.RelocationEnvVars() name, each a folder path, never a credential
+	// (read by agent.ResolveHome; TestPluginEnvAllowed_EveryRelocationEnvVar
+	// checks them, and XDG_CONFIG_HOME passes by the XDG_ prefix). The
 	// entire-stream plugin reads these to find the session it streams;
 	// filtered out, it would look in the agent's default folder.
 	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {}, "COPILOT_HOME": {}, "FACTORY_HOME_OVERRIDE": {},
