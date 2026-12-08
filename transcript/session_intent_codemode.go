@@ -328,7 +328,8 @@ func readJSEscape(code string, i int, b *strings.Builder) int {
 		return writeJSCodePoint(code, i+1, i+3, b)
 	case c == 'u' && strings.HasPrefix(code[i+1:], "{"):
 		if end := strings.IndexByte(code[i:], '}'); end > 0 {
-			return writeJSCodePoint(code, i+2, i+end, b)
+			writeJSCodePoint(code, i+2, i+end, b)
+			return i + end // the closing brace
 		}
 		b.WriteByte(c)
 	case c == 'u' && i+4 < len(code):

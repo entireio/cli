@@ -147,6 +147,8 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode, command key", "exec", codeModeInput(`await tools.exec_command({command: "echo \"Entire-Session-Intent: Command\""});`), "Command", true},
 		{"codex code mode, other properties around", "exec", codeModeInput(`await tools.exec_command({env: {A: "1", B: [1, 2]}, cmd: "echo \"Entire-Session-Intent: Around\"", note: ` + "`a ${b} c`" + `, n: f(1, 2)});`), "Around", true},
 		{"codex code mode, unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u0022Entire-Session-Intent: Escaped\u0022"});`), "Escaped", true},
+		{"codex code mode, braced unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u{22}Entire-Session-Intent: Braced\u{22}"});`), "Braced", true},
+		{"codex code mode, braced escape outside the basic plane", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \u{1F600}"'});`), "Fix \U0001F600", true},
 		{"codex code mode, literal argument", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Literal\""});`), "Literal", true},
 		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo \"Entire-Session-Intent: Dynamic\""; await tools.exec_command({cmd: c});`), "", false},
 		{"codex code mode, shorthand property", "exec", codeModeInput(`const cmd = "echo \"Entire-Session-Intent: Short\""; await tools.exec_command({cmd});`), "", false},
