@@ -290,6 +290,9 @@ func trailSessionRow(raw json.RawMessage) []string {
 // the server's response unchanged, so fields the CLI does not model survive.
 type trailStackResponse struct {
 	Stack *trailStack `json:"stack"`
+	// Unavailable marks a null stack the server could not read, which is not
+	// the same as a trail in no stack.
+	Unavailable bool `json:"unavailable"`
 }
 
 // trailStack reads position, size, and base loosely and each pull request on
@@ -325,6 +328,9 @@ func newTrailStackCmd(mode *trailMode) *cobra.Command {
 				return fmt.Errorf("decode trail stack: %w", err)
 			}
 			w := cmd.OutOrStdout()
+			if out.Stack == nil && out.Unavailable {
+				return fmt.Errorf("the stack of %s could not be read; try again shortly", selected.description())
+			}
 			if out.Stack == nil {
 				fmt.Fprintf(w, "%s is not in a stack\n", selected.description())
 				return nil
