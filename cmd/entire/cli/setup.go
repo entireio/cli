@@ -1001,7 +1001,7 @@ current repository.`,
 				if runErr != nil {
 					return
 				}
-				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.UseLocalSettings || opts.UseProjectSettings)
+				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.namesSettingsFile())
 				cacheTrailsEnablementAfterEnable(ctx, insecureHTTPAuth)
 			}()
 
@@ -3580,4 +3580,10 @@ func saveCheckpointPushPolicy(ctx context.Context, w io.Writer, policy settings.
 		fmt.Fprintln(w, "✓ Checkpoint push policy: automatic. Checkpoints upload when you git push.")
 	}
 	return nil
+}
+
+// namesSettingsFile reports an enable scoped to one settings file
+// (--local or --project).
+func (opts *EnableOptions) namesSettingsFile() bool {
+	return opts.UseLocalSettings || opts.UseProjectSettings
 }
