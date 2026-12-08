@@ -118,8 +118,8 @@ func codeModeString(code string) string {
 }
 
 // Many \u{ escapes with no closing brace anywhere after them are read in
-// linear time: each looks for its brace only as far as a code point's digits
-// go, not to the end of the input.
+// linear time: the string reader stops at the first escape it doesn't read
+// (any but a quote or a backslash), and the scan goes on past the string.
 func TestSessionIntentFromCodeMode_UnclosedEscapesLinear(t *testing.T) {
 	t.Parallel()
 	code := `tools.exec_command({cmd: "` + strings.Repeat(`\u{`, 500_000) + `"`
