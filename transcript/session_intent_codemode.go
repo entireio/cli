@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 )
 
 // Codex's code mode runs one "exec" tool whose input is JavaScript; its shell
@@ -325,31 +326,62 @@ func readJSEscape(code string, i int, b *strings.Builder) int {
 	case c == '\n' || c == '\r':
 		// a line continuation
 	case c == 'x' && i+2 < len(code):
-		return writeJSCodePoint(code, i+1, i+3, b)
+		b.WriteRune(jsHexRune(code[i+1 : i+3]))
+		return i + 2
 	case c == 'u' && strings.HasPrefix(code[i+1:], "{"):
-		if end := strings.IndexByte(code[i:], '}'); end > 0 {
-			writeJSCodePoint(code, i+2, i+end, b)
-			return i + end // the closing brace
+		// A code point has at most six hex digits, so the closing brace is
+		// looked for only past those, which keeps the scan linear.
+		start := i + 2
+		end := start
+		for end < len(code) && end < start+maxJSCodePointDigits && isHexDigit(code[end]) {
+			end++
+		}
+		if end > start && end < len(code) && code[end] == '}' {
+			b.WriteRune(jsHexRune(code[start:end]))
+			return end // the closing brace
 		}
 		b.WriteByte(c)
 	case c == 'u' && i+4 < len(code):
-		return writeJSCodePoint(code, i+1, i+5, b)
+		return readJSUTF16Escape(code, i, b)
 	default:
 		b.WriteByte(c)
 	}
 	return i
 }
 
-// writeJSCodePoint writes the character whose hex code is code[start:end] and
-// returns end-1, the index of the escape's last byte. Invalid hex writes the
-// replacement character, which no intent echo contains.
-func writeJSCodePoint(code string, start, end int, b *strings.Builder) int {
-	if r, err := strconv.ParseUint(code[start:end], 16, 32); err == nil && r <= unicode.MaxRune {
-		b.WriteRune(rune(r))
-	} else {
-		b.WriteRune(unicode.ReplacementChar)
+// maxJSCodePointDigits is the most hex digits a \u{...} escape needs.
+const maxJSCodePointDigits = 6
+
+// readJSUTF16Escape writes the character of the \uXXXX escape whose u is at
+// code[i], joining a high surrogate with a \uXXXX low surrogate right after
+// it, as JavaScript strings hold characters outside the basic plane, and
+// returns the index of the escape's last byte.
+func readJSUTF16Escape(code string, i int, b *strings.Builder) int {
+	r := jsHexRune(code[i+1 : i+5])
+	if utf16.IsSurrogate(r) && i+10 < len(code) && strings.HasPrefix(code[i+5:], "\\u") {
+		if pair := utf16.DecodeRune(r, jsHexRune(code[i+7:i+11])); pair != unicode.ReplacementChar {
+			b.WriteRune(pair)
+			return i + 10
+		}
 	}
-	return end - 1
+	b.WriteRune(r)
+	return i + 4
+}
+
+// isHexDigit reports whether c is a hex digit.
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// jsHexRune is the character whose hex code is digits, or the replacement
+// character, which no intent echo contains, when digits isn't valid hex or a
+// valid code point. A lone surrogate is written as the replacement too.
+func jsHexRune(digits string) rune {
+	r, err := strconv.ParseUint(digits, 16, 32)
+	if err != nil || r > unicode.MaxRune {
+		return unicode.ReplacementChar
+	}
+	return rune(r)
 }
 
 // skipJSSpace returns the index of the first byte at or after i that is

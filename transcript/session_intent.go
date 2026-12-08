@@ -97,9 +97,10 @@ func sessionIntentFromArgv(argv []string) (string, bool) {
 // shell, exec_command), but all of them put the command in a "command" or
 // "cmd" field, as a string or an argument vector. Codex's code mode, its
 // "exec" tool, records its shell commands as JavaScript in an "input" string
-// instead, as tools.exec_command({...}) calls whose argument is a JSON object
-// literal; each such call is read like a shell tool's input, and the last
-// intent among them wins. Only the exec tool's input is read that way: other
+// instead, as tools.exec_command({...}) calls whose argument is a JavaScript
+// object literal (bare or quoted keys, single- or double-quoted strings); a
+// call whose cmd or command property is a string literal is read like a shell
+// tool's command, and the last intent among them wins. Only the exec tool's input is read that way: other
 // tools with an "input" string, such as Codex's apply_patch, carry text that
 // is never run. Any other input, or one that isn't a JSON object, publishes
 // none.

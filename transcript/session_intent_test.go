@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSessionIntentFromCommand(t *testing.T) {
@@ -116,6 +117,19 @@ func codeModeString(code string) string {
 	return string(b)
 }
 
+// Many \u{ escapes with no closing brace anywhere after them are read in
+// linear time: each looks for its brace only as far as a code point's digits
+// go, not to the end of the input.
+func TestSessionIntentFromCodeMode_UnclosedEscapesLinear(t *testing.T) {
+	t.Parallel()
+	code := `tools.exec_command({cmd: "` + strings.Repeat(`\u{`, 500_000) + `"`
+	start := time.Now()
+	sessionIntentFromCodeMode(code)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("scanning 500k unclosed escapes took %v", d)
+	}
+}
+
 func TestSessionIntentFromToolInput(t *testing.T) {
 	t.Parallel()
 
@@ -149,6 +163,8 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode, unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u0022Entire-Session-Intent: Escaped\u0022"});`), "Escaped", true},
 		{"codex code mode, braced unicode escape", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \u{22}Entire-Session-Intent: Braced\u{22}"});`), "Braced", true},
 		{"codex code mode, braced escape outside the basic plane", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \u{1F600}"'});`), "Fix \U0001F600", true},
+		{"codex code mode, surrogate pair escape", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \uD83D\uDE00"'});`), "Fix \U0001F600", true},
+		{"codex code mode, unclosed braced escape", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Open \u{41"'});`), "Open u{41", true},
 		{"codex code mode, literal argument", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Literal\""});`), "Literal", true},
 		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo \"Entire-Session-Intent: Dynamic\""; await tools.exec_command({cmd: c});`), "", false},
 		{"codex code mode, shorthand property", "exec", codeModeInput(`const cmd = "echo \"Entire-Session-Intent: Short\""; await tools.exec_command({cmd});`), "", false},
