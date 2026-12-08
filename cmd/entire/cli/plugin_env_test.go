@@ -71,13 +71,13 @@ func TestPluginEnv(t *testing.T) {
 				"CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt",
 				"OPENCODE=1", "OPENCODE_SESSION_ID=ses_x", "PI_CODING_AGENT=true",
 				"CODEX_SESSION_ID=r", "PI_SESSION_ID=p", "CURSOR_CONVERSATION_ID=c", "COPILOT_AGENT_SESSION_ID=g",
-				"CLAUDE_CONFIG_DIR=/c", "CODEX_HOME=/x", "PI_CODING_AGENT_SESSION_DIR=/s",
+				"CLAUDE_CONFIG_DIR=/c", "CODEX_HOME=/x", "PI_CODING_AGENT_DIR=/p", "PI_CODING_AGENT_SESSION_DIR=/s",
 				"CLAUDE_CODE_OAUTH_TOKEN=secret", "CODEX_API_KEY=secret", "OPENCODE_API_KEY=secret",
 			},
 			wantHave: []string{
 				"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "OPENCODE", "OPENCODE_SESSION_ID", "PI_CODING_AGENT",
 				"CODEX_SESSION_ID", "PI_SESSION_ID", "CURSOR_CONVERSATION_ID", "COPILOT_AGENT_SESSION_ID",
-				"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_SESSION_DIR",
+				"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR",
 			},
 			wantMiss: []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENCODE_API_KEY"},
 		},
@@ -179,16 +179,18 @@ func splitKV(kv string) (key, value string, ok bool) {
 	return "", "", false
 }
 
-// On Windows, where variable names ignore case, an agent's session ID
-// passes whatever its case, as the allowlist's names do.
-func TestPluginEnv_CallerSessionIDsIgnoreCaseOnWindows(t *testing.T) {
+// On Windows, where variable names ignore case, an allowed name passes
+// whatever its case (here an agent's session ID and PATH).
+func TestPluginEnv_AllowedNamesIgnoreCaseOnWindows(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != windowsGOOS {
 		t.Skip("variable names are case-sensitive here")
 	}
 	got := envNames(pluginEnv([]string{"Codex_Session_Id=r", "Path=C:\\bin"}))
-	if !slices.Contains(got, "Codex_Session_Id") {
-		t.Fatalf("Codex_Session_Id filtered out: %v", got)
+	for _, name := range []string{"Codex_Session_Id", "Path"} {
+		if !slices.Contains(got, name) {
+			t.Fatalf("%s filtered out: %v", name, got)
+		}
 	}
 }
 

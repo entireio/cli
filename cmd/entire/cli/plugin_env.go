@@ -73,8 +73,10 @@ var pluginEnvAllowed = map[string]struct{}{
 	// path, never a credential (agent.RelocationEnvVars, read by
 	// agent.ResolveHome). The entire-stream plugin reads these to find the
 	// session it streams; filtered out, it would look in ~/.claude, ~/.codex
-	// or Pi's default session folder.
-	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {}, "PI_CODING_AGENT_SESSION_DIR": {},
+	// or Pi's default folders. Pi has two: its home (PI_CODING_AGENT_DIR),
+	// which its session store falls back to, and the session folder itself.
+	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {},
+	"PI_CODING_AGENT_DIR": {}, "PI_CODING_AGENT_SESSION_DIR": {},
 }
 
 // pluginEnvPrefixes are namespaces we either own (ENTIRE_*) or that are

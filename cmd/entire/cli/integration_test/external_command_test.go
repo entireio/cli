@@ -345,7 +345,7 @@ func TestExternalCommand_EnvFiltered_AgentMarkersPass(t *testing.T) {
 		"PI_CODING_AGENT":  "true",
 		"CODEX_SESSION_ID": "r1", "PI_SESSION_ID": "p1",
 		"CLAUDE_CONFIG_DIR": "/claude-home", "CODEX_HOME": "/codex-home",
-		"PI_CODING_AGENT_SESSION_DIR": "/pi-sessions",
+		"PI_CODING_AGENT_DIR": "/pi-home", "PI_CODING_AGENT_SESSION_DIR": "/pi-sessions",
 	}
 	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "envfilter")
 	cmd.Env = append(pathWith(pluginDir), "CLAUDE_CODE_OAUTH_TOKEN=must-not-leak", noPluginEnvOverride)
