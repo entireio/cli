@@ -130,6 +130,27 @@ func TestSessionIntentFromCodeMode_UnclosedEscapesLinear(t *testing.T) {
 	}
 }
 
+// Many exec_command calls whose argument never finishes, or that nest in
+// each other's arguments, are read in linear time: scanning goes on from as
+// far as each failed read got, not from just after the call.
+func TestSessionIntentFromCodeMode_UnfinishedCallsLinear(t *testing.T) {
+	t.Parallel()
+	for name, unit := range map[string]string{
+		"unclosed value": `tools.exec_command({a:(`,
+		"nested calls":   `tools.exec_command({a:`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			code := `echo "Entire-Session-Intent: X" ` + strings.Repeat(unit, 100_000)
+			start := time.Now()
+			sessionIntentFromCodeMode(code)
+			if d := time.Since(start); d > 2*time.Second {
+				t.Fatalf("scanning 100k unfinished calls took %v", d)
+			}
+		})
+	}
+}
+
 func TestSessionIntentFromToolInput(t *testing.T) {
 	t.Parallel()
 
@@ -165,6 +186,8 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode, braced escape outside the basic plane", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \u{1F600}"'});`), "Fix \U0001F600", true},
 		{"codex code mode, surrogate pair escape", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Fix \uD83D\uDE00"'});`), "Fix \U0001F600", true},
 		{"codex code mode, unclosed braced escape", "exec", codeModeInput(`await tools.exec_command({cmd: 'echo "Entire-Session-Intent: Open \u{41"'});`), "Open u{41", true},
+		{"codex code mode, call nested in another call's argument", "exec", codeModeInput(`await tools.exec_command({cmd: "pwd", note: await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Nested\""})});`), "", false},
+		{"codex code mode, call after an unfinished one", "exec", codeModeInput(`tools.exec_command({a: 1 b});` + "\n" + codeModeCall(`echo \"Entire-Session-Intent: After broken\"`)), "After broken", true},
 		{"codex code mode, literal argument", "exec", codeModeInput(`await tools.exec_command({cmd: "echo \"Entire-Session-Intent: Literal\""});`), "Literal", true},
 		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo \"Entire-Session-Intent: Dynamic\""; await tools.exec_command({cmd: c});`), "", false},
 		{"codex code mode, shorthand property", "exec", codeModeInput(`const cmd = "echo \"Entire-Session-Intent: Short\""; await tools.exec_command({cmd});`), "", false},

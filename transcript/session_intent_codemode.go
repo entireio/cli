@@ -85,20 +85,21 @@ func sessionIntentFromCodeMode(code string) (string, bool) {
 }
 
 // readCodeModeCall reads the intent from the exec_command call whose argument
-// starts at code[i], and returns the index just past the argument, or i when
-// it is not an object literal. The object must be the whole argument,
-// followed only by space and comments before the call's closing parenthesis,
-// so {...} && {...} or {...}.x is not read.
+// starts at code[i]. The argument must be an object literal and the whole
+// argument, followed only by space and comments before the call's closing
+// parenthesis, so {...} && {...} or {...}.x is not read. It returns the
+// furthest index the read reached, past the object or as far as a failed read
+// got, and scanning goes on from there: each byte is read once, so the scan
+// stays linear however many calls are unfinished, and a call nested in
+// another call's argument is not read.
 func readCodeModeCall(code string, i int) (next int, intent string, ok bool) {
-	command, end, found := codeModeCommand(code, skipJSSpace(code, i))
-	if end < 0 || !closesCall(code, end) {
-		return i, "", false
-	}
-	if !found {
-		return end, "", false
+	command, next, complete, found := codeModeCommand(code, skipJSSpace(code, i))
+	next = max(next, i)
+	if !complete || !found || !closesCall(code, next) {
+		return next, "", false
 	}
 	intent, ok = SessionIntentFromCommand(command)
-	return end, intent, ok
+	return next, intent, ok
 }
 
 // closesCall reports whether code[i:] is space and comments up to a closing
@@ -171,22 +172,23 @@ func isJSNameChar(c byte) bool {
 
 // codeModeCommand reads the object literal that starts at code[i] and returns
 // its cmd or command property, when that is a string literal, and the index
-// just past the object (-1 when no object literal starts there). Keys may be
-// bare or quoted, and a trailing comma is allowed. A later cmd or command
-// property replaces an earlier one, as in JavaScript; one whose value is not
-// a string literal, or a shorthand {cmd}, leaves no command.
-func codeModeCommand(code string, i int) (command string, end int, found bool) {
+// just past the object; complete is false when no whole object literal starts
+// there, and next is then as far as the read got. Keys may be bare or quoted,
+// and a trailing comma is allowed. A later cmd or command property replaces
+// an earlier one, as in JavaScript; one whose value is not a string literal,
+// or a shorthand {cmd}, leaves no command.
+func codeModeCommand(code string, i int) (command string, next int, complete, found bool) {
 	if i >= len(code) || code[i] != '{' {
-		return "", -1, false
+		return "", i, false, false
 	}
 	i = skipJSSpace(code, i+1)
 	for i < len(code) && code[i] != '}' {
-		key, next, ok := readJSKey(code, i)
+		key, after, ok := readJSKey(code, i)
 		if !ok {
-			return "", -1, false
+			return "", i, false, false
 		}
 		isCommand := key == "cmd" || key == "command"
-		i = skipJSSpace(code, next)
+		i = skipJSSpace(code, after)
 		if i < len(code) && code[i] == ':' {
 			var value string
 			i, value, ok = readJSValue(code, skipJSSpace(code, i+1))
@@ -200,13 +202,13 @@ func codeModeCommand(code string, i int) (command string, end int, found bool) {
 		if i < len(code) && code[i] == ',' {
 			i = skipJSSpace(code, i+1)
 		} else if i >= len(code) || code[i] != '}' {
-			return "", -1, false
+			return "", i, false, false
 		}
 	}
 	if i >= len(code) {
-		return "", -1, false
+		return "", i, false, false
 	}
-	return command, i + 1, found
+	return command, i + 1, true, found
 }
 
 // readJSKey reads the property key that starts at code[i]: a name, a number,
