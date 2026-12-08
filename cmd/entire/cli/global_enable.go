@@ -474,8 +474,8 @@ func confirmGlobalEnable(cmd *cobra.Command, yes bool, disclosure string) (bool,
 // the developer enabled this repository themselves when it was on only through
 // global enable (see enableInUserSettings). Best effort: enable already
 // succeeded, so a failure here is a warning.
-func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer) {
-	if _, err := enableInUserSettings(ctx, w, false); err != nil {
+func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer, scoped bool) {
+	if _, err := enableInUserSettings(ctx, w, false, !scoped); err != nil {
 		fmt.Fprintf(errW, "Warning: Entire stays enabled here only through global enable: %v\n", err)
 	}
 }
@@ -489,7 +489,10 @@ func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer) {
 // team's committed file. It reports whether it handled the enable. An agent
 // cannot enable a repository for the developer; for a repository that is off,
 // it is told so and nothing changes.
-func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool) (bool, error) {
+//
+// repairExact (an enable that named no settings file) lets it flip this
+// repository's own `enabled: false` entry that a local file outranked.
+func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, repairExact bool) (bool, error) {
 	s, err := LoadEntireSettings(ctx)
 	if err != nil {
 		return false, nil //nolint:nilerr // the regular enable path reports a settings error
@@ -500,7 +503,7 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool
 	// After the regular path rewrote a local file that outranks this
 	// repository's own `enabled: false` entry, the entry still turns every
 	// other clone off: flip it as well, as `entire disable` wrote it.
-	staleExactOff := !includeDisabled && rule.Source == settings.RuleLocal && rule.ExactEntryOff()
+	staleExactOff := repairExact && !includeDisabled && rule.Source == settings.RuleLocal && rule.ExactEntryOff()
 	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact && !staleExactOff {
 		return false, nil
 	}

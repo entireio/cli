@@ -559,16 +559,12 @@ func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
 	return slices.ContainsFunc(cloneWorktreeRoots(ctx, worktreeRoot), func(root string) bool { return PathIsRoot(key, root) })
 }
 
-// FolderCoversClone is FolderCovers over every worktree of the clone
-// worktreeRoot belongs to (the main checkout and each linked worktree, which
-// tools such as the Codex app put outside the repository's folder): a folder
-// rule covering any of them covers this one, as a path key to a sibling
-// worktree does. The depth is the folder's own, so the closest covering rule
-// still ranks highest.
-func FolderCoversClone(ctx context.Context, key, worktreeRoot string) (int, bool) {
-	if depth, ok := FolderCovers(key, worktreeRoot); ok {
-		return depth, true
-	}
+// FolderCoversSibling reports whether the folder rule key covers another
+// worktree of the clone worktreeRoot belongs to (the main checkout or a linked
+// worktree, which tools such as the Codex app put outside the repository's
+// folder), with FolderCovers' depth. The list comes from the repository's own
+// git directory, so callers apply it only to rules that turn recording off.
+func FolderCoversSibling(ctx context.Context, key, worktreeRoot string) (int, bool) {
 	for _, root := range cloneWorktreeRoots(ctx, worktreeRoot) {
 		if depth, ok := FolderCovers(key, root); ok {
 			return depth, true

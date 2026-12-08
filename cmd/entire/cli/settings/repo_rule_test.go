@@ -52,10 +52,11 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 		"alias folder vs closer real": {user: `{"repos": {ALIAS: {"enabled": true}, INNER: {"enabled": false}}}`, alias: true, source: RuleFolder, withheld: true},
 		// A linked worktree outside the folder (the Codex app's, herdr's)
 		// inherits the rule covering its clone's main checkout.
-		"worktree outside folder off":         {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
-		"worktree outside folder on":          {user: `{"repos": {OUTER: {"enabled": true}}}`, worktree: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
-		"worktree: closest folder across all": {user: `{"repos": {OUTER: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
-		"folder on beats committed off":       {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"worktree outside folder off":           {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
+		"worktree outside folder on":            {user: `{"repos": {OUTER: {"enabled": true}}}`, worktree: true, enabled: true},
+		"worktree's own folder beats sibling's": {user: `{"repos": {ELSEWHERE: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"worktree: closest folder across all":   {user: `{"repos": {OUTER: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
+		"folder on beats committed off":         {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, root := newFolderRepo(t)
@@ -71,6 +72,7 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 			user := strings.NewReplacer(
 				"OUTER", jsonString(filepath.Join(base, "outer")+"/"),
 				"INNER", jsonString(filepath.Join(base, "outer", "inner")+"/"),
+				"ELSEWHERE", jsonString(filepath.Join(base, "elsewhere")+"/"),
 				"ALIAS", jsonString(filepath.Join(base, "alias")+"/"),
 				"ROOTSLASH", jsonString(root+"/"),
 				"ROOT", jsonString(root),
