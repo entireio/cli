@@ -206,15 +206,15 @@ func TestPluginEnvAllowed_EveryCallerSessionID(t *testing.T) {
 	}
 }
 
-// Every folder an agent can be moved to (agent.RelocationEnvVars) is in
-// pluginEnvAllowed: a plugin reading an agent's sessions finds them where
-// the agent keeps them, and a new agent's folder variable fails here until
-// it is added there.
+// Every folder an agent can be moved to (agent.RelocationEnvVars) reaches
+// plugins, by name in pluginEnvAllowed or by an allowed prefix (XDG_): a
+// plugin reading an agent's sessions finds them where the agent keeps them,
+// and a new agent's folder variable fails here until it is allowed.
 func TestPluginEnvAllowed_EveryRelocationEnvVar(t *testing.T) {
 	t.Parallel()
 	for _, name := range agent.RelocationEnvVars() {
-		if _, ok := pluginEnvAllowed[name]; !ok {
-			t.Errorf("%s (agent.RelocationEnvVars) isn't in pluginEnvAllowed", name)
+		if !isPluginEnvAllowed(name, nil, nil) {
+			t.Errorf("%s (agent.RelocationEnvVars) doesn't reach plugins", name)
 		}
 	}
 }
