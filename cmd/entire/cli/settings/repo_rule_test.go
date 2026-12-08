@@ -51,7 +51,8 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 		"org exclude + folder on":     {user: `{"global_enable": true, "record_orgs": ["gh/other"], "repos": {OUTER: {"enabled": true}}}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 		"alias folder vs closer real": {user: `{"repos": {ALIAS: {"enabled": true}, INNER: {"enabled": false}}}`, alias: true, source: RuleFolder, withheld: true},
 		// A linked worktree outside the folder (the Codex app's, herdr's)
-		// inherits the rule covering its clone's main checkout.
+		// inherits a folder rule that turns its clone off; a rule that turns
+		// recording on covers only worktrees inside the folder.
 		"worktree outside folder off":           {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
 		"worktree outside folder on":            {user: `{"repos": {OUTER: {"enabled": true}}}`, worktree: true, enabled: true},
 		"worktree's own folder beats sibling's": {user: `{"repos": {ELSEWHERE: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
