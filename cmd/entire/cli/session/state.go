@@ -203,6 +203,9 @@ type State struct {
 	//   - Shared across all checkpoints within the same turn
 	//   - Used to correlate related checkpoints when a turn's work spans multiple commits
 	//   - Persists until the next InitializeSession call generates a new one
+	//   - Injected into the agent's context at turn start as the turn anchor
+	//     (agent.FormatTurnAnchor), which ties this turn's place in the
+	//     agent's session log to checkpoints recording the same turn_id
 	TurnID string `json:"turn_id,omitempty"`
 
 	// TurnCheckpointIDs tracks all checkpoint IDs condensed during the current turn.
@@ -504,6 +507,15 @@ type State struct {
 	// Updated on every turn start (UserPromptSubmit). JSON tag kept as "first_prompt"
 	// for backward compatibility with existing state files.
 	LastPrompt string `json:"last_prompt,omitempty"`
+
+	// LastTurnStartKey identifies the last UserPromptSubmit this session
+	// handled (a hash of the session ID, the prompt and the agent's turn ID
+	// when it sends one), and LastTurnStartAt when. A second Entire install
+	// firing for the same prompt, such as a user-level hook beside a project
+	// one, is skipped while the turn it repeats is still running. Only the
+	// last key is kept.
+	LastTurnStartKey string     `json:"last_turn_start_key,omitempty"`
+	LastTurnStartAt  *time.Time `json:"last_turn_start_at,omitempty"`
 
 	// Line attribution was removed: state files written by older CLIs may
 	// still carry attribution_base_commit, prompt_attributions,

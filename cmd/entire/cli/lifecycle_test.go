@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/internal/coreapi"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // mockLifecycleAgent is a minimal Agent implementation for lifecycle tests.
@@ -1817,6 +1819,47 @@ func TestHandleLifecycleTurnStart_WritesPromptContent(t *testing.T) {
 	}
 }
 
+// User-level installs firing the first prompt of a new session at once start
+// one turn: they all miss the state, and the repeat check under the lock on the
+// initialize path turns the others away, so prompt.txt gets the prompt once.
+func TestHandleLifecycleTurnStart_ConcurrentFirstPromptWritesPromptOnce(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir()
+	tmpDir := t.TempDir()
+	testutil.InitRepo(t, tmpDir)
+	testutil.WriteFile(t, tmpDir, "init.txt", "init")
+	testutil.GitAdd(t, tmpDir, "init.txt")
+	testutil.GitCommit(t, tmpDir, "init")
+	t.Chdir(tmpDir)
+	paths.ClearWorktreeRootCache()
+
+	const sessionID = "test-concurrent-first-prompt"
+	const prompt = "create a file called hello.txt"
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = handleLifecycleTurnStart(withUserScopeHook(context.Background(), true), newMockAgent(), &agent.Event{
+				Type: agent.TurnStart, SessionID: sessionID, Prompt: prompt, Timestamp: time.Now(),
+			})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	sessionDirAbs, err := paths.AbsPath(context.Background(), paths.SessionMetadataDirFromSessionID(sessionID))
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(sessionDirAbs, paths.PromptFileName))
+	require.NoError(t, err)
+	assert.Equal(t, prompt, string(data), "one turn: the prompt is written once")
+}
+
 // TestHandleLifecycleTurnEnd_PrefersEventTokenUsage verifies that when the
 // hook payload reports per-turn token usage (e.g., Cursor's stop hook),
 // the lifecycle handler uses those numbers verbatim instead of falling back
@@ -1914,9 +1957,16 @@ func setupContextInjectionRepo(t *testing.T, sessionID string, withHint bool) {
 	}
 }
 
+// contextInjectionTurns numbers runContextInjectionTurn prompts; the tests
+// using it are serial (t.Chdir).
+var contextInjectionTurns int
+
 func runContextInjectionTurn(t *testing.T, ag *mockContextInjectorAgent, sessionID string) *strategy.SessionState {
 	t.Helper()
-	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: "hello", Timestamp: time.Now()}
+	// A distinct prompt per call: each call is a new turn, and a repeat of the
+	// running turn's prompt is skipped as a second install firing.
+	contextInjectionTurns++
+	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: fmt.Sprintf("hello %d", contextInjectionTurns), Timestamp: time.Now()}
 	require.NoError(t, handleLifecycleTurnStart(context.Background(), ag, event))
 	state, err := strategy.LoadSessionState(context.Background(), sessionID)
 	require.NoError(t, err)
@@ -2023,6 +2073,141 @@ func TestHandleLifecycleTurnStart_ContextInjectionLegacyDecidedSessionGetsNothin
 
 	runContextInjectionTurn(t, ag, sessionID)
 	require.Empty(t, *ag.injected)
+}
+
+func writeSessionIntentSetting(t *testing.T, enabled bool) {
+	t.Helper()
+	body := fmt.Sprintf(`{"enabled": true, "session_intent": %t}`, enabled)
+	require.NoError(t, os.MkdirAll(filepath.Dir(EntireSettingsFile), 0o755))
+	require.NoError(t, os.WriteFile(EntireSettingsFile, []byte(body), 0o644))
+}
+
+// With session_intent on, every turn of a normal session asks for the intent:
+// joined to the base text on the first turn, alone afterwards.
+func TestHandleLifecycleTurnStart_SessionIntentInjectedEveryTurn(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-session-intent-every-turn"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), false))
+	writeSessionIntentSetting(t, true)
+	ag := newMockContextInjectorAgent()
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 1)
+	require.Contains(t, (*ag.injected)[0], "entire agent-help")
+	require.True(t, strings.HasSuffix((*ag.injected)[0], sessionIntentInjection), "the intent request follows the base text:\n%s", (*ag.injected)[0])
+
+	runContextInjectionTurn(t, ag, sessionID)
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 3)
+	for _, got := range (*ag.injected)[1:] {
+		require.Equal(t, sessionIntentInjection, got, "later turns carry only the intent request")
+	}
+}
+
+// An agent that stores turn anchors gets both in one payload: the anchor on
+// its own first line, then the intent request.
+func TestHandleLifecycleTurnStart_SessionIntentFollowsTurnAnchor(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-session-intent-with-anchor"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), false))
+	writeSessionIntentSetting(t, true)
+	ag := newMockTurnAnchorAgent()
+
+	runContextInjectionTurnWith(t, ag, sessionID)
+	second := runContextInjectionTurnWith(t, ag, sessionID)
+	require.Len(t, *ag.injected, 2)
+	require.Equal(t,
+		expectedTurnAnchor(t, ag, sessionID, second.TurnID)+"\n\n"+sessionIntentInjection,
+		(*ag.injected)[1])
+}
+
+func TestHandleLifecycleTurnStart_SessionIntentOffByDefault(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-session-intent-off"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(context.Background(), false))
+	writeSessionIntentSetting(t, false)
+	ag := newMockContextInjectorAgent()
+
+	runContextInjectionTurn(t, ag, sessionID)
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Len(t, *ag.injected, 1)
+	require.NotContains(t, (*ag.injected)[0], transcriptlib.SessionIntentMarker)
+}
+
+// Review and investigate sessions are task-specific: no intent request.
+func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	sessionID := "test-session-intent-review"
+	setupContextInjectionRepo(t, sessionID, true)
+	writeSessionIntentSetting(t, true)
+	ag := newMockContextInjectorAgent()
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.NoError(t, strategy.MutateSessionState(context.Background(), sessionID, func(state *strategy.SessionState) error {
+		state.Kind = session.KindAgentReview
+		return nil
+	}))
+	*ag.injected = nil
+
+	runContextInjectionTurn(t, ag, sessionID)
+	require.Empty(t, *ag.injected)
+}
+
+// The intent is session-wide: the request must say so, and must tell the agent
+// that follow-up steps do not need a new intent, or models restate every prompt.
+// The echo must run by itself (the parser drops a chained echo) and alongside
+// the first other tool call, so it adds no model round trip of its own. A turn
+// with no other tool call must still echo: without that clause Claude and
+// Codex skipped the echo on question-only turns.
+func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []string{
+		"whole session",
+		"not what this prompt asks",
+		"Fold a new direction into the earlier goal",
+		"need no new intent",
+		"as its own command",
+		"in the same step as your first other tool call",
+		"or by itself if you call no other tool",
+		"Plain words only (no quotes, backticks, $ or backslashes)",
+		"no secrets",
+		"do not mention it in your reply",
+	} {
+		require.Contains(t, sessionIntentInjection, want)
+	}
+}
+
+// maxSessionIntentInjectionLen caps the per-prompt instruction: the trimmed
+// text's length plus a little room for wording fixes. The text was 770
+// characters before it was trimmed; raise this only on purpose.
+const maxSessionIntentInjectionLen = 600
+
+// The request goes out on every prompt and stays in the transcript, so its
+// length is paid again on every later model request.
+func TestSessionIntentInjection_StaysShort(t *testing.T) {
+	t.Parallel()
+
+	require.LessOrEqual(t, len(sessionIntentInjection), maxSessionIntentInjectionLen)
+}
+
+// The injected command must be one the transcript converters recognize, or
+// the intents agents publish are never parsed.
+func TestSessionIntentInjection_CommandIsRecognized(t *testing.T) {
+	t.Parallel()
+
+	start := strings.Index(sessionIntentInjection, "`echo ")
+	require.GreaterOrEqual(t, start, 0)
+	end := strings.Index(sessionIntentInjection[start+1:], "`")
+	require.Positive(t, end)
+	command := strings.Replace(sessionIntentInjection[start+1:start+1+end], "<session goal>", "Add retries to checkpoint push", 1)
+
+	got, ok := transcriptlib.SessionIntentFromCommand(command)
+	require.True(t, ok, "command %q is not recognized", command)
+	require.Equal(t, "Add retries to checkpoint push", got)
 }
 
 func TestHandleLifecycleTurnStart_RecordsGenericSkillSlashEvent(t *testing.T) {
@@ -3096,7 +3281,7 @@ func (blockingCellCore) ListRepos(ctx context.Context, _ coreapi.ListReposParams
 //
 // The hang is injected at the cell-target resolver (newCellCoreClient) rather
 // than at a blackholed ENTIRE_API_BASE_URL listener as this test used to:
-// resolveRepoCellTarget (cell_target.go) no longer falls back to a live
+// resolveRepoCellPlacement (cell_target.go) no longer falls back to a live
 // network dial when it can't resolve the repo's processing placement — a
 // resolution failure is now a fast, direct error — so a blackholed data-API
 // host would never be dialed at all and this test would pass for the wrong

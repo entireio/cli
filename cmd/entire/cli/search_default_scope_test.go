@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 // TestResolveDefaultSearchRepo pins that semantic search derives its default
@@ -34,9 +35,9 @@ func TestResolveDefaultSearchRepo(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			runExpertsGit(t, dir, "init")
+			testutil.InitRepo(t, dir)
 			if tt.origin != "" {
-				runExpertsGit(t, dir, "remote", "add", "origin", tt.origin)
+				testutil.RunGit(t, dir, "remote", "add", "origin", tt.origin)
 			}
 			t.Chdir(dir)
 			paths.ClearWorktreeRootCache()

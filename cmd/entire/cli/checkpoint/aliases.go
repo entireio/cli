@@ -19,18 +19,19 @@ type (
 	//nolint:revive // CheckpointSummary stutter is accepted (named to avoid conflict with Summary).
 	CheckpointSummary = apicheckpoint.CheckpointSummary
 	//nolint:revive // CheckpointInfo stutter is accepted (Info is taken by the generic checkpoint.Info type).
-	CheckpointInfo   = apicheckpoint.CheckpointInfo
-	SessionContent   = apicheckpoint.SessionContent
-	SessionFilePaths = apicheckpoint.SessionFilePaths
-	TranscriptAsset  = apicheckpoint.TranscriptAsset
-	TaskPayload      = apicheckpoint.TaskPayload
-	TaskRecord       = apicheckpoint.TaskRecord
-	TaskEntry        = apicheckpoint.TaskEntry
-	SessionMetrics   = apicheckpoint.SessionMetrics
-	Summary          = apicheckpoint.Summary
-	LearningsSummary = apicheckpoint.LearningsSummary
-	CodeLearning     = apicheckpoint.CodeLearning
-	LinkedCommit     = apicheckpoint.LinkedCommit
+	CheckpointInfo        = apicheckpoint.CheckpointInfo
+	SessionContent        = apicheckpoint.SessionContent
+	SessionMetadataResult = apicheckpoint.SessionMetadataResult
+	SessionFilePaths      = apicheckpoint.SessionFilePaths
+	TranscriptAsset       = apicheckpoint.TranscriptAsset
+	TaskPayload           = apicheckpoint.TaskPayload
+	TaskRecord            = apicheckpoint.TaskRecord
+	TaskEntry             = apicheckpoint.TaskEntry
+	SessionMetrics        = apicheckpoint.SessionMetrics
+	Summary               = apicheckpoint.Summary
+	LearningsSummary      = apicheckpoint.LearningsSummary
+	CodeLearning          = apicheckpoint.CodeLearning
+	LinkedCommit          = apicheckpoint.LinkedCommit
 
 	// Operation option types.
 	WriteOptions               = apicheckpoint.WriteOptions
@@ -41,12 +42,13 @@ type (
 	// scope: CheckpointReader (checkpoint-level) and SessionReader (session-level),
 	// composed with Writer into PersistentStore.
 	//nolint:revive // CheckpointReader stutter is accepted — marks the checkpoint (vs session) read tier.
-	CheckpointReader = apicheckpoint.CheckpointReader
-	SessionReader    = apicheckpoint.SessionReader
-	TaskReader       = apicheckpoint.TaskReader
-	PersistentStore  = apicheckpoint.PersistentStore
-	Writer           = apicheckpoint.Writer
-	WriteRequest     = apicheckpoint.WriteRequest
+	CheckpointReader       = apicheckpoint.CheckpointReader
+	SessionReader          = apicheckpoint.SessionReader
+	SessionsMetadataReader = apicheckpoint.SessionsMetadataReader
+	TaskReader             = apicheckpoint.TaskReader
+	PersistentStore        = apicheckpoint.PersistentStore
+	Writer                 = apicheckpoint.Writer
+	WriteRequest           = apicheckpoint.WriteRequest
 	// Write request union: session-level (Session, ReservedSession,
 	// SessionTranscript, SessionSummary) and checkpoint-level (Tasks).
 	Session           = apicheckpoint.Session
@@ -59,7 +61,10 @@ type (
 // Sentinel errors (re-exported so errors.Is keeps working across packages).
 var (
 	ErrCheckpointNotFound = apicheckpoint.ErrCheckpointNotFound
-	ErrNoTranscript       = apicheckpoint.ErrNoTranscript
+	// ErrCheckpointDataUnavailable marks a checkpoint that exists but whose
+	// files could not be fetched.
+	ErrCheckpointDataUnavailable = apicheckpoint.ErrCheckpointDataUnavailable
+	ErrNoTranscript              = apicheckpoint.ErrNoTranscript
 	// ErrTaskNotFound and ErrTaskRecordsUnsupported are the TaskReader sentinels.
 	ErrTaskNotFound           = apicheckpoint.ErrTaskNotFound
 	ErrTaskRecordsUnsupported = apicheckpoint.ErrTaskRecordsUnsupported

@@ -149,8 +149,13 @@ func readOutgoingCheckpoint(ctx context.Context, store checkpoint.PersistentStor
 	if row.sessionCount == 0 {
 		return row
 	}
-	first, latest, ids, err := readOutgoingSessions(row.sessionCount, func(i int) (*checkpoint.Metadata, error) {
-		return store.ReadSessionMetadata(ctx, oc.CheckpointID, i)
+	sessions, err := store.ReadSessionsMetadata(ctx, oc.CheckpointID)
+	if err != nil {
+		row.err = err
+		return row
+	}
+	first, latest, ids, err := readOutgoingSessions(len(sessions), func(i int) (*checkpoint.Metadata, error) {
+		return sessions[i].Metadata, sessions[i].Err
 	})
 	if err != nil {
 		row.err = err
