@@ -1,0 +1,343 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+	"unicode/utf8"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/auth"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/validation"
+	"github.com/entireio/cli/redact"
+	"github.com/spf13/cobra"
+)
+
+const (
+	sendSessionIntentCmdName = "__send_session_intent"
+
+	// sessionIntentRespawnAfter keeps the hooks of one turn from each starting
+	// a sender while an earlier one may still be running.
+	sessionIntentRespawnAfter = time.Minute
+	// sessionIntentBlockFor holds back sends after a refusal a quick retry
+	// will not fix (not logged in, repository unknown to Entire).
+	sessionIntentBlockFor    = time.Hour
+	sessionIntentSendTimeout = 15 * time.Second
+)
+
+// sessionIntentSpawn starts the detached sender. The sender runs from the
+// worktree root because it resolves the repository and session state from its
+// working directory. The intent itself stays in session state, never on argv.
+var sessionIntentSpawn = func(worktreeRoot, sessionID string) {
+	execx.SpawnDetached(worktreeRoot, sendSessionIntentCmdName, sessionID)
+}
+
+// recordSessionIntent stores a session intent the agent just stated and starts
+// a sender for it. It makes no network call itself, and a failure never fails
+// the hook.
+func recordSessionIntent(ctx context.Context, sessionID, intent string) {
+	logCtx := logging.WithComponent(ctx, "session-intent")
+	if !settings.IsSessionIntentEnabled(ctx) {
+		return
+	}
+	// The intent leaves the machine, so every configured redaction rule must
+	// be in effect before it is stored.
+	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
+		logging.Warn(logCtx, "session intent skipped: redaction is not configured", slog.String("error", err.Error()))
+		return
+	}
+	if err := strategy.RedactionRulesUnloaded(); err != nil {
+		logging.Warn(logCtx, "session intent skipped: redaction rules did not load", slog.String("error", err.Error()))
+		return
+	}
+	text := trimSessionIntent(redact.StringWithPrivacyFilter(ctx, intent))
+	if text == "" {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+
+	now := time.Now()
+	spawn := false
+	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
+		if st.Kind != "" {
+			return strategy.ErrMutationSkip
+		}
+		si := st.SessionIntent
+		if si == nil {
+			si = &session.IntentState{}
+			st.SessionIntent = si
+		}
+		if si.Text == text {
+			return strategy.ErrMutationSkip
+		}
+		si.Text = text
+		si.SetAt = now
+		si.EndedAt = nil
+		si.EndedSent = false
+		if !si.Blocked(now) {
+			si.SpawnedAt = &now
+			spawn = true
+		}
+		return nil
+	}, func() {
+		if spawn {
+			sessionIntentSpawn(root, sessionID)
+		}
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Warn(logCtx, "session intent not recorded", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+// maybeSendSessionIntent starts a sender from a turn hook when a send is due:
+// an intent whose send failed, a "still here", or an unsent "ended". A turn
+// start also revives a session that ended and was resumed.
+func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart bool) {
+	if sessionID == "" || sessionID == unknownSessionID || !settings.IsSessionIntentEnabled(ctx) {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	spawn := false
+	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
+		si := st.SessionIntent
+		if si == nil || st.Kind != "" {
+			return strategy.ErrMutationSkip
+		}
+		revived := turnStart && si.EndedAt != nil
+		if revived {
+			// entire-api resumes an ended session only for an intent stated
+			// after the end, and an agent resuming a session does not restate
+			// one, so the resumed session restates it now.
+			si.EndedAt = nil
+			si.EndedSent = false
+			si.SentText = ""
+			si.SetAt = now
+		}
+		if !si.SendDue(now) || (si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter) {
+			if revived {
+				return nil
+			}
+			return strategy.ErrMutationSkip
+		}
+		si.SpawnedAt = &now
+		spawn = true
+		return nil
+	}, func() {
+		if spawn {
+			sessionIntentSpawn(root, sessionID)
+		}
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent send check failed",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+// markSessionIntentEnded records that a session whose intent entire-api holds
+// has ended, and starts a sender to report it.
+func markSessionIntentEnded(ctx context.Context, sessionID string) {
+	if sessionID == "" || !settings.IsSessionIntentEnabled(ctx) {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	spawn := false
+	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
+		si := st.SessionIntent
+		if si == nil || si.SentText == "" || si.EndedAt != nil {
+			return strategy.ErrMutationSkip
+		}
+		si.EndedAt = &now
+		if !si.Blocked(now) {
+			si.SpawnedAt = &now
+			spawn = true
+		}
+		return nil
+	}, func() {
+		if spawn {
+			sessionIntentSpawn(root, sessionID)
+		}
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end not recorded",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+// newSendSessionIntentCmd is the hidden command hooks start detached to send a
+// session's intent, "still here" or "ended" to entire-api.
+func newSendSessionIntentCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:    sendSessionIntentCmdName + " <session-id>",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// Detached with discarded output: the log file is the only trace.
+			ensureLogger(cmd)
+			ctx := logging.WithComponent(cmd.Context(), "session-intent")
+			insecure, _ := cmd.Flags().GetBool("insecure-http-auth") //nolint:errcheck // flag is registered below
+			if err := runSendSessionIntent(ctx, args[0], insecure); err != nil {
+				logging.Warn(ctx, "session intent send failed", slog.String("session_id", args[0]), slog.String("error", err.Error()))
+				return err
+			}
+			return nil
+		},
+	}
+	cmd.Flags().Bool("insecure-http-auth", false, "Allow plain HTTP (local development only)")
+	_ = cmd.Flags().MarkHidden("insecure-http-auth") //nolint:errcheck // flag exists
+	return cmd
+}
+
+func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bool) error {
+	if err := validation.ValidateSessionID(sessionID); err != nil {
+		return fmt.Errorf("invalid session id: %w", err)
+	}
+	if !settings.IsSessionIntentEnabled(ctx) {
+		return nil
+	}
+	if !insecureHTTP {
+		if err := requireSecureDataOverride(); err != nil {
+			logging.Warn(ctx, "session intent send refused", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	defer cancel()
+
+	st, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("load session state: %w", err)
+	}
+	now := time.Now()
+	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDue(now) {
+		return nil
+	}
+	ag, err := agent.GetByAgentType(st.AgentType)
+	if err != nil {
+		return fmt.Errorf("session agent: %w", err)
+	}
+	si := *st.SessionIntent
+	var body sessionIntentSet
+	if si.Pending() {
+		body.Intent, body.IntentAt, body.Branch = si.Text, &si.SetAt, st.Branch
+	}
+	if si.EndedDue() {
+		body.EndedAt = si.EndedAt
+	}
+
+	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
+	if err != nil {
+		return fmt.Errorf("resolve origin: %w", err)
+	}
+	client, repoID, err := newTrailAPIClient(ctx, insecureHTTP, forge, owner, repo)
+	if err != nil {
+		if errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
+			blockSessionIntent(ctx, sessionID, now)
+			logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", err.Error()))
+			return nil
+		}
+		return fmt.Errorf("open repo client: %w", err)
+	}
+
+	status, err := postSessionIntent(ctx, client, repoID, string(ag.Name()), sessionID, body)
+	if err != nil {
+		return err
+	}
+	switch {
+	case status >= 200 && status < 300:
+		logging.Debug(ctx, "session intent send accepted", slog.String("session_id", sessionID),
+			slog.Bool("intent", body.Intent != ""), slog.Bool("ended", body.EndedAt != nil))
+		return recordSessionIntentSent(ctx, sessionID, body, now)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound:
+		blockSessionIntent(ctx, sessionID, now)
+		logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.Int("status", status))
+		return nil
+	case sessionIntentRetryable(status):
+		return fmt.Errorf("session intent send: status %d", status)
+	default:
+		// entire-api refuses the same body the same way every time, so it is
+		// settled rather than resent at every turn end.
+		if err := recordSessionIntentSent(ctx, sessionID, body, now); err != nil {
+			return err
+		}
+		return fmt.Errorf("session intent send refused: status %d", status)
+	}
+}
+
+// sessionIntentRetryable reports whether a failed send may succeed if sent
+// again: a timeout, a conflict such as a request that reached the wrong cell,
+// rate limiting, or a server error.
+func sessionIntentRetryable(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return status >= http.StatusInternalServerError
+}
+
+// trimSessionIntent cuts an intent to entire-api's limit. The parser already
+// caps it, but redaction can make it longer.
+func trimSessionIntent(s string) string {
+	if utf8.RuneCountInString(s) <= sessionIntentMaxRunes {
+		return s
+	}
+	return string([]rune(s)[:sessionIntentMaxRunes])
+}
+
+// recordSessionIntentSent marks what entire-api has settled. A newer intent,
+// or a new end, set while the send was in flight stays pending.
+func recordSessionIntentSent(ctx context.Context, sessionID string, sent sessionIntentSet, now time.Time) error {
+	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
+		si := st.SessionIntent
+		if si == nil {
+			return strategy.ErrMutationSkip
+		}
+		if sent.Intent != "" && si.Text == sent.Intent {
+			si.SentText = sent.Intent
+		}
+		if sent.EndedAt != nil && si.EndedAt != nil && si.EndedAt.Equal(*sent.EndedAt) {
+			si.EndedSent = true
+		}
+		si.SeenAt = &now
+		si.BlockedUntil = nil
+		return nil
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		return fmt.Errorf("record session intent sent: %w", err)
+	}
+	return nil
+}
+
+func blockSessionIntent(ctx context.Context, sessionID string, now time.Time) {
+	until := now.Add(sessionIntentBlockFor)
+	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
+		if st.SessionIntent == nil {
+			return strategy.ErrMutationSkip
+		}
+		st.SessionIntent.BlockedUntil = &until
+		return nil
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Debug(ctx, "session intent block not recorded", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}

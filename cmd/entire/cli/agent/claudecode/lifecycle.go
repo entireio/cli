@@ -79,6 +79,7 @@ func (c *ClaudeCodeAgent) HookNames() []string {
 		HookNamePostTodo,
 		HookNameSubagentStart,
 		HookNameSubagentStop,
+		HookNameSessionIntent,
 	}
 }
 
@@ -108,6 +109,8 @@ func (c *ClaudeCodeAgent) ParseHookEvent(ctx context.Context, hookName string, s
 		return c.parseWorkflowAgentStart(stdin)
 	case HookNameSubagentStop:
 		return c.parseSubagentStop(ctx, stdin)
+	case HookNameSessionIntent:
+		return c.parseSessionIntent(stdin)
 	case HookNamePostTodo:
 		// PostTodo is Claude-specific; handled outside the generic dispatcher.
 		return nil, nil //nolint:nilnil // nil event = no lifecycle action
@@ -185,6 +188,24 @@ func (c *ClaudeCodeAgent) parseSubagentStart(stdin io.Reader) (*agent.Event, err
 		ToolInput:  raw.ToolInput,
 		Timestamp:  time.Now(),
 	}, nil
+}
+
+// parseSessionIntent reads a Bash call's PostToolUse for a session intent
+// echo. A call made inside a subagent carries agent_id; its echo is the
+// subagent's, not the session's, so it publishes nothing.
+func (c *ClaudeCodeAgent) parseSessionIntent(stdin io.Reader) (*agent.Event, error) {
+	raw, err := agent.ReadAndParseHookInput[postToolHookInputRaw](stdin)
+	if err != nil {
+		return nil, err
+	}
+	if raw.ToolName != bashToolName || raw.AgentID != "" {
+		return nil, nil //nolint:nilnil // not the session's own shell call
+	}
+	command, ok := agent.ShellCommandWithSessionIntent(raw.ToolInput)
+	if !ok {
+		return nil, nil //nolint:nilnil // no intent in this call
+	}
+	return agent.SessionIntentToolUse(raw.SessionID, command), nil
 }
 
 func (c *ClaudeCodeAgent) parseSubagentEnd(stdin io.Reader) (*agent.Event, error) {

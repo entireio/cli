@@ -113,6 +113,7 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"session":         {agentHelpAudienceTaskDriven, true},
 	"session current": {agentHelpAudienceReadOnly, false},
 	"session info":    {agentHelpAudienceReadOnly, false},
+	"session intents": {agentHelpAudienceReadOnly, false},
 	"session list":    {agentHelpAudienceReadOnly, false},
 	"session tokens":  {agentHelpAudienceReadOnly, false},
 	"session adopt":   {agentHelpAudienceTaskDriven, false},

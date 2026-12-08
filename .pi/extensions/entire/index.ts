@@ -56,6 +56,11 @@ function findOnPath(name: string): string | null {
   return null;
 }
 
+// A bash call whose command holds this marker may publish the session intent
+// (`echo "Entire-Session-Intent: <goal>"`). Only such calls go to the
+// session_intent hook, which parses the command itself.
+const SESSION_INTENT_MARKER = "Entire-Session-Intent:";
+
 // isFixedDir reports whether a PATH entry names a directory independent of
 // the working directory. A Windows entry rooted without a drive ("\bin")
 // follows the current drive, so only drive-letter and UNC roots count there.
@@ -167,9 +172,19 @@ export default function (pi: ExtensionAPI) {
   // while still inheriting the parent's TTY, and Entire's git hooks live in
   // .git/hooks independently of this extension, so a nested subagent that commits
   // needs this hardening at least as much as the parent does.
-  pi.on("tool_call", async (event) => {
+  pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash") return;
     const input = event.input as { command?: string };
+    // Session intent, read before the hardening below rewrites the command.
+    // Only the top-level Pi publishes it: a nested Pi is a subagent. Not
+    // awaited; the hook records the intent and starts a detached sender.
+    if (!nested && typeof input.command === "string" && input.command.includes(SESSION_INTENT_MARKER)) {
+      void fireHook("session_intent", {
+        type: "session_intent",
+        session_file: ctx?.sessionManager?.getSessionFile?.(),
+        command: input.command,
+      });
+    }
     if (typeof input.command !== "string" || input.command.includes("GIT_TERMINAL_PROMPT=")) {
       return;
     }

@@ -1,0 +1,64 @@
+package session
+
+import "time"
+
+// IntentStillHereInterval is how often a session whose intent was sent
+// tells entire-api it is still running. entire-api lists a session as active
+// only while it hears from it, so this must stay well inside that window.
+const IntentStillHereInterval = 15 * time.Minute
+
+// IntentState is what Entire has published, or still has to publish,
+// of a session's intent. The intent text lives here and never on a command
+// line, where other local users could read it.
+type IntentState struct {
+	// Text is the latest intent, redacted, and SetAt when the agent stated it.
+	Text  string    `json:"text"`
+	SetAt time.Time `json:"set_at"`
+
+	// SentText is the intent entire-api last accepted; it differs from Text
+	// while a send is pending or failed.
+	SentText string `json:"sent_text,omitempty"`
+	// SeenAt is when entire-api last accepted any send for the session.
+	SeenAt *time.Time `json:"seen_at,omitempty"`
+
+	// EndedAt is when a session whose intent was sent ended, and EndedSent
+	// that entire-api has been told.
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	EndedSent bool       `json:"ended_sent,omitempty"`
+
+	// SpawnedAt is when a hook last started a sender, so the hooks of every
+	// turn do not each start one while a send is failing.
+	SpawnedAt *time.Time `json:"spawned_at,omitempty"`
+	// BlockedUntil holds back sends after a refusal that retrying soon will
+	// not fix: not logged in, or a repository entire-api does not know.
+	BlockedUntil *time.Time `json:"blocked_until,omitempty"`
+}
+
+// Pending reports whether the latest intent has not been accepted yet.
+func (s *IntentState) Pending() bool {
+	return s.Text != "" && s.Text != s.SentText
+}
+
+// StillHereDue reports whether entire-api should hear that the session is
+// still running.
+func (s *IntentState) StillHereDue(now time.Time) bool {
+	return s.SentText != "" && s.EndedAt == nil && (s.SeenAt == nil || now.Sub(*s.SeenAt) >= IntentStillHereInterval)
+}
+
+// EndedDue reports whether entire-api still has to hear the session ended.
+func (s *IntentState) EndedDue() bool {
+	return s.EndedAt != nil && !s.EndedSent
+}
+
+// Blocked reports whether sends are held back at now.
+func (s *IntentState) Blocked(now time.Time) bool {
+	return s.BlockedUntil != nil && now.Before(*s.BlockedUntil)
+}
+
+// SendDue reports whether a sender has anything to send at now.
+func (s *IntentState) SendDue(now time.Time) bool {
+	if s.Blocked(now) || s.EndedSent {
+		return false
+	}
+	return s.Pending() || s.StillHereDue(now) || s.EndedDue()
+}

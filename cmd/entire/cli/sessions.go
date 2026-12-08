@@ -200,6 +200,7 @@ Examples:
 	cmd.AddCommand(newAttachCmd())
 	cmd.AddCommand(newAdoptCmd())
 	cmd.AddCommand(newResumeCmd())
+	cmd.AddCommand(newSessionIntentsCmd())
 
 	return cmd
 }
