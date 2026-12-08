@@ -141,6 +141,13 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"codex code mode, two intents", "exec", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: First\"`) + codeModeCall(`echo \"Entire-Session-Intent: Second\"`)), "Second", true},
 		{"codex code mode, chained echo", "exec", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: X\" && ls`)), "", false},
 		{"codex code mode, dynamic argument", "exec", codeModeInput(`const c = "echo hi"; await tools.exec_command({cmd: c});`), "", false},
+		{"codex code mode, call in a line comment", "exec", codeModeInput("// " + codeModeCall(`echo \"Entire-Session-Intent: X\"`)), "", false},
+		{"codex code mode, call in a block comment", "exec", codeModeInput("/* " + codeModeCall(`echo \"Entire-Session-Intent: X\"`) + " */"), "", false},
+		{"codex code mode, call in a string", "exec", codeModeInput(`const s = 'x; tools.exec_command({"cmd":"echo \"Entire-Session-Intent: X\""})';`), "", false},
+		{"codex code mode, call in a template literal", "exec", codeModeInput("const s = `" + codeModeCall(`echo \"Entire-Session-Intent: X\"`) + "`;"), "", false},
+		{"codex code mode, call in a template substitution", "exec", codeModeInput("text(`${(await tools.exec_command({\"cmd\":\"echo \\\"Entire-Session-Intent: Sub\\\"\"})).output}`);"), "Sub", true},
+		{"codex code mode, call after a comment and a string", "exec", codeModeInput("// a comment with a ' quote\nconst q = \"it's\";\n" + codeModeCall(`echo \"Entire-Session-Intent: After\"`)), "After", true},
+		{"codex code mode, another object's exec_command", "exec", codeModeInput(`await mytools.exec_command({"cmd":"echo \"Entire-Session-Intent: X\""});`), "", false},
 		{"codex code mode in another tool", "apply_patch", codeModeInput("*** Begin Patch\n+await tools.exec_command({\"cmd\":\"echo \\\"Entire-Session-Intent: Z\\\"\"});\n*** End Patch"), "", false},
 		{"input string without exec_command", "exec", codeModeInput("*** Begin Patch\n+echo \"Entire-Session-Intent: Y\"\n*** End Patch"), "", false},
 	}
