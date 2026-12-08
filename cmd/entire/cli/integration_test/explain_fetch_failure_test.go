@@ -190,3 +190,26 @@ func TestExplainJSON_CommitWhoseCheckpointCannotBeFetched(t *testing.T) {
 		require.Contains(t, got.Error.Message, cpID, "the error must name the checkpoint the commit references")
 	})
 }
+
+// checkpoint resume shares explain's remote lookup, so a refused key must not
+// read as "no committed checkpoint matched".
+func TestCheckpointResume_SSHDenialIsNotReportedAsNoMatch(t *testing.T) {
+	t.Parallel()
+	ForEachBackend(t, func(t *testing.T, backend string) {
+		env := NewFeatureBranchEnv(t)
+		env.CheckpointStore = backend
+		denySSHOrigin(t, env)
+		cpID := missingCheckpointIDFor(backend)
+
+		for _, args := range [][]string{
+			{"checkpoint", "resume", "--checkpoint", cpID},
+			{"checkpoint", "resume", cpID},
+		} {
+			out, err := env.RunCLIWithError(args...)
+			require.Error(t, err, "args: %v\n%s", args, out)
+			require.Contains(t, out, "Permission denied (publickey)", "args: %v", args)
+			require.NotContains(t, out, "no committed checkpoint matched", "args: %v", args)
+			require.NotContains(t, out, "nothing matched", "args: %v", args)
+		}
+	})
+}

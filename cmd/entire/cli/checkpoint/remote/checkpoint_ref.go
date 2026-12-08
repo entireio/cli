@@ -25,6 +25,12 @@ import (
 // pays a dead network once, briefly.
 const WriteProbeFetchBudget = 15 * time.Second
 
+// failedFetchProbeBudget bounds the ls-remote ClassifyFailedRefFetch runs after
+// a fetch failed. A remote that answers does so in seconds; one that just
+// failed the fetch must not hold the caller for another fetch window. A var
+// so tests can shorten it.
+var failedFetchProbeBudget = WriteProbeFetchBudget
+
 // ReadFetchTimeout bounds each interactive read-candidate attempt. Exported
 // because the cli-side read paths nest their own per-candidate budgets inside
 // ReadChainBudget and the two must be sized against each other; when this was
@@ -382,11 +388,14 @@ func probeAndFetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName,
 // so it asks the remote with ls-remote: when the remote answers without
 // listing ref, the returned error wraps plumbing.ErrReferenceNotFound;
 // otherwise fetchErr is returned unchanged.
+//
+// A fetch that stalled or ran out of time already showed the remote hangs, so
+// the check is skipped, and failedFetchProbeBudget bounds it otherwise.
 func ClassifyFailedRefFetch(ctx context.Context, target string, ref plumbing.ReferenceName, fetchErr error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(fetchErr, ErrFetchStalled) || errors.Is(fetchErr, context.DeadlineExceeded) {
 		return fetchErr
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, readFetchTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, failedFetchProbeBudget)
 	defer cancel()
 	out, err := LsRemoteInDir(probeCtx, "", target, ref.String())
 	if err != nil || len(bytes.TrimSpace(out)) > 0 {
