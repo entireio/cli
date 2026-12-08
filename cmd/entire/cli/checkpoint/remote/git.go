@@ -189,8 +189,9 @@ func hasExplicitBatchMode(sshCmd string) bool {
 // same forms batchModeOptionRe accepts.
 var connectTimeoutOptionRe = regexp.MustCompile(`(?i)\bConnectTimeout\s*=\s*\S+`)
 
-// plinkBatchArgRe matches plink's own non-interactive flag as a whole word.
-var plinkBatchArgRe = regexp.MustCompile(`(?i)(^|\s)-batch(\s|$)`)
+// plinkBatchArgRe matches plink's own non-interactive flag as a whole word;
+// plink's flags are case-sensitive.
+var plinkBatchArgRe = regexp.MustCompile(`(^|\s)-batch(\s|$)`)
 
 // nonInteractiveSSHConnectTimeout bounds the TCP connect to an unreachable host,
 // whose kernel default (~75-130s) would otherwise spend most of the pre-push
@@ -199,154 +200,42 @@ var plinkBatchArgRe = regexp.MustCompile(`(?i)(^|\s)-batch(\s|$)`)
 // ConnectTimeout also bounds.
 const nonInteractiveSSHConnectTimeout = "60"
 
-// sshVariant is the kind of ssh client git will run, which decides the options
-// it accepts. Mirrors git's own variants (connect.c, determine_ssh_variant).
-type sshVariant int
-
-const (
-	sshVariantAuto          sshVariant = iota // unrecognized client
-	sshVariantOpenSSH                         // takes -o options
-	sshVariantPlink                           // plink/putty: rejects -o; -batch is its BatchMode
-	sshVariantTortoisePlink                   // git passes -batch itself
-	sshVariantSimple                          // takes no options at all
-)
-
-// overrideSSHVariant maps an explicit GIT_SSH_VARIANT / ssh.variant value the
-// way git does: "auto" defers to detection, unknown values mean OpenSSH.
-func overrideSSHVariant(v string) sshVariant {
-	switch v {
-	case "auto":
-		return sshVariantAuto
-	case "plink", "putty":
-		return sshVariantPlink
-	case "tortoiseplink":
-		return sshVariantTortoisePlink
-	case "simple":
-		return sshVariantSimple
-	}
-	return sshVariantOpenSSH
-}
-
-// sshVariantForProgram detects the variant from a program path's basename,
-// case-insensitively and with either path separator, as git does.
-func sshVariantForProgram(prog string) sshVariant {
-	switch strings.ToLower(prog[strings.LastIndexAny(prog, `/\`)+1:]) {
-	case "ssh", "ssh.exe":
-		return sshVariantOpenSSH
-	case "plink", "plink.exe":
-		return sshVariantPlink
-	case "tortoiseplink", "tortoiseplink.exe":
-		return sshVariantTortoisePlink
-	}
-	return sshVariantAuto
-}
-
-// firstCmdlineWord returns the program of a shell-style command line, unquoted
-// the way git's split_cmdline does it: single and double quotes group, and a
-// backslash outside single quotes escapes the next character. ok is false for
-// an empty or unterminated command line.
-func firstCmdlineWord(cmdline string) (string, bool) {
-	var word strings.Builder
-	var quote rune
-	started, escaped := false, false
-	for _, c := range strings.TrimLeftFunc(cmdline, unicode.IsSpace) {
-		switch {
-		case escaped:
-			word.WriteRune(c)
-			escaped = false
-		case c == '\\' && quote != '\'':
-			escaped, started = true, true
-		case quote == 0 && unicode.IsSpace(c):
-			return word.String(), true
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote, started = c, true
-		case c == quote:
-			quote = 0
-		default:
-			word.WriteRune(c)
-			started = true
-		}
-	}
-	if quote != 0 || escaped || !started {
-		return "", false
-	}
-	return word.String(), true
-}
-
-// resolvedSSH is the ssh client git itself would run for a remote operation.
-type resolvedSSH struct {
-	command string // shell command line, ready to set as GIT_SSH_COMMAND
-	variant sshVariant
-}
-
-// resolveSSH resolves the ssh invocation git itself would use
-// (gitremote.ResolveSSH) and its variant: GIT_SSH_VARIANT or ssh.variant when
-// set, else from the program's name. ok is false when the command would come
-// from git config that could not be read: the caller then cannot know what git
-// will run, and must not replace it.
-func resolveSSH(ctx context.Context, env []string) (resolvedSSH, bool) {
-	inv, ok := gitremote.ResolveSSH(ctx, "", env)
-	if !ok {
-		return resolvedSSH{}, false
-	}
-	res := resolvedSSH{command: inv.Command}
-	// An explicit variant decides, except "auto", which (as in git) means
-	// detect from the program name below.
-	if inv.HasVariant {
-		if res.variant = overrideSSHVariant(inv.Variant); res.variant != sshVariantAuto {
-			return res, true
-		}
-	}
-	prog := inv.Program
-	if prog == "" {
-		word, ok := firstCmdlineWord(inv.Command)
-		if !ok {
-			return res, true // sshVariantAuto
-		}
-		prog = word
-	}
-	res.variant = sshVariantForProgram(prog)
-	return res, true
-}
-
 // withBatchModeSSH returns env with GIT_SSH_COMMAND set so the ssh client git
 // runs cannot prompt: OpenSSH and unrecognized clients get BatchMode=yes, plink
 // gets its equivalent -batch, and OpenSSH also gets a ConnectTimeout. The base
-// invocation is resolved via resolveSSH, so a custom ssh command configured via
-// core.sshCommand or GIT_SSH isn't silently discarded. Options a client would
-// reject are never added: plink fails on -o, and TortoisePlink and the
-// "simple" variant need nothing from us. An option already set explicitly is
-// left as the user chose it — an existing BatchMode=no is deliberate — so the
-// result is idempotent. env is returned unchanged when nothing needs adding.
+// invocation is resolved via gitremote.ResolveSSH, so a custom ssh command
+// isn't silently discarded, and only options the client accepts are added. An
+// option already set explicitly is left as the user chose it — an existing
+// BatchMode=no is deliberate — so the result is idempotent. env is returned
+// unchanged when nothing needs adding, including when git config can't be read.
 func withBatchModeSSH(ctx context.Context, env []string) []string {
 	const key = "GIT_SSH_COMMAND="
-	ssh, ok := resolveSSH(ctx, env)
+	ssh, ok := gitremote.ResolveSSH(ctx, "", env)
 	if !ok {
 		return env
 	}
 	var opts string
-	switch ssh.variant {
-	case sshVariantOpenSSH, sshVariantAuto:
-		if !hasExplicitBatchMode(ssh.command) {
+	switch ssh.Variant {
+	case gitremote.SSHVariantOpenSSH, gitremote.SSHVariantAuto:
+		if !hasExplicitBatchMode(ssh.Command) {
 			opts += " -o BatchMode=yes"
 		}
 		// Command-line -o beats ~/.ssh/config, so a ConnectTimeout set there is
 		// overridden here; one set on the command itself is left alone.
 		// Unrecognized clients get BatchMode only, as before: wrappers that
 		// exec ssh "$@" need it, but a timeout is not ours to impose on them.
-		if ssh.variant == sshVariantOpenSSH && !connectTimeoutOptionRe.MatchString(ssh.command) {
+		if ssh.Variant == gitremote.SSHVariantOpenSSH && !connectTimeoutOptionRe.MatchString(ssh.Command) {
 			opts += " -o ConnectTimeout=" + nonInteractiveSSHConnectTimeout
 		}
-	case sshVariantPlink:
-		if !plinkBatchArgRe.MatchString(ssh.command) {
+	case gitremote.SSHVariantPlink:
+		if !plinkBatchArgRe.MatchString(ssh.Command) {
 			opts += " -batch"
 		}
-	case sshVariantTortoisePlink, sshVariantSimple:
+	case gitremote.SSHVariantNoOptions:
 	}
 	if opts == "" {
 		return env
 	}
-	base := ssh.command
 	out := make([]string, 0, len(env)+1)
 	for _, e := range env {
 		if strings.HasPrefix(e, key) {
@@ -354,7 +243,7 @@ func withBatchModeSSH(ctx context.Context, env []string) []string {
 		}
 		out = append(out, e)
 	}
-	return append(out, key+base+opts)
+	return append(out, key+ssh.Command+opts)
 }
 
 // applyNonInteractiveSSH sets BatchMode SSH on cmd when ctx is marked

@@ -112,7 +112,7 @@ func TestResolveSSH(t *testing.T) {
 		want   SSHInvocation
 		wantOK bool
 	}{
-		{name: "nothing set", want: SSHInvocation{Command: "ssh"}, wantOK: true},
+		{name: "nothing set", want: SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH}, wantOK: true},
 		{
 			name:   "GIT_SSH_COMMAND beats core.sshCommand",
 			config: "[core]\n\tsshCommand = from-config\n",
@@ -128,29 +128,68 @@ func TestResolveSSH(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name:   "GIT_SSH is quoted and kept as the program",
+			name:   "multi-line core.sshCommand is kept whole",
+			config: "[core]\n\tsshCommand = \"first\\nsecond\"\n",
+			want:   SSHInvocation{Command: "first\nsecond"},
+			wantOK: true,
+		},
+		{
+			name:   "GIT_SSH is quoted and detected from its program name",
 			extra:  []string{`GIT_SSH=C:\PuTTY\plink.exe`},
-			want:   SSHInvocation{Command: `'C:\PuTTY\plink.exe'`, Program: `C:\PuTTY\plink.exe`},
+			want:   SSHInvocation{Command: `'C:\PuTTY\plink.exe'`, Variant: SSHVariantPlink},
 			wantOK: true,
 		},
 		{
 			name:   "GIT_SSH_VARIANT beats ssh.variant",
 			config: "[ssh]\n\tvariant = simple\n",
 			extra:  []string{"GIT_SSH_VARIANT=plink"},
-			want:   SSHInvocation{Command: "ssh", Variant: "plink", HasVariant: true},
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "GIT_SSH_VARIANT=auto detects from the name, ignoring ssh.variant",
+			config: "[ssh]\n\tvariant = plink\n",
+			extra:  []string{"GIT_SSH_VARIANT=auto"},
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
+			wantOK: true,
+		},
+		{
+			name:   "empty GIT_SSH_VARIANT means OpenSSH",
+			extra:  []string{"GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT="},
+			want:   SSHInvocation{Command: "my-wrapper", Variant: SSHVariantOpenSSH},
 			wantOK: true,
 		},
 		{
 			name:   "ssh.variant from config",
 			config: "[ssh]\n\tvariant = putty\n",
-			want:   SSHInvocation{Command: "ssh", Variant: "putty", HasVariant: true},
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "valueless ssh.variant is unset, as in git",
+			config: "[ssh]\n\tvariant\n",
+			extra:  []string{"GIT_SSH=plink.exe"},
+			want:   SSHInvocation{Command: "plink.exe", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "TortoisePlink takes no options",
+			extra:  []string{`GIT_SSH=/opt/TortoisePlink`},
+			want:   SSHInvocation{Command: "/opt/TortoisePlink", Variant: SSHVariantNoOptions},
 			wantOK: true,
 		},
 		{
 			name:   "unreadable config is not ok",
 			config: "[core\n\tsshCommand = my-ssh\n",
-			want:   SSHInvocation{Command: "ssh"},
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
 			wantOK: false,
+		},
+		{
+			name:   "unreadable config does not matter under GIT_SSH_COMMAND",
+			config: "[core\n\tsshCommand = my-ssh\n",
+			extra:  []string{"GIT_SSH_COMMAND=ssh -v"},
+			want:   SSHInvocation{Command: "ssh -v", Variant: SSHVariantOpenSSH},
+			wantOK: true,
 		},
 	}
 	for _, tt := range tests {
@@ -160,5 +199,28 @@ func TestResolveSSH(t *testing.T) {
 			assert.Equal(t, tt.wantOK, ok)
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func TestFirstCmdlineWord(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{in: "ssh -i key", want: "ssh", ok: true},
+		{in: "  plink", want: "plink", ok: true},
+		{in: `'C:\Program Files\plink.exe' -batch`, want: `C:\Program Files\plink.exe`, ok: true},
+		// As in git's split_cmdline, a backslash escapes outside single quotes.
+		{in: `"C:\Program Files\plink.exe"`, want: `C:Program Filesplink.exe`, ok: true},
+		{in: `/opt/my\ ssh -v`, want: `/opt/my ssh`, ok: true},
+		{in: `'unterminated`, ok: false},
+		{in: "   ", ok: false},
+	}
+	for _, tt := range tests {
+		got, ok := firstCmdlineWord(tt.in)
+		assert.Equal(t, tt.ok, ok, tt.in)
+		assert.Equal(t, tt.want, got, tt.in)
 	}
 }

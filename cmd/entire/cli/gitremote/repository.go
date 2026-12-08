@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Repository identifies one repository on a known forge, whichever URL
@@ -96,12 +97,12 @@ func resolveSSHHostname(ctx context.Context, dir string, env []string, host stri
 	if host == "" || strings.HasPrefix(host, "-") {
 		return "", false
 	}
-	if EffectiveSSHCommand(ctx, dir, env) != "ssh" {
+	if EffectiveSSHCommand(ctx, dir, env) != defaultSSHCommand {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(ctx, sshConfigTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", "-G", host)
+	cmd := exec.CommandContext(ctx, defaultSSHCommand, "-G", host)
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
@@ -117,57 +118,127 @@ func resolveSSHHostname(ctx context.Context, dir string, env []string, host stri
 	return "", false
 }
 
+// defaultSSHCommand is what git runs when no ssh command is configured.
+const defaultSSHCommand = "ssh"
+
+// SSHVariant is the kind of ssh client git will run, which decides the options
+// it accepts. Mirrors git's own variants (connect.c, determine_ssh_variant).
+type SSHVariant int
+
+const (
+	SSHVariantAuto      SSHVariant = iota // unrecognized client
+	SSHVariantOpenSSH                     // takes -o options
+	SSHVariantPlink                       // plink/putty: rejects -o; -batch is its BatchMode
+	SSHVariantNoOptions                   // "simple", and TortoisePlink, to which git passes -batch itself
+)
+
 // SSHInvocation is the ssh client git itself would run for a remote operation.
 type SSHInvocation struct {
 	// Command is a shell command line, ready to extend and set as
 	// GIT_SSH_COMMAND; a GIT_SSH program path is already shell-quoted.
 	Command string
-	// Program is the bare program path when Command came from GIT_SSH, which
-	// git runs without a shell; "" otherwise.
-	Program string
-	// Variant is GIT_SSH_VARIANT, else ssh.variant, when either is set
-	// (HasVariant); git detects the variant from the program name otherwise.
-	Variant    string
-	HasVariant bool
+	Variant SSHVariant
 }
 
 // ResolveSSH resolves the ssh invocation git itself would use, in git's own
 // precedence order: the GIT_SSH_COMMAND environment variable, then the
 // core.sshCommand git config value (read in dir when non-empty), then the
 // GIT_SSH environment variable, falling back to plain "ssh" when none are set.
-// A nil env reads the process environment.
+// The variant is GIT_SSH_VARIANT, else ssh.variant, else (and for "auto")
+// detected from the program name. A nil env reads the process environment.
 //
-// ok is false when git config could not be read (as opposed to holding
-// nothing): the invocation is then resolved as if the config were empty, and a
-// caller that would replace the user's command must not trust it.
+// ok is false when the command would come from git config that could not be
+// read (as opposed to holding nothing): a caller that would replace the
+// user's command must not trust it.
 func ResolveSSH(ctx context.Context, dir string, env []string) (inv SSHInvocation, ok bool) {
 	if env == nil {
 		env = os.Environ()
 	}
-	configCmd, configVariant, hasConfigVariant, ok := gitConfigSSH(ctx, dir, env)
-	if v, found := envLookup(env, "GIT_SSH_VARIANT"); found {
-		inv.Variant, inv.HasVariant = v, true
-	} else if hasConfigVariant {
-		inv.Variant, inv.HasVariant = configVariant, true
-	}
-	if v, found := envLookup(env, "GIT_SSH_COMMAND"); found {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			inv.Command = trimmed
-			return inv, true
-		}
-	}
-	if configCmd != "" {
+	configCmd, variant, hasVariant, ok := gitConfigSSH(ctx, dir, env)
+	envCmd, _ := envLookup(env, "GIT_SSH_COMMAND")
+	gitSSH, _ := envLookup(env, "GIT_SSH")
+	switch {
+	case strings.TrimSpace(envCmd) != "":
+		inv.Command, ok = strings.TrimSpace(envCmd), true
+	case configCmd != "":
 		inv.Command = configCmd
-		return inv, ok
+	case strings.TrimSpace(gitSSH) != "":
+		inv.Command = shellQuoteProgram(strings.TrimSpace(gitSSH))
+	default:
+		inv.Command = defaultSSHCommand
 	}
-	if v, found := envLookup(env, "GIT_SSH"); found {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			inv.Command, inv.Program = shellQuoteProgram(trimmed), trimmed
-			return inv, ok
+	if v, found := envLookup(env, "GIT_SSH_VARIANT"); found {
+		variant, hasVariant = v, true
+	}
+	if hasVariant {
+		inv.Variant = overrideSSHVariant(variant)
+	}
+	if inv.Variant == SSHVariantAuto {
+		if prog, found := firstCmdlineWord(inv.Command); found {
+			inv.Variant = sshVariantForProgram(prog)
 		}
 	}
-	inv.Command = "ssh"
 	return inv, ok
+}
+
+// overrideSSHVariant maps an explicit GIT_SSH_VARIANT / ssh.variant value the
+// way git does: "auto" defers to detection, unknown values mean OpenSSH.
+func overrideSSHVariant(v string) SSHVariant {
+	switch v {
+	case "auto":
+		return SSHVariantAuto
+	case "plink", "putty":
+		return SSHVariantPlink
+	case "tortoiseplink", "simple":
+		return SSHVariantNoOptions
+	}
+	return SSHVariantOpenSSH
+}
+
+// sshVariantForProgram detects the variant from a program path's basename,
+// case-insensitively and with either path separator, as git does.
+func sshVariantForProgram(prog string) SSHVariant {
+	switch strings.ToLower(prog[strings.LastIndexAny(prog, `/\`)+1:]) {
+	case "ssh", "ssh.exe":
+		return SSHVariantOpenSSH
+	case "plink", "plink.exe":
+		return SSHVariantPlink
+	case "tortoiseplink", "tortoiseplink.exe":
+		return SSHVariantNoOptions
+	}
+	return SSHVariantAuto
+}
+
+// firstCmdlineWord returns the program of a shell-style command line, unquoted
+// the way git's split_cmdline does it: single and double quotes group, and a
+// backslash outside single quotes escapes the next character. ok is false for
+// an empty or unterminated command line.
+func firstCmdlineWord(cmdline string) (string, bool) {
+	var word strings.Builder
+	var quote rune
+	started, escaped := false, false
+	for _, c := range strings.TrimLeftFunc(cmdline, unicode.IsSpace) {
+		switch {
+		case escaped:
+			word.WriteRune(c)
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped, started = true, true
+		case quote == 0 && unicode.IsSpace(c):
+			return word.String(), true
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote, started = c, true
+		case c == quote:
+			quote = 0
+		default:
+			word.WriteRune(c)
+			started = true
+		}
+	}
+	if quote != 0 || escaped || !started {
+		return "", false
+	}
+	return word.String(), true
 }
 
 // EffectiveSSHCommand is ResolveSSH's command line. git runs GIT_SSH as a bare
@@ -213,7 +284,7 @@ func envLookup(env []string, key string) (string, bool) {
 // present in env (e.g. in tests). Unset values are "". ok is false when the
 // lookup itself failed, as opposed to finding nothing (git's exit status 1).
 func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, variant string, hasVariant, ok bool) {
-	cmd := exec.CommandContext(ctx, "git", "config", "--get-regexp", `^(core\.sshcommand|ssh\.variant)$`)
+	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-regexp", `^(core\.sshcommand|ssh\.variant)$`)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -223,9 +294,14 @@ func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, va
 		var exitErr *exec.ExitError
 		return "", "", false, errors.As(err, &exitErr) && exitErr.ExitCode() == 1
 	}
-	// Last value wins, as for git's own single-valued lookups.
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		key, value, _ := strings.Cut(line, " ")
+	// Last value wins, as for git's own single-valued lookups. With -z each
+	// entry is "key\nvalue\x00", so a multi-line value stays whole; a key with
+	// no value has no newline, and git treats it as unset for these settings.
+	for _, entry := range strings.Split(string(out), "\x00") {
+		key, value, hasValue := strings.Cut(entry, "\n")
+		if !hasValue {
+			continue
+		}
 		switch key {
 		case "core.sshcommand":
 			sshCommand = strings.TrimSpace(value)

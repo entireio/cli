@@ -1261,9 +1261,9 @@ func TestWithBatchModeSSH(t *testing.T) {
 		{
 			name: "variant auto still detects plink from the program name",
 			in: func(t *testing.T) []string {
-				return isolatedSSHEnv(t, `GIT_SSH=C:\\PuTTY\\plink.exe`, rawGitConfigFile(t, "[ssh]\n\tvariant = auto\n"))
+				return isolatedSSHEnv(t, `GIT_SSH=C:\PuTTY\plink.exe`, rawGitConfigFile(t, "[ssh]\n\tvariant = auto\n"))
 			},
-			want: `'C:\\PuTTY\\plink.exe' -batch`,
+			want: `'C:\PuTTY\plink.exe' -batch`,
 		},
 		{
 			name: "GIT_SSH_VARIANT=auto still gives OpenSSH its timeout",
@@ -1278,6 +1278,27 @@ func TestWithBatchModeSSH(t *testing.T) {
 				return isolatedSSHEnv(t, rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
 			},
 			want: "",
+		},
+		{
+			name: "unreadable git config does not stop extending GIT_SSH_COMMAND",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=ssh", rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "ssh -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "unreadable git config leaves a GIT_SSH plink alone",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH=plink", rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "",
+		},
+		{
+			name: "plink flags are case-sensitive: -BATCH is not -batch",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink -BATCH")
+			},
+			want: "plink -BATCH -batch",
 		},
 		{
 			name: "GIT_SSH_VARIANT env beats ssh.variant config",
@@ -1313,29 +1334,6 @@ func rawGitConfigFile(t *testing.T, content string) string {
 	path := filepath.Join(t.TempDir(), "gitconfig")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	return "GIT_CONFIG_GLOBAL=" + path
-}
-
-func TestFirstCmdlineWord(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		in   string
-		want string
-		ok   bool
-	}{
-		{in: "ssh -i key", want: "ssh", ok: true},
-		{in: "  plink", want: "plink", ok: true},
-		{in: `'C:\Program Files\plink.exe' -batch`, want: `C:\Program Files\plink.exe`, ok: true},
-		// As in git's split_cmdline, a backslash escapes outside single quotes.
-		{in: `"C:\Program Files\plink.exe"`, want: `C:Program Filesplink.exe`, ok: true},
-		{in: `/opt/my\ ssh -v`, want: `/opt/my ssh`, ok: true},
-		{in: `'unterminated`, ok: false},
-		{in: "   ", ok: false},
-	}
-	for _, tt := range tests {
-		got, ok := firstCmdlineWord(tt.in)
-		assert.Equal(t, tt.ok, ok, tt.in)
-		assert.Equal(t, tt.want, got, tt.in)
-	}
 }
 
 func TestUnreachableRemoteLine(t *testing.T) {
