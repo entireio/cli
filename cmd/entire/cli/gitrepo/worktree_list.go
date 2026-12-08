@@ -80,12 +80,16 @@ func parseWorktreePaths(porcelain, sep string) []string {
 
 // ListWorktreePaths returns the worktrees git has registered for the
 // repository worktreeRoot belongs to (ParseWorktreePaths), via `git worktree
-// list --porcelain -z` run with -C worktreeRoot. -z keeps paths unquoted, so a
-// path with non-ASCII or special characters comes back as it is on disk.
+// list --porcelain -z` run with -C worktreeRoot. -z keeps paths as they are on
+// disk (a newline, or non-ASCII that older git C-quotes). Git before 2.36 has
+// no -z, so a rejected -z falls back to plain --porcelain.
 func ListWorktreePaths(ctx context.Context, worktreeRoot string) ([]string, error) {
-	out, err := worktreeGitCommand(ctx, worktreeRoot, "worktree", "list", "--porcelain", "-z").Output()
+	if out, err := worktreeGitCommand(ctx, worktreeRoot, "worktree", "list", "--porcelain", "-z").Output(); err == nil {
+		return parseWorktreePaths(string(out), "\x00"), nil
+	}
+	out, err := worktreeGitCommand(ctx, worktreeRoot, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		return nil, fmt.Errorf("git worktree list: %w", err)
 	}
-	return parseWorktreePaths(string(out), "\x00"), nil
+	return ParseWorktreePaths(string(out)), nil
 }
