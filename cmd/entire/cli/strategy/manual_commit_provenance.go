@@ -3,7 +3,9 @@ package strategy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -198,8 +200,11 @@ func recordInheritedMarker(ctx context.Context, inherited []id.CheckpointID, red
 // withholding credit is the safe side.
 func squashInProgress(ctx context.Context, root *os.Root) bool {
 	squashMsg, err := osroot.ReadFileNoFollow(root, "SQUASH_MSG")
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return false
+	}
+	if err != nil {
+		return true
 	}
 	repo, err := OpenRepository(ctx)
 	if err != nil {

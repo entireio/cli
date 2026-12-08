@@ -92,7 +92,8 @@ func TestAgentCommitMidTurn_CreditsBaselineFile(t *testing.T) {
 	sess := activeSessionWithBaselineFile(t, env)
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
 
-	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "agent commit", "message")
 
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
 }
@@ -107,7 +108,8 @@ func TestAgentCommitMidTurn_ClaimWithoutOwner(t *testing.T) {
 	withoutOwner(t, env, sess.ID)
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
 
-	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "agent commit", "message")
 
 	if proclive.Supported() {
 		requireSessionFiles(t, env, sess.ID, agentFile)
@@ -132,7 +134,8 @@ func TestAgentCommitMidTurn_ClaimWithDeadOwnerKeepsRecordedFiles(t *testing.T) {
 	require.NoError(t, env.WriteSessionState(sess.ID, state))
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
 
-	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "agent commit", "message")
 
 	requireSessionFiles(t, env, sess.ID, agentFile)
 }
@@ -144,7 +147,8 @@ func TestAgentCommitMidTurn_OwnerInAncestryCreditsBaselineFile(t *testing.T) {
 	// No caller-session variable (OpenCode exports none): the recorded owner,
 	// the test binary, is in the commit hook's ancestry.
 
-	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "agent commit", "message")
 
 	requireSessionFiles(t, env, sess.ID, agentFile, baselineFile)
 }
@@ -182,10 +186,9 @@ func TestAgentMergeCommitMidTurn_KeepsRecordedFiles(t *testing.T) {
 	env.GitCheckoutBranch(featureBranch)
 
 	sess := activeSessionWithBaselineFile(t, env)
-	withoutOwner(t, env, sess.ID)
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
 
-	testutil.RunGit(t, env.RepoDir, "merge", "--no-ff", "--no-commit", "side")
+	testutil.RunGit(t, env.RepoDir, "-c", "core.hooksPath="+t.TempDir(), "merge", "--no-ff", "--no-commit", "side")
 	env.GitAdd(agentFile, baselineFile)
 	gitCommitWithHooksAsAgentCLI(t, env, "merge side", "message")
 	require.Equal(t, 2, env.GetBranchTipParentCount(featureBranch), "HEAD must be a merge commit")
@@ -194,9 +197,11 @@ func TestAgentMergeCommitMidTurn_KeepsRecordedFiles(t *testing.T) {
 }
 
 // gitCommitWithHooksAsAgentCLI commits with real git (go-git cannot conclude
-// a merge, and writes no reflog for an amend), running the hooks as an agent's
+// a merge, and writes no reflog, which whole-commit credit reads), running the hooks as an agent's
 // `git commit` would. source is prepare-commit-msg's source argument(s), and
-// gitArgs are extra `git commit` flags such as --amend.
+// gitArgs are extra `git commit` flags such as --amend. git's own hooks are
+// pointed at an empty directory: --no-verify still fires prepare-commit-msg,
+// post-commit and post-rewrite, which would run the `entire` on PATH.
 func gitCommitWithHooksAsAgentCLI(t *testing.T, env *TestEnv, message string, source string, gitArgs ...string) {
 	t.Helper()
 	msgFile := env.commitMsgFile()
@@ -205,12 +210,34 @@ func gitCommitWithHooksAsAgentCLI(t *testing.T, env *TestEnv, message string, so
 	prep.Env = append(prep.Env, gitNoEditorEnv)
 	out, err := prep.CombinedOutput()
 	require.NoError(t, err, "prepare-commit-msg: %s", out)
-	testutil.RunGit(t, env.RepoDir, append([]string{"commit", "--no-verify", "-F", msgFile}, gitArgs...)...)
+	testutil.RunGit(t, env.RepoDir, append([]string{"-c", "core.hooksPath=" + t.TempDir(), "commit", "--no-verify", "-F", msgFile}, gitArgs...)...)
 	post := exec.CommandContext(t.Context(), getTestBinary(), "hooks", "git", "post-commit")
 	post.Dir = env.RepoDir
 	post.Env = env.gitHookEnv()
 	out, err = post.CombinedOutput()
 	require.NoError(t, err, "post-commit: %s", out)
+}
+
+// A `git merge --squash` the agent commits carries the squashed commits' work,
+// so it keeps the recorded ∩ committed rule: the baseline file is not credited.
+func TestAgentSquashMidTurn_KeepsRecordedFiles(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	featureBranch := env.GetCurrentBranch()
+	env.GitCheckoutNewBranch("side")
+	env.WriteFile("side.txt", "from the side branch\n")
+	env.GitAdd("side.txt")
+	env.GitCommit("side work")
+	env.GitCheckoutBranch(featureBranch)
+
+	sess := activeSessionWithBaselineFile(t, env)
+	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+sess.ID)
+
+	testutil.RunGit(t, env.RepoDir, "-c", "core.hooksPath="+t.TempDir(), "merge", "--squash", "side")
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "squash side", "squash")
+
+	requireSessionFiles(t, env, sess.ID, agentFile)
 }
 
 // An amend rewrites the same checkpoint, so the files the session's commit
@@ -240,7 +267,8 @@ func TestAgentCommitMidTurn_ConcurrentSessionNotCredited(t *testing.T) {
 	withoutOwner(t, env, bystander.ID)
 	env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+committer.ID)
 
-	env.GitCommitWithHooksAsAgent("agent commit", agentFile, baselineFile)
+	env.GitAdd(agentFile, baselineFile)
+	gitCommitWithHooksAsAgentCLI(t, env, "agent commit", "message")
 
 	requireSessionFiles(t, env, committer.ID, agentFile, baselineFile)
 	got, ok := checkpointFilesOf(t, env, bystander.ID)
@@ -259,7 +287,8 @@ func TestAgentCommitMidTurn_NestedAgentsBothCredited(t *testing.T) {
 		"CODEX_SESSION_ID="+inner.ID,
 	)
 
-	env.GitCommitWithHooksAsAgent("nested agent commit", agentFile, baselineFile, "inner.txt")
+	env.GitAdd(agentFile, baselineFile, "inner.txt")
+	gitCommitWithHooksAsAgentCLI(t, env, "nested agent commit", "message")
 
 	requireSessionFiles(t, env, outer.ID, agentFile, baselineFile, "inner.txt")
 	requireSessionFiles(t, env, inner.ID, agentFile, baselineFile, "inner.txt")

@@ -286,6 +286,8 @@ func (c *CursorAgent) ReassembleTranscript(chunks [][]byte) ([]byte, error) {
 // state without translation.
 func (c *CursorAgent) CallerSessionEnvVar() string { return "CURSOR_CONVERSATION_ID" }
 
+var _ agent.IDEHostedAgent = (*CursorAgent)(nil)
+
 // OwnerHostsUserTerminals: the Cursor IDE app owns its sessions and also
 // hosts the user's integrated terminals.
 func (c *CursorAgent) OwnerHostsUserTerminals() bool { return true }

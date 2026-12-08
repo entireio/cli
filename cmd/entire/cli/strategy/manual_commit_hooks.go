@@ -1251,28 +1251,32 @@ func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.C
 
 // wholeCommitCreditFiles returns the committed files an agent's own commit
 // (isAgentOwnCommit) credits to its session, or nil for a cherry-pick
-// (including one finished by hand after a conflict), a revert, or a commit or
-// amend right after a reset that moved HEAD (a `reset --soft HEAD~N` squash),
-// which git records in HEAD's reflog but leaves no marker for post-commit (merges, rebases and squashes are excluded before this). An
-// amend credits only the files it changed in the amended commit; the rest are
-// the pre-amend commit's work. Because the amend rewrites the same checkpoint,
-// priorFiles supplies what the session already credited there, and those still
-// in the commit are kept. git's own amend, cherry-pick and revert always
-// write HEAD's reflog, so a commit with no entry is treated as ordinary.
+// (including one finished by hand after a conflict), a revert, or a commit
+// that re-commits a path an earlier reset dropped (see resetDroppedPaths).
+// Merges, rebases and squashes are excluded before this. An amend credits only
+// the files it changed in the amended commit; the rest are the pre-amend
+// commit's work. Because the amend rewrites the same checkpoint, priorFiles
+// supplies what the session already credited there, and those still in the
+// commit are kept. A commit HEAD's reflog does not record (unreadable, or
+// core.logAllRefUpdates=false) earns nothing: withholding is the safe side.
 func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.Commit, committed map[string]struct{}, priorFiles func() []string) map[string]struct{} {
 	entries := headReflog(ctx)
 	if len(entries) == 0 || !entries[0].newHash.Equal(commit.Hash) {
-		return committed // no reflog entry (a client that writes none): an ordinary commit
-	}
-	latest := entries[0]
-	if len(entries) > 1 && strings.HasPrefix(entries[1].msg, "reset: moving to") &&
-		entries[1].oldHash != entries[1].newHash && strings.HasPrefix(latest.msg, "commit") {
-		// `git reset --soft HEAD~N && git commit [--amend]` squashes the
-		// replaced commits, which may hold a human's work.
 		return nil
 	}
-	switch {
-	case strings.HasPrefix(latest.msg, "commit (amend)"):
+	latest := entries[0]
+	action := reflogAction(latest.msg)
+	if strings.HasPrefix(action, "commit") {
+		for f := range resetDroppedPaths(ctx, repoDir, entries[1:]) {
+			if _, ok := committed[f]; ok {
+				// e.g. `git reset --soft HEAD~N && git commit [--amend]`: the
+				// commit carries the replaced commits' work.
+				return nil
+			}
+		}
+	}
+	switch action {
+	case "commit (amend)":
 		amended, err := gitops.DiffTreeFiles(ctx, repoDir, latest.oldHash.String(), commit.Hash.String())
 		if err != nil {
 			logging.Warn(logging.WithComponent(ctx, "checkpoint"), "post-commit: git diff-tree for an amend failed; no whole-commit credit",
@@ -1291,15 +1295,44 @@ func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.
 			}
 		}
 		return credited
-	case strings.HasPrefix(latest.msg, "commit (cherry-pick)"):
+	case "commit (cherry-pick)":
 		// A conflicted cherry-pick finished with `git commit`: git has removed
 		// CHERRY_PICK_HEAD by post-commit, so only the reflog tells.
 		return nil
-	case strings.HasPrefix(latest.msg, "commit"):
+	case "commit", "commit (initial)":
 		return committed
 	default:
 		return nil
 	}
+}
+
+// reflogAction is the action of a reflog message: the text before ": ", so a
+// tool's GIT_REFLOG_ACTION such as "commit-custom-tool" is not a commit.
+func reflogAction(msg string) string {
+	action, _, _ := strings.Cut(msg, ": ")
+	return action
+}
+
+// resetDroppedPaths returns the paths a reset dropped, when the nearest entry
+// before the commit that moved HEAD (looking past earlier commits, stashes and
+// branch switches that leave HEAD where it is) is a reset; nil otherwise. The
+// paths are the tree diff between the reset's old and new HEAD, so dropped
+// commits still on a remote count too.
+func resetDroppedPaths(ctx context.Context, repoDir string, entries []reflogEntry) map[string]struct{} {
+	for _, e := range entries {
+		switch action := reflogAction(e.msg); {
+		case strings.HasPrefix(action, "commit"), e.oldHash == e.newHash:
+			continue
+		case action == "reset":
+			dropped, err := gitops.DiffTreeFiles(ctx, repoDir, e.newHash.String(), e.oldHash.String())
+			if err != nil {
+				return nil
+			}
+			return dropped
+		}
+		return nil
+	}
+	return nil
 }
 
 // checkpointSessionFiles returns the files_touched sessionID already has in

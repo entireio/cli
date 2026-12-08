@@ -210,3 +210,64 @@ func TestCommitProvenance_CreditWithheldKeepsLinkWithoutCredit(t *testing.T) {
 	require.Equal(t, originAgentShared, p.origin("s"), "a squash or inherited trailers withhold whole-commit credit")
 	require.Equal(t, originForeign, p.origin("f"))
 }
+
+// A reset is found past earlier commits and past entries that leave HEAD in
+// place, and only a commit that re-commits a path it dropped loses credit.
+//
+// Not parallel: changes CWD.
+func TestWholeCommitCreditFiles_ResetFlows(t *testing.T) {
+	t.Run("reset HEAD~2 then two commits", func(t *testing.T) {
+		dir := wholeCommitCreditFixture(t)
+		commitFile(t, dir, "human.txt")
+		commitFile(t, dir, "dropped.txt")
+		testutil.RunGit(t, dir, "reset", "-q", "HEAD~2")
+		commitFile(t, dir, "fresh.txt")
+		require.Equal(t, map[string]struct{}{"fresh.txt": {}}, wholeCommitCreditAtHead(t, dir),
+			"a commit of none of the dropped paths keeps credit")
+		testutil.RunGit(t, dir, "add", "dropped.txt")
+		testutil.RunGit(t, dir, "commit", "-q", "-m", "redo")
+		require.Nil(t, wholeCommitCreditAtHead(t, dir), "a later commit of a dropped path earns nothing")
+	})
+	t.Run("soft reset then stash round trip", func(t *testing.T) {
+		dir := wholeCommitCreditFixture(t)
+		commitFile(t, dir, "human.txt")
+		testutil.RunGit(t, dir, "reset", "-q", "--soft", "HEAD~1")
+		testutil.RunGit(t, dir, "stash", "-q")
+		testutil.RunGit(t, dir, "stash", "pop", "-q")
+		testutil.RunGit(t, dir, "add", "human.txt")
+		testutil.RunGit(t, dir, "commit", "-q", "-m", "squash")
+		require.Nil(t, wholeCommitCreditAtHead(t, dir))
+	})
+	t.Run("soft reset then new branch", func(t *testing.T) {
+		dir := wholeCommitCreditFixture(t)
+		commitFile(t, dir, "human.txt")
+		testutil.RunGit(t, dir, "reset", "-q", "--soft", "HEAD~1")
+		testutil.RunGit(t, dir, "checkout", "-q", "-b", "x")
+		testutil.RunGit(t, dir, "commit", "-q", "-m", "squash")
+		require.Nil(t, wholeCommitCreditAtHead(t, dir))
+	})
+	t.Run("hard reset then a new file", func(t *testing.T) {
+		dir := wholeCommitCreditFixture(t)
+		commitFile(t, dir, "human.txt")
+		testutil.RunGit(t, dir, "reset", "-q", "--hard", "HEAD~1")
+		commitFile(t, dir, "new.txt")
+		require.Equal(t, map[string]struct{}{"new.txt": {}}, wholeCommitCreditAtHead(t, dir))
+	})
+}
+
+// Not parallel: changes CWD.
+func TestWholeCommitCreditFiles_UnrecordedOrUnknownActionEarnsNothing(t *testing.T) {
+	dir := wholeCommitCreditFixture(t)
+	testutil.WriteFile(t, dir, "tool.txt", "t\n")
+	testutil.RunGit(t, dir, "add", "tool.txt")
+	cmd := exec.CommandContext(t.Context(), "git", "commit", "-q", "-m", "tool")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_REFLOG_ACTION=commit-custom-tool")
+	require.NoError(t, cmd.Run())
+	require.Nil(t, wholeCommitCreditAtHead(t, dir), "an unknown reflog action is not a commit")
+
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, ".git", "logs")))
+	testutil.RunGit(t, dir, "config", "core.logAllRefUpdates", "false")
+	commitFile(t, dir, "nolog.txt")
+	require.Nil(t, wholeCommitCreditAtHead(t, dir), "a commit HEAD's reflog does not record earns nothing")
+}
