@@ -40907,6 +40907,12 @@ func (s *RepoIndexEntry) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.RepoGroupId.Set {
+			e.FieldStart("repoGroupId")
+			s.RepoGroupId.Encode(e)
+		}
+	}
+	{
 		if s.Stars.Set {
 			e.FieldStart("stars")
 			s.Stars.Encode(e)
@@ -40925,7 +40931,7 @@ func (s *RepoIndexEntry) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfRepoIndexEntry = [23]string{
+var jsonFieldsNameOfRepoIndexEntry = [24]string{
 	0:  "activityHotness",
 	1:  "archived",
 	2:  "candidate",
@@ -40947,8 +40953,9 @@ var jsonFieldsNameOfRepoIndexEntry = [23]string{
 	18: "primaries",
 	19: "provider",
 	20: "pushedAt",
-	21: "stars",
-	22: "visibility",
+	21: "repoGroupId",
+	22: "stars",
+	23: "visibility",
 }
 
 // Decode decodes RepoIndexEntry from json.
@@ -41191,6 +41198,16 @@ func (s *RepoIndexEntry) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"pushedAt\"")
 			}
+		case "repoGroupId":
+			if err := func() error {
+				s.RepoGroupId.Reset()
+				if err := s.RepoGroupId.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"repoGroupId\"")
+			}
 		case "stars":
 			if err := func() error {
 				s.Stars.Reset()
@@ -41202,7 +41219,7 @@ func (s *RepoIndexEntry) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"stars\"")
 			}
 		case "visibility":
-			requiredBitSet[2] |= 1 << 6
+			requiredBitSet[2] |= 1 << 7
 			if err := func() error {
 				v, err := d.Str()
 				s.Visibility = string(v)
@@ -41236,7 +41253,7 @@ func (s *RepoIndexEntry) Decode(d *jx.Decoder) error {
 	for i, mask := range [3]uint8{
 		0b10101000,
 		0b00100011,
-		0b01000010,
+		0b10000010,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

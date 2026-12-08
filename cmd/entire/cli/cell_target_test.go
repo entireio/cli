@@ -838,3 +838,51 @@ func TestResolveRepoCellPlacement_NoJurisdictionFallback(t *testing.T) {
 		t.Errorf("error = %q, want it to name the cell it could not place", err)
 	}
 }
+
+// The public repo_ id comes from the repo group Core reports: the index
+// entry's for a mirror, the repo's for a native repo. No group, no public id.
+func TestResolveCellPlacement_PublicRepoID(t *testing.T) {
+	t.Run("mirror", func(t *testing.T) {
+		entry := repoIndexFixture("acme/widget", "mirror-eu", placementFixture{id: "mirror-eu", slug: euClusterSlug})
+		entry.RepoGroupId = coreapi.NewOptString("01MIRRORGROUP0000000000000")
+		withFakeCellCore(t, &fakeCellCore{repos: reposOutput(entry), clusters: clustersWithSlugs()})
+		placement, err := resolveRepoCellPlacement(t.Context(), "acme", "widget")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if placement.PublicRepoID != "repo_01MIRRORGROUP0000000000000" || placement.RepoID != "mirror-eu" {
+			t.Fatalf("placement = %+v, want repo_ group id beside the placement id", placement)
+		}
+	})
+	t.Run("native", func(t *testing.T) {
+		const nativeID = "01NATIVEREPOSITORY00000000"
+		withFakeCellCore(t, &fakeCellCore{
+			resolution: nativeResolution("entirehq/marvin", nativeID),
+			repo: &coreapi.Repo{
+				ID: nativeID, Name: "marvin", OwningProjectId: "01NATIVEPROJECT00000000000",
+				ClusterHost: coreapi.NewOptString("eu.entire.io"), RepoGroupId: coreapi.NewOptString("01NATIVEGROUP0000000000000"),
+			},
+			clusters: euClusters(),
+		})
+		got, err := resolveForgeRepoCellPlacement(t.Context(), nativeCloneForge, "entirehq", "marvin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PublicRepoID != "repo_01NATIVEGROUP0000000000000" {
+			t.Fatalf("PublicRepoID = %q, want the native repo's group", got.PublicRepoID)
+		}
+	})
+	t.Run("no group", func(t *testing.T) {
+		withFakeCellCore(t, &fakeCellCore{
+			repos:    reposOutput(repoIndexFixture("acme/widget", "mirror-eu", placementFixture{id: "mirror-eu", slug: euClusterSlug})),
+			clusters: clustersWithSlugs(),
+		})
+		placement, err := resolveRepoCellPlacement(t.Context(), "acme", "widget")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if placement.PublicRepoID != "" {
+			t.Fatalf("PublicRepoID = %q, want empty without a group", placement.PublicRepoID)
+		}
+	})
+}

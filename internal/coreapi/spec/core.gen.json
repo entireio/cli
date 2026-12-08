@@ -5413,6 +5413,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "repoGroupId": {
+            "description": "The placement-independent repo group ULID; the public repo_ id is \"repo_\" + this. Empty only for a regional repo not yet published into the global registry.",
+            "type": "string"
+          },
           "stars": {
             "format": "int64",
             "type": "integer"

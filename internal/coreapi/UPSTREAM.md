@@ -223,6 +223,10 @@ The eight team operations under `/orgs/{orgId}/teams` (`createTeam`,
 `team:<name>` grantees. `TeamMember.status` is in `readModelEnumFields`. A
 normal refresh carries all of it.
 
+`RepoIndexEntry.repoGroupId` (the repo group ULID Core already sends) is
+spliced in so `attach`'s link check can address entire-api by the public
+`repo_` id. A normal refresh carries it.
+
 The legacy Buildkite routes are spliced *out* the same way. Core no longer
 serves them (entiredb#4868, #4982). The splice removes the seven
 `/orgs/{orgId}/ci/buildkite/...` operations and

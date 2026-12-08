@@ -153,12 +153,15 @@ func (e *repoNotOnboardedError) Unwrap() []error { return []error{e.inner, errRe
 // Its errors deliberately omit fullName: every caller already wraps them with
 // the repo name, and naming it here too is what produced the doubled
 // "resolve processing placement for X: X: repo is not onboarded" output.
-func resolveProcessingPlacement(ctx context.Context, c cellCoreClient, fullName string) (coreapi.RepoPlacement, error) {
+//
+// The index entry is returned too, for the repo group it carries.
+func resolveProcessingPlacement(ctx context.Context, c cellCoreClient, fullName string) (coreapi.RepoIndexEntry, coreapi.RepoPlacement, error) {
 	entry, err := lookupRepoIndexEntry(ctx, c, fullName)
 	if err != nil {
-		return coreapi.RepoPlacement{}, err
+		return coreapi.RepoIndexEntry{}, coreapi.RepoPlacement{}, err
 	}
-	return processingPlacementOfEntry(entry)
+	placement, err := processingPlacementOfEntry(entry)
+	return entry, placement, err
 }
 
 // processingPlacementOfEntry selects the processing placement from an index
@@ -239,8 +242,19 @@ type repoCellPlacement struct {
 	// coreapi.RepoPlacement.ID (verified identical to the legacy
 	// coreapi.Mirror.MirrorId); for native repos it is coreapi.Repo.ID.
 	RepoID string
+	// PublicRepoID is the repo's public id, "repo_" + its repo group ULID, which
+	// newer entire-api routes require (PUBLIC-ID-001). "" when Core sent no group.
+	PublicRepoID string
 	// Target is the cell hosting this repo identity.
 	Target *auth.CellTarget
+}
+
+// publicRepoID spells repo group group as the public repo_ id, "" for none.
+func publicRepoID(group string) string {
+	if group = strings.TrimSpace(group); group == "" {
+		return ""
+	}
+	return "repo_" + group
 }
 
 // resolveForgeRepoCellPlacement keeps the forge namespace in repository
@@ -303,7 +317,7 @@ func nativeRepoCellPlacementInCatalog(repo *coreapi.Repo, clusters []coreapi.Clu
 	if err != nil {
 		return repoCellPlacement{}, err
 	}
-	return repoCellPlacement{RepoID: repoID, Target: target}, nil
+	return repoCellPlacement{RepoID: repoID, PublicRepoID: publicRepoID(repo.RepoGroupId.Or("")), Target: target}, nil
 }
 
 // resolveRepoCellPlacement resolves a GitHub repo to its processing
@@ -324,7 +338,7 @@ func resolveRepoCellPlacement(ctx context.Context, owner, repo string) (repoCell
 		return repoCellPlacement{}, fmt.Errorf("control plane unavailable: %w", err)
 	}
 	fullName := owner + "/" + repo
-	placement, err := resolveProcessingPlacement(ctx, c, fullName)
+	entry, placement, err := resolveProcessingPlacement(ctx, c, fullName)
 	if err != nil {
 		return repoCellPlacement{}, cellPlacementError(ctx, fullName, fmt.Errorf("resolve processing placement for %s: %w", fullName, err))
 	}
@@ -336,7 +350,7 @@ func resolveRepoCellPlacement(ctx context.Context, owner, repo string) (repoCell
 	// in entire-api URLs, so tolerating a padded id in the lookup without
 	// normalizing it here would trade a loud "not in the placement list" for
 	// a malformed request.
-	return repoCellPlacement{RepoID: strings.TrimSpace(placement.ID), Target: target}, nil
+	return repoCellPlacement{RepoID: strings.TrimSpace(placement.ID), PublicRepoID: publicRepoID(entry.RepoGroupId.Or("")), Target: target}, nil
 }
 
 // cellPlacementError reports a timeout as a timeout: without this, a fired

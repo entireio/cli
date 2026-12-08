@@ -109,9 +109,29 @@ var newTrailRepoClientOpener = func(insecureHTTP bool) trailRepoClientOpener {
 }
 
 func openTrailRepoClient(ctx context.Context, forge, owner, repo string, newFactory func() (cellClientBuilder, error)) (*api.Client, string, error) {
-	placement, err := resolveForgeRepoCellPlacement(ctx, forge, owner, repo)
+	client, placement, err := openRepoPlacementClient(ctx, forge, owner, repo, newFactory)
+	return client, placement.RepoID, err
+}
+
+// openPublicRepoClient is openTrailRepoClient for routes addressed by the
+// repo's public repo_ id. Core not sending the repo's group is an error.
+func openPublicRepoClient(ctx context.Context, forge, owner, repo string, insecureHTTP bool) (*api.Client, string, error) {
+	client, placement, err := openRepoPlacementClient(ctx, forge, owner, repo, func() (cellClientBuilder, error) {
+		return newCellClientBuilder(ctx, insecureHTTP)
+	})
 	if err != nil {
 		return nil, "", err
+	}
+	if placement.PublicRepoID == "" {
+		return nil, "", fmt.Errorf("control plane sent no repo group for %s/%s", owner, repo)
+	}
+	return client, placement.PublicRepoID, nil
+}
+
+func openRepoPlacementClient(ctx context.Context, forge, owner, repo string, newFactory func() (cellClientBuilder, error)) (*api.Client, repoCellPlacement, error) {
+	placement, err := resolveForgeRepoCellPlacement(ctx, forge, owner, repo)
+	if err != nil {
+		return nil, repoCellPlacement{}, err
 	}
 	factory, err := newFactory()
 	var client *api.Client
@@ -121,10 +141,10 @@ func openTrailRepoClient(ctx context.Context, forge, owner, repo string, newFact
 	if errors.Is(err, clusterdiscovery.ErrNoAuthContext) {
 		// Preserve cluster discovery's detailed host/context hint while restoring
 		// the sentinel trail commands use for the standard login UX.
-		return nil, "", fmt.Errorf("%w: %w", auth.ErrNotLoggedIn, err)
+		return nil, repoCellPlacement{}, fmt.Errorf("%w: %w", auth.ErrNotLoggedIn, err)
 	}
 	if err != nil {
-		return nil, "", err //nolint:wrapcheck // auth client returns contextual, user-facing errors
+		return nil, repoCellPlacement{}, err //nolint:wrapcheck // auth client returns contextual, user-facing errors
 	}
-	return client, placement.RepoID, nil
+	return client, placement, nil
 }

@@ -19941,20 +19941,23 @@ type RepoIndexEntry struct {
 	FullName    string   `json:"full_name"`
 	ID          string   `json:"id"`
 	// Deprecated: schema marks this property as deprecated.
-	Jurisdiction    string           `json:"jurisdiction"`
-	Language        OptString        `json:"language"`
-	LastActivityAt  OptDateTime      `json:"lastActivityAt"`
-	LastPushedAt    OptDateTime      `json:"lastPushedAt"`
-	Name            string           `json:"name"`
-	OpenPrCount     OptInt64         `json:"openPrCount"`
-	Org             OptString        `json:"org"`
-	Permission      OptString        `json:"permission"`
-	Placements      []RepoPlacement  `json:"placements"`
-	Primaries       OptRepoPrimaries `json:"primaries"`
-	Provider        OptString        `json:"provider"`
-	PushedAt        OptDateTime      `json:"pushedAt"`
-	Stars           OptInt64         `json:"stars"`
-	Visibility      string           `json:"visibility"`
+	Jurisdiction   string           `json:"jurisdiction"`
+	Language       OptString        `json:"language"`
+	LastActivityAt OptDateTime      `json:"lastActivityAt"`
+	LastPushedAt   OptDateTime      `json:"lastPushedAt"`
+	Name           string           `json:"name"`
+	OpenPrCount    OptInt64         `json:"openPrCount"`
+	Org            OptString        `json:"org"`
+	Permission     OptString        `json:"permission"`
+	Placements     []RepoPlacement  `json:"placements"`
+	Primaries      OptRepoPrimaries `json:"primaries"`
+	Provider       OptString        `json:"provider"`
+	PushedAt       OptDateTime      `json:"pushedAt"`
+	// The placement-independent repo group ULID; the public repo_ id is "repo_" + this. Empty only for a
+	// regional repo not yet published into the global registry.
+	RepoGroupId     OptString `json:"repoGroupId"`
+	Stars           OptInt64  `json:"stars"`
+	Visibility      string    `json:"visibility"`
 	AdditionalProps RepoIndexEntryAdditional
 }
 
@@ -20061,6 +20064,11 @@ func (s *RepoIndexEntry) GetProvider() OptString {
 // GetPushedAt returns the value of PushedAt.
 func (s *RepoIndexEntry) GetPushedAt() OptDateTime {
 	return s.PushedAt
+}
+
+// GetRepoGroupId returns the value of RepoGroupId.
+func (s *RepoIndexEntry) GetRepoGroupId() OptString {
+	return s.RepoGroupId
 }
 
 // GetStars returns the value of Stars.
@@ -20181,6 +20189,11 @@ func (s *RepoIndexEntry) SetProvider(val OptString) {
 // SetPushedAt sets the value of PushedAt.
 func (s *RepoIndexEntry) SetPushedAt(val OptDateTime) {
 	s.PushedAt = val
+}
+
+// SetRepoGroupId sets the value of RepoGroupId.
+func (s *RepoIndexEntry) SetRepoGroupId(val OptString) {
+	s.RepoGroupId = val
 }
 
 // SetStars sets the value of Stars.

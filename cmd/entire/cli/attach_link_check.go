@@ -86,15 +86,15 @@ func entireAttachLinkCheck(ctx context.Context, remote, sha string) (string, err
 	if forge == "" || owner == "" || repo == "" {
 		return "", errors.New("remote is not an Entire repository")
 	}
-	client, repoID, err := newTrailRepoClientOpener(false)(ctx, forge, owner, repo)
+	client, repoID, err := openPublicRepoClient(ctx, forge, owner, repo, false)
 	if err != nil {
 		return "", err
 	}
 	return requestAttachLinkCheck(ctx, client, repoID, sha)
 }
 
-// requestAttachLinkCheck asks one cell's link-check route about sha in repoID
-// and returns its reason.
+// requestAttachLinkCheck asks one cell's link-check route about sha in repoID,
+// the repo's public repo_ id, and returns its reason.
 func requestAttachLinkCheck(ctx context.Context, client *api.Client, repoID, sha string) (string, error) {
 	path := fmt.Sprintf("/api/v1/repos/%s/commits/%s/link-check",
 		url.PathEscape(repoID), url.PathEscape(strings.ToLower(sha)))

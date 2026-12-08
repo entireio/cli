@@ -5362,6 +5362,10 @@
           "id": {
             "type": "string"
           },
+          "repoGroupId": {
+            "type": "string",
+            "description": "The placement-independent repo group ULID; the public repo_ id is \"repo_\" + this. Empty only for a regional repo not yet published into the global registry."
+          },
           "jurisdiction": {
             "deprecated": true,
             "type": "string"
