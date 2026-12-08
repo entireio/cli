@@ -57,9 +57,10 @@ func (o *Options) Set(name, value string) string {
 		o.cas = append(o.cas, v)
 	case "object-format":
 		// Git sends this before "list" because the helper advertises the
-		// object-format capability. The listing always carries the
-		// remote's ":object-format" line, so there is nothing to switch
-		// on. send-pack learns the format from the ref advertisement.
+		// object-format capability. The listing carries the remote's
+		// ":object-format" line whenever the server names a format, so
+		// there is nothing to switch on. send-pack learns the format
+		// from the ref advertisement.
 	default:
 		return "unsupported"
 	}
