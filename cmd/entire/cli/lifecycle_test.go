@@ -2157,13 +2157,12 @@ func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T)
 }
 
 // The intent is session-wide: the request must say so, and must tell the agent
-// that follow-up steps do not need a new intent, or models restate every prompt.
-// The instruction names the separate tool call and forbids chaining: the
-// parser drops a chained echo, and agents chained it with ";" when it said only
-// "as its own command". The echo runs alongside the first other tool call, so
-// it adds no model round trip of its own. A turn
-// with no other tool call must still echo: without that clause Claude and
-// Codex skipped the echo on question-only turns.
+// that follow-up steps need no new intent, or models restate every prompt.
+// The echo must run as a separate tool call, never chained with other
+// commands, because the parser drops a chained echo. It runs alongside the
+// first other tool call, so it adds no model round trip of its own. A turn
+// with no other tool call must still echo, by itself: without that clause
+// Claude and Codex skipped the echo on question-only turns.
 func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 	t.Parallel()
 
