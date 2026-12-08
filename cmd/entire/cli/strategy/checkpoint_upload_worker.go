@@ -22,6 +22,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/bgupload"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	checkpointremote "github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/envflag"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -53,7 +54,8 @@ var ciEnvVars = []string{"CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENK
 
 func inCI() bool {
 	for _, name := range ciEnvVars {
-		if os.Getenv(name) != "" {
+		// envflag, as interactive's CI check: CI=false undoes an inherited CI.
+		if envflag.Enabled(name) {
 			return true
 		}
 	}
@@ -76,6 +78,19 @@ func withinUploadWorker(ctx context.Context) context.Context {
 
 func inUploadWorker(ctx context.Context) bool {
 	v, _ := ctx.Value(uploadWorkerKey{}).(bool) //nolint:errcheck // absent means false
+	return v
+}
+
+type gitHookPushKey struct{}
+
+// withGitHookPush marks ctx as Git's own pre-push hook, the only caller whose
+// upload may run after it returns.
+func withGitHookPush(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gitHookPushKey{}, true)
+}
+
+func fromGitHookPush(ctx context.Context) bool {
+	v, _ := ctx.Value(gitHookPushKey{}).(bool) //nolint:errcheck // absent means false
 	return v
 }
 
@@ -279,8 +294,8 @@ func runCheckpointUploadPass(ctx context.Context, repo *git.Repository, coord *c
 		return
 	}
 
-	// A push made during a long upload is waited for between chunks, within
-	// the budget.
+	// A push recorded since the wait above (OPF can take a while) or during a
+	// long upload is waited for before each chunk, within the budget.
 	res, err := flushCheckpointRefsQueue(ctx, repo, ps, flushOptions{
 		budget: checkpointUploadDeliveryBudget, boundBatch: true,
 		beforeChunk: func(ctx context.Context) { waitForUserPushes(ctx, coord) }})

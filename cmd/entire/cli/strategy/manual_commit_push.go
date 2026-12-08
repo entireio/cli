@@ -57,7 +57,7 @@ func (s *ManualCommitStrategy) PrePush(ctx context.Context, remote string) error
 // direct callers, it protects an empty user remote from receiving checkpoint
 // metadata before the user's first normal branch is published.
 func (s *ManualCommitStrategy) PrePushFromGitHook(ctx context.Context, remote string) error {
-	return s.prePush(ctx, remote, true)
+	return s.prePush(withGitHookPush(ctx), remote, true)
 }
 
 func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, protectFirstUserBranch bool) error {
@@ -492,7 +492,9 @@ func uploadCheckpointRefsOnPrePush(ctx context.Context, repo *git.Repository, ps
 			slog.String("error", coordErr.Error()))
 		coord = nil
 	}
-	background := coord != nil && backgroundCheckpointUploadEnabled(ctx)
+	// Only Git's hook hands off: a direct caller (attach) checks delivery as
+	// soon as PrePush returns.
+	background := coord != nil && fromGitHookPush(ctx) && backgroundCheckpointUploadEnabled(ctx)
 	reportBackgroundUpload(ctx, coord)
 
 	// OPF backend divergence: both paths fail closed, but this one does it
@@ -527,6 +529,8 @@ func uploadCheckpointRefsOnPrePush(ctx context.Context, repo *git.Repository, ps
 			return nil
 		}
 		req.QueueDigest = checkpoint.QueueDigest(entries)
+		// Printed here, where it can be read: the worker's output goes nowhere.
+		noticeGlobalEnablePush(ctx, ps)
 		if handOffCheckpointUpload(ctx, coord, req) {
 			fmt.Fprintln(os.Stderr, "[entire] Uploading checkpoints in the background.")
 		} else {

@@ -365,18 +365,18 @@ type chunkPushResult struct {
 // retries cannot reach it either, and each would wait out its own connect
 // timeout. The first chunk is always attempted, matching the per-ref fallback.
 //
-// beforeChunk, when set, runs before every chunk but the first, ahead of the
-// stop check, so its time counts against ctx.
+// beforeChunk, when set, runs before every chunk, ahead of the stop check, so
+// its time counts against ctx.
 func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush, size int,
 	beforeChunk func(context.Context), onLanded func([]checkpointRefPush),
 ) chunkPushResult {
 	var res chunkPushResult
 	consecutive := 0
 	for start := 0; start < len(refs); start += size {
+		if beforeChunk != nil {
+			beforeChunk(ctx)
+		}
 		if start > 0 {
-			if beforeChunk != nil {
-				beforeChunk(ctx)
-			}
 			if reason := chunkStopReason(ctx, consecutive); reason != "" {
 				res.untried = refs[start:]
 				res.stopReason = reason

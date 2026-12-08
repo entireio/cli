@@ -135,8 +135,8 @@ func TestPrePush_RunningWorkerOwnsTheQueue(t *testing.T) {
 	require.NotNil(t, st.Job.Request)
 }
 
-// TestPrePush_ForegroundEnvKeepsUploadInline: `entire trail create` and the
-// test harnesses set the foreground env; then nothing is handed off and the
+// TestPrePush_ForegroundEnvKeepsUploadInline: the test harnesses set the
+// foreground env; then nothing is handed off and the
 // pre-push budget applies as before.
 func TestPrePush_ForegroundEnvKeepsUploadInline(t *testing.T) {
 	spawned := enableBackgroundUpload(t)
@@ -327,8 +327,8 @@ func TestRunCheckpointUploadWorker_WithholdsWhenRequiredOPFIsOff(t *testing.T) {
 	assert.Contains(t, st.Last.Error, "privacy filter")
 }
 
-// TestPrePush_ForegroundNeverHandsOffWhenLockHeld: an inline-only push (CI,
-// trail create, the setting) that finds another upload holding the lock
+// TestPrePush_ForegroundNeverHandsOffWhenLockHeld: an inline-only push (CI, the
+// setting, a harness) that finds another upload holding the lock
 // leaves its refs queued rather than starting a background process.
 func TestPrePush_ForegroundNeverHandsOffWhenLockHeld(t *testing.T) {
 	workDir, bareDir, refs := setupRepoWithNCheckpointRefs(t, 2)
@@ -561,4 +561,57 @@ func TestEffectiveOPFDecision_SkipCoversOnlyItsQueue(t *testing.T) {
 		"a checkpoint queued after the answer gets the non-interactive rules")
 	run := checkpoint.UploadRequest{OPFDecision: checkpoint.UploadOPFRun}
 	assert.Equal(t, checkpoint.UploadOPFRun, effectiveOPFDecision(t.Context(), repo, run))
+}
+
+// TestPrePush_DirectCallerUploadsInline: `entire attach` calls PrePush and
+// checks the remote as soon as it returns, so only Git's hook hands off.
+func TestPrePush_DirectCallerUploadsInline(t *testing.T) {
+	workDir, bareDir, refs := setupRepoWithNCheckpointRefs(t, 2)
+	prepareGitRefsPrePush(t, workDir, bareDir)
+	spawned := enableBackgroundUpload(t)
+	repo := openUploadTestRepo(t, workDir)
+	enqueueRefs(t, repo, refs)
+
+	restore := captureStderr(t)
+	require.NoError(t, NewManualCommitStrategy().PrePush(t.Context(), "origin"))
+	restore()
+
+	assert.Empty(t, *spawned, "no background worker for a direct caller")
+	for _, ref := range refs {
+		assert.Equal(t, refHashOf(t, repo, ref), remoteRefHash(t, bareDir, ref), "delivered before PrePush returns")
+	}
+}
+
+// TestInCI_HonoursFalse: CI=false undoes an inherited CI, as interactive's
+// CI check does.
+func TestInCI_HonoursFalse(t *testing.T) {
+	for _, name := range ciEnvVars {
+		t.Setenv(name, "")
+	}
+	t.Setenv("CI", "false")
+	assert.False(t, inCI())
+	t.Setenv("CI", "true")
+	assert.True(t, inCI())
+	t.Setenv("CI", "")
+	t.Setenv("JENKINS_URL", "https://ci.example.com/")
+	assert.True(t, inCI())
+}
+
+// TestFlush_BeforeChunkRunsBeforeFirstChunk: a push recorded after the
+// worker's initial wait (OPF can take a while) is waited for before the first
+// chunk too, not only between chunks.
+func TestFlush_BeforeChunkRunsBeforeFirstChunk(t *testing.T) {
+	shrinkRefPushChunkSize(t, 3)
+	workDir, bareDir, refs := setupRepoWithNCheckpointRefs(t, 8)
+	prepareGitRefsPrePush(t, workDir, bareDir)
+	repo := openUploadTestRepo(t, workDir)
+	enqueueRefs(t, repo, refs)
+
+	calls := 0
+	restore := captureStderr(t)
+	_, err := flushCheckpointRefsQueue(t.Context(), repo, resolvePushSettings(t.Context(), "origin"),
+		flushOptions{boundBatch: true, beforeChunk: func(context.Context) { calls++ }})
+	restore()
+	require.NoError(t, err)
+	assert.Equal(t, 3, calls, "8 refs in chunks of 3: one wait before each chunk")
 }
