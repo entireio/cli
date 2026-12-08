@@ -62,18 +62,27 @@ always runnable in every build.
   transcript; both read through `checkpoint.TaskReader`. The cell does not
   serve task records, so under `--repo` the `tasks` key is omitted (not
   reported empty) and `--task` fails with `ErrTaskRecordsUnsupported`.
-  When a local `explain --json <target>` fails, stdout carries
-  `{"error":{"code","message","target"}}`, stderr carries the message, and the
-  exit status is 1. Scripts branch on `code`: `checkpoint_not_found` (the
-  remote answered without it, or there is no remote to ask), `fetch_failed`
-  (the remote could not be read, or a local checkpoint's files could not be
-  fetched; the checkpoint may exist), `auth_denied` (a `fetch_failed` whose
-  git output shows ssh refused the key; HTTPS auth failures stay
-  `fetch_failed`), `metadata_invalid` (found, but its metadata could not be
-  read), or `error` (anything else, such as an ambiguous prefix). A failed
-  fetch is never reported as not found: on the v1 branch, a failed fetch is
-  followed by `ls-remote` to tell a missing branch from an unreadable remote,
-  as the per-checkpoint ref fetch already does (`remote.ClassifyFailedRefFetch`).
+  When a local `explain --json <target>` cannot resolve or read its target,
+  stdout carries `{"error":{"code","message","target"}}`, stderr carries the
+  message, and the exit status is 1. Two failures carry no error object: a
+  rejected flag or argument prints nothing on stdout, and a checkpoint with
+  some unreadable sessions prints the normal envelope and still exits 1.
+  Scripts branch on `code`: `checkpoint_not_found` (every remote answered
+  without it, there is no remote to ask, or the target is a short prefix under
+  a refs primary, which is never fetched), `fetch_failed` (a remote could not
+  be read, or a local checkpoint's files could not be fetched; the checkpoint
+  may exist), `auth_denied` (a `fetch_failed` whose git output shows ssh
+  refused the key; HTTPS auth failures stay `fetch_failed`),
+  `metadata_invalid` (found, but its metadata did not decode), or `error`
+  (anything else, such as an ambiguous prefix). The codes are a public
+  contract: programs outside this repository branch on them, so do not rename
+  or split one, and add a code only when a caller would act on it differently.
+  A miss is `checkpoint_not_found` only when no remote that was asked failed
+  to answer: one read remote that could not be read makes it `fetch_failed`,
+  even if another was fetched. On the v1 branch a failed fetch is followed by
+  `ls-remote` to tell a missing branch from an unreadable remote
+  (`remote.ClassifyFailedRefFetch`), except after an ssh denial, a stall, or an
+  exhausted fetch budget, which have already shown the remote cannot be read.
   `list --outgoing` lists what the next push sends, from local state only: the
   git-refs push queue, minus refs missing locally, which pre-push drops
   (`strategy.ListOutgoingCheckpoints`). It refuses the git-branch backend, whose

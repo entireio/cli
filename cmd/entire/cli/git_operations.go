@@ -408,7 +408,8 @@ func FetchAndCheckoutRemoteBranch(ctx context.Context, branchName string) error 
 // fallback by resume/explain when the tree-only probe is insufficient (e.g.
 // the metadata.json blob is missing).
 func FetchMetadataBranch(ctx context.Context) error {
-	return fetchMetadataFromReadRemotes(ctx, true /* noFilter */)
+	_, err := fetchMetadataFromReadRemotes(ctx, true /* noFilter */) //nolint:errcheck // the first value is an unreadable candidate, which only readMetadataTree reports
+	return err
 }
 
 // FetchMetadataTreeOnly fetches the entire/checkpoints/v1 commit+tree graph
@@ -430,7 +431,8 @@ func FetchMetadataBranch(ctx context.Context) error {
 // fetch removes the boundary left by a prior --depth=1 fetch rather than letting
 // it linger forever, without deepening an independently-shallow source tree.
 func FetchMetadataTreeOnly(ctx context.Context) error {
-	return fetchMetadataFromReadRemotes(ctx, false /* noFilter */)
+	_, err := fetchMetadataFromReadRemotes(ctx, false /* noFilter */) //nolint:errcheck // the first value is an unreadable candidate, which only readMetadataTree reports
+	return err
 }
 
 // fetchMetadataFromReadRemotes fetches the metadata branch from every checkpoint
@@ -442,6 +444,10 @@ func FetchMetadataTreeOnly(ctx context.Context) error {
 // if every candidate answered without the branch (or the repository provably
 // has no remotes); a candidate that could not be read is returned instead.
 //
+// unreadable is the first candidate that could not be read, and it is set even
+// when another candidate fetched and err is nil: the branch that was fetched
+// does not say what the unreadable remote holds.
+//
 // Local-ref advancement is confined to the elected checkpoint sync remote: a
 // successful fetch from the legacy origin tier only updates origin's tracking
 // ref (which the candidate-aware tracking-ref readers consult) and never feeds
@@ -450,14 +456,14 @@ func FetchMetadataTreeOnly(ctx context.Context) error {
 // that produced the chain (never inferred from the chain's first entry, which
 // can be the fail-open origin), so chain and election cannot disagree
 // mid-operation.
-func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) error {
+func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) (unreadable, err error) {
 	resolution := strategy.CheckpointReadRemotesWithElection(ctx)
 	candidates := resolution.Candidates
 	if len(candidates) == 0 {
 		if resolution.ElectionErr == nil && remote.RepoHasNoRemotes(ctx) {
-			return fmt.Errorf("no git remotes configured to fetch checkpoint metadata from: %w", plumbing.ErrReferenceNotFound)
+			return nil, fmt.Errorf("no git remotes configured to fetch checkpoint metadata from: %w", plumbing.ErrReferenceNotFound)
 		}
-		return errors.New("no checkpoint read remote to fetch checkpoint metadata from")
+		return nil, errors.New("no checkpoint read remote to fetch checkpoint metadata from")
 	}
 
 	// Per-candidate budgets (inside fetchMetadataFromRemote) nested in one chain
@@ -502,12 +508,12 @@ func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) error {
 			slog.String("error", err.Error()))
 	}
 	if fetched {
-		return nil
+		return failure, nil
 	}
 	if failure != nil {
-		return failure
+		return failure, failure
 	}
-	return absence
+	return nil, absence
 }
 
 // metadataTrackingRefExists reports whether remoteName's tracking ref for the
@@ -637,8 +643,11 @@ func FetchMetadataFromCheckpointRemote(ctx context.Context) error {
 	}
 
 	if err := strategy.FetchMetadataBranch(ctx, checkpointURL); err != nil {
-		primary := checkpoint.ResolveRefs(ctx).Primary
-		return fmt.Errorf("failed to fetch from checkpoint remote: %w", remote.ClassifyFailedRefFetch(ctx, checkpointURL, primary, err))
+		// A remote that just ran past its fetch budget is not asked again.
+		if !strategy.FetchShowedSlowRemote(err) {
+			err = remote.ClassifyFailedRefFetch(ctx, checkpointURL, checkpoint.ResolveRefs(ctx).Primary, err)
+		}
+		return fmt.Errorf("failed to fetch from checkpoint remote: %w", err)
 	}
 	return nil
 }

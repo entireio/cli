@@ -563,27 +563,32 @@ func runExplain(ctx context.Context, w, errW io.Writer, sessionID, commitRef, ch
 // (e.g. "failed to save summary: checkpoint not found" from a backfill
 // against a backend missing the checkpoint) — those must surface verbatim,
 // not be masked by the commit fallback's "no checkpoint or commit found".
-//
-// fetchErr is set when the miss came from a remote that could not be read:
-// the target may still be a commit, so the fallback runs, but if it is not,
-// the fetch failure is the answer rather than "not found".
-type explainTargetNotFoundError struct {
-	target   string
-	fetchErr error
-}
+type explainTargetNotFoundError struct{ target string }
 
 func (e *explainTargetNotFoundError) Error() string {
-	if e.fetchErr != nil {
-		return e.fetchErr.Error()
-	}
 	return fmt.Sprintf("%s: %s", checkpoint.ErrCheckpointNotFound, e.target)
 }
 
-func (e *explainTargetNotFoundError) Unwrap() error {
-	if e.fetchErr != nil {
-		return e.fetchErr
+func (e *explainTargetNotFoundError) Unwrap() error { return checkpoint.ErrCheckpointNotFound }
+
+// explainTargetFetchFailedError reports that the target matched no local
+// checkpoint and the remote could not be read. The target may still be a
+// commit, so the commit fallback runs; if it is not one, err is the answer
+// rather than "not found", because the remote never said the checkpoint is
+// absent.
+type explainTargetFetchFailedError struct{ err error }
+
+func (e *explainTargetFetchFailedError) Error() string { return e.err.Error() }
+
+func (e *explainTargetFetchFailedError) Unwrap() error { return e.err }
+
+// explainTargetMiss is the error for a target that matched no checkpoint:
+// a fetch failure when the remote could not be read, not-found otherwise.
+func explainTargetMiss(target string, fetchErr error) error {
+	if fetchErr != nil {
+		return &explainTargetFetchFailedError{err: fetchErr}
 	}
-	return checkpoint.ErrCheckpointNotFound
+	return &explainTargetNotFoundError{target: target}
 }
 
 // shouldFallBackToCommitResolution reports whether the checkpoint path's error
@@ -591,13 +596,14 @@ func (e *explainTargetNotFoundError) Unwrap() error {
 // to git commit resolution.
 func shouldFallBackToCommitResolution(err error) bool {
 	var targetMiss *explainTargetNotFoundError
-	return errors.As(err, &targetMiss)
+	var fetchFailed *explainTargetFetchFailedError
+	return errors.As(err, &targetMiss) || errors.As(err, &fetchFailed)
 }
 
 // runExplainAuto resolves a positional target as either a checkpoint ID
 // (or prefix) or a git commit ref. Ordering: checkpoint path first, falling
-// back to commit resolution only on the target-miss error
-// (explainTargetNotFoundError).
+// back to commit resolution only on a target miss
+// (shouldFallBackToCommitResolution).
 // --generate runs an ambiguity pre-check to avoid writing a summary to the
 // wrong checkpoint on short-prefix collisions.
 func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPager, verbose, full, rawTranscript, generate, force, searchAll bool, summaryTimeoutSeconds int) error {
@@ -643,8 +649,9 @@ func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPag
 		logging.Debug(ctx, "explain auto: git ref resolution failed",
 			slog.String("target", target),
 			slog.String("error", resolveErr.Error()))
-		if targetMiss := (*explainTargetNotFoundError)(nil); errors.As(checkpointErr, &targetMiss) && targetMiss.fetchErr != nil {
-			return targetMiss.fetchErr
+		var fetchFailed *explainTargetFetchFailedError
+		if errors.As(checkpointErr, &fetchFailed) {
+			return fetchFailed.err
 		}
 		return fmt.Errorf("no checkpoint or commit found matching %q", target)
 	}
@@ -759,7 +766,7 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 	var fullCheckpointID id.CheckpointID
 	switch len(matches) {
 	case 0:
-		return &explainTargetNotFoundError{target: checkpointIDPrefix, fetchErr: fetchErr}
+		return explainTargetMiss(checkpointIDPrefix, fetchErr)
 	case 1:
 		fullCheckpointID = matches[0]
 	default:

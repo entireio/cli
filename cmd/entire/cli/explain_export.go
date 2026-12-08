@@ -600,7 +600,7 @@ func runExplainCheckpointJSON(ctx context.Context, w, errW io.Writer, opts expla
 	store := lookup.store
 	summary, err := checkpoint.ReadCheckpoint(ctx, store, cpID)
 	if err != nil {
-		return writeExplainJSONError(w, errW, opts, fmt.Errorf("failed to read checkpoint: %w", checkpointReadError(err)))
+		return writeExplainJSONError(w, errW, opts, fmt.Errorf("failed to read checkpoint: %w", err))
 	}
 	envelope, failedSessions := buildCheckpointJSONEnvelope(ctx, store, summary, cpID)
 
@@ -619,25 +619,11 @@ const (
 	// A fetch_failed whose git output shows ssh refused the key. Best effort:
 	// it reads ssh's own message, and HTTPS auth failures stay fetch_failed.
 	explainErrAuthDenied = "auth_denied"
-	// The checkpoint was found but its metadata could not be read.
+	// The checkpoint was found but its metadata did not decode.
 	explainErrMetadataInvalid = "metadata_invalid"
 	// Any other failure, such as an ambiguous prefix.
 	explainErrOther = "error"
 )
-
-var errCheckpointMetadataUnreadable = errors.New("checkpoint metadata could not be read")
-
-// checkpointReadError marks a ReadCheckpoint failure as unreadable metadata only
-// when the metadata failed to decode. Repository and object store failures say
-// nothing about the metadata itself, so they stay plain errors.
-func checkpointReadError(err error) error {
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
-		return fmt.Errorf("%w: %w", errCheckpointMetadataUnreadable, err)
-	}
-	return err
-}
 
 func explainJSONErrorCode(err error) string {
 	switch {
@@ -648,7 +634,7 @@ func explainJSONErrorCode(err error) string {
 		return explainErrFetchFailed
 	case errors.Is(err, checkpoint.ErrCheckpointNotFound):
 		return explainErrCheckpointNotFound
-	case errors.Is(err, errCheckpointMetadataUnreadable):
+	case errors.Is(err, checkpoint.ErrCheckpointMetadataInvalid):
 		return explainErrMetadataInvalid
 	default:
 		return explainErrOther

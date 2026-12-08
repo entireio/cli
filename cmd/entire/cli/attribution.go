@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
@@ -631,9 +633,15 @@ func (r *attributionResolver) fetchCheckpointContext(cpID id.CheckpointID, file 
 	}
 	defer lookup.Close()
 
-	matches, fresh, _ := matchCheckpointPrefixWithRemoteFallback(r.ctx, io.Discard, lookup, cpID.String()) //nolint:errcheck // attribution reports a fetch failure as no match
+	// Attribution reports a fetch failure as no match; the cause goes to the log.
+	matches, fresh, fetchErr := matchCheckpointPrefixWithRemoteFallback(r.ctx, io.Discard, lookup, cpID.String())
 	if fresh != lookup {
 		defer fresh.Close()
+	}
+	if fetchErr != nil {
+		logging.Debug(r.ctx, "attribution: checkpoint fetch failed; treating as no match",
+			slog.String("checkpoint_id", cpID.String()),
+			slog.String("error", fetchErr.Error()))
 	}
 	if len(matches) != 1 {
 		return attributionCheckpointContext{}, checkpoint.ErrCheckpointNotFound

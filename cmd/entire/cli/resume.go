@@ -429,7 +429,8 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 // metadataTreeRead is what readMetadataTree found. fetchErr is a fetch that
 // failed for a reason other than the remote lacking the branch and that no
 // later fetch of the same remotes made up for: when it is set, the tree may be
-// stale or missing because a remote could not be read.
+// stale or missing because a remote could not be read. It is set whether or
+// not readMetadataTree also returns an error.
 type metadataTreeRead struct {
 	tree     *object.Tree
 	repo     *git.Repository
@@ -452,13 +453,18 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 
 	refs := checkpoint.ResolveRefs(ctx)
 	// The checkpoint remote and the read candidates are different remotes, so
-	// a candidate fetch that succeeds clears only an earlier candidate failure.
+	// a candidate tier in which every remote was read clears only an earlier
+	// candidate failure. A tier that fetched from one candidate while another
+	// could not be read does not clear it: the unread remote may hold the
+	// checkpoint.
 	var checkpointRemoteErr, candidateErr error
 	isFailure := func(err error) bool {
 		return err != nil && !errors.Is(err, errNoCheckpointRemote) && !errors.Is(err, plumbing.ErrReferenceNotFound)
 	}
-	noteCandidateFetch := func(err error) {
+	noteCandidateFetch := func(unreadable, err error) {
 		switch {
+		case unreadable != nil:
+			candidateErr = unreadable
 		case err == nil:
 			candidateErr = nil
 		case candidateErr == nil && isFailure(err):
@@ -493,8 +499,11 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 
 	// Tip-only fetch (--depth=1) is cheap and always runs so the local lookup
 	// below doesn't return stale data.
-	tierErr := FetchMetadataTreeOnly(ctx)
-	noteCandidateFetch(tierErr)
+	unreadable, tierErr := fetchMetadataFromReadRemotes(ctx, false /* noFilter */)
+	noteCandidateFetch(unreadable, tierErr)
+	// Every candidate answered without the branch (or there is none to ask), so
+	// the full fetch below would only ask the same remotes the same question.
+	branchAbsent := errors.Is(tierErr, plumbing.ErrReferenceNotFound)
 	if tierErr == nil {
 		if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "treeless-fetch", "treeless fetch"); tree != nil {
 			return found(tree, repo)
@@ -523,16 +532,18 @@ func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 	}
 
 	// Fallback: full fetch from the read candidates
-	tierErr = FetchMetadataBranch(ctx)
-	noteCandidateFetch(tierErr)
-	if tierErr == nil {
-		if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "full-fetch", "full fetch"); tree != nil {
-			return found(tree, repo)
+	if !branchAbsent {
+		unreadable, tierErr = fetchMetadataFromReadRemotes(ctx, true /* noFilter */)
+		noteCandidateFetch(unreadable, tierErr)
+		if tierErr == nil {
+			if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "full-fetch", "full fetch"); tree != nil {
+				return found(tree, repo)
+			}
+		} else {
+			logging.Debug(logCtx, "full fetch failed",
+				slog.String("error", tierErr.Error()),
+			)
 		}
-	} else {
-		logging.Debug(logCtx, "full fetch failed",
-			slog.String("error", tierErr.Error()),
-		)
 	}
 
 	// Try the remote-tracking tree directly (the read candidates' tracking

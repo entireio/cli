@@ -1045,7 +1045,9 @@ func TestExplainJSONErrorCode(t *testing.T) {
 		{"files unavailable", fmt.Errorf("failed to read checkpoint: %w", checkpoint.ErrCheckpointDataUnavailable), explainErrFetchFailed},
 		{"files unavailable, ssh key refused", fmt.Errorf("%w: %w", checkpoint.ErrCheckpointDataUnavailable, denied), explainErrAuthDenied},
 		{"not found", fmt.Errorf("%w: a1b2c3d4e5f6", checkpoint.ErrCheckpointNotFound), explainErrCheckpointNotFound},
-		{"unreadable metadata", fmt.Errorf("failed to read checkpoint: %w: %w", errCheckpointMetadataUnreadable, errors.New("invalid character")), explainErrMetadataInvalid},
+		{"invalid metadata", fmt.Errorf("failed to read checkpoint: %w", checkpoint.ErrCheckpointMetadataInvalid), explainErrMetadataInvalid},
+		{"object store read fails", fmt.Errorf("failed to read metadata.json: %w", errors.New("packfile: unexpected EOF")), explainErrOther},
+		{"repository cannot be opened", fmt.Errorf("open repository: %w", os.ErrPermission), explainErrOther},
 		{"ambiguous prefix", fmt.Errorf("%w: a1 matches 2 checkpoints", errAmbiguousCommitPrefix), explainErrOther},
 		{"ssh text outside a fetch failure", denied, explainErrOther},
 	}
@@ -1057,62 +1059,41 @@ func TestExplainJSONErrorCode(t *testing.T) {
 	}
 }
 
-// Only metadata that does not decode is metadata_invalid. A read that failed in
-// the repository or object store says nothing about the metadata, so scripts
-// must not see it as corrupt.
-func TestCheckpointReadErrorCode(t *testing.T) {
-	t.Parallel()
-	var summary struct {
-		Count int `json:"count"`
-	}
-	syntaxErr := json.Unmarshal([]byte("{not json"), &summary)
-	typeErr := json.Unmarshal([]byte(`{"count":"three"}`), &summary)
-	tests := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"metadata.json does not parse", fmt.Errorf("failed to parse metadata.json: %w", syntaxErr), explainErrMetadataInvalid},
-		{"session metadata has the wrong type", fmt.Errorf("failed to parse session metadata: %w", typeErr), explainErrMetadataInvalid},
-		{"object store read fails", fmt.Errorf("failed to read metadata.json: %w", errors.New("packfile: unexpected EOF")), explainErrOther},
-		{"repository cannot be opened", fmt.Errorf("open repository: %w", os.ErrPermission), explainErrOther},
-		{"not found", checkpoint.ErrCheckpointNotFound, explainErrCheckpointNotFound},
-		{"files unavailable", checkpoint.ErrCheckpointDataUnavailable, explainErrFetchFailed},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, tt.want, explainJSONErrorCode(checkpointReadError(tt.err)))
+// A checkpoint whose metadata.json does not decode was found, so it must not
+// read as absent or as a fetch failure. That covers bytes that are not JSON and
+// JSON whose values the metadata types reject.
+func TestRunExplainExport_JSONUndecodableMetadataIsMetadataInvalid(t *testing.T) {
+	for name, content := range map[string]string{
+		"not json":              "{not json",
+		"truncated":             `{"checkpoint_id":"bbbb22223333",`,
+		"invalid checkpoint id": `{"checkpoint_id":"zzz"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := setupExportRepo(t)
+			cpID := id.MustCheckpointID("bbbb22223333")
+			writeCheckpointForExport(t, repo, cpID, checkpoint.WriteOptions{
+				SessionID:  "session-corrupt",
+				Transcript: redact.AlreadyRedacted([]byte(`{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}` + "\n")),
+			})
+			corruptCheckpointMetadata(t, cpID, content)
+
+			var stdout, stderr bytes.Buffer
+			err := runExplainExport(context.Background(), &stdout, &stderr, explainExportOptions{
+				target:       cpID.String(),
+				json:         true,
+				sessionIndex: -1,
+			})
+			require.Error(t, err)
+			var got explainJSONErrorEnvelope
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout.String())
+			require.Equal(t, explainErrMetadataInvalid, got.Error.Code, "message: %s", got.Error.Message)
 		})
 	}
 }
 
-// A checkpoint whose metadata.json no longer parses was found, so it must not
-// read as absent or as a fetch failure.
-func TestRunExplainExport_JSONUnreadableMetadataIsMetadataInvalid(t *testing.T) {
-	repo := setupExportRepo(t)
-	cpID := id.MustCheckpointID("bbbb22223333")
-	writeCheckpointForExport(t, repo, cpID, checkpoint.WriteOptions{
-		SessionID:  "session-corrupt",
-		Transcript: redact.AlreadyRedacted([]byte(`{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}` + "\n")),
-	})
-	corruptCheckpointMetadata(t, cpID)
-
-	var stdout, stderr bytes.Buffer
-	err := runExplainExport(context.Background(), &stdout, &stderr, explainExportOptions{
-		target:       cpID.String(),
-		json:         true,
-		sessionIndex: -1,
-	})
-	require.Error(t, err)
-	var got explainJSONErrorEnvelope
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout.String())
-	require.Equal(t, explainErrMetadataInvalid, got.Error.Code, "message: %s", got.Error.Message)
-}
-
 // corruptCheckpointMetadata replaces the checkpoint's root metadata.json on the
-// v1 metadata branch with bytes that do not parse.
-func corruptCheckpointMetadata(t *testing.T, cpID id.CheckpointID) {
+// v1 metadata branch with content.
+func corruptCheckpointMetadata(t *testing.T, cpID id.CheckpointID, content string) {
 	t.Helper()
 	path := cpID.Path() + "/" + paths.MetadataFileName
 	env := append(testutil.GitIsolatedEnv(), "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"))
@@ -1127,7 +1108,7 @@ func corruptCheckpointMetadata(t *testing.T, cpID id.CheckpointID) {
 	}
 	branch := "refs/heads/" + paths.MetadataBranchName
 	git("", "read-tree", branch)
-	blob := git("{not json", "hash-object", "-w", "--stdin")
+	blob := git(content, "hash-object", "-w", "--stdin")
 	git("", "update-index", "--cacheinfo", "100644,"+blob+","+path)
 	tree := git("", "write-tree")
 	commit := git("corrupt metadata", "commit-tree", tree, "-p", branch)

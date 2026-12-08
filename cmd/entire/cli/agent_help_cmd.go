@@ -274,7 +274,12 @@ var agentHelpGuidance = map[string]string{
 		"summary onto the checkpoint and spends tokens with the summary provider,\n" +
 		"so pass it only when the user asked for a summary. To see what subagents\n" +
 		"did, read \"tasks\" in --json, then stream one subagent's transcript with\n" +
-		"--transcript --task <tool_use_id>.",
+		"--transcript --task <tool_use_id>. When --json cannot resolve or read the\n" +
+		"target it prints {\"error\":{\"code\",\"message\",\"target\"}} on stdout and\n" +
+		"exits 1. Branch on the code, not the message: checkpoint_not_found means\n" +
+		"the remotes answered without it; fetch_failed and auth_denied mean a remote\n" +
+		"could not be read, so the checkpoint may still exist; metadata_invalid means\n" +
+		"it was found but its metadata did not decode.",
 
 	"trail": agentHelpTrailSandboxGuidance,
 

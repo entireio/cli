@@ -390,9 +390,11 @@ func probeAndFetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName,
 // otherwise fetchErr is returned unchanged.
 //
 // The check is skipped when the fetch already answered the question: a fetch
-// that stalled or ran out of time showed the remote hangs, and one ssh refused
-// showed it cannot be read, so asking again would only cost another
-// connection and another key prompt. failedFetchProbeBudget bounds it otherwise.
+// that stalled (ErrFetchStalled) or hit a context deadline showed the remote
+// hangs, and one ssh refused showed it cannot be read, so asking again would
+// only cost another connection and another key prompt. A caller whose fetch
+// reports running out of time with an error of its own must skip the call
+// itself. failedFetchProbeBudget bounds the check otherwise.
 func ClassifyFailedRefFetch(ctx context.Context, target string, ref plumbing.ReferenceName, fetchErr error) error {
 	if ctx.Err() != nil || errors.Is(fetchErr, ErrFetchStalled) || errors.Is(fetchErr, context.DeadlineExceeded) ||
 		LooksLikeSSHAuthFailure(fetchErr.Error()) {

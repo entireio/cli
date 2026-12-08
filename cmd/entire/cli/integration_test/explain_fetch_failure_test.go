@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
@@ -64,6 +65,49 @@ func requireExplainJSONError(t *testing.T, env *TestEnv, wantCode string, args .
 	return got
 }
 
+// sshCommandEnv is the GIT_SSH_COMMAND entry for a fake ssh script. git runs
+// that variable through a shell, so the path is quoted: a temp directory with a
+// space in it would otherwise split into a command and an argument.
+func sshCommandEnv(script string) string {
+	return "GIT_SSH_COMMAND='" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+}
+
+// loggingSSH installs a fake ssh that appends the command of every connection
+// (git-upload-pack and the repository path) to a log, then runs body with that
+// command in $last. It returns the log path.
+func loggingSSH(t *testing.T, env *TestEnv, body string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake ssh is a shell script")
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "connections")
+	script := filepath.Join(dir, "ssh")
+	content := "#!/bin/sh\nfor last; do :; done\necho \"$last\" >> '" + log + "'\n" + body
+	require.NoError(t, os.WriteFile(script, []byte(content), 0o755))
+	env.ExtraEnv = append(env.ExtraEnv, sshCommandEnv(script))
+	return log
+}
+
+// sshConnections counts the logged connections whose command contains match.
+func sshConnections(t *testing.T, log, match string) int {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	require.NoError(t, err)
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" && strings.Contains(line, match) {
+			n++
+		}
+	}
+	return n
+}
+
+const sshRefusesConnection = "echo 'ssh: connect to host example.invalid port 22: Connection refused' >&2\nexit 255\n"
+
 // denySSHOrigin points origin at an ssh remote whose server refuses every key,
 // the way a missing or unauthorized deploy key fails.
 func denySSHOrigin(t *testing.T, env *TestEnv) {
@@ -73,7 +117,7 @@ func denySSHOrigin(t *testing.T, env *TestEnv) {
 	}
 	script := filepath.Join(t.TempDir(), "ssh")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255\n"), 0o755))
-	env.ExtraEnv = append(env.ExtraEnv, "GIT_SSH_COMMAND="+script)
+	env.ExtraEnv = append(env.ExtraEnv, sshCommandEnv(script))
 	testutil.RunGit(t, env.RepoDir, "remote", "add", "origin", "ssh://git@example.invalid/acme/app.git")
 	env.setGitConfigBaseline()
 }
@@ -237,7 +281,7 @@ for last; do :; done
 exec sh -c "$last"
 `
 	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
-	env.ExtraEnv = append(env.ExtraEnv, "GIT_SSH_COMMAND="+script)
+	env.ExtraEnv = append(env.ExtraEnv, sshCommandEnv(script))
 	testutil.RunGit(t, env.RepoDir, "remote", "set-url", "origin", "ssh://git@example.invalid"+filepath.ToSlash(bareDir))
 	env.setGitConfigBaseline()
 }
@@ -258,4 +302,59 @@ func TestExplainJSON_MissAfterARetriedFetchSucceedsIsNotFound(t *testing.T) {
 
 	got := requireExplainJSONError(t, env, "checkpoint_not_found", missingLegacyCheckpointID)
 	require.NotContains(t, got.Error.Message, "Permission denied")
+}
+
+// The elected checkpoint remote is where new checkpoints are pushed. When it
+// cannot be read, a miss against origin's copy of the branch is not an answer.
+func TestExplainJSON_UnreadableElectedRemoteIsFetchFailed(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	env.CheckpointStore = StoreGitBranch
+	createCheckpointedCommit(t, env, "Add remote", "remote.go", "package remote", "Add remote")
+	env.SetupBareRemote()
+	metadataRef := "refs/heads/" + paths.MetadataBranchName
+	testutil.RunGit(t, env.RepoDir, "push", "--no-verify", "origin", metadataRef+":"+metadataRef)
+	testutil.RunGit(t, env.RepoDir, "update-ref", "-d", metadataRef)
+	testutil.RunGit(t, env.RepoDir, "update-ref", "-d", "refs/remotes/origin/"+paths.MetadataBranchName)
+	log := loggingSSH(t, env, sshRefusesConnection)
+	testutil.RunGit(t, env.RepoDir, "remote", "add", "upstream", "ssh://git@example.invalid/acme/app.git")
+	env.PatchSettings(map[string]any{"strategy_options": map[string]any{"checkpoint_push_remote": "upstream"}})
+	env.setGitConfigBaseline()
+
+	got := requireExplainJSONError(t, env, "fetch_failed", missingLegacyCheckpointID)
+	require.Contains(t, got.Error.Message, "Connection refused")
+	require.Positive(t, sshConnections(t, log, "acme/app.git"), "the elected remote must have been asked")
+}
+
+// A checkpoint remote that ran past its fetch budget already showed it hangs.
+// Asking it again with ls-remote would hold the command for another window.
+func TestExplainJSON_CheckpointRemoteOverBudgetIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	env.CheckpointStore = StoreGitBranch
+	log := loggingSSH(t, env, "case \"$last\" in *acme/checkpoints*) sleep 3 ;; esac\n"+sshRefusesConnection)
+	testutil.RunGit(t, env.RepoDir, "remote", "add", "origin", "git@github.com:acme/app.git")
+	setCheckpointRemote(t, env, "settings.json", "github", "acme/checkpoints")
+	env.ExtraEnv = append(env.ExtraEnv, "ENTIRE_CHECKPOINT_FETCH_TIMEOUT=1s")
+	env.setGitConfigBaseline()
+
+	requireExplainJSONError(t, env, "fetch_failed", missingLegacyCheckpointID)
+	require.Equal(t, 1, sshConnections(t, log, "acme/checkpoints"),
+		"the checkpoint remote must be dialed once: by the fetch that ran out of time")
+}
+
+// A remote that answers without the metadata branch has answered. The full
+// fetch tier must not ask it the same question again.
+func TestExplainJSON_AbsentMetadataBranchIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	env.CheckpointStore = StoreGitBranch
+	bareDir := env.SetupBareRemote()
+	log := loggingSSH(t, env, "exec sh -c \"$last\"\n")
+	testutil.RunGit(t, env.RepoDir, "remote", "set-url", "origin", "ssh://git@example.invalid"+filepath.ToSlash(bareDir))
+	env.setGitConfigBaseline()
+
+	requireExplainJSONError(t, env, "checkpoint_not_found", missingLegacyCheckpointID)
+	require.Equal(t, 2, sshConnections(t, log, ""),
+		"one fetch and the ls-remote that tells a missing branch from an unreadable remote")
 }

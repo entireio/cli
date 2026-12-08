@@ -1459,6 +1459,23 @@ func readSummaryFromCheckpointTree(checkpointTree *FetchingTree) (*CheckpointSum
 	return parseSummaryFile(metadataFile)
 }
 
+// ErrCheckpointMetadataInvalid marks checkpoint metadata that was read but did
+// not decode. The checkpoint exists; a read that failed in the repository or
+// the object store is not this error.
+var ErrCheckpointMetadataInvalid = errors.New("checkpoint metadata is invalid")
+
+// invalidMetadataError carries a decode failure and matches
+// ErrCheckpointMetadataInvalid. Decode failures have no common type (syntax
+// errors, type errors, and whatever a field's UnmarshalJSON returns), so the
+// mark is applied where the decode happens.
+type invalidMetadataError struct{ err error }
+
+func (e *invalidMetadataError) Error() string { return e.err.Error() }
+
+func (e *invalidMetadataError) Unwrap() error { return e.err }
+
+func (e *invalidMetadataError) Is(target error) bool { return target == ErrCheckpointMetadataInvalid }
+
 func parseSummaryFile(metadataFile *object.File) (*CheckpointSummary, error) {
 	content, err := metadataFile.Contents()
 	if err != nil {
@@ -1467,7 +1484,7 @@ func parseSummaryFile(metadataFile *object.File) (*CheckpointSummary, error) {
 
 	var summary CheckpointSummary
 	if err := json.Unmarshal([]byte(content), &summary); err != nil {
-		return nil, fmt.Errorf("failed to parse metadata.json: %w", err)
+		return nil, fmt.Errorf("failed to parse metadata.json: %w", &invalidMetadataError{err: err})
 	}
 
 	return &summary, nil
@@ -1626,7 +1643,7 @@ func readSessionMetadataFromTree(sessionTree *FetchingTree, sessionIndex int) (*
 
 	var metadata Metadata
 	if err := json.Unmarshal([]byte(content), &metadata); err != nil {
-		return nil, fmt.Errorf("failed to parse session metadata: %w", err)
+		return nil, fmt.Errorf("failed to parse session metadata: %w", &invalidMetadataError{err: err})
 	}
 
 	return &metadata, nil
