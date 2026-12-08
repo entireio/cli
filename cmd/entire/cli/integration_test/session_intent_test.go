@@ -35,7 +35,12 @@ type sessionIntentServer struct {
 	listCode   int
 	rows       []map[string]any
 	pageSize   int
-	onboarded  bool
+	// pages, when set, are served as is: page i+1 is at cursor "i". A cursor
+	// in rejectCursors gets a 400 invalid cursor that many times.
+	pages         [][]map[string]any
+	rejectCursors map[string]int
+	listCursors   []string
+	onboarded     bool
 }
 
 type recordedIntentPost struct {
@@ -87,7 +92,22 @@ func newSessionIntentServer(t *testing.T) *sessionIntentServer {
 				http.Error(w, `{"error":"not found"}`, listCode)
 				return
 			}
-			writeTrailResumeIntegrationJSON(t, w, sessionIntentPage(t, rows, pageSize, r.URL.Query().Get("cursor")))
+			cursor := r.URL.Query().Get("cursor")
+			s.mu.Lock()
+			s.listCursors = append(s.listCursors, cursor)
+			pages, reject := s.pages, s.rejectCursors[cursor] > 0
+			if reject {
+				s.rejectCursors[cursor]--
+			}
+			s.mu.Unlock()
+			switch {
+			case reject:
+				http.Error(w, `{"title":"invalid cursor"}`, http.StatusBadRequest)
+			case pages != nil:
+				writeTrailResumeIntegrationJSON(t, w, sessionIntentFixedPage(t, pages, cursor))
+			default:
+				writeTrailResumeIntegrationJSON(t, w, sessionIntentPage(t, rows, pageSize, cursor))
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -136,6 +156,28 @@ func sessionIntentPage(t *testing.T, rows []map[string]any, pageSize int, cursor
 		page["next_cursor"] = strconv.Itoa(end)
 	}
 	return page
+}
+
+func sessionIntentFixedPage(t *testing.T, pages [][]map[string]any, cursor string) map[string]any {
+	t.Helper()
+	i := 0
+	if cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		require.NoError(t, err, "cursor %q", cursor)
+		i = n + 1
+	}
+	require.Less(t, i, len(pages), "no page at cursor %q", cursor)
+	page := map[string]any{"session_intents": pages[i]}
+	if i+1 < len(pages) {
+		page["next_cursor"] = strconv.Itoa(i)
+	}
+	return page
+}
+
+func (s *sessionIntentServer) listCursorsSeen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.listCursors...)
 }
 
 func (s *sessionIntentServer) recordedPosts() []recordedIntentPost {
@@ -611,6 +653,67 @@ func TestSessionIntents_List(t *testing.T) {
 	owner, ok := parsed.SessionIntents[0]["owner"].(map[string]any)
 	require.True(t, ok, "owner is an object")
 	require.Equal(t, "octodev", owner["username"])
+}
+
+// The list shows each row's status, starts over once when a later page's
+// cursor is refused (the caller's access changed, or the cursor predates the
+// server), and lists a session that moved between pages only once.
+func TestSessionIntents_ListStatusRestartAndRepeats(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	now := time.Now().UTC()
+	row := func(agent, id, intent, status string, age time.Duration) map[string]any {
+		r := map[string]any{
+			"agent": agent, "session_id": id, "intent": intent,
+			"intent_at": now.Add(-age).Format(time.RFC3339), "last_seen_at": now.Add(-age).Format(time.RFC3339),
+			"owner": map[string]any{"kind": "account", "account_id": "acc_" + id[:4], "username": "dev" + id[:4]},
+		}
+		if status != "" {
+			r["status"] = status
+		}
+		return r
+	}
+	active := row("claude-code", "1111aaaa-0000", "fix the login redirect", "active", 3*time.Minute)
+	idle := row("codex", "2222bbbb-0000", "rotate the deploy key", "idle", 3*time.Hour)
+	unlabelled := row("pi", "3333cccc-0000", "tidy the docs", "", time.Hour)
+	server.set(func(s *sessionIntentServer) {
+		// The idle session said "still here" between pages, so it is on both.
+		s.pages = [][]map[string]any{{active, idle}, {idle, unlabelled}}
+		s.rejectCursors = map[string]int{"0": 1}
+	})
+
+	text := env.RunCLI("session", "intents", "--insecure-http-auth")
+	require.Equal(t, []string{"", "0", "", "0"}, server.listCursorsSeen(), "one restart from page 1")
+	require.Equal(t, 1, strings.Count(text, "rotate the deploy key"), "a repeated session is listed once")
+	for _, want := range []string{"fix the login redirect", "tidy the docs"} {
+		require.Contains(t, text, want)
+	}
+	require.Regexp(t, `1111aaaa[^\n]*active`, text)
+	require.Regexp(t, `2222bbbb[^\n]*idle`, text)
+	require.NotRegexp(t, `3333cccc[^\n]*(active|idle)`, text, "a row without a status shows none")
+
+	var parsed struct {
+		SessionIntents []map[string]any `json:"session_intents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(env.RunCLI("session", "intents", "--json", "--insecure-http-auth")), &parsed))
+	require.Len(t, parsed.SessionIntents, 3)
+	require.Equal(t, "active", parsed.SessionIntents[0]["status"])
+	require.Equal(t, "idle", parsed.SessionIntents[1]["status"])
+	require.NotContains(t, parsed.SessionIntents[2], "status")
+}
+
+// A cursor refused again after the restart is an error, not a loop.
+func TestSessionIntents_ListRestartsOnlyOnce(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	server.set(func(s *sessionIntentServer) {
+		s.pages = [][]map[string]any{{}, {}}
+		s.rejectCursors = map[string]int{"0": 2}
+	})
+	out, err := env.RunCLIWithError("session", "intents", "--insecure-http-auth")
+	require.Error(t, err)
+	require.Contains(t, out, "invalid cursor")
+	require.Equal(t, []string{"", "0", "", "0"}, server.listCursorsSeen())
 }
 
 func TestSessionIntents_ListEdgeCases(t *testing.T) {

@@ -19,8 +19,9 @@ func newSessionIntentsCmd() *cobra.Command {
 		Use:   "intents",
 		Short: "List what active agent sessions in this repository are working on",
 		Long: `List the intents of active agent sessions in the current repository, as
-their agents stated them, newest first. Sessions publish an intent only when
-the session_intent setting is on.`,
+their agents stated them. Each is marked active (heard from within the hour)
+or idle (within the last day); ended sessions are not listed. Sessions publish
+an intent only when the session_intent setting is on.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -72,6 +73,9 @@ func writeSessionIntents(w io.Writer, repo string, rows []sessionIntentRow) {
 		}
 		if who := row.Owner.name(); who != "" {
 			parts = append(parts, who)
+		}
+		if row.Status != "" {
+			parts = append(parts, row.Status)
 		}
 		if !row.IntentAt.IsZero() {
 			parts = append(parts, timeAgo(row.IntentAt))

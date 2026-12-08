@@ -54,6 +54,9 @@ type sessionIntentRow struct {
 	IntentAt   time.Time           `json:"intent_at"`
 	Branch     string              `json:"branch,omitempty"`
 	LastSeenAt time.Time           `json:"last_seen_at"`
+	// Status is "active" (seen within the hour) or "idle"; an older server
+	// sends none.
+	Status string `json:"status,omitempty"`
 }
 
 // sessionIntentOwner is the part of entire-api's contributor identity the
@@ -100,15 +103,46 @@ func postSessionIntent(ctx context.Context, client *api.Client, repoID, agentNam
 }
 
 // listSessionIntents reads every page of the repo's active session intents.
+//
+// A refused cursor (400) on a later page means the listing changed under it:
+// the caller's access changed, or the cursor predates the server. The list
+// then starts over, once. A session that said "still here" between pages can
+// move up into a page already read, so each session is kept once.
 func listSessionIntents(ctx context.Context, client *api.Client, repoID string) ([]sessionIntentRow, error) {
+	restarted := false
+	for {
+		rows, err := listSessionIntentsOnce(ctx, client, repoID)
+		if !restarted && errors.Is(err, errSessionIntentsCursorRefused) {
+			restarted = true
+			continue
+		}
+		return rows, err
+	}
+}
+
+// errSessionIntentsCursorRefused marks a 400 on a page read with a cursor.
+var errSessionIntentsCursorRefused = errors.New("session intents cursor refused")
+
+func listSessionIntentsOnce(ctx context.Context, client *api.Client, repoID string) ([]sessionIntentRow, error) {
 	var rows []sessionIntentRow
+	seen := map[[2]string]bool{}
 	cursor := ""
 	for range sessionIntentListMaxPages {
 		page, err := listSessionIntentsPage(ctx, client, repoID, cursor)
 		if err != nil {
+			var httpErr *api.HTTPError
+			if cursor != "" && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+				return nil, fmt.Errorf("%w: %w", errSessionIntentsCursorRefused, err)
+			}
 			return nil, err
 		}
-		rows = append(rows, page.SessionIntents...)
+		for _, row := range page.SessionIntents {
+			key := [2]string{row.Agent, row.SessionID}
+			if !seen[key] {
+				seen[key] = true
+				rows = append(rows, row)
+			}
+		}
 		if page.NextCursor == "" {
 			return rows, nil
 		}
