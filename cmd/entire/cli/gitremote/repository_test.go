@@ -173,6 +173,19 @@ func TestResolveSSH(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:   "a later valueless ssh.variant clears an earlier one",
+			config: "[ssh]\n\tvariant = plink\n[ssh]\n\tvariant\n",
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
+			wantOK: true,
+		},
+		{
+			name:   "a later valueless core.sshCommand clears an earlier one",
+			config: "[core]\n\tsshCommand = my-wrapper\n[core]\n\tsshCommand\n",
+			extra:  []string{"GIT_SSH=plink"},
+			want:   SSHInvocation{Command: "plink", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
 			name:   "TortoisePlink takes no options",
 			extra:  []string{`GIT_SSH=/opt/TortoisePlink`},
 			want:   SSHInvocation{Command: "/opt/TortoisePlink", Variant: SSHVariantNoOptions},

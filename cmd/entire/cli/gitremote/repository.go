@@ -294,19 +294,17 @@ func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, va
 		var exitErr *exec.ExitError
 		return "", "", false, errors.As(err, &exitErr) && exitErr.ExitCode() == 1
 	}
-	// Last value wins, as for git's own single-valued lookups. With -z each
+	// Last entry wins, as for git's own single-valued lookups. With -z each
 	// entry is "key\nvalue\x00", so a multi-line value stays whole; a key with
-	// no value has no newline, and git treats it as unset for these settings.
+	// no value has no newline, and git then treats the setting as unset, so it
+	// clears any earlier value.
 	for _, entry := range strings.Split(string(out), "\x00") {
 		key, value, hasValue := strings.Cut(entry, "\n")
-		if !hasValue {
-			continue
-		}
 		switch key {
 		case "core.sshcommand":
 			sshCommand = strings.TrimSpace(value)
 		case "ssh.variant":
-			variant, hasVariant = value, true
+			variant, hasVariant = value, hasValue
 		}
 	}
 	return sshCommand, variant, hasVariant, true
