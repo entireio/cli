@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,39 @@ func TestSessionIntentFromCommand(t *testing.T) {
 	}
 }
 
+// codeModeSample is Codex's JavaScript "code mode" input: the intent echo is
+// its own exec_command call, next to unrelated ones.
+const codeModeSample = `const r = await tools.exec_command({"cmd":"echo \"Entire-Session-Intent: Understand the upload retry behavior and recommend a safe exponential backoff with jitter design\"","workdir":"/Users/x/dev/repo","yield_time_ms":1000,"max_output_tokens":2000});
+const s = await tools.exec_command({"cmd":"cat /a/SKILL.md && cat /b/SKILL.md","workdir":"/Users/x/dev/repo","yield_time_ms":1000,"max_output_tokens":20000});
+text(r.output);
+text(s.output);
+`
+
+// codeModeCall returns a code-mode exec_command call running cmd, which is
+// written as the JSON string's content.
+func codeModeCall(cmd string) string {
+	return `await tools.exec_command({"cmd":"` + cmd + `","workdir":"/Users/x/dev/repo"});` + "\n"
+}
+
+// codeModeInput wraps code as the tool_use input the CLI builds from a Codex
+// custom_tool_call: {"input": "<code>"}.
+func codeModeInput(code string) string {
+	b, err := json.Marshal(map[string]string{"input": code})
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// codeModeString JSON-encodes code as a string literal.
+func codeModeString(code string) string {
+	b, err := json.Marshal(code)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
 func TestSessionIntentFromToolInput(t *testing.T) {
 	t.Parallel()
 
@@ -102,6 +136,11 @@ func TestSessionIntentFromToolInput(t *testing.T) {
 		{"other tool", `{"file_path":"a.txt","content":"echo \"Entire-Session-Intent: E\""}`, "", false},
 		{"input not an object", `["echo","Entire-Session-Intent: F"]`, "", false},
 		{"shell argv in cmd", `{"cmd":["bash","-lc","echo \"Entire-Session-Intent: H\""]}`, "H", true},
+		{"codex code mode", codeModeInput(codeModeSample), "Understand the upload retry behavior and recommend a safe exponential backoff with jitter design", true},
+		{"codex code mode, two intents", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: First\"`) + codeModeCall(`echo \"Entire-Session-Intent: Second\"`)), "Second", true},
+		{"codex code mode, chained echo", codeModeInput(codeModeCall(`echo \"Entire-Session-Intent: X\" && ls`)), "", false},
+		{"codex code mode, dynamic argument", codeModeInput(`const c = "echo hi"; await tools.exec_command({cmd: c});`), "", false},
+		{"input string without exec_command", codeModeInput("*** Begin Patch\n+echo \"Entire-Session-Intent: Y\"\n*** End Patch"), "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -146,6 +185,14 @@ func TestConvert_EmitsSessionIntentBlocks(t *testing.T) {
 			input: `{"timestamp":"t1","type":"session_meta","payload":{"id":"s1"}}
 {"timestamp":"t2","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"echo \\\"Entire-Session-Intent: Add retries to checkpoint push\\\"\"}","call_id":"call_1"}}
 {"timestamp":"t3","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"ok"}}
+`,
+		},
+		{
+			name: "codex code mode exec (direct lines)",
+			opts: agentOpts("codex"),
+			input: `{"timestamp":"t1","type":"session_meta","payload":{"id":"s1"}}
+{"timestamp":"t2","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":` + codeModeString(codeModeCall(`echo \"Entire-Session-Intent: Add retries to checkpoint push\"`)+"text(r.output);") + `,"call_id":"call_1"}}
+{"timestamp":"t3","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":"ok"}}
 `,
 		},
 		{

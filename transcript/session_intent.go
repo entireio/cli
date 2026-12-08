@@ -95,13 +95,31 @@ func sessionIntentFromArgv(argv []string) (string, bool) {
 // publishes, and whether it publishes one. Agents name their shell tools
 // differently (Bash, bash, Execute, run_shell_command, shell, exec_command),
 // but all of them put the command in a "command" or "cmd" field, as a string
-// or an argument vector; any other input, or one that isn't a JSON object,
-// publishes none.
+// or an argument vector. Codex's code mode records its shell commands as
+// JavaScript in an "input" string instead, as tools.exec_command({...}) calls
+// whose argument is a JSON object literal; each such call is read like a
+// shell tool's input, and the last intent among them wins. Any other input,
+// or one that isn't a JSON object, publishes none.
 func SessionIntentFromToolInput(input json.RawMessage) (string, bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(input, &fields) != nil {
 		return "", false
 	}
+	if _, ok := fields["command"]; !ok {
+		if _, ok := fields["cmd"]; !ok {
+			var code string
+			if raw, ok := fields["input"]; ok && json.Unmarshal(raw, &code) == nil {
+				return sessionIntentFromCodeMode(code)
+			}
+			return "", false
+		}
+	}
+	return sessionIntentFromCommandFields(fields)
+}
+
+// sessionIntentFromCommandFields reads the intent from the "command" or "cmd"
+// field of a shell tool's input object.
+func sessionIntentFromCommandFields(fields map[string]json.RawMessage) (string, bool) {
 	for _, key := range []string{"command", "cmd"} {
 		raw, ok := fields[key]
 		if !ok {
@@ -117,6 +135,35 @@ func SessionIntentFromToolInput(input json.RawMessage) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+const codeModeExecCall = "tools.exec_command("
+
+// sessionIntentFromCodeMode reads the intent from Codex code mode's
+// JavaScript: the JSON object right after each tools.exec_command( is one
+// call's input. A call whose argument is not a JSON object (a variable, a
+// template string) is skipped; nothing else of the JavaScript is read.
+func sessionIntentFromCodeMode(code string) (string, bool) {
+	var intent string
+	found := false
+	for rest := code; ; {
+		i := strings.Index(rest, codeModeExecCall)
+		if i < 0 {
+			return intent, found
+		}
+		rest = rest[i+len(codeModeExecCall):]
+		var raw json.RawMessage
+		if json.NewDecoder(strings.NewReader(rest)).Decode(&raw) != nil {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			continue
+		}
+		if text, ok := sessionIntentFromCommandFields(fields); ok {
+			intent, found = text, true
+		}
+	}
 }
 
 // isShell reports whether program, a bare name or a path, is a POSIX shell.
