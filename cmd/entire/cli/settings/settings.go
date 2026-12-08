@@ -863,6 +863,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 			// committed settings turn off, is decided before it.
 			settings.Enabled = false
 			settings.notRecordedReason = reason
+			// Off, so not on through a broad rule: enable and disable treat
+			// it as a repository that is off, not one to claim.
+			settings.unclaimedByDeveloper = false
 			off := false
 			settings.repoRule.Source, settings.repoRule.Enabled = RuleOrg, &off
 		} else {

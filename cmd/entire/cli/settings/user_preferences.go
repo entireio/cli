@@ -254,7 +254,7 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		group, depth := repoKeyFolder, 0
 		var ok bool
 		if usersettings.IsFolderKey(name) && !usersettings.NamesWorktreeOfClone(ctx, name, worktreeRoot) {
-			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
+			depth, ok = usersettings.FolderCoversClone(ctx, name, worktreeRoot)
 		} else {
 			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
 		}

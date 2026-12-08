@@ -556,23 +556,48 @@ func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
 	if PathIsRoot(key, worktreeRoot) {
 		return true
 	}
+	return slices.ContainsFunc(cloneWorktreeRoots(ctx, worktreeRoot), func(root string) bool { return PathIsRoot(key, root) })
+}
+
+// FolderCoversClone is FolderCovers over every worktree of the clone
+// worktreeRoot belongs to (the main checkout and each linked worktree, which
+// tools such as the Codex app put outside the repository's folder): a folder
+// rule covering any of them covers this one, as a path key to a sibling
+// worktree does. The depth is the folder's own, so the closest covering rule
+// still ranks highest.
+func FolderCoversClone(ctx context.Context, key, worktreeRoot string) (int, bool) {
+	if depth, ok := FolderCovers(key, worktreeRoot); ok {
+		return depth, true
+	}
+	for _, root := range cloneWorktreeRoots(ctx, worktreeRoot) {
+		if depth, ok := FolderCovers(key, root); ok {
+			return depth, true
+		}
+	}
+	return 0, false
+}
+
+// cloneWorktreeRoots lists the roots of every worktree of the clone
+// worktreeRoot belongs to, memoized per root for the process; failures are
+// not cached and yield none.
+func cloneWorktreeRoots(ctx context.Context, worktreeRoot string) []string {
 	worktreesMu.Lock()
 	roots, ok := worktreesByRoot[worktreeRoot]
 	worktreesMu.Unlock()
-	if !ok {
-		listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
-		if err != nil {
-			// Not cached: the failure may be transient.
-			logging.Debug(ctx, "repos: cannot list worktrees; trailing-slash keys match as folders",
-				slog.String("error", err.Error()))
-			return false
-		}
-		roots = listed
-		worktreesMu.Lock()
-		worktreesByRoot[worktreeRoot] = roots
-		worktreesMu.Unlock()
+	if ok {
+		return roots
 	}
-	return slices.ContainsFunc(roots, func(root string) bool { return PathIsRoot(key, root) })
+	listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
+	if err != nil {
+		// Not cached: the failure may be transient.
+		logging.Debug(ctx, "repos: cannot list worktrees; matching this worktree only",
+			slog.String("error", err.Error()))
+		return nil
+	}
+	worktreesMu.Lock()
+	worktreesByRoot[worktreeRoot] = listed
+	worktreesMu.Unlock()
+	return listed
 }
 
 var (

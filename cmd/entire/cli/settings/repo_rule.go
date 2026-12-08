@@ -54,6 +54,14 @@ func (r RepoRule) ExactOff() bool {
 	return r.Source == RuleExact && !*r.Enabled
 }
 
+// ExactEntryOff reports that this repository's own `repos` entry says
+// `enabled: false`, whichever tier decides here: a local file can outrank it
+// in this worktree while it still turns every other clone off, so `entire
+// enable` must flip it too.
+func (r RepoRule) ExactEntryOff() bool {
+	return r.exact != nil && !*r.exact
+}
+
 // UserTierTurnsOn reports that the user settings file alone (this
 // repository's entry, else the closest folder rule, else global enable)
 // turns the repository on, whatever a local file says. The org rule is not
