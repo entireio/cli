@@ -2,6 +2,7 @@ package zcode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,36 +152,44 @@ func extractPartFilePaths(toolName string, state *ToolState) []string {
 	if state == nil {
 		return nil
 	}
-	if state.Metadata != nil {
-		if len(state.Metadata.Files) > 0 {
-			var out []string
-			for _, f := range state.Metadata.Files {
-				if f.MovePath != "" {
-					out = append(out, f.MovePath)
-				} else if f.FilePath != "" {
-					out = append(out, f.FilePath)
-				}
-			}
-			if len(out) > 0 {
-				return out
+	if paths := extractMetadataFilePaths(state.Metadata); len(paths) > 0 {
+		return paths
+	}
+	return extractInputMapFilePaths(toolName, state.Input)
+}
+
+func extractMetadataFilePaths(meta *ToolStateMetadata) []string {
+	if meta == nil {
+		return nil
+	}
+	if len(meta.Files) > 0 {
+		var out []string
+		for _, f := range meta.Files {
+			if target := cmp.Or(f.MovePath, f.FilePath); target != "" {
+				out = append(out, target)
 			}
 		}
-		if state.Metadata.Display != nil && state.Metadata.Display.FilePath != "" {
-			return []string{state.Metadata.Display.FilePath}
-		}
-		if state.Metadata.ReadFileState != nil && state.Metadata.ReadFileState.Path != "" {
-			return []string{state.Metadata.ReadFileState.Path}
+		if len(out) > 0 {
+			return out
 		}
 	}
+	if meta.Display != nil && meta.Display.FilePath != "" {
+		return []string{meta.Display.FilePath}
+	}
+	if meta.ReadFileState != nil && meta.ReadFileState.Path != "" {
+		return []string{meta.ReadFileState.Path}
+	}
+	return nil
+}
+
+func extractInputMapFilePaths(toolName string, input map[string]any) []string {
 	for _, key := range []string{"file_path", "filePath", "notebook_path", "path"} {
-		if v, ok := state.Input[key]; ok {
-			if s, ok := v.(string); ok && s != "" {
-				return []string{s}
-			}
+		if s, ok := input[key].(string); ok && s != "" {
+			return []string{s}
 		}
 	}
-	if toolName == ToolApplyPatch || toolName == "apply_patch" {
-		if patchText, ok := state.Input["patch_text"].(string); ok && patchText != "" {
+	if toolName == ToolApplyPatch || toolName == ToolApplyPatchSnake {
+		if patchText, ok := input["patch_text"].(string); ok && patchText != "" {
 			return extractPathsFromPatchText(patchText)
 		}
 	}
@@ -326,9 +335,10 @@ func (a *ZCodeAgent) ExtractModel(transcriptData []byte) (string, error) {
 		if model == "" {
 			continue
 		}
-		if msg.Role == roleAssistant {
+		switch msg.Role {
+		case roleAssistant:
 			latestAssistantModel = model
-		} else if msg.Role == roleUser {
+		case roleUser:
 			latestUserModel = model
 		}
 	}
@@ -405,34 +415,46 @@ func CondenseTranscript(content []byte) ([]CondensedItem, error) {
 		if len(line.Data) == 0 || json.Unmarshal(line.Data, &msg) != nil {
 			continue
 		}
-		switch msg.Role {
-		case roleUser:
-			if msg.isHiddenOrSynthetic() {
-				continue
-			}
-			text := stripSystemReminders(extractVisibleTextFromParts(line.Parts))
-			if text != "" {
-				items = append(items, CondensedItem{Role: CondensedRoleUser, Text: text})
-			}
-		case roleAssistant:
-			text := strings.TrimSpace(extractVisibleTextFromParts(line.Parts))
-			if text != "" {
-				items = append(items, CondensedItem{Role: CondensedRoleAssistant, Text: text})
-			}
-			for _, partRow := range line.Parts {
-				var part PartData
-				if len(partRow.Data) == 0 || json.Unmarshal(partRow.Data, &part) != nil {
-					continue
-				}
-				if part.Type == partTypeTool && part.State != nil {
-					items = append(items, CondensedItem{
-						Role:     CondensedRoleTool,
-						ToolName: part.Tool,
-						ToolArgs: part.State.Input,
-					})
-				}
-			}
-		}
+		items = append(items, condenseMessageItems(msg, line.Parts)...)
 	}
 	return items, nil
+}
+
+func condenseMessageItems(msg MessageData, parts []TranscriptPart) []CondensedItem {
+	switch msg.Role {
+	case roleUser:
+		if msg.isHiddenOrSynthetic() {
+			return nil
+		}
+		if text := stripSystemReminders(extractVisibleTextFromParts(parts)); text != "" {
+			return []CondensedItem{{Role: CondensedRoleUser, Text: text}}
+		}
+		return nil
+	case roleAssistant:
+		var items []CondensedItem
+		if text := strings.TrimSpace(extractVisibleTextFromParts(parts)); text != "" {
+			items = append(items, CondensedItem{Role: CondensedRoleAssistant, Text: text})
+		}
+		return append(items, extractToolCondensedItems(parts)...)
+	default:
+		return nil
+	}
+}
+
+func extractToolCondensedItems(parts []TranscriptPart) []CondensedItem {
+	var items []CondensedItem
+	for _, partRow := range parts {
+		var part PartData
+		if len(partRow.Data) == 0 || json.Unmarshal(partRow.Data, &part) != nil {
+			continue
+		}
+		if part.Type == partTypeTool && part.State != nil {
+			items = append(items, CondensedItem{
+				Role:     CondensedRoleTool,
+				ToolName: part.Tool,
+				ToolArgs: part.State.Input,
+			})
+		}
+	}
+	return items
 }

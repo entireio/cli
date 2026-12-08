@@ -293,67 +293,84 @@ type writeOrEditResponse struct {
 	Files    []ToolFileChange `json:"files"`
 }
 
+func appendUniqueResolvedPath(dst *[]string, rawPath string) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return
+	}
+	resolved := resolveExistingAncestorSymlinks(trimmed)
+	if !slices.Contains(*dst, resolved) {
+		*dst = append(*dst, resolved)
+	}
+}
+
 func extractToolUseFiles(toolName string, inputRaw, responseRaw json.RawMessage) (modified, created, deleted []string) {
-	addUnique := func(dst *[]string, rawPath string) {
-		trimmed := strings.TrimSpace(rawPath)
-		if trimmed == "" {
-			return
-		}
-		resolved := resolveExistingAncestorSymlinks(trimmed)
-		if !slices.Contains(*dst, resolved) {
-			*dst = append(*dst, resolved)
-		}
+	if mod, cr, del, ok := extractFilesFromToolResponse(responseRaw); ok {
+		return mod, cr, del
 	}
+	return extractFilesFromToolInput(toolName, inputRaw), nil, nil
+}
 
+func extractFilesFromToolResponse(responseRaw json.RawMessage) (modified, created, deleted []string, ok bool) {
 	var resp writeOrEditResponse
-	if len(responseRaw) > 0 && json.Unmarshal(responseRaw, &resp) == nil {
-		if len(resp.Files) > 0 {
-			for _, f := range resp.Files {
-				switch f.Type {
-				case "add", "create":
-					addUnique(&created, f.FilePath)
-				case "delete":
-					addUnique(&deleted, f.FilePath)
-				case "move":
-					if f.MovePath != "" {
-						addUnique(&created, f.MovePath)
-						addUnique(&deleted, f.FilePath)
-					} else {
-						addUnique(&modified, f.FilePath)
-					}
-				default:
-					addUnique(&modified, f.FilePath)
-				}
-			}
-			return modified, created, deleted
-		}
-		if resp.FilePath != "" {
-			if resp.Type == "create" {
-				addUnique(&created, resp.FilePath)
-			} else {
-				addUnique(&modified, resp.FilePath)
-			}
-			return modified, created, deleted
-		}
+	if len(responseRaw) == 0 || json.Unmarshal(responseRaw, &resp) != nil {
+		return nil, nil, nil, false
 	}
+	if len(resp.Files) > 0 {
+		for _, f := range resp.Files {
+			classifyResponseFileChange(f, &modified, &created, &deleted)
+		}
+		return modified, created, deleted, true
+	}
+	if resp.FilePath == "" {
+		return nil, nil, nil, false
+	}
+	if resp.Type == "create" {
+		appendUniqueResolvedPath(&created, resp.FilePath)
+	} else {
+		appendUniqueResolvedPath(&modified, resp.FilePath)
+	}
+	return modified, created, deleted, true
+}
 
-	var inputMap map[string]any
-	if len(inputRaw) > 0 && json.Unmarshal(inputRaw, &inputMap) == nil {
-		for _, key := range []string{"file_path", "filePath", "notebook_path", "path"} {
-			if s, ok := inputMap[key].(string); ok && s != "" {
-				addUnique(&modified, s)
-				return modified, created, deleted
-			}
+func classifyResponseFileChange(f ToolFileChange, modified, created, deleted *[]string) {
+	switch f.Type {
+	case "add", "create":
+		appendUniqueResolvedPath(created, f.FilePath)
+	case "delete":
+		appendUniqueResolvedPath(deleted, f.FilePath)
+	case "move":
+		if f.MovePath != "" {
+			appendUniqueResolvedPath(created, f.MovePath)
+			appendUniqueResolvedPath(deleted, f.FilePath)
+		} else {
+			appendUniqueResolvedPath(modified, f.FilePath)
 		}
-		if (toolName == ToolApplyPatch || toolName == "apply_patch") && inputMap["patch_text"] != nil {
-			if patchText, ok := inputMap["patch_text"].(string); ok {
-				for _, p := range extractPathsFromPatchText(patchText) {
-					addUnique(&modified, p)
-				}
+	default:
+		appendUniqueResolvedPath(modified, f.FilePath)
+	}
+}
+
+func extractFilesFromToolInput(toolName string, inputRaw json.RawMessage) []string {
+	var inputMap map[string]any
+	if len(inputRaw) == 0 || json.Unmarshal(inputRaw, &inputMap) != nil {
+		return nil
+	}
+	var modified []string
+	for _, key := range []string{"file_path", "filePath", "notebook_path", "path"} {
+		if s, ok := inputMap[key].(string); ok && s != "" {
+			appendUniqueResolvedPath(&modified, s)
+			return modified
+		}
+	}
+	if toolName == ToolApplyPatch || toolName == ToolApplyPatchSnake {
+		if patchText, ok := inputMap["patch_text"].(string); ok && patchText != "" {
+			for _, p := range extractPathsFromPatchText(patchText) {
+				appendUniqueResolvedPath(&modified, p)
 			}
 		}
 	}
-	return modified, created, deleted
+	return modified
 }
 
 func extractPathsFromPatchText(patchText string) []string {

@@ -2,6 +2,7 @@ package zcode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -32,6 +33,7 @@ const (
 	stageNameAttempts  = 100
 	renameRetries      = 5
 	renameBackoff      = 40 * time.Millisecond
+	sqlNullLiteral     = "NULL"
 )
 
 var (
@@ -49,12 +51,12 @@ func ResolveSessionDBPath() (string, error) {
 		return testDB, nil
 	}
 	if override, ok, err := agent.LookupOverride("ZCODE_SESSION_DB_PATH"); err != nil {
-		return "", err
+		return "", fmt.Errorf("zcode: resolve ZCODE_SESSION_DB_PATH: %w", err)
 	} else if ok {
 		return override, nil
 	}
 	if override, ok, err := agent.LookupOverride("ZCODE_SESSION_DB"); err != nil {
-		return "", err
+		return "", fmt.Errorf("zcode: resolve ZCODE_SESSION_DB: %w", err)
 	} else if ok {
 		return override, nil
 	}
@@ -167,7 +169,6 @@ func querySessionJSONLFromSQLite(ctx context.Context, dbPath, sessionID string) 
 	qctx, cancel := context.WithTimeout(ctx, sqliteQueryTimeout)
 	defer cancel()
 
-	//nolint:gosec // dbPath comes from trusted home/override resolver; query uses validated + SQL-quoted sessionID.
 	cmd := exec.CommandContext(qctx, "sqlite3", "-readonly", "-cmd", ".timeout 5000", dbPath, query)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -218,7 +219,6 @@ SELECT 'part.' || name FROM pragma_table_info('part');`
 	qctx, cancel := context.WithTimeout(ctx, sqliteQueryTimeout)
 	defer cancel()
 
-	//nolint:gosec // dbPath is resolved from trusted home/override; query is static literal SQL.
 	cmd := exec.CommandContext(qctx, "sqlite3", "-readonly", "-cmd", ".timeout 5000", dbPath, pragmaSQL)
 	out, err := cmd.Output()
 	if err != nil {
@@ -243,21 +243,21 @@ SELECT 'part.' || name FROM pragma_table_info('part');`
 }
 
 func buildSessionExportSQL(quotedSessionID string, cols sqliteExportColumns) string {
-	workspaceExpr := "NULL"
+	workspaceExpr := sqlNullLiteral
 	if cols.sessionWorkspaceID {
 		workspaceExpr = "s.workspace_id"
 	}
-	pathExpr := "NULL"
+	pathExpr := sqlNullLiteral
 	if cols.sessionPath {
 		pathExpr = "s.path"
 	}
-	msgSeqExpr := "NULL"
+	msgSeqExpr := sqlNullLiteral
 	msgOrderExpr := "m.time_created, m.rowid"
 	if cols.messageSequence {
 		msgSeqExpr = "m.sequence"
 		msgOrderExpr = "m.sequence IS NULL, m.sequence, m.time_created, m.rowid"
 	}
-	partSeqExpr := "NULL"
+	partSeqExpr := sqlNullLiteral
 	partOrderExpr := "p.time_created, p.id"
 	switch {
 	case cols.partSequence:
@@ -325,14 +325,14 @@ func sqlQuoteLiteral(s string) string {
 
 func sqlNullableText(p *string) string {
 	if p == nil {
-		return "NULL"
+		return sqlNullLiteral
 	}
 	return sqlQuoteLiteral(*p)
 }
 
 func sqlNullableInt(p *int64) string {
 	if p == nil {
-		return "NULL"
+		return sqlNullLiteral
 	}
 	return strconv.FormatInt(*p, 10)
 }
@@ -340,7 +340,7 @@ func sqlNullableInt(p *int64) string {
 func sqlNullableRawJSON(raw json.RawMessage) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "NULL"
+		return sqlNullLiteral
 	}
 	return sqlQuoteLiteral(string(trimmed))
 }
@@ -382,8 +382,8 @@ func renameStagedFile(root *os.Root, staged, dest string) error {
 	for range renameRetries {
 		if err = root.Rename(staged, dest); err == nil {
 			if d, openErr := root.Open(path.Dir(dest)); openErr == nil {
-				_ = d.Sync()  //nolint:errcheck // best-effort directory fsync
-				_ = d.Close() //nolint:errcheck // read-only directory handle
+				_ = d.Sync() //nolint:errcheck // best-effort directory fsync
+				_ = d.Close()
 			}
 			return nil
 		}
@@ -431,7 +431,6 @@ func importSessionIntoSQLite(ctx context.Context, session *agent.AgentSession) e
 	qctx, cancel := context.WithTimeout(ctx, sqliteQueryTimeout)
 	defer cancel()
 
-	//nolint:gosec // dbPath comes from trusted home/override resolver; SQL is passed via stdin.
 	cmd := exec.CommandContext(qctx, "sqlite3", "-cmd", ".timeout 5000", dbPath)
 	cmd.Stdin = strings.NewReader(sqlScript)
 	var stderr bytes.Buffer
@@ -460,20 +459,16 @@ func sqliteSessionExists(ctx context.Context, dbPath, sessionID string) (bool, e
 	qctx, cancel := context.WithTimeout(ctx, sqliteQueryTimeout)
 	defer cancel()
 
-	//nolint:gosec // dbPath is trusted; sessionID is validated and SQL-quoted.
 	cmd := exec.CommandContext(qctx, "sqlite3", "-readonly", "-cmd", ".timeout 5000", dbPath, query)
 	out, err := cmd.Output()
 	if err != nil {
 		// If the table doesn't exist yet on an empty database, treat as absent.
-		return false, nil //nolint:nilerr // missing session table means session does not exist yet
+		return false, nil
 	}
 	return strings.TrimSpace(string(out)) == "1", nil
 }
 
-func buildSessionImportSQL(session *agent.AgentSession, lines []TranscriptLine) string {
-	var sb strings.Builder
-	sb.WriteString("PRAGMA foreign_keys = ON;\nBEGIN IMMEDIATE;\n")
-	sb.WriteString(`CREATE TABLE IF NOT EXISTS session (
+const zcodeImportSchemaDDL = `CREATE TABLE IF NOT EXISTS session (
   id text primary key,
   project_id text not null,
   workspace_id text,
@@ -519,136 +514,98 @@ CREATE TABLE IF NOT EXISTS part (
   data text not null,
   sequence integer
 );
-`)
+`
+
+func buildSessionImportSQL(session *agent.AgentSession, lines []TranscriptLine) string {
+	var sb strings.Builder
+	sb.WriteString("PRAGMA foreign_keys = ON;\nBEGIN IMMEDIATE;\n")
+	sb.WriteString(zcodeImportSchemaDDL)
 
 	nowMs := time.Now().UnixMilli()
-	wroteSession := false
-	for _, line := range lines {
-		if line.Type == recordTypeSession {
-			sid := line.ID
-			if sid == "" {
-				sid = session.SessionID
-			}
-			projID := line.ProjectID
-			if projID == "" {
-				projID = "proj_" + SanitizePathForZCode(session.RepoPath)
-			}
-			slug := line.Slug
-			if slug == "" {
-				slug = sid
-			}
-			dir := line.Directory
-			if dir == "" {
-				dir = session.RepoPath
-			}
-			title := line.Title
-			if title == "" {
-				title = "Restored Entire Session"
-			}
-			ver := line.Version
-			if ver == "" {
-				ver = "0.17.1"
-			}
-			created := line.TimeCreated
-			if created == 0 {
-				created = nowMs
-			}
-			updated := line.TimeUpdated
-			if updated == 0 {
-				updated = created
-			}
-			fmt.Fprintf(&sb,
-				"INSERT OR IGNORE INTO session (id, project_id, workspace_id, parent_id, slug, directory, path, title, version, revert, time_created, time_updated) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %d);\n",
-				sqlQuoteLiteral(sid),
-				sqlQuoteLiteral(projID),
-				sqlNullableText(line.WorkspaceID),
-				sqlNullableText(line.ParentID),
-				sqlQuoteLiteral(slug),
-				sqlQuoteLiteral(dir),
-				sqlNullableText(line.Path),
-				sqlQuoteLiteral(title),
-				sqlQuoteLiteral(ver),
-				sqlNullableRawJSON(line.Revert),
-				created,
-				updated,
-			)
-			wroteSession = true
-			break
-		}
-	}
-
-	if !wroteSession {
-		dir := session.RepoPath
-		if dir == "" {
-			dir = "."
-		}
-		fmt.Fprintf(&sb,
-			"INSERT OR IGNORE INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES (%s, %s, %s, %s, %s, %s, %d, %d);\n",
-			sqlQuoteLiteral(session.SessionID),
-			sqlQuoteLiteral("proj_"+SanitizePathForZCode(dir)),
-			sqlQuoteLiteral(session.SessionID),
-			sqlQuoteLiteral(dir),
-			sqlQuoteLiteral("Restored Entire Session"),
-			sqlQuoteLiteral("0.17.1"),
-			nowMs,
-			nowMs,
-		)
-	}
-
+	writeSessionInsertSQL(&sb, session, lines, nowMs)
 	for idx, line := range lines {
-		if line.Type != recordTypeMessage || line.ID == "" {
-			continue
-		}
-		created := line.TimeCreated
-		if created == 0 {
-			created = nowMs + int64(idx)
-		}
-		updated := line.TimeUpdated
-		if updated == 0 {
-			updated = created
-		}
-		dataJSON := strings.TrimSpace(string(line.Data))
-		if dataJSON == "" {
-			dataJSON = "{}"
-		}
-		fmt.Fprintf(&sb,
-			"INSERT OR REPLACE INTO message (id, session_id, time_created, time_updated, data, sequence) VALUES (%s, %s, %d, %d, %s, %s);\n",
-			sqlQuoteLiteral(line.ID),
-			sqlQuoteLiteral(session.SessionID),
-			created,
-			updated,
-			sqlQuoteLiteral(dataJSON),
-			sqlNullableInt(line.Sequence),
-		)
-		for pIdx, part := range line.Parts {
-			if part.ID == "" {
-				continue
-			}
-			pCreated := part.TimeCreated
-			if pCreated == 0 {
-				pCreated = created + int64(pIdx)
-			}
-			pUpdated := part.TimeUpdated
-			if pUpdated == 0 {
-				pUpdated = pCreated
-			}
-			partJSON := strings.TrimSpace(string(part.Data))
-			if partJSON == "" {
-				partJSON = "{}"
-			}
-			fmt.Fprintf(&sb,
-				"INSERT OR REPLACE INTO part (id, message_id, session_id, time_created, time_updated, data, sequence) VALUES (%s, %s, %s, %d, %d, %s, %s);\n",
-				sqlQuoteLiteral(part.ID),
-				sqlQuoteLiteral(line.ID),
-				sqlQuoteLiteral(session.SessionID),
-				pCreated,
-				pUpdated,
-				sqlQuoteLiteral(partJSON),
-				sqlNullableInt(part.Sequence),
-			)
+		if line.Type == recordTypeMessage && line.ID != "" {
+			writeMessageInsertSQL(&sb, session.SessionID, idx, line, nowMs)
 		}
 	}
-
 	sb.WriteString("COMMIT;\n")
 	return sb.String()
+}
+
+func writeSessionInsertSQL(sb *strings.Builder, session *agent.AgentSession, lines []TranscriptLine, nowMs int64) {
+	for _, line := range lines {
+		if line.Type != recordTypeSession {
+			continue
+		}
+		sid := cmp.Or(line.ID, session.SessionID)
+		projID := cmp.Or(line.ProjectID, "proj_"+SanitizePathForZCode(session.RepoPath))
+		slug := cmp.Or(line.Slug, sid)
+		dir := cmp.Or(line.Directory, session.RepoPath, ".")
+		title := cmp.Or(line.Title, "Restored Entire Session")
+		ver := cmp.Or(line.Version, "0.17.1")
+		created := cmp.Or(line.TimeCreated, nowMs)
+		updated := cmp.Or(line.TimeUpdated, created)
+		fmt.Fprintf(sb,
+			"INSERT OR IGNORE INTO session (id, project_id, workspace_id, parent_id, slug, directory, path, title, version, revert, time_created, time_updated) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %d);\n",
+			sqlQuoteLiteral(sid),
+			sqlQuoteLiteral(projID),
+			sqlNullableText(line.WorkspaceID),
+			sqlNullableText(line.ParentID),
+			sqlQuoteLiteral(slug),
+			sqlQuoteLiteral(dir),
+			sqlNullableText(line.Path),
+			sqlQuoteLiteral(title),
+			sqlQuoteLiteral(ver),
+			sqlNullableRawJSON(line.Revert),
+			created,
+			updated,
+		)
+		return
+	}
+
+	dir := cmp.Or(session.RepoPath, ".")
+	fmt.Fprintf(sb,
+		"INSERT OR IGNORE INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES (%s, %s, %s, %s, %s, %s, %d, %d);\n",
+		sqlQuoteLiteral(session.SessionID),
+		sqlQuoteLiteral("proj_"+SanitizePathForZCode(dir)),
+		sqlQuoteLiteral(session.SessionID),
+		sqlQuoteLiteral(dir),
+		sqlQuoteLiteral("Restored Entire Session"),
+		sqlQuoteLiteral("0.17.1"),
+		nowMs,
+		nowMs,
+	)
+}
+
+func writeMessageInsertSQL(sb *strings.Builder, sessionID string, idx int, line TranscriptLine, nowMs int64) {
+	created := cmp.Or(line.TimeCreated, nowMs+int64(idx))
+	updated := cmp.Or(line.TimeUpdated, created)
+	dataJSON := cmp.Or(strings.TrimSpace(string(line.Data)), "{}")
+	fmt.Fprintf(sb,
+		"INSERT OR REPLACE INTO message (id, session_id, time_created, time_updated, data, sequence) VALUES (%s, %s, %d, %d, %s, %s);\n",
+		sqlQuoteLiteral(line.ID),
+		sqlQuoteLiteral(sessionID),
+		created,
+		updated,
+		sqlQuoteLiteral(dataJSON),
+		sqlNullableInt(line.Sequence),
+	)
+	for pIdx, part := range line.Parts {
+		if part.ID == "" {
+			continue
+		}
+		pCreated := cmp.Or(part.TimeCreated, created+int64(pIdx))
+		pUpdated := cmp.Or(part.TimeUpdated, pCreated)
+		partJSON := cmp.Or(strings.TrimSpace(string(part.Data)), "{}")
+		fmt.Fprintf(sb,
+			"INSERT OR REPLACE INTO part (id, message_id, session_id, time_created, time_updated, data, sequence) VALUES (%s, %s, %s, %d, %d, %s, %s);\n",
+			sqlQuoteLiteral(part.ID),
+			sqlQuoteLiteral(line.ID),
+			sqlQuoteLiteral(sessionID),
+			pCreated,
+			pUpdated,
+			sqlQuoteLiteral(partJSON),
+			sqlNullableInt(part.Sequence),
+		)
+	}
 }

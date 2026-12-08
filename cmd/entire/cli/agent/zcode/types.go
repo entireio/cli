@@ -34,6 +34,8 @@ const (
 )
 
 // FileModificationTools lists tool names in ZCode that create, edit, or delete files.
+const ToolApplyPatchSnake = "apply_patch"
+
 var FileModificationTools = []string{
 	ToolWrite,
 	ToolEdit,
@@ -42,7 +44,7 @@ var FileModificationTools = []string{
 	ToolNotebookEdit,
 	"write",
 	"edit",
-	"apply_patch",
+	ToolApplyPatchSnake,
 	"multi_edit",
 	"notebook_edit",
 }
@@ -79,17 +81,20 @@ func (b baseHookInput) resolvedSessionID() string {
 
 type sessionStartInput struct {
 	baseHookInput
+
 	Model  string `json:"model"`
 	Source string `json:"source"`
 }
 
 type userPromptSubmitInput struct {
 	baseHookInput
+
 	Prompt string `json:"prompt"`
 }
 
 type toolUseInput struct {
 	baseHookInput
+
 	ToolCallID         string          `json:"toolCallId"`
 	LegacyToolUseID    string          `json:"tool_use_id"`
 	ToolName           string          `json:"toolName"`
@@ -130,6 +135,7 @@ func (t toolUseInput) resolvedToolResponse() json.RawMessage {
 
 type stopInput struct {
 	baseHookInput
+
 	StopHookActive       bool   `json:"stopHookActive"`
 	LegacyStopHookActive bool   `json:"stop_hook_active"`
 	ResponsePreview      string `json:"responsePreview"`

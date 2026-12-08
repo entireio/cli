@@ -357,127 +357,173 @@ func expectedCommandsForHost(windowsHost bool) []string {
 	return cmds
 }
 
-func mergeManagedHooks(rawEvents map[string]json.RawMessage, windowsHost, force bool) (added int, modified bool, err error) {
-	wantedByEvent := make(map[string][]managedHookSpec, len(managedHookSpecs))
+func wantedSpecsByEvent() map[string][]managedHookSpec {
+	wanted := make(map[string][]managedHookSpec, len(managedHookSpecs))
 	for _, spec := range managedHookSpecs {
-		wantedByEvent[spec.event] = append(wantedByEvent[spec.event], spec)
+		wanted[spec.event] = append(wanted[spec.event], spec)
 	}
+	return wanted
+}
 
-	// Remove stale Entire hooks from any event (including events we no longer manage).
+func mergeManagedHooks(rawEvents map[string]json.RawMessage, windowsHost, force bool) (added int, modified bool, err error) {
+	pruned, err := pruneStaleManagedHooks(rawEvents, wantedSpecsByEvent(), windowsHost, force)
+	if err != nil {
+		return 0, false, err
+	}
+	modified = pruned
+
+	for _, spec := range managedHookSpecs {
+		specAdded, specModified, err := ensureManagedHookSpec(rawEvents, spec, windowsHost)
+		if err != nil {
+			return 0, false, err
+		}
+		if specAdded {
+			added++
+		}
+		if specModified {
+			modified = true
+		}
+	}
+	return added, modified, nil
+}
+
+func pruneStaleManagedHooks(rawEvents map[string]json.RawMessage, wantedByEvent map[string][]managedHookSpec, windowsHost, force bool) (bool, error) {
+	modified := false
 	for eventName, rawList := range rawEvents {
 		var matchers []HookMatcher
 		if err := json.Unmarshal(rawList, &matchers); err != nil {
-			return 0, false, fmt.Errorf("failed to parse hooks.events.%s: %w", eventName, err)
+			return false, fmt.Errorf("failed to parse hooks.events.%s: %w", eventName, err)
 		}
-		specs := wantedByEvent[eventName]
-		var wantCmds []string
-		if !force {
-			for _, s := range specs {
-				wantCmds = append(wantCmds, wrapHookCommandForHost(s.verb, windowsHost))
-			}
+		prunedMatchers, eventChanged := pruneEventMatchers(matchers, wantedByEvent[eventName], windowsHost, force)
+		if !eventChanged {
+			continue
 		}
-		prunedMatchers := make([]HookMatcher, 0, len(matchers))
-		eventChanged := false
-		for _, m := range matchers {
-			kept, dropped := agent.DropStaleManagedHooks(m.Hooks, commandOfRawHook, wantCmds)
-			if dropped {
-				eventChanged = true
-			}
-			// If an Entire hook stands under a stale matcher, drop it so we don't fire twice.
-			filtered := make([]map[string]json.RawMessage, 0, len(kept))
-			for _, h := range kept {
-				cmd := commandOfRawHook(h)
-				if agent.IsManagedHookCommand(cmd) && !matcherAllowedForCommand(specs, m.Matcher, cmd, windowsHost) {
-					eventChanged = true
-					continue
-				}
-				filtered = append(filtered, h)
-			}
-			if len(filtered) > 0 {
-				m.Hooks = filtered
-				prunedMatchers = append(prunedMatchers, m)
-			} else if len(m.Hooks) > 0 {
-				eventChanged = true
-			}
+		modified = true
+		if err := storeOrDeleteEventMatchers(rawEvents, eventName, prunedMatchers); err != nil {
+			return false, err
 		}
-		if eventChanged {
-			modified = true
-			if len(prunedMatchers) == 0 {
-				delete(rawEvents, eventName)
-			} else {
-				b, marshalErr := jsonutil.MarshalWithNoHTMLEscape(prunedMatchers)
-				if marshalErr != nil {
-					return 0, false, fmt.Errorf("marshal hooks.events.%s: %w", eventName, marshalErr)
-				}
-				rawEvents[eventName] = b
-			}
+	}
+	return modified, nil
+}
+
+func pruneEventMatchers(matchers []HookMatcher, specs []managedHookSpec, windowsHost, force bool) ([]HookMatcher, bool) {
+	var wantCmds []string
+	if !force {
+		for _, s := range specs {
+			wantCmds = append(wantCmds, wrapHookCommandForHost(s.verb, windowsHost))
+		}
+	}
+	pruned := make([]HookMatcher, 0, len(matchers))
+	changed := false
+	for _, m := range matchers {
+		kept, dropped := agent.DropStaleManagedHooks(m.Hooks, commandOfRawHook, wantCmds)
+		if dropped {
+			changed = true
+		}
+		filtered, wrongMatcherDropped := dropMismatchedMatcherHooks(kept, specs, m.Matcher, windowsHost)
+		if wrongMatcherDropped {
+			changed = true
+		}
+		if len(filtered) > 0 {
+			m.Hooks = filtered
+			pruned = append(pruned, m)
+		} else if len(m.Hooks) > 0 {
+			changed = true
+		}
+	}
+	return pruned, changed
+}
+
+func dropMismatchedMatcherHooks(hooks []map[string]json.RawMessage, specs []managedHookSpec, matcher string, windowsHost bool) ([]map[string]json.RawMessage, bool) {
+	filtered := make([]map[string]json.RawMessage, 0, len(hooks))
+	dropped := false
+	for _, h := range hooks {
+		cmd := commandOfRawHook(h)
+		if agent.IsManagedHookCommand(cmd) && !matcherAllowedForCommand(specs, matcher, cmd, windowsHost) {
+			dropped = true
+			continue
+		}
+		filtered = append(filtered, h)
+	}
+	return filtered, dropped
+}
+
+func storeOrDeleteEventMatchers(rawEvents map[string]json.RawMessage, eventName string, matchers []HookMatcher) error {
+	if len(matchers) == 0 {
+		delete(rawEvents, eventName)
+		return nil
+	}
+	b, err := jsonutil.MarshalWithNoHTMLEscape(matchers)
+	if err != nil {
+		return fmt.Errorf("marshal hooks.events.%s: %w", eventName, err)
+	}
+	rawEvents[eventName] = b
+	return nil
+}
+
+func ensureManagedHookSpec(rawEvents map[string]json.RawMessage, spec managedHookSpec, windowsHost bool) (added, modified bool, err error) {
+	wantCmd := wrapHookCommandForHost(spec.verb, windowsHost)
+	var matchers []HookMatcher
+	if rawList, ok := rawEvents[spec.event]; ok {
+		if err := json.Unmarshal(rawList, &matchers); err != nil {
+			return false, false, fmt.Errorf("failed to parse hooks.events.%s: %w", spec.event, err)
 		}
 	}
 
-	// Ensure every wanted spec is present with its matcher and timeout.
-	for _, spec := range managedHookSpecs {
-		wantCmd := wrapHookCommandForHost(spec.verb, windowsHost)
-		var matchers []HookMatcher
-		if rawList, ok := rawEvents[spec.event]; ok {
-			if err := json.Unmarshal(rawList, &matchers); err != nil {
-				return 0, false, fmt.Errorf("failed to parse hooks.events.%s: %w", spec.event, err)
+	if found, patched := patchExistingManagedHook(matchers, spec, wantCmd); found {
+		if patched {
+			if err := storeOrDeleteEventMatchers(rawEvents, spec.event, matchers); err != nil {
+				return false, false, err
 			}
 		}
+		return false, patched, nil
+	}
 
-		found := false
-		for mIdx := range matchers {
-			if matchers[mIdx].Matcher != spec.matcher {
+	entryMap, err := marshalCommandEntry(HookCommandEntry{
+		Type:      hookTypeCommand,
+		Command:   wantCmd,
+		TimeoutMs: spec.timeoutMs,
+	})
+	if err != nil {
+		return false, false, err
+	}
+	matchers = appendHookToMatcher(matchers, spec.matcher, entryMap)
+	if err := storeOrDeleteEventMatchers(rawEvents, spec.event, matchers); err != nil {
+		return false, false, err
+	}
+	return true, false, nil
+}
+
+func patchExistingManagedHook(matchers []HookMatcher, spec managedHookSpec, wantCmd string) (found, patched bool) {
+	for mIdx := range matchers {
+		if matchers[mIdx].Matcher != spec.matcher {
+			continue
+		}
+		for hIdx := range matchers[mIdx].Hooks {
+			if commandOfRawHook(matchers[mIdx].Hooks[hIdx]) != wantCmd {
 				continue
 			}
-			for hIdx := range matchers[mIdx].Hooks {
-				if commandOfRawHook(matchers[mIdx].Hooks[hIdx]) == wantCmd {
-					found = true
-					if timeoutMsOfRawHook(matchers[mIdx].Hooks[hIdx]) == 0 && spec.timeoutMs > 0 {
-						matchers[mIdx].Hooks[hIdx]["timeoutMs"] = json.RawMessage(strconv.Itoa(spec.timeoutMs))
-						modified = true
-					}
-					break
-				}
+			if timeoutMsOfRawHook(matchers[mIdx].Hooks[hIdx]) == 0 && spec.timeoutMs > 0 {
+				matchers[mIdx].Hooks[hIdx]["timeoutMs"] = json.RawMessage(strconv.Itoa(spec.timeoutMs))
+				return true, true
 			}
-			if found {
-				break
-			}
+			return true, false
 		}
-
-		if !found {
-			entryMap, marshalErr := marshalCommandEntry(HookCommandEntry{
-				Type:      hookTypeCommand,
-				Command:   wantCmd,
-				TimeoutMs: spec.timeoutMs,
-			})
-			if marshalErr != nil {
-				return 0, false, marshalErr
-			}
-			appendedToExistingMatcher := false
-			for mIdx := range matchers {
-				if matchers[mIdx].Matcher == spec.matcher {
-					matchers[mIdx].Hooks = append(matchers[mIdx].Hooks, entryMap)
-					appendedToExistingMatcher = true
-					break
-				}
-			}
-			if !appendedToExistingMatcher {
-				matchers = append(matchers, HookMatcher{
-					Matcher: spec.matcher,
-					Hooks:   []map[string]json.RawMessage{entryMap},
-				})
-			}
-			added++
-		}
-
-		b, marshalErr := jsonutil.MarshalWithNoHTMLEscape(matchers)
-		if marshalErr != nil {
-			return 0, false, fmt.Errorf("marshal hooks.events.%s: %w", spec.event, marshalErr)
-		}
-		rawEvents[spec.event] = b
 	}
+	return false, false
+}
 
-	return added, modified, nil
+func appendHookToMatcher(matchers []HookMatcher, matcher string, entry map[string]json.RawMessage) []HookMatcher {
+	for mIdx := range matchers {
+		if matchers[mIdx].Matcher == matcher {
+			matchers[mIdx].Hooks = append(matchers[mIdx].Hooks, entry)
+			return matchers
+		}
+	}
+	return append(matchers, HookMatcher{
+		Matcher: matcher,
+		Hooks:   []map[string]json.RawMessage{entry},
+	})
 }
 
 func matcherAllowedForCommand(specs []managedHookSpec, matcher, cmd string, windowsHost bool) bool {
@@ -539,63 +585,66 @@ func stripAllManagedHooks(rawEvents map[string]json.RawMessage) (bool, error) {
 }
 
 func managedEventsAreCurrent(rawEvents map[string]json.RawMessage, windowsHost bool) bool {
-	wantedByEvent := make(map[string][]managedHookSpec, len(managedHookSpecs))
-	for _, spec := range managedHookSpecs {
-		wantedByEvent[spec.event] = append(wantedByEvent[spec.event], spec)
+	if !noUnexpectedManagedHooks(rawEvents, wantedSpecsByEvent(), windowsHost) {
+		return false
 	}
+	for _, spec := range managedHookSpecs {
+		if !eventHasCurrentSpec(rawEvents, spec, windowsHost) {
+			return false
+		}
+	}
+	return true
+}
 
+func noUnexpectedManagedHooks(rawEvents map[string]json.RawMessage, wantedByEvent map[string][]managedHookSpec, windowsHost bool) bool {
 	for eventName, rawList := range rawEvents {
 		var matchers []HookMatcher
 		if err := json.Unmarshal(rawList, &matchers); err != nil {
 			return false
 		}
-		specs := wantedByEvent[eventName]
-		for _, m := range matchers {
-			for _, h := range m.Hooks {
-				cmd := commandOfRawHook(h)
-				if !agent.IsManagedHookCommand(cmd) {
-					continue
-				}
-				if !matcherAllowedForCommand(specs, m.Matcher, cmd, windowsHost) {
-					return false
-				}
-				if timeoutMsOfRawHook(h) <= 0 {
-					return false
-				}
-			}
-		}
-	}
-
-	for _, spec := range managedHookSpecs {
-		rawList, ok := rawEvents[spec.event]
-		if !ok {
-			return false
-		}
-		var matchers []HookMatcher
-		if err := json.Unmarshal(rawList, &matchers); err != nil {
-			return false
-		}
-		wantCmd := wrapHookCommandForHost(spec.verb, windowsHost)
-		found := false
-		for _, m := range matchers {
-			if m.Matcher != spec.matcher {
-				continue
-			}
-			for _, h := range m.Hooks {
-				if commandOfRawHook(h) == wantCmd && timeoutMsOfRawHook(h) > 0 {
-					found = true
-					break
-				}
-			}
-			if found {
-				break
-			}
-		}
-		if !found {
+		if !matchersContainOnlyValidManagedHooks(matchers, wantedByEvent[eventName], windowsHost) {
 			return false
 		}
 	}
 	return true
+}
+
+func matchersContainOnlyValidManagedHooks(matchers []HookMatcher, specs []managedHookSpec, windowsHost bool) bool {
+	for _, m := range matchers {
+		for _, h := range m.Hooks {
+			cmd := commandOfRawHook(h)
+			if !agent.IsManagedHookCommand(cmd) {
+				continue
+			}
+			if !matcherAllowedForCommand(specs, m.Matcher, cmd, windowsHost) || timeoutMsOfRawHook(h) <= 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func eventHasCurrentSpec(rawEvents map[string]json.RawMessage, spec managedHookSpec, windowsHost bool) bool {
+	rawList, ok := rawEvents[spec.event]
+	if !ok {
+		return false
+	}
+	var matchers []HookMatcher
+	if err := json.Unmarshal(rawList, &matchers); err != nil {
+		return false
+	}
+	wantCmd := wrapHookCommandForHost(spec.verb, windowsHost)
+	for _, m := range matchers {
+		if m.Matcher != spec.matcher {
+			continue
+		}
+		for _, h := range m.Hooks {
+			if commandOfRawHook(h) == wantCmd && timeoutMsOfRawHook(h) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // WorkspaceTrustStatus decodes `zcode hooks trust status --workspace <path> --json`.
@@ -621,7 +670,6 @@ func InspectWorkspaceTrust(ctx context.Context, workspacePath string) (*Workspac
 	tctx, cancel := context.WithTimeout(ctx, workspaceTrustCmdTimeout)
 	defer cancel()
 
-	//nolint:gosec // zcodeBin is resolved from PATH and arguments are passed separately.
 	cmd := exec.CommandContext(tctx, zcodeBin, "hooks", "trust", "status", "--workspace", workspacePath, "--json")
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	var stdout, stderr bytes.Buffer
