@@ -563,13 +563,28 @@ func runExplain(ctx context.Context, w, errW io.Writer, sessionID, commitRef, ch
 // (e.g. "failed to save summary: checkpoint not found" from a backfill
 // against a backend missing the checkpoint) — those must surface verbatim,
 // not be masked by the commit fallback's "no checkpoint or commit found".
-type explainTargetNotFoundError struct{ target string }
+//
+// fetchErr is set when the miss came from a remote that could not be read:
+// the target may still be a commit, so the fallback runs, but if it is not,
+// the fetch failure is the answer rather than "not found".
+type explainTargetNotFoundError struct {
+	target   string
+	fetchErr error
+}
 
 func (e *explainTargetNotFoundError) Error() string {
+	if e.fetchErr != nil {
+		return e.fetchErr.Error()
+	}
 	return fmt.Sprintf("%s: %s", checkpoint.ErrCheckpointNotFound, e.target)
 }
 
-func (e *explainTargetNotFoundError) Unwrap() error { return checkpoint.ErrCheckpointNotFound }
+func (e *explainTargetNotFoundError) Unwrap() error {
+	if e.fetchErr != nil {
+		return e.fetchErr
+	}
+	return checkpoint.ErrCheckpointNotFound
+}
 
 // shouldFallBackToCommitResolution reports whether the checkpoint path's error
 // means "the target matched nothing", the only outcome that may fall through
@@ -628,6 +643,9 @@ func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPag
 		logging.Debug(ctx, "explain auto: git ref resolution failed",
 			slog.String("target", target),
 			slog.String("error", resolveErr.Error()))
+		if targetMiss := (*explainTargetNotFoundError)(nil); errors.As(checkpointErr, &targetMiss) && targetMiss.fetchErr != nil {
+			return targetMiss.fetchErr
+		}
 		return fmt.Errorf("no checkpoint or commit found matching %q", target)
 	}
 	commit, commitErr := lookup.repo.CommitObject(hash)
@@ -736,12 +754,12 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 	}()
 
 	// Match the prefix locally; on miss, fetch from remote and retry once.
-	matches, lookup := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, checkpointIDPrefix)
+	matches, lookup, fetchErr := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, checkpointIDPrefix)
 
 	var fullCheckpointID id.CheckpointID
 	switch len(matches) {
 	case 0:
-		return &explainTargetNotFoundError{target: checkpointIDPrefix}
+		return &explainTargetNotFoundError{target: checkpointIDPrefix, fetchErr: fetchErr}
 	case 1:
 		fullCheckpointID = matches[0]
 	default:

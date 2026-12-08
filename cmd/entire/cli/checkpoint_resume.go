@@ -94,7 +94,7 @@ func runCheckpointResume(ctx context.Context, cmd *cobra.Command, target, checkp
 	switch {
 	case checkpointFlag != "":
 		var matches []id.CheckpointID
-		matches, lookup = matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, checkpointFlag)
+		matches, lookup, _ = matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, checkpointFlag) //nolint:errcheck // resume reports a fetch failure as no match
 		return resumeMatchedCheckpoints(ctx, cmd, lookup, checkpointFlag, matches, force)
 	case commitFlag != "":
 		return resumeCommitTarget(ctx, cmd, lookup, commitFlag, force)
@@ -130,7 +130,7 @@ func resumeAutoTarget(ctx context.Context, cmd *cobra.Command, lookup *explainCh
 	}
 
 	if shapedLikeCheckpoint {
-		matches, fresh := matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, target)
+		matches, fresh, _ := matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, target) //nolint:errcheck // resume reports a fetch failure as no match
 		if fresh != lookup {
 			defer func() { _ = fresh.Close() }()
 			lookup = fresh

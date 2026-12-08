@@ -13,11 +13,14 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/redact"
+
+	"github.com/go-git/go-git/v6/plumbing"
 )
 
 // checkpointMatchesSessionFilter returns true when any session that
@@ -118,7 +121,7 @@ func resolveExplainCheckpointID(ctx context.Context, errW io.Writer, opts explai
 		return id.CheckpointID(""), nil, lookupErr
 	}
 
-	matches, resolvedLookup := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, prefix)
+	matches, resolvedLookup, fetchErr := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, prefix)
 	if resolvedLookup != lookup {
 		_ = lookup.Close()
 		lookup = resolvedLookup
@@ -151,6 +154,9 @@ func resolveExplainCheckpointID(ctx context.Context, errW io.Writer, opts explai
 				}
 				return id.CheckpointID(""), lookup, commitErr
 			}
+		}
+		if fetchErr != nil {
+			return id.CheckpointID(""), lookup, fetchErr
 		}
 		return id.CheckpointID(""), lookup, fmt.Errorf("%w: %s", checkpoint.ErrCheckpointNotFound, prefix)
 	default:
@@ -216,20 +222,20 @@ func resolveCheckpointFromCommitRef(ctx context.Context, errW io.Writer, commitR
 	// same remote-fetch retry the prefix path uses; otherwise downstream
 	// metadata reads would fail with an immediate "not found".
 	if !lookupHasCheckpoint(lookup, cpID) {
-		matches, fresh := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, cpID.String())
+		matches, fresh, fetchErr := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, cpID.String())
 		if fresh != lookup {
 			_ = lookup.Close()
 			lookup = fresh
 		}
 		if len(matches) != 1 {
-			// The commit resolved and its trailer parsed; the checkpoint is
-			// simply not obtainable here. Failing now with the linkage beats
-			// succeeding and letting a downstream read die with a bare
-			// "checkpoint not found" that misdirects the user toward the
-			// checkpoint ID when the problem is availability (offline,
-			// unfetchable remote, or genuinely gone).
+			// The commit resolved and its trailer parsed. Failing now with the
+			// linkage beats letting a downstream read die with a bare "checkpoint
+			// not found" that points the user at the checkpoint ID.
 			_ = lookup.Close()
-			return id.CheckpointID(""), nil, fmt.Errorf("commit %s references checkpoint %s, which is not available locally and could not be fetched from the remote", commitRef, cpID)
+			if fetchErr != nil {
+				return id.CheckpointID(""), nil, fmt.Errorf("commit %s: %w", commitRef, fetchErr)
+			}
+			return id.CheckpointID(""), nil, fmt.Errorf("commit %s references checkpoint %s: %w", commitRef, cpID, checkpoint.ErrCheckpointNotFound)
 		}
 	}
 	return cpID, lookup, nil
@@ -246,14 +252,27 @@ func lookupHasCheckpoint(lookup *explainCheckpointLookup, cpID id.CheckpointID) 
 	return false
 }
 
+// errCheckpointFetchFailed marks a checkpoint lookup that missed locally and
+// could not ask the remote: the checkpoint may exist there.
+var errCheckpointFetchFailed = errors.New("could not be fetched from the remote")
+
+func checkpointFetchFailed(prefix string, cause error) error {
+	return fmt.Errorf("checkpoint %s is not available locally and %w: %w", prefix, errCheckpointFetchFailed, cause)
+}
+
 // matchCheckpointPrefixWithRemoteFallback returns all committed checkpoints
 // whose ID starts with prefix. On a local miss, fetches metadata from the
 // remote (treeless origin → full origin chain) and retries once with a fresh
 // lookup. The returned lookup may differ from the input on retry.
-func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer, lookup *explainCheckpointLookup, prefix string) ([]id.CheckpointID, *explainCheckpointLookup) {
+//
+// A miss is returned without error only when the remote answered without the
+// checkpoint, or no fetch was possible (no remotes, or a short prefix under a
+// refs primary). When the remote could not be read, the error wraps
+// errCheckpointFetchFailed.
+func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer, lookup *explainCheckpointLookup, prefix string) ([]id.CheckpointID, *explainCheckpointLookup, error) {
 	matches := matchCheckpointPrefix(lookup, prefix)
 	if len(matches) > 0 {
-		return matches, lookup
+		return matches, lookup, nil
 	}
 
 	// git-refs primary: refs-native checkpoints have no single metadata branch to
@@ -267,63 +286,66 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 	// which the store's List populates, and the git-branch read store recovers a
 	// missing v1 branch from the checkpoint remote itself (MetadataBranchFetchFunc).
 	if cpCfg, _ := settings.LoadCheckpointsConfig(ctx); checkpoint.PrimaryIsRefs(cpCfg) { //nolint:errcheck // fail-soft: bad config surfaces via Open elsewhere
-		if cid, err := id.NewCheckpointID(prefix); err != nil {
+		cid, err := id.NewCheckpointID(prefix)
+		if err != nil {
 			logging.Debug(ctx, "explain: prefix is not a full checkpoint ID; refs-primary store cannot fetch by prefix, treating as no match",
 				slog.String("prefix", prefix))
-		} else {
-			// cid is already validated by NewCheckpointID above, so RefName can't
-			// error here; the guard is defensive — treat it as a local-only miss
-			// rather than fetch a malformed ref.
-			refName, refErr := checkpoint.RefName(cid)
-			if refErr != nil {
-				return nil, lookup
-			}
-			stop := startSpinner(errW, "Fetching checkpoint from remote")
-			fetchErr := FetchCheckpointRef(ctx, refName)
-			stop(false)
-			if fetchErr == nil {
-				fresh, freshErr := newExplainCheckpointLookup(ctx)
-				if freshErr == nil {
-					if m := matchCheckpointPrefix(fresh, prefix); len(m) > 0 {
-						return m, fresh
-					}
-					_ = fresh.Close()
-				} else {
-					// The collapse to "no match" below reads to the user as
-					// "doesn't exist"; record what actually failed (issue #1815).
-					logging.Debug(ctx, "explain: lookup rebuild after checkpoint ref fetch failed; treating as no match",
-						slog.String("prefix", prefix),
-						slog.String("error", freshErr.Error()))
-				}
-			} else {
-				logging.Debug(ctx, "explain: on-demand checkpoint ref fetch failed; treating as no match",
-					slog.String("ref", refName.String()),
-					slog.String("error", fetchErr.Error()))
-			}
+			return nil, lookup, nil //nolint:nilerr // a short prefix cannot be fetched per ref, so the miss stays local
 		}
-		return nil, lookup
+		// cid is already validated by NewCheckpointID above, so RefName can't
+		// error here; the guard is defensive — treat it as a local-only miss
+		// rather than fetch a malformed ref.
+		refName, refErr := checkpoint.RefName(cid)
+		if refErr != nil {
+			return nil, lookup, nil //nolint:nilerr // see above: a ref name that cannot be built is a local-only miss
+		}
+		stop := startSpinner(errW, "Fetching checkpoint from remote")
+		fetchErr := FetchCheckpointRef(ctx, refName)
+		stop(false)
+		switch {
+		case errors.Is(fetchErr, plumbing.ErrReferenceNotFound):
+			return nil, lookup, nil
+		case fetchErr != nil:
+			return nil, lookup, checkpointFetchFailed(prefix, fetchErr)
+		}
+		return rematchAfterFetch(ctx, lookup, prefix, nil)
 	}
 
 	stop := startSpinner(errW, "Fetching checkpoint metadata from remote")
-	_, v1Repo, v1Err := getMetadataTree(ctx)
-	if v1Repo != nil {
-		_ = v1Repo.Close()
+	read, v1Err := readMetadataTree(ctx)
+	if read.repo != nil {
+		_ = read.repo.Close()
 	}
 	stop(false)
 	if v1Err != nil {
-		logging.Debug(ctx, "explain: metadata branch fetch failed; treating as no match",
+		if read.fetchErr != nil {
+			return nil, lookup, checkpointFetchFailed(prefix, read.fetchErr)
+		}
+		logging.Debug(ctx, "explain: no metadata branch locally or on any remote; treating as no match",
 			slog.String("prefix", prefix),
 			slog.String("error", v1Err.Error()))
-		return nil, lookup
+		return nil, lookup, nil
 	}
-	fresh, freshErr := newExplainCheckpointLookup(ctx)
-	if freshErr != nil {
-		logging.Debug(ctx, "explain: lookup rebuild after metadata fetch failed; treating as no match",
-			slog.String("prefix", prefix),
-			slog.String("error", freshErr.Error()))
-		return nil, lookup
+	return rematchAfterFetch(ctx, lookup, prefix, read.fetchErr)
+}
+
+// rematchAfterFetch reloads the committed checkpoints after a fetch and matches
+// prefix again. fetchErr is a fetch that failed along the way: with it, a miss
+// is reported as a fetch failure rather than as an absent checkpoint. On
+// success the fresh lookup replaces lookup, which the caller still owns.
+func rematchAfterFetch(ctx context.Context, lookup *explainCheckpointLookup, prefix string, fetchErr error) ([]id.CheckpointID, *explainCheckpointLookup, error) {
+	fresh, err := newExplainCheckpointLookup(ctx)
+	if err != nil {
+		return nil, lookup, fmt.Errorf("reload checkpoints after fetching %s: %w", prefix, err)
 	}
-	return matchCheckpointPrefix(fresh, prefix), fresh
+	if m := matchCheckpointPrefix(fresh, prefix); len(m) > 0 {
+		return m, fresh, nil
+	}
+	_ = fresh.Close()
+	if fetchErr != nil {
+		return nil, lookup, checkpointFetchFailed(prefix, fetchErr)
+	}
+	return nil, lookup, nil
 }
 
 func matchCheckpointPrefix(lookup *explainCheckpointLookup, prefix string) []id.CheckpointID {
@@ -571,18 +593,93 @@ func runExplainCheckpointJSON(ctx context.Context, w, errW io.Writer, opts expla
 		if lookup != nil {
 			_ = lookup.Close()
 		}
-		return err
+		return writeExplainJSONError(w, errW, opts, err)
 	}
 	defer lookup.Close()
 
 	store := lookup.store
 	summary, err := checkpoint.ReadCheckpoint(ctx, store, cpID)
 	if err != nil {
-		return fmt.Errorf("failed to read checkpoint: %w", err)
+		if !errors.Is(err, checkpoint.ErrCheckpointNotFound) && !errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", errCheckpointMetadataUnreadable, err)
+		}
+		return writeExplainJSONError(w, errW, opts, fmt.Errorf("failed to read checkpoint: %w", err))
 	}
 	envelope, failedSessions := buildCheckpointJSONEnvelope(ctx, store, summary, cpID)
 
 	return writeCheckpointJSONEnvelope(w, errW, cpID, envelope, failedSessions)
+}
+
+// Codes in the `explain --json` error envelope. Callers branch on the code,
+// never on the message, which is for people and may change.
+const (
+	// The remote answered and does not have the checkpoint, or there is no
+	// remote to ask.
+	explainErrCheckpointNotFound = "checkpoint_not_found"
+	// The checkpoint is not local and the remote could not be read, or it is
+	// local but its files could not be fetched. It may exist.
+	explainErrFetchFailed = "fetch_failed"
+	// A fetch_failed whose git output shows ssh refused the key. Best effort:
+	// it reads ssh's own message, and HTTPS auth failures stay fetch_failed.
+	explainErrAuthDenied = "auth_denied"
+	// The checkpoint was found but its metadata could not be read.
+	explainErrMetadataInvalid = "metadata_invalid"
+	// Any other failure, such as an ambiguous prefix.
+	explainErrOther = "error"
+)
+
+var errCheckpointMetadataUnreadable = errors.New("checkpoint metadata could not be read")
+
+func explainJSONErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errCheckpointFetchFailed), errors.Is(err, checkpoint.ErrCheckpointDataUnavailable):
+		if remote.LooksLikeSSHAuthFailure(err.Error()) {
+			return explainErrAuthDenied
+		}
+		return explainErrFetchFailed
+	case errors.Is(err, checkpoint.ErrCheckpointNotFound):
+		return explainErrCheckpointNotFound
+	case errors.Is(err, errCheckpointMetadataUnreadable):
+		return explainErrMetadataInvalid
+	default:
+		return explainErrOther
+	}
+}
+
+type explainJSONErrorEnvelope struct {
+	Error explainJSONErrorBody `json:"error"`
+}
+
+type explainJSONErrorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// Target is the checkpoint ID, prefix, or commit the caller asked about.
+	Target string `json:"target"`
+}
+
+// writeExplainJSONError writes err as the JSON error envelope on w and its
+// message on errW, so scripts read the code from stdout while people still
+// see the error.
+func writeExplainJSONError(w, errW io.Writer, opts explainExportOptions, err error) error {
+	target := opts.commitRef
+	if target == "" {
+		target = opts.checkpointFlag
+	}
+	if target == "" {
+		target = opts.target
+	}
+	message := RenderUserFacingError(err).Error()
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	if encErr := enc.Encode(explainJSONErrorEnvelope{Error: explainJSONErrorBody{
+		Code:    explainJSONErrorCode(err),
+		Message: message,
+		Target:  target,
+	}}); encErr != nil {
+		return errors.Join(err, fmt.Errorf("failed to encode error json: %w", encErr))
+	}
+	fmt.Fprintln(errW, message)
+	return NewSilentError(err)
 }
 
 // writeCheckpointJSONEnvelope encodes the envelope to w and, when it is

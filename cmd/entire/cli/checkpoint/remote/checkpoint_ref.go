@@ -193,7 +193,7 @@ func FetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName) error {
 		case loadErr != nil:
 			logging.Warn(ctx, "checkpoint probe: settings unreadable; cannot rule out a configured checkpoint remote, probing anyway",
 				slog.String("error", loadErr.Error()))
-		case !s.HasCheckpointRemoteKey() && repoHasNoRemotes(ctx):
+		case !s.HasCheckpointRemoteKey() && RepoHasNoRemotes(ctx):
 			logging.Debug(ctx, "checkpoint probe: repository has no git remotes; classifying ref as absent",
 				slog.String("ref", ref.String()))
 			return fmt.Errorf("checkpoint ref %s: repository has no git remotes to fetch from: %w", ref, plumbing.ErrReferenceNotFound)
@@ -280,7 +280,7 @@ func fetchCheckpointRefFrom(
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 		defer cancel()
-		if probeCtx.Err() == nil && !s.HasCheckpointRemoteKey() && repoHasNoRemotes(probeCtx) {
+		if probeCtx.Err() == nil && !s.HasCheckpointRemoteKey() && RepoHasNoRemotes(probeCtx) {
 			logging.Debug(probeCtx, "checkpoint probe: repository has no git remotes; classifying ref as absent",
 				slog.String("ref", ref.String()))
 			return fmt.Errorf("checkpoint ref %s: repository has no git remotes to fetch from: %w", ref, plumbing.ErrReferenceNotFound)
@@ -377,6 +377,24 @@ func probeAndFetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName,
 	return nil
 }
 
+// ClassifyFailedRefFetch is called after a fetch of ref from target failed.
+// git fails the same way whether the remote lacks ref or could not be read,
+// so it asks the remote with ls-remote: when the remote answers without
+// listing ref, the returned error wraps plumbing.ErrReferenceNotFound;
+// otherwise fetchErr is returned unchanged.
+func ClassifyFailedRefFetch(ctx context.Context, target string, ref plumbing.ReferenceName, fetchErr error) error {
+	if ctx.Err() != nil {
+		return fetchErr
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, readFetchTimeout)
+	defer cancel()
+	out, err := LsRemoteInDir(probeCtx, "", target, ref.String())
+	if err != nil || len(bytes.TrimSpace(out)) > 0 {
+		return fetchErr
+	}
+	return fmt.Errorf("%s not found on %s: %w", ref, RedactURLOrPath(target), plumbing.ErrReferenceNotFound)
+}
+
 // localCheckpointRefName returns the name a fetched checkpoint ref is stored
 // under locally, by the same rule as the store's writes
 // (checkpoint.LocalRefNameIn). The remote keeps the canonical name. The
@@ -399,12 +417,12 @@ func localCheckpointRefName(ctx context.Context, ref plumbing.ReferenceName) plu
 	return local
 }
 
-// repoHasNoRemotes reports whether the repository at the current directory
+// RepoHasNoRemotes reports whether the repository at the current directory
 // definitively has no git remotes configured. Only a successful, empty
 // `git remote` listing counts as proof; any error (dead context, missing git
 // binary, not a repository) returns false so the caller falls through to the
 // probe instead of classifying absence off an undifferentiated failure.
-func repoHasNoRemotes(ctx context.Context) bool {
+func RepoHasNoRemotes(ctx context.Context) bool {
 	out, err := exec.CommandContext(ctx, "git", "remote").Output()
 	return err == nil && len(bytes.TrimSpace(out)) == 0
 }

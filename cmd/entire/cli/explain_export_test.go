@@ -216,13 +216,14 @@ func TestRunExplainExport_CommitWithoutTrailerSurfacesTrailerError(t *testing.T)
 		"a resolved commit must not be masked as an unknown checkpoint")
 }
 
-// TestRunExplainExport_TrailerCheckpointUnavailableFailsWithCause: when a
-// commit's Entire-Checkpoint trailer references a checkpoint that is neither
-// local nor fetchable, the export path must fail naming the commit, the
-// checkpoint, and availability as the cause — not succeed and let a
-// downstream read die with a bare "checkpoint not found" that misdirects the
-// user toward the checkpoint ID instead of connectivity.
-func TestRunExplainExport_TrailerCheckpointUnavailableFailsWithCause(t *testing.T) {
+// TestRunExplainExport_TrailerCheckpointMissingNamesCommit: when a commit's
+// Entire-Checkpoint trailer references a checkpoint that is neither local nor
+// on any remote (this repository has none), the export path must fail naming
+// the commit and the checkpoint, not succeed and let a downstream read die
+// with a bare "checkpoint not found" that points only at the checkpoint ID.
+// A remote that cannot be read is a fetch failure instead; the integration
+// suite covers that case.
+func TestRunExplainExport_TrailerCheckpointMissingNamesCommit(t *testing.T) {
 	repo := setupExportRepo(t)
 
 	cpID := id.MustCheckpointID("deadbeefcafe")
@@ -245,9 +246,7 @@ func TestRunExplainExport_TrailerCheckpointUnavailableFailsWithCause(t *testing.
 		sessionIndex: -1,
 	})
 
-	require.Error(t, err)
-	require.ErrorContains(t, err, "not available locally",
-		"the failure must name availability as the cause")
+	require.ErrorIs(t, err, checkpoint.ErrCheckpointNotFound)
 	require.ErrorContains(t, err, cpID.String())
 	require.ErrorContains(t, err, commitHash.String()[:7],
 		"the failure must name the commit the user typed")

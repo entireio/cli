@@ -631,7 +631,7 @@ func (r *attributionResolver) fetchCheckpointContext(cpID id.CheckpointID, file 
 	}
 	defer lookup.Close()
 
-	matches, fresh := matchCheckpointPrefixWithRemoteFallback(r.ctx, io.Discard, lookup, cpID.String())
+	matches, fresh, _ := matchCheckpointPrefixWithRemoteFallback(r.ctx, io.Discard, lookup, cpID.String()) //nolint:errcheck // attribution reports a fetch failure as no match
 	if fresh != lookup {
 		defer fresh.Close()
 	}

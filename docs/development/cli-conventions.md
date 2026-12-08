@@ -62,6 +62,18 @@ always runnable in every build.
   transcript; both read through `checkpoint.TaskReader`. The cell does not
   serve task records, so under `--repo` the `tasks` key is omitted (not
   reported empty) and `--task` fails with `ErrTaskRecordsUnsupported`.
+  When a local `explain --json <target>` fails, stdout carries
+  `{"error":{"code","message","target"}}`, stderr carries the message, and the
+  exit status is 1. Scripts branch on `code`: `checkpoint_not_found` (the
+  remote answered without it, or there is no remote to ask), `fetch_failed`
+  (the remote could not be read, or a local checkpoint's files could not be
+  fetched; the checkpoint may exist), `auth_denied` (a `fetch_failed` whose
+  git output shows ssh refused the key; HTTPS auth failures stay
+  `fetch_failed`), `metadata_invalid` (found, but its metadata could not be
+  read), or `error` (anything else, such as an ambiguous prefix). A failed
+  fetch is never reported as not found: on the v1 branch, a failed fetch is
+  followed by `ls-remote` to tell a missing branch from an unreadable remote,
+  as the per-checkpoint ref fetch already does (`remote.ClassifyFailedRefFetch`).
   `list --outgoing` lists what the next push sends, from local state only: the
   git-refs push queue, minus refs missing locally, which pre-push drops
   (`strategy.ListOutgoingCheckpoints`). It refuses the git-branch backend, whose
