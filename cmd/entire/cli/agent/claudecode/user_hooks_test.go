@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -408,5 +409,113 @@ func TestClaudeCodeImplementsLifecycleHookCapabilities(t *testing.T) {
 	}
 	if _, ok := agent.AsRequiredHooksReporter(ag); !ok {
 		t.Error("Claude Code must implement agent.RequiredHooksReporter")
+	}
+}
+
+// userEntireCommands lists every Entire hook command in the user settings.
+func userEntireCommands(t *testing.T, dir string) []string {
+	t.Helper()
+	var hooks map[string][]ClaudeHookMatcher
+	if err := json.Unmarshal(readUserClaudeSettings(t, dir)["hooks"], &hooks); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	for _, matchers := range hooks {
+		commands = append(commands, entireHookCommands(matchers)...)
+	}
+	slices.Sort(commands)
+	return commands
+}
+
+// Pinning a binary rewrites every bare user-level hook to run it, and
+// unpinning rewrites them back, each time replacing the set rather than adding
+// a second one; removal takes out either form. The path has spaces.
+func TestUserHooks_PinnedBinaryReplacesBareHooks(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	ctx := context.Background()
+	ag := &ClaudeCodeAgent{}
+
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	bare := userEntireCommands(t, userDir)
+	if len(bare) == 0 {
+		t.Fatal("no hooks installed")
+	}
+
+	binary := filepath.Join(t.TempDir(), "Application Support", "entire")
+	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
+		t.Fatal(err)
+	}
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksOutdated {
+		t.Errorf("bare hooks under a pin: state = %v, want outdated", state)
+	}
+	install, err := ag.EnsureUserHooks(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !install.Updated {
+		t.Error("switching to the pinned form is not reported as an update")
+	}
+	pinned := userEntireCommands(t, userDir)
+	if len(pinned) != len(bare) {
+		t.Fatalf("%d Entire hooks after pinning, want %d (no second set):\n%s", len(pinned), len(bare), strings.Join(pinned, "\n"))
+	}
+	for _, command := range pinned {
+		got, ok := agent.PinnedHookBinary(command)
+		if !ok || got != binary {
+			t.Errorf("hook does not run the pinned binary: %s", command)
+		}
+		if !isScopedUserHookCommand(command) {
+			t.Errorf("pinned hook lost its --scope: %s", command)
+		}
+	}
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksCurrent {
+		t.Errorf("state = %v, want current", state)
+	}
+
+	if err := agent.SetUserHookBinary(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := userEntireCommands(t, userDir); strings.Join(got, "\n") != strings.Join(bare, "\n") {
+		t.Errorf("unpinning did not restore the bare hooks:\n%s", strings.Join(got, "\n"))
+	}
+
+	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	removed, _, err := ag.RemoveUserHooks(ctx)
+	if err != nil || !removed {
+		t.Fatalf("RemoveUserHooks() = %v, %v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(userDir, ClaudeSettingsFileName)); !os.IsNotExist(err) {
+		t.Errorf("settings file Entire created still there after removing the pinned hooks (err = %v)", err)
+	}
+}
+
+// A binary a hook command cannot carry is refused with the file left alone.
+func TestUserHooks_UnpinnableBinaryIsRefused(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	ctx := context.Background()
+	if err := agent.SetUserHookBinary(ctx, filepath.Join(t.TempDir(), "o'brien", "entire")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&ClaudeCodeAgent{}).EnsureUserHooks(ctx, nil); err == nil || !strings.Contains(err.Error(), "single quote") {
+		t.Fatalf("EnsureUserHooks() error = %v, want the single-quote refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(userDir, ClaudeSettingsFileName)); !os.IsNotExist(err) {
+		t.Errorf("settings written for an unpinnable binary (err = %v)", err)
 	}
 }

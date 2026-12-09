@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -274,6 +275,85 @@ func (s userHookState) locked(ctx context.Context, path string, fn func(rec *use
 		return fmt.Errorf("record user-level hooks: %w", err)
 	}
 	return fnErr
+}
+
+// userHookBinaryFile is Entire's record, beside user-hooks.json, of the
+// `entire` executable its user-level hooks run: the absolute path `entire
+// enable --global` pinned. No file means hooks an earlier global enable wrote,
+// which run the first `entire` on PATH. Kept out of user-hooks.json, which
+// releases that predate it rewrite without fields they do not know.
+const userHookBinaryFile = "user-hooks-binary.json"
+
+type userHookBinaryRecord struct {
+	Path string `json:"path"`
+}
+
+// binary returns the pinned binary, or "" when none is recorded.
+func (s userHookState) binary() (string, error) {
+	root, err := s.root(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("open user config directory: %w", err)
+	}
+	data, err := osroot.ReadFileNoFollow(root, userHookBinaryFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", userHookBinaryFile, err)
+	}
+	var rec userHookBinaryRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return "", fmt.Errorf("parse %s: %w", userHookBinaryFile, err)
+	}
+	if !filepath.IsAbs(rec.Path) {
+		return "", fmt.Errorf("%s %w", userHookBinaryFile, errNoHookBinary)
+	}
+	return rec.Path, nil
+}
+
+// setBinary records binary as the pinned one under the user-level lock, or
+// with "" removes the record.
+func (s userHookState) setBinary(ctx context.Context, binary string) error {
+	root, err := s.root(true)
+	if err != nil {
+		return fmt.Errorf("open user config directory: %w", err)
+	}
+	release, err := flock.AcquireContextIn(ctx, root, userHookLockFile)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", userHookLockFile, err)
+	}
+	defer release()
+	if binary == "" {
+		if err := root.Remove(userHookBinaryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", userHookBinaryFile, err)
+		}
+		return nil
+	}
+	data, err := json.Marshal(userHookBinaryRecord{Path: binary})
+	if err == nil {
+		err = jsonutil.WriteFileAtomicIn(root, userHookBinaryFile, data, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("record %s: %w", userHookBinaryFile, err)
+	}
+	return nil
+}
+
+// UserHookBinary returns the `entire` executable Entire's user-level hooks
+// run: the absolute path `entire enable --global` pinned, or "" when none is
+// recorded (hooks from an earlier global enable, which run the first `entire`
+// on PATH, or no global enable at all).
+func UserHookBinary() (string, error) {
+	return userHookState{}.binary()
+}
+
+// SetUserHookBinary records the binary user-level hooks run, which every
+// later user-level install writes into the hooks; "" removes the record.
+func SetUserHookBinary(ctx context.Context, binary string) error {
+	return userHookState{}.setBinary(ctx, binary)
 }
 
 // removeDirsIfEmpty removes dirs, deepest first, each only while empty and

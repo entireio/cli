@@ -319,9 +319,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 			b.WriteString(strings.Join(agents.project, ", "))
 		}
 		if len(agents.userLevel) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
-			b.WriteString(strings.Join(agents.userLevel, ", "))
+			writeUserLevelHooksLine(ctx, &b, agents.userLevel, sty)
 		}
 		if len(agents.shadowed) > 0 {
 			b.WriteString("\n")
@@ -406,6 +404,24 @@ func nonDefaultSecretScanners(s *EntireSettings) []string {
 		parts = append(parts, "goredact")
 	}
 	return parts
+}
+
+// writeUserLevelHooksLine is status's line on the agents with user-level
+// hooks and the binary they run, with a warning when that binary is wrong.
+func writeUserLevelHooksLine(ctx context.Context, b *strings.Builder, agents []string, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
+	b.WriteString(strings.Join(agents, ", "))
+	binary := inspectHookBinary(ctx)
+	if binary.binary != "" {
+		b.WriteString(sty.render(sty.dim, " · run "))
+		b.WriteString(binary.binary)
+	}
+	if binary.problem != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! user-level hooks: "+binary.summary))
+		b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
+	}
 }
 
 func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
@@ -1294,6 +1310,14 @@ type statusJSON struct {
 	// UserHooksShadowed lists the agents among UserHooks whose project hooks
 	// in this repository take over from the user-level ones.
 	UserHooksShadowed []string `json:"user_hooks_shadowed,omitempty"`
+	// UserHooksBinary is the entire binary the user-level hooks run, when
+	// `entire enable --global` pinned one; hooks from an earlier global enable
+	// run the first entire on PATH and leave it empty.
+	UserHooksBinary string `json:"user_hooks_binary,omitempty"`
+	// UserHooksBinaryProblem says what is wrong with the binary user-level
+	// hooks run (missing, another version, not pinned); `entire doctor` says
+	// how to fix it.
+	UserHooksBinaryProblem string `json:"user_hooks_binary_problem,omitempty"`
 	// UncoveredAgents lists, sorted, by agent name (the --agent value), the
 	// agents detected in a repository on only through global enable that
 	// global enable does not record: no user-level hooks, and no project hooks
@@ -1546,6 +1570,11 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	}
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
+	if len(agents.userLevel) > 0 {
+		binary := inspectHookBinary(ctx)
+		result.UserHooksBinary = binary.binary
+		result.UserHooksBinaryProblem = binary.problem
+	}
 	if s.EnabledOnlyByGlobal() {
 		result.EnabledBy = enabledByGlobal
 	}

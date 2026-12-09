@@ -113,7 +113,7 @@ func reviewProfileSettings(profile json.RawMessage) ([]byte, error) {
 			return nil, fmt.Errorf("review profile settings hooks %s: must be a list of matcher objects", event)
 		}
 	}
-	installHookEntries(rawHooks, false, projectHookCommandPrefix)
+	installHookEntries(rawHooks, false, projectHookCommands)
 	hooks, err := jsonutil.MarshalWithNoHTMLEscape(rawHooks)
 	if err != nil {
 		return nil, fmt.Errorf("encode hooks: %w", err)

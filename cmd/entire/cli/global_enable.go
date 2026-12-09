@@ -48,6 +48,13 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	if err := userSettingsWritable(cmd); err != nil {
 		return err
 	}
+	// Before the disclosure too: a binary global enable cannot pin means
+	// nothing is being agreed to.
+	binary, err := selectGlobalHookBinary()
+	if err != nil {
+		cmd.SilenceUsage = true
+		return err
+	}
 	// Turning it on again adds nothing to agree to.
 	alreadyOn := settings.UserTierEnablesEverywhere(ctx)
 	if !alreadyOn {
@@ -55,6 +62,11 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		if err != nil || !confirmed {
 			return err
 		}
+	}
+	// The pin before the flag, so hooks installed under the flag, here or by
+	// any other command, run this binary.
+	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
+		return fmt.Errorf("record the entire binary user-level hooks run: %w", err)
 	}
 	path, err := usersettings.SetGlobalEnable(ctx, true)
 	if err != nil {
@@ -72,10 +84,11 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: telemetry choice not saved: %v\n", err)
 	}
 
-	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
+	fmt.Fprintf(w, "Agents' user-level hooks run %s; run `entire enable --global` from another entire to switch.\n", binary)
+
+	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
-	warnIfPathEntireRejectsScope(ctx, cmd.ErrOrStderr())
 	writeGlobalEnableCoverage(ctx, w)
 	return nil
 }
@@ -126,12 +139,27 @@ type userHookInstallResult struct {
 	err error
 }
 
-// installUserHooks installs every agent's user-level hooks while global
-// enable stays on, handing each result to onResult.
-func installUserHooks(ctx context.Context, onResult func(installer agent.UserHookInstaller, result userHookInstallResult)) {
+// installUserHooks installs every agent's user-level hooks while wanted
+// holds, handing each result to onResult.
+func installUserHooks(ctx context.Context, wanted func(context.Context) bool, onResult func(installer agent.UserHookInstaller, result userHookInstallResult)) {
 	for _, installer := range userHookInstallers() {
-		install, err := installer.EnsureUserHooks(ctx, settings.UserTierEnablesEverywhere)
+		install, err := installer.EnsureUserHooks(ctx, wanted)
 		onResult(installer, userHookInstallResult{UserHookInstall: install, err: err})
+	}
+}
+
+// userHooksStillWanted is the condition each user-level install re-checks
+// under its lock: global enable is still on and the hooks still pin binary
+// ("" for none), so neither `entire disable --global` nor an `entire enable
+// --global` from another binary is undone by a command that read the old
+// state just before.
+func userHooksStillWanted(binary string) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if !settings.UserTierEnablesEverywhere(ctx) {
+			return false
+		}
+		current, err := agent.UserHookBinary()
+		return err == nil && current == binary
 	}
 }
 
@@ -224,6 +252,9 @@ func runDisableGlobal(cmd *cobra.Command) error {
 		case removed:
 			fmt.Fprintf(w, "Removed Entire's hooks from %s's user-level config: %s\n", installer.Type(), hooksPath)
 		}
+	}
+	if err := agent.SetUserHookBinary(ctx, ""); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not forget the entire binary user-level hooks ran: %v\n", err)
 	}
 	if !wasOn {
 		return nil
@@ -386,12 +417,26 @@ func rejectFlagsWithGlobal(cmd *cobra.Command, allowed ...string) error {
 // with the flag on, it makes sure its hooks are in every in-use agent's
 // user-level config (Claude Code, Codex, Pi, OpenCode). Best effort: this
 // never fails a command.
+//
+// Only the binary the hooks run keeps them up to date: any other `entire`
+// (an older install, a dev build) leaves them alone rather than rewrite them
+// in its own format for a binary that may not understand it, or point them at
+// itself. Hooks from an earlier global enable pin nothing and are kept up to
+// date by every `entire`, as before; status and doctor say to pin them.
 func ensureGlobalEnableHooks(cmd *cobra.Command) {
 	ctx := cmd.Context()
 	if skipsGlobalEnableHooks(cmd) || !settings.UserTierEnablesEverywhere(ctx) {
 		return
 	}
-	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
+	binary, err := agent.UserHookBinary()
+	if err != nil {
+		logging.Debug(ctx, "global enable: cannot read the pinned entire binary", slog.String("error", err.Error()))
+		return
+	}
+	if binary != "" && !isRunningBinary(binary) {
+		return
+	}
+	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		switch {
 		case errors.Is(result.err, agent.ErrUserHooksNotInUse):
 		case result.err != nil:

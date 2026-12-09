@@ -1,0 +1,369 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
+)
+
+// User-level hooks run one pinned `entire` binary (see agent.UserHookBinary).
+// `entire enable --global` picks it here; status and doctor check it here.
+
+// entireBinaryName is the executable the hooks are named after.
+const entireBinaryName = "entire"
+
+// hookBinaryProbeTimeout bounds the `--version` probe of the pinned binary
+// when it is not the running one.
+const hookBinaryProbeTimeout = 3 * time.Second
+
+// selectGlobalHookBinary picks the binary `entire enable --global` pins; tests
+// replace it, since a test binary is a temporary build global enable refuses.
+var selectGlobalHookBinary = globalHookBinary
+
+// globalHookBinary picks the binary for this process: see selectHookBinary.
+func globalHookBinary() (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("cannot find the running entire binary: %w", err)
+	}
+	return selectHookBinary(self, entiresOnPath(), hookBinaryPlacesNow())
+}
+
+// selectHookBinary picks the binary user-level hooks pin for a process
+// running self. An `entire` on PATH that resolves to the same file wins, so
+// the hooks name the stable entry point the user installed
+// (~/.local/bin/entire, Homebrew's /opt/homebrew/bin/entire rather than the
+// versioned Caskroom or Cellar path behind it); otherwise self, as the OS
+// reports it. Either is refused when places says it is a temporary build or
+// inside a version manager's install directory (see hookBinaryRefusalError), or
+// when a hook command cannot carry it.
+func selectHookBinary(self string, onPath []string, places hookBinaryPlaces) (string, error) {
+	resolved, err := filepath.EvalSymlinks(self)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve the running entire binary %s: %w", self, err)
+	}
+	binary := filepath.Clean(self)
+	for _, candidate := range onPath {
+		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved {
+			binary = candidate
+			break
+		}
+	}
+	if err := places.refuse(binary); err != nil {
+		return "", err
+	}
+	if err := agent.ValidateHookBinary(binary, false); err != nil {
+		return "", fmt.Errorf("`entire enable --global` cannot pin this entire binary (`entire enable` in a single repository works from any install): %w", err)
+	}
+	return binary, nil
+}
+
+// entiresOnPath lists every executable `entire` in the absolute PATH entries,
+// in PATH order, as the shell would consider them.
+func entiresOnPath() []string {
+	name := entireBinaryName
+	if runtime.GOOS == windowsGOOS {
+		name += ".exe"
+	}
+	var found []string
+	for _, dir := range execx.PathScanDirs() {
+		// LookPath on a path with a separator checks just that file,
+		// including the executable bit.
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			found = append(found, path)
+		}
+	}
+	return found
+}
+
+// hookBinaryPlaces are the directories whose binaries user-level hooks must
+// not pin.
+type hookBinaryPlaces struct {
+	// temp holds temporary builds: the temp directory and Go's build cache.
+	temp []string
+	// managers are version managers' install directories. Their only stable
+	// entry point is a shim, which picks the binary per directory (a
+	// repository's own config can choose it), and the real path is versioned,
+	// so a pin would keep running the old version after an upgrade and break
+	// once it is pruned.
+	managers []versionManagerDir
+	// stores are like managers, but only the path pinned counts, not what it
+	// resolves to: a Nix profile's bin directory is a stable entry point into
+	// the store.
+	stores []versionManagerDir
+}
+
+// versionManagerDir is one version manager's install directory.
+type versionManagerDir struct {
+	// what names an install there, as the refusal says it.
+	what string
+	dir  string
+}
+
+// hookBinaryPlacesNow is currentHookBinaryPlaces; tests replace it, since
+// their binaries live in the temp directory.
+var hookBinaryPlacesNow = currentHookBinaryPlaces
+
+// currentHookBinaryPlaces fills hookBinaryPlaces from this environment.
+func currentHookBinaryPlaces() hookBinaryPlaces {
+	var places hookBinaryPlaces
+	places.temp = append(places.temp, os.TempDir())
+	for _, env := range []string{"GOTMPDIR", "GOCACHE"} {
+		if dir := os.Getenv(env); filepath.IsAbs(dir) {
+			places.temp = append(places.temp, dir)
+		}
+	}
+	if cache, err := os.UserCacheDir(); err == nil {
+		places.temp = append(places.temp, filepath.Join(cache, "go-build"))
+	}
+	if dir := miseDataDir(); dir != "" {
+		places.managers = append(places.managers, versionManagerDir{what: "a mise-managed install", dir: filepath.Join(dir, "installs")})
+	}
+	if dir := userDataDir("ASDF_DATA_DIR", ".asdf"); dir != "" {
+		places.managers = append(places.managers, versionManagerDir{what: "an asdf-managed install", dir: filepath.Join(dir, "installs")})
+	}
+	if runtime.GOOS != windowsGOOS {
+		places.stores = append(places.stores, versionManagerDir{what: "a Nix store path", dir: "/nix/store"})
+	}
+	return places
+}
+
+// miseDataDir is mise's data directory: $MISE_DATA_DIR, else
+// %LOCALAPPDATA%\mise on Windows, else $XDG_DATA_HOME/mise, else
+// ~/.local/share/mise.
+func miseDataDir() string {
+	if dir := os.Getenv("MISE_DATA_DIR"); filepath.IsAbs(dir) {
+		return dir
+	}
+	if runtime.GOOS == windowsGOOS {
+		if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
+			return filepath.Join(local, "mise")
+		}
+	}
+	if xdg := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, "mise")
+	}
+	return userDataDir("", filepath.Join(".local", "share", "mise"))
+}
+
+// userDataDir is $env when it is absolute, else homeRel under the home
+// directory, else "".
+func userDataDir(env, homeRel string) string {
+	if env != "" {
+		if dir := os.Getenv(env); filepath.IsAbs(dir) {
+			return dir
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, homeRel)
+}
+
+// hookBinaryRefusalError is why `entire enable --global` will not pin binary.
+type hookBinaryRefusalError struct {
+	binary string
+	// what names the version manager's install, or is "" for a temporary
+	// build.
+	what string
+}
+
+func (e *hookBinaryRefusalError) Error() string {
+	if e.what == "" {
+		return fmt.Sprintf("To use `entire enable --global`, run it from an installed entire, not a temporary build (%s). "+
+			"Global enable pins the entire binary its hooks run, and a temporary build is deleted. "+
+			"`entire enable` in a single repository works from any build.", e.binary)
+	}
+	return fmt.Sprintf("To use `entire enable --global`, install Entire with %s and run that binary's `entire enable --global`. "+
+		"Global enable pins the entire binary its hooks run, and %s (%s) changes path with every version. "+
+		"`entire enable` in a single repository works from any install.", installAdvice(), e.what, e.binary)
+}
+
+// installAdvice names the installs whose binary keeps its path across
+// upgrades.
+func installAdvice() string {
+	if runtime.GOOS == windowsGOOS {
+		return "the installer or Scoop"
+	}
+	return "the installer or Homebrew"
+}
+
+// refuse returns a *hookBinaryRefusalError when binary, or (for temporary builds and
+// version managers) the file it resolves to, lies in one of places.
+func (p hookBinaryPlaces) refuse(binary string) error {
+	forms := []string{binary}
+	if resolved, err := filepath.EvalSymlinks(binary); err == nil && resolved != binary {
+		forms = append(forms, resolved)
+	}
+	for _, form := range forms {
+		if isGoBuildPath(form) || withinAny(form, p.temp) {
+			return &hookBinaryRefusalError{binary: binary}
+		}
+		for _, m := range p.managers {
+			if within(form, m.dir) {
+				return &hookBinaryRefusalError{binary: binary, what: m.what}
+			}
+		}
+	}
+	for _, s := range p.stores {
+		if within(binary, s.dir) {
+			return &hookBinaryRefusalError{binary: binary, what: s.what}
+		}
+	}
+	return nil
+}
+
+// isGoBuildPath reports a path inside a `go run` or `go test` work directory
+// (go-build<N>), wherever GOTMPDIR put it.
+func isGoBuildPath(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if strings.HasPrefix(part, "go-build") {
+			return true
+		}
+	}
+	return false
+}
+
+func withinAny(path string, dirs []string) bool {
+	for _, dir := range dirs {
+		if within(path, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// within reports whether path is dir or below it, comparing dir both as given
+// and resolved (macOS's temp directory is under a symlinked /var).
+func within(path, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	dirs := []string{filepath.Clean(dir)}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dirs = append(dirs, resolved)
+	}
+	for _, d := range dirs {
+		rel, err := filepath.Rel(d, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRunningBinary reports whether path is the running binary. Unlike a guess,
+// an unresolvable side answers false.
+func isRunningBinary(path string) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	selfResolved, err := filepath.EvalSymlinks(self)
+	if err != nil {
+		return false
+	}
+	other, err := filepath.EvalSymlinks(path)
+	return err == nil && other == selfResolved
+}
+
+// hookBinaryReport is what status and doctor say about the binary user-level
+// hooks run.
+type hookBinaryReport struct {
+	// binary is the pinned binary, "" when none is recorded.
+	binary string
+	// problem says what is wrong, "" when nothing is; fix says what to do,
+	// and summary is the problem in a few words, for status.
+	problem, fix, summary string
+}
+
+// inspectHookBinary checks the binary user-level hooks run, given that some
+// are installed. Read-only, but it runs a pinned binary that is not this one
+// with --version.
+func inspectHookBinary(ctx context.Context) hookBinaryReport {
+	binary, err := agent.UserHookBinary()
+	report := hookBinaryReport{binary: binary}
+	switch {
+	case err != nil:
+		report.problem = fmt.Sprintf("Entire cannot tell which entire binary they run: %v", err)
+		report.fix = "Run `entire enable --global` again to record it."
+		report.summary = "binary unknown"
+	case binary == "":
+		report.problem = "they run the first entire on PATH, as an earlier `entire enable --global` wrote them, so an older entire there, or one a repository's environment puts first, runs instead."
+		report.fix = "Run `entire enable --global` again to pin the binary they run."
+		report.summary = "run the first entire on PATH"
+	default:
+		report.problem, report.fix, report.summary = pinnedHookBinaryProblem(ctx, binary, hookBinaryPlacesNow())
+	}
+	return report
+}
+
+// pinnedHookBinaryProblem checks a pinned binary: it must still be there,
+// outside a temporary or version-manager directory, and, when it is not this
+// binary, the same version.
+func pinnedHookBinaryProblem(ctx context.Context, binary string, places hookBinaryPlaces) (problem, fix, summary string) {
+	const rerun = "Run `entire enable --global` from the entire you want agents to use."
+	if info, err := os.Stat(binary); err != nil || info.IsDir() {
+		return fmt.Sprintf("they run %s, which is missing, so agents record nothing outside repositories with their own hooks.", binary),
+			rerun, "binary missing"
+	}
+	var refusal *hookBinaryRefusalError
+	if err := places.refuse(binary); errors.As(err, &refusal) {
+		if refusal.what == "" {
+			return fmt.Sprintf("they run %s, a temporary build that will be deleted.", binary), rerun, "temporary build"
+		}
+		return fmt.Sprintf("they run %s, %s, which changes path with every version.", binary, refusal.what),
+			fmt.Sprintf("Install Entire with %s and run that binary's `entire enable --global`.", installAdvice()),
+			"binary is " + refusal.what
+	}
+	if isRunningBinary(binary) {
+		return "", "", ""
+	}
+	version, err := probeHookBinaryVersion(ctx, binary)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("they run %s, which failed to report its version: %v", binary, err), rerun, "binary fails to run"
+	case version != versioninfo.Version:
+		return fmt.Sprintf("they run %s, version %s; this entire is version %s, and only the binary they run rewrites them.", binary, version, versioninfo.Version),
+			rerun, "binary is version " + version
+	}
+	return "", "", ""
+}
+
+// probeHookBinaryVersion is probeEntireVersion; tests replace it.
+var probeHookBinaryVersion = probeEntireVersion
+
+// probeEntireVersion runs `<bin> --version` and returns the version on its
+// first line ("Entire CLI <version>"). The flag, not the `version` command:
+// cobra answers it before any pre-run, so the probed binary never runs its
+// own user-level hook maintenance (an older one would rewrite the hooks).
+func probeEntireVersion(ctx context.Context, bin string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, hookBinaryProbeTimeout)
+	defer cancel()
+	cmd := execx.NonInteractive(ctx, bin, "--version")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		return "", err //nolint:wrapcheck // the caller names the binary
+	}
+	line, _, _ := strings.Cut(stdout.String(), "\n")
+	version, ok := strings.CutPrefix(strings.TrimSpace(line), "Entire CLI ")
+	if !ok || version == "" {
+		return "", errors.New("unexpected --version output")
+	}
+	return version, nil
+}

@@ -31,7 +31,7 @@ func (userExtensionSource) UserFile() (agent.GeneratedUserFile, error) {
 		Home:    home,
 		Path:    filepath.Join(home, "extensions", "entire", extensionFileName),
 		Marker:  agent.UserLevelMarker,
-		Content: renderExtensionFor(true),
+		Render:  userExtensionRenderFor,
 		Version: userVersionPattern,
 		// Pi discovers extensions by directory; an empty one left behind is
 		// a half-removed extension.

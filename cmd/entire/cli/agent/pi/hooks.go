@@ -126,15 +126,38 @@ var (
 		})
 	})
 	userExtensionRender = sync.OnceValue(func() string {
-		return agent.MarkUserLevel(agent.RenderUserLevel(baseExtension(), true, map[string]string{
-			userLevelImportsLine:   userLevelImports(),
-			userLevelStepAsideLine: userLevelStepAside(),
-		}), entireMarker)
+		return userExtensionFrom(baseExtension())
 	})
 )
 
+// userExtensionFrom is the user-level render of base, a template with its
+// entire command substituted.
+func userExtensionFrom(base string) string {
+	return agent.MarkUserLevel(agent.RenderUserLevel(base, true, map[string]string{
+		userLevelImportsLine:   userLevelImports(),
+		userLevelStepAsideLine: userLevelStepAside(),
+	}), entireMarker)
+}
+
 func baseExtension() string {
 	return strings.ReplaceAll(extensionTemplate, entireCmdPlaceholder, "entire")
+}
+
+// userExtensionRenderFor is the user-level extension with its hooks running
+// binary (see agent.UserHookBinary): the bare render when binary is "", else
+// one whose hook command starts the pinned file instead of the first `entire`
+// on PATH.
+func userExtensionRenderFor(binary string) (string, error) {
+	if binary == "" {
+		return userExtensionRender(), nil
+	}
+	if err := agent.ValidateHookBinary(binary, false); err != nil {
+		return "", fmt.Errorf("cannot pin the entire binary in Pi's extension: %w", err)
+	}
+	// The shell word has no quote character, and a doubled backslash is one
+	// backslash in the extension's single-quoted string.
+	word := strings.ReplaceAll(agent.HookBinaryShellWord(binary), `\`, `\\`)
+	return userExtensionFrom(strings.ReplaceAll(extensionTemplate, entireCmdPlaceholder, word)), nil
 }
 
 // InstallHooks writes the Entire pi extension to .pi/extensions/entire/index.ts.

@@ -29,7 +29,7 @@ func testMergedFile(dir string) MergedUserFile {
 		Path:      filepath.Join(dir, "settings.txt"),
 		Perm:      0o600,
 		HasEntire: func(data []byte) bool { return strings.Contains(string(data), testEntireLine) },
-		Merge: func(data []byte, _ bool) ([]byte, int, error) {
+		Merge: func(data []byte, _ bool, _ string) ([]byte, int, error) {
 			if strings.Contains(string(data), testEntireLine) {
 				return data, 0, nil
 			}
@@ -175,7 +175,10 @@ func TestMergedUserFile_TakesTheLockOnlyToWrite(t *testing.T) {
 	assert.Zero(t, result.Changed)
 }
 
-const testMarker = "ENTIRE-GENERATED"
+const (
+	testMarker           = "ENTIRE-GENERATED"
+	testGeneratedContent = "// " + testMarker + " version 2\nbody\n"
+)
 
 func testGeneratedFile(home string) GeneratedUserFile {
 	return GeneratedUserFile{
@@ -183,7 +186,7 @@ func testGeneratedFile(home string) GeneratedUserFile {
 		Home:    home,
 		Path:    filepath.Join(home, "ext", "entire.ts"),
 		Marker:  testMarker,
-		Content: "// " + testMarker + " version 2\nbody\n",
+		Render:  func(binary string) (string, error) { return testGeneratedContent + binary, nil },
 		Version: regexp.MustCompile(`version (\d+)`),
 	}
 }
@@ -219,7 +222,7 @@ func TestGeneratedUserFile_CRLFCopyIsCurrent(t *testing.T) {
 	t.Parallel()
 	file := testGeneratedFile(t.TempDir())
 	require.NoError(t, os.MkdirAll(filepath.Dir(file.Path), 0o750))
-	crlf := strings.ReplaceAll(file.Content, "\n", "\r\n")
+	crlf := strings.ReplaceAll(testGeneratedContent, "\n", "\r\n")
 	require.NoError(t, os.WriteFile(file.Path, []byte(crlf), 0o644))
 
 	assert.Equal(t, UserHooksCurrent, file.Inspect().State)
@@ -280,7 +283,7 @@ func testJSONMergedFile(dir string) MergedUserFile {
 		Path:      filepath.Join(dir, "settings.json"),
 		Perm:      0o600,
 		HasEntire: func(data []byte) bool { return string(data) == entire },
-		Merge: func(data []byte, _ bool) ([]byte, int, error) {
+		Merge: func(data []byte, _ bool, _ string) ([]byte, int, error) {
 			if string(data) == entire {
 				return data, 0, nil
 			}
@@ -413,4 +416,73 @@ func TestGeneratedUserFile_RemoveKeepsASymlinkTarget(t *testing.T) {
 // user config directory.
 func testState(dir string) userHookState {
 	return userHookState{open: func() (*os.Root, error) { return osroot.Shared(dir) }}
+}
+
+// The pinned binary is recorded beside user-hooks.json, under the shared lock,
+// and every user-level install renders with it; clearing it removes the record.
+func TestUserHookBinary_RecordedAndRendered(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	state := testState(filepath.Dir(home))
+	ctx := context.Background()
+	got, err := state.binary()
+	require.NoError(t, err)
+	assert.Empty(t, got, "no record: hooks run the first entire on PATH")
+
+	binary := filepath.Join(t.TempDir(), "entire")
+	require.NoError(t, state.setBinary(ctx, binary))
+	got, err = state.binary()
+	require.NoError(t, err)
+	assert.Equal(t, binary, got)
+
+	file := testGeneratedFile(home)
+	file.state = state
+	_, err = file.Ensure(ctx, nil)
+	require.NoError(t, err)
+	data, err := os.ReadFile(file.Path)
+	require.NoError(t, err)
+	assert.Equal(t, testGeneratedContent+binary, string(data))
+	assert.Equal(t, UserHooksCurrent, file.Inspect().State)
+
+	merged := testMergedFile(filepath.Join(home, "merged"))
+	merged.state = state
+	var seen string
+	merge := merged.Merge
+	merged.Merge = func(data []byte, exists bool, binary string) ([]byte, int, error) {
+		seen = binary
+		return merge(data, exists, binary)
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(merged.Path), 0o750))
+	_, err = merged.Ensure(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, binary, seen)
+
+	// Pinning another binary makes the copy written for the first outdated.
+	require.NoError(t, state.setBinary(ctx, filepath.Join(t.TempDir(), "other", "entire")))
+	assert.Equal(t, UserHooksOutdated, file.Inspect().State)
+
+	require.NoError(t, state.setBinary(ctx, ""))
+	got, err = state.binary()
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.NoFileExists(t, filepath.Join(filepath.Dir(home), userHookBinaryFile))
+}
+
+// A record Entire cannot read stops installs rather than let them write hooks
+// for the first entire on PATH, and reports the hooks as unavailable.
+func TestUserHookBinary_UnreadableRecordInstallsNothing(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(home), userHookBinaryFile), []byte(`{"path": "relative"}`), 0o600))
+	file := testGeneratedFile(home)
+	_, err := file.Ensure(context.Background(), nil)
+	require.ErrorContains(t, err, userHookBinaryFile)
+	assert.NoFileExists(t, file.Path)
+	report := file.Inspect()
+	assert.Equal(t, UserHooksAbsent, report.State, "nothing installed yet")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file.Path), 0o750))
+	require.NoError(t, os.WriteFile(file.Path, []byte(testGeneratedContent), 0o644))
+	report = file.Inspect()
+	assert.Equal(t, UserHooksUnavailable, report.State)
+	require.ErrorContains(t, report.Err, userHookBinaryFile)
 }

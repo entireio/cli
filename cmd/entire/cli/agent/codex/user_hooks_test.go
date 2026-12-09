@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -277,4 +278,75 @@ func TestInspectUserHooks_StaleApprovalIsAGap(t *testing.T) {
 	notes := ag.InspectUserHooks(ctx).Notes
 	require.Len(t, notes, 1)
 	assert.Contains(t, notes[0], "1 of these Codex hooks await approval")
+}
+
+// userEntireCommands lists every Entire hook command in the user hooks.json,
+// by event.
+func userEntireCommands(t *testing.T, home string) map[string][]string {
+	t.Helper()
+	document, err := decodeHooksDocument("", []byte(readUserHooksJSON(t, home)))
+	require.NoError(t, err)
+	out := map[string][]string{}
+	for _, h := range managedHooks {
+		var groups []MatcherGroup
+		require.NoError(t, parseHookType(document.rawHooks, h.event, &groups))
+		for _, g := range groups {
+			for _, hook := range g.Hooks {
+				if isEntireHook(hook.Command) {
+					out[h.event] = append(out[h.event], hook.Command)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Pinning a binary rewrites every bare user-level hook to run it, one per
+// event (no second set), keeps the version stamp, and removal takes the
+// pinned hooks out. The path has spaces.
+func TestUserHooks_PinnedBinaryReplacesBareHooks(t *testing.T) {
+	home := userCodexHome(t)
+	// The sh form, with a working sh on a Windows host.
+	withCodexHookEnvironmentFunc(t, runtime.GOOS, func(context.Context, string) bool { return true })
+	ctx := context.Background()
+	ag := &CodexAgent{}
+	_, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+
+	binary := filepath.Join(t.TempDir(), "Application Support", "entire")
+	require.NoError(t, agent.SetUserHookBinary(ctx, binary))
+	assert.Equal(t, agent.UserHooksOutdated, ag.InspectUserHooks(ctx).State)
+	install, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+	assert.True(t, install.Updated)
+	assert.Equal(t, len(managedHooks), install.Changed)
+
+	commands := userEntireCommands(t, home)
+	for _, h := range managedHooks {
+		require.Len(t, commands[h.event], 1, h.event)
+		got, ok := agent.PinnedHookBinary(commands[h.event][0])
+		assert.True(t, ok, commands[h.event][0])
+		assert.Equal(t, binary, got)
+	}
+	report := ag.InspectUserHooks(ctx)
+	assert.Equal(t, agent.UserHooksCurrent, report.State)
+	assert.Equal(t, userHooksVersion, report.Version, "the version stamp is read from a pinned command too")
+
+	removed, _, err := ag.RemoveUserHooks(ctx)
+	require.NoError(t, err)
+	assert.True(t, removed)
+	assert.NoFileExists(t, filepath.Join(home, HooksFileName))
+}
+
+// The Windows cmd.exe form runs the pinned binary by name, so it pins only
+// one named entire.exe, and says so rather than write a hook that runs
+// something else.
+func TestUserHooks_WindowsFormNeedsEntireExe(t *testing.T) {
+	home := userCodexHome(t)
+	withCodexHookEnvironmentFunc(t, "windows", func(context.Context, string) bool { return false })
+	ctx := context.Background()
+	require.NoError(t, agent.SetUserHookBinary(ctx, filepath.Join(t.TempDir(), "entire-dev")))
+	_, err := (&CodexAgent{}).EnsureUserHooks(ctx, nil)
+	require.ErrorContains(t, err, "entire.exe")
+	assert.NoFileExists(t, filepath.Join(home, HooksFileName))
 }
