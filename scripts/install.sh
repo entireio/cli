@@ -181,7 +181,8 @@ origin_label() {
 # unchecked value can address something outside the v<version>/ prefix
 # entirely and fail later as a generic download error.
 version_is_release_version() {
-    printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+    local pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+    [[ "$1" =~ $pattern ]]
 }
 
 version_valid_for_channel() {
@@ -191,14 +192,14 @@ version_valid_for_channel() {
         return 1
     fi
     if [[ "$channel" == "nightly" ]]; then
-        if ! printf '%s' "$version" | grep -qE -- '-nightly\.'; then
+        if [[ "$version" != *-nightly.* ]]; then
             return 1
         fi
         return 0
     fi
     # Stable carries no prerelease segment; a nightly here would downgrade or
     # cross-grade every stable install.
-    if printf '%s' "$version" | grep -qE -- '-'; then
+    if [[ "$version" == *-* ]]; then
         return 1
     fi
     return 0
