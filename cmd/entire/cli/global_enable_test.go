@@ -1105,6 +1105,13 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 			require.NoError(t, err, out)
 		},
 		"review profile write": writeReviewProfile,
+		// Plain disable here writes a user settings repos entry instead.
+		"disable --project": func(t *testing.T, repo string) {
+			t.Helper()
+			out, err := runRepoCmd(t, "disable", "--project")
+			require.NoError(t, err, out)
+			require.FileExists(t, filepath.Join(repo, ".entire", "settings.json"))
+		},
 	}
 	for name, write := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1112,6 +1119,7 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 			t.Cleanup(settings.ClearCheckpointBackendCache)
 			settings.ClearCheckpointBackendCache()
 			write(t, repo)
+			assert.Equal(t, "git-refs", settings.RecordedCheckpointBackend(context.Background(), repo))
 			assert.Equal(t, "git-refs", globalOnlyBackend(t, repo))
 		})
 	}
@@ -1135,14 +1143,21 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 // enable is on and it has no v1 branch in sight: its settings file already
 // exists, so no decision is recorded on a later write.
 func TestFirstSettingsWrite_OlderCLIRepoKeepsBranch(t *testing.T) {
-	repo := newGlobalOnlyRepo(t, true)
-	t.Cleanup(settings.ClearCheckpointBackendCache)
-	testutil.WriteFile(t, repo, ".entire/settings.json", `{"enabled": true}`)
-	testutil.GitAdd(t, repo, ".entire/settings.json")
-	testutil.GitCommit(t, repo, "older CLI setup")
-	settings.ClearCheckpointBackendCache()
-	out, err := runRepoCmd(t, "configure", "--local", "--summarize-timeout-seconds", "30")
-	require.NoError(t, err, out)
-	assert.Equal(t, "git-branch", globalOnlyBackend(t, repo))
-	assert.Empty(t, settings.RecordedCheckpointBackend(context.Background(), repo))
+	for name, args := range map[string][]string{
+		"configure": {"configure", "--local", "--summarize-timeout-seconds", "30"},
+		"disable":   {"disable", "--project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, true)
+			t.Cleanup(settings.ClearCheckpointBackendCache)
+			testutil.WriteFile(t, repo, ".entire/settings.json", `{"enabled": true}`)
+			testutil.GitAdd(t, repo, ".entire/settings.json")
+			testutil.GitCommit(t, repo, "older CLI setup")
+			settings.ClearCheckpointBackendCache()
+			out, err := runRepoCmd(t, args...)
+			require.NoError(t, err, out)
+			assert.Equal(t, "git-branch", globalOnlyBackend(t, repo))
+			assert.Empty(t, settings.RecordedCheckpointBackend(context.Background(), repo))
+		})
+	}
 }

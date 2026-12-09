@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -382,5 +383,58 @@ func TestGlobalEnable_StopFromUntrackedSessionWritesNothing(t *testing.T) {
 	if env.FileExists(".entire") {
 		t.Errorf("hooks from a session this repository does not track wrote .entire:\n%s",
 			gitOutput(t, env.RepoDir, "status", "--porcelain", "--untracked-files=all", "--ignored"))
+	}
+}
+
+// `entire configure` writing the first settings file in a repository on only
+// through global enable records the checkpoint backend decision first, so the
+// clone stays on git-refs: the next checkpoint lands as a per-checkpoint ref
+// and no v1 branch appears. A repository an older CLI set up (a committed
+// settings file with no checkpoints block) keeps the legacy v1 branch.
+func TestGlobalEnable_ConfigureKeepsCheckpointBackend(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		olderCLI    bool
+		wantGitRefs bool
+	}{
+		"global-only repo stays on git-refs": {wantGitRefs: true},
+		"older-CLI repo stays on git-branch": {olderCLI: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newNeverEnabledRepo(t)
+			extra, _ := userTierEnv(t, `{"global_enable": true}`)
+			env.ExtraEnv = slices.Concat(extra, agentFreeEnv())
+			if tc.olderCLI {
+				env.WriteFile(".entire/settings.json", `{"enabled": true}`)
+				env.GitAdd(".entire/settings.json")
+				env.GitCommit("older CLI setup")
+			}
+
+			env.RunCLI("configure", "--session-intent=false")
+			if !tc.olderCLI && !env.FileExists(".entire/settings.json") && !env.FileExists(".entire/settings.local.json") {
+				t.Fatal("configure wrote no settings file")
+			}
+			runClaudeTurn(t, env, "feature.go", "package feature\n")
+
+			cpID := env.GetCheckpointIDFromCommitMessage(env.GetHeadHash())
+			if cpID == "" {
+				t.Fatalf("commit not linked to a checkpoint:\n%s", env.GetCommitMessage(env.GetHeadHash()))
+			}
+			gotRef := refExists(t, env.RepoDir, checkpointRefName(cpID))
+			gotV1 := env.BranchExists(paths.MetadataBranchName)
+			if tc.wantGitRefs && (!gotRef || gotV1) {
+				t.Errorf("want checkpoint ref %s and no v1 branch; ref=%v v1=%v", checkpointRefName(cpID), gotRef, gotV1)
+			}
+			if !tc.wantGitRefs {
+				if !gotV1 || anyRefUnderPrefix(t, env.RepoDir, checkpointRefPrefix) {
+					t.Errorf("want v1 branch and no checkpoint refs; v1=%v", gotV1)
+				}
+				if !strings.Contains(gitOutput(t, env.RepoDir, "ls-tree", "-r", "--name-only", paths.MetadataBranchName), cpID[2:]) {
+					t.Errorf("checkpoint %s not on the v1 branch", cpID)
+				}
+			}
+		})
 	}
 }
