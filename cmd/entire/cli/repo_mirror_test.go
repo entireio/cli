@@ -1194,6 +1194,7 @@ func TestRepoMirrorList_FilterSort(t *testing.T) {
 		require.Contains(t, stdout, "acme/web")
 		require.NotContains(t, stdout, "acme/mkt", "candidate dropped by --mirrored")
 		require.NotContains(t, stdout, "alice/x")
+		require.Contains(t, stdout, "ACCESS", "--mirrored keeps the mirror list's columns; only `repo list` drops ACCESS")
 
 		serveRepoList(t, both(), clusters, false)
 		stdout, _ = runMirrorList(t, "--available")
@@ -1912,8 +1913,8 @@ func TestBuildRepoDir(t *testing.T) {
 			{Repo: "/gh/acme/web", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
-			{Repo: "/gh/acme/mkt", Private: visibilityOf("public"), Status: "available", Access: "admin"},
-			{Repo: "/gh/alice/x", Private: visibilityOf("private"), Status: "owner-only", Access: "read"},
+			{Repo: "/gh/acme/mkt", Private: visibilityOf("public"), Status: "available", Access: "admin", candidate: true},
+			{Repo: "/gh/alice/x", Private: visibilityOf("private"), Status: "owner-only", Access: "read", candidate: true},
 		}, rows)
 	})
 

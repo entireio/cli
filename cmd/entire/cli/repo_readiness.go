@@ -310,7 +310,7 @@ func reportRepoCreation(cmd *cobra.Command, result *coreapi.Repo, ref string, no
 	}
 	var outputErr error
 	if jsonRequested(cmd) {
-		wire, err := repoCreateOutput(result)
+		wire, err := repoCreateOutput(result, ref)
 		if err != nil {
 			outputErr = err
 		} else {
