@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -68,4 +69,30 @@ func TestOrgRuleExcludes_WarnsOnlyForARepository(t *testing.T) {
 func tempDir(t *testing.T) string {
 	t.Helper()
 	return t.TempDir()
+}
+
+// Git translates its messages; the remotes call pins them to English so a
+// localized machine outside a repository still stays quiet. Not parallel:
+// uses t.Setenv.
+func TestOrgRuleExcludes_NotARepositoryUnderALocale(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script git stub is Unix-only")
+	}
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+if [ "$LC_ALL" = "C" ] && [ -z "$LANGUAGE" ]; then
+  echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+else
+  echo "fatal: Kein Git-Repository (oder irgendein Elternverzeichnis): .git" >&2
+fi
+exit 128
+`), 0o755))
+	t.Setenv("PATH", bin)
+	ClearOriginKeyCache()
+	logs := captureDefaultLog(t)
+	overlay := &userOverlay{recordOrgsOK: true, recordOrgs: []string{"gh/acme"}}
+	assert.NotEmpty(t, overlay.orgRuleExcludes(t.Context(), t.TempDir()))
+	assert.NotContains(t, logs.String(), remotesWarning)
 }

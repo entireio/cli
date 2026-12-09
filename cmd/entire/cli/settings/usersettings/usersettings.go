@@ -356,7 +356,9 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 // repository it is. A URL that names no forge repository contributes nothing;
 // a git failure is returned.
 func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
-	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
+	// The hook path; see OriginKeys. Untranslated messages, appended last so
+	// they win: callers match git's "not a git repository" in stderr.
+	env := append(gitrepo.EnvWithoutRepoOverrides(), "LC_ALL=C", "LANGUAGE=")
 	urls, err := gitremote.RemoteURLsAllScopesInDir(ctx, worktreeRoot, env)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // gitremote names the command
