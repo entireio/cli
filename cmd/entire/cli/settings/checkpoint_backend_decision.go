@@ -87,11 +87,11 @@ func claimCheckpointBackend(ctx context.Context, useV1Branch bool) {
 }
 
 // ensureDecidedBeforeFirstSettingsFile records the checkpoint backend decision
-// before the first settings file is written in a repository on only through
-// global enable. Without it, a settings file with no checkpoints block would
+// before the first settings file is written in a repository the user settings
+// file turns on (global enable, or a repos entry or folder rule, claimed or
+// not). Without it, a settings file with no checkpoints block would
 // resolve to the legacy git-branch default and move the clone off git-refs.
-// Repositories that already have a settings file, or that the developer
-// claimed, are left alone: there a settings file without a checkpoints block
+// Repositories that already have a settings file are left alone: there a settings file without a checkpoints block
 // means an older CLI set the repository up on git-branch. A failed record is
 // logged and the write proceeds, as on the enable paths.
 func ensureDecidedBeforeFirstSettingsFile(ctx context.Context) {
@@ -106,7 +106,7 @@ func ensureDecidedBeforeFirstSettingsFile(ctx context.Context) {
 		return
 	}
 	s, err := Load(ctx)
-	if err != nil || !s.UnclaimedByDeveloper() {
+	if err != nil || !s.RepoRule().UserTierTurnsOn() {
 		return
 	}
 	EnsureCheckpointBackendDecided(ctx)

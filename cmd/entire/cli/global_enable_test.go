@@ -1215,6 +1215,22 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 		})
 	}
 
+	// An exact repos entry claims the repository, without global enable:
+	// the user settings file still sets it up, so the same holds.
+	t.Run("exact repos entry, no global enable", func(t *testing.T) {
+		repo := newGlobalOnlyRepo(t, false)
+		t.Cleanup(settings.ClearCheckpointBackendCache)
+		testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+		require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName),
+			[]byte(`{"repos": {"gh/acme/widgets": {"enabled": true}}}`), 0o600))
+		settings.ClearOriginKeyCache()
+		settings.ClearCheckpointBackendCache()
+		out, err := runRepoCmd(t, "configure", "--session-intent=false")
+		require.NoError(t, err, out)
+		assert.Equal(t, "git-refs", settings.RecordedCheckpointBackend(context.Background(), repo))
+		assert.Equal(t, "git-refs", globalOnlyBackend(t, repo))
+	})
+
 	t.Run("local v1 branch", func(t *testing.T) {
 		repo := newGlobalOnlyRepo(t, true)
 		t.Cleanup(settings.ClearCheckpointBackendCache)
