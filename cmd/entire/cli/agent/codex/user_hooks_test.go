@@ -25,7 +25,17 @@ func userCodexHome(t *testing.T) string {
 	home := filepath.Join(t.TempDir(), "codex-home")
 	require.NoError(t, os.MkdirAll(home, 0o750))
 	t.Setenv("CODEX_HOME", home)
-	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	config := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", config)
+	// Entire's user-level state opens a shared root on the config directory,
+	// which stays open and would block TempDir's removal on Windows. Cleanups
+	// run last-registered first, so this one runs before TempDir's.
+	t.Cleanup(func() {
+		osroot.Forget(config)
+		if resolved, err := filepath.EvalSymlinks(config); err == nil {
+			osroot.Forget(resolved)
+		}
+	})
 	return home
 }
 
