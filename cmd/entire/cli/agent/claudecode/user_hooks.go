@@ -97,6 +97,8 @@ func (c *ClaudeCodeAgent) RemoveUserHooks(ctx context.Context) (bool, string, er
 	return removed, file.Path, err //nolint:wrapcheck // names the file or its lock
 }
 
+const postToolUseEvent = "PostToolUse"
+
 // hookEventByVerb maps each `entire hooks claude-code` verb to the Claude Code
 // hook event Entire installs it under.
 var hookEventByVerb = map[string]string{
@@ -108,8 +110,9 @@ var hookEventByVerb = map[string]string{
 	HookNameSubagentStop:     "SubagentStop",
 	HookNameUserPromptSubmit: "UserPromptSubmit",
 	HookNamePreTask:          "PreToolUse",
-	HookNamePostTask:         "PostToolUse",
-	HookNamePostTodo:         "PostToolUse",
+	HookNamePostTask:         postToolUseEvent,
+	HookNamePostTodo:         postToolUseEvent,
+	HookNameSessionIntent:    postToolUseEvent,
 }
 
 // ProjectHooksSupersede implements agent.UserHookInstaller: the project

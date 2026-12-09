@@ -80,22 +80,22 @@ func (t *projectAgentTarget) environmentsPath() string { return t.base + "/envir
 // resolveProjectAgentTarget resolves --project, or the current repository's
 // project, to its processing cell. A test replaces it to point at a fake.
 var resolveProjectAgentTarget = func(cmd *cobra.Command) (*projectAgentTarget, error) {
-	ctx := cmd.Context()
 	t := &projectAgentTarget{}
 	if ref := projectAgentProjectFlag(cmd); ref != "" {
-		host, project, err := parseTrailProjectRef(ref)
+		host, project, err := parseTrailProjectFlag(cmd, ref)
 		if err != nil {
 			return nil, err
 		}
 		t.host, t.project = host, project
 	} else {
-		forge, owner, repo, err := resolveTrailRemote(ctx)
+		forge, owner, repo, err := resolveTrailRemote(cmd.Context())
 		if err != nil {
 			return nil, fmt.Errorf("%w (or pass --project gh/<owner> or et/<project>)", err)
 		}
 		t.host, t.project = forge, strings.ToLower(owner)
 		t.repoForge, t.repoOwner, t.repoName = forge, owner, repo
 	}
+	ctx := cmd.Context() // after the flag: a project ID pins the context
 	resolved, err := resolveProjectTrailCollectionFor(ctx, t.host, t.project, insecureHTTPRequested(cmd))
 	if err != nil {
 		return nil, renderDataAPIAuthError(ctx, cmd.ErrOrStderr(), "", err)
