@@ -2539,6 +2539,17 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 	return false
 }
 
+// IsBackgroundCheckpointUploadDisabled reports whether
+// strategy_options.background_checkpoint_upload is explicitly false, which keeps
+// the whole git-refs checkpoint upload inside the pre-push hook.
+func (s *EntireSettings) IsBackgroundCheckpointUploadDisabled() bool {
+	if s.StrategyOptions == nil {
+		return false
+	}
+	val, ok := s.StrategyOptions["background_checkpoint_upload"].(bool)
+	return ok && !val
+}
+
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
 // their session intent (session_intent). Off by default and when settings
 // cannot be loaded.
