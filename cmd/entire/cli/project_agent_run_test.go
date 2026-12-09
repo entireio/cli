@@ -96,15 +96,20 @@ func TestProjectAgentRunList_ShowsOnePageWithItsCursor(t *testing.T) {
 func TestProjectAgentRunList_FiltersByTrailAndChange(t *testing.T) {
 	// Serial: replaces the project agent target.
 	requests := stubProjectAgentRuns(t, func(w http.ResponseWriter, _ *http.Request) {
-		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"items": []any{agentRunTestJSON(agentRunTestID, "succeeded")}, "next_cursor": "c2"}))
+		run := agentRunTestJSON(agentRunTestID, "succeeded")
+		delete(run, "head_sha") // a server that does not send it yet
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"items": []any{run}, "next_cursor": "c2"}))
 	})
 	out, _, err := executeProjectAgent(t, "run", "list", "--change", agentRunTestChgID)
 	require.NoError(t, err)
+	require.Len(t, *requests, 1)
+	assert.Regexp(t, `feature/work\s+2026-11-03T10:00:00Z`, out, "HEAD is blank without head_sha")
 	assert.Equal(t, "change_id="+agentRunTestChgID+"&per_page=20", (*requests)[0].Query)
 	assert.Contains(t, out, "More runs: entire project agent run list --cursor c2 --change "+agentRunTestChgID+"\n")
 
 	out, _, err = executeProjectAgent(t, "run", "list", "--trail", agentRunTestTrailID, "--agent", agentRunTestAgentID)
 	require.NoError(t, err)
+	require.Len(t, *requests, 2)
 	assert.Equal(t, "agent_id="+agentRunTestAgentID+"&per_page=20&trail_id="+agentRunTestTrailID, (*requests)[1].Query)
 	assert.Contains(t, out, "More runs: entire project agent run list --cursor c2 --agent "+agentRunTestAgentID+" --trail "+agentRunTestTrailID+"\n")
 }

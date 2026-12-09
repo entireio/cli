@@ -26,7 +26,8 @@ var projectAgentRunStatuses = strings.Fields("queued running succeeded failed ti
 const projectAgentRunDefaultLimit = 20
 
 func newProjectAgentRunListCmd() *cobra.Command {
-	var agentID, trailID, changeID, status, cursor string
+	var f projectAgentRunFilters
+	var cursor string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   cmdList,
@@ -41,33 +42,9 @@ same filters and --limit, which a cursor needs repeated.
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
-			q := url.Values{}
-			if agentID = strings.TrimSpace(agentID); agentID != "" {
-				if !looksLikeULID(agentID) {
-					return fmt.Errorf("--agent must be an agent ID (see 'entire project agent list'), got %q", tuiutil.SanitizeTerminalLabel(agentID))
-				}
-				q.Set("agent_id", agentID)
-			}
-			for _, f := range []struct {
-				flag, param, noun string
-				id                *string
-			}{
-				{"--trail", "trail_id", "a trail", &trailID},
-				{"--change", "change_id", "a change", &changeID},
-			} {
-				if *f.id = strings.TrimSpace(*f.id); *f.id == "" {
-					continue
-				}
-				if !looksLikeULID(*f.id) {
-					return fmt.Errorf("%s must be the ID of %s (see 'entire trail show --json'), got %q", f.flag, f.noun, tuiutil.SanitizeTerminalLabel(*f.id))
-				}
-				q.Set(f.param, *f.id)
-			}
-			if status = strings.TrimSpace(status); status != "" {
-				if !slices.Contains(projectAgentRunStatuses, status) {
-					return fmt.Errorf("--status must be one of %s", strings.Join(projectAgentRunStatuses, ", "))
-				}
-				q.Set("status", status)
+			q, err := f.query()
+			if err != nil {
+				return err
 			}
 			if limit < 1 || limit > 100 {
 				return errors.New("--limit must be between 1 and 100")
@@ -75,7 +52,7 @@ same filters and --limit, which a cursor needs repeated.
 			// A cursor is bound to the filters of the listing it came from, which
 			// must be sent with it again; per_page is read on every page.
 			project, _ := cmd.Flags().GetString("project") //nolint:errcheck // an inherited flag of the agent group
-			next := projectAgentRunNextFlags(strings.TrimSpace(project), projectAgentRunFilters{agentID, trailID, changeID, status}, limit)
+			next := projectAgentRunNextFlags(strings.TrimSpace(project), f, limit)
 			if cursor = strings.TrimSpace(cursor); cursor != "" {
 				q.Set("cursor", cursor)
 			}
@@ -97,19 +74,48 @@ same filters and --limit, which a cursor needs repeated.
 			return printProjectAgentRuns(cmd.OutOrStdout(), t, page, next)
 		},
 	}
-	cmd.Flags().StringVar(&agentID, "agent", "", "Only this agent's runs (its ID from 'entire project agent list')")
-	cmd.Flags().StringVar(&trailID, "trail", "", "Only runs on this trail's changes (its ID)")
-	cmd.Flags().StringVar(&changeID, "change", "", "Only runs on this change, across all its heads (its ID)")
-	cmd.Flags().StringVar(&status, "status", "", "Only runs in this status: "+strings.Join(projectAgentRunStatuses, ", "))
+	cmd.Flags().StringVar(&f.agentID, "agent", "", "Only this agent's runs (its ID from 'entire project agent list')")
+	cmd.Flags().StringVar(&f.trailID, "trail", "", "Only runs on this trail's changes (its ID)")
+	cmd.Flags().StringVar(&f.changeID, "change", "", "Only runs on this change, across all its heads (its ID)")
+	cmd.Flags().StringVar(&f.status, "status", "", "Only runs in this status: "+strings.Join(projectAgentRunStatuses, ", "))
 	cmd.Flags().IntVar(&limit, "limit", projectAgentRunDefaultLimit, "Runs per page (1-100)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue a listing from its printed cursor")
 	addJSONFlag(cmd)
 	return cmd
 }
 
-// projectAgentRunFilters are run list's validated filters.
+// projectAgentRunFilters are run list's filter flags.
 type projectAgentRunFilters struct {
 	agentID, trailID, changeID, status string
+}
+
+// query trims and validates the filters in place and returns their
+// query parameters.
+func (f *projectAgentRunFilters) query() (url.Values, error) {
+	q := url.Values{}
+	for _, id := range []struct {
+		flag, param, hint string
+		value             *string
+	}{
+		{"--agent", "agent_id", "an agent ID (see 'entire project agent list')", &f.agentID},
+		{"--trail", "trail_id", "the ID of a trail (see 'entire trail show --json')", &f.trailID},
+		{"--change", "change_id", "the ID of a change (see 'entire trail show --json')", &f.changeID},
+	} {
+		if *id.value = strings.TrimSpace(*id.value); *id.value == "" {
+			continue
+		}
+		if !looksLikeULID(*id.value) {
+			return nil, fmt.Errorf("%s must be %s, got %q", id.flag, id.hint, tuiutil.SanitizeTerminalLabel(*id.value))
+		}
+		q.Set(id.param, *id.value)
+	}
+	if f.status = strings.TrimSpace(f.status); f.status != "" {
+		if !slices.Contains(projectAgentRunStatuses, f.status) {
+			return nil, fmt.Errorf("--status must be one of %s", strings.Join(projectAgentRunStatuses, ", "))
+		}
+		q.Set("status", f.status)
+	}
+	return q, nil
 }
 
 // projectAgentRunNextFlags are the flags a next-page command repeats: the
