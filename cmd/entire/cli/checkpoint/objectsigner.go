@@ -73,8 +73,10 @@ func loadObjectSignerFromConfigs(ctx context.Context, sysCfg, globalCfg *config.
 }
 
 // loadAgentKeygenSigner signs through ssh-keygen and the SSH agent when the
-// configured SSH key is of a type golang.org/x/crypto/ssh cannot parse, such
-// as OpenSSH 10.6's ssh-mldsa44-ed25519. The in-process signer has to parse
+// configured SSH key is of a type golang.org/x/crypto/ssh cannot parse: one
+// newer than the x/crypto release in use, or OpenSSH 10.6's
+// ssh-mldsa44-ed25519 in a build without ML-DSA (Go before 1.27 or FIPS 140-3
+// v1.0 mode). The in-process signer has to parse
 // user.signingKey to pick the agent key, so it refuses such keys even though
 // the agent could sign with them. Git signs through ssh-keygen, so this does
 // the same.
