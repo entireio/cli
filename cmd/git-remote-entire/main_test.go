@@ -20,6 +20,7 @@ import (
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/entireclient/userconfig"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
+	"github.com/entireio/cli/internal/remotehelper/githelper"
 	"github.com/entireio/cli/internal/remotehelper/transport"
 )
 
@@ -769,6 +770,7 @@ func TestUserMessage(t *testing.T) {
 		err  error
 		want string
 	}{
+		{"send-pack refusal prints nothing", fmt.Errorf("%w: exit status 128", githelper.ErrSendPackFailed), ""},
 		{"404", wrapV2(status(http.StatusNotFound, "")), "repository gh/o/r not found on c.example"},
 		{"404 keeps server reason", wrapV2(status(http.StatusNotFound, "repository is being migrated")), "repository gh/o/r not found on c.example (repository is being migrated)"},
 		{"403", wrapV2(status(http.StatusForbidden, "")), "you do not have access to gh/o/r on c.example"},
