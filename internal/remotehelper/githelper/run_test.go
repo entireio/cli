@@ -55,9 +55,9 @@ func TestRun_Capabilities(t *testing.T) {
 		protocolVersion int
 		want            string
 	}{
-		{"v0_advertises_connect", 0, "connect\noption\n\n"},
-		{"v1_advertises_connect", 1, "connect\noption\n\n"},
-		{"v2_advertises_stateless_connect", 2, "stateless-connect\npush\noption\n\n"},
+		{"v0_advertises_connect", 0, "connect\noption\nobject-format\n\n"},
+		{"v1_advertises_connect", 1, "connect\noption\nobject-format\n\n"},
+		{"v2_advertises_stateless_connect", 2, "stateless-connect\npush\noption\nobject-format\n\n"},
 	}
 
 	for _, tt := range tests {

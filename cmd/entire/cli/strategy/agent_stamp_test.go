@@ -68,7 +68,7 @@ func TestAgentStampedFor(t *testing.T) {
 
 // A session whose transcript cannot be produced (here: the recorded path does
 // not exist) and that recorded no files is written when the agent-commit fast
-// path stamped the trailer for it, with the committed files; the commit
+// path stamped the trailer for it; the commit
 // already names its checkpoint.
 func TestCondenseSession_AgentStampedSessionWithoutTranscript(t *testing.T) {
 	dir := setupGitRepo(t)
@@ -95,7 +95,9 @@ func TestCondenseSession_AgentStampedSessionWithoutTranscript(t *testing.T) {
 		result, err := s.CondenseSession(ctx, repo, cpID, newState("stamped"), committed)
 		require.NoError(t, err)
 		assert.False(t, result.Skipped)
-		assert.Equal(t, []string{"test.txt"}, result.FilesTouched)
+		// Whole-commit credit comes only from PostCommit's rule
+		// (condenseOpts.agentCommitFiles), not from the stamp alone.
+		assert.Empty(t, result.FilesTouched)
 	})
 	t.Run("stamped, only Entire metadata committed", func(t *testing.T) {
 		// Nothing is left to store after filtering, but the trailer is already
@@ -116,16 +118,6 @@ func TestCondenseSession_AgentStampedSessionWithoutTranscript(t *testing.T) {
 		_, err := s.CondenseSession(context.Background(), repo, cpID, newState("unstamped"), committed)
 		require.ErrorContains(t, err, "live transcript is empty or unreadable")
 	})
-}
-
-func TestFilterFilesTouched_AppliesFallbackForAgentStampedSession(t *testing.T) {
-	t.Parallel()
-	sessionData := &ExtractedSessionData{}
-	state := &SessionState{SessionID: "stamped"}
-
-	filterFilesTouched(sessionData, map[string]struct{}{"app/foo.go": {}}, state, true)
-
-	assert.Equal(t, []string{"app/foo.go"}, sessionData.FilesTouched)
 }
 
 // A stamped checkpoint written without a transcript stored none of it, so the

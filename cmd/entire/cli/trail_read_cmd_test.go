@@ -156,6 +156,11 @@ func TestTrailStack_RendersTheStackOrItsAbsence(t *testing.T) {
 	_, out, err = readTrailChange(t, "stack", json.RawMessage(`{"stack":null}`))
 	require.NoError(t, err)
 	assert.Contains(t, out, "is not in a stack")
+
+	// A lookup the server could not make is a failure, not a trail in no stack.
+	_, out, err = readTrailChange(t, "stack", json.RawMessage(`{"stack":null,"unavailable":true}`))
+	require.ErrorContains(t, err, "could not be read; try again shortly")
+	assert.NotContains(t, out, "is not in a stack")
 }
 
 func TestTrailStack_NativeMembersDoNotInventPullRequests(t *testing.T) {

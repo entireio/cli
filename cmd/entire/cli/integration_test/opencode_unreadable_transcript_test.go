@@ -8,6 +8,8 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/cmd/entire/cli/trailers"
 )
 
 // An OpenCode whose transcript can never be exported (for example, the
@@ -30,8 +32,32 @@ func TestOpenCodeUnreadableTranscript_CommitsKeepTheirCheckpoints(t *testing.T) 
 			t.Fatal(err)
 		}
 		env.WriteFile("script.sh", "#!/bin/sh\necho hello\n")
-		env.GitCommitWithHooksAsAgent("Add script", "script.sh")
-		assertTrailerCheckpointWritten(t, env)
+		env.GitAdd("script.sh")
+		gitCommitWithHooksAsAgentCLI(t, env, "Add script", "message")
+		assertTrailerCheckpointWritten(t, env, "script.sh", true)
+	})
+
+	t.Run("soft-reset squash gets no whole-commit credit", func(t *testing.T) {
+		t.Parallel()
+		env := NewFeatureBranchEnv(t)
+		env.InitEntireWithAgent(agent.AgentNameOpenCode)
+		session := env.NewOpenCodeSession()
+		if err := env.SimulateOpenCodeSessionStart(session.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.SimulateOpenCodeTurnStart(session.ID, "", "Squash the last commit"); err != nil {
+			t.Fatal(err)
+		}
+		env.WriteFile("script.sh", "#!/bin/sh\necho hello\n")
+		env.GitAdd("script.sh")
+		gitCommitWithHooksAsAgentCLI(t, env, "Add script", "message")
+		testutil.RunGit(t, env.RepoDir, "reset", "-q", "--soft", "HEAD~1")
+		env.WriteFile("other.sh", "#!/bin/sh\necho other\n")
+		env.GitAdd("other.sh")
+		gitCommitWithHooksAsAgentCLI(t, env, "Squashed", "message")
+		// The squash carries the dropped commit's work, so the stamped
+		// session's checkpoint is written without crediting its files.
+		assertTrailerCheckpointWritten(t, env, "script.sh", false)
 	})
 
 	t.Run("commit after a failed turn end", func(t *testing.T) {
@@ -49,24 +75,32 @@ func TestOpenCodeUnreadableTranscript_CommitsKeepTheirCheckpoints(t *testing.T) 
 		// The turn end cannot export the transcript; its error is the bug's
 		// precondition, not the assertion.
 		_ = env.SimulateOpenCodeTurnEnd(session.ID, "") //nolint:errcheck // expected to fail
-		env.GitCommitWithHooksAsAgent("Add script", "script.sh")
-		assertTrailerCheckpointWritten(t, env)
+		env.GitAdd("script.sh")
+		gitCommitWithHooksAsAgentCLI(t, env, "Add script", "message")
+		assertTrailerCheckpointWritten(t, env, "script.sh", true)
 	})
 }
 
-func assertTrailerCheckpointWritten(t *testing.T, env *TestEnv) {
+// assertTrailerCheckpointWritten checks HEAD's trailer names a written
+// checkpoint whose session metadata does (credited) or does not list file.
+func assertTrailerCheckpointWritten(t *testing.T, env *TestEnv, file string, credited bool) {
 	t.Helper()
-	checkpointID := env.GetCheckpointIDFromCommitMessage(env.GetHeadHash())
-	if checkpointID == "" {
+	// The fast path appends its stamp after any inherited trailers.
+	ids := trailers.ParseAllCheckpoints(env.GetCommitMessage(env.GetHeadHash()))
+	if len(ids) == 0 {
 		// The agent's own commit always takes the fast path, which stamps it;
 		// a missing trailer means the wiring under test never ran.
 		t.Fatal("agent commit was not stamped with an Entire-Checkpoint trailer")
 	}
+	checkpointID := ids[len(ids)-1].String()
 	if _, ok := checkpointBlob(env, checkpointID, paths.MetadataFileName); !ok {
 		t.Fatalf("commit trailer names checkpoint %s, which was never written", checkpointID)
 	}
 	metadata, ok := checkpointBlob(env, checkpointID, "0/"+paths.MetadataFileName)
-	if !ok || !strings.Contains(metadata, "script.sh") {
-		t.Fatalf("checkpoint %s does not record the committed file: %s", checkpointID, metadata)
+	if !ok {
+		t.Fatalf("checkpoint %s has no session metadata", checkpointID)
+	}
+	if strings.Contains(metadata, file) != credited {
+		t.Fatalf("checkpoint %s: %s credited = %v, want %v: %s", checkpointID, file, !credited, credited, metadata)
 	}
 }

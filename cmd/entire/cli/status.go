@@ -38,19 +38,25 @@ type headLinkage struct {
 func newStatusCmd() *cobra.Command {
 	var detailed bool
 	var jsonFlag bool
+	var global bool
 
 	cmd := &cobra.Command{
 		Use:   cmdStatus,
 		Short: "Show Entire status",
 		Long:  "Show whether Entire is currently enabled or disabled",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if global {
+				return runStatusGlobal(cmd.Context(), cmd.OutOrStdout(), jsonFlag)
+			}
 			return runStatus(cmd.Context(), cmd.OutOrStdout(), detailed, jsonFlag)
 		},
 	}
 
 	cmd.Flags().BoolVar(&detailed, "detailed", false, "Show detailed status for each settings file")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&global, flagGlobal, false, "Show global enable: the agents it records, which repositories it records, and what you turned off (from your user settings)")
 	cmd.MarkFlagsMutuallyExclusive("detailed", "json")
+	cmd.MarkFlagsMutuallyExclusive("detailed", flagGlobal)
 
 	return cmd
 }
@@ -64,6 +70,10 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	if _, repoErr := paths.WorktreeRoot(ctx); repoErr != nil {
 		fmt.Fprintln(w, "✕ not a git repository")
 		return nil //nolint:nilerr // Not being in a git repo is a valid status, not an error
+	}
+
+	if err := settings.UserSettingsReadError(ctx); err != nil {
+		fmt.Fprintf(w, "  ignoring user settings: %v\n", err)
 	}
 
 	// Get absolute paths for settings files
@@ -82,8 +92,11 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 		return err //nolint:wrapcheck // already contextual; a bare %w only changes the concrete type
 	}
 
-	if !projectExists && !localExists {
+	if !projectExists && !settings.IsSetUpAny(ctx) {
 		fmt.Fprintln(w, "○ not set up (run `entire enable` to get started)")
+		if strategy.AnyGitHookInstalled(ctx) {
+			fmt.Fprintln(w, "  "+leftoverGitHooksHint)
+		}
 		return nil
 	}
 
@@ -101,12 +114,63 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
 	writeRefusedAgentHomes(w)
+	writeUserSettingsRejections(w, s)
+	writeRepoEnabledConflict(ctx, w)
+	writeCommittedKeysIgnoredForGlobalEnable(w, s)
+	writeUncoveredAgents(ctx, w, s)
 	if s.Enabled {
 		writeActiveSessions(ctx, w, sty)
 	}
 	writeAgentHelpHint(w, sty)
 
 	return nil
+}
+
+// enabledByGlobal is status --json's enabled_by for a repository on only
+// through global enable.
+const enabledByGlobal = "global"
+
+// writeUserSettingsRejections names each part of the user settings file that
+// was dropped. Nothing else says so, and the user can see the setting in their
+// own file.
+func writeUserSettingsRejections(w io.Writer, s *settings.EntireSettings) {
+	for _, reason := range s.UserLayerRejections() {
+		fmt.Fprintf(w, "  ignoring user setting: %s\n", reason)
+	}
+}
+
+// writeUncoveredAgents names, in a repository on only through global enable,
+// the detected agents global enable does not record.
+func writeUncoveredAgents(ctx context.Context, w io.Writer, s *EntireSettings) {
+	if uncovered := statusUncoveredAgents(ctx, s); len(uncovered) > 0 {
+		fmt.Fprintln(w, "  ! "+uncoveredAgentsAdvice(uncovered))
+	}
+}
+
+// statusUncoveredAgents is uncoveredDetectedAgents for a repository on only
+// through global enable, and nil anywhere else: a repository the developer
+// enabled has the agents they chose.
+func statusUncoveredAgents(ctx context.Context, s *EntireSettings) []string {
+	if !s.Enabled || !s.EnabledOnlyByGlobal() {
+		return nil
+	}
+	return uncoveredDetectedAgents(ctx)
+}
+
+// writeRepoEnabledConflict warns when an origin-keyed and a path-keyed `repos`
+// entry both name this repository and disagree on `enabled`. The path entry
+// wins, which a developer who wrote both may not expect.
+func writeRepoEnabledConflict(ctx context.Context, w io.Writer) {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	originKey, pathKey, ok := settings.RepoEnabledConflict(ctx, root)
+	if !ok {
+		return
+	}
+	fmt.Fprintf(w, "  ! user settings: repos[%q] and repos[%q] disagree on enabled; the path entry %q applies\n",
+		originKey, pathKey, pathKey)
 }
 
 // writeRefusedAgentHomes names every agent relocation variable Entire refuses.
@@ -116,6 +180,17 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 func writeRefusedAgentHomes(w io.Writer) {
 	for _, err := range agent.RefusedRelocationEnvVars() {
 		fmt.Fprintf(w, "  ignoring agent home: %v\n", err)
+	}
+}
+
+// writeCommittedKeysIgnoredForGlobalEnable names the committed settings a
+// repository the developer never claimed (on through global enable) does not
+// apply. Without it a
+// setting the user can read in .entire/settings.json is silently inert.
+func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
+	if keys := s.CommittedKeysIgnoredForGlobalEnable(); len(keys) > 0 {
+		fmt.Fprintf(w, "  ignoring %s from %s: you have not enabled this repository yourself (run 'entire enable' here to use them)\n",
+			strings.Join(keys, ", "), EntireSettingsFile)
 	}
 }
 
@@ -142,6 +217,10 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	}
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
 	writeRefusedAgentHomes(w)
+	writeUserSettingsRejections(w, effectiveSettings)
+	writeRepoEnabledConflict(ctx, w)
+	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
+	writeUncoveredAgents(ctx, w, effectiveSettings)
 	fmt.Fprintln(w) // blank line
 
 	// Show project settings if it exists
@@ -218,6 +297,16 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		b.WriteString(sty.render(sty.green, "●"))
 		b.WriteString(" ")
 		b.WriteString(sty.render(sty.bold, "Enabled"))
+		// A committed `enabled: true` reads as normally enabled under global
+		// enable (EnabledOnlyByGlobal); a folder rule is always named.
+		if label := broadRuleLabel(s); label != "" && (s.EnabledOnlyByGlobal() || s.RepoRule().Source == settings.RuleFolder) {
+			b.WriteString(" (" + label + ")")
+		}
+	} else if reason := s.NotRecordedReason(); reason != "" {
+		b.WriteString(sty.render(sty.red, "○"))
+		b.WriteString(" ")
+		b.WriteString(sty.render(sty.bold, "Not recorded"))
+		b.WriteString(" (" + tuiutil.SanitizeDisplayText(reason) + ")")
 	} else {
 		b.WriteString(sty.render(sty.red, "○"))
 		b.WriteString(" ")
@@ -235,11 +324,20 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	// Show enabled agents
 	if s.Enabled {
-		if displayNames := InstalledAgentDisplayNames(ctx); len(displayNames) > 0 {
+		agents := resolveStatusAgents(ctx)
+		if len(agents.project) > 0 {
 			b.WriteString("\n")
 			b.WriteString(sty.render(sty.dim, "  Agents · "))
 
-			b.WriteString(strings.Join(displayNames, ", "))
+			b.WriteString(strings.Join(agents.project, ", "))
+		}
+		if len(agents.userLevel) > 0 {
+			writeUserLevelHooksLine(ctx, &b, agents.userLevel, sty)
+		}
+		if len(agents.shadowed) > 0 {
+			b.WriteString("\n")
+			b.WriteString(sty.render(sty.dim, "  Project hooks take over from user-level hooks · "))
+			b.WriteString(strings.Join(agents.shadowed, ", "))
 		}
 
 		// Warn when installed hooks are out of date. Status stays read-only and
@@ -277,6 +375,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
+		writeSessionIntentLine(&b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -320,6 +419,24 @@ func nonDefaultSecretScanners(s *EntireSettings) []string {
 	return parts
 }
 
+// writeUserLevelHooksLine is status's line on the agents with user-level
+// hooks and the binary they run, with a warning when that binary is wrong.
+func writeUserLevelHooksLine(ctx context.Context, b *strings.Builder, agents []string, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
+	b.WriteString(strings.Join(agents, ", "))
+	binary := inspectHookBinary(ctx, false)
+	if binary.binary != "" {
+		b.WriteString(sty.render(sty.dim, " · run "))
+		b.WriteString(binary.binary)
+	}
+	if binary.problem != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! user-level hooks: "+binary.summary))
+		b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
+	}
+}
+
 func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
 	parts := nonDefaultSecretScanners(s)
 	if len(parts) == 0 {
@@ -328,6 +445,19 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  Secret scanners · "))
 	b.WriteString(strings.Join(parts, ", "))
+}
+
+// writeSessionIntentLine says whether session intent is on, so users who see
+// their agent echo an Entire-Session-Intent line can find out why, and users
+// who turned it off can confirm it.
+func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  Session intent · "))
+	if s.IsSessionIntentEnabled() {
+		b.WriteString("on")
+	} else {
+		b.WriteString("off")
+	}
 }
 
 // formatSettingsStatus formats a settings status line with source prefix.
@@ -546,6 +676,13 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	}
 	if elected.Name == "" {
 		return info // no remotes configured: only report disabled pushing, if set
+	}
+
+	if s.GetCheckpointRemote() == nil && s.CheckpointRemoteWithheldForGlobalEnable() && !info.PushDisabled {
+		// Pre-push keeps checkpoints local rather than send them to the
+		// elected remote (resolvePushSettings), so do not name it.
+		info.Err = checkpointremote.ErrCheckpointRemoteUnclaimed.Error()
+		return info
 	}
 
 	// Dedicated checkpoint_remote mode is reported only when the direction
@@ -1172,6 +1309,38 @@ type statusJSON struct {
 	// CODEX_HOME, ...) set to a value Entire refuses, one message per variable.
 	// Resume and attach fail for that agent until it is fixed.
 	RefusedAgentHomes []string `json:"refused_agent_homes,omitempty"`
+	// UserSettingsIgnored lists the parts of the user settings file that were
+	// dropped, one message each.
+	UserSettingsIgnored []string `json:"user_settings_ignored,omitempty"`
+	// UserSettingsError is why the whole user settings file is ignored (it
+	// does not parse, or is a symlink); global_enable and repos entries in it
+	// then do not apply. Reported set up or not.
+	UserSettingsError string `json:"user_settings_error,omitempty"`
+	// EnabledBy is "global" when the repository is on only through global
+	// enable (`entire enable` was never run here).
+	EnabledBy string `json:"enabled_by,omitempty"`
+	// NotRecordedReason is why the developer's own user settings leave this
+	// repository unrecorded (org rule, or a repos entry or folder rule).
+	NotRecordedReason string `json:"not_recorded_reason,omitempty"`
+	// UserHooks lists the agents whose Entire hooks are installed in their
+	// user-level config (global enable on).
+	UserHooks []string `json:"user_hooks,omitempty"`
+	// UserHooksShadowed lists the agents among UserHooks whose project hooks
+	// in this repository take over from the user-level ones.
+	UserHooksShadowed []string `json:"user_hooks_shadowed,omitempty"`
+	// UserHooksBinary is the entire binary the user-level hooks run, when
+	// `entire enable --global` pinned one; hooks from an earlier global enable
+	// run the first entire on PATH and leave it empty.
+	UserHooksBinary string `json:"user_hooks_binary,omitempty"`
+	// UserHooksBinaryProblem says what is wrong with the binary user-level
+	// hooks run (missing, another version, not pinned); `entire doctor` says
+	// how to fix it.
+	UserHooksBinaryProblem string `json:"user_hooks_binary_problem,omitempty"`
+	// UncoveredAgents lists, sorted, by agent name (the --agent value), the
+	// agents detected in a repository on only through global enable that
+	// global enable does not record: no user-level hooks, and no project hooks
+	// here. `entire enable --agent <name>` records one.
+	UncoveredAgents []string `json:"uncovered_agents,omitempty"`
 	// CodexHooks reports effective discovery/trust warnings separately from
 	// current-checkout installation and freshness semantics.
 	CodexHooks *codexHooksStatusJSON `json:"codex_hooks,omitempty"`
@@ -1230,7 +1399,10 @@ type statusJSON struct {
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
-	Error          string   `json:"error,omitempty"`
+	// SessionIntent is whether agents are asked for a session intent; set
+	// whenever Entire is enabled, so an explicit false shows an opt-out took.
+	SessionIntent *bool  `json:"session_intent,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1283,13 +1455,14 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		return writeJSON(statusJSON{Error: "not a git repository"})
 	}
 
-	projectExists, localExists, presenceErr := settings.FilesPresent(ctx)
+	projectExists, _, presenceErr := settings.FilesPresent(ctx)
 	if presenceErr != nil {
 		return writeJSON(statusJSON{Error: presenceErr.Error()})
 	}
 
-	if !projectExists && !localExists {
-		return writeJSON(statusJSON{Error: "not set up"})
+	userSettingsErr := userSettingsErrorText(ctx)
+	if !projectExists && !settings.IsSetUpAny(ctx) {
+		return writeJSON(statusJSON{Error: "not set up", UserSettingsError: userSettingsErr})
 	}
 
 	s, err := LoadEntireSettings(ctx)
@@ -1302,15 +1475,21 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		Agents:         []string{},
 		ActiveSessions: []sessionBriefJSON{},
 		AgentHelp:      agentHelpCommand,
+		// Before the Enabled gate: a dropped `enabled` is one of the
+		// things a user would need to see.
+		UserSettingsIgnored: s.UserLayerRejections(),
+		UserSettingsError:   userSettingsErr,
+		NotRecordedReason:   s.NotRecordedReason(),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
 	}
 
 	if s.Enabled {
-		if names := InstalledAgentDisplayNames(ctx); len(names) > 0 {
-			result.Agents = names
-		}
+		fillStatusAgentsJSON(ctx, s, &result)
+		sessionIntent := s.IsSessionIntentEnabled()
+		result.SessionIntent = &sessionIntent
+		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 
 		result.SecretScanners = nonDefaultSecretScanners(s)
 
@@ -1404,4 +1583,71 @@ func legacyShadowBranchCount(ctx context.Context) int {
 		return 0
 	}
 	return len(branches)
+}
+
+// fillStatusAgentsJSON sets status --json's agents, user_hooks and
+// enabled_by.
+func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *statusJSON) {
+	agents := resolveStatusAgents(ctx)
+	if len(agents.project) > 0 {
+		result.Agents = agents.project
+	}
+	result.UserHooks = agents.userLevel
+	result.UserHooksShadowed = agents.shadowed
+	if len(agents.userLevel) > 0 {
+		binary := inspectHookBinary(ctx, false)
+		result.UserHooksBinary = binary.binary
+		result.UserHooksBinaryProblem = binary.problem
+	}
+	if s.EnabledOnlyByGlobal() {
+		result.EnabledBy = enabledByGlobal
+	}
+}
+
+// userSettingsErrorText is why the user settings file is ignored, or "".
+func userSettingsErrorText(ctx context.Context) string {
+	if err := settings.UserSettingsReadError(ctx); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// globalStatusJSON is `entire status --global --json`.
+type globalStatusJSON struct {
+	settings.RecordingRule
+
+	UserHooks         []string `json:"user_hooks"`
+	UserSettingsError string   `json:"user_settings_error,omitempty"`
+}
+
+// runStatusGlobal is `entire status --global`: global enable, the agents whose
+// user-level hooks it installed, and the recording rule, from the user
+// settings file and agent configs alone (no repository is scanned).
+func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
+	result := globalStatusJSON{
+		RecordingRule:     settings.LoadRecordingRule(ctx),
+		UserHooks:         []string{},
+		UserSettingsError: userSettingsErrorText(ctx),
+	}
+	if result.GlobalEnable {
+		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
+	}
+	if jsonOutput {
+		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output
+	}
+	if result.UserSettingsError != "" {
+		fmt.Fprintf(w, "  ignoring user settings: %s\n", result.UserSettingsError)
+	}
+	if !result.GlobalEnable {
+		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
+	} else {
+		fmt.Fprintln(w, "Global enable: on")
+		if len(result.UserHooks) == 0 {
+			fmt.Fprintln(w, "User-level hooks: not installed yet")
+		} else {
+			fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
+		}
+	}
+	writeRecordingRule(w, result.RecordingRule, true)
+	return nil
 }

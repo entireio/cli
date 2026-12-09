@@ -22,6 +22,13 @@ import (
 // IsolateRepository first: http-backend inherits developer config.
 func gitBackendServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
+	return gitBackendServerFormat(t, "sha1")
+}
+
+// gitBackendServerFormat is gitBackendServer for a served repository in the
+// given object format.
+func gitBackendServerFormat(t *testing.T, objectFormat string) (*httptest.Server, string) {
+	t.Helper()
 	gitenv.IsolateRepository(t)
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
@@ -32,7 +39,7 @@ func gitBackendServer(t *testing.T) (*httptest.Server, string) {
 	if err := os.MkdirAll(bare, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, "init", "-q", "--bare", "-b", "main", bare)
+	runGit(t, "init", "-q", "--bare", "--object-format="+objectFormat, "-b", "main", bare)
 	runGit(t, "-C", bare, "config", "http.receivepack", "true")
 
 	env := []string{
@@ -137,8 +144,12 @@ func TestHandlePush_ForceWithLease(t *testing.T) {
 	})
 }
 
+// helperStubScheme is the URL scheme helperStub installs a helper for:
+// git runs git-remote-entiretest for an entiretest:// remote.
+const helperStubScheme = "entiretest"
+
 // Re-executes this test binary as the helper.
-func helperStub(t *testing.T, scheme, serverURL string, protocolVersion int) string {
+func helperStub(t *testing.T, serverURL string, protocolVersion int) string {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -149,7 +160,7 @@ func helperStub(t *testing.T, scheme, serverURL string, protocolVersion int) str
 		helperServerEnv + "='" + serverURL + "' " +
 		helperProtocolEnv + "=" + strconv.Itoa(protocolVersion) + " " +
 		"exec '" + exe + "'\n"
-	if err := os.WriteFile(filepath.Join(stubDir, "git-remote-"+scheme), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(stubDir, "git-remote-"+helperStubScheme), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return stubDir + string(os.PathListSeparator) + os.Getenv("PATH")
@@ -166,8 +177,8 @@ func TestGitPush_ForceWithLease(t *testing.T) {
 			server, bare := gitBackendServer(t)
 			dir, run := newRealGitRepo(t)
 			served, rewritten := seedDivergedBranch(t, bare, run)
-			const scheme = "entiretest"
-			path := helperStub(t, scheme, server.URL, protocolVersion)
+			const scheme = helperStubScheme
+			path := helperStub(t, server.URL, protocolVersion)
 			run("remote", "add", "origin", scheme+"://host/et/owner/repo")
 			// Bare --force-with-lease reads this tracking ref.
 			run("update-ref", "refs/remotes/origin/main", served)
