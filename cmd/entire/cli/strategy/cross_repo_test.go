@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	_ "github.com/entireio/cli/cmd/entire/cli/agent/cursor"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
@@ -15,6 +18,7 @@ import (
 var (
 	ownerA = proclive.Identity{PID: 101, Start: "a", Host: "h"}
 	ownerB = proclive.Identity{PID: 102, Start: "b", Host: "h"}
+	ownerC = proclive.Identity{PID: 103, Start: "c", Host: "h"}
 )
 
 // evidence builds commit evidence: env session IDs and the owners' ancestry
@@ -35,6 +39,7 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 	t.Parallel()
 	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA}
 	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB}
+	ide := crossRepoPointer{SessionID: "sc", Owner: ownerC, AgentType: agent.AgentTypeCursor}
 	both := map[proclive.Identity]int{ownerA: 1, ownerB: 0}
 	tests := map[string]struct {
 		pointers []crossRepoPointer
@@ -53,6 +58,15 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 		"single ancestor links":                     {[]crossRepoPointer{pa, pb}, evidence(nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
 		"ambiguous ancestry is unlinked":            {[]crossRepoPointer{pa, pb}, evidence(nil, both), ""},
 		"ambiguous env is unlinked":                 {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), ""},
+		// Claude (sa, outer) runs OpenCode (sb, nearer), which inherits
+		// Claude's variable: the claim is not evidence for sa.
+		"env claim with a nearer owner is unlinked": {[]crossRepoPointer{pa, pb}, evidence([]string{"sa"}, both), ""},
+		"env claim nearest owner links":             {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, both), "sb"},
+		// An IDE owner also runs the user's terminals: ancestry alone proves
+		// nothing for it, but its own variable does.
+		"unclaimed IDE owner is unlinked":             {[]crossRepoPointer{ide}, evidence(nil, map[proclive.Identity]int{ownerC: 2}), ""},
+		"IDE ancestor leaves a nearer agent linkable": {[]crossRepoPointer{ide, pb}, evidence(nil, map[proclive.Identity]int{ownerC: 2, ownerB: 0}), "sb"},
+		"claimed IDE session links":                   {[]crossRepoPointer{ide}, evidence([]string{"sc"}, map[proclive.Identity]int{ownerC: 2}), "sc"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -65,6 +79,73 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 				t.Fatalf("got %+v, want session %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// One owner hosting several sessions (OpenCode): only its active sessions
+// count, and more than one leaves the commit unlinked.
+func TestSelectCrossRepoPointer_SharedOwner(t *testing.T) {
+	t.Parallel()
+	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA}
+	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA}
+	other := crossRepoPointer{SessionID: "s3", Owner: ownerB}
+	activeSet := func(ids ...string) func(crossRepoPointer) bool {
+		return func(p crossRepoPointer) bool { return slices.Contains(ids, p.SessionID) }
+	}
+	tests := map[string]struct {
+		pointers []crossRepoPointer
+		active   func(crossRepoPointer) bool
+		depths   map[proclive.Identity]int
+		want     string
+	}{
+		"one active session links":         {[]crossRepoPointer{s1, s2}, activeSet("s2"), map[proclive.Identity]int{ownerA: 0}, "s2"},
+		"two active sessions are unlinked": {[]crossRepoPointer{s1, s2}, activeSet("s1", "s2"), map[proclive.Identity]int{ownerA: 0}, ""},
+		"no active session is unlinked":    {[]crossRepoPointer{s1, s2}, activeSet(), map[proclive.Identity]int{ownerA: 0}, ""},
+		// Activity never breaks a tie between different owners.
+		"two owners are unlinked": {[]crossRepoPointer{s1, other}, activeSet("s1"), map[proclive.Identity]int{ownerA: 0, ownerB: 1}, ""},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ev := evidence(nil, tc.depths)
+			ev.active = tc.active
+			got := selectCrossRepoPointer(tc.pointers, ev)
+			switch {
+			case tc.want == "" && got != nil:
+				t.Fatalf("got session %q, want no link", got.SessionID)
+			case tc.want != "" && (got == nil || got.SessionID != tc.want):
+				t.Fatalf("got %+v, want session %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Pointers are per session, so a second session of one owner does not
+// replace the first.
+func TestCrossRepoPointers_OneOwnerKeepsEverySession(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	for _, id := range []string{"s1", "s2"} {
+		if err := writeCrossRepoPointer(crossRepoPointer{SessionID: id, Owner: ownerA}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(readCrossRepoPointers()); got != 2 {
+		t.Fatalf("read %d pointers, want 2", got)
+	}
+	// A pointer of the same owner whose session state is gone is dropped
+	// when the owner records another; a file under any name is reachable.
+	dir := filepath.Join(os.Getenv("ENTIRE_CONFIG_DIR"), crossRepoPointersDir)
+	home := t.TempDir()
+	testutil.InitRepo(t, home)
+	legacy := `{"session_id":"old","owner":{"pid":101,"start":"a","host":"h"},"worktree":"` + filepath.ToSlash(home) + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "legacy-name.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gcCrossRepoPointers(context.Background(), crossRepoPointer{SessionID: "s2", Owner: ownerA})
+	for _, p := range readCrossRepoPointers() {
+		if p.SessionID == "old" {
+			t.Fatal("the ended session's pointer under a legacy name survived gc")
+		}
 	}
 }
 
@@ -84,7 +165,7 @@ func TestCrossRepoPointers_WriteReadAndGC(t *testing.T) {
 	if got := len(readCrossRepoPointers()); got != 2 {
 		t.Fatalf("read %d pointers, want 2", got)
 	}
-	gcCrossRepoPointers()
+	gcCrossRepoPointers(context.Background(), crossRepoPointer{SessionID: "live", Owner: self})
 	got := readCrossRepoPointers()
 	if len(got) != 1 || got[0].SessionID != "live" {
 		t.Fatalf("after gc: %+v, want only the live owner's pointer", got)

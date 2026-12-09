@@ -180,8 +180,9 @@ func TestCrossRepo_AgentCommitLinksAndLeavesHomeUntouched(t *testing.T) {
 	if meta.SessionID != x.sess.ID || meta.TokenUsage != nil {
 		t.Errorf("marker metadata: session %q, tokens %+v", meta.SessionID, meta.TokenUsage)
 	}
-	if out := x.b.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "log is in a") {
-		t.Errorf("explain does not name the home repository:\n%s", out)
+	wantLine := "Linked commit " + sha + "; session " + x.sess.ID + "'s log is in another repository (id " + m.HomeRepoID + ")"
+	if out := x.b.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, wantLine) {
+		t.Errorf("explain does not show the marker line %q:\n%s", wantLine, out)
 	}
 	assertMarkerJSONExport(t, x.b, cpID, sha, x.sess.ID)
 	if after := treeDigest(t, x.a.RepoDir); after != before {
@@ -205,14 +206,45 @@ func TestCrossRepo_GlobalEnableOffIsSkipped(t *testing.T) {
 	x.assertUnlinked(t, "off.txt")
 }
 
-// A caller-session variable naming a session whose owner exited is no
-// evidence, and with that owner gone ancestry finds nothing either.
-func TestCrossRepo_DeadEnvSessionIsSkipped(t *testing.T) {
+// A caller-session variable alone is no evidence: it names the session, whose
+// only live pointer is owned by a process that is not an ancestor of the
+// commit (its turn-start owner exited), so the commit stays unlinked.
+func TestCrossRepo_EnvWithoutAncestorIsSkipped(t *testing.T) {
 	t.Parallel()
 	x := newCrossRepo(t)
 	x.killOwners(t)
+	sleeper := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() }) //nolint:errcheck // best-effort reap of the helper
+	live, ok := proclive.IdentityOf(sleeper.Process.Pid)
+	if !ok {
+		t.Skip("process identity is not available")
+	}
+	x.writePointer(t, x.sess.ID, live)
 	x.b.ExtraEnv = append(x.b.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+x.sess.ID)
-	x.assertUnlinked(t, "dead.txt")
+	x.assertUnlinked(t, "env-only.txt")
+}
+
+// One owner hosting two sessions of A (OpenCode): only the active one counts.
+// A second active session on that owner leaves the commit unlinked.
+func TestCrossRepo_SharedOwner(t *testing.T) {
+	t.Parallel()
+	self, ok := proclive.IdentityOf(os.Getpid())
+	if !ok {
+		t.Skip("process identity is not available")
+	}
+	x := newCrossRepo(t)
+	x.writePointer(t, "idle-on-same-owner", self)
+	if _, cpID := x.commitInB(t, "one-active.txt"); cpID == "" {
+		t.Fatal("the owner's one active session was not linked")
+	}
+	second := x.a.NewSession()
+	if err := x.a.SimulateUserPromptSubmitWithPromptAndTranscriptPath(second.ID, "more", second.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit: %v", err)
+	}
+	x.assertUnlinked(t, "two-active.txt")
 }
 
 // Two sessions whose owners are both ancestors of the commit (nested agents):
