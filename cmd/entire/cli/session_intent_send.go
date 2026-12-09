@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
@@ -225,7 +226,9 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return fmt.Errorf("invalid session id: %w", err)
 	}
-	if !settings.IsSessionIntentEnabled(ctx) {
+	// Hooks start the sender only where Entire is on, but one started just
+	// before `entire disable` would otherwise still send.
+	if !settings.IsSessionIntentEnabled(ctx) || !settings.IsSetUpAndEnabled(ctx) {
 		return nil
 	}
 	if !insecureHTTP {
@@ -284,13 +287,9 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
 	defer cancel()
 
-	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
+	client, repoID, err := openSessionIntentRepoClient(ctx, insecureHTTP)
 	if err != nil {
-		return fmt.Errorf("resolve origin: %w", err)
-	}
-	client, repoID, err := newTrailAPIClient(ctx, insecureHTTP, forge, owner, repo)
-	if err != nil {
-		if errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
+		if errors.Is(err, errSessionIntentNoRepo) || errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
 			blockSessionIntent(ctx, sessionID, now)
 			logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", err.Error()))
 			return nil
@@ -330,6 +329,24 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	default:
 		return fmt.Errorf("session intent send: status %d", status)
 	}
+}
+
+// errSessionIntentNoRepo marks an origin the sender can never post for: none,
+// or one on a forge Entire does not host (GitLab, Bitbucket, self-hosted).
+// It backs off like a repository Entire does not know, rather than failing and
+// starting a sender on every turn.
+var errSessionIntentNoRepo = errors.New("origin is not a repository on Entire")
+
+// openSessionIntentRepoClient opens the API client for origin's repository.
+func openSessionIntentRepoClient(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
+	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: resolve origin: %w", errSessionIntentNoRepo, err)
+	}
+	if forge != mirrorCloneForge && forge != nativeCloneForge {
+		return nil, "", fmt.Errorf("%w: unsupported forge %q", errSessionIntentNoRepo, forge)
+	}
+	return newTrailAPIClient(ctx, insecureHTTP, forge, owner, repo)
 }
 
 // sessionIntentRefused reports whether entire-api refused the body itself, so
