@@ -334,7 +334,8 @@ func TestRunAuthStatusJSON_CredentialSource(t *testing.T) {
 }
 
 // account_type and account_id come from the bearer's sub for a service
-// account, whichever path supplied it, and from /me for a person.
+// account and from /me for a person. A secret reaches here already exchanged
+// (TestParseEnvTokenExchangesSecret), so the raw bearer case covers it.
 func TestRunAuthStatusJSON_Account(t *testing.T) {
 	t.Parallel()
 	const saID = "svc_01M8520QR8AN1NAZE0K7YSFR6Y"
@@ -350,7 +351,6 @@ func TestRunAuthStatusJSON_Account(t *testing.T) {
 		wantType string
 		wantID   string
 	}{
-		{"service account secret", statusTarget{coreURL: testCoreURL, token: saJWT, envToken: true, credential: auth.CredentialFromServiceAccountSecret}, "service_account", saID},
 		{"raw service account bearer", statusTarget{coreURL: testCoreURL, token: saJWT, envToken: true, credential: auth.CredentialFromEnvToken}, "service_account", saID},
 		{"raw user bearer", statusTarget{coreURL: testCoreURL, token: userJWT, envToken: true, credential: auth.CredentialFromEnvToken}, "user", "01KYNMWZ7DDDM2H42SM8TBTQP9"},
 		{"stored login", statusTarget{coreURL: testCoreURL, token: "opaque", activeContext: "work", totalContexts: 1}, "user", "01KYNMWZ7DDDM2H42SM8TBTQP9"},
