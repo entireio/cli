@@ -1451,9 +1451,9 @@ func TestRunStatus_SessionIntentLine(t *testing.T) {
 	}{
 		{name: "on by default, short", settings: testSettingsEnabled, want: "Session intent · on"},
 		{name: "on by default, detailed", settings: testSettingsEnabled, detailed: true, want: "Session intent · on"},
-		{name: "turned on", settings: `{"enabled": true, "session_intent": true}`, want: "Session intent · on"},
-		{name: "turned off", settings: `{"enabled": true, "session_intent": false}`, want: "Session intent · off"},
-		{name: "Entire disabled", settings: `{"enabled": false, "session_intent": true}`},
+		{name: "explicitly not disabled", settings: `{"enabled": true, "disable_session_intent": false}`, want: "Session intent · on"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "Session intent · off"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
 	}
 
 	for _, tc := range tests {
@@ -1489,8 +1489,8 @@ func TestRunStatusJSON_SessionIntent(t *testing.T) {
 		want     string // the session_intent value; empty: key absent
 	}{
 		{name: "on by default", settings: testSettingsEnabled, want: "true"},
-		{name: "turned off", settings: `{"enabled": true, "session_intent": false}`, want: "false"},
-		{name: "Entire disabled", settings: `{"enabled": false, "session_intent": true}`},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "false"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

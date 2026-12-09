@@ -245,18 +245,22 @@ type EntireSettings struct {
 	// should include a vercel.json that disables deployments for Entire branches.
 	Vercel bool `json:"vercel,omitempty"`
 
-	// SessionIntent asks every agent session to keep a one-line session intent:
-	// what the whole session is working toward, not the latest prompt. When
-	// on, each prompt's model-context injection tells the agent to run
+	// DisableSessionIntent stops agent sessions from being asked for a
+	// one-line session intent: what the whole session is working toward, not
+	// the latest prompt. While intent is on, each prompt's model-context
+	// injection tells the agent to run
 	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
-	// yet or its overall direction changes or widens; the
-	// transcript converters turn that call into a session_intent block.
-	// On unless a layer sets it to false (see IsSessionIntentEnabled), and the
-	// local layer wins over the project's in either direction. A pointer, so
-	// an explicit false survives the load-and-save configure does: a dropped
-	// false would turn intent back on. The injected text is fixed by the CLI,
-	// never taken from settings.
-	SessionIntent *bool `json:"session_intent,omitempty"`
+	// yet or its overall direction changes or widens; the transcript
+	// converters turn that call into a session_intent block. Intent is on by
+	// default, so the stored value is the opt-out, and the zero value is the
+	// default. The injected text is fixed by the CLI, never taken from settings.
+	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
+
+	// Deprecated: the opt-in key from before session intent was on by
+	// default. Not read anywhere. Kept so the strict loader
+	// (DisallowUnknownFields) still accepts a "session_intent" key left in a
+	// settings file. Saved files only ever held true, the default now.
+	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
@@ -1591,7 +1595,7 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {
 		return err
 	}
-	if err := mergeRawBoolPtrSkipNull(raw, "session_intent", &settings.SessionIntent); err != nil {
+	if err := mergeRawBool(raw, "disable_session_intent", &settings.DisableSessionIntent); err != nil {
 		return err
 	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
@@ -1657,15 +1661,6 @@ func mergeRawBoolPtr(raw map[string]json.RawMessage, key string, dst **bool) err
 	}
 	*dst = &b
 	return nil
-}
-
-// mergeRawBoolPtrSkipNull is mergeRawBoolPtr for a key whose null means unset,
-// as it does when the project layer decodes it, rather than false.
-func mergeRawBoolPtrSkipNull(raw map[string]json.RawMessage, key string, dst **bool) error {
-	if v, ok := raw[key]; ok && string(bytes.TrimSpace(v)) == "null" {
-		return nil
-	}
-	return mergeRawBoolPtr(raw, key, dst)
 }
 
 func mergeRawStringNonEmpty(raw map[string]json.RawMessage, key string, dst *string) error {
@@ -2552,9 +2547,9 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
-// their session intent (session_intent): on unless a layer set it to false.
+// their session intent: on unless disable_session_intent is set.
 func (s *EntireSettings) IsSessionIntentEnabled() bool {
-	return s != nil && (s.SessionIntent == nil || *s.SessionIntent)
+	return s != nil && !s.DisableSessionIntent
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish

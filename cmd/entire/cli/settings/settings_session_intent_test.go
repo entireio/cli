@@ -2,7 +2,6 @@ package settings
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,8 +9,8 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
-// session_intent is on unless a layer turns it off, and a person's local
-// choice wins over the project's in either direction.
+// Session intent is on unless a layer sets disable_session_intent, and the
+// local file wins over the project's.
 func TestLoad_SessionIntentDefaultsOnAndLocalWins(t *testing.T) {
 	t.Parallel()
 
@@ -22,16 +21,15 @@ func TestLoad_SessionIntentDefaultsOnAndLocalWins(t *testing.T) {
 		want    bool
 	}{
 		{"on when no layer sets it", `{"enabled":true}`, "", true},
-		{"project on", `{"enabled":true,"session_intent":true}`, "", true},
-		{"project off", `{"enabled":true,"session_intent":false}`, "", false},
-		{"local on, project silent", `{"enabled":true}`, `{"session_intent":true}`, true},
-		{"local off, project silent", `{"enabled":true}`, `{"session_intent":false}`, false},
-		{"local off beats project on", `{"enabled":true,"session_intent":true}`, `{"session_intent":false}`, false},
-		{"local on beats project off", `{"enabled":true,"session_intent":false}`, `{"session_intent":true}`, true},
-		{"local silent keeps project off", `{"enabled":true,"session_intent":false}`, `{"log_level":"debug"}`, false},
-		{"null in project is unset", `{"enabled":true,"session_intent":null}`, "", true},
-		{"null in local is unset", `{"enabled":true,"session_intent":false}`, `{"session_intent":null}`, false},
-		{"null in local over silent project", `{"enabled":true}`, `{"session_intent":null}`, true},
+		{"project disables", `{"enabled":true,"disable_session_intent":true}`, "", false},
+		{"project explicitly not disabled", `{"enabled":true,"disable_session_intent":false}`, "", true},
+		{"local disables, project silent", `{"enabled":true}`, `{"disable_session_intent":true}`, false},
+		{"local disables over project", `{"enabled":true,"disable_session_intent":false}`, `{"disable_session_intent":true}`, false},
+		{"local silent keeps project off", `{"enabled":true,"disable_session_intent":true}`, `{"log_level":"debug"}`, false},
+		// session_intent was the opt-in key before intent was on by default.
+		// The strict loader must still accept it, and it no longer means anything.
+		{"retired session_intent false is ignored", `{"enabled":true,"session_intent":false}`, "", true},
+		{"retired session_intent in local is ignored", `{"enabled":true}`, `{"session_intent":true}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,7 +55,7 @@ func TestLoad_SessionIntentDefaultsOnAndLocalWins(t *testing.T) {
 // ignored like the rest of that layer, so intent stays at the default.
 func TestLoad_SessionIntentTrackedLocalOptOutIgnored(t *testing.T) {
 	t.Parallel()
-	root := sessionIntentRepo(t, `{"enabled":true}`, `{"session_intent":false}`)
+	root := sessionIntentRepo(t, `{"enabled":true}`, `{"disable_session_intent":true}`)
 	testutil.RunGit(t, root, "add", "-f", EntireSettingsLocalFile)
 
 	if !IsSessionIntentEnabled(WithWorktreeRoot(context.Background(), root)) {
@@ -73,28 +71,6 @@ func TestIsSessionIntentEnabled_OffWhenSettingsUnreadable(t *testing.T) {
 
 	if IsSessionIntentEnabled(WithWorktreeRoot(context.Background(), root)) {
 		t.Error("session intent on with unreadable settings")
-	}
-}
-
-// An explicit false must survive a load and save of one settings file, which
-// is how configure updates every other key; a dropped false would turn intent
-// back on.
-func TestSessionIntent_ExplicitFalseSurvivesRoundTrip(t *testing.T) {
-	t.Parallel()
-	s, err := LoadFromBytes([]byte(`{"session_intent":false}`))
-	if err != nil {
-		t.Fatalf("LoadFromBytes: %v", err)
-	}
-	data, err := json.Marshal(s)
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatalf("Unmarshal: %v", err)
-	}
-	if got := string(raw["session_intent"]); got != "false" {
-		t.Errorf("session_intent after round trip = %q, want false; settings: %s", got, data)
 	}
 }
 

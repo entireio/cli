@@ -2080,7 +2080,7 @@ func TestHandleLifecycleTurnStart_ContextInjectionLegacyDecidedSessionGetsNothin
 
 func writeSessionIntentSetting(t *testing.T, enabled bool) {
 	t.Helper()
-	body := fmt.Sprintf(`{"enabled": true, "session_intent": %t}`, enabled)
+	body := fmt.Sprintf(`{"enabled": true, "disable_session_intent": %t}`, !enabled)
 	require.NoError(t, os.MkdirAll(filepath.Dir(EntireSettingsFile), 0o755))
 	require.NoError(t, os.WriteFile(EntireSettingsFile, []byte(body), 0o644))
 }

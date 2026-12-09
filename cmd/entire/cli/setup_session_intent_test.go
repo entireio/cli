@@ -45,26 +45,26 @@ func rawSettings(t *testing.T, load rawSettingsLoader) map[string]json.RawMessag
 	return raw
 }
 
-// rawSessionIntent returns the session_intent value as written, or "" when
+// rawDisable returns the disable_session_intent value as written, or "" when
 // the file or key is absent.
-func rawSessionIntent(t *testing.T, load rawSettingsLoader) string {
+func rawDisable(t *testing.T, load rawSettingsLoader) string {
 	t.Helper()
-	return string(rawSettings(t, load)["session_intent"])
+	return string(rawSettings(t, load)["disable_session_intent"])
 }
 
-// One command turns intent off for this person: it writes an explicit false
-// to the local file only, and the project file is left as it was.
+// One command turns intent off for this person: it writes the opt-out to the
+// local file only, and the project file is left as it was.
 func TestConfigureCmd_SessionIntentOffLocal(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)
 
 	out := runConfigure(t, "--local", "--session-intent=false")
 
-	if got := rawSessionIntent(t, settings.LoadLocalRaw); got != "false" {
-		t.Errorf("local session_intent = %q, want false", got)
+	if got := rawDisable(t, settings.LoadLocalRaw); got != "true" {
+		t.Errorf("local disable_session_intent = %q, want true", got)
 	}
-	if got := rawSessionIntent(t, settings.LoadProjectRaw); got != "" {
-		t.Errorf("project session_intent = %q, want it untouched", got)
+	if got := rawDisable(t, settings.LoadProjectRaw); got != "" {
+		t.Errorf("project disable_session_intent = %q, want it untouched", got)
 	}
 	if settings.IsSessionIntentEnabled(context.Background()) {
 		t.Error("session intent still on after opting out")
@@ -74,18 +74,39 @@ func TestConfigureCmd_SessionIntentOffLocal(t *testing.T) {
 	}
 }
 
-// Turning it back on writes an explicit true, which also beats a project off.
-func TestConfigureCmd_SessionIntentOnLocalBeatsProjectOff(t *testing.T) {
+// Turning it back on removes the opt-out rather than storing a false, so no
+// later save can drop it.
+func TestConfigureCmd_SessionIntentOnRemovesLocalOptOut(t *testing.T) {
 	setupTestRepo(t)
-	writeSettings(t, `{"enabled": true, "session_intent": false}`)
+	writeSettings(t, testSettingsEnabled)
+	runConfigure(t, "--local", "--session-intent=false")
 
-	runConfigure(t, "--local", "--session-intent")
+	out := runConfigure(t, "--local", "--session-intent")
 
-	if got := rawSessionIntent(t, settings.LoadLocalRaw); got != "true" {
-		t.Errorf("local session_intent = %q, want true", got)
+	if _, ok := rawSettings(t, settings.LoadLocalRaw)["disable_session_intent"]; ok {
+		t.Error("local file still has disable_session_intent")
 	}
 	if !settings.IsSessionIntentEnabled(context.Background()) {
-		t.Error("local on did not beat project off")
+		t.Error("session intent still off after turning it on")
+	}
+	if strings.Contains(out, "stays off") {
+		t.Errorf("output says intent stays off: %s", out)
+	}
+}
+
+// A team's opt-out in the project file still applies after a person turns
+// intent on locally, and the command says so instead of implying it is on.
+func TestConfigureCmd_SessionIntentOnLocalKeepsProjectOptOut(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "disable_session_intent": true}`)
+
+	out := runConfigure(t, "--local", "--session-intent")
+
+	if settings.IsSessionIntentEnabled(context.Background()) {
+		t.Error("a local turn-on overrode the project opt-out")
+	}
+	if !strings.Contains(out, "stays off") || !strings.Contains(out, "settings.json") {
+		t.Errorf("output does not say the project keeps it off: %s", out)
 	}
 }
 
@@ -97,8 +118,8 @@ func TestConfigureCmd_SessionIntentOptOutSurvivesOtherUpdates(t *testing.T) {
 	runConfigure(t, "--local", "--session-intent=false")
 	runConfigure(t, "--local", "--summarize-timeout-seconds", "60")
 
-	if got := rawSessionIntent(t, settings.LoadLocalRaw); got != "false" {
-		t.Errorf("local session_intent = %q after another update, want false", got)
+	if got := rawDisable(t, settings.LoadLocalRaw); got != "true" {
+		t.Errorf("local disable_session_intent = %q after another update, want true", got)
 	}
 	if settings.IsSessionIntentEnabled(context.Background()) {
 		t.Error("another configure update turned session intent back on")
@@ -113,11 +134,11 @@ func TestConfigureCmd_SessionIntentOffProject(t *testing.T) {
 
 	runConfigure(t, "--session-intent=false")
 
-	if got := rawSessionIntent(t, settings.LoadProjectRaw); got != "false" {
-		t.Errorf("project session_intent = %q, want false", got)
+	if got := rawDisable(t, settings.LoadProjectRaw); got != "true" {
+		t.Errorf("project disable_session_intent = %q, want true", got)
 	}
-	if got := rawSessionIntent(t, settings.LoadLocalRaw); got != "" {
-		t.Errorf("local session_intent = %q, want no local write", got)
+	if got := rawDisable(t, settings.LoadLocalRaw); got != "" {
+		t.Errorf("local disable_session_intent = %q, want no local write", got)
 	}
 }
 
@@ -132,12 +153,12 @@ func TestConfigureCmd_SessionIntentWritesOnlyItsKey(t *testing.T) {
 	runConfigure(t, "--local", "--session-intent=false")
 
 	local := rawSettings(t, settings.LoadLocalRaw)
-	if len(local) != 1 || string(local["session_intent"]) != "false" {
+	if len(local) != 1 || string(local["disable_session_intent"]) != "true" {
 		keys := make([]string, 0, len(local))
 		for k, v := range local {
 			keys = append(keys, k+"="+string(v))
 		}
-		t.Errorf("local settings = %v, want only session_intent=false", keys)
+		t.Errorf("local settings = %v, want only disable_session_intent=true", keys)
 	}
 	s, err := settings.Load(context.Background())
 	if err != nil {

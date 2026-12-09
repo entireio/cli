@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A missing session_intent key means on: a normal session is asked for its
+// A missing disable_session_intent key means on: a normal session is asked for its
 // intent without anyone having turned it on.
 func TestHandleLifecycleTurnStart_SessionIntentOnByDefault(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir().
@@ -77,7 +77,7 @@ func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 	}{
 		{name: "claude, default on", agentName: agent.AgentNameClaudeCode, injector: true, wantLine: true},
 		{name: "codex, default on, one line", agentName: agent.AgentNameCodex, injector: true, wantLine: true, singleLine: true},
-		{name: "claude, turned off", settings: `{"enabled": true, "session_intent": false}`, agentName: agent.AgentNameClaudeCode, injector: true},
+		{name: "claude, turned off", settings: `{"enabled": true, "disable_session_intent": true}`, agentName: agent.AgentNameClaudeCode, injector: true},
 		{name: "agent without injection never asked", agentName: agent.AgentNameFactoryAIDroid},
 		{name: "agent banner override keeps the line", agentName: agent.AgentNameClaudeCode, injector: true, response: "Custom banner.", wantLine: true},
 	}

@@ -418,7 +418,7 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 	b.WriteString(strings.Join(parts, ", "))
 }
 
-// writeSessionIntentLine says whether session_intent is on, so users who see
+// writeSessionIntentLine says whether session intent is on, so users who see
 // their agent echo an Entire-Session-Intent line can find out why, and users
 // who turned it off can confirm it.
 func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {

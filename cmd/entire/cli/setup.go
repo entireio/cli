@@ -358,10 +358,11 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 	return nil
 }
 
-// updateSessionIntentSetting writes session_intent as an explicit value, so a
-// false stays an opt-out even though a missing key means on. It writes that
-// one key: a typed save would also write "enabled", which turns Entire on in a
-// disabled repository and claims a globally enabled one for this person.
+// updateSessionIntentSetting writes disable_session_intent: true to turn
+// session intent off, and removes the key to turn it on, so no false is ever
+// stored for a later save to drop. It touches that one key: a typed save would
+// also write "enabled", which turns Entire on in a disabled repository and
+// claims a globally enabled one for this person.
 func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
@@ -379,12 +380,28 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
-	raw["session_intent"] = json.RawMessage(strconv.FormatBool(enabled))
+	if enabled {
+		delete(raw, "disable_session_intent")
+	} else {
+		raw["disable_session_intent"] = json.RawMessage("true")
+	}
 	if err := save(path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
+	if s, err := settings.Load(ctx); enabled && err == nil && !s.IsSessionIntentEnabled() {
+		fmt.Fprintf(w, "Session intent stays off: %s turns it off for this repository.\n", otherSettingsFile(targetFile))
+	}
 	return nil
+}
+
+// otherSettingsFile names the settings file configure did not write, the only
+// other layer that can still turn session intent off.
+func otherSettingsFile(targetFile string) string {
+	if targetFile == settings.EntireSettingsLocalFile {
+		return settings.EntireSettingsFile
+	}
+	return settings.EntireSettingsLocalFile
 }
 
 // updateGlobalSettings persists telemetry / hook-mode flags and reinstalls the
