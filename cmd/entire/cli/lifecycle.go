@@ -26,6 +26,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -299,7 +300,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += globalEnableBannerSuffix(ctx, ag.Name())
 			message += missingHooksBannerSuffix(ctx, ag)
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
-			message += sessionIntentBannerSuffix(ctx, ag)
+			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -426,24 +427,53 @@ var sessionIntentBannerLines = []string{
 // sessionIntentBannerSuffix says session intent is on, for sessions that are
 // asked for one: only context injectors get the request, and only in normal
 // sessions.
-func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent) string {
+func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
 	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
 		return ""
 	}
-	if spawnedForReviewOrInvestigate(ag.Name()) {
+	if !isNormalSessionAtStart(ctx, ag, sessionID) {
 		return ""
 	}
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
 }
 
-// spawnedForReviewOrInvestigate reports whether `entire review` or
-// `entire investigate` started this agent. The session's kind is only recorded
-// at its first TurnStart (adoptReviewEnv, adoptInvestigateEnv), so SessionStart
-// reads the same env markers those use, without their starting-SHA check.
-func spawnedForReviewOrInvestigate(agentName types.AgentName) bool {
-	name := string(agentName)
-	return (os.Getenv(provenance.ReviewSession) == "1" && os.Getenv(provenance.ReviewAgent) == name) ||
-		(os.Getenv(provenance.InvestigateSession) == "1" && os.Getenv(provenance.InvestigateAgent) == name)
+// isNormalSessionAtStart reports whether TurnStart will treat this session as
+// a normal one rather than a review or investigation. TurnStart records the
+// kind by adopting launch env vars (adoptReviewEnv, adoptInvestigateEnv), so
+// a session not yet recorded is checked by running that adoption on a copy,
+// against the commit TurnStart will compare: the recorded base commit, or
+// HEAD for a session with no state yet. An unreadable state counts as not
+// normal, so the banner errs toward silence.
+func isNormalSessionAtStart(ctx context.Context, ag agent.Agent, sessionID string) bool {
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	probe := &session.State{}
+	if state != nil {
+		if state.Kind != "" {
+			return false
+		}
+		probe.BaseCommit = state.BaseCommit
+	} else {
+		probe.BaseCommit = headCommitHash(ctx)
+	}
+	adoptReviewEnv(ctx, probe, string(ag.Name()))
+	adoptInvestigateEnv(ctx, probe, string(ag.Name()))
+	return probe.Kind == ""
+}
+
+// headCommitHash returns the current HEAD commit, or "" when there is none.
+func headCommitHash(ctx context.Context) string {
+	repo, err := gitrepo.OpenCurrent(ctx)
+	if err != nil {
+		return ""
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return ""
+	}
+	return head.Hash().String()
 }
 
 // bannerSuffix formats lines to end a SessionStart banner: indented lines,

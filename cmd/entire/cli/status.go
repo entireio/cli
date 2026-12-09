@@ -1359,7 +1359,10 @@ type statusJSON struct {
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
-	Error          string   `json:"error,omitempty"`
+	// SessionIntent is whether agents are asked for a session intent; set
+	// whenever Entire is enabled, so an explicit false shows an opt-out took.
+	SessionIntent *bool  `json:"session_intent,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1443,6 +1446,8 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 
 	if s.Enabled {
 		fillStatusAgentsJSON(ctx, s, &result)
+		sessionIntent := s.IsSessionIntentEnabled()
+		result.SessionIntent = &sessionIntent
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 
 		result.SecretScanners = nonDefaultSecretScanners(s)

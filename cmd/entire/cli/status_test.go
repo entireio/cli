@@ -1480,6 +1480,38 @@ func TestRunStatus_SessionIntentLine(t *testing.T) {
 	}
 }
 
+// The JSON status carries the same answer as the text line, so a script can
+// check that an opt-out took effect.
+func TestRunStatusJSON_SessionIntent(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		want     string // the session_intent value; empty: key absent
+	}{
+		{name: "on by default", settings: testSettingsEnabled, want: "true"},
+		{name: "turned off", settings: `{"enabled": true, "session_intent": false}`, want: "false"},
+		{name: "Entire disabled", settings: `{"enabled": false, "session_intent": true}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, false, true); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("parse status JSON: %v; output: %s", err, stdout.String())
+			}
+			if string(got["session_intent"]) != tc.want {
+				t.Errorf("session_intent = %q, want %q", got["session_intent"], tc.want)
+			}
+		})
+	}
+}
+
 func TestRunStatus_EnabledNoAgentsHidesHooksLine(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)

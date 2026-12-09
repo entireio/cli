@@ -11,6 +11,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
@@ -71,7 +72,6 @@ func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 		agentName  types.AgentName
 		injector   bool
 		response   string
-		env        map[string]string
 		wantLine   bool
 		singleLine bool
 	}{
@@ -80,17 +80,10 @@ func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 		{name: "claude, turned off", settings: `{"enabled": true, "session_intent": false}`, agentName: agent.AgentNameClaudeCode, injector: true},
 		{name: "agent without injection never asked", agentName: agent.AgentNameFactoryAIDroid},
 		{name: "agent banner override keeps the line", agentName: agent.AgentNameClaudeCode, injector: true, response: "Custom banner.", wantLine: true},
-		// Review and investigate sessions are never asked for an intent.
-		{name: "review session", agentName: agent.AgentNameClaudeCode, injector: true, env: map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: string(agent.AgentNameClaudeCode)}},
-		{name: "investigate session", agentName: agent.AgentNameClaudeCode, injector: true, env: map[string]string{provenance.InvestigateSession: "1", provenance.InvestigateAgent: string(agent.AgentNameClaudeCode)}},
-		{name: "review env for another agent", agentName: agent.AgentNameClaudeCode, injector: true, env: map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: string(agent.AgentNameCodex)}, wantLine: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupStopTestRepo(t)
-			for _, name := range []string{provenance.ReviewSession, provenance.ReviewAgent, provenance.InvestigateSession, provenance.InvestigateAgent} {
-				t.Setenv(name, tt.env[name])
-			}
 			if tt.settings != "" {
 				writeSettings(t, tt.settings)
 			}
@@ -117,6 +110,78 @@ func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 			if tt.response != "" {
 				require.True(t, strings.HasPrefix(msg, tt.response), "banner: %q", msg)
 			}
+		})
+	}
+}
+
+// launchMarkers are the env vars `entire review` and `entire investigate` set
+// on the agents they start; every case clears them so the developer's own
+// environment cannot leak in.
+var launchMarkers = []string{
+	provenance.ReviewSession, provenance.ReviewAgent, provenance.ReviewStartingSHA,
+	provenance.InvestigateSession, provenance.InvestigateAgent, provenance.InvestigateStartingSHA, provenance.InvestigateRunID,
+}
+
+// The banner says intent is on exactly when the session's prompts will ask for
+// one: SessionStart and TurnStart must make the same call about review and
+// investigate sessions, through both hooks under one session ID.
+func TestSessionIntent_BannerAndRequestAgree(t *testing.T) {
+	claude := string(agent.AgentNameClaudeCode)
+	tests := []struct {
+		name string
+		// markers returns the launch env for the session, given HEAD.
+		markers func(head string) map[string]string
+		// resumed runs a review turn before SessionStart, then drops the
+		// markers, as when a recorded review is resumed by hand.
+		resumed bool
+		want    bool
+	}{
+		{name: "normal session", markers: func(string) map[string]string { return nil }, want: true},
+		{name: "review session", markers: func(head string) map[string]string {
+			return map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: claude, provenance.ReviewStartingSHA: head}
+		}},
+		{name: "investigate session", markers: func(head string) map[string]string {
+			return map[string]string{provenance.InvestigateSession: "1", provenance.InvestigateAgent: claude, provenance.InvestigateStartingSHA: head, provenance.InvestigateRunID: "0123456789ab"}
+		}},
+		{name: "review markers with a stale starting commit", markers: func(string) map[string]string {
+			return map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: claude, provenance.ReviewStartingSHA: strings.Repeat("0", 40)}
+		}, want: true},
+		{name: "review markers for another agent", markers: func(head string) map[string]string {
+			return map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: string(agent.AgentNameCodex), provenance.ReviewStartingSHA: head}
+		}, want: true},
+		{name: "resumed review without markers", markers: func(head string) map[string]string {
+			return map[string]string{provenance.ReviewSession: "1", provenance.ReviewAgent: claude, provenance.ReviewStartingSHA: head}
+		}, resumed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			sessionID := "test-intent-agree-" + strings.ReplaceAll(tt.name, " ", "-")
+			setupContextInjectionRepo(t, sessionID, true)
+			require.NoError(t, saveTrailsEnabledForRepo(context.Background(), false))
+			writeSessionIntentSetting(t, true)
+			wd, err := os.Getwd()
+			require.NoError(t, err)
+			markers := tt.markers(testutil.GetHeadHash(t, wd))
+			for _, name := range launchMarkers {
+				t.Setenv(name, markers[name])
+			}
+			ag := newMockIntentBannerAgent(agent.AgentNameClaudeCode)
+			if tt.resumed {
+				runContextInjectionTurn(t, &ag.mockContextInjectorAgent, sessionID)
+				for _, name := range launchMarkers {
+					t.Setenv(name, "")
+				}
+			}
+
+			sessionStartBanner(t, ag, sessionID, "")
+			*ag.injected = nil
+			runContextInjectionTurn(t, &ag.mockContextInjectorAgent, sessionID)
+
+			bannered := strings.Contains(ag.lastMessage, "Session intent is on")
+			asked := len(*ag.injected) == 1 && strings.Contains((*ag.injected)[0], transcriptlib.SessionIntentMarker)
+			require.Equal(t, tt.want, bannered, "banner: %q", ag.lastMessage)
+			require.Equal(t, tt.want, asked, "injected: %q", *ag.injected)
 		})
 	}
 }

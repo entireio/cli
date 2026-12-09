@@ -330,23 +330,7 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 	if timeoutSeconds < 0 {
 		return errors.New("--summarize-timeout-seconds must be non-negative")
 	}
-	return updateTargetSettings(ctx, w, opts, func(s *EntireSettings) {
-		s.SummaryTimeoutSeconds = timeoutSeconds
-	})
-}
 
-// updateSessionIntentSetting writes session_intent as an explicit value, so a
-// false stays an opt-out even though a missing key means on.
-func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
-	return updateTargetSettings(ctx, w, opts, func(s *EntireSettings) {
-		s.SessionIntent = &enabled
-	})
-}
-
-// updateTargetSettings applies change to the one settings file --local or
-// --project selects, loading and saving only that file so no other layer's
-// values leak into it.
-func updateTargetSettings(ctx context.Context, w io.Writer, opts EnableOptions, change func(*EntireSettings)) error {
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
 	if err != nil {
@@ -358,12 +342,47 @@ func updateTargetSettings(ctx context.Context, w io.Writer, opts EnableOptions, 
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 
-	change(s)
+	s.SummaryTimeoutSeconds = timeoutSeconds
 
-	if err := saveSettingsToTarget(ctx, s, targetFile); err != nil {
-		return fmt.Errorf("failed to save settings: %w", err)
+	if targetFile == settings.EntireSettingsLocalFile {
+		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
+			return fmt.Errorf("failed to save settings: %w", err)
+		}
+	} else {
+		if err := SaveEntireSettings(ctx, s); err != nil {
+			return fmt.Errorf("failed to save settings: %w", err)
+		}
 	}
 
+	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
+	return nil
+}
+
+// updateSessionIntentSetting writes session_intent as an explicit value, so a
+// false stays an opt-out even though a missing key means on. It writes that
+// one key: a typed save would also write "enabled", which turns Entire on in a
+// disabled repository and claims a globally enabled one for this person.
+func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
+	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
+	if targetFile == settings.EntireSettingsLocalFile {
+		// A rejected local layer is ignored on load, so the write would change
+		// nothing. Unreadable settings already mean off; let the write go ahead.
+		if s, err := settings.Load(ctx); err == nil {
+			if reason := s.LocalLayerRejection(); reason != "" {
+				return fmt.Errorf("cannot save session intent: %s is ignored: %s", settings.EntireSettingsLocalFile, reason)
+			}
+		}
+		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
+	}
+	path, raw, _, err := load(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to load settings: %w", err)
+	}
+	raw["session_intent"] = json.RawMessage(strconv.FormatBool(enabled))
+	if err := save(path, raw); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
+	}
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
 	return nil
 }
