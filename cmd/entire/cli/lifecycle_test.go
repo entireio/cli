@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1818,6 +1819,47 @@ func TestHandleLifecycleTurnStart_WritesPromptContent(t *testing.T) {
 	}
 }
 
+// User-level installs firing the first prompt of a new session at once start
+// one turn: they all miss the state, and the repeat check under the lock on the
+// initialize path turns the others away, so prompt.txt gets the prompt once.
+func TestHandleLifecycleTurnStart_ConcurrentFirstPromptWritesPromptOnce(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir()
+	tmpDir := t.TempDir()
+	testutil.InitRepo(t, tmpDir)
+	testutil.WriteFile(t, tmpDir, "init.txt", "init")
+	testutil.GitAdd(t, tmpDir, "init.txt")
+	testutil.GitCommit(t, tmpDir, "init")
+	t.Chdir(tmpDir)
+	paths.ClearWorktreeRootCache()
+
+	const sessionID = "test-concurrent-first-prompt"
+	const prompt = "create a file called hello.txt"
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = handleLifecycleTurnStart(withUserScopeHook(context.Background(), true), newMockAgent(), &agent.Event{
+				Type: agent.TurnStart, SessionID: sessionID, Prompt: prompt, Timestamp: time.Now(),
+			})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	sessionDirAbs, err := paths.AbsPath(context.Background(), paths.SessionMetadataDirFromSessionID(sessionID))
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(sessionDirAbs, paths.PromptFileName))
+	require.NoError(t, err)
+	assert.Equal(t, prompt, string(data), "one turn: the prompt is written once")
+}
+
 // TestHandleLifecycleTurnEnd_PrefersEventTokenUsage verifies that when the
 // hook payload reports per-turn token usage (e.g., Cursor's stop hook),
 // the lifecycle handler uses those numbers verbatim instead of falling back
@@ -1915,9 +1957,16 @@ func setupContextInjectionRepo(t *testing.T, sessionID string, withHint bool) {
 	}
 }
 
+// contextInjectionTurns numbers runContextInjectionTurn prompts; the tests
+// using it are serial (t.Chdir).
+var contextInjectionTurns int
+
 func runContextInjectionTurn(t *testing.T, ag *mockContextInjectorAgent, sessionID string) *strategy.SessionState {
 	t.Helper()
-	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: "hello", Timestamp: time.Now()}
+	// A distinct prompt per call: each call is a new turn, and a repeat of the
+	// running turn's prompt is skipped as a second install firing.
+	contextInjectionTurns++
+	event := &agent.Event{Type: agent.TurnStart, SessionID: sessionID, Prompt: fmt.Sprintf("hello %d", contextInjectionTurns), Timestamp: time.Now()}
 	require.NoError(t, handleLifecycleTurnStart(context.Background(), ag, event))
 	state, err := strategy.LoadSessionState(context.Background(), sessionID)
 	require.NoError(t, err)
@@ -2108,11 +2157,12 @@ func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T)
 }
 
 // The intent is session-wide: the request must say so, and must tell the agent
-// that follow-up steps do not need a new intent, or models restate every prompt.
-// The echo must run by itself (the parser drops a chained echo) and alongside
-// the first other tool call, so it adds no model round trip of its own. A turn
-// with no other tool call must still echo: without that clause Claude and
-// Codex skipped the echo on question-only turns.
+// that follow-up steps need no new intent, or models restate every prompt.
+// The echo must run as a separate tool call, never chained with other
+// commands, because the parser drops a chained echo. It runs alongside the
+// first other tool call, so it adds no model round trip of its own. A turn
+// with no other tool call must still echo, by itself: without that clause
+// Claude and Codex skipped the echo on question-only turns.
 func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 	t.Parallel()
 
@@ -2121,7 +2171,8 @@ func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 		"not what this prompt asks",
 		"Fold a new direction into the earlier goal",
 		"need no new intent",
-		"as its own command",
+		"as a separate tool call",
+		"never chained",
 		"in the same step as your first other tool call",
 		"or by itself if you call no other tool",
 		"Plain words only (no quotes, backticks, $ or backslashes)",

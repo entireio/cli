@@ -188,3 +188,22 @@ func TestReviewProfileSettingsRefusesMalformedHookEvent(t *testing.T) {
 		}
 	}
 }
+
+// The review session's settings mark it as owned by the injected hooks, and
+// keep any env the profile sets.
+func TestReviewProfileSettingsMarksHookOwnership(t *testing.T) {
+	t.Parallel()
+	out, err := reviewProfileSettings(json.RawMessage(`{"env":{"FOO":"bar"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Env[ReviewHooksOwnSessionEnvVar] != "1" || got.Env["FOO"] != "bar" {
+		t.Errorf("env = %v, want the ownership marker and FOO kept", got.Env)
+	}
+}

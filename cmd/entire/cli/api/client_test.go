@@ -627,3 +627,44 @@ func TestCheckResponse_ProblemDetailTitleOnly(t *testing.T) {
 		t.Fatalf("request id = %q, want req-42", httpErr.RequestID)
 	}
 }
+
+func TestCheckResponse_SeparateDetail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body, message, detail string }{
+		{"distinct detail", `{"error":"Merge refused","detail":"  Lower trail is blocked  "}`, "Merge refused", "Lower trail is blocked"},
+		{"same detail", `{"error":"Merge refused","detail":" Merge refused "}`, "Merge refused", ""},
+		{"problem detail is message", `{"title":"Unprocessable Entity","detail":"Lower trail is blocked"}`, "Lower trail is blocked", ""},
+		{"no detail", `{"error":"Merge refused"}`, "Merge refused", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp := &http.Response{StatusCode: http.StatusUnprocessableEntity, Body: io.NopCloser(strings.NewReader(tc.body))}
+			defer resp.Body.Close()
+			var got *HTTPError
+			if !errors.As(CheckResponse(resp), &got) {
+				t.Fatal("expected HTTPError")
+			}
+			if got.Message != tc.message || got.Detail != tc.detail {
+				t.Fatalf("message/detail = %q/%q; want %q/%q", got.Message, got.Detail, tc.message, tc.detail)
+			}
+		})
+	}
+}
+
+func TestCheckResponse_BlockingTrail(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]int{
+		`{"error":"gates failing","code":"merge_gates_failed","detail":"a trail beneath blocks","blocking_trail":5}`: 5,
+		`{"error":"gates failing","code":"merge_gates_failed","detail":"trail #5 blocks"}`:                           0,
+	} {
+		resp := &http.Response{
+			StatusCode: http.StatusUnprocessableEntity,
+			Header:     http.Header{"Content-Type": {jsonContentType}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		var httpErr *HTTPError
+		if err := CheckResponse(resp); !errors.As(err, &httpErr) || httpErr.BlockingTrail != want {
+			t.Fatalf("%s: BlockingTrail = %+v, want %d", body, httpErr, want)
+		}
+	}
+}

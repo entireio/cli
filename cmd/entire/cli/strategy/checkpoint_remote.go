@@ -96,6 +96,10 @@ type pushSettings struct {
 	// checkpoints config (LoadCheckpointsConfig is uncached: two whole-file
 	// reads and JSON parses per call).
 	primaryIsRefs bool
+	// globalOnly records that global enable is on and the developer never
+	// claimed the repository, for the one-time push notice. A committed
+	// `enabled: true` does not count: anyone who can push may write it.
+	globalOnly bool
 }
 
 // pushTarget returns the target to use for git push/fetch commands for checkpoint branches.
@@ -133,10 +137,16 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		remote:        pushRemoteName,
 		pushDisabled:  s.IsPushSessionsDisabled(),
 		primaryIsRefs: primaryIsGitRefs(ctx),
+		globalOnly:    s.UnclaimedByDeveloper(),
 	}
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		if s.CheckpointRemoteWithheldForGlobalEnable() {
+			// The committed checkpoint_remote was set aside, not absent:
+			// keep checkpoints local rather than send them to the push remote.
+			ps.withheld = remote.ErrCheckpointRemoteUnclaimed
+		}
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true

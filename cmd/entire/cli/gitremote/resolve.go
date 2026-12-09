@@ -129,7 +129,7 @@ func resolveSSHHostname(ctx context.Context, dir string, env []string, target ss
 	if err != nil {
 		return "", err
 	}
-	if command != "ssh" {
+	if command != defaultSSHCommand {
 		return "", nil
 	}
 	args := []string{"-G"}
@@ -140,7 +140,7 @@ func resolveSSHHostname(ctx context.Context, dir string, env []string, target ss
 		args = append(args, "-p", target.port)
 	}
 	args = append(args, target.host)
-	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd := exec.CommandContext(ctx, defaultSSHCommand, args...)
 	cmd.Dir, cmd.Env = dir, env
 	out, err := discoveryOutput(cmd)
 	if ctx.Err() != nil {
