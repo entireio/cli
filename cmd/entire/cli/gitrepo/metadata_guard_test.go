@@ -334,6 +334,12 @@ func TestGitMetadataGuardScansCompleteRepository(t *testing.T) {
 	// selector, and resolving it by name instead reported this as a traversal.
 	writeGuardSource(t, repoRoot, "probe/layout.go", `package probe; type layout struct{ gitDir string }`)
 	writeGuardSource(t, repoRoot, "probe/method.go", `package probe; import "os"; func (l layout) crossFileField() { _, _ = os.Stat(l.gitDir) }`)
+	// Ignored nested worktrees hold other branches' code. Walking the directory
+	// tree instead of asking git for the repository's files scanned them and
+	// reported their violations against this checkout.
+	writeGuardSource(t, repoRoot, ".gitignore", ".claude/worktrees/\n.entire/worktrees/\n")
+	writeGuardSource(t, repoRoot, ".claude/worktrees/other/probe/nested.go", `package probe; import "os"; func nestedClaudeWorktree() { _, _ = os.Readlink(".git") }`)
+	writeGuardSource(t, repoRoot, ".entire/worktrees/other/probe/nested.go", `package probe; import "os"; func nestedEntireWorktree() { _, _ = os.Readlink(".git") }`)
 
 	allowedQuery := guardMetadataQuery{source: "probe/query.go:existingException", flag: "--show-toplevel"}
 	result, err := scanGitMetadataSources(t, repoRoot, gitMetadataGuardPolicy{
@@ -354,7 +360,7 @@ func TestGitMetadataGuardScansCompleteRepository(t *testing.T) {
 			t.Errorf("violations do not contain %q:\n%s", want, violations)
 		}
 	}
-	for _, notWant := range []string{"probe/shadow.go", "probe/method.go", "--show-toplevel"} {
+	for _, notWant := range []string{"probe/shadow.go", "probe/method.go", "--show-toplevel", "worktrees/"} {
 		if strings.Contains(violations, notWant) {
 			t.Errorf("violations unexpectedly contain %q:\n%s", notWant, violations)
 		}
