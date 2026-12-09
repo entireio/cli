@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +20,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/redact"
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -230,9 +229,6 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 			return nil
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
-	defer cancel()
-
 	st, err := strategy.LoadSessionState(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("load session state: %w", err)
@@ -261,6 +257,11 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if si.EndedDue() {
 		body.EndedAt = si.EndedAt
 	}
+
+	// The deadline covers the network calls only: the privacy filter above
+	// has its own, longer timeout.
+	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	defer cancel()
 
 	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
 	if err != nil {
@@ -326,12 +327,8 @@ func sessionIntentRefused(status int) bool {
 // that dies mid-send, is then retried under the same key, which entire-api
 // treats as the same write.
 func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet) (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("session intent idempotency key: %w", err)
-	}
 	attempt := &session.IntentAttempt{
-		Key: hex.EncodeToString(raw[:]), Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
+		Key: uuid.NewString(), Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
 	}
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent

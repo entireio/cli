@@ -299,28 +299,34 @@ func TestSessionIntent_ClaudeEchoRecordsRedactedIntent(t *testing.T) {
 
 // The privacy filter shells out and can take seconds, and Codex waits for its
 // tool hook, so the hook redacts with the in-process rules only and the
-// detached sender runs the privacy filter before anything leaves the machine.
+// detached sender applies the privacy filter's spans before sending. The stub
+// is slower than the sender's network deadline, which must not cover it.
 func TestSessionIntent_PrivacyFilterRunsInSenderNotHook(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
 	marker := filepath.Join(t.TempDir(), "opf-ran")
-	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"),
-		[]byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o755))
+	// "Alice" is characters 10 to 15 of the intent below; no regex rule
+	// catches it, so only the filter's span can redact it.
+	stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\nsleep 16\n" +
+		`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
 	env.WriteFile(".entire/settings.local.json",
 		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
 			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
 	sessionID := startClaudeSession(t, env)
 
-	const token = "ghp_1234567890abcdefghijklmnopqrstuvwxABCD"
-	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("rotate the deploy key "+token))
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
 	require.NoFileExists(t, marker, "the hook must not run the privacy filter")
-	require.NotContains(t, sessionIntentState(t, env, sessionID).Text, token)
+	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).Text)
 
-	_, _ = env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth") //nolint:errcheck // only which process ran the filter matters
-	require.FileExists(t, marker, "the sender must run the privacy filter before sending")
-	for _, post := range server.recordedPosts() {
-		require.NotContains(t, post.Body["intent"], token)
-	}
+	runSender(t, env, sessionID)
+	require.FileExists(t, marker, "the sender must run the privacy filter")
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	sent := bodyString(t, posts[0].Body, "intent")
+	require.NotContains(t, sent, "Alice", "the filter's span must be redacted from what is sent")
+	require.Contains(t, sent, "pair with")
+	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).SentText)
 }
 
 // Nothing is recorded when the setting is off, in a review session, for a
