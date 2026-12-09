@@ -762,10 +762,6 @@ func resolvePullablePlacements(ctx context.Context, c *coreapi.Client, owner, re
 	return out.Placements, nil
 }
 
-// The answer core gives for a gh/ address a detach released is read by
-// movedrepo.Parse, which git-remote-entire shares; parseDetachedDetail checks
-// the names it yields against the native grammar on top.
-
 // detachedAddressError is a clone of a released gh/ address. The message is
 // rebuilt from what core's detail named rather than echoed, so the address is
 // the one the user typed, the names have passed the native grammar, and the
@@ -833,6 +829,8 @@ type detachedTarget struct {
 
 // parseDetachedDetail reads a detached answer: an et/ path the native grammar
 // accepts, a remote that repeats it, and a host validateClusterHost admits.
+// movedrepo.Parse, which git-remote-entire shares, reads the wording; the
+// checks here are on top of it.
 // The names come back parsed, so what is printed is canonical (no .git
 // suffix) and nothing from the server reaches it unvalidated.
 func parseDetachedDetail(detail string) (detachedTarget, bool) {

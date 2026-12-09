@@ -6,19 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/internal/coreapi"
-	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
-	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/internal/movedrepo"
 	"github.com/entireio/cli/internal/remotehelper/debuglog"
 	"github.com/entireio/cli/internal/remotehelper/transport"
@@ -102,18 +98,36 @@ func movedAddressMessage(ctx context.Context, err error, remote *url.URL, rawURL
 // leave the failing push URL in place. With no slot to name (a clone, a URL
 // typed on the command line, a rewritten URL) the new URL alone is given.
 func updateHint(remoteName, rawURL, newURL string, st repoState) string {
-	word := movedrepo.ShellWord(newURL)
 	var commands []string
-	if st.born && slices.Contains(st.fetchURLs, rawURL) {
-		commands = append(commands, "git remote set-url "+remoteName+" "+word)
-	}
-	if st.born && slices.Contains(st.pushURLs, rawURL) {
-		commands = append(commands, "git remote set-url --push "+remoteName+" "+word)
+	if st.born {
+		if c, ok := slotCommand(remoteName, "url", "", st.fetchURLs, rawURL, newURL); ok {
+			commands = append(commands, c)
+		}
+		if c, ok := slotCommand(remoteName, "pushurl", "--push ", st.pushURLs, rawURL, newURL); ok {
+			commands = append(commands, c)
+		}
 	}
 	if len(commands) == 0 {
 		return "It is served at " + newURL
 	}
 	return "To point " + remoteName + " at it:\n  " + strings.Join(commands, "\n  ")
+}
+
+// slotCommand replaces rawURL among one key's values. set-url without an old
+// URL refuses a key with several values, and its old URL is a regex that would
+// need escaping, so it is offered only for a single value; among several
+// (git pushes to every url or pushurl) rawURL is replaced by exact value with
+// git config --fixed-value, leaving the others alone.
+func slotCommand(remoteName, key, flag string, urls []string, rawURL, newURL string) (string, bool) {
+	word := movedrepo.ShellWord(newURL)
+	switch {
+	case !slices.Contains(urls, rawURL):
+		return "", false
+	case len(urls) == 1:
+		return "git remote set-url " + flag + remoteName + " " + word, true
+	default:
+		return "git config --fixed-value remote." + remoteName + "." + key + " " + word + " " + movedrepo.ShellWord(rawURL), true
+	}
 }
 
 // loadRepoState reads repoState with git in dir ("" for the working
@@ -146,16 +160,14 @@ func loadRepoState(dir string) repoStateLoader {
 }
 
 // corePlacementsLookup is the production placementsLookup: the placement
-// lookup on the core that authenticated this session, with the same bearer.
-// A login context's core is the one ResolveContextForCluster chose for the
-// cluster; an ENTIRE_TOKEN's is its audience, which resolveCreds has already
-// checked against the cluster. A service account secret is skipped: its
-// exchanged token is for the data plane, and the plain 404 stays.
-func corePlacementsLookup(clusterHost string, httpClient *http.Client, creds credentialProvider) placementsLookup {
+// lookup on the core that issued this session's bearer (resolveCreds' coreURL),
+// with the same bearer. An empty coreURL (a service account secret, whose
+// exchanged token is for the data plane) makes no lookup, and the plain 404
+// stays.
+func corePlacementsLookup(coreURL string, creds credentialProvider) placementsLookup {
 	return func(ctx context.Context, owner, repo string) error {
-		coreURL, err := sessionCoreURL(ctx, clusterHost, httpClient)
-		if err != nil {
-			return err
+		if coreURL == "" {
+			return errors.New("no core for this session's bearer")
 		}
 		token, err := creds(ctx)
 		if err != nil {
@@ -179,19 +191,4 @@ func resolvePlacementsOn(ctx context.Context, coreURL, token, owner, repo string
 		Repo:     repo,
 	})
 	return err
-}
-
-func sessionCoreURL(ctx context.Context, clusterHost string, httpClient *http.Client) (string, error) {
-	if raw, ok := os.LookupEnv(auth.EnvTokenVar); ok {
-		token := strings.TrimSpace(raw)
-		if auth.IsServiceAccountSecret(token) {
-			return "", errors.New("service account secret: no core lookup")
-		}
-		return auth.CoreURLFromEnvToken(token) //nolint:wrapcheck // names ENTIRE_TOKEN
-	}
-	clusterCtx, err := clusterdiscovery.ResolveContextForCluster(ctx, userdirs.Config(), userdirs.Cache(), clusterHost, httpClient, debuglog.Printf)
-	if err != nil {
-		return "", err //nolint:wrapcheck // debug-logged only
-	}
-	return clusterCtx.CoreURL, nil
 }

@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/remotehelper/transport"
@@ -167,6 +167,9 @@ func TestUpdateHint(t *testing.T) {
 		{name: "both", st: repoState{fetchURLs: []string{oldURL}, pushURLs: []string{oldURL}, born: true}, want: "To point origin at it:\n  git remote set-url origin " + newURL + "\n  git remote set-url --push origin " + newURL},
 		// git clone: the repository is deleted when the fetch fails.
 		{name: "no commit yet", st: repoState{fetchURLs: []string{oldURL}}, want: "It is served at " + newURL},
+		// set-url refuses a key with several values, so the URL is named exactly.
+		{name: "second push URL", st: repoState{fetchURLs: []string{other}, pushURLs: []string{other, oldURL}, born: true}, want: "To point origin at it:\n  git config --fixed-value remote.origin.pushurl " + newURL + " " + oldURL},
+		{name: "second fetch URL", st: repoState{fetchURLs: []string{other, oldURL}, born: true}, want: "To point origin at it:\n  git config --fixed-value remote.origin.url " + newURL + " " + oldURL},
 		// A URL the remote does not hold (insteadOf, a URL on the command line).
 		{name: "URL in no slot", st: repoState{fetchURLs: []string{other}, born: true}, want: "It is served at " + newURL},
 	} {
@@ -196,21 +199,71 @@ func TestLoadRepoState(t *testing.T) {
 	require.Equal(t, repoState{born: true}, load(t.Context(), "missing"))
 }
 
-// The lookup goes to the core that authenticated the session: an
-// ENTIRE_TOKEN's audience, and none for a service account secret, whose
-// exchanged token is for the data plane.
-//
-// Not parallel: sets ENTIRE_TOKEN.
-func TestSessionCoreURL(t *testing.T) {
-	t.Run("ENTIRE_TOKEN", func(t *testing.T) {
-		t.Setenv(auth.EnvTokenVar, " "+makeTestJWT(t, "https://core.us.entire.io")+"\n")
-		got, err := sessionCoreURL(t.Context(), "cluster.example.com", nil)
-		require.NoError(t, err)
-		require.Equal(t, "https://core.us.entire.io", got)
-	})
-	t.Run("service account secret", func(t *testing.T) {
-		t.Setenv(auth.EnvTokenVar, auth.ServiceAccountSecretPrefix+"secret")
-		_, err := sessionCoreURL(t.Context(), "cluster.example.com", nil)
-		require.Error(t, err)
-	})
+// The printed commands do what the hint says when run: each replaces the
+// failing URL and leaves the remote's other URLs alone.
+func TestUpdateHint_CommandsRunInGit(t *testing.T) {
+	t.Parallel()
+	const (
+		oldURL = "entire://a.example/gh/o/r"
+		other  = "entire://b.example/gh/o/r"
+		newURL = "entire://c.example/et/o/r"
+	)
+	for _, tc := range []struct {
+		name         string
+		setup        [][]string
+		wantFetch    []string
+		wantPush     []string
+		wantCommands int
+	}{
+		{
+			name:      "first push URL",
+			setup:     [][]string{{"remote", "add", "origin", other}, {"config", "--add", "remote.origin.pushurl", oldURL}, {"config", "--add", "remote.origin.pushurl", other}},
+			wantFetch: []string{other}, wantPush: []string{newURL, other}, wantCommands: 1,
+		},
+		{
+			name:      "second push URL",
+			setup:     [][]string{{"remote", "add", "origin", other}, {"config", "--add", "remote.origin.pushurl", other}, {"config", "--add", "remote.origin.pushurl", oldURL}},
+			wantFetch: []string{other}, wantPush: []string{other, newURL}, wantCommands: 1,
+		},
+		{
+			name:      "second fetch URL",
+			setup:     [][]string{{"remote", "add", "origin", other}, {"config", "--add", "remote.origin.url", oldURL}},
+			wantFetch: []string{other, newURL}, wantCommands: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			gitenv.Run(t, dir, "init", "-q")
+			for _, args := range tc.setup {
+				gitenv.Run(t, dir, args...)
+			}
+			gitenv.Run(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first")
+			load := loadRepoState(dir)
+
+			hint := updateHint("origin", oldURL, newURL, load(t.Context(), "origin"))
+			lines := strings.Split(hint, "\n  ")[1:]
+			require.Len(t, lines, tc.wantCommands, hint)
+			for _, line := range lines {
+				// The URLs here are shell-safe, so the words split on spaces.
+				words := strings.Fields(line)
+				require.Equal(t, "git", words[0], line)
+				gitenv.Run(t, dir, words[1:]...)
+			}
+			got := load(t.Context(), "origin")
+			require.Equal(t, tc.wantFetch, got.fetchURLs)
+			require.Equal(t, tc.wantPush, got.pushURLs)
+		})
+	}
+}
+
+// A service account secret's session has no core to ask (resolveCreds gives
+// it none), so no lookup is made and no bearer is requested.
+func TestCorePlacementsLookup_NoCore(t *testing.T) {
+	t.Parallel()
+	creds := func(context.Context) (string, error) {
+		t.Error("bearer requested without a core to send it to")
+		return "", errors.New("unexpected")
+	}
+	require.Error(t, corePlacementsLookup("", creds)(t.Context(), "o", "r"))
 }
