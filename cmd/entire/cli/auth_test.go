@@ -333,6 +333,67 @@ func TestRunAuthStatusJSON_CredentialSource(t *testing.T) {
 	}
 }
 
+// account_type and account_id come from the bearer's sub for a service
+// account, whichever path supplied it, and from /me for a person.
+func TestRunAuthStatusJSON_Account(t *testing.T) {
+	t.Parallel()
+	const saID = "svc_01M8520QR8AN1NAZE0K7YSFR6Y"
+	saJWT := makeTestJWT(t, `{"sub":"`+saID+`","aud":"https://us.auth.entire.io"}`)
+	userJWT := makeTestJWT(t, `{"sub":"01KYNMWZ7DDDM2H42SM8TBTQP9","aud":"https://us.auth.entire.io"}`)
+	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
+	userProfile := func(context.Context, string, string) (*authProfile, error) {
+		return &authProfile{AccountID: "01KYNMWZ7DDDM2H42SM8TBTQP9", Handle: "alice", Provider: "github"}, nil
+	}
+	for _, tc := range []struct {
+		name     string
+		target   statusTarget
+		wantType string
+		wantID   string
+	}{
+		{"service account secret", statusTarget{coreURL: testCoreURL, token: saJWT, envToken: true, credential: auth.CredentialFromServiceAccountSecret}, "service_account", saID},
+		{"raw service account bearer", statusTarget{coreURL: testCoreURL, token: saJWT, envToken: true, credential: auth.CredentialFromEnvToken}, "service_account", saID},
+		{"raw user bearer", statusTarget{coreURL: testCoreURL, token: userJWT, envToken: true, credential: auth.CredentialFromEnvToken}, "user", "01KYNMWZ7DDDM2H42SM8TBTQP9"},
+		{"stored login", statusTarget{coreURL: testCoreURL, token: "opaque", activeContext: "work", totalContexts: 1}, "user", "01KYNMWZ7DDDM2H42SM8TBTQP9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := decodeAuthStatusJSON(t, userProfile, none, tc.target, authStatusOptions{})
+			if got.AccountType != tc.wantType || got.AccountID != tc.wantID {
+				t.Errorf("account_type=%q account_id=%q, want %q/%q", got.AccountType, got.AccountID, tc.wantType, tc.wantID)
+			}
+		})
+	}
+}
+
+// A svc_ sub on a bearer /me refused is only a claim, so it is not reported.
+func TestRunAuthStatusJSON_RejectedBearerNamesNoAccount(t *testing.T) {
+	t.Parallel()
+	forged := makeTestJWT(t, `{"sub":"svc_01M8520QR8AN1NAZE0K7YSFR6Y","aud":"https://us.auth.entire.io"}`)
+	reject := func(context.Context, string, string) (*authProfile, error) {
+		return nil, &api.HTTPError{StatusCode: http.StatusUnauthorized}
+	}
+	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
+	target := statusTarget{coreURL: testCoreURL, token: forged, envToken: true, credential: auth.CredentialFromEnvToken}
+	got := decodeAuthStatusJSON(t, reject, none, target, authStatusOptions{})
+	if got.LoggedIn || got.AccountType != "" || got.AccountID != "" {
+		t.Errorf("logged_in=%v account_type=%q account_id=%q, want no account for a refused bearer", got.LoggedIn, got.AccountType, got.AccountID)
+	}
+}
+
+func TestRunAuthStatusText_ServiceAccountRow(t *testing.T) {
+	t.Parallel()
+	const saID = "svc_01M8520QR8AN1NAZE0K7YSFR6Y"
+	target := statusTarget{coreURL: testCoreURL, token: makeTestJWT(t, `{"sub":"`+saID+`"}`), envToken: true, credential: auth.CredentialFromServiceAccountSecret}
+	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
+	var out bytes.Buffer
+	if err := runAuthStatus(context.Background(), &out, okProfile, none, target, authStatusOptions{}); err != nil {
+		t.Fatalf("runAuthStatus: %v", err)
+	}
+	if !strings.Contains(out.String(), "service account") || !strings.Contains(out.String(), saID) {
+		t.Errorf("output = %q, want a service account row naming %s", out.String(), saID)
+	}
+}
+
 func TestEnvTokenCredential(t *testing.T) {
 	t.Parallel()
 	if got := auth.EnvTokenCredential("  ent_svc_us_x \n"); got != auth.CredentialFromServiceAccountSecret {

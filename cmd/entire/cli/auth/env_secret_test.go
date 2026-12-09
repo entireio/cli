@@ -98,6 +98,24 @@ func useFakeSecretCore(t *testing.T, core *fakeSecretCore) {
 	t.Cleanup(UseSecretExchangeTransportForTesting(core))
 }
 
+func TestServiceAccountID(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ token, want string }{
+		"service account": {makeJWT(t, `{"sub":"svc_01JABCDEFGHJKMNPQRSTVWXYZ0"}`), "svc_01JABCDEFGHJKMNPQRSTVWXYZ0"},
+		"person":          {makeJWT(t, `{"sub":"01KYNMWZ7DDDM2H42SM8TBTQP9"}`), ""},
+		"no sub":          {makeJWT(t, `{}`), ""},
+		"opaque":          {"not-a-jwt", ""},
+		"secret":          {testServiceAccountSecret, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := ServiceAccountID(tc.token); got != tc.want {
+				t.Errorf("ServiceAccountID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Not parallel: sets process-wide environment.
 func TestResolveEnvTokenPassesThroughNonSecrets(t *testing.T) {
 	core := &fakeSecretCore{t: t}

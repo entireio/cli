@@ -70,7 +70,10 @@ trail watch` keeps working and a refused token is not reused.
 `git-remote-entire` does the same through `secretCreds`. Readers that need only
 the origin use `auth.EnvTokenCoreURL`, which derives a secret's core offline
 instead of exchanging it. `entire auth
-status --json` reports `credential_source: sa_secret` for it. Never send the
+status --json` reports `credential_source: sa_secret` for it. Its
+`account_type: service_account` and `account_id` come from the bearer's `svc_`
+`sub` (`auth.ServiceAccountID`) on either path, a secret or a raw JWT, and only
+after `/me` accepts that bearer. Never send the
 secret itself as a bearer, and never name it in an error.
 
 When a command resolves auth *outside* a `coreapi.Client` (e.g. `entire auth

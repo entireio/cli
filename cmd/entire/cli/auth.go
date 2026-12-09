@@ -275,6 +275,7 @@ func newAuthStatusCmd() *cobra.Command {
 // authProfile is the subset of the core API's GET /me that `entire auth
 // status` renders.
 type authProfile struct {
+	AccountID      string
 	Handle         string
 	DisplayName    string
 	Email          string
@@ -458,6 +459,7 @@ func defaultFetchProfile(ctx context.Context, coreURL, token string) (*authProfi
 // profileFromMe reads the caller's identity out of a GET /me response.
 func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 	p := &authProfile{
+		AccountID:      me.Global.AccountId,
 		Provider:       me.Auth.Provider,
 		ProviderUserID: me.Auth.ProviderUserId,
 	}
@@ -513,7 +515,9 @@ type authStatusData struct {
 	loggedIn bool
 	invalid  bool
 	profile  *authProfile
-	sessions []api.AuthSession
+	// serviceAccount is the bearer's svc_ ID, or "" for a person's login.
+	serviceAccount string
+	sessions       []api.AuthSession
 	// sessionErr is non-fatal: the token is already known good, so a listing
 	// failure is reported rather than raised.
 	sessionErr error
@@ -562,6 +566,9 @@ func resolveAuthStatus(ctx context.Context, fetchProfile profileFetcher, listSes
 	}
 	d.loggedIn = true
 	d.profile = profile
+	// Read only now: /me has accepted this exact bearer, so its sub is the
+	// server's word, not just a claim.
+	d.serviceAccount = auth.ServiceAccountID(t.token)
 
 	// ENTIRE_TOKEN mode: the bearer is the env var itself, with no stored
 	// context, keychain slot, or revocable session family behind it. There is
@@ -678,7 +685,12 @@ func writeAuthStatusText(w io.Writer, d authStatusData, opts authStatusOptions) 
 	if t.envToken {
 		fmt.Fprintln(w, sty.render(sty.green, "●")+" "+sty.render(sty.bold, "Logged in"))
 		fmt.Fprintln(w)
-		rows := authProfileRows(d.profile)
+		var rows []explainRow
+		// A service account only ever arrives through ENTIRE_TOKEN.
+		if d.serviceAccount != "" {
+			rows = append(rows, explainRow{Label: "service account", Value: d.serviceAccount})
+		}
+		rows = append(rows, authProfileRows(d.profile)...)
 		// With no context to name the server, say it outright — otherwise
 		// env-token mode names no server anywhere.
 		rows = append(rows,
@@ -775,6 +787,11 @@ type authStatusJSON struct {
 	// Server is the login server's bare host; Context is the local name for it.
 	Server  string `json:"server,omitempty"`
 	Context string `json:"context,omitempty"`
+	// AccountType is service_account or user. AccountID is the svc_ ID for a
+	// service account and /me's accountId for a user. Both are present only
+	// once the server has accepted the bearer.
+	AccountType string `json:"account_type,omitempty"`
+	AccountID   string `json:"account_id,omitempty"`
 	// User is the provider-qualified handle. The bare handle and provider are
 	// deliberately not split out: one field beats two a caller has to rejoin.
 	//
@@ -824,6 +841,11 @@ type authStatusJSON struct {
 	// never reads contexts.json) must be absent.
 	AvailableContexts *int `json:"available_contexts,omitempty"`
 }
+
+const (
+	accountTypeServiceAccount = "service_account"
+	accountTypeUser           = "user"
+)
 
 // authSessionJSON is one login session (an OAuth refresh-token family).
 type authSessionJSON struct {
@@ -875,6 +897,13 @@ func buildAuthStatusJSON(d authStatusData, opts authStatusOptions) authStatusJSO
 		return out
 	}
 
+	if d.serviceAccount != "" {
+		out.AccountType = accountTypeServiceAccount
+		out.AccountID = d.serviceAccount
+	} else {
+		out.AccountType = accountTypeUser
+		out.AccountID = d.profile.AccountID
+	}
 	out.ForeignRegion = d.profile.ForeignRegion
 	out.Jurisdiction = d.profile.Jurisdiction
 	if d.profile.Handle != "" {
