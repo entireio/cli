@@ -32,6 +32,7 @@ var userDirConsumers = map[string]string{
 	"cmd/entire/cli/auth/control_plane.go":       "passes both to clusterdiscovery and contexts.Load",
 	"cmd/entire/cli/auth/data_api.go":            "passes both to clusterdiscovery",
 	"cmd/git-remote-entire/main.go":              "passes both to clusterdiscovery, which reaches contexts and discovery",
+	"cmd/git-remote-entire/moved.go":             "passes both to clusterdiscovery, which reaches contexts and discovery",
 	"internal/remotehelper/replicas/replicas.go": "passes the cache dir to discovery.LoadCache/ModifyCache, which check before MkdirAll",
 }
 

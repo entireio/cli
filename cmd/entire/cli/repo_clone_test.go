@@ -1513,8 +1513,9 @@ func TestRepoClone_DetachedAddressThroughTheUnknownClusterFallback(t *testing.T)
 }
 
 // The placement resolver is shared by remote, mirror remove/detach and grant
-// routing, so the message is rebuilt by `repo clone` alone: the shared
-// resolver keeps core's answer as the plain API error it always was.
+// routing, so the answer is read by its callers (`repo clone` prints it,
+// `repo remote add` follows it): the shared resolver keeps core's answer as
+// the plain API error it always was.
 func TestResolvePullablePlacements_DetachedAnswerStaysCoreError(t *testing.T) {
 	t.Parallel()
 	c, err := coreapi.NewWithBearer(servePlacementsNotFound(t, testDetachedDetail), "tok")
