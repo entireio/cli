@@ -531,6 +531,9 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 	if !p.ForeignRegion {
 		t.Error("ForeignRegion = false, want true when /me returns regionalUnavailable")
 	}
+	if p.AccountID != "01KYNMWZ7DDDM2H42SM8TBTQP9" {
+		t.Errorf("AccountID = %q, want global.accountId", p.AccountID)
+	}
 }
 
 // Foreign-region status is JSON-only (foreign_region).

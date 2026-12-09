@@ -566,8 +566,9 @@ func resolveAuthStatus(ctx context.Context, fetchProfile profileFetcher, listSes
 	}
 	d.loggedIn = true
 	d.profile = profile
-	// Read only now: /me has accepted this exact bearer, so its sub is the
-	// server's word, not just a claim.
+	// Read only after /me accepted this bearer. That vouches for the sub only
+	// as far as the server does: a raw ENTIRE_TOKEN picks its own server via
+	// its unverified aud, so a reader must also check `server`.
 	d.serviceAccount = auth.ServiceAccountID(t.token)
 
 	// ENTIRE_TOKEN mode: the bearer is the env var itself, with no stored
@@ -789,7 +790,8 @@ type authStatusJSON struct {
 	Context string `json:"context,omitempty"`
 	// AccountType is service_account or user. AccountID is the svc_ ID for a
 	// service account and /me's accountId for a user. Both are present only
-	// once the server has accepted the bearer.
+	// once Server has accepted the bearer, and are only as trustworthy as
+	// Server: a raw ENTIRE_TOKEN names its own server.
 	AccountType string `json:"account_type,omitempty"`
 	AccountID   string `json:"account_id,omitempty"`
 	// User is the provider-qualified handle. The bare handle and provider are

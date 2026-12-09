@@ -73,7 +73,9 @@ instead of exchanging it. `entire auth
 status --json` reports `credential_source: sa_secret` for it. Its
 `account_type: service_account` and `account_id` come from the bearer's `svc_`
 `sub` (`auth.ServiceAccountID`) on either path, a secret or a raw JWT, and only
-after `/me` accepts that bearer. Never send the
+after `/me` accepts that bearer. A raw JWT's unverified `aud` picks the server
+that answers `/me`, so the identity is only as trustworthy as the reported
+`server`; a reader verifying identity must check both. Never send the
 secret itself as a bearer, and never name it in an error.
 
 When a command resolves auth *outside* a `coreapi.Client` (e.g. `entire auth
