@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -1065,14 +1064,7 @@ func decodeSettingsStrict(data []byte, dst *EntireSettings) error {
 	if err := dec.Decode(dst); err != nil {
 		return err //nolint:wrapcheck // callers prefix the file being parsed
 	}
-	var trailing json.RawMessage
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("multiple JSON values")
-		}
-		return fmt.Errorf("trailing data: %w", err)
-	}
-	return nil
+	return jsonutil.RequireEOF(dec) //nolint:wrapcheck // callers prefix the file being parsed
 }
 
 // readConfined reads filePath through an os.Root, refusing outright to read it
