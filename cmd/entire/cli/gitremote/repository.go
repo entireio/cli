@@ -3,11 +3,15 @@ package gitremote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 )
 
 // Repository identifies one repository on a known forge, whichever URL
@@ -51,71 +55,38 @@ func NamesGitHost(protocol string) bool {
 	}
 }
 
-// sshConfigTimeout bounds `ssh -G`, which reads config and never connects, so
-// it normally answers in milliseconds. The bound is generous because expiry
-// is not an error the user sees but a silent "no match" that gates the push,
-// and a loaded machine should not be enough to cause it.
+// sshConfigTimeout bounds the complete optional discovery attempt, including
+// git config. Keep this generous for checkpoint push matching: a timeout skips
+// synchronization. Session hooks supply their own shorter outer deadline.
 const sshConfigTimeout = 5 * time.Second
 
-// ResolveRepository is Info.Repository for a raw remote URL, additionally
-// resolving an SSH host alias (`git@github-work:o/r` with `Host github-work` /
-// `HostName github.com` in ~/.ssh/config) through `ssh -G`, which evaluates
-// the user's ssh config exactly as the push would, without connecting.
-//
-// The alias is resolved only when git would run plain `ssh` (see
-// EffectiveSSHCommand): a custom GIT_SSH_COMMAND, core.sshCommand, or GIT_SSH
-// may read a different config or not be OpenSSH at all, so its hostname is not
-// knowable here and the URL stays unresolved. Every failure — unparseable URL,
-// unknown forge, missing ssh, timeout — reports false.
-//
-// dir and env follow GetPushURLsInDir: pass the target worktree and
-// gitrepo.EnvWithoutRepoOverrides() from a hook, or "" and nil to use the
-// ambient repository and environment.
+// ResolveRepository resolves a known-forge identity for checkpoint matching.
+// It preserves Repository's normalization and transport restrictions and fails
+// closed on discovery errors. ResolveInfo documents the SSH support boundary.
 func ResolveRepository(ctx context.Context, dir string, env []string, rawURL string) (Repository, bool) {
-	info, err := ParseURL(rawURL)
+	info, err := ResolveInfo(ctx, dir, env, rawURL)
 	if err != nil {
 		return Repository{}, false
 	}
-	if r, ok := info.Repository(); ok {
-		return r, true
-	}
-	if info.Protocol != ProtocolSSH || info.Forge != "" {
-		return Repository{}, false
-	}
-	host, ok := resolveSSHHostname(ctx, dir, env, info.Host)
-	if !ok {
-		return Repository{}, false
-	}
-	resolved := *info
-	resolved.Host, resolved.Forge = host, hostToForge[host]
-	return resolved.Repository()
+	return info.Repository()
 }
 
-// resolveSSHHostname returns the HostName ssh would connect to for host.
-func resolveSSHHostname(ctx context.Context, dir string, env []string, host string) (string, bool) {
-	// A leading dash would be read as an option; git refuses such hosts too.
-	if host == "" || strings.HasPrefix(host, "-") {
-		return "", false
-	}
-	if EffectiveSSHCommand(ctx, dir, env) != defaultSSHCommand {
-		return "", false
-	}
-	ctx, cancel := context.WithTimeout(ctx, sshConfigTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, defaultSSHCommand, "-G", host)
-	cmd.Env = env
+// discoveryOutput bounds cleanup too: Match exec descendants may retain pipes.
+// Unix kills the process group; Windows currently kills only the direct child.
+// Escaped descendants cannot extend the wait by execx's default ten seconds.
+func discoveryOutput(cmd *exec.Cmd) ([]byte, error) {
+	execx.TerminateOnCancel(cmd)
+	cmd.WaitDelay = 25 * time.Millisecond
 	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		// The command succeeded; only a descendant's inherited pipe remains.
+		// Keep the captured output and leave that unrelated helper running.
+		err = nil
+	}
 	if err != nil {
-		return "", false
+		return nil, fmt.Errorf("SSH discovery subprocess: %w", err)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if v, ok := strings.CutPrefix(line, "hostname "); ok {
-			if v = strings.ToLower(strings.TrimSpace(v)); v != "" {
-				return v, true
-			}
-		}
-	}
-	return "", false
+	return out, nil
 }
 
 // defaultSSHCommand is what git runs when no ssh command is configured.
@@ -150,16 +121,22 @@ type SSHInvocation struct {
 // ok is false when the command would come from git config that could not be
 // read (as opposed to holding nothing): a caller that would replace the
 // user's command must not trust it.
-func ResolveSSH(ctx context.Context, dir string, env []string) (inv SSHInvocation, ok bool) {
+func ResolveSSH(ctx context.Context, dir string, env []string) (SSHInvocation, bool) {
+	inv, err := resolveSSH(ctx, dir, env)
+	return inv, err == nil
+}
+
+func resolveSSH(ctx context.Context, dir string, env []string) (inv SSHInvocation, err error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	configCmd, variant, hasVariant, ok := gitConfigSSH(ctx, dir, env)
+	configCmd, variant, hasVariant, err := gitConfigSSH(ctx, dir, env)
 	envCmd, _ := envLookup(env, "GIT_SSH_COMMAND")
 	gitSSH, _ := envLookup(env, "GIT_SSH")
 	switch {
 	case strings.TrimSpace(envCmd) != "":
-		inv.Command, ok = strings.TrimSpace(envCmd), true
+		inv.Command = strings.TrimSpace(envCmd)
+		err = nil
 	case configCmd != "":
 		inv.Command = configCmd
 	case strings.TrimSpace(gitSSH) != "":
@@ -178,7 +155,7 @@ func ResolveSSH(ctx context.Context, dir string, env []string) (inv SSHInvocatio
 			inv.Variant = sshVariantForProgram(prog)
 		}
 	}
-	return inv, ok
+	return inv, err
 }
 
 // overrideSSHVariant maps an explicit GIT_SSH_VARIANT / ssh.variant value the
@@ -246,8 +223,17 @@ func firstCmdlineWord(cmdline string) (string, bool) {
 // shell-quoted when sh would otherwise mangle it, such as the backslashes in a
 // Windows path. Config that cannot be read is treated as unset.
 func EffectiveSSHCommand(ctx context.Context, dir string, env []string) string {
-	inv, _ := ResolveSSH(ctx, dir, env)
-	return inv.Command
+	command, err := effectiveSSHCommand(ctx, dir, env)
+	if err != nil {
+		logging.Debug(ctx, "SSH command configuration unavailable; using transport fallback", "error", err.Error())
+	}
+	return command
+}
+
+// Discovery must distinguish an absent setting from a failed config lookup.
+func effectiveSSHCommand(ctx context.Context, dir string, env []string) (string, error) {
+	inv, err := resolveSSH(ctx, dir, env)
+	return inv.Command, err
 }
 
 // shellQuoteProgram single-quotes path for sh unless every rune is safe bare.
@@ -281,18 +267,24 @@ func envLookup(env []string, key string) (string, bool) {
 
 // gitConfigSSH looks up core.sshCommand and ssh.variant in one `git config`
 // call, run with env so the lookup honors any HOME/GIT_CONFIG_* overrides
-// present in env (e.g. in tests). Unset values are "". ok is false when the
-// lookup itself failed, as opposed to finding nothing (git's exit status 1).
-func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, variant string, hasVariant, ok bool) {
+// present in env (e.g. in tests). Unset values are "" with no error; other
+// lookup failures preserve their error for strict identity discovery.
+func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, variant string, hasVariant bool, err error) {
 	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-regexp", `^(core\.sshcommand|ssh\.variant)$`)
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	cmd.Env = env
-	out, err := cmd.Output()
+	out, err := discoveryOutput(cmd)
+	if ctx.Err() != nil {
+		return "", "", false, fmt.Errorf("read SSH command configuration: %w", ctx.Err())
+	}
 	if err != nil {
 		var exitErr *exec.ExitError
-		return "", "", false, errors.As(err, &exitErr) && exitErr.ExitCode() == 1
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return "", "", false, nil
+		}
+		return "", "", false, err
 	}
 	// Last entry wins, as for git's own single-valued lookups. With -z each
 	// entry is "key\nvalue\x00", so a multi-line value stays whole. A key with
@@ -308,5 +300,5 @@ func gitConfigSSH(ctx context.Context, dir string, env []string) (sshCommand, va
 			variant, hasVariant = value, hasValue
 		}
 	}
-	return sshCommand, variant, hasVariant, true
+	return sshCommand, variant, hasVariant, nil
 }
