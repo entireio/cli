@@ -813,9 +813,6 @@ func TestFetchMetadataBranch_DisconnectedPreservesLocalCheckpoint(t *testing.T) 
 //
 // Not parallel: uses t.Chdir().
 func TestEnsurePrimaryRef_FetchesFromCheckpointRemoteInsteadOfOrphan(t *testing.T) {
-	// This exercises the legacy v1 branch, which a settings file alone no
-	// longer selects.
-	t.Setenv(settings.EnvCheckpointsPrimary, "git-branch")
 	ctx := context.Background()
 
 	// Checkpoint remote: a repo that already holds entire/checkpoints/v1 with a
@@ -965,9 +962,6 @@ func TestEnsurePrimaryRef_ReplacesExistingEmptyOrphanFromCheckpointRemote(t *tes
 // TurnStart hook, which has a hard execution timeout): steady-state must stay
 // network-free even when a checkpoint_remote with real data is configured.
 func TestEnsurePrimaryRef_SkipsCheckpointRemoteBootstrapOutsideEnableFlow(t *testing.T) {
-	// This exercises the legacy v1 branch, which a settings file alone no
-	// longer selects.
-	t.Setenv(settings.EnvCheckpointsPrimary, "git-branch")
 	ctx := context.Background()
 
 	// Checkpoint remote: a repo that already holds entire/checkpoints/v1 with a
@@ -1030,9 +1024,6 @@ func TestEnsurePrimaryRef_SkipsCheckpointRemoteBootstrapOutsideEnableFlow(t *tes
 // caller — it must fall back to creating the empty orphan, matching the
 // pre-existing offline/no-remote behavior.
 func TestEnsurePrimaryRef_OfflineCheckpointRemoteFallsBackToOrphan(t *testing.T) {
-	// This exercises the legacy v1 branch, which a settings file alone no
-	// longer selects.
-	t.Setenv(settings.EnvCheckpointsPrimary, "git-branch")
 	ctx := context.Background()
 
 	localDir := t.TempDir()
@@ -1434,9 +1425,6 @@ func checkpointRemoteGitOutput(t *testing.T, dir string, args ...string) string 
 // Asserting on the blob rather than on fetch flags is deliberate: it pins the
 // property that matters (the store is readable) rather than the mechanism.
 func TestEnsurePrimaryRef_BootstrapLandsReadableBranch(t *testing.T) {
-	// This exercises the legacy v1 branch, which a settings file alone no
-	// longer selects.
-	t.Setenv(settings.EnvCheckpointsPrimary, "git-branch")
 	ctx := context.Background()
 
 	remoteDir := checkpointRemoteWithV1(t)

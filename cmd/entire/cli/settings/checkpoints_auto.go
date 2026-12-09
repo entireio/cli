@@ -50,8 +50,7 @@ const (
 	// the v1 branch is never created on a guess.
 	CheckpointsSourceAutoUnresolved CheckpointsSource = "auto-unresolved"
 	// CheckpointsSourceDefault is the legacy git-branch fallback: a repository
-	// with no settings file that the user settings file does not set up, or no
-	// repository.
+	// with its own settings file and no checkpoints block, or no repository.
 	CheckpointsSourceDefault CheckpointsSource = "default"
 )
 

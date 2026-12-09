@@ -460,12 +460,9 @@ func newGlobalOnlyRepo(t *testing.T, globalEnable bool) string {
 func runRepoCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var cmd *cobra.Command
-	switch args[0] {
-	case "disable":
+	if args[0] == "disable" {
 		cmd = newDisableCmd()
-	case "configure":
-		cmd = newSetupCmd()
-	default:
+	} else {
 		cmd = newEnableCmdWithIdentityResolverFactory(func(io.Writer, io.Writer, bool) gitIdentityResolver {
 			return func(context.Context) (*authProfile, error) {
 				return nil, errors.New("identity resolver called")
@@ -1063,27 +1060,4 @@ func TestEnableAgent_GlobalOnlyRepoWritesBackendInEffect(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repo, ".entire", "settings.json"))
 	require.NoError(t, err, out)
 	assert.Contains(t, string(data), `"git-refs"`)
-}
-
-// A settings file that `entire configure` creates in a repository on only
-// through global enable does not move it to the legacy branch: only the v1
-// branch selects it.
-func TestConfigure_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
-	for _, args := range [][]string{
-		{"configure", "--session-intent=false"},
-		{"configure", "--local", "--summarize-timeout-seconds", "30"},
-	} {
-		t.Run(strings.Join(args[1:], " "), func(t *testing.T) {
-			repo := newGlobalOnlyRepo(t, true)
-			t.Cleanup(settings.ClearCheckpointBackendCache)
-			settings.ClearCheckpointBackendCache()
-			out, err := runRepoCmd(t, args...)
-			require.NoError(t, err, out)
-			settings.ClearCheckpointBackendCache()
-			cfg, _, err := settings.LoadCheckpointsConfigWithSource(settings.WithWorktreeRoot(context.Background(), repo))
-			require.NoError(t, err)
-			require.NotNil(t, cfg)
-			assert.Equal(t, "git-refs", cfg.Primary.Type)
-		})
-	}
 }

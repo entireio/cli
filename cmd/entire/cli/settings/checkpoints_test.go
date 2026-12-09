@@ -35,12 +35,12 @@ func TestLoadCheckpointsConfig_AbsentIsNil(t *testing.T) {
 	assert.Nil(t, cfg)
 }
 
-func TestLoadCheckpointsConfig_NoBlockIsAutoRefs(t *testing.T) {
+func TestLoadCheckpointsConfig_NoBlockIsNil(t *testing.T) {
 	dir := newCheckpointsSettingsRepo(t)
 	writeFile(t, dir, "settings.json", `{"enabled": true}`)
 	cfg, err := LoadCheckpointsConfig(context.Background())
 	require.NoError(t, err)
-	requireUndecidedRefs(t, cfg)
+	assert.Nil(t, cfg)
 }
 
 func TestLoadCheckpointsConfig_ParsesPrimaryAndMirrors(t *testing.T) {
@@ -120,7 +120,7 @@ func TestLoadCheckpointsConfig_ToleratesUnrelatedMalformedSettings(t *testing.T)
 	writeFile(t, dir, "settings.json", `{"enabled": true, "summary_generation": "not-an-object"}`)
 	cfg, err := LoadCheckpointsConfig(context.Background())
 	require.NoError(t, err)
-	requireUndecidedRefs(t, cfg)
+	assert.Nil(t, cfg)
 }
 
 func TestLoadCheckpointsConfig_ToleratesWholeFileSyntaxError(t *testing.T) {
@@ -128,7 +128,7 @@ func TestLoadCheckpointsConfig_ToleratesWholeFileSyntaxError(t *testing.T) {
 	writeFile(t, dir, "settings.json", `{"enabled": true,,}`)
 	cfg, err := LoadCheckpointsConfig(context.Background())
 	require.NoError(t, err)
-	requireUndecidedRefs(t, cfg)
+	assert.Nil(t, cfg)
 }
 
 func TestLoadCheckpointsConfig_LocalOverridesInvalidBase(t *testing.T) {
@@ -160,7 +160,7 @@ func TestLoadCheckpointsConfig_RejectsEscapingSymlink(t *testing.T) {
 
 	cfg, err := LoadCheckpointsConfig(context.Background())
 	require.NoError(t, err)
-	requireUndecidedRefs(t, cfg) // the symlinked git-branch config was not followed
+	assert.Nil(t, cfg, "an escaping symlink must not be followed; config should fail soft to nil")
 }
 
 func TestLoadCheckpointsConfig_ToleratesUnreadableFile(t *testing.T) {
@@ -170,7 +170,7 @@ func TestLoadCheckpointsConfig_ToleratesUnreadableFile(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire", "settings.json"), 0o755))
 	cfg, err := LoadCheckpointsConfig(context.Background())
 	require.NoError(t, err)
-	requireUndecidedRefs(t, cfg)
+	assert.Nil(t, cfg)
 }
 
 func TestLoadCheckpointsConfig_LocalOverridesBase(t *testing.T) {
@@ -184,12 +184,4 @@ func TestLoadCheckpointsConfig_LocalOverridesBase(t *testing.T) {
 	// Local block replaces the base block wholesale, so the base's mirror is gone.
 	assert.Equal(t, "git", cfg.Primary.Type)
 	assert.Empty(t, cfg.Mirrors)
-}
-
-// requireUndecidedRefs asserts the auto decision for a repository with a
-// settings file but no usable checkpoints block and no v1 branch: git-refs.
-func requireUndecidedRefs(t *testing.T, cfg *CheckpointsConfig) {
-	t.Helper()
-	require.NotNil(t, cfg)
-	assert.Equal(t, "git-refs", cfg.Primary.Type)
 }

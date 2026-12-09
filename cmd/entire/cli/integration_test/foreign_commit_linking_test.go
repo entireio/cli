@@ -94,7 +94,7 @@ func TestForeignCommit_InFlightTaskDoesNotLinkUnrelatedFile(t *testing.T) {
 func TestForeignCommit_AlwaysLinkingAtTerminalIsNotLinked(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
-	env.WriteSettings(map[string]any{"enabled": true, "commit_linking": "always", "checkpoints": map[string]any{"primary": map[string]any{"type": "git-branch"}}})
+	env.WriteSettings(map[string]any{"enabled": true, "commit_linking": "always"})
 	foreignActiveSession(t, env)
 
 	env.WriteFile("other_file.txt", "typed by a person")
@@ -240,7 +240,7 @@ func TestForeignCommit_SecondTurnEditLinksNoTTY(t *testing.T) {
 func TestForeignCommit_SecondTurnEditLinksWithAlwaysAtTerminal(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
-	env.WriteSettings(map[string]any{"enabled": true, "commit_linking": "always", "checkpoints": map[string]any{"primary": map[string]any{"type": "git-branch"}}})
+	env.WriteSettings(map[string]any{"enabled": true, "commit_linking": "always"})
 	session := foreignSessionInSecondTurn(t, env)
 
 	env.GitCommitWithHooks("commit the second turn's file", "turn2.txt")

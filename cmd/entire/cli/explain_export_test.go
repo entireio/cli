@@ -137,7 +137,7 @@ func TestRunExplainExport_JSONFetchesRemoteV1Metadata(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(localDir, ".entire"), 0o755))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(localDir, ".entire", "settings.json"),
-		[]byte(`{"enabled": true, "checkpoints": {"primary": {"type": "git-branch"}}}`),
+		[]byte(`{"enabled": true}`),
 		0o600,
 	))
 	t.Chdir(localDir)

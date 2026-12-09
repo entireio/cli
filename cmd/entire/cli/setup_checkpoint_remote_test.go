@@ -386,9 +386,7 @@ func TestEnableCheckpointPushRemote_Report(t *testing.T) {
 			for _, args := range tc.git {
 				testutil.RunGit(t, dir, args...)
 			}
-			// Pin the legacy backend these expectations were written for; a
-			// settings file alone no longer selects it.
-			writeSettings(t, `{"checkpoints":{"primary":{"type":"git-branch"}},`+strings.TrimPrefix(tc.config, "{"))
+			writeSettings(t, tc.config)
 			var output bytes.Buffer
 			choice := tc.choice
 			choice.report(t.Context(), &output, tc.setupErr)

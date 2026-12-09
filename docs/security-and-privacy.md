@@ -593,9 +593,8 @@ is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
 `.entire/settings.local.json`, `.entire/settings.json` (a file pinning the v1
 branch keeps it); then, with no settings file, `preferences.checkpoints` and
 the per-clone decision; with a settings file but no `checkpoints` block, the
-per-clone decision alone (recorded, else the v1 branch if present, else
-`git-refs`). Only the v1 branch selects the legacy backend; a settings file's
-existence does not. `entire status` shows the backend in effect and its source
+recorded per-clone decision, else the legacy branch. A settings file created
+later therefore never moves a clone off the backend it was using. `entire status` shows the backend in effect and its source
 (`checkpoint_backend`, `checkpoint_backend_source` in `--json`).
 
 **Consent.** The command explains this and asks you to confirm. `--yes` accepts

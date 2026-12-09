@@ -1752,9 +1752,8 @@ func printEnabledStatus(ctx context.Context, w io.Writer, opts EnableOptions) er
 // in a repository with no settings file of its own (global enable makes
 // IsSetUpAny true everywhere), the backend already in effect from the user
 // preference or the clone's automatic decision. Creating the settings file
-// would otherwise drop the user preference (the automatic decision still
-// applies to a settings file without a checkpoints block). Empty writes
-// nothing. An explicit flag value wins.
+// would otherwise drop those layers and leave the repository on the
+// git-branch fallback. Empty writes nothing. An explicit flag value wins.
 func enableCheckpointBackend(ctx context.Context, explicit string, firstRun bool) string {
 	if explicit != "" {
 		return explicit
@@ -1776,9 +1775,10 @@ func enableCheckpointBackend(ctx context.Context, explicit string, firstRun bool
 	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
 		settings.CheckpointsSourceAutoUnresolved, settings.CheckpointsSourceDefault:
 		// env replaces settings and a file's block already decides. With the
-		// legacy-branch lookup failed, nothing is written, so the new
-		// settings file leaves the choice to the per-clone decision, which
-		// runs again on the next write instead of pinning a guess.
+		// legacy-branch lookup failed, nothing is written: the new settings
+		// file then leaves the repository on the git-branch fallback, which
+		// cannot hide a team's existing v1 checkpoints the way guessing
+		// git-refs could.
 		return ""
 	}
 	return ""
