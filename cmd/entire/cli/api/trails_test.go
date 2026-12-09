@@ -40,7 +40,7 @@ func TestClient_TrailsEnabledMissingRepoIDMakesNoRequest(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	client := NewClientWithBaseURL("tok", server.URL)
+	client := newTestClient("tok", server)
 	for _, repoID := range []string{"", " \t\n"} {
 		enabled, err := client.TrailsEnabled(t.Context(), repoID)
 		require.ErrorContains(t, err, "repository ID is required")
@@ -59,7 +59,7 @@ func TestClient_TrailsEnabledEscapesPathComponents(t *testing.T) {
 	}))
 	defer server.Close()
 
-	c := NewClientWithBaseURL("tok", server.URL)
+	c := newTestClient("tok", server)
 
 	ok, err := c.TrailsEnabled(context.Background(), " \trepo/id?#frag \n")
 	if err != nil {
@@ -83,7 +83,7 @@ func TestClient_RewritesResolvedTrailReviewRoute(t *testing.T) {
 	}))
 	defer server.Close()
 
-	c := NewClientWithBaseURL("tok", server.URL)
+	c := newTestClient("tok", server)
 	c.SetTrailRoute("trl/one", "/api/v1/repos/repo-id/changes/42")
 	resp, err := c.Get(context.Background(), "/api/v1/trails/trl%2Fone/reviews/comments")
 	if err != nil {
@@ -106,7 +106,7 @@ func TestClient_TrailRequestsUseSnakeCase(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClientWithBaseURL("tok", server.URL)
+	client := newTestClient("tok", server)
 	ready := true
 	resp, err := client.Patch(context.Background(), "/api/v1/repos/repo-id/changes/42", TrailUpdateRequest{
 		ReadyForReview: &ready,
@@ -159,7 +159,7 @@ func TestClient_TrailsEnabled(t *testing.T) {
 			}))
 			defer server.Close()
 
-			c := NewClientWithBaseURL("tok", server.URL)
+			c := newTestClient("tok", server)
 
 			ok, err := c.TrailsEnabled(context.Background(), "repo-placement-id")
 			if (err == nil) != tt.wantErrNil {
@@ -205,7 +205,7 @@ func TestClient_RepoTrailsEnabled(t *testing.T) {
 			}))
 			defer server.Close()
 
-			enabled, known, err := NewClientWithBaseURL("tok", server.URL).RepoTrailsEnabled(context.Background(), "01ARZ3NDEKTSV4RRFFQ69G5FAX")
+			enabled, known, err := newTestClient("tok", server).RepoTrailsEnabled(context.Background(), "01ARZ3NDEKTSV4RRFFQ69G5FAX")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr = %v", err, tt.wantErr)
 			}

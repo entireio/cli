@@ -19,6 +19,17 @@ const (
 	jsonContentType  = "application/json"
 )
 
+// Tests in this package reach their httptest server through that server's own
+// transport, never http.DefaultTransport, which NewClientWithBaseURL falls back
+// to: httptest.Server.Close calls CloseIdleConnections on the global one, which
+// breaks another parallel test's in-flight request ("CloseIdleConnections
+// called").
+
+// newTestClient builds a client for srv on srv's own transport.
+func newTestClient(token string, srv *httptest.Server) *Client {
+	return NewClientWithTransport(token, srv.URL, srv.Client().Transport)
+}
+
 func TestBearerTransport_InjectsAuthHeader(t *testing.T) {
 	t.Parallel()
 
@@ -36,7 +47,7 @@ func TestBearerTransport_InjectsAuthHeader(t *testing.T) {
 
 	transport := &bearerTransport{
 		token: "test-token-123",
-		base:  http.DefaultTransport,
+		base:  server.Client().Transport,
 	}
 	client := &http.Client{Transport: transport}
 
@@ -79,7 +90,7 @@ func TestBearerTransport_EmptyTokenOmitsAuthHeader(t *testing.T) {
 	}))
 	defer server.Close()
 
-	transport := &bearerTransport{token: "", base: http.DefaultTransport}
+	transport := &bearerTransport{token: "", base: server.Client().Transport}
 	client := &http.Client{Transport: transport}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL+"/test", nil)
 	if err != nil {
@@ -115,7 +126,7 @@ func TestBearerTransport_PreservesExistingAcceptHeader(t *testing.T) {
 
 	transport := &bearerTransport{
 		token: "tok",
-		base:  http.DefaultTransport,
+		base:  server.Client().Transport,
 	}
 	client := &http.Client{Transport: transport}
 
@@ -146,7 +157,7 @@ func TestBearerTransport_DoesNotMutateOriginalRequest(t *testing.T) {
 
 	transport := &bearerTransport{
 		token: "tok",
-		base:  http.DefaultTransport,
+		base:  server.Client().Transport,
 	}
 	client := &http.Client{Transport: transport}
 
@@ -181,7 +192,7 @@ func TestClient_Get(t *testing.T) {
 	}))
 	defer server.Close()
 
-	c := NewClientWithBaseURL("my-token", server.URL)
+	c := newTestClient("my-token", server)
 
 	resp, err := c.Get(context.Background(), "/api/v1/test")
 	if err != nil {
@@ -231,7 +242,7 @@ func TestClient_Post_JSON(t *testing.T) {
 	}))
 	defer server.Close()
 
-	c := NewClientWithBaseURL("tok", server.URL)
+	c := newTestClient("tok", server)
 
 	resp, err := c.Post(context.Background(), "/api/v1/things", map[string]string{"name": "test"})
 	if err != nil {
@@ -261,7 +272,7 @@ func TestClient_Post_NilBody(t *testing.T) {
 	}))
 	defer server.Close()
 
-	c := NewClientWithBaseURL("tok", server.URL)
+	c := newTestClient("tok", server)
 
 	resp, err := c.Post(context.Background(), "/api/v1/action", nil)
 	if err != nil {
@@ -533,7 +544,7 @@ func TestClient_RefusesCrossHostRedirect(t *testing.T) {
 	}))
 	defer base.Close()
 
-	client := NewClientWithBaseURL("secret-token", base.URL)
+	client := newTestClient("secret-token", base)
 	resp, err := client.Get(context.Background(), "/start")
 	if err == nil {
 		if resp != nil {
@@ -559,7 +570,7 @@ func TestClient_Request_RespectsCallerContentType(t *testing.T) {
 	}))
 	defer server.Close()
 
-	c := NewClientWithBaseURL("tok", server.URL)
+	c := newTestClient("tok", server)
 
 	resp, err := c.Request(context.Background(), http.MethodPost, "/x",
 		http.Header{"Content-Type": {"text/plain"}}, strings.NewReader("hi"))
