@@ -10,18 +10,23 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
-// globalOnlyLogDir is, for a repository a broad rule (global enable, the org
+// unclaimedLogDir is, for a repository a broad rule (global enable, the org
 // rule or a folder rule) decides, on or off, and the developer never claimed,
 // its log directory's name in the per-user cache: the user never ran `entire
 // enable` there, so Entire's operational log must not appear in their working
-// tree. A settings read error keeps .entire/logs. It is keyed by the worktree's path, readable by its folder name.
+// tree. It is keyed by the worktree's path, readable by its folder name. When
+// the merged settings do not load, the user settings file alone decides.
 // "" means the repository keeps its log in .entire/logs.
-func globalOnlyLogDir(ctx context.Context, worktreeRoot string) string {
-	s, err := LoadEntireSettings(ctx)
-	if err != nil || !s.RepoRule().UnclaimedBroadRule() {
+func unclaimedLogDir(ctx context.Context, worktreeRoot string) string {
+	rule := settings.UserTierRepoRule(ctx, worktreeRoot)
+	if s, err := LoadEntireSettings(ctx); err == nil {
+		rule = s.RepoRule()
+	}
+	if !rule.UnclaimedBroadRule() {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(worktreeRoot))
@@ -31,7 +36,7 @@ func globalOnlyLogDir(ctx context.Context, worktreeRoot string) string {
 // openLogForRead opens the root holding the repository's log and returns the
 // log file's name within it and its full path for display.
 func openLogForRead(ctx context.Context, worktreeRoot string) (*os.Root, string, string, error) {
-	if dir := globalOnlyLogDir(ctx, worktreeRoot); dir != "" {
+	if dir := unclaimedLogDir(ctx, worktreeRoot); dir != "" {
 		root, err := userdirs.CacheRoot()
 		if err != nil {
 			return nil, "", "", err //nolint:wrapcheck // userdirs names the directory

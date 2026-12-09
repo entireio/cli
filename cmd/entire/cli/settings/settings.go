@@ -896,7 +896,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	// which is sent even while recording is off) are withheld whenever a
 	// broad rule (global enable or a folder rule) rather than the developer's
 	// own claim covers the repository, org-excluded or not.
-	if !rule.Claimed && (overlay.globalEnable || rule.folder != nil) {
+	if rule.UnclaimedBroadRule() {
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",

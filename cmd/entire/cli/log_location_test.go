@@ -114,5 +114,5 @@ func TestCommittedEnabled_LabelOnlyGuardsStay(t *testing.T) {
 	assert.True(t, globalOnlyWithSharedHooksDir(ctx), "tracked hooksPath is still skipped")
 	worktree, err := paths.WorktreeRoot(ctx)
 	require.NoError(t, err)
-	assert.NotEmpty(t, globalOnlyLogDir(ctx, worktree), "log stays in the user cache")
+	assert.NotEmpty(t, unclaimedLogDir(ctx, worktree), "log stays in the user cache")
 }

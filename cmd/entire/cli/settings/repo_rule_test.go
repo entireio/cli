@@ -102,6 +102,7 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 			assert.Equal(t, tc.exactOff, rule.ExactOff(), "exact off")
 			assert.Equal(t, tc.label, s.EnabledOnlyByGlobal(), "label")
 			assert.Equal(t, tc.unclaimed, s.UnclaimedByDeveloper(), "unclaimed")
+			assert.Equal(t, tc.withheld, s.RepoRule().UnclaimedBroadRule(), "unclaimed broad rule (log outside the working tree)")
 			assert.Equal(t, tc.userOn, rule.UserTierTurnsOn(), "user tier on")
 			assert.Equal(t, tc.userOn, UserTierRepoRule(t.Context(), root).UserTierTurnsOn(), "user tier on, user file only")
 			if tc.withheld {
