@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -758,5 +759,48 @@ func TestCheckEntireDirBeforeRun_PopulatedEntireDirIsSafe(t *testing.T) {
 	}
 	if !safe {
 		t.Error("a populated .entire directory was not reported safe")
+	}
+}
+
+// runsWithoutWorkTreeCommands is every command allowed to run in a bare
+// repository, and why. Every other command refuses there with
+// noWorkTreeMessage, so adding one is a decision that it does something
+// right where there is no work tree and no .entire.
+var runsWithoutWorkTreeCommands = map[string]string{
+	"entire hooks <agent>": "each agent's hooks follow their session's home worktree (followSessionHome) and otherwise record nothing",
+	"entire status":        "reports the bare repository as a state",
+}
+
+func TestRunsWithoutWorkTreeLedger(t *testing.T) {
+	t.Parallel()
+
+	var got []string
+	var walk func(*cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Annotations[runsWithoutWorkTreeAnnotation] == annotationTrue {
+			path := c.CommandPath()
+			if c.Parent() != nil && c.Parent().Name() == "hooks" && c.Name() != "git" {
+				path = "entire hooks <agent>"
+			}
+			if !slices.Contains(got, path) {
+				got = append(got, path)
+			}
+			return
+		}
+		for _, child := range c.Commands() {
+			walk(child)
+		}
+	}
+	walk(NewRootCmd())
+
+	want := make([]string, 0, len(runsWithoutWorkTreeCommands))
+	for path := range runsWithoutWorkTreeCommands {
+		want = append(want, path)
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("commands marked to run without a work tree = %v, ledger = %v.\n"+
+			"A marked command runs in a bare repository instead of refusing; add a ledger entry saying why, or drop the annotation.", got, want)
 	}
 }

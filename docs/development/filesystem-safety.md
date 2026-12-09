@@ -207,6 +207,23 @@ symlink the guard exists to reject. Refusing to run on a machine whose git is
 broken is the cheaper mistake. Do not "simplify" `RequireEntireDir` back to
 treating any `WorktreeRoot` error as absence.
 
+A bare repository is the one other positive verdict: there is a repository but
+no work tree, and so no `.entire` (the root of a bare-clone layout, and `.bare`
+itself). `WorktreeRoot` wraps `paths.ErrNoWorkTree` only when git said "must be
+run in a work tree" *and* `git rev-parse --is-bare-repository` printed `true`;
+inside a non-bare repository's `.git` git prints the same fatal, and that stays
+unresolved. It is not `ErrNotARepository`, because the callers that answer that
+with the current directory (`entiredir.anchor`, `enable`'s git init) must not
+act in a bare repository. The pre-run refuses there with "This repository has
+no work tree; run it from a worktree", except for commands exempt from the
+`.entire` check (they touch nothing under it) and the agent hook and `status`
+commands marked with `allowWithoutWorkTree` (listed in
+`runsWithoutWorkTreeCommands` in `entiredir_guard_test.go`). Before the check,
+an agent hook fired there moves into its session's home worktree
+(`followSessionHome`), confirmed against `git worktree list` and the home
+marker, so the check then validates the home's `.entire` exactly as for a hook
+fired at home; a hook for a session with no state there records nothing.
+
 Every exemption needs an entry in `entireDirCheckExemptions`
 (`entiredir_guard_test.go`) giving the reason; `TestEntireDirCheckExemptions`
 fails both on an unlisted exemption and on a stale entry, so an exemption added

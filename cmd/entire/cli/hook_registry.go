@@ -228,7 +228,7 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	} else if agentName == agent.AgentNameClaudeCode && hookName == claudecode.HookNamePostTodo {
 		// PostTodo is Claude-specific and records nothing; it stays registered so
 		// hook configs written by older CLIs keep working until an install prunes them.
-		hookErr = handleClaudeCodePostTodo(ctx)
+		hookErr = handleClaudeCodePostTodo(ctx, cmd.InOrStdin())
 	}
 	// Other pass-through hooks (nil event, no special handling) are no-ops
 
@@ -241,9 +241,10 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 // PostTodo is handled directly as it's Claude-specific and not part of the lifecycle dispatcher.
 func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) *cobra.Command {
 	return &cobra.Command{
-		Use:    hookName,
-		Hidden: true,
-		Short:  "Called on " + hookName,
+		Use:         hookName,
+		Hidden:      true,
+		Short:       "Called on " + hookName,
+		Annotations: map[string]string{agentHookAnnotation: annotationTrue},
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			// On the verb rather than the shared agent command, so only
 			// lifecycle verbs pay for it. withHookSession scans session state

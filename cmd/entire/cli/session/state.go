@@ -1469,6 +1469,12 @@ func (s *StateStore) Load(ctx context.Context, sessionID string) (*State, error)
 	return s.load(ctx, sessionID, true)
 }
 
+// LoadReadOnly is Load for a passive caller: a stale session is returned as
+// is, with IsStale true, instead of being deleted.
+func (s *StateStore) LoadReadOnly(ctx context.Context, sessionID string) (*State, error) {
+	return s.load(ctx, sessionID, false)
+}
+
 // load reads one session. When deleteStale is false the record is returned
 // as-is instead of being cleaned up, so a passive caller can report what
 // exists without observation changing it.

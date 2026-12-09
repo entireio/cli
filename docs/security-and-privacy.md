@@ -512,7 +512,11 @@ background, whether the repository uses Trails, sending its forge, owner and
 name (the same lookup an enabled repository makes); the answer is cached.
 Codex runs user-level hooks only after you approve them in `/hooks`; `entire
 enable --global`, the Codex session-start notice and `entire doctor` say so.
-Outside any git repository the hooks do nothing.
+Outside any git repository the hooks do nothing. In a bare repository, such as
+the root of a bare-clone layout, there is no work tree to record against: a
+session that started in one of the repository's worktrees and whose agent then
+moved there keeps recording to that worktree, and any other session there is not
+recorded.
 
 **Agents global enable does not cover.** Only those four agents have
 user-level hooks. Antigravity, Copilot CLI, Cursor, Factory AI Droid and
