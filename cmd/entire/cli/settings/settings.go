@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1045,18 +1046,10 @@ func SaveLocalRaw(ctx context.Context, path string, raw map[string]json.RawMessa
 // before the first settings file is written (see
 // ensureDecidedBeforeFirstSettingsFile).
 func saveRaw(ctx context.Context, filePath, label string, raw map[string]json.RawMessage) error {
-	data, err := jsonutil.MarshalIndentWithNewline(raw, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal %s settings: %w", label, err)
-	}
 	// writeConfinedAtomic creates the parent directory, which matters in a repo
 	// that has never created .entire/ — e.g. a bare `entire disable` in a fresh
 	// repo, which resolves to a raw flip before any directory exists.
-	ensureDecidedBeforeFirstSettingsFile(ctx)
-	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
-		return fmt.Errorf("writing %s settings: %w", label, err)
-	}
-	return nil
+	return saveRawOrdered(ctx, filePath, label, raw, nil)
 }
 
 // ClonePreferencesPath returns the clone-local preferences path in the git common dir.
@@ -2667,15 +2660,20 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 // persisting that would claim a repository that is on only through global
 // enable. An existing "enabled" key is written back unchanged.
 func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
-	label := "project"
-	if file == EntireSettingsLocalFile {
+	var label string
+	switch file {
+	case EntireSettingsFile:
+		label = "project"
+	case EntireSettingsLocalFile:
 		label = "local"
+	default:
+		return fmt.Errorf("unknown settings target %q", file)
 	}
-	path, existing, _, err := loadRaw(ctx, file, label)
+	path, existing, exists, err := loadRaw(ctx, file, label)
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(s)
+	data, err := jsonutil.MarshalWithNoHTMLEscape(s)
 	if err != nil {
 		return fmt.Errorf("marshal %s settings: %w", label, err)
 	}
@@ -2686,5 +2684,83 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	if _, had := existing["enabled"]; !had {
 		delete(raw, "enabled")
 	}
-	return saveRaw(ctx, path, label, raw)
+	var order []string
+	if exists {
+		if prev, readErr := readConfined(path); readErr == nil {
+			order = topLevelKeyOrder(prev)
+		}
+	}
+	return saveRawOrdered(ctx, path, label, raw, order)
+}
+
+// topLevelKeyOrder returns the top-level keys of a JSON object in file order,
+// or nil when data is not one.
+func topLevelKeyOrder(data []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// saveRawOrdered is saveRaw keeping the keys in order first, in that order,
+// then any others sorted, so rewriting a file does not reorder its keys.
+func saveRawOrdered(ctx context.Context, filePath, label string, raw map[string]json.RawMessage, order []string) error {
+	keys := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, k := range order {
+		if _, ok := raw[k]; ok && !seen[k] {
+			keys = append(keys, k)
+			seen[k] = true
+		}
+	}
+	var rest []string
+	for k := range raw {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	keys = append(keys, rest...)
+
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		name, err := jsonutil.MarshalWithNoHTMLEscape(k)
+		if err != nil {
+			return fmt.Errorf("marshal %s settings: %w", label, err)
+		}
+		buf.Write(name)
+		buf.WriteByte(':')
+		buf.Write(raw[k])
+	}
+	buf.WriteByte('}')
+	data, err := jsonutil.MarshalIndentWithNewline(json.RawMessage(buf.Bytes()), "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	ensureDecidedBeforeFirstSettingsFile(ctx)
+	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
+		return fmt.Errorf("writing %s settings: %w", label, err)
+	}
+	return nil
 }

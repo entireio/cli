@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 )
 
@@ -38,6 +39,34 @@ func TestConfigure_GlobalOnlyRepoDoesNotClaim(t *testing.T) {
 	var status bytes.Buffer
 	require.NoError(t, runStatus(t.Context(), &status, false, false))
 	assert.Contains(t, status.String(), "(global enable)")
+}
+
+// Every option writer `configure` reaches leaves `enabled` absent in a
+// repository on only through global enable, in both target files.
+func TestConfigure_OptionWritersDoNotClaim(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		file string
+	}{
+		"summarize provider":  {args: []string{"--local", "--summarize-provider", "claude-code"}, file: "settings.local.json"},
+		"summarize timeout":   {args: []string{"--local", "--summarize-timeout-seconds", "30"}, file: "settings.local.json"},
+		"telemetry project":   {args: []string{"--project", "--telemetry=false"}, file: "settings.json"},
+		"telemetry local":     {args: []string{"--local", "--telemetry=false"}, file: "settings.local.json"},
+		"checkpoint backend":  {args: []string{"--project", "--checkpoint-backend", "refs"}, file: "settings.json"},
+		"push option project": {args: []string{"--project", "--skip-push-sessions"}, file: "settings.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, true)
+			prev := isSummaryCLIAvailable
+			isSummaryCLIAvailable = func(types.AgentName) bool { return true }
+			t.Cleanup(func() { isSummaryCLIAvailable = prev })
+			out, err := runRepoCmd(t, append([]string{"configure"}, tc.args...)...)
+			require.NoError(t, err, out)
+			got := readJSONFile(t, filepath.Join(repo, ".entire", tc.file))
+			assert.NotContains(t, got, "enabled")
+			assert.NotEmpty(t, got)
+		})
+	}
 }
 
 // An existing `enabled` key is written back unchanged.
