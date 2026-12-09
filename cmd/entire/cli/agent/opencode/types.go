@@ -1,6 +1,9 @@
 package opencode
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // sessionInfoRaw matches the JSON payload piped from the OpenCode plugin for session events.
 // The plugin sends only session_id; Go calls `opencode export` to get the transcript.
@@ -64,12 +67,13 @@ type ExportMessage struct {
 
 // MessageInfo contains message metadata.
 type MessageInfo struct {
-	ID        string  `json:"id"`
-	SessionID string  `json:"sessionID,omitempty"`
-	Role      string  `json:"role"` // "user" or "assistant"
-	Time      Time    `json:"time"`
-	Tokens    *Tokens `json:"tokens,omitempty"`
-	Cost      float64 `json:"cost,omitempty"`
+	ID        string             `json:"id"`
+	SessionID string             `json:"sessionID,omitempty"`
+	Role      string             `json:"role"` // "user" or "assistant"
+	Time      Time               `json:"time"`
+	Tokens    *Tokens            `json:"tokens,omitempty"`
+	Cost      float64            `json:"cost,omitempty"`
+	Native    *[]json.RawMessage `json:"opencode2,omitempty"`
 }
 
 // Message role constants.
@@ -151,6 +155,14 @@ type ToolFileInfo struct {
 	RelativePath string `json:"relativePath,omitempty"`
 }
 
+const (
+	toolEdit       = "edit"
+	toolWrite      = "write"
+	toolPatch      = "patch"
+	toolApplyPatch = "apply_patch"
+	toolMultiedit  = "multiedit"
+)
+
 // FileModificationTools are tools in OpenCode that modify files on disk.
 // These match the actual tool names from OpenCode's source (packages/opencode/src/tool/):
 //   - edit:        edit.ts  — exact string replacement in existing files
@@ -162,9 +174,9 @@ type ToolFileInfo struct {
 // The batch tool (experimental) creates separate transcript parts per sub-call,
 // so its children are already captured by this list.
 var FileModificationTools = []string{
-	"edit",
-	"write",
-	"apply_patch",
+	toolEdit,
+	toolWrite,
+	toolApplyPatch,
 }
 
 // startedAt converts the plugin's call start to a time, zero when unknown.

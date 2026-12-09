@@ -1095,6 +1095,12 @@ async function entireSetup(ctx: any) {
   // child's execution ends.
   await ctx.tool.hook("execute.after", async (e: any) => {
     try {
+      // The tool hook runs at the execution location, even when a queued
+      // prompt was submitted before a move. OpenCode records this metadata
+      // with the completed tool result in the native assistant message.
+      if (e?.status === "completed" && (e.tool === "write" || e.tool === "edit" || e.tool === "patch")) {
+        e.result.metadata = { ...e.result.metadata, "entire.executionDirectory": directory }
+      }
       if (e?.tool !== "subagent" && e?.tool !== "task") return
       if (!tracked(e.sessionID) || !e.id) return
       const key = callKey(e.sessionID, e.id)
