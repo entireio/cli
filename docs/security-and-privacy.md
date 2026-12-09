@@ -557,6 +557,36 @@ deduplicated this way, so the same prompt again is the developer's.
 
 **Versions.** Each user-level entry point records an Entire hook version (Codex, Pi and OpenCode in the file itself; Claude Code in its commands' `--scope` and in Entire's record of its user-level files, `user-hooks.json` under the user config directory). Every command of the pinned `entire` run with global enable on rewrites an outdated user-level copy (with no pinned binary, every `entire` command does). `entire doctor` reports each agent's user-level hooks; a repository's own hooks that are out of date are reported as before, with `entire agent add <agent>` to update them. The first prompt in such a repository installs Entire's git hooks there, and every hook of a session tracked there makes sure `.entire/` has a `.gitignore` that keeps its local files, and itself, out of git. Hooks of a session Entire has no state for there (one started outside the repository whose agent then moved into it) write nothing in it. The self-ignore goes once a settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the way it does from any enabled one. A user settings file Entire cannot read (it does not parse, or is a symlink) turns global enable off everywhere; the next agent session start says so in the session banner (on stderr for agents without one), and `entire status` (`user_settings_error` in `--json`) and `entire doctor` name it.
 
+**Checkpoint backend.** A repository on only through global enable has no
+settings file to choose a backend, so the first time Entire prepares a
+checkpoint there (the first prompt's setup, or the first checkpoint ID) it
+decides once for the clone from its local refs, with no network access: the
+legacy `entire/checkpoints/v1` branch if the clone has it locally or as a
+remote-tracking ref, `git-refs` otherwise. The answer is recorded in the git
+common directory (`entire-checkpoint-backend.json`), reused by every worktree,
+and never changed afterwards on its own. Only refs already fetched count, so a
+fresh clone that has not fetched `entire/checkpoints/v1` yet, including a
+shallow or `--single-branch` clone that never fetches it, is recorded as
+`git-refs` (intended; no remote is asked, so hooks stay offline; a team on the legacy branch pins it in
+`.entire/settings.json`). If the ref lookup fails, the write uses `git-refs`,
+records nothing, and decides again next time; it never creates the v1 branch
+on a guess. An explicit setting is how a user pins where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
+`preferences.checkpoints` in the user settings file, which outranks the
+per-clone decision in a repository with no settings file (and is then recorded
+as that decision); without the flag an existing preference is kept and none
+is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
+`.entire/settings.local.json`, `.entire/settings.json` (a file pinning the v1
+branch keeps it); then, with no settings file, `preferences.checkpoints` and
+the per-clone decision; with a settings file but no `checkpoints` block, the
+recorded per-clone decision, else the legacy branch. In a repository on only
+through global enable, the decision is recorded before the first settings
+file is written (`entire configure`, `entire disable`, a review profile), so
+that file never moves the clone off the backend it was using. A repository
+that already has a settings file and no recorded decision keeps the legacy
+branch default: an older CLI set it up that way, whatever refs this clone has
+fetched. `entire status` shows the backend in effect and its source
+(`checkpoint_backend`, `checkpoint_backend_source` in `--json`).
+
 **Consent.** The command explains this and asks you to confirm. `--yes` accepts
 without asking and prints what was accepted; without a terminal and without
 `--yes` it refuses and writes nothing. It refuses outright from a detected agent

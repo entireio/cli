@@ -1426,7 +1426,7 @@ func TestSaveProjectRaw_CreatesMissingParentDir(t *testing.T) {
 	path := filepath.Join(tmpDir, ".entire", "settings.json")
 
 	raw := map[string]json.RawMessage{"enabled": json.RawMessage("false")}
-	if err := SaveProjectRaw(path, raw); err != nil {
+	if err := SaveProjectRaw(WithWorktreeRoot(context.Background(), tmpDir), path, raw); err != nil {
 		t.Fatalf("SaveProjectRaw() into a missing .entire dir should succeed, got: %v", err)
 	}
 
@@ -1446,7 +1446,7 @@ func TestSaveLocalRaw_CreatesMissingParentDir(t *testing.T) {
 	path := filepath.Join(tmpDir, ".entire", "settings.local.json")
 
 	raw := map[string]json.RawMessage{"enabled": json.RawMessage("false")}
-	if err := SaveLocalRaw(path, raw); err != nil {
+	if err := SaveLocalRaw(WithWorktreeRoot(context.Background(), tmpDir), path, raw); err != nil {
 		t.Fatalf("SaveLocalRaw() into a missing .entire dir should succeed, got: %v", err)
 	}
 
