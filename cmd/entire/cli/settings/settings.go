@@ -256,6 +256,12 @@ type EntireSettings struct {
 	// default. The injected text is fixed by the CLI, never taken from settings.
 	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
 
+	// Deprecated: the opt-in key from nightlies before session intent was on
+	// by default; its docs told teams to commit it. Not read anywhere. Kept so
+	// the strict loader (DisallowUnknownFields) still accepts a
+	// "session_intent" key in settings files, as LocalDev and Investigate are.
+	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
+
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
 	// "unset" -- falls back to the per-run --summary-timeout-seconds flag

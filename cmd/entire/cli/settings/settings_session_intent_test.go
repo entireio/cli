@@ -26,6 +26,11 @@ func TestLoad_SessionIntentDefaultsOnAndLocalWins(t *testing.T) {
 		{"local disables, project silent", `{"enabled":true}`, `{"disable_session_intent":true}`, false},
 		{"local disables over project", `{"enabled":true,"disable_session_intent":false}`, `{"disable_session_intent":true}`, false},
 		{"local silent keeps project off", `{"enabled":true,"disable_session_intent":true}`, `{"log_level":"debug"}`, false},
+		// session_intent was the opt-in key in nightlies before intent was on by
+		// default, and its docs put it in the committed file. The strict loader
+		// must still load files that have it; it no longer means anything.
+		{"retired session_intent in project loads", `{"enabled":true,"session_intent":true}`, "", true},
+		{"retired session_intent in local loads", `{"enabled":true}`, `{"session_intent":false}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
