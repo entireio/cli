@@ -19,7 +19,7 @@ const (
 	agentRunTestID      = "01ARZ3NDEKTSV4RRFFQ69G5RAA"
 	agentRunTestRetryID = "01ARZ3NDEKTSV4RRFFQ69G5RTY"
 	agentRunTestAgentID = "01ARZ3NDEKTSV4RRFFQ69G5AGT"
-	agentRunTestTrailID = "01ARZ3NDEKTSV4RRFFQ69G5TRL"
+	agentRunTestTrailID = "01ARZ3NDEKTSV4RRFFQ69G5TRA"
 	agentRunTestChgID   = "01ARZ3NDEKTSV4RRFFQ69G5CHG"
 )
 
@@ -150,7 +150,7 @@ func TestProjectAgentRunShow_PrintsTheRun(t *testing.T) {
 	// Serial: replaces the project agent target.
 	run := agentRunTestJSON(agentRunTestID, "failed")
 	run["error"] = map[string]any{"code": nil, "message": "sandbox timed out"}
-	run["target"] = map[string]any{"trail_id": "01ARZ3NDEKTSV4RRFFQ69G5TRL", "change_id": "01ARZ3NDEKTSV4RRFFQ69G5CHG", "ref": "feature/work", "head_sha": "4a028793e32beed4"}
+	run["target"] = map[string]any{"trail_id": "01ARZ3NDEKTSV4RRFFQ69G5TRA", "change_id": "01ARZ3NDEKTSV4RRFFQ69G5CHG", "ref": "feature/work", "head_sha": "4a028793e32beed4"}
 	run["review_changes_result"] = map[string]any{"summary": "Two risky spots", "signal": map[string]any{"value_type": "percent", "value": 64, "rationale": "x"}, "findings": []any{map[string]any{}, map[string]any{}}}
 	run["diagnostic"] = "panic: boom"
 	requests := stubProjectAgentRuns(t, func(w http.ResponseWriter, _ *http.Request) {
