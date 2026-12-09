@@ -2075,6 +2075,13 @@ func IsSetUpAny(ctx context.Context) bool {
 	return localClaimsSetUp(ctx, root) || UserTierConfiguresRepo(ctx, root)
 }
 
+// LocalClaimsSetUp reports whether the developer claimed the repository at
+// worktreeRoot through .entire/settings.local.json (see localClaimsSetUp).
+// It reads only that file, so it works when the merged settings do not load.
+func LocalClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	return localClaimsSetUp(ctx, worktreeRoot)
+}
+
 // localClaimsSetUp reports whether .entire/settings.local.json is present,
 // honored (not rejected as tracked, the rule Load applies), and carries an
 // `enabled` key, which `entire enable` and `entire disable` write.

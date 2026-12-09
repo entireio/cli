@@ -32,6 +32,10 @@ func TestNewLogger_UnclaimedRepoLogsOutsideTheWorktree(t *testing.T) {
 		"global only":     {inCache: true},
 		"org excluded":    {userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` }, inCache: true},
 		"folder excluded": {userSettings: folderOffSettings, inCache: true},
+		"enabled locally, committed settings unreadable": {
+			userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` },
+			badCommitted: true, localEnabled: true,
+		},
 		"org excluded, committed settings unreadable": {
 			userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` },
 			badCommitted: true, inCache: true,

@@ -19,12 +19,18 @@ import (
 // its log directory's name in the per-user cache: the user never ran `entire
 // enable` there, so Entire's operational log must not appear in their working
 // tree. It is keyed by the worktree's path, readable by its folder name. When
-// the merged settings do not load, the user settings file alone decides.
+// the merged settings do not load, a local claim keeps the log in the worktree
+// and otherwise the user settings file alone decides.
 // "" means the repository keeps its log in .entire/logs.
 func unclaimedLogDir(ctx context.Context, worktreeRoot string) string {
-	rule := settings.UserTierRepoRule(ctx, worktreeRoot)
+	var rule settings.RepoRule
 	if s, err := LoadEntireSettings(ctx); err == nil {
 		rule = s.RepoRule()
+	} else {
+		if settings.LocalClaimsSetUp(ctx, worktreeRoot) {
+			return ""
+		}
+		rule = settings.UserTierRepoRule(ctx, worktreeRoot)
 	}
 	if !rule.UnclaimedBroadRule() {
 		return ""
