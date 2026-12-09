@@ -336,6 +336,35 @@ func TestSessionIntent_PrivacyFilterRunsInSenderNotHook(t *testing.T) {
 	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).SentText)
 }
 
+// When the privacy filter fails, the sender posts nothing and keeps the
+// intent pending, rather than sending text only the regex rules redacted.
+func TestSessionIntent_PrivacyFilterFailureHoldsIntent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	opf := filepath.Join(env.RepoDir, ".entire", "opf")
+	require.NoError(t, os.WriteFile(opf, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+
+	out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.Error(t, err, "a failed privacy filter must fail the send, output: %s", out)
+	require.Empty(t, server.recordedPosts(), "nothing may be sent without the privacy filter")
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "pair with Alice on the deploy key", si.Text)
+	require.True(t, si.Pending(), "the intent must stay pending for the next sender")
+
+	stub := "#!/bin/sh\ncat >/dev/null\n" +
+		`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
+	require.NoError(t, os.WriteFile(opf, []byte(stub), 0o755))
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	require.NotContains(t, bodyString(t, posts[0].Body, "intent"), "Alice")
+}
+
 // Nothing is recorded when the setting is off, in a review session, for a
 // subagent's echo, for a chained echo, or when redaction cannot be set up.
 func TestSessionIntent_HookRecordsNothing(t *testing.T) {

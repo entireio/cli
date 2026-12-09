@@ -268,6 +268,11 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 			return nil
 		}
 		body.Intent = trimSessionIntent(redact.StringWithPrivacyFilter(ctx, si.Text))
+		// A failed filter falls back to the regex rules alone; keep the
+		// intent pending for the next sender rather than send that.
+		if redact.OPFBreakerTripped() {
+			return errors.New("privacy filter failed; session intent kept pending")
+		}
 		body.IntentAt, body.Branch = &si.SetAt, st.Branch
 	}
 	if si.EndedDue() {
