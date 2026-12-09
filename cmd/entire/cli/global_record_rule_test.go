@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -189,4 +193,35 @@ func TestCurrentRepoOrg(t *testing.T) {
 	t.Chdir(bare)
 	paths.ClearWorktreeRootCache()
 	assert.Empty(t, currentRepoOrg(t.Context()))
+}
+
+// `entire enable --global --org` run outside any repository saves the rule
+// without warning that it cannot read "this repository's" remotes: there is
+// no repository. Not parallel: uses t.Setenv, t.Chdir and slog.SetDefault.
+func TestEnableGlobal_OrgOutsideRepoDoesNotWarn(t *testing.T) {
+	entireDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, entireDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude"))
+	isolateAgentUserHomes(t)
+	clearAgentCallerEnv(t)
+	pinTestHookBinary(t)
+	t.Chdir(t.TempDir())
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(settings.ClearOriginKeyCache)
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	root := NewRootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"enable", "--global", "--yes", "--org", "gh/acme"})
+	require.NoError(t, root.Execute(), out.String())
+
+	assert.NotContains(t, out.String(), "cannot read this repository's remotes")
+	assert.NotContains(t, logs.String(), "cannot read this repository's remotes")
+	assert.JSONEq(t, `{"global_enable": true, "record_orgs": ["gh/acme"]}`, readUserSettingsFile(t, entireDir))
 }

@@ -1,11 +1,13 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -142,7 +144,7 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 		return ""
 	}
 	remoteKeys, err := remoteKeysCached(ctx, root)
-	if err != nil {
+	if err != nil && !notARepository(err) {
 		logging.Warn(ctx, "org rule: cannot read this repository's remotes; not recording it",
 			slog.String("error", err.Error()))
 	}
@@ -152,6 +154,16 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 		return ""
 	}
 	return "not in your organizations (" + DisplayKeys(o.recordOrgs) + "); run `entire enable` here to record it"
+}
+
+// notARepository reports git's positive verdict, from reading the remotes of
+// the root being evaluated, that it is in no repository (e.g. `entire enable
+// --global` run from $HOME), where there are no remotes to read and nothing
+// to warn about. Any other failure is not treated as outside.
+func notARepository(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) &&
+		bytes.Contains(bytes.ToLower(exitErr.Stderr), []byte("not a git repository"))
 }
 
 // NotRecordedReason is why the developer's own user settings leave this
