@@ -627,6 +627,47 @@ func TestSessionIntent_SessionEndBeforeFirstSendIsKept(t *testing.T) {
 	require.Equal(t, "ship it", si.SentText)
 }
 
+// Claude's intent hook runs asynchronously, so an echo can land after the
+// session ended. It must not undo the end or revive the session; only a new
+// turn resumes it.
+func TestSessionIntent_EchoAfterSessionEndIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ended with an intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+		runSender(t, env, sessionID)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		runSender(t, env, sessionID)
+		before := sessionIntentState(t, env, sessionID)
+		require.True(t, before.EndedSent)
+
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+		after := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "ship A", after.Text)
+		require.NotNil(t, after.EndedAt, "a late echo must not erase the end")
+		require.True(t, before.EndedAt.Equal(*after.EndedAt))
+		require.True(t, after.EndedSent)
+
+		runSender(t, env, sessionID)
+		require.Len(t, server.recordedPosts(), 2, "nothing is sent for a late echo")
+	})
+
+	t.Run("ended without an intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts())
+	})
+}
+
 // The agent goes back to an earlier intent while the send of a newer one is in
 // flight. The server ends up holding the newer one, so the earlier one must
 // still be pending and sent next.
@@ -715,6 +756,9 @@ func TestSessionIntent_ResumedSessionSendsIntentAfterEnd(t *testing.T) {
 	intentAt, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[2].Body, "intent_at"))
 	require.NoError(t, err)
 	require.True(t, intentAt.After(endedAt))
+
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship more"))
+	require.Equal(t, "ship more", sessionIntentState(t, env, sessionID).Text, "a resumed session records new intents")
 }
 
 // A body entire-api refuses (400, 413, 422) will be refused again, so the

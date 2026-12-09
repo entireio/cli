@@ -73,7 +73,9 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 	now := time.Now()
 	spawn := false
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
-		if st.Kind != "" {
+		// Claude's hook is async, so an echo can land after the session
+		// ended; only a new turn resumes a session.
+		if st.Kind != "" || st.Phase == session.PhaseEnded || st.EndedAt != nil {
 			return strategy.ErrMutationSkip
 		}
 		si := st.SessionIntent
@@ -81,13 +83,11 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 			si = &session.IntentState{}
 			st.SessionIntent = si
 		}
-		if si.Text == text {
+		if si.Text == text || si.EndedAt != nil {
 			return strategy.ErrMutationSkip
 		}
 		si.Text = text
 		si.SetAt = now
-		si.EndedAt = nil
-		si.EndedSent = false
 		if !si.Blocked(now) {
 			si.SpawnedAt = &now
 			spawn = true
