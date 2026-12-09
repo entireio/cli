@@ -761,6 +761,91 @@ func TestSessionIntent_ResumedSessionSendsIntentAfterEnd(t *testing.T) {
 	require.Equal(t, "ship more", sessionIntentState(t, env, sessionID).Text, "a resumed session records new intents")
 }
 
+// The session is resumed while the send that carries its intent and its end is
+// in flight. entire-api ends the session on that send, so the next send must
+// restate the intent dated after the end, or the session stays ended there.
+func TestSessionIntent_ResumedDuringEndSendIsResent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endedAt := *sessionIntentState(t, env, sessionID).EndedAt
+
+	var once sync.Once
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			once.Do(func() {
+				if err := env.SimulateUserPromptSubmitWithPrompt(sessionID, "carry on"); err != nil {
+					t.Errorf("resume the session mid-send: %v", err)
+				}
+			})
+		}
+	})
+	runSender(t, env, sessionID)
+	require.Equal(t, []string{"branch", "ended_at", "intent", "intent_at"}, bodyKeys(server.recordedPosts()[0].Body))
+	si := sessionIntentState(t, env, sessionID)
+	require.Nil(t, si.EndedAt, "the turn start resumed the session")
+	require.True(t, si.Pending(), "the resumed intent is not on the server yet")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, "ship it", bodyString(t, posts[1].Body, "intent"))
+	require.NotContains(t, posts[1].Body, "ended_at")
+	intentAt, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "intent_at"))
+	require.NoError(t, err)
+	require.True(t, intentAt.After(endedAt), "entire-api resumes a session only for an intent dated after its end")
+}
+
+// A turn start right after a session end resumes the session and starts a
+// sender, even though the end started one moments before: that one may be
+// sending the end, and nothing else may come along to send the intent again.
+func TestSessionIntent_ResumeRightAfterEndStartsSender(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endSpawn := sessionIntentState(t, env, sessionID).SpawnedAt
+	require.NotNil(t, endSpawn, "session end starts a sender")
+
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "carry on"))
+	si := sessionIntentState(t, env, sessionID)
+	require.Nil(t, si.EndedAt)
+	require.NotNil(t, si.SpawnedAt)
+	require.True(t, si.SpawnedAt.After(*endSpawn), "the resume starts its own sender")
+}
+
+// State written before Entire kept the accepted intent_at has only the sent
+// text. That intent is settled: an end goes out alone, without waiting on the
+// privacy filter the intent would need.
+func TestSessionIntent_EndAfterUpgradeIsSentAlone(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	state.SessionIntent.SentSetAt = nil
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+	opf := filepath.Join(env.RepoDir, ".entire", "opf")
+	require.NoError(t, os.WriteFile(opf, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body))
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+}
+
 // A body entire-api refuses (400, 413, 422) will be refused again, so the
 // sender settles it instead of resending it every turn. Any other failure
 // stays pending.
