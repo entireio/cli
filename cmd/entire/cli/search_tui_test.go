@@ -1622,6 +1622,7 @@ func TestSearchModel_NewSearchKeepsStartupScopeWithoutCurrentRepo(t *testing.T) 
 		Repos: []string{"et/project/repo"},
 	}
 	m := newSearchModel(testResults(), "auth", 2, cfg, ss, nil)
+	configureSearchModelScope(t.Context(), &m, cfg.Repos, false)
 
 	// An inline override replaces the scope for that query...
 	m = updateModel(t, m, tea.KeyPressMsg{Code: '/', Text: "/"})
@@ -1679,8 +1680,8 @@ func TestSearchModel_CommandFlagsSurviveInlineScopeRemoval(t *testing.T) {
 }
 
 // TestSearchModel_NewSearchClearsExplicitRepoFiltersWithCurrentRepo pins
-// that the startup-scope fallback only applies when there is no current repo:
-// with one, a plain query still returns to the current-repo default.
+// that removing an inline filter returns to the current-repo default when
+// there are no persistent --repo flags.
 func TestSearchModel_NewSearchClearsExplicitRepoFiltersWithCurrentRepo(t *testing.T) {
 	t.Parallel()
 
@@ -1693,6 +1694,7 @@ func TestSearchModel_NewSearchClearsExplicitRepoFiltersWithCurrentRepo(t *testin
 		Repos: []string{"gh/acme/other"},
 	}
 	m := newSearchModel(testResults(), "auth", 2, cfg, ss, nil)
+	configureSearchModelScope(t.Context(), &m, nil, false)
 
 	m = updateModel(t, m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	m.input.SetValue("login")

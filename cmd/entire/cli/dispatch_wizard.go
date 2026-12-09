@@ -553,7 +553,9 @@ func discoverRepoSlug(ctx context.Context, repoRoot string) string {
 	// Entire does not serve is not offered.
 	slug, err := dispatchpkg.ResolveOriginRepoSlug(ctx, repoRoot, gitrepo.EnvWithoutRepoOverrides(), remote.Config().URLs[0])
 	if err != nil {
-		logging.Warn(ctx, "dispatch repository discovery skipped", "repo_root", repoRoot, "error", err.Error())
+		if !errors.Is(err, dispatchpkg.ErrUnsupportedOrigin) {
+			logging.Debug(ctx, "dispatch repository discovery skipped", "repo_root", repoRoot, "error", err.Error())
+		}
 		return ""
 	}
 	return slug

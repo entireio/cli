@@ -329,9 +329,6 @@ func newSearchModel(results []search.Result, query string, total int, cfg search
 		// anyway so a forgotten override never silently drops telemetry.
 		semanticSearch: instrumentSemanticSearcher("entire search", newSemanticSearcher(false)),
 	}
-	if cfg.Owner == "" || cfg.Repo == "" {
-		m.fallbackRepos = cfg.Repos
-	}
 	if codeOpts != nil {
 		m.codeSearchOpts = *codeOpts
 		if codeOpts.query != "" {
