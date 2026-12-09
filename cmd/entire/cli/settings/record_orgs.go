@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 )
 
@@ -142,7 +143,7 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 		return ""
 	}
 	remoteKeys, err := remoteKeysCached(ctx, root)
-	if err != nil {
+	if err != nil && !outsideRepository(ctx) {
 		logging.Warn(ctx, "org rule: cannot read this repository's remotes; not recording it",
 			slog.String("error", err.Error()))
 	}
@@ -152,6 +153,15 @@ func (o *userOverlay) orgRuleExcludes(ctx context.Context, root string) string {
 		return ""
 	}
 	return "not in your organizations (" + DisplayKeys(o.recordOrgs) + "); run `entire enable` here to record it"
+}
+
+// outsideRepository reports git's positive verdict that the current directory
+// is in no repository (e.g. `entire enable --global` run from $HOME), where
+// there are no remotes to read and nothing to warn about. Any other failure
+// to resolve the root is not treated as outside.
+func outsideRepository(ctx context.Context) bool {
+	_, err := paths.WorktreeRoot(ctx)
+	return errors.Is(err, paths.ErrNotARepository)
 }
 
 // NotRecordedReason is why the developer's own user settings leave this

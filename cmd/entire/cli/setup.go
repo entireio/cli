@@ -229,14 +229,8 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 
 	opts.applyStrategyOptions(s)
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
@@ -292,14 +286,8 @@ func updateSummaryGenerationSettings(ctx context.Context, w io.Writer, provider,
 
 	s.SummaryGeneration.SetProvider(provider, model)
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	// After the save above, never before, and never onto s. The grant is a raw
@@ -344,14 +332,8 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 
 	s.SummaryTimeoutSeconds = timeoutSeconds
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
@@ -427,7 +409,7 @@ func updateGlobalSettings(ctx context.Context, cmd *cobra.Command, w io.Writer, 
 		s.AbsoluteGitHookPath = opts.AbsoluteGitHookPath
 	}
 
-	if err := saveSettingsToTarget(ctx, s, targetFile); err != nil {
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 

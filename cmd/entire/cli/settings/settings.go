@@ -2659,3 +2659,32 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	}
 	return nil
 }
+
+// SaveOptionsToFile writes settings loaded by LoadFromFile back to file
+// (EntireSettingsFile or EntireSettingsLocalFile) for option-only writers such
+// as `entire configure`. It never adds an "enabled" key the file did not
+// already have: LoadFromFile defaults a missing file to Enabled=true, and
+// persisting that would claim a repository that is on only through global
+// enable. An existing "enabled" key is written back unchanged.
+func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
+	label := "project"
+	if file == EntireSettingsLocalFile {
+		label = "local"
+	}
+	path, existing, _, err := loadRaw(ctx, file, label)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	if _, had := existing["enabled"]; !had {
+		delete(raw, "enabled")
+	}
+	return saveRaw(ctx, path, label, raw)
+}
