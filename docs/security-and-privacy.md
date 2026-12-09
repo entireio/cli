@@ -518,6 +518,8 @@ Codex runs user-level hooks only after you approve them in `/hooks`; `entire
 enable --global`, the Codex session-start notice and `entire doctor` say so.
 Outside any git repository the hooks do nothing.
 
+**The binary the hooks run.** User-level hooks name the `entire` that ran `entire enable --global` by absolute path, rather than the first `entire` on the agent's PATH: that lookup would happen on every agent event in every repository, so an older install, or one a repository's environment puts first, would run with the hook payload (session IDs, transcript paths, prompts). The path is the `entire` on PATH that resolves to the running binary (the stable entry point, such as Homebrew's `bin/entire`), else the running binary itself. `entire enable --global` refuses a temporary build (`go run`), a binary inside a mise, asdf or Nix store install directory, whose path changes with every version, and a file a git repository tracks, which a pull could replace; an `entire` first on PATH that a repository tracks (a committed `bin/entire` symlink) is passed over. `entire enable` in one repository works from any install. Rerunning `entire enable --global` from another binary moves the hooks to it. Only the pinned binary rewrites the hooks; `entire status` and `entire doctor` name it and flag one that is missing or inside a version manager's directory, and hooks from before pinning, which still run the first `entire` on PATH; `entire doctor` also flags one that is another version or tracked by git. Codex's Windows cmd.exe hooks put the pinned directory first on PATH instead of naming the file, so a missing pinned binary falls back to the next `entire` there. Repository hooks keep the bare `entire`: they are shared across machines.
+
 **Agents global enable does not cover.** Only those four agents have
 user-level hooks. Antigravity, Copilot CLI, Cursor, Factory AI Droid and
 external agents are recorded only in repositories where `entire enable --agent
@@ -553,24 +555,7 @@ turn-start for the same session, prompt and agent turn ID, while that turn is
 running and within a minute, is skipped. Otherwise Claude Code is not
 deduplicated this way, so the same prompt again is the developer's.
 
-**Versions.** Each user-level entry point records an Entire hook version
-(Codex, Pi and OpenCode in the file itself; Claude Code in its commands'
-`--scope` and in Entire's record of its user-level files, `user-hooks.json`
-under the user config directory). Every `entire` command run with
-global enable on rewrites an outdated user-level copy. `entire doctor` reports
-each agent's user-level hooks; a repository's own hooks that are out of date
-are reported as before, with `entire agent add <agent>` to update them.
-The first prompt in such a repository installs Entire's git hooks there, and
-every hook of a session tracked there makes sure `.entire/` has a `.gitignore`
-that keeps its local files, and itself, out of git. Hooks of a session Entire
-has no state for there (one started outside the repository whose agent then
-moved into it) write nothing in it. The self-ignore goes once a
-settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the
-way it does from any enabled one. A user settings file Entire cannot read (it
-does not parse, or is a symlink) turns global enable off everywhere; the next
-agent session start says so in the session banner (on stderr for agents
-without one), and `entire status` (`user_settings_error`
-in `--json`) and `entire doctor` name it.
+**Versions.** Each user-level entry point records an Entire hook version (Codex, Pi and OpenCode in the file itself; Claude Code in its commands' `--scope` and in Entire's record of its user-level files, `user-hooks.json` under the user config directory). Every command of the pinned `entire` run with global enable on rewrites an outdated user-level copy (with no pinned binary, every `entire` command does). `entire doctor` reports each agent's user-level hooks; a repository's own hooks that are out of date are reported as before, with `entire agent add <agent>` to update them. The first prompt in such a repository installs Entire's git hooks there, and every hook of a session tracked there makes sure `.entire/` has a `.gitignore` that keeps its local files, and itself, out of git. Hooks of a session Entire has no state for there (one started outside the repository whose agent then moved into it) write nothing in it. The self-ignore goes once a settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the way it does from any enabled one. A user settings file Entire cannot read (it does not parse, or is a symlink) turns global enable off everywhere; the next agent session start says so in the session banner (on stderr for agents without one), and `entire status` (`user_settings_error` in `--json`) and `entire doctor` name it.
 
 **Consent.** The command explains this and asks you to confirm. `--yes` accepts
 without asking and prints what was accepted; without a terminal and without
@@ -647,17 +632,11 @@ and pointing at `entire disable`; it does not hold or prompt.
   guard: it detects agents through the environment variables they set, so an
   agent that clears them is not detected. The consent is the user's, and agents
   are told never to run it.
-- Installing takes one lock, `user-hooks.lock` in Entire's user config
-  directory, beside `user-hooks.json`, its record of the files and
-  directories it created in agents' config (only those are removed) and of
-  Claude Code's hook version. Nothing of Entire's own goes in an agent's
-  directory, and both files are deleted once no record is left.
+- Installing takes one lock, `user-hooks.lock` in Entire's user config directory, beside `user-hooks.json`, its record of the files and directories it created in agents' config (only those are removed) and of Claude Code's hook version, and `user-hooks-binary.json`, the pinned binary. Nothing of Entire's own goes in an agent's directory, `user-hooks.json` and the lock are deleted once no record is left, and `entire disable --global` deletes the pin.
 - `entire disable --global` removes every Entire-shaped hook from Claude
   Code's user settings, including one the user added by hand with the same
   command.
-- Two `entire` versions on one machine with global enable on rewrite each
-  other's user-level copies, each to its own version; the copy matches
-  whichever ran last.
+- Two `entire` versions on one machine with global enable on do not rewrite each other's user-level copies: only the pinned one does. A release from before pinning does not recognize pinned hooks and adds a bare set beside them when it runs; the pinned binary's next command removes it.
 
 ## Reporting a vulnerability
 
