@@ -21,7 +21,7 @@ func newSessionIntentsCmd() *cobra.Command {
 		Long: `List the intents of active agent sessions in the current repository, as
 their agents stated them. Each is marked active (heard from within the hour)
 or idle (within the last day); ended sessions are not listed. Sessions publish
-an intent only when the session_intent setting is on.`,
+an intent unless it is turned off (entire configure --session-intent=false).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()

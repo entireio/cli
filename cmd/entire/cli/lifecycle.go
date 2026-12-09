@@ -26,6 +26,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -302,6 +303,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += globalEnableBannerSuffix(ctx, ag.Name())
 			message += missingHooksBannerSuffix(ctx, ag)
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
+			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -416,6 +418,65 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 		return ""
 	}
 	return bannerSuffix(agentName, globalEnableBannerLines...)
+}
+
+// sessionIntentBannerLines tell people session intent is on and how to turn it
+// off for themselves.
+var sessionIntentBannerLines = []string{
+	"Session intent is on: your agent keeps a one-line goal for this session that people who can see this repo's sessions can read.",
+	"To turn it off for yourself: entire configure --local --session-intent=false",
+}
+
+// sessionIntentBannerSuffix says session intent is on, for sessions that are
+// asked for one: only context injectors get the request, and only in normal
+// sessions.
+func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
+	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
+		return ""
+	}
+	if !isNormalSessionAtStart(ctx, ag, sessionID) {
+		return ""
+	}
+	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
+}
+
+// isNormalSessionAtStart reports whether TurnStart will treat this session as
+// a normal one rather than a review or investigation. TurnStart records the
+// kind by adopting launch env vars (adoptReviewEnv, adoptInvestigateEnv), so
+// a session not yet recorded is checked by running that adoption on a copy,
+// against the commit TurnStart will compare: the recorded base commit, or
+// HEAD for a session with no state yet. An unreadable state counts as not
+// normal, so the banner errs toward silence.
+func isNormalSessionAtStart(ctx context.Context, ag agent.Agent, sessionID string) bool {
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	probe := &session.State{}
+	if state != nil {
+		if state.Kind != "" {
+			return false
+		}
+		probe.BaseCommit = state.BaseCommit
+	} else {
+		probe.BaseCommit = headCommitHash(ctx)
+	}
+	adoptReviewEnv(ctx, probe, string(ag.Name()))
+	adoptInvestigateEnv(ctx, probe, string(ag.Name()))
+	return probe.Kind == ""
+}
+
+// headCommitHash returns the current HEAD commit, or "" when there is none.
+func headCommitHash(ctx context.Context) string {
+	repo, err := gitrepo.OpenCurrent(ctx)
+	if err != nil {
+		return ""
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return ""
+	}
+	return head.Hash().String()
 }
 
 // bannerSuffix formats lines to end a SessionStart banner: indented lines,
