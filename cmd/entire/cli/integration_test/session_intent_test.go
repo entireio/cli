@@ -42,19 +42,22 @@ type sessionIntentServer struct {
 	rejectCursors map[string]int
 	listCursors   []string
 	onboarded     bool
+	// accepted maps each Idempotency-Key a write succeeded under to its body.
+	accepted map[string]string
 }
 
 type recordedIntentPost struct {
 	Path string
+	Key  string
 	Body map[string]any
 }
 
 // sessionIntentBodyFields are the only fields entire-api accepts on a set.
-var sessionIntentBodyFields = map[string]bool{"seen_at": true, "intent": true, "intent_at": true, "branch": true, "ended_at": true}
+var sessionIntentBodyFields = map[string]bool{"intent": true, "intent_at": true, "branch": true, "ended_at": true}
 
 func newSessionIntentServer(t *testing.T) *sessionIntentServer {
 	t.Helper()
-	s := &sessionIntentServer{postStatus: http.StatusOK, listCode: http.StatusOK, onboarded: true}
+	s := &sessionIntentServer{postStatus: http.StatusOK, listCode: http.StatusOK, onboarded: true, accepted: map[string]string{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		onboarded, postStatus, listCode, rows, pageSize := s.onboarded, s.postStatus, s.listCode, s.rows, s.pageSize
@@ -78,15 +81,38 @@ func newSessionIntentServer(t *testing.T) *sessionIntentServer {
 				http.Error(w, "bad body", http.StatusBadRequest)
 				return
 			}
+			key := r.Header.Get("Idempotency-Key")
+			if key == "" || len(key) > 255 {
+				t.Errorf("entire-api needs an Idempotency-Key of 1 to 255 characters, got %q", key)
+				http.Error(w, "missing idempotency key", http.StatusUnprocessableEntity)
+				return
+			}
 			if status := checkSessionIntentBody(body); status != 0 {
 				t.Errorf("entire-api would refuse this body (%d): %s", status, data)
 				http.Error(w, "invalid body", status)
 				return
 			}
+			canonical, err := json.Marshal(body)
+			if err != nil {
+				t.Errorf("marshal POST body: %v", err)
+			}
 			s.mu.Lock()
-			s.posts = append(s.posts, recordedIntentPost{Path: r.URL.Path, Body: body})
+			s.posts = append(s.posts, recordedIntentPost{Path: r.URL.Path, Key: key, Body: body})
+			prior, replay := s.accepted[key]
+			if !replay && postStatus >= 200 && postStatus < 300 {
+				s.accepted[key] = string(canonical)
+			}
 			s.mu.Unlock()
-			w.WriteHeader(postStatus)
+			switch {
+			case replay && prior != string(canonical):
+				http.Error(w, `{"title":"idempotency key reused with a different body"}`, http.StatusConflict)
+				return
+			case replay:
+				w.Header().Set("Idempotency-Replayed", "true")
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(postStatus)
+			}
 			_, _ = w.Write([]byte("{}")) //nolint:errcheck // test server
 		case r.Method == http.MethodGet && r.URL.Path == sessionIntentListPath:
 			if listCode != http.StatusOK {
@@ -124,10 +150,6 @@ func checkSessionIntentBody(body map[string]any) int {
 		if !sessionIntentBodyFields[k] {
 			return http.StatusUnprocessableEntity
 		}
-	}
-	seenAt, ok := body["seen_at"].(string)
-	if _, err := time.Parse(time.RFC3339Nano, seenAt); !ok || err != nil {
-		return http.StatusUnprocessableEntity
 	}
 	intent, hasIntent := body["intent"].(string)
 	_, hasIntentAt := body["intent_at"]
@@ -410,7 +432,7 @@ func TestSessionIntent_SenderSendsIntent(t *testing.T) {
 	require.Equal(t, "ship the intent sender", posts[0].Body["intent"])
 	require.Equal(t, "feature/test-branch", posts[0].Body["branch"])
 	require.NotContains(t, posts[0].Body, "ended_at")
-	require.Contains(t, posts[0].Body, "seen_at")
+	require.NotEmpty(t, posts[0].Key)
 	rawIntentAt, ok := posts[0].Body["intent_at"].(string)
 	require.True(t, ok, "intent_at is a string")
 	intentAt, err := time.Parse(time.RFC3339Nano, rawIntentAt)
@@ -450,17 +472,14 @@ func TestSessionIntent_TurnEndResendsFailedIntent(t *testing.T) {
 	require.Equal(t, "ship it", sessionIntentState(t, env, sess.ID).SentText)
 	posts := server.recordedPosts()
 	require.Len(t, posts, 2)
-	require.Equal(t, posts[0].Body, posts[1].Body, "a retry resends the same body, seen_at included")
+	require.Equal(t, posts[0].Body, posts[1].Body, "a retry resends the same body")
+	require.Equal(t, posts[0].Key, posts[1].Key, "a retry resends the same Idempotency-Key")
 
 	runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it and the docs"))
 	runSender(t, env, sess.ID)
 	posts = server.recordedPosts()
 	require.Len(t, posts, 3)
-	retried, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "seen_at"))
-	require.NoError(t, err)
-	fresh, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[2].Body, "seen_at"))
-	require.NoError(t, err)
-	require.True(t, fresh.After(retried), "a new write gets a new seen_at")
+	require.NotEqual(t, posts[1].Key, posts[2].Key, "a new write gets a new Idempotency-Key")
 
 	ageSpawn(t, env, sess.ID)
 	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "and the link"))
@@ -489,7 +508,8 @@ func TestSessionIntent_TurnStartSendsStillHere(t *testing.T) {
 	runSender(t, env, sessionID)
 	posts := server.recordedPosts()
 	require.Len(t, posts, 2)
-	require.Equal(t, []string{"seen_at"}, bodyKeys(posts[1].Body), "still-here is seen_at alone")
+	require.Empty(t, posts[1].Body, "still-here is an empty body")
+	require.NotEqual(t, posts[0].Key, posts[1].Key, "each still-here is a new write")
 }
 
 // Session end marks a sent intent ended, and the sender reports it once. A
@@ -513,7 +533,7 @@ func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
 	runSender(t, env, sessionID)
 	posts := server.recordedPosts()
 	require.Len(t, posts, 2)
-	require.Equal(t, []string{"ended_at", "seen_at"}, bodyKeys(posts[1].Body), "ended sends ended_at and seen_at")
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "ended sends ended_at alone")
 	sentEnd, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "ended_at"))
 	require.NoError(t, err)
 	require.True(t, endedAt.Equal(sentEnd))
@@ -610,6 +630,28 @@ func TestSessionIntent_RefusedSendIsNotRetried(t *testing.T) {
 			require.Equal(t, !tc.settled, spawnedRecently(t, env, sess.ID))
 		})
 	}
+}
+
+// A 409 is a write to the wrong cell or a key the server holds for another
+// body; either way the retry is a new write under a new key.
+func TestSessionIntent_ConflictRetriesUnderNewKey(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusConflict })
+	_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.Error(t, err, "a conflict exits non-zero")
+	require.Empty(t, sessionIntentState(t, env, sessionID).SentText, "a conflict stays pending")
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, posts[0].Body, posts[1].Body)
+	require.NotEqual(t, posts[0].Key, posts[1].Key, "a retry after a conflict uses a new key")
+	require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
 }
 
 func bodyKeys(body map[string]any) []string {

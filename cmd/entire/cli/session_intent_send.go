@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -259,11 +261,11 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("open repo client: %w", err)
 	}
 
-	body, err = prepareSessionIntentAttempt(ctx, sessionID, body, now)
+	key, err := prepareSessionIntentAttempt(ctx, sessionID, body)
 	if err != nil {
 		return err
 	}
-	status, err := postSessionIntent(ctx, client, repoID, string(ag.Name()), sessionID, body)
+	status, err := postSessionIntent(ctx, client, repoID, string(ag.Name()), sessionID, key, body)
 	if err != nil {
 		return err
 	}
@@ -283,6 +285,11 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 			return err
 		}
 		return fmt.Errorf("session intent send refused: status %d", status)
+	case status == http.StatusConflict:
+		// The wrong cell, or the key is held for another body. Retrying under
+		// the same key would conflict again, so the retry is a new write.
+		dropSessionIntentAttempt(ctx, sessionID)
+		return fmt.Errorf("session intent send: status %d", status)
 	default:
 		return fmt.Errorf("session intent send: status %d", status)
 	}
@@ -299,31 +306,47 @@ func sessionIntentRefused(status int) bool {
 	return false
 }
 
-// prepareSessionIntentAttempt sets body's seen_at and saves the body before it
-// is sent, so a send that fails, or a sender that dies mid-send, is retried
-// with the same body: entire-api ignores a retry, and a fresh seen_at would
-// make it count as a new sign of life.
-func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet, now time.Time) (sessionIntentSet, error) {
+// prepareSessionIntentAttempt returns the Idempotency-Key to send body under
+// and saves it with the body before the send. A send that fails, or a sender
+// that dies mid-send, is then retried under the same key, which entire-api
+// treats as the same write.
+func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet) (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("session intent idempotency key: %w", err)
+	}
 	attempt := &session.IntentAttempt{
-		SeenAt: now.UTC(), Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
+		Key: hex.EncodeToString(raw[:]), Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
 	}
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
 		if si == nil {
 			return strategy.ErrMutationSkip
 		}
-		if si.Attempt != nil && si.Attempt.SameContent(attempt) {
-			attempt.SeenAt = si.Attempt.SeenAt
+		if si.Attempt != nil && si.Attempt.Key != "" && si.Attempt.SameContent(attempt) {
+			attempt.Key = si.Attempt.Key
 			return strategy.ErrMutationSkip
 		}
 		si.Attempt = attempt
 		return nil
 	})
 	if err != nil {
-		return body, fmt.Errorf("save session intent attempt: %w", err)
+		return "", fmt.Errorf("save session intent attempt: %w", err)
 	}
-	body.SeenAt = attempt.SeenAt
-	return body, nil
+	return attempt.Key, nil
+}
+
+func dropSessionIntentAttempt(ctx context.Context, sessionID string) {
+	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
+		if st.SessionIntent == nil || st.SessionIntent.Attempt == nil {
+			return strategy.ErrMutationSkip
+		}
+		st.SessionIntent.Attempt = nil
+		return nil
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Debug(ctx, "session intent attempt not dropped", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
 }
 
 // trimSessionIntent cuts an intent to entire-api's limit. The parser already

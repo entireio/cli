@@ -34,14 +34,14 @@ type IntentState struct {
 	BlockedUntil *time.Time `json:"blocked_until,omitempty"`
 
 	// Attempt is the last send that may not have landed. entire-api treats a
-	// write with an already-seen seen_at as a retry that changes nothing, so a
-	// retry of the same content resends this body, seen_at included.
+	// write under an already-accepted Idempotency-Key as a retry that changes
+	// nothing, so a retry of the same content resends this body under its key.
 	Attempt *IntentAttempt `json:"attempt,omitempty"`
 }
 
-// IntentAttempt is one send's body as sent.
+// IntentAttempt is one send's body and Idempotency-Key as sent.
 type IntentAttempt struct {
-	SeenAt   time.Time  `json:"seen_at"`
+	Key      string     `json:"key"`
 	Intent   string     `json:"intent,omitempty"`
 	IntentAt *time.Time `json:"intent_at,omitempty"`
 	Branch   string     `json:"branch,omitempty"`
@@ -49,7 +49,7 @@ type IntentAttempt struct {
 }
 
 // SameContent reports whether a carries the same intent, branch and end as b,
-// ignoring when each was sent.
+// ignoring the key each was sent under.
 func (a *IntentAttempt) SameContent(b *IntentAttempt) bool {
 	return a.Intent == b.Intent && a.Branch == b.Branch && sameTime(a.IntentAt, b.IntentAt) && sameTime(a.EndedAt, b.EndedAt)
 }
