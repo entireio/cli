@@ -219,9 +219,6 @@ func (c *Claude) StartSession(ctx context.Context, dir string) (Session, error) 
 	return s, nil
 }
 
-// claudeStartupOffersYes reports whether the dialog presents an affirmative
-// option at all, distinguishing a trust/permission choice from a first-run
-// dialog whose default answer is the right one.
 // claudeStartupIsDialog reports whether the pane shows a startup dialog that
 // waits for Enter. Claude Code 2.1.341 lowercased its footer to "enter to
 // confirm", so the match ignores case; a case-sensitive match missed the trust
@@ -230,6 +227,9 @@ func claudeStartupIsDialog(content string) bool {
 	return strings.Contains(strings.ToLower(content), "enter to confirm")
 }
 
+// claudeStartupOffersYes reports whether the dialog presents an affirmative
+// option at all, distinguishing a trust/permission choice from a first-run
+// dialog whose default answer is the right one.
 func claudeStartupOffersYes(content string) bool {
 	return strings.Contains(strings.ToLower(content), "yes")
 }
