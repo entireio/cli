@@ -225,3 +225,24 @@ func TestConfigureCmd_SessionIntentOnClearsRetiredOptOut(t *testing.T) {
 		t.Error("session intent still off after turning it on")
 	}
 }
+
+// A retired opt-out is read as disabled, but saving the file for another flag
+// must not write disable_session_intent into it: the key would reach a
+// committed file that older releases refuse to load.
+func TestConfigureCmd_RetiredOptOutSurvivesOtherSavesUnchanged(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "session_intent": false}`)
+
+	runConfigure(t, "--project", "--summarize-timeout-seconds", "60")
+
+	project := rawSettings(t, settings.LoadProjectRaw)
+	if _, ok := project["disable_session_intent"]; ok {
+		t.Errorf("project file gained disable_session_intent: %s", project["disable_session_intent"])
+	}
+	if string(project["session_intent"]) != "false" {
+		t.Errorf("project session_intent = %q, want the retired false kept", project["session_intent"])
+	}
+	if settings.IsSessionIntentEnabled(context.Background()) {
+		t.Error("retired opt-out stopped counting after another save")
+	}
+}

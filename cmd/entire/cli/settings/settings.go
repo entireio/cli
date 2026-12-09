@@ -84,6 +84,12 @@ type EntireSettings struct {
 	// Unexported so it never serializes. Surfaced via LocalLayerRejection.
 	localLayerRejection string
 
+	// retiredSessionIntentOptOut records that this file opts out through the
+	// retired "session_intent": false. Applied only when settings are merged
+	// for reading, so a typed load and save never writes disable_session_intent
+	// into a file nobody asked to change. Unexported so it never serializes.
+	retiredSessionIntentOptOut bool
+
 	// symlinkedAgentDirsRejection records why some or all of
 	// allow_symlinked_agent_dirs was dropped.
 	symlinkedAgentDirsRejection string
@@ -823,6 +829,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	if err != nil {
 		return nil, fmt.Errorf("reading settings file: %w", err)
 	}
+	if settings.retiredSessionIntentOptOut {
+		settings.DisableSessionIntent = true
+	}
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -1251,9 +1260,7 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	}
 	if len(settings.SessionIntent) > 0 {
 		var raw map[string]json.RawMessage
-		if json.Unmarshal(data, &raw) == nil && retiredSessionIntentOptOut(raw) {
-			settings.DisableSessionIntent = true
-		}
+		settings.retiredSessionIntentOptOut = json.Unmarshal(data, &raw) == nil && retiredSessionIntentOptOut(raw)
 	}
 
 	// Validate commit_linking if set
