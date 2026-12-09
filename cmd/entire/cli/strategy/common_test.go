@@ -1029,6 +1029,9 @@ func TestEnsurePrimaryRef(t *testing.T) {
 }
 
 func TestEnsurePrimaryRef_WritesVercelConfigWhenEnabled(t *testing.T) {
+	// This exercises the legacy v1 branch, which a settings file alone no
+	// longer selects.
+	t.Setenv(settings.EnvCheckpointsPrimary, "git-branch")
 	vercelconfig.ResetSettingsCache()
 	t.Cleanup(vercelconfig.ResetSettingsCache)
 

@@ -2020,7 +2020,9 @@ func enableEntire(t *testing.T, repoDir string) {
 	if err := os.MkdirAll(entireDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	settingsContent := `{"enabled": true}`
+	// Pin the legacy backend: these tests exercise entire/checkpoints/v1, and a
+	// settings file alone no longer selects it.
+	settingsContent := `{"enabled": true, "checkpoints": {"primary": {"type": "git-branch"}}}`
 	if err := os.WriteFile(filepath.Join(entireDir, "settings.json"), []byte(settingsContent), 0o600); err != nil {
 		t.Fatal(err)
 	}

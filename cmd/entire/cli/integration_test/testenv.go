@@ -384,8 +384,12 @@ func (env *TestEnv) initEntireInternal(strategyOptions map[string]any) {
 	// Tests invoke hooks explicitly via getTestBinary() rather than relying on
 	// git-triggered ones, which resolve "entire" through PATH and would run
 	// whatever build happens to be installed.
+	// Pin the legacy backend these tests were written against: a settings
+	// file alone no longer selects it (only an entire/checkpoints/v1 branch
+	// does), and ENTIRE_CHECKPOINTS_PRIMARY still overrides it.
 	settings := map[string]any{
-		"enabled": true,
+		"enabled":     true,
+		"checkpoints": map[string]any{"primary": map[string]any{"type": "git-branch"}},
 	}
 	if strategyOptions == nil {
 		strategyOptions = make(map[string]any)

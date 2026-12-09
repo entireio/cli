@@ -198,6 +198,7 @@ func TestScannerSelection_CommittedConfigWiresIntoScanning(t *testing.T) {
 	env := NewFeatureBranchEnv(t)
 	env.WriteSettings(map[string]any{
 		"enabled":          true,
+		"checkpoints":      map[string]any{"primary": map[string]any{"type": "git-branch"}},
 		"strategy_options": map[string]any{"filtered_fetches": true},
 		"redaction": map[string]any{
 			"betterleaks": map[string]any{"enabled": false},

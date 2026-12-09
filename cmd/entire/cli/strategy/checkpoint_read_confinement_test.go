@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -96,6 +97,9 @@ func TestEnsurePrimaryRef_FailedElectionSeedsMissingPrimaryFromOrigin(t *testing
 // The same failed election with NO origin history still creates the orphan —
 // fail-open seeding needs something real to seed from.
 func TestEnsurePrimaryRef_FailedElectionWithoutOriginHistoryCreatesOrphan(t *testing.T) {
+	// This exercises the legacy v1 branch, which a settings file alone no
+	// longer selects.
+	t.Setenv(settings.EnvCheckpointsPrimary, "git-branch")
 	tmpDir := initRemoteElectionRepo(t)
 	testutil.AddRemote(t, tmpDir, "origin", "https://example.com/origin.git")
 	testutil.WriteCheckpointPushRemoteSetting(t, tmpDir, "gone")

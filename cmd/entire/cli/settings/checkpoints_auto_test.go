@@ -97,9 +97,9 @@ func TestLoadCheckpointsConfig_Precedence(t *testing.T) {
 			name: "a settings file without a checkpoints block ignores the user preference",
 			setup: func(t *testing.T, root string) {
 				writeRepoSettings(t, root, EntireSettingsFile, `{"enabled":true}`)
-				writeUserSettingsFile(t, userRefsPref)
+				writeUserSettingsFile(t, userBranchPref)
 			},
-			wantType: "", wantSource: CheckpointsSourceDefault,
+			wantType: "git-refs", wantSource: CheckpointsSourceAutoUndecided,
 		},
 		{
 			name: "user preference applies with no settings file",
@@ -118,11 +118,27 @@ func TestLoadCheckpointsConfig_Precedence(t *testing.T) {
 			wantType: "git-refs", wantSource: CheckpointsSourceAuto,
 		},
 		{
-			name: "a settings file without a checkpoints block keeps the legacy default",
+			name: "a settings file without a checkpoints block and no v1 branch is refs",
 			setup: func(t *testing.T, root string) {
 				writeRepoSettings(t, root, EntireSettingsFile, `{"enabled":true}`)
 			},
-			wantType: "", wantSource: CheckpointsSourceDefault,
+			wantType: "git-refs", wantSource: CheckpointsSourceAutoUndecided,
+		},
+		{
+			name: "a settings file without a checkpoints block keeps a local v1 branch",
+			setup: func(t *testing.T, root string) {
+				writeRepoSettings(t, root, EntireSettingsFile, `{"enabled":true}`)
+				testutil.RunGit(t, root, "branch", paths.MetadataBranchName)
+			},
+			wantType: "git-branch", wantSource: CheckpointsSourceAutoV1Branch,
+		},
+		{
+			name: "a settings file without a checkpoints block keeps a remote-tracking v1 ref",
+			setup: func(t *testing.T, root string) {
+				writeRepoSettings(t, root, EntireSettingsLocalFile, `{}`)
+				testutil.RunGit(t, root, "update-ref", "refs/remotes/origin/"+paths.MetadataBranchName, "HEAD")
+			},
+			wantType: "git-branch", wantSource: CheckpointsSourceAutoV1Branch,
 		},
 		{
 			name: "no settings files and no user-tier setup keeps the legacy default",
