@@ -76,6 +76,14 @@ var (
 	errUnsupported = errors.New("proclive: unsupported platform")
 )
 
+// Supported reports whether this platform can introspect processes. Where it
+// cannot (e.g. Windows), Check always yields LivenessUnknown and ResolveOwner
+// never records an owner.
+func Supported() bool {
+	_, err := bootID()
+	return !errors.Is(err, errUnsupported)
+}
+
 // maxAncestorDepth bounds the ResolveOwner walk so a pathological or cyclic
 // process tree can never loop or hang.
 const maxAncestorDepth = 12

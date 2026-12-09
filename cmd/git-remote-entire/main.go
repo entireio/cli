@@ -121,7 +121,7 @@ func run(args []string) int {
 	discoveryTransport := httpclient.NewDiscoveryTransport(skipTLS)
 	httpClient := newAuthHTTPClient(discoveryTransport, httpUserAgent)
 
-	creds, onUnauthorized, err := resolveCreds(ctx, parsedURL, skipTLS, httpClient)
+	creds, onUnauthorized, coreURL, err := resolveCreds(ctx, parsedURL, skipTLS, httpClient)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
 		return 128
@@ -153,7 +153,13 @@ func run(args []string) int {
 	if err := githelper.Run(ctx, proxy, protocolVersion, os.Stdin, os.Stdout); err != nil {
 		debuglog.Printf("helper session failed: %v", err)
 		_, usesEnvToken := os.LookupEnv(auth.EnvTokenVar)
-		fmt.Fprintf(os.Stderr, "fatal: %s\n", userMessage(err, parsedURL, usesEnvToken))
+		msg, moved := movedAddressMessage(ctx, err, parsedURL, rawURL, args[1], corePlacementsLookup(coreURL, creds), loadRepoState(""))
+		if !moved {
+			msg = userMessage(err, parsedURL, usesEnvToken)
+		}
+		if msg != "" {
+			fmt.Fprintf(os.Stderr, "fatal: %s\n", msg)
+		}
 		return 128
 	}
 	debuglog.Printf("timing: helper-session dur_ms=%d", time.Since(helperStart).Milliseconds())
@@ -172,6 +178,10 @@ func run(args []string) int {
 // matches the push-too-large marker on git's stderr. Anything unrecognised
 // also prints verbatim, since the chain is then the only clue to the cause.
 //
+// An empty message means print nothing: a push that git send-pack refused
+// has already been explained by send-pack on stderr, and git follows it with
+// "failed to push some refs".
+//
 // usesEnvToken reports that ENTIRE_TOKEN was the bearer. A rejected token then
 // has to be replaced in the environment, and `entire login` would not help.
 func userMessage(err error, remote *url.URL, usesEnvToken bool) string {
@@ -180,6 +190,8 @@ func userMessage(err error, remote *url.URL, usesEnvToken bool) string {
 	var lowDisk *transport.InsufficientStorageError
 	var status *transport.HTTPStatusError
 	switch {
+	case errors.Is(err, githelper.ErrSendPackFailed):
+		return ""
 	case errors.As(err, &tooLarge):
 		return tooLarge.Error()
 	case errors.As(err, &lowDisk):
@@ -468,10 +480,14 @@ func parseProtocolVersion(raw string) int {
 //     never a silent fallback to context resolution.
 //   - otherwise: resolve the login context for this cluster from contexts.json
 //     and use its refreshed login JWT.
-func resolveCreds(ctx context.Context, parsedURL *url.URL, skipTLS bool, httpClient *http.Client) (credentialProvider, func(), error) {
+//
+// coreURL is the core that issued the bearer, which also answers control-plane
+// lookups made with it. It is empty for a service account secret, whose
+// exchanged token is for the data plane only.
+func resolveCreds(ctx context.Context, parsedURL *url.URL, skipTLS bool, httpClient *http.Client) (creds credentialProvider, onUnauthorized func(), coreURL string, err error) {
 	// Fail before any network call.
 	if err := userconfig.Check(); err != nil {
-		return nil, nil, err //nolint:wrapcheck // already names the file
+		return nil, nil, "", err //nolint:wrapcheck // already names the file
 	}
 	// Presence of ENTIRE_TOKEN is the signal: if it's set at all (LookupEnv,
 	// not Getenv, so we can tell set-empty from unset), we commit to the
@@ -484,13 +500,14 @@ func resolveCreds(ctx context.Context, parsedURL *url.URL, skipTLS bool, httpCli
 	if raw, ok := os.LookupEnv(auth.EnvTokenVar); ok {
 		envToken, err := auth.ResolveEnvTokenContext(ctx, raw)
 		if err != nil {
-			return nil, nil, err //nolint:wrapcheck // ResolveEnvToken names ENTIRE_TOKEN
+			return nil, nil, "", err //nolint:wrapcheck // ResolveEnvToken names ENTIRE_TOKEN
 		}
-		provider, onUnauthorized, err := resolveEnvTokenCreds(ctx, envToken, parsedURL.Host, userdirs.Cache(), httpClient)
+		provider, onUnauthorized, coreURL, err := resolveEnvTokenCreds(ctx, envToken, parsedURL.Host, userdirs.Cache(), httpClient)
 		if err != nil || !auth.IsServiceAccountSecret(strings.TrimSpace(raw)) {
-			return provider, onUnauthorized, err
+			return provider, onUnauthorized, coreURL, err
 		}
-		return secretCreds(raw, onUnauthorized)
+		provider, onUnauthorized, err = secretCreds(raw, onUnauthorized)
+		return provider, onUnauthorized, "", err
 	}
 
 	// Resolve which login context authenticates this cluster: the cluster's
@@ -501,7 +518,7 @@ func resolveCreds(ctx context.Context, parsedURL *url.URL, skipTLS bool, httpCli
 	cfgDir := userdirs.Config()
 	clusterCtx, err := clusterdiscovery.ResolveContextForCluster(ctx, cfgDir, userdirs.Cache(), parsedURL.Host, httpClient, debuglog.Printf)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // ResolveContextForCluster already returns a user-facing error; preserved verbatim for the "fatal: <msg>" surface
+		return nil, nil, "", err //nolint:wrapcheck // ResolveContextForCluster already returns a user-facing error; preserved verbatim for the "fatal: <msg>" surface
 	}
 
 	// The login-JWT provider transparently refreshes an expired login JWT
@@ -509,12 +526,12 @@ func resolveCreds(ctx context.Context, parsedURL *url.URL, skipTLS bool, httpCli
 	// tokens persisted) before the git transport uses it as the bearer.
 	loginCredential, err := auth.NewRefreshingLoginCredential(clusterCtx, httpClient.Transport, skipTLS)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // NewRefreshingLoginCredential already returns a user-facing error
+		return nil, nil, "", err //nolint:wrapcheck // NewRefreshingLoginCredential already returns a user-facing error
 	}
 
 	debuglog.Printf("auth: login token bearer (core=%s)", clusterCtx.CoreURL)
 	provider, onUnauthorized := refreshingProvider(loginCredential)
-	return provider, onUnauthorized, nil
+	return provider, onUnauthorized, clusterCtx.CoreURL, nil
 }
 
 // resolveEnvTokenCreds returns a fixed ENTIRE_TOKEN provider after validating
@@ -533,17 +550,17 @@ func resolveCreds(ctx context.Context, parsedURL *url.URL, skipTLS bool, httpCli
 // is no longer authenticated, so a MITM could advertise an attacker host as a
 // trusted core. Do not combine ENTIRE_TOKEN with ENTIRE_TLS_SKIP_VERIFY in
 // CI / workload environments.
-func resolveEnvTokenCreds(ctx context.Context, envToken, clusterHost, cacheDir string, httpClient *http.Client) (credentialProvider, func(), error) {
+func resolveEnvTokenCreds(ctx context.Context, envToken, clusterHost, cacheDir string, httpClient *http.Client) (credentialProvider, func(), string, error) {
 	coreURL, err := auth.CoreURLFromEnvToken(envToken)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // CoreURLFromEnvToken already returns a user-facing, ENTIRE_TOKEN-prefixed error
+		return nil, nil, "", err //nolint:wrapcheck // CoreURLFromEnvToken already returns a user-facing, ENTIRE_TOKEN-prefixed error
 	}
 	cluster, err := clusterdiscovery.ResolveClusterCores(ctx, cacheDir, clusterHost, httpClient, debuglog.Printf)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // ResolveClusterCores returns a user-facing discovery error
+		return nil, nil, "", err //nolint:wrapcheck // ResolveClusterCores returns a user-facing discovery error
 	}
 	if !coreTrusted(coreURL, cluster.CoreURLs) {
-		return nil, nil, fmt.Errorf("%s aud %q is not a trusted login server for cluster %s (advertised: %s); the token belongs to a different cluster",
+		return nil, nil, "", fmt.Errorf("%s aud %q is not a trusted login server for cluster %s (advertised: %s); the token belongs to a different cluster",
 			auth.EnvTokenVar, coreURL, clusterHost, strings.Join(cluster.CoreURLs, ", "))
 	}
 	debuglog.Printf("auth: %s bearer (core=%s)", auth.EnvTokenVar, coreURL)
@@ -551,7 +568,7 @@ func resolveEnvTokenCreds(ctx context.Context, envToken, clusterHost, cacheDir s
 	onUnauthorized := func() {
 		debuglog.Printf("data plane rejected static %s bearer; transport will retry once with the configured token", auth.EnvTokenVar)
 	}
-	return provider, onUnauthorized, nil
+	return provider, onUnauthorized, coreURL, nil
 }
 
 // secretCreds re-resolves a service account secret on every request, so a long

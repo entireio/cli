@@ -26,6 +26,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -37,6 +38,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/perf"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // eventBypassesAgentOwnershipCheck reports whether an event must run
@@ -211,8 +213,10 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	}
 
 	// Resolve scope before the TurnStart prompt path.
-	refreshCtx, refreshCancel := context.WithTimeout(ctx, trailEnablementSessionStartRefreshTimeout)
-	if scope, scopeErr := currentTrailEnablementScope(refreshCtx); scopeErr != nil {
+	discoveryCtx, discoveryCancel := context.WithTimeout(ctx, trailEnablementScopeDiscoveryTimeout)
+	scope, scopeErr := currentTrailEnablementScope(discoveryCtx)
+	discoveryCancel()
+	if scopeErr != nil {
 		logging.Debug(logCtx, "trails enablement refresh skipped",
 			slog.String("error", scopeErr.Error()))
 	} else {
@@ -220,12 +224,13 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			logging.Debug(logCtx, "failed to cache trails scope hint",
 				slog.String("error", hintErr.Error()))
 		}
+		refreshCtx, refreshCancel := context.WithTimeout(ctx, trailEnablementSessionStartRefreshTimeout)
 		if refreshErr := refreshTrailsEnabledCacheIfStaleForScope(refreshCtx, scope); refreshErr != nil {
 			logging.Debug(logCtx, "trails enablement refresh skipped",
 				slog.String("error", refreshErr.Error()))
 		}
+		refreshCancel()
 	}
-	refreshCancel()
 
 	// Build informational message — warn early if repo has no commits yet,
 	// since checkpoints require at least one commit to work.
@@ -298,6 +303,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += globalEnableBannerSuffix(ctx, ag.Name())
 			message += missingHooksBannerSuffix(ctx, ag)
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
+			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -432,6 +438,65 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 		return ""
 	}
 	return bannerSuffix(agentName, globalEnableBannerLines(label)...)
+}
+
+// sessionIntentBannerLines tell people session intent is on and how to turn it
+// off for themselves.
+var sessionIntentBannerLines = []string{
+	"Session intent is on: your agent keeps a one-line goal for this session that people who can see this repo's sessions can read.",
+	"To turn it off for yourself: entire configure --local --session-intent=false",
+}
+
+// sessionIntentBannerSuffix says session intent is on, for sessions that are
+// asked for one: only context injectors get the request, and only in normal
+// sessions.
+func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
+	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
+		return ""
+	}
+	if !isNormalSessionAtStart(ctx, ag, sessionID) {
+		return ""
+	}
+	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
+}
+
+// isNormalSessionAtStart reports whether TurnStart will treat this session as
+// a normal one rather than a review or investigation. TurnStart records the
+// kind by adopting launch env vars (adoptReviewEnv, adoptInvestigateEnv), so
+// a session not yet recorded is checked by running that adoption on a copy,
+// against the commit TurnStart will compare: the recorded base commit, or
+// HEAD for a session with no state yet. An unreadable state counts as not
+// normal, so the banner errs toward silence.
+func isNormalSessionAtStart(ctx context.Context, ag agent.Agent, sessionID string) bool {
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	probe := &session.State{}
+	if state != nil {
+		if state.Kind != "" {
+			return false
+		}
+		probe.BaseCommit = state.BaseCommit
+	} else {
+		probe.BaseCommit = headCommitHash(ctx)
+	}
+	adoptReviewEnv(ctx, probe, string(ag.Name()))
+	adoptInvestigateEnv(ctx, probe, string(ag.Name()))
+	return probe.Kind == ""
+}
+
+// headCommitHash returns the current HEAD commit, or "" when there is none.
+func headCommitHash(ctx context.Context) string {
+	repo, err := gitrepo.OpenCurrent(ctx)
+	if err != nil {
+		return ""
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return ""
+	}
+	return head.Hash().String()
 }
 
 // bannerSuffix formats lines to end a SessionStart banner: indented lines,
@@ -621,6 +686,9 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if err := validation.ValidateSessionID(event.SessionID); err != nil {
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
 	}
+	if event.SessionIntent != "" {
+		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
+	}
 
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
@@ -710,7 +778,7 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 	if trails {
 		b.WriteString("A Trail is a project-level work item that can contain multiple changes from different repositories and branches. ")
 		b.WriteString("Inside a checkout, `entire trail` infers the repository. Outside one, pass `--project <forge>/<owner>`, plus `--repo` and `--branch` when needed. ")
-		b.WriteString("If it's unclear whether work belongs on an existing trail or a new one, ask the user. Keep a trail's description current with `entire trail update`. ")
+		b.WriteString("If it's unclear whether work belongs on an existing trail or a new one, ask the user. Keep the trail's intent current with `entire trail update --intent`. ")
 		b.WriteString("When referencing a trail or change, include its full URL. ")
 		b.WriteString("Post feedback on a trail as findings (`entire trail finding`), never as trail comments; comments are for people. ")
 	}
@@ -719,6 +787,37 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 		b.WriteString("If a setup or destructive command (enable, disable, clean, auth) is needed, always ask the user before running it.")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// sessionIntentInjection asks the agent to keep its session intent current.
+// The intent describes the whole session, the topic its prompts add up to, not
+// the latest prompt's task: models otherwise restate each prompt ("Explain git
+// rebase", "Commit the script"), which says nothing about what the session is
+// for. With session_intent on it goes out on every prompt of a normal session,
+// because the topic can shift on any prompt and compaction can drop an earlier
+// copy; every copy stays in the transcript, so the text is kept short. The echo
+// rides along with the model's first other tool call, so it adds no model
+// round trip of its own; a turn with no other tool call (a question answered in
+// prose) still runs it alone, or that turn's intent is lost. Its shape must stay what the transcript converters
+// recognize (transcriptlib.SessionIntentFromCommand): one echo of the marked
+// line, run by itself, with no quotes, expansions or backslashes in the goal.
+const sessionIntentInjection = "Entire session intent: keep one line saying what this whole session is working toward, not what this prompt asks. " +
+	"If none is recorded yet, or the direction changed or widened, run `echo \"" +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as a separate tool call, never chained: in the same step as your first other tool call, or by itself if you call no other tool. " +
+	"Fold a new direction into the earlier goal. " +
+	"Follow-ups, fixes, tests, reviews and commits need no new intent. " +
+	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 chars, no secrets, and do not mention it in your reply."
+
+// contextInjectionText joins the parts of one turn's injection.
+func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
+	text := entireContextInjection(scope, base, trails)
+	if !intent {
+		return text
+	}
+	if text == "" {
+		return sessionIntentInjection
+	}
+	return text + " " + sessionIntentInjection
 }
 
 // contextInjectionEnabledLine opens the base text and names the auto-detected
@@ -749,8 +848,9 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 //     the turn that is starting (turn), so a later reader can place this turn
 //     in the session log; no anchor is sent when this turn start recorded no
 //     turn ID.
-//   - Entire's pointer text goes out once per normal session (see
-//     contextInjectionPointerText).
+//   - Entire's pointer text goes out once per normal session, and with
+//     session_intent on the session intent request joins every turn of a
+//     normal session (see contextInjectionPointerText).
 //
 // Best-effort: an injection failure never fails the hook.
 func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event, turn strategy.StartedTurn) {
@@ -832,9 +932,10 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 // turn, or "" when none is due. The base text goes out on the first normal turn
 // of every session; the trails paragraph joins it once the clone-local cache
 // says trails are enabled for the repo, which may be a later turn (the
-// SessionStart refresh is detached). Review/investigate sessions get none. The
-// decision is persisted before the text is returned, so a failed save leaves a
-// later turn free to retry rather than injecting twice.
+// SessionStart refresh is detached). With session_intent on, the session intent
+// request joins every turn of a normal session. Review/investigate sessions get
+// none. The decision is persisted before the text is returned, so a failed save
+// leaves a later turn free to retry rather than injecting twice.
 func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
 	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
@@ -845,7 +946,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 			slog.String("error", scopeErr.Error()))
 		return ""
 	}
-	var injectBase, injectTrails bool
+	var injectBase, injectTrails, normalSession bool
 	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
 		// Review/investigate sessions are task-specific and don't need the
 		// pointer; skip without marking anything so normal sessions keep the
@@ -853,6 +954,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 		if state.Kind != "" {
 			return strategy.ErrMutationSkip
 		}
+		normalSession = true
 		// A session that decided trails before the base text existed already
 		// got its one injection.
 		injectBase = !state.ContextInjectionBaseDone && !state.ContextInjectionDecided
@@ -876,10 +978,11 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	}
 	// Only inject after the state mutation was persisted. A skipped mutation
 	// leaves both flags false; a failed save leaves a later turn free to retry.
-	if mutErr != nil || (!injectBase && !injectTrails) {
+	// The intent request needs no state, only a normal session.
+	if mutErr != nil {
 		return ""
 	}
-	return entireContextInjection(scope, injectBase, injectTrails)
+	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the
@@ -912,6 +1015,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Bound every session-state lock acquisition on the TurnStart path so a
 	// background lock holder can't stall the user's prompt (see the const doc).
 	ctx = strategy.WithSessionLockWait(ctx, turnStartSessionLockWait)
+	defer maybeSendSessionIntent(ctx, sessionID, true)
 
 	// Fill model from hint file if the agent didn't provide it on this hook
 	if event.Model == "" {
@@ -1053,6 +1157,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if sessionID == "" {
 		sessionID = unknownSessionID
 	}
+	defer maybeSendSessionIntent(ctx, sessionID, false)
 
 	// Fill model from hint file if the agent didn't provide it on this hook
 	if event.Model == "" && sessionID != unknownSessionID {
@@ -1629,6 +1734,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
+	defer markSessionIntentEnded(ctx, event.SessionID)
 
 	// Note: We intentionally don't clean up cached transcripts here.
 	// Post-session commits (carry-forward in ENDED phase) may still need

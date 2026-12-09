@@ -252,6 +252,23 @@ type EntireSettings struct {
 	// should include a vercel.json that disables deployments for Entire branches.
 	Vercel bool `json:"vercel,omitempty"`
 
+	// DisableSessionIntent stops agent sessions from being asked for a
+	// one-line session intent: what the whole session is working toward, not
+	// the latest prompt. While intent is on, each prompt's model-context
+	// injection tells the agent to run
+	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
+	// yet or its overall direction changes or widens; the transcript
+	// converters turn that call into a session_intent block. Intent is on by
+	// default, so the stored value is the opt-out, and the zero value is the
+	// default. The injected text is fixed by the CLI, never taken from settings.
+	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
+
+	// Deprecated: the opt-in key from nightlies before session intent was on
+	// by default; its docs told teams to commit it. Not read anywhere. Kept so
+	// the strict loader (DisallowUnknownFields) still accepts a
+	// "session_intent" key in settings files, as LocalDev and Investigate are.
+	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
+
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
 	// "unset" -- falls back to the per-run --summary-timeout-seconds flag
@@ -1614,6 +1631,9 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {
 		return err
 	}
+	if err := mergeRawBool(raw, "disable_session_intent", &settings.DisableSessionIntent); err != nil {
+		return err
+	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
 		return err
 	}
@@ -2560,6 +2580,23 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 		return !boolVal // disabled = !push_sessions
 	}
 	return false
+}
+
+// IsSessionIntentEnabled reports whether agent sessions are asked to publish
+// their session intent: on unless disable_session_intent is set.
+func (s *EntireSettings) IsSessionIntentEnabled() bool {
+	return s != nil && !s.DisableSessionIntent
+}
+
+// IsSessionIntentEnabled reports whether agent sessions are asked to publish
+// their session intent. Off when settings cannot be loaded, since a person's
+// opt-out cannot be read then either.
+func IsSessionIntentEnabled(ctx context.Context) bool {
+	s, err := Load(ctx)
+	if err != nil {
+		return false
+	}
+	return s.IsSessionIntentEnabled()
 }
 
 // IsExternalAgentsEnabled checks if external agent discovery is enabled in settings.

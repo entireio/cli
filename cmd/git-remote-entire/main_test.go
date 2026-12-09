@@ -20,6 +20,7 @@ import (
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/entireclient/userconfig"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
+	"github.com/entireio/cli/internal/remotehelper/githelper"
 	"github.com/entireio/cli/internal/remotehelper/transport"
 )
 
@@ -473,11 +474,14 @@ func TestResolveEnvTokenCreds_TrustedAudSucceeds(t *testing.T) {
 	client, clusterHost := wellKnownServer(t, []string{core}, audience, core)
 	envToken := makeTestJWT(t, core)
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, coreURL, err := resolveEnvTokenCreds(
 		t.Context(), envToken, clusterHost, t.TempDir(), client,
 	)
 	if err != nil {
 		t.Fatalf("expected trusted aud to succeed, got: %v", err)
+	}
+	if coreURL != core {
+		t.Errorf("coreURL = %q, want the token's audience %q", coreURL, core)
 	}
 	got, err := creds(t.Context())
 	if err != nil {
@@ -497,7 +501,7 @@ func TestResolveEnvTokenCreds_CrossJurisdictionTokenUsesBearer(t *testing.T) {
 	client, clusterHost := wellKnownServer(t, []string{tokenCore, jurisdictionCore}, "https://us.entire.io", jurisdictionCore)
 	envToken := makeTestJWT(t, tokenCore)
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), envToken, clusterHost, t.TempDir(), client,
 	)
 	if err != nil {
@@ -518,7 +522,7 @@ func TestResolveEnvTokenCreds_DoesNotRequireJurisdictionAudience(t *testing.T) {
 	client, clusterHost := wellKnownServer(t, []string{core}, "", "")
 	envToken := makeTestJWT(t, core)
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), envToken, clusterHost, t.TempDir(), client,
 	)
 	if err != nil {
@@ -546,13 +550,13 @@ func TestResolveCreds_BadConfigFailsEarly(t *testing.T) {
 	}
 	// A nil client panics if discovery runs.
 	dummyURL := &url.URL{Scheme: "entire", Host: "cluster.example.com"}
-	_, _, err := resolveCreds(t.Context(), dummyURL, false, nil)
+	_, _, _, err := resolveCreds(t.Context(), dummyURL, false, nil)
 	if !errors.Is(err, userconfig.ErrBadConfig) {
 		t.Fatalf("err = %v, want ErrBadConfig", err)
 	}
 	// ENTIRE_TOKEN doesn't skip the check.
 	t.Setenv(auth.EnvTokenVar, "x")
-	_, _, err = resolveCreds(t.Context(), dummyURL, false, nil)
+	_, _, _, err = resolveCreds(t.Context(), dummyURL, false, nil)
 	if !errors.Is(err, userconfig.ErrBadConfig) {
 		t.Fatalf("with %s: err = %v, want ErrBadConfig", auth.EnvTokenVar, err)
 	}
@@ -566,7 +570,7 @@ func TestResolveCreds_BlankEnvTokenFailsClosed(t *testing.T) {
 	dummyURL := &url.URL{Scheme: "entire", Host: "cluster.example.com"}
 	for _, blank := range []string{"", " ", "\t", "\n", " \t\n "} {
 		t.Setenv(auth.EnvTokenVar, blank)
-		creds, _, err := resolveCreds(t.Context(), dummyURL, false, nil)
+		creds, _, _, err := resolveCreds(t.Context(), dummyURL, false, nil)
 		if err == nil {
 			t.Fatalf("blank ENTIRE_TOKEN %q should fail closed", blank)
 		}
@@ -656,7 +660,7 @@ func TestResolveEnvTokenCreds_UntrustedAudAborts(t *testing.T) {
 	// The gate must abort before building creds (i.e. before any exchange).
 	client, clusterHost := wellKnownServer(t, []string{"https://core.us.entire.io"}, "https://us.entire.io", "https://core.us.entire.io")
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), makeTestJWT(t, "https://attacker.example.com"), clusterHost, t.TempDir(), client,
 	)
 	if err == nil {
@@ -676,7 +680,7 @@ func TestResolveEnvTokenCreds_EmptyAdvertisedCoresAborts(t *testing.T) {
 	// trust, the gate must fail closed rather than trusting the token's aud.
 	client, clusterHost := wellKnownServer(t, []string{}, "https://us.entire.io", "https://core.us.entire.io")
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), makeTestJWT(t, "https://core.us.entire.io"), clusterHost, t.TempDir(), client,
 	)
 	if err == nil {
@@ -696,7 +700,7 @@ func TestResolveEnvTokenCreds_CrossSiteCoresAbort(t *testing.T) {
 	const foreignCore = "https://core.us.evil.example"
 	client, clusterHost := wellKnownServer(t, []string{foreignCore}, "https://us.entire.io", foreignCore)
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), makeTestJWT(t, foreignCore), clusterHost, t.TempDir(), client,
 	)
 	if err == nil {
@@ -728,7 +732,7 @@ func TestResolveEnvTokenCreds_DiscoveryFailureAborts(t *testing.T) {
 		t.Fatalf("parse server URL: %v", err)
 	}
 
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), makeTestJWT(t, "https://core.us.entire.io"), u.Host, t.TempDir(), srv.Client(),
 	)
 	if err == nil {
@@ -743,7 +747,7 @@ func TestResolveEnvTokenCreds_MalformedTokenAborts(t *testing.T) {
 	t.Parallel()
 	// A malformed aud must fail at the parse/validate step, before any network
 	// discovery happens — so a nil httpClient is safe here.
-	creds, _, err := resolveEnvTokenCreds(
+	creds, _, _, err := resolveEnvTokenCreds(
 		t.Context(), makeTestJWT(t, "http://core.us.entire.io"), "cluster.example.com", t.TempDir(), nil,
 	)
 	if err == nil {
@@ -769,6 +773,7 @@ func TestUserMessage(t *testing.T) {
 		err  error
 		want string
 	}{
+		{"send-pack refusal prints nothing", fmt.Errorf("%w: exit status 128", githelper.ErrSendPackFailed), ""},
 		{"404", wrapV2(status(http.StatusNotFound, "")), "repository gh/o/r not found on c.example"},
 		{"404 keeps server reason", wrapV2(status(http.StatusNotFound, "repository is being migrated")), "repository gh/o/r not found on c.example (repository is being migrated)"},
 		{"403", wrapV2(status(http.StatusForbidden, "")), "you do not have access to gh/o/r on c.example"},

@@ -517,6 +517,10 @@ type State struct {
 	LastTurnStartKey string     `json:"last_turn_start_key,omitempty"`
 	LastTurnStartAt  *time.Time `json:"last_turn_start_at,omitempty"`
 
+	// SessionIntent tracks the session intent Entire publishes to entire-api.
+	// nil until the agent first states one with session_intent on.
+	SessionIntent *IntentState `json:"session_intent,omitempty"`
+
 	// Line attribution was removed: state files written by older CLIs may
 	// still carry attribution_base_commit, prompt_attributions,
 	// pending_prompt_attribution, and divergence_notice_shown. encoding/json

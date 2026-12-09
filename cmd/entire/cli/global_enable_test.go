@@ -186,6 +186,7 @@ func runGlobalCmdAs(t *testing.T, withClaude bool, userSettings, agentVar string
 	if agentVar != "" {
 		t.Setenv(agentVar, "1")
 	}
+	pinTestHookBinary(t)
 	t.Chdir(repo)
 	if userSettings != "" {
 		if wErr := os.WriteFile(filepath.Join(entireDir, usersettings.FileName), []byte(userSettings), 0o600); wErr != nil {
@@ -887,7 +888,7 @@ func TestDisableGlobal_KeepsAUsersOwnSettingsFile(t *testing.T) {
 	require.NoError(t, err, out)
 	hooksPath := filepath.Join(claudeDir, "settings.json")
 	require.NoError(t, os.WriteFile(hooksPath, []byte(`{"model": "opus"}`), 0o600))
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 
 	root := NewRootCmd()
 	var buf bytes.Buffer

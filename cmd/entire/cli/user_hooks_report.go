@@ -48,12 +48,39 @@ func checkUserLevelHooks(cmd *cobra.Command) {
 	if !settings.UserTierEnablesEverywhere(ctx) {
 		return
 	}
+	rewriter := userHookRewriter()
+	installed := false
 	for _, installer := range userHookInstallers() {
-		writeUserHookReport(w, installer, installer.InspectUserHooks(ctx))
+		report := installer.InspectUserHooks(ctx)
+		writeUserHookReport(w, installer, report, rewriter)
+		installed = installed || report.State == agent.UserHooksCurrent || report.State == agent.UserHooksOutdated
+	}
+	if installed {
+		writeHookBinaryReport(w, inspectHookBinary(ctx, true))
 	}
 }
 
-func writeUserHookReport(w io.Writer, installer agent.UserHookInstaller, report agent.UserHookReport) {
+// userHookRewriter names what rewrites outdated user-level hooks: any entire
+// command, or, when they pin a binary that is not this one, a command of that
+// binary (ensureGlobalEnableHooks).
+func userHookRewriter() string {
+	binary, err := agent.UserHookBinary()
+	if err == nil && binary != "" && !isRunningBinary(binary) {
+		return "the next command of " + binary
+	}
+	return "the next entire command"
+}
+
+// writeHookBinaryReport is doctor's line on the binary user-level hooks run.
+func writeHookBinaryReport(w io.Writer, report hookBinaryReport) {
+	if report.problem == "" {
+		fmt.Fprintf(w, "✓ User-level hooks run %s\n", report.binary)
+		return
+	}
+	fmt.Fprintf(w, "User-level hooks: %s\n  %s\n", report.problem, report.fix)
+}
+
+func writeUserHookReport(w io.Writer, installer agent.UserHookInstaller, report agent.UserHookReport, rewriter string) {
 	name := installer.Type()
 	switch report.State {
 	case agent.UserHooksNotInUse:
@@ -61,9 +88,9 @@ func writeUserHookReport(w io.Writer, installer agent.UserHookInstaller, report 
 	case agent.UserHooksCurrent:
 		fmt.Fprintf(w, "✓ %s user-level hooks: INSTALLED (version %d)\n", name, report.Version)
 	case agent.UserHooksOutdated:
-		fmt.Fprintf(w, "%s user-level hooks: OUT OF DATE (version %d); the next entire command rewrites them\n", name, report.Version)
+		fmt.Fprintf(w, "%s user-level hooks: OUT OF DATE (version %d); %s rewrites them\n", name, report.Version, rewriter)
 	case agent.UserHooksAbsent:
-		fmt.Fprintf(w, "%s user-level hooks: MISSING; the next entire command adds them\n", name)
+		fmt.Fprintf(w, "%s user-level hooks: MISSING; %s adds them\n", name, rewriter)
 	case agent.UserHooksUnavailable:
 		fmt.Fprintf(w, "%s user-level hooks: NOT INSTALLED: %v\n", name, report.Err)
 	}

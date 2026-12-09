@@ -38,7 +38,7 @@ for (let i = 0; i < cfg.instances; i++) {
 }
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => "/tmp/pi-session.jsonl" } }
 for (const f of cfg.fire ?? []) {
-  const event = { prompt: "x".repeat(f.promptBytes ?? 1) }
+  const event = f.data ?? { prompt: "x".repeat(f.promptBytes ?? 1) }
   for (const h of last[f.event] ?? []) await h(event, ctx)
 }
 if (cfg.spawnChild) {
@@ -66,6 +66,8 @@ type driverConfig struct {
 type fireEvent struct {
 	Event       string `json:"event"`
 	PromptBytes int    `json:"promptBytes,omitempty"`
+	// Data, when set, is the event object handed to the handlers.
+	Data map[string]any `json:"data,omitempty"`
 }
 
 type driverResult struct {

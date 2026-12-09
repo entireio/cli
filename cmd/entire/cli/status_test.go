@@ -1440,6 +1440,78 @@ func TestRunStatus_ScannerSelectionLine(t *testing.T) {
 	}
 }
 
+// Status says whether session intent is on, so users who see their agent echo
+// the intent can find out why, and users who opted out can confirm it.
+func TestRunStatus_SessionIntentLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		detailed bool
+		want     string // empty: no session intent line
+	}{
+		{name: "on by default, short", settings: testSettingsEnabled, want: "Session intent · on"},
+		{name: "on by default, detailed", settings: testSettingsEnabled, detailed: true, want: "Session intent · on"},
+		{name: "explicitly not disabled", settings: `{"enabled": true, "disable_session_intent": false}`, want: "Session intent · on"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "Session intent · off"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, tc.detailed, false); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+
+			output := stdout.String()
+			if tc.want == "" {
+				if strings.Contains(output, "Session intent") {
+					t.Errorf("unexpected session intent line; output: %s", output)
+				}
+				return
+			}
+			if !strings.Contains(output, tc.want) {
+				t.Errorf("output missing %q; output: %s", tc.want, output)
+			}
+		})
+	}
+}
+
+// The JSON status carries the same answer as the text line, so a script can
+// check that an opt-out took effect.
+func TestRunStatusJSON_SessionIntent(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		want     string // the session_intent value; empty: key absent
+	}{
+		{name: "on by default", settings: testSettingsEnabled, want: "true"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "false"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, false, true); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("parse status JSON: %v; output: %s", err, stdout.String())
+			}
+			if string(got["session_intent"]) != tc.want {
+				t.Errorf("session_intent = %q, want %q", got["session_intent"], tc.want)
+			}
+		})
+	}
+}
+
 func TestRunStatus_EnabledNoAgentsHidesHooksLine(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)

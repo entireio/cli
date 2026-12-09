@@ -12,10 +12,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/internal/coreapi"
+	"github.com/entireio/cli/internal/movedrepo"
 )
 
 // defaultMirrorRemote is the remote `remote add` reads the repo's identity from
@@ -325,14 +327,24 @@ func resolveRemoteRepoRef(ctx context.Context, dir, remote, arg string) (mirrorR
 	// were tried and what was wrong with them, rather than a bare "not found".
 	var tried []string
 	for _, name := range candidates {
-		rawURL, gerr := gitremote.GetRemoteURLInDir(ctx, dir, name)
+		rawURL, gerr := gitremote.GetRemoteURLInDirEnv(ctx, dir, gitrepo.EnvWithoutRepoOverrides(), name)
 		if gerr != nil {
+			if ctx.Err() != nil {
+				return mirrorRepoRef{}, fmt.Errorf("resolve remote: %w", ctx.Err())
+			}
 			tried = append(tried, name+" (not configured)")
 			continue
 		}
-		info, perr := gitremote.ParseURL(rawURL)
+		info, perr := gitremote.ResolveInfo(ctx, dir, gitrepo.EnvWithoutRepoOverrides(), rawURL)
 		if perr != nil {
-			tried = append(tried, name+" (unparseable URL)")
+			if ctx.Err() != nil {
+				return mirrorRepoRef{}, fmt.Errorf("resolve remote identity: %w", ctx.Err())
+			}
+			if info != nil {
+				tried = append(tried, name+" (identity lookup failed; retry)")
+			} else {
+				tried = append(tried, name+" (unparseable URL)")
+			}
 			continue
 		}
 		switch info.Forge {
@@ -380,11 +392,19 @@ func runRemoteLookup(cmd *cobra.Command, repoRef mirrorRepoRef, clusterHost stri
 	if err == nil {
 		return nil
 	}
+	var detached *detachedAddressError
+	if errors.As(err, &detached) {
+		return detached.answeredByOtherCore()
+	}
 	if !hostDoesNotResolve(err) {
 		return err
 	}
 	logging.Debug(cmd.Context(), "cluster host does not resolve; listing placements from the active context", "cluster", clusterHost, "error", err)
 	if fallbackErr := runCore(cmd, lookup); fallbackErr != nil {
+		// A detached answer is the active context answering, not failing.
+		if errors.As(fallbackErr, &detached) {
+			return detached
+		}
 		// Each half names a different thing the user may have to fix — a
 		// mistyped host, and whatever stopped the active context from standing
 		// in — and they would otherwise learn the second only after the first.
@@ -455,6 +475,10 @@ func runRepoRemoteAdd(cmd *cobra.Command, args []string, cluster string, overrid
 	qualified := "/" + repoRef.forge + "/" + repoRef.owner + "/" + repoRef.repo
 
 	mirrorURL, err := resolveRemoteMirrorURL(cmd, repoRef, qualified, clusterHost)
+	var detached *detachedAddressError
+	if errors.As(err, &detached) {
+		return &detachedRemoteError{detached: detached, remote: remote, exists: remotes[remote]}
+	}
 	if err != nil {
 		return err
 	}
@@ -511,6 +535,9 @@ func resolveRemoteMirrorURL(cmd *cobra.Command, repoRef mirrorRepoRef, qualified
 		}
 		ps, lerr := resolvePullablePlacements(ctx, c, repoRef.owner, repoRef.repo)
 		if lerr != nil {
+			if detached := detachedAddressFrom(lerr, repoRef.owner, repoRef.repo); detached != nil {
+				return detached
+			}
 			return lerr
 		}
 		placements = ps
@@ -572,6 +599,41 @@ func resolveRemoteMirrorURL(cmd *cobra.Command, repoRef mirrorRepoRef, qualified
 		return "", fmt.Errorf("%s has no clone URL on %s yet (still provisioning?); no remote was written", qualified, chosen.ClusterHost)
 	}
 	return mirrorURL, nil
+}
+
+// detachedRemoteError is `remote add` for a /gh/ address a detach released.
+// The remote is not repointed at the native repo core names: a detach turns a
+// GitHub mirror into a native repo that no longer mirrors GitHub, and a script running
+// `remote add` must not start fetching from and pushing to it unasked. The
+// command that does it is printed instead, in the form this command takes, so
+// the user confirms by pasting one line.
+//
+// When a core other than the active context's answered (--cluster), the /et/
+// shorthand would resolve on the active context, where it may name nothing,
+// so the git command for the URL that core named is given instead.
+type detachedRemoteError struct {
+	detached *detachedAddressError
+	remote   string
+	// exists is set when remote is already configured, so the command
+	// needs --override (or `git remote set-url` rather than `add`).
+	exists bool
+}
+
+func (e *detachedRemoteError) Error() string {
+	d := e.detached
+	moved := movedrepo.Summary(d.from, movedrepo.Answer{Path: strings.TrimPrefix(d.nativeRef, "/")})
+	var command string
+	switch {
+	case d.otherCore && e.exists:
+		command = "git remote set-url " + e.remote + " " + movedrepo.ShellWord(d.remote)
+	case d.otherCore:
+		command = "git remote add " + e.remote + " " + movedrepo.ShellWord(d.remote)
+	case e.exists:
+		command = "entire repo remote add " + e.remote + " " + d.nativeRef + " --override"
+	default:
+		command = "entire repo remote add " + e.remote + " " + d.nativeRef
+	}
+	return moved + "\nTo point " + e.remote + " at it:\n  " + command
 }
 
 // newRepoRemoteCmd is the `entire repo remote` subtree: the git remote of an
