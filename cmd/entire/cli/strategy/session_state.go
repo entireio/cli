@@ -875,6 +875,21 @@ func stateLockInCommonDir(commonDir, sessionID string) (stateLock, error) {
 	}, nil
 }
 
+// LockSessionIntentSend serializes a session's intent senders, so their
+// writes reach entire-api in the order they record them. It is not the state
+// lock: a sender holds it across network calls, and hooks must not wait on it.
+func LockSessionIntentSend(ctx context.Context, sessionID string) (release func(), err error) {
+	lock, err := stateLockForSession(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve session intent send lock: %w", err)
+	}
+	release, err = flock.AcquireContextIn(ctx, lock.root, SessionLockDirName+"/"+sessionID+".intent-send.lock")
+	if err != nil {
+		return nil, fmt.Errorf("acquire session intent send lock: %w", err)
+	}
+	return release, nil
+}
+
 // SessionLockNoticeDelay is how long a user-facing clear waits before telling
 // the user it is blocked on a session's state lock. Short enough that a real
 // stall is announced promptly, long enough that the uncontended case -- the

@@ -63,6 +63,7 @@ const (
 	HookNameCompaction    = "compaction"
 	HookNameSubagentStart = "subagent-start"
 	HookNameSubagentStop  = "subagent-stop"
+	HookNameSessionIntent = "session-intent"
 )
 
 // HookNames returns the hook verbs this agent supports.
@@ -75,6 +76,7 @@ func (a *OpenCodeAgent) HookNames() []string {
 		HookNameCompaction,
 		HookNameSubagentStart,
 		HookNameSubagentStop,
+		HookNameSessionIntent,
 	}
 }
 
@@ -127,6 +129,15 @@ func (a *OpenCodeAgent) ParseHookEvent(ctx context.Context, hookName string, std
 			Model:      raw.Model,
 			Timestamp:  time.Now(),
 		}, nil
+
+	case HookNameSessionIntent:
+		// The plugin sends only a top-level session's bash calls that mention
+		// the marker; the command is parsed here, as everywhere else.
+		raw, err := agent.ReadAndParseHookInput[sessionIntentRaw](stdin)
+		if err != nil {
+			return nil, err
+		}
+		return agent.SessionIntentToolUse(raw.SessionID, raw.Command), nil
 
 	case HookNameCompaction:
 		raw, err := agent.ReadAndParseHookInput[sessionInfoRaw](stdin)
