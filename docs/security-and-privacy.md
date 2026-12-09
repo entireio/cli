@@ -638,6 +638,52 @@ and pointing at `entire disable`; it does not hold or prompt.
   command.
 - Two `entire` versions on one machine with global enable on do not rewrite each other's user-level copies: only the pinned one does. A release from before pinning does not recognize pinned hooks and adds a bare set beside them when it runs; the pinned binary's next command removes it.
 
+### Which repositories global enable records
+
+Global enable, `repos` entries, folder rules and the org rule (2, 3, 5 and 6
+below) live only in the user settings file, which a repository cannot write
+to; 1 and 4 are files in the repository. The first tier that sets `enabled`
+decides, and within a tier the most specific entry wins:
+
+1. this worktree's `.entire/settings.local.json` `enabled`;
+2. a `repos` entry naming this repository (this worktree's path, then a
+   sibling worktree's path, then the origin key);
+3. the closest folder rule: a `repos` key ending in `/` (absolute or `~/`)
+   covers every repository at or under that folder, with `"enabled": true` or
+   `false`. A folder rule turning recording off also covers the other worktrees
+   of a clone it covers (its main checkout or a linked worktree), so a
+   worktree created outside the folder (`~/.codex/worktrees`, for example)
+   stays off; a folder covering the worktree itself still ranks first. Matching is on a
+   separator boundary (`~/a/` does not cover
+   `~/ab`), on raw and symlink-resolved paths, case-folded on macOS and
+   Windows. Folder rules are written by hand; commands never write them, and
+   `entire enable`/`entire disable` inside a covered repository write that
+   repository's own entry, which beats the folder;
+4. the committed `.entire/settings.json` `"enabled": false`;
+5. the org rule, `record_orgs` (a list such as `["gh/entireio"]`): with it
+   set, a repository on only through global enable is recorded only when any
+   of its remotes (origin, upstream, ...) is in one of the orgs. The match is
+   on any remote, not where checkpoints go: they follow your `git push`, so a
+   fork whose `upstream` is in the org but whose `origin` is personal is
+   recorded, and its checkpoints are pushed to the personal fork. An invalid
+   `record_orgs` records none of them;
+6. otherwise global enable records it.
+
+Only 1 and 2 claim a repository as yours. In a repository covered only by a
+folder rule, the org rule or global enable, the committed keys that act on
+your behalf (`telemetry: true`, summarization settings and
+`checkpoint_remote`) are ignored until you run `entire enable` there. One
+resolver (`settings.RepoRule`) decides all of this for every consumer.
+
+`entire enable --global` asks once, after consent, whether to record all
+repositories or only those in your organizations; `--org <host/org>`
+(repeatable) and `--all` set the rule without asking, and `--yes` records all
+on a first run and keeps the rule on a re-run. It ends by counting what is
+turned off and pointing to `entire status --global`, which lists it.
+`entire status --global [--json]` shows the same from settings
+alone; `entire status` in a repository shows only that repository, as `Not
+recorded (<reason>)` when your settings leave it out.
+
 ## Reporting a vulnerability
 
 For vulnerability disclosure, see [SECURITY.md](../SECURITY.md) at the repo root: email `security@entire.io`, expect acknowledgment within 48 hours and resolution of criticals within 90 days.

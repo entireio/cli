@@ -74,6 +74,9 @@ type userOverlay struct {
 	// globalEnable is the top-level `global_enable` key `entire enable
 	// --global` writes; false when absent, null, or not a boolean.
 	globalEnable bool
+	// recordOrgs is the org rule (`record_orgs`); see orgRuleExcludes.
+	recordOrgs   []string
+	recordOrgsOK bool
 	preferences  *UserPreferences
 	repos        map[string]json.RawMessage
 	rejections   []string
@@ -97,6 +100,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 	} else {
 		overlay.globalEnable = enabled
 	}
+	overlay.loadRecordOrgs(ctx, us)
 	if raw, ok := us.Block(userPreferencesBlock); ok {
 		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
@@ -175,9 +179,13 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 type repoKeyGroup int
 
 const (
+	// repoKeyFolder is a folder rule (a path key ending in a separator): it
+	// covers every repository under the folder, so it applies before any
+	// key naming this repository, the closest folder last.
+	repoKeyFolder repoKeyGroup = iota
 	// repoKeyOrigin is a normalized origin: it names every clone of the
 	// repository, so it is the least specific and applies first.
-	repoKeyOrigin repoKeyGroup = iota
+	repoKeyOrigin
 	// repoKeySiblingPath is the path of another worktree of this clone,
 	// which names every worktree sharing its git common directory.
 	repoKeySiblingPath
@@ -189,13 +197,21 @@ const (
 type repoMatch struct {
 	key   string
 	group repoKeyGroup
-	prefs *UserPreferences
+	depth int // folder rules: length of the matching folder path
+	// sibling marks a folder rule that covers only another worktree of
+	// this clone.
+	sibling bool
+	prefs   *UserPreferences
 }
 
 // repoPreferences returns the decoded preferences of the `repos` entries that
 // name this worktree, in the order they apply. See repoMatches.
 func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) []*UserPreferences {
-	matches := o.repoMatches(ctx, worktreeRoot)
+	return matchPreferences(o.repoMatches(ctx, worktreeRoot))
+}
+
+// matchPreferences is the preferences of matches, in order.
+func matchPreferences(matches []repoMatch) []*UserPreferences {
 	if len(matches) == 0 {
 		return nil
 	}
@@ -206,6 +222,11 @@ func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) 
 	return prefs
 }
 
+// siblingFolderPenalty ranks a folder rule that covers only a sibling worktree
+// below every folder rule covering this worktree that does not also contain it
+// (depths are path lengths). See rankSiblingFolders.
+const siblingFolderPenalty = 1 << 20
+
 // repoMatches returns the `repos` entries that name this worktree, each decoded
 // like `preferences`. An entry is keyed either by a normalized origin
 // (forge/owner/repo for recognized Entire forges, otherwise host/owner/repo,
@@ -214,7 +235,9 @@ func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) 
 // file without `repos` costs no git reads at all.
 //
 // Several entries can match one repository (an origin with two URLs, or a path
-// and an origin). They apply from least to most specific: origin keys first,
+// and an origin). They apply from least to most specific: folder rules (keys
+// ending in a separator, covering every repository under the folder; the
+// closest folder last), then origin keys,
 // then paths of sibling worktrees of this clone, then this worktree's exact
 // path; within a group, in sorted key order. The order of keys in the file
 // never matters, and neither does how a path is spelled (`~/x` and `/home/u/x`
@@ -223,7 +246,7 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	if len(o.repos) == 0 || worktreeRoot == "" {
 		return nil
 	}
-	originKeys, _, err := originKeysCached(ctx, worktreeRoot)
+	originKeys, err := originKeysCached(ctx, worktreeRoot)
 	if err != nil {
 		// Present but unnormalizable, or unreadable: fall back to matching by
 		// path. Treating this as "no origin" would silently drop an entry the
@@ -236,7 +259,17 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	var matched []repoMatch
 	var rejected []string
 	for name, raw := range o.repos {
-		group, ok := repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
+		group, depth := repoKeyFolder, 0
+		var ok, siblingOnly bool
+		if usersettings.IsFolderKey(name) && !usersettings.NamesWorktreeOfClone(ctx, name, worktreeRoot) {
+			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
+			if !ok {
+				depth, ok = usersettings.FolderCoversSibling(ctx, name, worktreeRoot)
+				siblingOnly = ok
+			}
+		} else {
+			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
+		}
 		if !ok {
 			continue
 		}
@@ -245,22 +278,75 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 			rejected = append(rejected, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
 			continue
 		}
+		if siblingOnly {
+			// A folder covering only another worktree of this clone turns
+			// it off (never on: the worktree list comes from the
+			// repository's own git directory). See rankSiblingFolders.
+			if prefs == nil || prefs.Enabled == nil || *prefs.Enabled {
+				continue
+			}
+		}
 		if prefs != nil {
-			matched = append(matched, repoMatch{key: name, group: group, prefs: prefs})
+			matched = append(matched, repoMatch{key: name, group: group, depth: depth, sibling: siblingOnly, prefs: prefs})
 		}
 	}
-	slices.SortFunc(matched, func(a, b repoMatch) int {
-		if a.group != b.group {
-			return int(a.group) - int(b.group)
-		}
-		return strings.Compare(a.key, b.key)
-	})
+	rankSiblingFolders(matched)
+	slices.SortFunc(matched, compareRepoMatches)
 	// Sorted so the reported reasons do not follow map order.
 	slices.Sort(rejected)
 	for _, reason := range rejected {
 		o.reject(ctx, reason)
 	}
 	return matched
+}
+
+// compareRepoMatches orders matches by group, then depth (closest last).
+func compareRepoMatches(a, b repoMatch) int {
+	if a.group != b.group {
+		return int(a.group) - int(b.group)
+	}
+	if a.depth != b.depth {
+		return a.depth - b.depth
+	}
+	if a.sibling != b.sibling {
+		// Equal depth after rankSiblingFolders: the sibling rule is
+		// the deeper one, so it applies last.
+		if a.sibling {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(a.key, b.key)
+}
+
+// rankSiblingFolders places each sibling-only folder rule just above the
+// deepest folder rule covering this worktree that also contains the sibling
+// rule's folder (that rule is broader, so the deeper exclusion wins), and
+// below every other folder rule covering this worktree, such as one naming
+// where a tool keeps its worktrees. Folders covering this worktree form one
+// ancestor chain, so the containing ones are exactly the shallowest.
+func rankSiblingFolders(matched []repoMatch) {
+	for i := range matched {
+		s := &matched[i]
+		if !s.sibling {
+			continue
+		}
+		folder, err := usersettings.ExpandTilde(s.key)
+		best := -1
+		for _, n := range matched {
+			if err != nil || n.sibling || n.group != repoKeyFolder || n.depth <= best {
+				continue
+			}
+			if _, ok := usersettings.FolderCovers(n.key, folder); ok {
+				best = n.depth
+			}
+		}
+		if best >= 0 {
+			s.depth = best
+		} else {
+			s.depth -= siblingFolderPenalty
+		}
+	}
 }
 
 // RepoEnabledConflict reports an origin-keyed and a path-keyed `repos` entry
@@ -272,7 +358,7 @@ func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, p
 	overlay := loadUserOverlay(ctx)
 	var origin, path *repoMatch
 	for _, m := range overlay.repoMatches(ctx, worktreeRoot) {
-		if m.prefs.Enabled == nil {
+		if m.prefs.Enabled == nil || m.group == repoKeyFolder {
 			continue
 		}
 		if m.group == repoKeyOrigin {
@@ -300,8 +386,7 @@ func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, p
 // opf_command_trust.go: a developer who changes a remote mid-session in
 // `entire mcp` keeps the old answer until restart.
 type originKeysResult struct {
-	keys    []string
-	present bool
+	keys []string
 }
 
 var (
@@ -319,25 +404,37 @@ func ClearOriginKeyCache() {
 	usersettings.ClearCommonDirCache()
 }
 
-func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, bool, error) {
-	cacheKey := filepath.Clean(worktreeRoot)
+func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
+	return keysCached(filepath.Clean(worktreeRoot), func() ([]string, error) {
+		keys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+		return keys, err //nolint:wrapcheck // the caller logs and degrades to path matching
+	})
+}
 
+// remoteKeysCached is originKeysCached over every remote (the org rule).
+func remoteKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
+	return keysCached(filepath.Clean(worktreeRoot)+"\x00remotes", func() ([]string, error) {
+		return usersettings.RemoteKeys(ctx, worktreeRoot)
+	})
+}
+
+func keysCached(cacheKey string, load func() ([]string, error)) ([]string, error) {
 	originKeysMu.Lock()
 	cached, ok := originKeysByRoot[cacheKey]
 	originKeysMu.Unlock()
 	if ok {
-		return cached.keys, cached.present, nil
+		return cached.keys, nil
 	}
 
-	keys, present, err := usersettings.OriginKeys(ctx, worktreeRoot)
+	keys, err := load()
 	if err != nil {
-		return nil, false, err //nolint:wrapcheck // the caller logs and degrades to path matching
+		return nil, err
 	}
 
 	originKeysMu.Lock()
-	originKeysByRoot[cacheKey] = originKeysResult{keys: keys, present: present}
+	originKeysByRoot[cacheKey] = originKeysResult{keys: keys}
 	originKeysMu.Unlock()
-	return keys, present, nil
+	return keys, nil
 }
 
 // repoKeyMatches decides whether one `repos` key names this worktree. A key
@@ -350,6 +447,21 @@ func repoKeyMatches(ctx context.Context, key string, originKeys []string, worktr
 
 // repoKeyMatchGroup is repoKeyMatches plus which group a matching key is in.
 func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, worktreeRoot string) (repoKeyGroup, bool) {
+	if usersettings.IsFolderKey(key) {
+		// A path to this worktree written with a trailing slash was an
+		// exact-path entry before folder rules existed; it keeps that rank, for
+		// reading and for writing, so an origin entry cannot override it.
+		if usersettings.PathIsRoot(key, worktreeRoot) {
+			return repoKeyExactPath, true
+		}
+		// So does a path to a sibling worktree of this clone.
+		if usersettings.NamesWorktreeOfClone(ctx, key, worktreeRoot) {
+			return repoKeySiblingPath, true
+		}
+		// Any other folder rule names no single repository; repoMatches
+		// handles it.
+		return repoKeyFolder, false
+	}
 	if IsPathKey(key) {
 		if usersettings.PathIsRoot(key, worktreeRoot) {
 			return repoKeyExactPath, true
@@ -594,9 +706,10 @@ func (s *EntireSettings) EnabledOnlyByGlobal() bool {
 	return s != nil && s.enabledOnlyByGlobal
 }
 
-// UnclaimedByDeveloper reports that global enable is on and the developer never
-// claimed this repository (no repos entry or honored local file setting
-// `enabled`, no `entire enable`). Unlike EnabledOnlyByGlobal, a committed
+// UnclaimedByDeveloper reports that a broad rule (global enable or a folder
+// rule) turns this repository on and the developer never claimed it (no
+// exact repos entry or honored local file setting `enabled`, no `entire
+// enable`). See RepoRule. Unlike EnabledOnlyByGlobal, a committed
 // `"enabled": true` does not clear it: anyone who can push may write that
 // file, so it must not unlock hook installs, working-tree writes, or the
 // withheld committed keys, nor silence the push notice.

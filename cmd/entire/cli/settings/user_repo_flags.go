@@ -148,31 +148,3 @@ func UserReposEnableAny(ctx context.Context) bool {
 	}
 	return false
 }
-
-// UserReposEntryTurnsOff returns the key of the `repos` entry that turns this
-// repository off: the most specific matching entry that sets `enabled`, when it
-// sets false. ok is false when no matching entry sets `enabled`, or the one in
-// force turns it on.
-func UserReposEntryTurnsOff(ctx context.Context, worktreeRoot string) (key string, ok bool) {
-	overlay := loadUserOverlay(ctx)
-	matches := overlay.repoMatches(ctx, worktreeRoot)
-	for i := len(matches) - 1; i >= 0; i-- {
-		if e := matches[i].prefs.Enabled; e != nil {
-			return matches[i].key, !*e
-		}
-	}
-	return "", false
-}
-
-// UserReposEntryEnables reports whether a `repos` entry matching this
-// repository sets `enabled: true`: the developer claimed it, for every clone
-// and worktree, with `entire enable`.
-func UserReposEntryEnables(ctx context.Context, worktreeRoot string) bool {
-	overlay := loadUserOverlay(ctx)
-	for _, prefs := range overlay.repoPreferences(ctx, worktreeRoot) {
-		if prefs.Enabled != nil && *prefs.Enabled {
-			return true
-		}
-	}
-	return false
-}
