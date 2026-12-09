@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -746,6 +747,84 @@ func TestSessionIntent_ConflictRetriesUnderNewKey(t *testing.T) {
 	require.Equal(t, posts[0].Body, posts[1].Body)
 	require.NotEqual(t, posts[0].Key, posts[1].Key, "a retry after a conflict uses a new key")
 	require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
+}
+
+// Two senders for one session take turns: a second one started while the
+// first one's POST is in flight waits for it, then reads the state the first
+// one recorded and sends what is still due. Without that, the second POST
+// could land first and the state would record the wrong intent as sent.
+func TestSessionIntent_SendersTakeTurns(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+
+	var mu sync.Mutex
+	inFlight, overlapped, calls := false, false, 0
+	held := make(chan struct{})
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			mu.Lock()
+			calls++
+			first := calls == 1
+			if inFlight {
+				overlapped = true
+			}
+			inFlight = true
+			mu.Unlock()
+			if first {
+				// The agent states C while B is in flight, and a second
+				// sender starts for it; B is held long enough for that
+				// sender to reach its POST if nothing stops it.
+				state, err := env.GetSessionState(sessionID)
+				if err != nil || state == nil || state.SessionIntent == nil {
+					t.Errorf("read session state mid-send: %v", err)
+				} else {
+					state.SessionIntent.Text = "ship C"
+					state.SessionIntent.SetAt = time.Now()
+					if err := env.WriteSessionState(sessionID, state); err != nil {
+						t.Errorf("write session state mid-send: %v", err)
+					}
+				}
+				close(held)
+				time.Sleep(3 * time.Second)
+			}
+			mu.Lock()
+			inFlight = false
+			mu.Unlock()
+		}
+	})
+
+	errs := make(chan error, 2)
+	send := func() {
+		out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, out)
+		}
+		errs <- err
+	}
+	go send()
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first sender never posted")
+	}
+	go send()
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs)
+
+	mu.Lock()
+	require.False(t, overlapped, "the second sender posted while the first one's POST was in flight")
+	mu.Unlock()
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, "ship B", bodyString(t, posts[1].Body, "intent"))
+	require.Equal(t, "ship C", bodyString(t, posts[2].Body, "intent"), "the last POST is the latest intent")
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "ship C", si.SentText)
+	require.False(t, si.Pending())
 }
 
 func bodyKeys(body map[string]any) []string {

@@ -21,8 +21,9 @@ type IntentState struct {
 	// SeenAt is when entire-api last accepted any send for the session.
 	SeenAt *time.Time `json:"seen_at,omitempty"`
 
-	// EndedAt is when a session whose intent was sent ended, and EndedSent
-	// that entire-api has been told.
+	// EndedAt is when a session with an intent ended, and EndedSent that
+	// entire-api has been told. An end before the intent was confirmed sent
+	// goes out with the intent.
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	EndedSent bool       `json:"ended_sent,omitempty"`
 

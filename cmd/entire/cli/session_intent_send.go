@@ -161,8 +161,8 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 	}
 }
 
-// markSessionIntentEnded records that a session whose intent entire-api holds
-// has ended, and starts a sender to report it.
+// markSessionIntentEnded records that a session with an intent has ended, sent
+// or not, and starts a sender to report it.
 func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	if sessionID == "" || !settings.IsSessionIntentEnabled(ctx) {
 		return
