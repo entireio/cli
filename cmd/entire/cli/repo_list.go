@@ -25,12 +25,10 @@ type repoListProject struct {
 // through the project's own repo listing, which the server pages, so
 // --project gh/<owner> pages like an Entire project rather than filtering
 // the whole repo directory.
-func runRepoListProject(cmd *cobra.Command, projectRef string, o repoMirrorListOpts) error {
+func runRepoListProject(cmd *cobra.Command, projectRef string, o repoMirrorListOpts, showObjectFormat bool) error {
 	// The row func is built here, where the real writer decides color.
 	l := &repoListProject{ref: projectRef}
-	st := newStatusStyles(cmd.OutOrStdout())
-	l.headers = styledHeaders(st, repoColumns)
-	l.row = repoRowStyled(st, &l.project)
+	l.headers, l.row = repoListTable(newStatusStyles(cmd.OutOrStdout()), &l.project, showObjectFormat)
 	if pageModeRequested(cmd) {
 		return flushThroughPager(cmd, o.noPager, func() error {
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error { return l.page(ctx, cmd, c, o) })

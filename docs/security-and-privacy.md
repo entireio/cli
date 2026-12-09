@@ -45,7 +45,7 @@ An agent's session file holds more than the conversation. It also records text t
 
 Entire blanks that text in the copy it stores, before redaction runs and with no setting to turn it off. Each record stays in place with its type, ids, hashes and file paths, so the transcript keeps its line numbering and its links. Only the text is emptied. The agent's own session file is never changed.
 
-- **Claude Code:** the request log (`api-request-blob` message content, `api-request-shape` system prompt and tool definitions), the system prompt snapshot (`prompt_snapshot`, also renamed so that a resumed session builds a fresh system prompt rather than reusing the empty one), the bodies of loaded instruction and memory files (`instructions` attachments), and the text of every other attachment except what you shared in the conversation: prompts you queued while it worked, files you @-mentioned, IDE selections, and edits Claude Code reports back. That covers session context such as your email address and git status, skill, agent, tool and MCP listings, and hook output, and also attachment kinds Claude Code adds later.
+- **Claude Code:** the request log (`api-request-blob` message content, `api-request-shape` system prompt and tool definitions), the system prompt snapshot (`prompt_snapshot`, also renamed so that a resumed session builds a fresh system prompt rather than reusing the empty one), the bodies of loaded instruction and memory files (`instructions` attachments), and the text of every other attachment except what you shared in the conversation: prompts you queued while it worked, files you @-mentioned, IDE selections, and edits Claude Code reports back. That covers session context such as your email address and git status, skill, agent, tool and MCP listings, and hook output, and also attachment kinds Claude Code adds later. Of hook output, only the turn anchor Entire injects at each prompt is kept: one line naming the session and turn by ID (see [turn anchors](architecture/sessions-and-checkpoints.md#turn-anchors)), with everything after it blanked.
 - **Codex:** the base instructions in `session_meta` and the developer message that repeats them, the `AGENTS.md` text in `world_state`, the user instructions in `turn_context` (Codex 0.132 and older), and the `AGENTS.md` dumps in user messages and compacted history.
 - **Pi:** the `project_context` section of its system messages, which holds the instruction files it loaded, including the copy a compaction record keeps.
 
@@ -209,6 +209,14 @@ Teams can add their own regex patterns via `custom_patterns`. Each key is a labe
 ```
 
 If a custom pattern itself reveals sensitive structure (e.g. an internal ID format), put it in `.entire/settings.local.json` (gitignored) instead of `.entire/settings.json`.
+
+### Session intent (opt-in)
+
+With `"session_intent": true` in `.entire/settings.json` or `.entire/settings.local.json` (off by default), Entire adds a short instruction to every prompt of a normal agent session, through the same context injection that carries the `entire agent-help` pointer. The intent states what the whole session is working toward, not what the latest prompt asks. The instruction asks the agent to run `echo "Entire-Session-Intent: <session goal>"` as a separate tool call, never chained, in the same step as its first other tool call (or by itself on a turn that calls no other tool), when the session has no intent yet, or when its direction changes or widens, folding the new direction into the earlier goal: plain words, at most 200 characters, no secrets. Follow-up steps such as fixes, tests, reviews and commits need no new intent. Review and investigate sessions are not asked. Only agents with context injection (Claude Code, Codex, OpenCode, Pi) receive the instruction.
+
+With this on, your agent runs that echo when the session's goal changes, and the command shows in its terminal like any other. Entire records the line in the session's transcript, so anyone who can read the session can read it. `entire status` shows `Session intent · on` while the setting is on.
+
+The echo is an ordinary tool call, so the intent is stored in the transcript and redacted like the rest of it. When Entire converts a transcript, it adds a `session_intent` block after that call (see the [transcript format](../transcript/README.md)), so the intent reaches checkpoints and live session streams without a separate upload. The parser accepts only words that appear whole in the command, so a value split across quotes (`ACME-""1234`) is not recorded. The block still collapses runs of whitespace, which can join pieces that redaction saw apart, so in a checkpoint's compact transcript each line that holds an intent is redacted again after the block is added. That second pass covers checkpoints only: a service that converts an already redacted live stream has to redact the block itself. The instruction text is fixed by the CLI; settings cannot change it.
 
 ### Local copies of transcript content
 
@@ -412,6 +420,8 @@ Opt out via any one of:
 - `"telemetry": false` in `.entire/settings.json` or `.entire/settings.local.json`.
 - `ENTIRE_TELEMETRY_OPTOUT=1` in the environment.
 
+In a repository enabled only through [global enable](#global-enable-entire-enable---global), a committed `"telemetry": true` is ignored; a committed `false` still applies.
+
 ## Why `external_agents` is local-only
 
 `external_agents` turns on the `$PATH` scan that looks for `entire-agent-*`
@@ -483,6 +493,167 @@ against the locally installed set before spawning, so free text there fails the
 run rather than reaching an agent), `agent` and `model` (registry keys and
 routing hints, not instruction text), and `review_default_profile` (it only
 selects among profiles whose instruction content is itself gated).
+
+## Global enable (`entire enable --global`)
+
+`entire enable --global` sets `global_enable: true` in your user settings
+file (`~/.config/entire/settings.json`) and adds Entire's hooks to the
+user-level config of every supported agent you use: Claude Code
+(`$CLAUDE_CONFIG_DIR/settings.json`), Codex (`$CODEX_HOME/hooks.json`), Pi
+(`$PI_CODING_AGENT_DIR/extensions/entire/index.ts`) and OpenCode
+(`$XDG_CONFIG_HOME/opencode/plugin/entire.ts`). An agent whose config directory
+does not exist is skipped, and picked up by the next `entire` command after it
+does. From then on, Entire records those agents' sessions in every git
+repository you work in, not only the ones you ran `entire enable` in. Recorded
+sessions and checkpoints may leave the machine as your settings allow: today
+with your git pushes, later possibly without a commit.
+A session start in any such repository also asks the Entire API, in the
+background, whether the repository uses Trails, sending its forge, owner and
+name (the same lookup an enabled repository makes); the answer is cached.
+Codex runs user-level hooks only after you approve them in `/hooks`; `entire
+enable --global`, the Codex session-start notice and `entire doctor` say so.
+Outside any git repository the hooks do nothing.
+
+**Agents global enable does not cover.** Only those four agents have
+user-level hooks. Antigravity, Copilot CLI, Cursor, Factory AI Droid and
+external agents are recorded only in repositories where `entire enable --agent
+<name>` installed their project hooks. `entire enable --global` says so, and in
+a repository on only through global enable, `entire status` (`uncovered_agents`
+in `--json`) names such agents it detects there without project hooks. Detection
+is per repository: Cursor and Factory AI Droid by a `.cursor` or `.factory`
+directory; Copilot CLI and Antigravity are detected only by their project hooks,
+so they are never named; external agents only where `external_agents` is on.
+
+**Project overrides global.** Where a repository has its own Entire install for
+an agent, that install and the repository's settings decide; the user-level
+copy does nothing there. Every agent loads both copies, so the user-level one
+steps aside: Claude Code's hook command carries `--scope=user/v<N>` and exits,
+per event, when the project's `.claude/settings.json` or
+`.claude/settings.local.json` has an Entire hook (any CLI version) for that
+event; Codex's hook
+command carries `--scope=user/v<N>` and exits when the hooks file Codex
+discovers for the checkout is Entire's and approved (unapproved project hooks
+do not run, so the user-level ones must); Pi's extension does nothing when
+`<cwd>/.pi/extensions/entire/index.ts` is an Entire extension of any CLI
+version; OpenCode's plugin does nothing when an Entire plugin of any CLI
+version is in `.opencode/plugin` (or, under OpenCode 1, `.opencode/plugins`)
+between the directory it serves and the repository root. Under OpenCode 2 the
+project plugin must also export `setup`: an older copy without it does not run
+there, so the user-level plugin does. An older project copy otherwise wins, and
+`doctor` and `status` report it (see Versions). Each check is fresh,
+per event or per load. A prompt that still reaches Entire twice is recorded
+once where a second install can fire it (a user-level `--scope=user` hook, an
+agent that sends a turn ID, or Claude Code with user-level hooks from before
+`--scope` and project prompt hooks whose command differs from them): the second
+turn-start for the same session, prompt and agent turn ID, while that turn is
+running and within a minute, is skipped. Otherwise Claude Code is not
+deduplicated this way, so the same prompt again is the developer's.
+
+**Versions.** Each user-level entry point records an Entire hook version
+(Codex, Pi and OpenCode in the file itself; Claude Code in its commands'
+`--scope` and in Entire's record of its user-level files, `user-hooks.json`
+under the user config directory). Every `entire` command run with
+global enable on rewrites an outdated user-level copy. `entire doctor` reports
+each agent's user-level hooks; a repository's own hooks that are out of date
+are reported as before, with `entire agent add <agent>` to update them.
+The first prompt in such a repository installs Entire's git hooks there, and
+every hook of a session tracked there makes sure `.entire/` has a `.gitignore`
+that keeps its local files, and itself, out of git. Hooks of a session Entire
+has no state for there (one started outside the repository whose agent then
+moved into it) write nothing in it. The self-ignore goes once a
+settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the
+way it does from any enabled one. A user settings file Entire cannot read (it
+does not parse, or is a symlink) turns global enable off everywhere; the next
+agent session start says so in the session banner (on stderr for agents
+without one), and `entire status` (`user_settings_error`
+in `--json`) and `entire doctor` name it.
+
+**Consent.** The command explains this and asks you to confirm. `--yes` accepts
+without asking and prints what was accepted; without a terminal and without
+`--yes` it refuses and writes nothing. It refuses outright from a detected agent
+session (the same detection `entire trail comment` uses), `--yes` or not, and
+agents are told never to run it. Editing the user settings file by hand
+bypasses the prompt.
+
+**Pushes.** Once a repository is on, its session checkpoints push with your
+`git push` like any enabled repository's, following the same checkpoint
+remote routing and push policy. Run `entire disable` in a repository to stop
+recording there. Agents that show a session banner say, when a session is
+about to install the git hooks there, that global enable is the reason and
+that checkpoints push with your git pushes. The first push from a clone that
+delivers checkpoints prints a one-time notice naming the remote (never a URL)
+and pointing at `entire disable`; it does not hold or prompt.
+
+**Precedence.**
+
+- A committed `"enabled": false` in `.entire/settings.json` keeps Entire off.
+  Global enable turns on repositories nobody configured, not ones whose team
+  turned it off.
+- `entire disable` in a repository on only through global enable writes
+  `"enabled": false` to that repository's `repos` entry in the user settings
+  file, so every clone and worktree of it stays off; so does `entire disable`
+  in a repository claimed there (a `repos` entry with `"enabled": true`). Elsewhere it writes
+  `.entire/settings.local.json` as before. `entire disable --global` turns the
+  flag off everywhere and then removes Entire's user-level hooks from every
+  agent (Claude Code, Codex, Pi, OpenCode), under the lock each install takes
+  (the install re-checks the flag under it, so a concurrent command cannot put
+  them back). Repositories you enabled yourself stay enabled through their
+  project hooks; one enabled only by a hand-written `repos` entry needs `entire
+  enable` there to record agent sessions again. Committed project files are
+  never touched. Repositories set up only through global enable keep Entire's
+  git hooks, which do nothing once the repository is not set up; `status` and
+  `doctor` say so, and `entire disable --uninstall` there removes them (Entire
+  does not track which repositories it set up, so it cannot remove them all).
+- A `repos` entry for the repository in the user settings file applies to every
+  worktree of the clone, and one that sets `enabled` is the clone-wide way to
+  turn one repository on or off.
+- When several `repos` entries name one repository, they apply field by field
+  from least to most specific: origin keys (`gh/owner/repo`) first, then the
+  path of another worktree of the same clone, then this worktree's own path;
+  `.entire/settings.local.json` still applies last. Within each group keys
+  apply in sorted order. Neither the order of keys in the file nor how a path
+  is spelled (`~/src/x` or `/home/me/src/x`) changes the result. `entire
+  status` warns, naming both keys, when an origin entry and a path entry
+  disagree on `enabled`.
+- In a repository enabled only through global enable (no `repos` entry that
+  sets `enabled`, and no `enabled` key in an untracked
+  `.entire/settings.local.json`), the committed `strategy_options.summarize`,
+  `summary_generation`, `summary_timeout_seconds` and `"telemetry": true` are
+  ignored: you never opted into them there, and summarization sends
+  transcripts to a model provider. `entire status` names what was ignored.
+  Redaction settings are always honored.
+- Running `entire enable` in such a repository claims it: it writes
+  `"enabled": true` to the repository's `repos` entry (keyed by origin, or by
+  the main worktree's path when there is no usable origin), after which the
+  committed settings apply in full, in every clone and worktree, and the
+  global-enable notices stop. The same entry is how `entire enable` turns a
+  repository back on while global enable is on, after `entire disable` or in a
+  repository whose committed settings say `"enabled": false`: the team's
+  committed file is never edited for it. An agent session cannot claim or
+  re-enable a repository: in one on only through global enable `entire enable`
+  still succeeds but leaves it so, and in one that is off it changes nothing.
+
+**Owner decisions, by design.**
+
+- Committed redaction settings are honored in a repository on only through
+  global enable. A secret scanner always runs whatever they say, so the most a
+  repository can do is choose how transcripts are scrubbed, not turn scrubbing
+  off.
+- The refusal of `entire enable --global` from an agent session is a soft
+  guard: it detects agents through the environment variables they set, so an
+  agent that clears them is not detected. The consent is the user's, and agents
+  are told never to run it.
+- Installing takes one lock, `user-hooks.lock` in Entire's user config
+  directory, beside `user-hooks.json`, its record of the files and
+  directories it created in agents' config (only those are removed) and of
+  Claude Code's hook version. Nothing of Entire's own goes in an agent's
+  directory, and both files are deleted once no record is left.
+- `entire disable --global` removes every Entire-shaped hook from Claude
+  Code's user settings, including one the user added by hand with the same
+  command.
+- Two `entire` versions on one machine with global enable on rewrite each
+  other's user-level copies, each to its own version; the copy matches
+  whichever ran last.
 
 ## Reporting a vulnerability
 

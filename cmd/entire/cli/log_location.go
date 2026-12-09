@@ -1,0 +1,42 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path"
+	"path/filepath"
+
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+)
+
+// globalOnlyLogDir is, for a repository on only through global enable, its
+// log directory's name in the per-user cache: the user never ran `entire
+// enable` there, so Entire's operational log must not appear in their working
+// tree. It is keyed by the worktree's path, readable by its folder name.
+// "" means the repository keeps its log in .entire/logs.
+func globalOnlyLogDir(ctx context.Context, worktreeRoot string) string {
+	if !onOnlyByGlobal(ctx) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(worktreeRoot))
+	return path.Join(logging.LogsName, filepath.Base(worktreeRoot)+"-"+hex.EncodeToString(sum[:6]))
+}
+
+// openLogForRead opens the root holding the repository's log and returns the
+// log file's name within it and its full path for display.
+func openLogForRead(ctx context.Context, worktreeRoot string) (*os.Root, string, string, error) {
+	if dir := globalOnlyLogDir(ctx, worktreeRoot); dir != "" {
+		root, err := userdirs.CacheRoot()
+		if err != nil {
+			return nil, "", "", err //nolint:wrapcheck // userdirs names the directory
+		}
+		name := path.Join(dir, logging.LogFileName)
+		return root, name, filepath.Join(root.Name(), filepath.FromSlash(name)), nil
+	}
+	root, err := entiredir.OpenAtForRead(worktreeRoot)
+	return root, logging.LogName, filepath.Join(worktreeRoot, logging.LogsDir, logging.LogFileName), err
+}

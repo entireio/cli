@@ -1043,7 +1043,7 @@ agents at, instead of enumerating a surface that goes stale.
 When trails are enabled, the first-turn injection introduces a trail as
 project-level intent across repositories and branches. It asks agents to inspect
 the current branch's trail, reuse intent where appropriate, and keep the trail's
-description current. Command details come from `entire agent-help trail`; the
+intent current. Command details come from `entire agent-help trail`; the
 injection retains auto-detected repository context without listing unrelated
 checkpoint or setup workflows.
 

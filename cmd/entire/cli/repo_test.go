@@ -794,6 +794,58 @@ func TestRepoList_PageMode(t *testing.T) {
 	})
 }
 
+// TestRepoList_ObjectFormat pins that the object format column is opt-in on
+// the table, while --json always carries the server's objectFormat.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_ObjectFormat(t *testing.T) {
+	repos := func() []coreapi.Repo {
+		r := bulkRepos("fmt", 3)
+		r[0].ObjectFormat = coreapi.NewOptString("sha256")
+		r[1].ObjectFormat = coreapi.NewOptString("sha1")
+		return r
+	}
+
+	t.Run("the table leaves the column out by default", func(t *testing.T) {
+		serveProjectRepos(t, []coreapi.ListProjectReposOutputBody{{Repos: repos()}})
+		stdout, _, err := execRepoList(t)
+		require.NoError(t, err)
+		require.NotContains(t, stdout, colHeaderObjectFormat)
+		require.NotContains(t, stdout, "sha256")
+	})
+
+	t.Run("--show-object-format adds the column and dashes an unknown format", func(t *testing.T) {
+		serveProjectRepos(t, []coreapi.ListProjectReposOutputBody{{Repos: repos()}})
+		stdout, _, err := execRepoList(t, "--show-object-format")
+		require.NoError(t, err)
+		require.Contains(t, stdout, colHeaderObjectFormat)
+		lines := strings.Split(strings.TrimSpace(stdout), "\n")
+		require.Len(t, lines, 4)
+		require.Regexp(t, `fmt-0000\s.*\ssha256\s*$`, lines[1])
+		require.Regexp(t, `fmt-0001\s.*\ssha1\s*$`, lines[2])
+		require.Regexp(t, `fmt-0002\s.*\s-\s*$`, lines[3], "a format the server did not send is unknown, not sha1")
+	})
+
+	t.Run("--show-object-format without --project is refused", func(t *testing.T) {
+		// The repo directory has no object formats, so the column would dash
+		// on every row; the flag is refused rather than silently ignored.
+		_, _, err := execRepoListRaw(t, "--show-object-format")
+		require.ErrorContains(t, err, "--show-object-format needs --project")
+	})
+
+	t.Run("--json carries objectFormat without the flag", func(t *testing.T) {
+		serveProjectRepos(t, []coreapi.ListProjectReposOutputBody{{Repos: repos()}})
+		stdout, _, err := execRepoList(t, "--json")
+		require.NoError(t, err)
+		var got []map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &got))
+		require.Len(t, got, 3)
+		require.Equal(t, "sha256", got[0]["objectFormat"])
+		require.Equal(t, "sha1", got[1]["objectFormat"])
+		require.NotContains(t, got[2], "objectFormat", "an unknown format stays absent rather than guessed")
+	})
+}
+
 // TestRepoList_GroupedFlagHelp pins the grouped help layout on `repo list`:
 // navigation flags then formatting flags (this list has no filter/sort).
 func TestRepoList_GroupedFlagHelp(t *testing.T) {
@@ -808,7 +860,7 @@ func TestRepoList_GroupedFlagHelp(t *testing.T) {
 	requireOrder(t, stdout[idx:],
 		"Scope Flags:", "--project",
 		"Navigation Flags:", "--all", "--limit", "--page-size", "--page-token",
-		"Formatting Flags:", "--json", "--no-pager",
+		"Formatting Flags:", "--json", "--no-pager", "--show-object-format",
 	)
 	require.NotContains(t, stdout, "Filtering & Sorting Flags:")
 }

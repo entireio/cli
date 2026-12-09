@@ -153,7 +153,9 @@ func run(args []string) int {
 	if err := githelper.Run(ctx, proxy, protocolVersion, os.Stdin, os.Stdout); err != nil {
 		debuglog.Printf("helper session failed: %v", err)
 		_, usesEnvToken := os.LookupEnv(auth.EnvTokenVar)
-		fmt.Fprintf(os.Stderr, "fatal: %s\n", userMessage(err, parsedURL, usesEnvToken))
+		if msg := userMessage(err, parsedURL, usesEnvToken); msg != "" {
+			fmt.Fprintf(os.Stderr, "fatal: %s\n", msg)
+		}
 		return 128
 	}
 	debuglog.Printf("timing: helper-session dur_ms=%d", time.Since(helperStart).Milliseconds())
@@ -172,6 +174,10 @@ func run(args []string) int {
 // matches the push-too-large marker on git's stderr. Anything unrecognised
 // also prints verbatim, since the chain is then the only clue to the cause.
 //
+// An empty message means print nothing: a push that git send-pack refused
+// has already been explained by send-pack on stderr, and git follows it with
+// "failed to push some refs".
+//
 // usesEnvToken reports that ENTIRE_TOKEN was the bearer. A rejected token then
 // has to be replaced in the environment, and `entire login` would not help.
 func userMessage(err error, remote *url.URL, usesEnvToken bool) string {
@@ -180,6 +186,8 @@ func userMessage(err error, remote *url.URL, usesEnvToken bool) string {
 	var lowDisk *transport.InsufficientStorageError
 	var status *transport.HTTPStatusError
 	switch {
+	case errors.Is(err, githelper.ErrSendPackFailed):
+		return ""
 	case errors.As(err, &tooLarge):
 		return tooLarge.Error()
 	case errors.As(err, &lowDisk):

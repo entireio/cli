@@ -199,7 +199,7 @@ func TestProjectTrailShowFollowsParentAcrossCells(t *testing.T) {
 		`    api/3 +feature/a +https://entire\.io/gh/acme/-/trails/42/changes/api/3\n`+
 		`    -\n`+
 		`    - +feature/dots\n`+
-		`\nDescription:\nDescription\n$`, text, "changes sit in the indented metadata block, before the description")
+		`\nIntent:\nDescription\n$`, text, "changes sit in the indented metadata block, before the intent")
 	require.NotContains(t, text, "access filtering", "a possibly partial trail prints no access note")
 }
 
@@ -390,7 +390,7 @@ func TestProjectTrailUpdateAtomicConditionalPatch(t *testing.T) {
 		w.Header().Set("ETag", `W/"precise-parent-version"`)
 		assert.NoError(t, json.NewEncoder(w).Encode(projectTrailTestResource()))
 	})
-	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--title", "New intent", "--body=", "--remove-assignee", "alice", "--add-assignee", "bob")
+	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--title", "New intent", "--intent=", "--remove-assignee", "alice", "--add-assignee", "bob")
 	require.NoError(t, err)
 	require.Equal(t, []string{http.MethodGet, http.MethodPatch}, methods)
 }
@@ -432,7 +432,7 @@ func TestProjectTrailCreateWithoutRepo(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		assert.NoError(t, json.NewEncoder(w).Encode(projectTrailTestResource()))
 	})
-	out, errOut, err := executeProjectTrailTest(t, "create", "--no-branch", "--project", "gh/acme", "--title", "Intent", "--body", "Plan", "--idempotency-key", "retry-me", "--json")
+	out, errOut, err := executeProjectTrailTest(t, "create", "--no-branch", "--project", "gh/acme", "--title", "Intent", "--intent", "Plan", "--idempotency-key", "retry-me", "--json")
 	require.NoError(t, err)
 	require.Contains(t, errOut, "retry-me")
 	require.Contains(t, out, projectTrailTestID)
