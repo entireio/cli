@@ -198,7 +198,10 @@ type repoMatch struct {
 	key   string
 	group repoKeyGroup
 	depth int // folder rules: length of the matching folder path
-	prefs *UserPreferences
+	// sibling marks a folder rule that covers only another worktree of
+	// this clone.
+	sibling bool
+	prefs   *UserPreferences
 }
 
 // repoPreferences returns the decoded preferences of the `repos` entries that
@@ -220,7 +223,8 @@ func matchPreferences(matches []repoMatch) []*UserPreferences {
 }
 
 // siblingFolderPenalty ranks a folder rule that covers only a sibling worktree
-// below any folder rule covering this worktree (depths are path lengths).
+// below every folder rule covering this worktree that does not also contain it
+// (depths are path lengths). See rankSiblingFolders.
 const siblingFolderPenalty = 1 << 20
 
 // repoMatches returns the `repos` entries that name this worktree, each decoded
@@ -277,23 +281,30 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		if siblingOnly {
 			// A folder covering only another worktree of this clone turns
 			// it off (never on: the worktree list comes from the
-			// repository's own git directory), and ranks below every
-			// folder covering this worktree itself.
+			// repository's own git directory). See rankSiblingFolders.
 			if prefs == nil || prefs.Enabled == nil || *prefs.Enabled {
 				continue
 			}
-			depth -= siblingFolderPenalty
 		}
 		if prefs != nil {
-			matched = append(matched, repoMatch{key: name, group: group, depth: depth, prefs: prefs})
+			matched = append(matched, repoMatch{key: name, group: group, depth: depth, sibling: siblingOnly, prefs: prefs})
 		}
 	}
+	rankSiblingFolders(matched)
 	slices.SortFunc(matched, func(a, b repoMatch) int {
 		if a.group != b.group {
 			return int(a.group) - int(b.group)
 		}
 		if a.depth != b.depth {
 			return a.depth - b.depth
+		}
+		if a.sibling != b.sibling {
+			// Equal depth after rankSiblingFolders: the sibling rule is
+			// the deeper one, so it applies last.
+			if a.sibling {
+				return 1
+			}
+			return -1
 		}
 		return strings.Compare(a.key, b.key)
 	})
@@ -303,6 +314,36 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		o.reject(ctx, reason)
 	}
 	return matched
+}
+
+// rankSiblingFolders places each sibling-only folder rule just above the
+// deepest folder rule covering this worktree that also contains the sibling
+// rule's folder (that rule is broader, so the deeper exclusion wins), and
+// below every other folder rule covering this worktree, such as one naming
+// where a tool keeps its worktrees. Folders covering this worktree form one
+// ancestor chain, so the containing ones are exactly the shallowest.
+func rankSiblingFolders(matched []repoMatch) {
+	for i := range matched {
+		s := &matched[i]
+		if !s.sibling {
+			continue
+		}
+		folder, err := usersettings.ExpandTilde(s.key)
+		best := -1
+		for _, n := range matched {
+			if err != nil || n.sibling || n.group != repoKeyFolder || n.depth <= best {
+				continue
+			}
+			if _, ok := usersettings.FolderCovers(n.key, folder); ok {
+				best = n.depth
+			}
+		}
+		if best >= 0 {
+			s.depth = best
+		} else {
+			s.depth -= siblingFolderPenalty
+		}
+	}
 }
 
 // RepoEnabledConflict reports an origin-keyed and a path-keyed `repos` entry

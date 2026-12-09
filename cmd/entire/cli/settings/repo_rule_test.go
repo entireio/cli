@@ -56,8 +56,12 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 		"worktree outside folder off":           {user: `{"global_enable": true, "repos": {OUTER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
 		"worktree outside folder on":            {user: `{"repos": {OUTER: {"enabled": true}}}`, worktree: true, enabled: true},
 		"worktree's own folder beats sibling's": {user: `{"repos": {ELSEWHERE: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
-		"worktree: closest folder across all":   {user: `{"repos": {OUTER: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
-		"folder on beats committed off":         {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		// A broader rule containing the sibling's exclusion loses to it; a
+		// rule naming where the worktree lives (~/.codex/worktrees/) does not.
+		"worktree: broad on, deeper sibling off":     {user: `{"repos": {BASE: {"enabled": true}, OUTER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
+		"worktree: own folder on, broad on, sib off": {user: `{"repos": {BASE: {"enabled": true}, ELSEWHERE: {"enabled": true}, OUTER: {"enabled": false}}}`, worktree: true, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
+		"worktree: closest folder across all":        {user: `{"repos": {OUTER: {"enabled": true}, INNER: {"enabled": false}}}`, worktree: true, source: RuleFolder, withheld: true},
+		"folder on beats committed off":              {user: `{"repos": {OUTER: {"enabled": true}}}`, committed: `{"enabled": false, "telemetry": true}`, enabled: true, source: RuleFolder, withheld: true, unclaimed: true, userOn: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, root := newFolderRepo(t)
@@ -74,6 +78,7 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 				"OUTER", jsonString(filepath.Join(base, "outer")+"/"),
 				"INNER", jsonString(filepath.Join(base, "outer", "inner")+"/"),
 				"ELSEWHERE", jsonString(filepath.Join(base, "elsewhere")+"/"),
+				"BASE", jsonString(base+"/"),
 				"ALIAS", jsonString(filepath.Join(base, "alias")+"/"),
 				"ROOTSLASH", jsonString(root+"/"),
 				"ROOT", jsonString(root),
