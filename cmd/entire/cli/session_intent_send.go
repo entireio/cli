@@ -338,22 +338,32 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 var errSessionIntentNoRepo = errors.New("origin is not a repository on Entire")
 
 // openSessionIntentRepoClient opens the API client for origin's repository.
+//
+// Only a definite answer backs off: no origin, a URL that does not parse, or
+// a forge Entire does not host after identity discovery succeeded. A deadline,
+// a cancellation or a failed SSH alias lookup says nothing about origin, so it
+// fails this send and the next turn retries. That is why this uses the strict
+// gitremote.ResolveInfo: the best-effort resolver leaves an alias's forge
+// empty when discovery fails, which would read as unsupported.
 func openSessionIntentRepoClient(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
-	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
+	rawURL, err := gitremote.GetRemoteURL(ctx, "origin")
 	if err != nil {
-		// A deadline or cancellation says nothing about origin, so the next
-		// turn retries instead of the session backing off for an hour. Every
-		// other failure is permanent: a missing remote or an unparsable URL
-		// (failed SSH alias discovery falls back to the URL as written).
 		if ctx.Err() != nil {
 			return nil, "", fmt.Errorf("resolve origin: %w", err)
 		}
-		return nil, "", fmt.Errorf("%w: resolve origin: %w", errSessionIntentNoRepo, err)
+		return nil, "", fmt.Errorf("%w: %w", errSessionIntentNoRepo, err)
 	}
-	if forge != mirrorCloneForge && forge != nativeCloneForge {
-		return nil, "", fmt.Errorf("%w: unsupported forge %q", errSessionIntentNoRepo, forge)
+	info, err := gitremote.ResolveInfo(ctx, "", nil, rawURL)
+	switch {
+	case info == nil && err != nil:
+		return nil, "", fmt.Errorf("%w: parse origin: %w", errSessionIntentNoRepo, err)
+	case err != nil:
+		return nil, "", fmt.Errorf("resolve origin identity: %w", err)
 	}
-	return newTrailAPIClient(ctx, insecureHTTP, forge, owner, repo)
+	if info.Forge != mirrorCloneForge && info.Forge != nativeCloneForge {
+		return nil, "", fmt.Errorf("%w: unsupported forge %q", errSessionIntentNoRepo, info.Forge)
+	}
+	return newTrailAPIClient(ctx, insecureHTTP, info.Forge, info.Owner, info.Repo)
 }
 
 // sessionIntentRefused reports whether entire-api refused the body itself, so
