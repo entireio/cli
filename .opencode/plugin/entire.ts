@@ -1113,9 +1113,10 @@ async function entireSetup(ctx: any) {
   await ctx.tool.hook("execute.after", async (e: any) => {
     try {
       // Session intent: only a top-level session this instance owns, never a
-      // child's. Not awaited, so the shared service never waits on it.
+      // child's, and only an echo that ran (a denied or failed call has status
+      // "error"). Not awaited, so the shared service never waits on it.
       if (publishesSessionIntent(e?.tool, e?.input?.command)) {
-        if (sessions.has(e.sessionID)) void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
+        if (e.status !== "error" && sessions.has(e.sessionID)) void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
         return
       }
       if (e?.tool !== "subagent" && e?.tool !== "task") return

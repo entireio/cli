@@ -34,6 +34,9 @@ const (
 	// will not fix (not logged in, repository unknown to Entire).
 	sessionIntentBlockFor    = time.Hour
 	sessionIntentSendTimeout = 15 * time.Second
+	// sessionIntentLockWait outlasts another sender's privacy filter and
+	// network calls.
+	sessionIntentLockWait = 2 * time.Minute
 )
 
 // sessionIntentSpawn starts the detached sender. The sender runs from the
@@ -171,8 +174,10 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	now := time.Now()
 	spawn := false
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
+		// The end is kept even before the intent is confirmed sent: a send may
+		// still be in flight, and the next one then carries the end with it.
 		si := st.SessionIntent
-		if si == nil || si.SentText == "" || si.EndedAt != nil {
+		if si == nil || si.Text == "" || si.EndedAt != nil {
 			return strategy.ErrMutationSkip
 		}
 		si.EndedAt = &now
@@ -229,6 +234,17 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 			return nil
 		}
 	}
+	// One sender at a time, each reading the state after the last one
+	// recorded what it sent, so the server and the state agree on what was
+	// sent last. A sender waits out one that is running the privacy filter.
+	lockCtx, cancelLock := context.WithTimeout(ctx, sessionIntentLockWait)
+	release, err := strategy.LockSessionIntentSend(lockCtx, sessionID)
+	cancelLock()
+	if err != nil {
+		return fmt.Errorf("wait for another session intent sender: %w", err)
+	}
+	defer release()
+
 	st, err := strategy.LoadSessionState(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("load session state: %w", err)
@@ -371,15 +387,16 @@ func trimSessionIntent(s string) string {
 }
 
 // recordSessionIntentSent marks what entire-api has settled. stored is the
-// intent as stored, which sent carries after the privacy filter. A newer
-// intent, or a new end, set while the send was in flight stays pending.
+// intent as stored, which sent carries after the privacy filter. entire-api
+// now holds it even if the agent stated another intent meanwhile, so that one
+// differs from SentText and stays pending, as does a new end.
 func recordSessionIntentSent(ctx context.Context, sessionID, stored string, sent sessionIntentSet, now time.Time) error {
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
 		if si == nil {
 			return strategy.ErrMutationSkip
 		}
-		if sent.Intent != "" && si.Text == stored {
+		if sent.Intent != "" {
 			si.SentText = stored
 		}
 		if sent.EndedAt != nil && si.EndedAt != nil && si.EndedAt.Equal(*sent.EndedAt) {

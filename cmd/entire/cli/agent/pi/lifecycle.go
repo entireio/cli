@@ -28,8 +28,9 @@ const (
 	HookNameBeforeAgentStart = "before_agent_start"
 	HookNameAgentEnd         = "agent_end"
 	HookNameSessionShutdown  = "session_shutdown"
-	// HookNameSessionIntent is not a Pi event: the extension sends it from
-	// tool_call for a bash command that holds the session intent marker.
+	// HookNameSessionIntent is not a Pi event: the extension sends it from a
+	// successful tool_result for a bash command that holds the session intent
+	// marker, noted at its tool_call.
 	HookNameSessionIntent = "session_intent"
 )
 

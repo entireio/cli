@@ -44,6 +44,9 @@ type sessionIntentServer struct {
 	onboarded     bool
 	// accepted maps each Idempotency-Key a write succeeded under to its body.
 	accepted map[string]string
+	// onPost, when set, runs while a POST is being handled, before it is
+	// answered: what a hook does while a send is in flight.
+	onPost func()
 }
 
 type recordedIntentPost struct {
@@ -60,7 +63,7 @@ func newSessionIntentServer(t *testing.T) *sessionIntentServer {
 	s := &sessionIntentServer{postStatus: http.StatusOK, listCode: http.StatusOK, onboarded: true, accepted: map[string]string{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		onboarded, postStatus, listCode, rows, pageSize := s.onboarded, s.postStatus, s.listCode, s.rows, s.pageSize
+		onboarded, postStatus, listCode, rows, pageSize, onPost := s.onboarded, s.postStatus, s.listCode, s.rows, s.pageSize, s.onPost
 		s.mu.Unlock()
 		if serveIntegrationCellCatalog(t, w, r, onboarded) {
 			return
@@ -103,6 +106,9 @@ func newSessionIntentServer(t *testing.T) *sessionIntentServer {
 				s.accepted[key] = string(canonical)
 			}
 			s.mu.Unlock()
+			if onPost != nil {
+				onPost()
+			}
 			switch {
 			case replay && prior != string(canonical):
 				http.Error(w, `{"title":"idempotency key reused with a different body"}`, http.StatusConflict)
@@ -550,11 +556,6 @@ func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
 
-	unsent := startClaudeSession(t, env)
-	runClaudeSessionIntentHook(t, env, unsent, intentEchoCommand("never sent"))
-	require.NoError(t, env.SimulateSessionEnd(unsent))
-	require.Nil(t, sessionIntentState(t, env, unsent).EndedAt, "an intent never sent has no row to end")
-
 	sessionID := startClaudeSession(t, env)
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
 	runSender(t, env, sessionID)
@@ -573,6 +574,67 @@ func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
 
 	runSender(t, env, sessionID)
 	require.Len(t, server.recordedPosts(), 2, "ended is reported once")
+}
+
+// A session can end while its first send is still in flight, or after it
+// failed. The end is kept either way: the next send carries the intent and
+// the end together, so the row the server may hold does not stay listed.
+func TestSessionIntent_SessionEndBeforeFirstSendIsKept(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endedAt := sessionIntentState(t, env, sessionID).EndedAt
+	require.NotNil(t, endedAt, "the end of a session whose intent is not sent yet must be kept")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	require.Equal(t, []string{"branch", "ended_at", "intent", "intent_at"}, bodyKeys(posts[0].Body))
+	si := sessionIntentState(t, env, sessionID)
+	require.True(t, si.EndedSent)
+	require.Equal(t, "ship it", si.SentText)
+}
+
+// The agent goes back to an earlier intent while the send of a newer one is in
+// flight. The server ends up holding the newer one, so the earlier one must
+// still be pending and sent next.
+func TestSessionIntent_IntentRestatedDuringSendIsResent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+
+	var once sync.Once
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			once.Do(func() {
+				state, err := env.GetSessionState(sessionID)
+				if err != nil || state == nil || state.SessionIntent == nil {
+					t.Errorf("read session state mid-send: %v", err)
+					return
+				}
+				state.SessionIntent.Text = "ship A"
+				state.SessionIntent.SetAt = time.Now()
+				if err := env.WriteSessionState(sessionID, state); err != nil {
+					t.Errorf("write session state mid-send: %v", err)
+				}
+			})
+		}
+	})
+	runSender(t, env, sessionID)
+	require.Equal(t, "ship B", bodyString(t, server.recordedPosts()[1].Body, "intent"))
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "ship B", si.SentText, "the server holds B")
+	require.True(t, si.Pending(), "A was restated after B, so it is pending")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, "ship A", bodyString(t, posts[2].Body, "intent"))
 }
 
 // A repo Entire does not know backs off instead of starting a sender every

@@ -53,7 +53,11 @@ func TestPlugin_SessionIntentIgnoresChildSession(t *testing.T) {
 }
 
 func v2BashAfter(sessionID, command string) map[string]any {
-	return map[string]any{"after": map[string]any{"tool": "bash", "sessionID": sessionID, "id": "call_1", "status": "completed",
+	return v2BashAfterStatus(sessionID, command, "completed")
+}
+
+func v2BashAfterStatus(sessionID, command, status string) map[string]any {
+	return map[string]any{"after": map[string]any{"tool": "bash", "sessionID": sessionID, "id": "call_1", "status": status,
 		"input": map[string]any{"command": command}}}
 }
 
@@ -66,8 +70,10 @@ func TestPluginV2_SessionIntentEcho(t *testing.T) {
 		v2BashAfter("ses_a", intentEcho),
 		v2BashAfter("ses_child", intentEcho),
 		v2BashAfter("ses_other", intentEcho),
+		// Denied or failed: the echo never ran.
+		v2BashAfterStatus("ses_a", `echo "Entire-Session-Intent: never ran"`, "error"),
 	}))
-	require.Len(t, hooks, 1, "only the tracked top-level session's marked echo reaches the hook")
+	require.Len(t, hooks, 1, "only the tracked top-level session's marked echo that ran reaches the hook")
 	require.Equal(t, "ses_a", hooks[0].Payload["session_id"])
 	require.Equal(t, intentEcho, hooks[0].Payload["command"])
 }
