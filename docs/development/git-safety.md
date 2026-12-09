@@ -421,3 +421,54 @@ probes to fail. Never route one helper through the other. Windows ignores
 `TestWindowsDetachHelpersSetDistinctConsoleFlags` pins each helper's flags.
 Unix workers start a new session, which already leaves their descendants
 without a terminal.
+
+#### Configured remote identity and SSH aliases
+
+Keep `gitremote.ParseURL` deterministic. Configured-remote identity uses
+`ResolveInfo(ctx, dir, env, rawURL)` to discover an unknown direct SSH host
+through OpenSSH `ssh -G`. Known forges, HTTPS, `entire://`, remote helpers,
+and explicit user reference parsers do not need discovery.
+
+Discovery enriches **only `Forge`**. Preserve `Host`, `Port`, the original
+remote, and Git's authentication/key selection. Never use enrichment to rewrite
+a transport URL or authorize a checkpoint destination; token/transport
+constructors and dedicated-store ownership votes continue using `ParseURL`.
+`ResolveRepository` additionally applies the normalized, known-forge
+checkpoint-matching contract.
+
+Honor `GIT_SSH_COMMAND > core.sshCommand > GIT_SSH > ssh`, but run only the exact
+plain `ssh` command. Never execute configured wrappers or interpret shell
+strings. Pass validated user/port values as separate arguments and set the
+target worktree directory. `ssh -G` evaluates Host/Match rules, including
+**Match exec**, which can execute local commands: discovery is not guaranteed
+to be side-effect-free or network-free.
+
+Bound Git-config and SSH discovery together; shorter caller deadlines win.
+Cancellation uses `execx.TerminateOnCancel` with bounded pipe cleanup. Unix
+kills the process group; Windows currently kills only the direct child.
+Escaped descendants and helpers surviving a successful parent exit may remain.
+Keep the full resolver budget for checkpoint push matching to avoid silently
+suppressing synchronization. Wizard discovery logs when its total scan budget
+expires; unsupported origins are normal skips, and lookup failures are debug
+information.
+
+A parsed `Info` plus an error does not establish identity. Never persist that
+as unsupported or disabled. Successful unknown hosts, unavailable plain SSH,
+and unsupported custom commands return an empty Forge without an error.
+Best-effort callers may preserve parsed coordinates on optional failure, but
+must propagate caller cancellation/deadlines; persistent decisions use strict
+resolution. Forge-qualified cache keys must not match old unqualified keys.
+
+Cache discovery only within one operation, keyed by host/user/port, directory,
+and the complete child environment. Start a new operation after configuration
+or CWD changes. Do not retain context failures or make healthy concurrent
+waiters inherit another caller's cancellation. Targeted repository queries use
+`gitrepo.EnvWithoutRepoOverrides()`; ambient queries honor the caller's selectors.
+Search defaults retain command flags, discard removed inline filters, and
+resolve the current repo lazily when no explicit scope remains.
+
+Tests use `testutil.InstallFakeSSH` (or `InstallFakeSSHWithCalls`) with isolated
+Git configuration. HOME isolation alone is insufficient for real OpenSSH,
+which may use the passwd entry's home. Explicit `ssh -F <temporary-config>`
+probes are component measurements, not end-to-end benchmarks; do not weaken
+the production custom-command guard to inject `-F`.
