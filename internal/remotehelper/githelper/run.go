@@ -58,6 +58,11 @@ func Run(ctx context.Context, t Transport, protocolVersion int, stdin io.Reader,
 				fmt.Fprintln(stdout, "connect")
 			}
 			fmt.Fprintln(stdout, "option")
+			// The ref listing names the remote's hash algorithm in a
+			// ":object-format" line (handleList). gitremote-helpers(7)
+			// has git use that line only when the helper advertises
+			// this capability, so SHA-256 remotes depend on it.
+			fmt.Fprintln(stdout, "object-format")
 			fmt.Fprintln(stdout)
 
 		case line == "list" || line == "list for-push":
