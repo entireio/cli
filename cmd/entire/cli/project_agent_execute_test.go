@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
-	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,22 +168,22 @@ func TestProjectAgentProcess(t *testing.T) {
 		t.Skip("shell fixture is Unix-only")
 	}
 	dir := t.TempDir()
-	root, err := osroot.Shared(dir)
-	require.NoError(t, err)
-	t.Cleanup(func() { osroot.Forget(dir) })
 	path := filepath.Join(dir, "fake-claude")
-	require.NoError(t, osroot.WriteFile(root, "fake-claude", []byte("#!/bin/sh\nprintf '%s' '{\"structured_output\":{\"findings\":[]}}'\n"), 0o700))
+	// Each rewrite goes through writeExecutableScript: the next step execs the
+	// file, and a plain write races parallel forks into ETXTBSY, which surfaces
+	// here as "output withheld" instead of the error each step asserts.
+	writeExecutableScript(t, path, "#!/bin/sh\nprintf '%s' '{\"structured_output\":{\"findings\":[]}}'\n")
 	result, err := runProjectAgentProcess(t.Context(), path, dir, []string{"PATH=/usr/bin:/bin"}, nil, "")
 	require.NoError(t, err)
 	require.True(t, json.Valid(result))
-	require.NoError(t, osroot.WriteFile(root, "fake-claude", []byte("#!/bin/sh\necho secret >&2\nexit 1\n"), 0o700))
+	writeExecutableScript(t, path, "#!/bin/sh\necho secret >&2\nexit 1\n")
 	_, err = runProjectAgentProcess(t.Context(), path, dir, []string{"PATH=/usr/bin:/bin"}, nil, "")
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "secret")
-	require.NoError(t, osroot.WriteFile(root, "fake-claude", []byte("#!/bin/sh\nhead -c 9000000 /dev/zero\n"), 0o700))
+	writeExecutableScript(t, path, "#!/bin/sh\nhead -c 9000000 /dev/zero\n")
 	_, err = runProjectAgentProcess(t.Context(), path, dir, []string{"PATH=/usr/bin:/bin"}, nil, "")
 	require.ErrorIs(t, err, errProjectAgentOutputLimit)
-	require.NoError(t, osroot.WriteFile(root, "fake-claude", []byte("#!/bin/sh\nsleep 30\n"), 0o700))
+	writeExecutableScript(t, path, "#!/bin/sh\nsleep 30\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	_, err = runProjectAgentProcess(ctx, path, dir, []string{"PATH=/usr/bin:/bin"}, nil, "")

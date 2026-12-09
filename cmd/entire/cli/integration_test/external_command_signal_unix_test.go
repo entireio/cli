@@ -16,6 +16,13 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 )
 
+// pluginReadyTimeout bounds the wait for a plugin's ready marker. It covers
+// starting the -race entire binary, resolving the plugin and starting sh, so
+// on a loaded machine it can take seconds; 3s failed that way. The wait ends
+// as soon as the marker appears, so a generous bound costs a passing run
+// nothing.
+const pluginReadyTimeout = 30 * time.Second
+
 // SIGINT to the parent must reach the plugin so it can clean up — not
 // just be SIGKILL'd by the runtime. Guards both signal paths: terminal
 // (via process group) and parent's context-cancel handler.
@@ -50,7 +57,7 @@ func TestExternalCommand_SigintReachesPlugin(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 
-	if !waitForFile(readyFile, 3*time.Second) {
+	if !waitForFile(readyFile, pluginReadyTimeout) {
 		if killErr := cmd.Process.Kill(); killErr != nil {
 			t.Logf("kill process: %v", killErr)
 		}
@@ -127,7 +134,7 @@ func TestExternalCommand_ParentsSignalOutranksTheChilds(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if !waitForFile(readyFile, 5*time.Second) {
+	if !waitForFile(readyFile, pluginReadyTimeout) {
 		if killErr := cmd.Process.Kill(); killErr != nil {
 			t.Logf("kill process: %v", killErr)
 		}

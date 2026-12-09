@@ -54,7 +54,7 @@ func TestTokenSourceClient_AsksPerRequestAndReports401(t *testing.T) {
 	defer server.Close()
 
 	source := &countingSource{}
-	client := NewClientWithTokenSource(source, server.URL)
+	client := newClient(&bearerTransport{source: source}, server.URL, server.Client().Transport)
 	for range 3 {
 		resp, err := client.Get(context.Background(), "/x")
 		if err != nil {
@@ -84,7 +84,7 @@ func TestTokenSourceClient_SourceErrorSendsNothing(t *testing.T) {
 	defer server.Close()
 
 	errExchange := errors.New("exchange refused")
-	client := NewClientWithTokenSource(&countingSource{err: errExchange}, server.URL)
+	client := newClient(&bearerTransport{source: &countingSource{err: errExchange}}, server.URL, server.Client().Transport)
 	resp, err := client.Get(context.Background(), "/x")
 	if resp != nil {
 		resp.Body.Close()
