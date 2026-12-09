@@ -663,6 +663,9 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if err := validation.ValidateSessionID(event.SessionID); err != nil {
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
 	}
+	if event.SessionIntent != "" {
+		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
+	}
 
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
@@ -989,6 +992,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Bound every session-state lock acquisition on the TurnStart path so a
 	// background lock holder can't stall the user's prompt (see the const doc).
 	ctx = strategy.WithSessionLockWait(ctx, turnStartSessionLockWait)
+	defer maybeSendSessionIntent(ctx, sessionID, true)
 
 	// Fill model from hint file if the agent didn't provide it on this hook
 	if event.Model == "" {
@@ -1127,6 +1131,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if sessionID == "" {
 		sessionID = unknownSessionID
 	}
+	defer maybeSendSessionIntent(ctx, sessionID, false)
 
 	// Fill model from hint file if the agent didn't provide it on this hook
 	if event.Model == "" && sessionID != unknownSessionID {
@@ -1703,6 +1708,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
+	defer markSessionIntentEnded(ctx, event.SessionID)
 
 	// Note: We intentionally don't clean up cached transcripts here.
 	// Post-session commits (carry-forward in ENDED phase) may still need
