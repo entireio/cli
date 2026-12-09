@@ -27,7 +27,7 @@ const unknownKeyType = "ssh-unknown-test@example.com"
 func unknownKeyLiteral(t *testing.T) string {
 	t.Helper()
 
-	pk := make([]byte, 1312+ed25519.PublicKeySize)
+	pk := make([]byte, 32)
 	if _, err := rand.Read(pk); err != nil {
 		t.Fatal(err)
 	}
