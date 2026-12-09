@@ -500,7 +500,7 @@ other repository's own git hooks; nothing scans for it later.
   session of B whose owner is an ancestor of the committing process made the
   commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
   commit never gets two links.
-- **Evidence** (`selectCrossRepoPointer`, the rules of `newCommitProvenance`):
+- **Evidence** (`selectCrossRepoPointer`, derived from `newCommitProvenance` but stricter):
   only a pointer whose owner is an ancestor of the committing process counts;
   a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
   inherited from an outer agent. When a caller-session variable is present,

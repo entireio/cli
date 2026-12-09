@@ -233,8 +233,8 @@ type crossRepoEvidence struct {
 }
 
 // selectCrossRepoPointer picks the pointer of the session making this commit,
-// or nil, on the evidence rules newCommitProvenance applies to a repository's
-// own sessions. Only a pointer whose owner is an ancestor of the commit
+// or nil, on rules derived from newCommitProvenance but stricter: a wrong
+// link is worse than none. Only a pointer whose owner is an ancestor of the commit
 // counts: a caller-session variable alone may be inherited from an outer
 // agent.
 //

@@ -315,10 +315,8 @@ func TestCrossRepo_UnrelatedRepoSessionDoesNotBlock(t *testing.T) {
 	if err := x.b.WriteSessionState(other.ID, state); err != nil {
 		t.Fatal(err)
 	}
-	// B's turn start replaced the test binary's pointer; A's next turn files it again.
-	if err := x.a.SimulateUserPromptSubmitWithPromptAndTranscriptPath(x.sess.ID, "work in b again", x.sess.TranscriptPath); err != nil {
-		t.Fatalf("user-prompt-submit: %v", err)
-	}
+	// B's turn start filed a pointer for B's session on the same owner beside
+	// A's; a pointer homed in B is never a cross-repo candidate there.
 
 	sha, cpID := x.commitInB(t, "shared.txt")
 	if cpID == "" {
