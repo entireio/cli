@@ -776,11 +776,11 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 // recognize (transcriptlib.SessionIntentFromCommand): one echo of the marked
 // line, run by itself, with no quotes, expansions or backslashes in the goal.
 const sessionIntentInjection = "Entire session intent: keep one line saying what this whole session is working toward, not what this prompt asks. " +
-	"If none is recorded yet, or the session's direction has changed or widened, run `echo \"" +
-	transcriptlib.SessionIntentMarker + " <session goal>\"` as its own command: in the same step as your first other tool call, or by itself if you call no other tool. " +
+	"If none is recorded yet, or the direction changed or widened, run `echo \"" +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as a separate tool call, never chained: in the same step as your first other tool call, or by itself if you call no other tool. " +
 	"Fold a new direction into the earlier goal. " +
 	"Follow-ups, fixes, tests, reviews and commits need no new intent. " +
-	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 characters, no secrets, and do not mention it in your reply."
+	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 chars, no secrets, and do not mention it in your reply."
 
 // contextInjectionText joins the parts of one turn's injection.
 func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
