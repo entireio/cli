@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -558,4 +559,39 @@ func remoteURLsIfSet(ctx context.Context, dir string, env []string, remoteName s
 		return nil, true, fmt.Errorf("remote %q has no URL", remoteName)
 	}
 	return urls, true, nil
+}
+
+// RemoteURLsAllScopesInDir returns every fetch and push URL of every remote
+// git recognizes in dir, as `git remote -v` prints them: remotes from any
+// config scope (system, global and its includes, local, config.worktree),
+// with url.<base>.insteadOf and pushInsteadOf applied under git's own
+// precedence (an explicit pushurl is not push-rewritten). One subprocess. A
+// remote with no URL contributes nothing; a failed git call is an error.
+// env, when non-nil, replaces the child's environment, as for
+// GetRemoteURLsInDirIfSet.
+func RemoteURLsAllScopesInDir(ctx context.Context, dir string, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "remote", "-v")
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if env != nil {
+		cmd.Env = env
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list remotes: %w", err)
+	}
+	var urls []string
+	for _, line := range strings.Split(string(out), "\n") {
+		// line: "<name>\t<url> (fetch)" or "... (push)"
+		_, rest, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if !ok {
+			continue
+		}
+		url := strings.TrimSuffix(strings.TrimSuffix(rest, " (fetch)"), " (push)")
+		if url = strings.TrimSpace(url); url != "" && !slices.Contains(urls, url) {
+			urls = append(urls, url)
+		}
+	}
+	return urls, nil
 }

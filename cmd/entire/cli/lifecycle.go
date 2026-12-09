@@ -399,11 +399,26 @@ func turnStartMayRepeat(ctx context.Context, ag agent.Agent, event *agent.Event)
 }
 
 // globalEnableBannerLines tell the developer, in the session that is about to
-// install Entire's git hooks, that global enable is the only reason.
-var globalEnableBannerLines = []string{
-	"Entire is on in this repository through global enable (you have not run `entire enable` here).",
-	"It installs its git hooks here, and its session checkpoints are pushed with your git pushes.",
-	"Run `entire disable` here to stop.",
+// install Entire's git hooks, that a broad rule (label: global enable or a
+// folder rule) is the only reason.
+func globalEnableBannerLines(label string) []string {
+	return []string{
+		"Entire is recording this repository (" + label + "). Run `entire disable` here to stop.",
+		"It installs its git hooks here, and its session checkpoints are pushed with your git pushes.",
+	}
+}
+
+// broadRuleLabel names the broad rule a repository is on through without the
+// developer's claim, from RepoRule's source: "global enable", or the folder
+// rule's key. Empty when the developer claimed it (or it is off).
+func broadRuleLabel(s *EntireSettings) string {
+	if !s.Enabled || !s.UnclaimedByDeveloper() {
+		return ""
+	}
+	if rule := s.RepoRule(); rule.Source == settings.RuleFolder {
+		return fmt.Sprintf("folder rule %q", tuiutil.SanitizeDisplayText(rule.Key))
+	}
+	return "global enable"
 }
 
 // globalEnableBannerSuffix is the SessionStart banner addition for a
@@ -414,10 +429,15 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 	if !settings.UserTierEnablesEverywhere(ctx) || strategy.IsGitHookInstalled(ctx) {
 		return ""
 	}
-	if !onOnlyByGlobal(ctx) {
+	s, err := LoadEntireSettings(ctx)
+	if err != nil {
 		return ""
 	}
-	return bannerSuffix(agentName, globalEnableBannerLines...)
+	label := broadRuleLabel(s)
+	if label == "" {
+		return ""
+	}
+	return bannerSuffix(agentName, globalEnableBannerLines(label)...)
 }
 
 // sessionIntentBannerLines tell people session intent is on and how to turn it
@@ -545,8 +565,8 @@ func globalOnlyWithSharedHooksDir(ctx context.Context) bool {
 	return onOnlyByGlobal(ctx) && strategy.HooksDirOutsideGitDir(ctx)
 }
 
-// onOnlyByGlobal reports a repository on only through global enable: the user
-// never claimed it (see settings.UnclaimedByDeveloper; a committed
+// onOnlyByGlobal reports a repository on only through global enable or a
+// folder rule: the user never claimed it (see settings.UnclaimedByDeveloper; a committed
 // `enabled: true` does not count). A settings read error counts as false.
 func onOnlyByGlobal(ctx context.Context) bool {
 	s, err := LoadEntireSettings(ctx)

@@ -1078,7 +1078,7 @@ branch if it already has one and uses refs otherwise.`,
 				if runErr != nil {
 					return
 				}
-				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.namesSettingsFile())
 				cacheTrailsEnablementAfterEnable(ctx, insecureHTTPAuth)
 			}()
 
@@ -1191,6 +1191,8 @@ branch if it already has one and uses refs otherwise.`,
 		}),
 	}
 
+	cmd.Flags().StringSlice(flagRecordOrg, nil, "With --global, record only repositories in this org (host/org, e.g. github.com/entireio; repeatable)")
+	cmd.Flags().Bool(flagRecordAll, false, "With --global, record every repository (clears --org)")
 	cmd.Flags().BoolVar(&enableGlobal, flagGlobal, false, "Enable Entire in every repository you work in for Claude Code, Codex, Pi and OpenCode (sets global_enable in your Entire user settings and installs their user-level hooks)")
 	cmd.Flags().BoolVar(&ignoreUntracked, "ignore-untracked", false, "Commit all new files without tracking pre-existing untracked files")
 	cmd.Flags().StringVar(&opts.CheckpointPushRemote, flagCheckpointPushRemote, "", "Git remote for checkpoint uploads (saved to .entire/settings.local.json, even with --project)")
@@ -1419,7 +1421,7 @@ func enableUnscopedInUserSettings(ctx context.Context, w io.Writer, opts EnableO
 	if opts.UseLocalSettings || opts.UseProjectSettings {
 		return false, nil
 	}
-	handled, err := enableInUserSettings(ctx, w, true)
+	handled, err := enableInUserSettings(ctx, w, true, false)
 	if err != nil || !handled {
 		return handled, err
 	}
@@ -1839,9 +1841,9 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 	// settings file, is turned off there, so every clone and worktree of it
 	// stays off; the per-worktree local file would leave the others recording.
 	globalOnly := false
-	if s, err := LoadEntireSettings(ctx); err == nil && (s.UnclaimedByDeveloper() || reposEntryEnablesHere(ctx)) {
+	if s, err := LoadEntireSettings(ctx); err == nil && (s.UnclaimedByDeveloper() || s.RepoRule().UserTierTurnsOn()) {
 		if !useProjectSettings {
-			if err := disableInUserSettings(ctx, w, s.UnclaimedByDeveloper()); err != nil {
+			if err := disableInUserSettings(ctx, w, s.RepoRule().Source == settings.RuleGlobal); err != nil {
 				return err
 			}
 			// A local file still enabling this worktree outranks the
@@ -1856,9 +1858,16 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 	// Already off through a `repos` entry: writing a local file too would add
 	// .entire settings to a working tree the user never enabled.
 	if !useProjectSettings {
-		if key, off := reposEntryTurnsOffHere(ctx); off {
-			fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", key, usersettings.Path())
-			return nil
+		if s, err := LoadEntireSettings(ctx); err == nil && !s.Enabled {
+			switch rule := s.RepoRule(); {
+			case rule.ExactOff():
+				fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", settings.DisplayKey(rule.Key), usersettings.Path())
+				return nil
+			case rule.Source == settings.RuleFolder:
+				// A folder rule leaves clones outside the folder recording;
+				// turn this repository itself off, by its own entry.
+				return disableInUserSettings(ctx, w, false)
+			}
 		}
 	}
 
@@ -1876,27 +1885,6 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 
 	fmt.Fprintf(w, "Entire is now disabled (%s).\n", configDisplay)
 	return nil
-}
-
-// reposEntryTurnsOffHere returns the `repos` entry that keeps this repository
-// off, when the merged settings agree it is off.
-func reposEntryTurnsOffHere(ctx context.Context) (string, bool) {
-	s, err := LoadEntireSettings(ctx)
-	if err != nil || s.Enabled {
-		return "", false
-	}
-	root, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		return "", false
-	}
-	return settings.UserReposEntryTurnsOff(ctx, root)
-}
-
-// reposEntryEnablesHere reports whether this repository's `repos` entry in
-// the user settings file sets enabled: true.
-func reposEntryEnablesHere(ctx context.Context) bool {
-	root, err := paths.WorktreeRoot(ctx)
-	return err == nil && settings.UserReposEntryEnables(ctx, root)
 }
 
 // disableInUserSettings writes enabled: false to this repository's `repos`
@@ -3126,7 +3114,17 @@ func excludeFromUserTier(ctx context.Context, p *uninstallPrinter) bool {
 // userTierKeepsRepoOn reports whether the user settings file enables this
 // repository, so uninstall must write an exclusion for it.
 func userTierKeepsRepoOn(ctx context.Context) bool {
-	return settings.UserTierEnablesEverywhere(ctx) || reposEntryEnablesHere(ctx)
+	if settings.UserTierEnablesEverywhere(ctx) {
+		return true
+	}
+	// From the user settings file alone, so a broken repository settings
+	// file cannot hide an entry or folder rule that keeps the repository on.
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		logging.Debug(ctx, "uninstall: cannot resolve the worktree root", slog.String("error", err.Error()))
+		return false
+	}
+	return settings.UserTierRepoRule(ctx, root).UserTierTurnsOn()
 }
 
 // uninstallGitHooks removes Entire's git hooks and reports what it did.
@@ -3675,4 +3673,10 @@ func saveCheckpointPushPolicy(ctx context.Context, w io.Writer, policy settings.
 		fmt.Fprintln(w, "✓ Checkpoint push policy: automatic. Checkpoints upload when you git push.")
 	}
 	return nil
+}
+
+// namesSettingsFile reports an enable scoped to one settings file
+// (--local or --project).
+func (opts *EnableOptions) namesSettingsFile() bool {
+	return opts.UseLocalSettings || opts.UseProjectSettings
 }

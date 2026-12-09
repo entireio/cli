@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -186,6 +187,7 @@ func runGlobalCmdAs(t *testing.T, withClaude bool, userSettings, agentVar string
 	if agentVar != "" {
 		t.Setenv(agentVar, "1")
 	}
+	pinTestHookBinary(t)
 	t.Chdir(repo)
 	if userSettings != "" {
 		if wErr := os.WriteFile(filepath.Join(entireDir, usersettings.FileName), []byte(userSettings), 0o600); wErr != nil {
@@ -402,21 +404,17 @@ func TestEnableGlobal_RefusesWithoutConfirmation(t *testing.T) {
 // writes nothing, accepting writes the flag.
 func TestEnableGlobal_PromptAnswers(t *testing.T) {
 	for name, tc := range map[string]struct {
-		answer string
-		want   bool
+		answers []string // one per prompt: consent, then the recording rule
+		want    bool
 	}{
-		"accept":  {"y\n", true},
-		"decline": {"n\n", false},
+		"accept":  {[]string{"y\n", "1\n"}, true},
+		"decline": {[]string{"n\n"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(interactive.EnvTestTTY, "1")
 			t.Setenv("ACCESSIBLE", "1")
 			var terminal bytes.Buffer
-			prev := openPromptTerminal
-			openPromptTerminal = func() (promptTerminal, error) {
-				return promptTerminal{in: strings.NewReader(tc.answer), out: &terminal}, nil
-			}
-			t.Cleanup(func() { openPromptTerminal = prev })
+			answerPrompts(t, &terminal, tc.answers...)
 			answerGlobalTelemetry(t, false)
 
 			entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
@@ -432,6 +430,59 @@ func TestEnableGlobal_PromptAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// On a first run the recording choice is asked before global_enable is
+// written: when it cannot be answered, nothing is saved and the command fails
+// rather than recording every repository.
+func TestEnableGlobal_FirstRunUnansweredRecordingChoiceWritesNothing(t *testing.T) {
+	t.Setenv(interactive.EnvTestTTY, "1")
+	t.Setenv("ACCESSIBLE", "1")
+	var terminal bytes.Buffer
+	answerPrompts(t, &terminal, "y\n")
+	answered := openPromptTerminal
+	openPromptTerminal = func() (promptTerminal, error) {
+		if strings.Contains(terminal.String(), "records your coding agent sessions") {
+			return promptTerminal{}, errors.New("no terminal")
+		}
+		return answered()
+	}
+
+	entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
+	require.Error(t, err, out)
+	assert.NoFileExists(t, filepath.Join(entireDir, usersettings.FileName))
+	assert.NotContains(t, out, "now enabled in every repository")
+}
+
+// The recording-rule picker renders on the prompt terminal, not on the
+// command's streams: with stdout or stderr redirected it is still seen and
+// answered.
+func TestEnableGlobal_RecordingPickerUsesPromptTerminal(t *testing.T) {
+	t.Setenv(interactive.EnvTestTTY, "1")
+	t.Setenv("ACCESSIBLE", "1")
+	var terminal bytes.Buffer
+	answerPrompts(t, &terminal, "y\n", "1\n")
+	answerGlobalTelemetry(t, false)
+
+	entireDir, _, _, out, err := runGlobalCmd(t, false, "", "enable", "--global")
+	require.NoError(t, err, out)
+	assert.Contains(t, terminal.String(), "Which repositories should Entire record?")
+	assert.NotContains(t, out, "Which repositories should Entire record?")
+	assert.Contains(t, readUserSettingsFile(t, entireDir), `"global_enable": true`)
+}
+
+// answerPrompts serves each prompt terminal opened in turn one answer,
+// rendering every prompt on terminal.
+func answerPrompts(t *testing.T, terminal *bytes.Buffer, answers ...string) {
+	t.Helper()
+	prev := openPromptTerminal
+	openPromptTerminal = func() (promptTerminal, error) {
+		require.NotEmpty(t, answers, "unexpected extra prompt")
+		in := answers[0]
+		answers = answers[1:]
+		return promptTerminal{in: strings.NewReader(in), out: terminal}, nil
+	}
+	t.Cleanup(func() { openPromptTerminal = prev })
 }
 
 // newGlobalOnlyRepo is a git repository with no settings of its own, in a
@@ -518,7 +569,7 @@ func TestEnable_ClaimsARepoEnabledOnlyByGlobal(t *testing.T) {
 	out, err := runRepoCmd(t, "enable")
 	require.NoError(t, err, out)
 	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
-	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	assert.Contains(t, out, "every clone of github.com/acme/widgets")
 	if local, err := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); err == nil {
 		assert.NotContains(t, string(local), `"enabled": true`, "the claim is clone-wide, not this worktree's")
 	}
@@ -560,7 +611,7 @@ func TestClaimRepoFromGlobalEnable_WarnsWhenTheWriteFails(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	claimRepoFromGlobalEnable(t.Context(), &out, &errOut)
+	claimRepoFromGlobalEnable(t.Context(), &out, &errOut, false)
 	assert.Empty(t, out.String())
 	assert.Contains(t, errOut.String(), "Warning: Entire stays enabled here only through global enable")
 }
@@ -577,7 +628,7 @@ func TestDisable_GlobalOnlyRepo(t *testing.T) {
 	}
 	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
-	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	assert.Contains(t, out, "every clone of github.com/acme/widgets")
 	assert.Contains(t, out, "global enable stays on for your other repositories")
 
 	settings.ClearOriginKeyCache()
@@ -602,8 +653,38 @@ func TestDisable_AlreadyOffByReposEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second disable: %v\n%s", err, out)
 	}
-	assert.Contains(t, out, `already off here: turned off by "gh/acme/widgets"`)
+	assert.Contains(t, out, `already off here: turned off by "github.com/acme/widgets"`)
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+}
+
+// A folder rule turning this clone off does not count as already off: it
+// leaves clones outside the folder recording, so `entire disable` writes the
+// repository's own entry, which turns off a clone outside the folder too.
+func TestDisable_FolderRuleOffWritesRepoEntry(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	content := fmt.Sprintf(`{"global_enable": true, "repos": {%q: {"enabled": false}}}`, folder)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	out, err := runRepoCmd(t, "disable")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "already off here")
+	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+
+	// Not t.TempDir: those share the folder the rule covers.
+	other, err := os.MkdirTemp("", "widgets-clone-") //nolint:usetesting // must sit outside the t.TempDir folder the rule covers
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	testutil.InitRepo(t, other)
+	testutil.RunGit(t, other, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Chdir(other)
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.False(t, s.Enabled, "a clone outside the folder")
 }
 
 // `entire disable --project` in a global-only repository writes the committed
@@ -650,10 +731,20 @@ func TestGlobalEnableBannerSuffix_FollowsTheUserFlag(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		newGlobalOnlyRepo(t, on)
 		got := globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode)
-		if on != strings.Contains(got, "through global enable") {
+		if on != strings.Contains(got, "Entire is recording this repository (global enable). Run `entire disable` here to stop.") {
 			t.Errorf("global_enable %v: banner suffix %q", on, got)
 		}
 	}
+}
+
+// The first-time notice shows once per repository: the session that installs
+// its git hooks is the last one to see it.
+func TestGlobalEnableBannerSuffix_OncePerRepo(t *testing.T) {
+	newGlobalOnlyRepo(t, true)
+	require.NotEmpty(t, globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode))
+	_, err := strategy.InstallGitHook(t.Context(), true, false)
+	require.NoError(t, err)
+	assert.Empty(t, globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode))
 }
 
 // A repository on only through global enable gets its git hooks on the first
@@ -801,7 +892,7 @@ func TestDisableGlobal_KeepsAUsersOwnSettingsFile(t *testing.T) {
 	require.NoError(t, err, out)
 	hooksPath := filepath.Join(claudeDir, "settings.json")
 	require.NoError(t, os.WriteFile(hooksPath, []byte(`{"model": "opus"}`), 0o600))
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 
 	root := NewRootCmd()
 	var buf bytes.Buffer
@@ -825,7 +916,7 @@ func TestDisable_ClaimedRepoWritesTheReposEntry(t *testing.T) {
 	out, err = runRepoCmd(t, "disable")
 	require.NoError(t, err, out)
 	assert.Equal(t, false, userReposEntry(t, "gh/acme/gadgets")["enabled"])
-	assert.Contains(t, out, "every clone of gh/acme/gadgets")
+	assert.Contains(t, out, "every clone of github.com/acme/gadgets")
 	if local, readErr := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); readErr == nil {
 		assert.NotContains(t, string(local), `"enabled"`)
 	}
@@ -898,7 +989,7 @@ func TestEnable_CommittedDisabledUnderGlobalKeepsTheCommittedFile(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "the committed settings file was edited")
 	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"])
-	assert.Contains(t, out, "every clone of gh/acme/widgets")
+	assert.Contains(t, out, "every clone of github.com/acme/widgets")
 
 	settings.ClearOriginKeyCache()
 	s, err := settings.Load(t.Context())
@@ -941,7 +1032,7 @@ func TestUninstall_GlobalOnlyRepoRecordsExclusion(t *testing.T) {
 		t.Fatalf("uninstall: %v\n%s%s", err, stdout.String(), stderr.String())
 	}
 	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
-	assert.Contains(t, stdout.String(), "every clone of gh/acme/widgets")
+	assert.Contains(t, stdout.String(), "every clone of github.com/acme/widgets")
 
 	settings.ClearOriginKeyCache()
 	s, err := settings.Load(t.Context())
@@ -970,7 +1061,7 @@ func TestUninstall_GlobalOffWritesNoExclusion(t *testing.T) {
 func TestDescribeRepoKeys(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "every worktree of ~/src/widgets", describeRepoKeys([]string{"~/src/widgets"}))
-	assert.Equal(t, "every clone of gh/acme/widgets and every worktree of /src/widgets",
+	assert.Equal(t, "every clone of github.com/acme/widgets and every worktree of /src/widgets",
 		describeRepoKeys([]string{"gh/acme/widgets", "/src/widgets"}))
 }
 
@@ -996,7 +1087,7 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 	t.Run("terminal answer saved", func(t *testing.T) {
 		t.Setenv(interactive.EnvTestTTY, "1")
 		asked := answerGlobalTelemetry(t, true)
-		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "other": {"k": 1}}`, "enable", "--global")
+		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "other": {"k": 1}}`, "enable", "--global", "--all")
 		require.NoError(t, err, out)
 		assert.Equal(t, 1, *asked)
 		assert.JSONEq(t, `{"global_enable": true, "other": {"k": 1}, "preferences": {"telemetry": true}}`, readUserSettingsFile(t, entireDir))
@@ -1013,7 +1104,7 @@ func TestEnableGlobal_TelemetryChoiceGoesToUserPreferences(t *testing.T) {
 	t.Run("existing value not asked again", func(t *testing.T) {
 		t.Setenv(interactive.EnvTestTTY, "1")
 		asked := answerGlobalTelemetry(t, true)
-		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "preferences": {"telemetry": false}}`, "enable", "--global")
+		entireDir, _, _, out, err := runGlobalCmd(t, false, `{"global_enable": true, "preferences": {"telemetry": false}}`, "enable", "--global", "--all")
 		require.NoError(t, err, out)
 		assert.Zero(t, *asked)
 		assert.JSONEq(t, `{"global_enable": true, "preferences": {"telemetry": false}}`, readUserSettingsFile(t, entireDir))
@@ -1160,4 +1251,120 @@ func TestFirstSettingsWrite_OlderCLIRepoKeepsBranch(t *testing.T) {
 			assert.Empty(t, settings.RecordedCheckpointBackend(context.Background(), repo))
 		})
 	}
+}
+
+// With global enable off, a folder rule turning this clone on is not the
+// developer's claim: disable writes the repository's own entry without
+// mentioning global enable, and enable undoes it.
+func TestDisableEnable_FolderRuleWithoutGlobalEnable(t *testing.T) {
+	for _, folderOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("folder enabled %v", folderOn), func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, false)
+			testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+			folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+			path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			content := fmt.Sprintf(`{"repos": {%q: {"enabled": %v}}}`, folder, folderOn)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+			out, err := runRepoCmd(t, "disable")
+			require.NoError(t, err, out)
+			assert.NotContains(t, out, "global enable")
+			assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
+			settings.ClearOriginKeyCache()
+
+			out, err = runRepoCmd(t, "enable")
+			require.NoError(t, err, out)
+			settings.ClearOriginKeyCache()
+			s, err := settings.Load(t.Context())
+			require.NoError(t, err)
+			assert.True(t, s.Enabled, out)
+		})
+	}
+}
+
+// `entire disable` then `entire enable` in a clone whose local file enabled it
+// turns the other clones back on too: enable flips the repository's own
+// `enabled: false` entry that disable wrote, not only the local file that
+// outranks it here.
+func TestDisableEnable_LocalClaimRestoresOtherClones(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, EntireSettingsLocalFile), []byte(`{"enabled": true}`), 0o644))
+
+	out, err := runRepoCmd(t, "disable")
+	require.NoError(t, err, out)
+	require.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"])
+	settings.ClearOriginKeyCache()
+	out, err = runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Equal(t, true, userReposEntry(t, "gh/acme/widgets")["enabled"], out)
+
+	other := t.TempDir()
+	testutil.InitRepo(t, other)
+	testutil.RunGit(t, other, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Chdir(other)
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.Enabled, "the other clone records again")
+}
+
+// An agent running `entire enable` in a repository the org rule leaves out
+// changes nothing: no settings file in the worktree, and one message saying
+// the user must enable it, as in a repository its own entry turns off.
+func TestEnable_AgentInOrgExcludedRepoWritesNothing(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(`{"global_enable": true, "record_orgs": ["gh/other"]}`), 0o600))
+	t.Setenv("CLAUDECODE", "1")
+
+	out, err := runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Entire stays disabled here")
+	assert.NotContains(t, out, "now enabled")
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsFile))
+	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
+}
+
+// A repository turned on by a folder rule names that rule in status, with
+// global enable on or off, and in the session banner under global enable.
+func TestStatusAndBanner_NameTheFolderRule(t *testing.T) {
+	for _, global := range []bool{true, false} {
+		t.Run(fmt.Sprintf("global %v", global), func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, global)
+			folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+			path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			content := fmt.Sprintf(`{"global_enable": %v, "repos": {%q: {"enabled": true}}}`, global, folder)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			settings.ClearOriginKeyCache()
+
+			var status bytes.Buffer
+			require.NoError(t, runStatus(t.Context(), &status, false, false))
+			assert.Contains(t, status.String(), fmt.Sprintf("Enabled (folder rule %q)", folder))
+			assert.NotContains(t, status.String(), "(global enable)")
+			if global {
+				assert.Contains(t, globalEnableBannerSuffix(t.Context(), agent.AgentNameClaudeCode),
+					fmt.Sprintf("recording this repository (folder rule %q)", folder))
+			}
+		})
+	}
+}
+
+// `entire enable --local` writes only this worktree's file: it does not flip
+// the repository's own `enabled: false` entry, so other clones stay off.
+func TestEnableLocal_KeepsTheExactOffEntry(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(`{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`), 0o600))
+
+	out, err := runRepoCmd(t, "enable", "--local")
+	require.NoError(t, err, out)
+	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"], out)
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.Enabled, "this worktree is on through its local file")
 }

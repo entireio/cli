@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -165,4 +166,53 @@ func TestProjectCopySupersedes(t *testing.T) {
 	project := filepath.Join(repo, ".opencode", "plugin", "entire.ts")
 	require.NoError(t, os.WriteFile(project, []byte("// "+entireMarker+"\nexport const EntirePlugin = async () => ({})\n"), 0o644))
 	assert.False(t, ag.ProjectCopySupersedes(ctx), "OpenCode 2 does not run a copy without setup")
+}
+
+// The user-level plugin with a pinned binary starts that binary, not the
+// `entire` on PATH, under both plugin APIs and every way the plugin starts a
+// hook; the escaped path survives the template literal and sh. The path has
+// spaces and shell and template metacharacters.
+func TestUserPlugin_RunsThePinnedBinary(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the pinned stand-in is a shell script")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	pinDir := filepath.Join(t.TempDir(), "First Last", "a ${b} `c` (d) & e \\f")
+	require.NoError(t, os.MkdirAll(pinDir, 0o755))
+	binary := filepath.Join(pinDir, "entire")
+	const script = "#!/bin/sh\ncat >/dev/null\nprintf 'pinned %s\\n' \"$3\" >> \"$ENTIRE_TEST_HOOK_LOG\"\n"
+	require.NoError(t, os.WriteFile(binary, []byte(script), 0o755))
+	render, err := userPluginRenderFor(binary)
+	require.NoError(t, err)
+
+	for _, api := range []struct{ name, env string }{{"opencode1", "OPENCODE=1"}, {"opencode2", "OPENCODE="}} {
+		t.Run(api.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for name, content := range map[string]string{"entire.ts": render, "driver.mjs": pathLookupDriver} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+			}
+			log := testutil.RunNodeWithHookLog(t, dir, filepath.Join(dir, "driver.mjs"), []string{filepath.Dir(sh)},
+				[]string{api.env}, filepath.Join(dir, "entire.ts"))
+			require.NotEmpty(t, log, "no hook ran")
+			for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+				assert.True(t, strings.HasPrefix(line, "pinned "), "a hook ran the entire on PATH: %q", line)
+			}
+		})
+	}
+}
+
+// The bare user-level render stays what earlier CLIs wrote; a pin changes
+// only the hook script.
+func TestUserPluginRenderFor_BareIsUnchanged(t *testing.T) {
+	t.Parallel()
+	bare, err := userPluginRenderFor("")
+	require.NoError(t, err)
+	assert.Equal(t, renderPluginFor(true), bare)
+	_, err = userPluginRenderFor(filepath.Join(t.TempDir(), "o'brien", "entire"))
+	require.ErrorContains(t, err, "single quote")
 }

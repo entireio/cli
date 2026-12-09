@@ -38,19 +38,25 @@ type headLinkage struct {
 func newStatusCmd() *cobra.Command {
 	var detailed bool
 	var jsonFlag bool
+	var global bool
 
 	cmd := &cobra.Command{
 		Use:   cmdStatus,
 		Short: "Show Entire status",
 		Long:  "Show whether Entire is currently enabled or disabled",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if global {
+				return runStatusGlobal(cmd.Context(), cmd.OutOrStdout(), jsonFlag)
+			}
 			return runStatus(cmd.Context(), cmd.OutOrStdout(), detailed, jsonFlag)
 		},
 	}
 
 	cmd.Flags().BoolVar(&detailed, "detailed", false, "Show detailed status for each settings file")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&global, flagGlobal, false, "Show global enable: the agents it records, which repositories it records, and what you turned off (from your user settings)")
 	cmd.MarkFlagsMutuallyExclusive("detailed", "json")
+	cmd.MarkFlagsMutuallyExclusive("detailed", flagGlobal)
 
 	return cmd
 }
@@ -281,6 +287,16 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	return nil
 }
 
+// writeCheckpointBackendLine writes the checkpoint backend in effect and where
+// it came from, when it resolves.
+func writeCheckpointBackendLine(ctx context.Context, b *strings.Builder, sty statusStyles) {
+	if backend, source, ok := checkpointBackendInEffect(ctx); ok {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.dim, "  Checkpoint backend · "))
+		b.WriteString(backend + " (" + checkpointBackendSourceText(source) + ")")
+	}
+}
+
 // formatSettingsStatusShort formats a short settings status line.
 // Output format: "● Enabled · branch main" or "○ Disabled · branch main"
 // (the branch segment is appended whenever it can be resolved).
@@ -291,9 +307,16 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		b.WriteString(sty.render(sty.green, "●"))
 		b.WriteString(" ")
 		b.WriteString(sty.render(sty.bold, "Enabled"))
-		if s.EnabledOnlyByGlobal() {
-			b.WriteString(" (global enable)")
+		// A committed `enabled: true` reads as normally enabled under global
+		// enable (EnabledOnlyByGlobal); a folder rule is always named.
+		if label := broadRuleLabel(s); label != "" && (s.EnabledOnlyByGlobal() || s.RepoRule().Source == settings.RuleFolder) {
+			b.WriteString(" (" + label + ")")
 		}
+	} else if reason := s.NotRecordedReason(); reason != "" {
+		b.WriteString(sty.render(sty.red, "○"))
+		b.WriteString(" ")
+		b.WriteString(sty.render(sty.bold, "Not recorded"))
+		b.WriteString(" (" + tuiutil.SanitizeDisplayText(reason) + ")")
 	} else {
 		b.WriteString(sty.render(sty.red, "○"))
 		b.WriteString(" ")
@@ -319,9 +342,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 			b.WriteString(strings.Join(agents.project, ", "))
 		}
 		if len(agents.userLevel) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
-			b.WriteString(strings.Join(agents.userLevel, ", "))
+			writeUserLevelHooksLine(ctx, &b, agents.userLevel, sty)
 		}
 		if len(agents.shadowed) > 0 {
 			b.WriteString("\n")
@@ -356,17 +377,11 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 	}
 
+	// The backend in effect, then where checkpoint data syncs (the single
+	// elected remote) and how many checkpoints have not reached it yet.
+	// Local-only computation.
 	if s.Enabled {
-		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  Checkpoint backend · "))
-			b.WriteString(backend + " (" + checkpointBackendSourceText(source) + ")")
-		}
-	}
-
-	// Where checkpoint data syncs (the single elected remote), and how many
-	// checkpoints have not reached it yet. Local-only computation.
-	if s.Enabled {
+		writeCheckpointBackendLine(ctx, &b, sty)
 		writeCheckpointSyncLines(ctx, &b, s, sty)
 	}
 
@@ -414,6 +429,24 @@ func nonDefaultSecretScanners(s *EntireSettings) []string {
 		parts = append(parts, "goredact")
 	}
 	return parts
+}
+
+// writeUserLevelHooksLine is status's line on the agents with user-level
+// hooks and the binary they run, with a warning when that binary is wrong.
+func writeUserLevelHooksLine(ctx context.Context, b *strings.Builder, agents []string, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
+	b.WriteString(strings.Join(agents, ", "))
+	binary := inspectHookBinary(ctx, false)
+	if binary.binary != "" {
+		b.WriteString(sty.render(sty.dim, " · run "))
+		b.WriteString(binary.binary)
+	}
+	if binary.problem != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! user-level hooks: "+binary.summary))
+		b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
+	}
 }
 
 func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
@@ -1298,12 +1331,23 @@ type statusJSON struct {
 	// EnabledBy is "global" when the repository is on only through global
 	// enable (`entire enable` was never run here).
 	EnabledBy string `json:"enabled_by,omitempty"`
+	// NotRecordedReason is why the developer's own user settings leave this
+	// repository unrecorded (org rule, or a repos entry or folder rule).
+	NotRecordedReason string `json:"not_recorded_reason,omitempty"`
 	// UserHooks lists the agents whose Entire hooks are installed in their
 	// user-level config (global enable on).
 	UserHooks []string `json:"user_hooks,omitempty"`
 	// UserHooksShadowed lists the agents among UserHooks whose project hooks
 	// in this repository take over from the user-level ones.
 	UserHooksShadowed []string `json:"user_hooks_shadowed,omitempty"`
+	// UserHooksBinary is the entire binary the user-level hooks run, when
+	// `entire enable --global` pinned one; hooks from an earlier global enable
+	// run the first entire on PATH and leave it empty.
+	UserHooksBinary string `json:"user_hooks_binary,omitempty"`
+	// UserHooksBinaryProblem says what is wrong with the binary user-level
+	// hooks run (missing, another version, not pinned); `entire doctor` says
+	// how to fix it.
+	UserHooksBinaryProblem string `json:"user_hooks_binary_problem,omitempty"`
 	// UncoveredAgents lists, sorted, by agent name (the --agent value), the
 	// agents detected in a repository on only through global enable that
 	// global enable does not record: no user-level hooks, and no project hooks
@@ -1453,6 +1497,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		// things a user would need to see.
 		UserSettingsIgnored: s.UserLayerRejections(),
 		UserSettingsError:   userSettingsErr,
+		NotRecordedReason:   s.NotRecordedReason(),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
@@ -1580,6 +1625,11 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	}
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
+	if len(agents.userLevel) > 0 {
+		binary := inspectHookBinary(ctx, false)
+		result.UserHooksBinary = binary.binary
+		result.UserHooksBinaryProblem = binary.problem
+	}
 	if s.EnabledOnlyByGlobal() {
 		result.EnabledBy = enabledByGlobal
 	}
@@ -1591,4 +1641,44 @@ func userSettingsErrorText(ctx context.Context) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// globalStatusJSON is `entire status --global --json`.
+type globalStatusJSON struct {
+	settings.RecordingRule
+
+	UserHooks         []string `json:"user_hooks"`
+	UserSettingsError string   `json:"user_settings_error,omitempty"`
+}
+
+// runStatusGlobal is `entire status --global`: global enable, the agents whose
+// user-level hooks it installed, and the recording rule, from the user
+// settings file and agent configs alone (no repository is scanned).
+func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
+	result := globalStatusJSON{
+		RecordingRule:     settings.LoadRecordingRule(ctx),
+		UserHooks:         []string{},
+		UserSettingsError: userSettingsErrorText(ctx),
+	}
+	if result.GlobalEnable {
+		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
+	}
+	if jsonOutput {
+		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output
+	}
+	if result.UserSettingsError != "" {
+		fmt.Fprintf(w, "  ignoring user settings: %s\n", result.UserSettingsError)
+	}
+	if !result.GlobalEnable {
+		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
+	} else {
+		fmt.Fprintln(w, "Global enable: on")
+		if len(result.UserHooks) == 0 {
+			fmt.Fprintln(w, "User-level hooks: not installed yet")
+		} else {
+			fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
+		}
+	}
+	writeRecordingRule(w, result.RecordingRule, true)
+	return nil
 }
