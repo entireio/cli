@@ -291,29 +291,32 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		}
 	}
 	rankSiblingFolders(matched)
-	slices.SortFunc(matched, func(a, b repoMatch) int {
-		if a.group != b.group {
-			return int(a.group) - int(b.group)
-		}
-		if a.depth != b.depth {
-			return a.depth - b.depth
-		}
-		if a.sibling != b.sibling {
-			// Equal depth after rankSiblingFolders: the sibling rule is
-			// the deeper one, so it applies last.
-			if a.sibling {
-				return 1
-			}
-			return -1
-		}
-		return strings.Compare(a.key, b.key)
-	})
+	slices.SortFunc(matched, compareRepoMatches)
 	// Sorted so the reported reasons do not follow map order.
 	slices.Sort(rejected)
 	for _, reason := range rejected {
 		o.reject(ctx, reason)
 	}
 	return matched
+}
+
+// compareRepoMatches orders matches by group, then depth (closest last).
+func compareRepoMatches(a, b repoMatch) int {
+	if a.group != b.group {
+		return int(a.group) - int(b.group)
+	}
+	if a.depth != b.depth {
+		return a.depth - b.depth
+	}
+	if a.sibling != b.sibling {
+		// Equal depth after rankSiblingFolders: the sibling rule is
+		// the deeper one, so it applies last.
+		if a.sibling {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(a.key, b.key)
 }
 
 // rankSiblingFolders places each sibling-only folder rule just above the
