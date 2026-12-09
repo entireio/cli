@@ -26,13 +26,6 @@ func TestLoad_SessionIntentDefaultsOnAndLocalWins(t *testing.T) {
 		{"local disables, project silent", `{"enabled":true}`, `{"disable_session_intent":true}`, false},
 		{"local disables over project", `{"enabled":true,"disable_session_intent":false}`, `{"disable_session_intent":true}`, false},
 		{"local silent keeps project off", `{"enabled":true,"disable_session_intent":true}`, `{"log_level":"debug"}`, false},
-		// session_intent was the opt-in key before intent was on by default.
-		// The strict loader must still accept it. Its true is the default now;
-		// its false was someone opting out, which still counts.
-		{"retired session_intent true is the default", `{"enabled":true}`, `{"session_intent":true}`, true},
-		{"retired session_intent false in local opts out", `{"enabled":true,"session_intent":true}`, `{"session_intent":false}`, false},
-		{"retired session_intent false in project opts out", `{"enabled":true,"session_intent":false}`, "", false},
-		{"disable_session_intent false wins over retired false", `{"enabled":true}`, `{"session_intent":false,"disable_session_intent":false}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

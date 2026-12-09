@@ -84,12 +84,6 @@ type EntireSettings struct {
 	// Unexported so it never serializes. Surfaced via LocalLayerRejection.
 	localLayerRejection string
 
-	// retiredSessionIntentOptOut records that this file opts out through the
-	// retired "session_intent": false. Applied only when settings are merged
-	// for reading, so a typed load and save never writes disable_session_intent
-	// into a file nobody asked to change. Unexported so it never serializes.
-	retiredSessionIntentOptOut bool
-
 	// symlinkedAgentDirsRejection records why some or all of
 	// allow_symlinked_agent_dirs was dropped.
 	symlinkedAgentDirsRejection string
@@ -261,13 +255,6 @@ type EntireSettings struct {
 	// default, so the stored value is the opt-out, and the zero value is the
 	// default. The injected text is fixed by the CLI, never taken from settings.
 	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
-
-	// Deprecated: the opt-in key from before session intent was on by
-	// default. Kept so the strict loader (DisallowUnknownFields) still accepts
-	// a "session_intent" key left in a settings file. Its true is the default
-	// now; its false was someone opting out, so a file that has it and no
-	// disable_session_intent is read as disabled (retiredSessionIntentOptOut).
-	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
@@ -829,9 +816,6 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	if err != nil {
 		return nil, fmt.Errorf("reading settings file: %w", err)
 	}
-	if settings.retiredSessionIntentOptOut {
-		settings.DisableSessionIntent = true
-	}
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -1258,10 +1242,6 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	if err := dec.Decode(settings); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
-	if len(settings.SessionIntent) > 0 {
-		var raw map[string]json.RawMessage
-		settings.retiredSessionIntentOptOut = json.Unmarshal(data, &raw) == nil && retiredSessionIntentOptOut(raw)
-	}
 
 	// Validate commit_linking if set
 	if settings.CommitLinking != "" && settings.CommitLinking != CommitLinkingAlways && settings.CommitLinking != CommitLinkingPrompt {
@@ -1611,9 +1591,6 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	}
 	if err := mergeRawBool(raw, "disable_session_intent", &settings.DisableSessionIntent); err != nil {
 		return err
-	}
-	if retiredSessionIntentOptOut(raw) {
-		settings.DisableSessionIntent = true
 	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
 		return err
@@ -2561,17 +2538,6 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 		return !boolVal // disabled = !push_sessions
 	}
 	return false
-}
-
-// retiredSessionIntentOptOut reports whether one settings file opts out through
-// the retired "session_intent": false. A disable_session_intent in the same
-// file decides instead.
-func retiredSessionIntentOptOut(raw map[string]json.RawMessage) bool {
-	if _, ok := raw["disable_session_intent"]; ok {
-		return false
-	}
-	v, ok := raw["session_intent"]
-	return ok && string(bytes.TrimSpace(v)) == "false"
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish

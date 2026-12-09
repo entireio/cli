@@ -360,10 +360,9 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 
 // updateSessionIntentSetting writes disable_session_intent: true to turn
 // session intent off, and removes the key to turn it on, so no false is ever
-// stored for a later save to drop. It touches only that key and the retired
-// session_intent: a typed save would also write "enabled", which turns Entire
-// on in a disabled repository and claims a globally enabled one for this
-// person. It writes the local file unless --project asks for the team's: the
+// stored for a later save to drop. It touches only that key: a typed save
+// would also write "enabled", which turns Entire on in a disabled repository
+// and claims a globally enabled one for this person. It writes the local file unless --project asks for the team's: the
 // opt-out is a personal choice, and the committed file also reaches teammates
 // on releases that refuse the key.
 func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
@@ -383,7 +382,6 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
-	delete(raw, "session_intent")
 	if enabled {
 		delete(raw, "disable_session_intent")
 	} else {
