@@ -180,9 +180,10 @@ const windowsPinnedBinaryName = "entire.exe"
 
 // windowsCmdUnsafeChars are the characters the Windows form cannot carry in the
 // pinned directory: cmd.exe metacharacters it would act on even inside `set`,
-// percent signs it would expand, and the `$` and backtick PowerShell expands
-// in the double-quoted block it hands to cmd.exe.
-const windowsCmdUnsafeChars = "&|<>^%\"$`"
+// percent signs it would expand, the `$` and backtick PowerShell expands in
+// the double-quoted block it hands to cmd.exe, and the semicolon that would
+// split the directory into two PATH entries.
+const windowsCmdUnsafeChars = "&|<>^%\"$`;"
 
 // WrapWindowsSilentHookCommand is WrapWindowsProductionSilentHookCommand for
 // the given binary. The pinned form cannot quote a path, because PowerShell

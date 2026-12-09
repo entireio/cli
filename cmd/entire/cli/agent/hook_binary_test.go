@@ -35,6 +35,7 @@ func TestValidateHookBinary(t *testing.T) {
 		{name: "windows form needs entire.exe", binary: "/opt/entire-dev", windowsCmd: true, wantErr: "entire.exe"},
 		{name: "windows form refuses a percent sign", binary: "/opt/100%/entire.exe", windowsCmd: true, wantErr: "cmd.exe"},
 		{name: "windows form refuses a dollar sign", binary: "/opt/$x/entire.exe", windowsCmd: true, wantErr: "cmd.exe"},
+		{name: "windows form refuses a semicolon", binary: "/opt/a;b/entire.exe", windowsCmd: true, wantErr: "cmd.exe"},
 		{name: "windows form takes spaces and parentheses", binary: "/opt/Program Files (x86)/entire.exe", windowsCmd: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

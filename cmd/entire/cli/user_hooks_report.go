@@ -56,7 +56,7 @@ func checkUserLevelHooks(cmd *cobra.Command) {
 		installed = installed || report.State == agent.UserHooksCurrent || report.State == agent.UserHooksOutdated
 	}
 	if installed {
-		writeHookBinaryReport(w, inspectHookBinary(ctx))
+		writeHookBinaryReport(w, inspectHookBinary(ctx, true))
 	}
 }
 

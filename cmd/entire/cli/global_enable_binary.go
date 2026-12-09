@@ -15,6 +15,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 )
 
@@ -33,12 +34,12 @@ const hookBinaryProbeTimeout = 3 * time.Second
 var selectGlobalHookBinary = globalHookBinary
 
 // globalHookBinary picks the binary for this process: see selectHookBinary.
-func globalHookBinary() (string, error) {
+func globalHookBinary(ctx context.Context) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("cannot find the running entire binary: %w", err)
 	}
-	return selectHookBinary(self, entiresOnPath(), hookBinaryPlacesNow())
+	return selectHookBinary(ctx, self, entiresOnPath(), hookBinaryPlacesNow())
 }
 
 // selectHookBinary picks the binary user-level hooks pin for a process
@@ -49,20 +50,30 @@ func globalHookBinary() (string, error) {
 // reports it. Either is refused when places says it is a temporary build or
 // inside a version manager's install directory (see hookBinaryRefusalError), or
 // when a hook command cannot carry it.
-func selectHookBinary(self string, onPath []string, places hookBinaryPlaces) (string, error) {
+//
+// A path a git repository tracks, or one that reaches the binary through a
+// symlink a repository tracks, is never pinned: a checkout or pull could
+// retarget or replace it, and the hooks would then run whatever the branch
+// holds on every agent event. So an `entire` a repository's environment puts
+// first on PATH (`$REPO/bin/entire`, a committed symlink to the real binary)
+// is passed over, and a running binary that is itself tracked is refused.
+func selectHookBinary(ctx context.Context, self string, onPath []string, places hookBinaryPlaces) (string, error) {
 	resolved, err := filepath.EvalSymlinks(self)
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve the running entire binary %s: %w", self, err)
 	}
 	binary := filepath.Clean(self)
 	for _, candidate := range onPath {
-		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved {
+		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved && !gitTracksPath(ctx, candidate) {
 			binary = candidate
 			break
 		}
 	}
 	if err := places.refuse(binary); err != nil {
 		return "", err
+	}
+	if gitTracksPath(ctx, binary) {
+		return "", &hookBinaryRefusalError{binary: binary, tracked: true}
 	}
 	if err := agent.ValidateHookBinary(binary, false); err != nil {
 		return "", fmt.Errorf("`entire enable --global` cannot pin this entire binary (`entire enable` in a single repository works from any install): %w", err)
@@ -179,9 +190,16 @@ type hookBinaryRefusalError struct {
 	// what names the version manager's install, or is "" for a temporary
 	// build.
 	what string
+	// tracked: binary is a file a git repository tracks.
+	tracked bool
 }
 
 func (e *hookBinaryRefusalError) Error() string {
+	if e.tracked {
+		return fmt.Sprintf("To use `entire enable --global`, run it from an entire installed outside any git repository: %s is tracked by one, so a checkout or pull can replace it. "+
+			"Global enable pins the entire binary its hooks run. "+
+			"`entire enable` in a single repository works from any install.", e.binary)
+	}
 	if e.what == "" {
 		return fmt.Sprintf("To use `entire enable --global`, run it from an installed entire, not a temporary build (%s). "+
 			"Global enable pins the entire binary its hooks run, and a temporary build is deleted. "+
@@ -224,6 +242,61 @@ func (p hookBinaryPlaces) refuse(binary string) error {
 		}
 	}
 	return nil
+}
+
+// gitTracksPath reports whether path, or a symlink it passes through on the
+// way to the file it resolves to, is content a git repository tracks. Each
+// hop is checked as written: the file itself and every symlink component of
+// its path, never a real directory, which may hold tracked files of its own
+// (Homebrew's prefix is a git work tree, and its bin directory holds the
+// tracked `brew`). A symlink loop counts as tracked.
+func gitTracksPath(ctx context.Context, path string) bool {
+	p := filepath.Clean(path)
+	for range 40 {
+		if trackedInWorkTree(ctx, p) {
+			return true
+		}
+		info, err := os.Lstat(p)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+		target, err := os.Readlink(p)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(p), target)
+		}
+		p = filepath.Clean(target)
+	}
+	return true
+}
+
+// trackedInWorkTree reports whether a git repository tracks p, or a symlink
+// among the directories on its way. git finds the work tree itself, from the
+// directory each entry is in; outside any work tree the query just fails.
+func trackedInWorkTree(ctx context.Context, p string) bool {
+	if gitTracksEntry(ctx, p) {
+		return true
+	}
+	for dir := filepath.Dir(p); filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+		if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 && gitTracksEntry(ctx, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitTracksEntry reports whether the work tree around entry's directory
+// tracks entry itself (not followed).
+func gitTracksEntry(ctx context.Context, entry string) bool {
+	// The work tree is not the current repository: no inherited GIT_DIR or
+	// GIT_WORK_TREE may redirect the query.
+	cmd := execx.NonInteractive(ctx, "git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", filepath.Base(entry))
+	cmd.Dir = filepath.Dir(entry)
+	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	return cmd.Run() == nil
 }
 
 // isGoBuildPath reports a path inside a `go run` or `go test` work directory
@@ -291,9 +364,11 @@ type hookBinaryReport struct {
 }
 
 // inspectHookBinary checks the binary user-level hooks run, given that some
-// are installed. Read-only, but it runs a pinned binary that is not this one
-// with --version.
-func inspectHookBinary(ctx context.Context) hookBinaryReport {
+// are installed. Read-only. Only with deep (doctor) does it run a pinned
+// binary that is not this one with --version, and ask git whether a
+// repository tracks it: status runs on every prompt of some setups and stays
+// cheap.
+func inspectHookBinary(ctx context.Context, deep bool) hookBinaryReport {
 	binary, err := agent.UserHookBinary()
 	report := hookBinaryReport{binary: binary}
 	switch {
@@ -306,15 +381,15 @@ func inspectHookBinary(ctx context.Context) hookBinaryReport {
 		report.fix = "Run `entire enable --global` again to pin the binary they run."
 		report.summary = "run the first entire on PATH"
 	default:
-		report.problem, report.fix, report.summary = pinnedHookBinaryProblem(ctx, binary, hookBinaryPlacesNow())
+		report.problem, report.fix, report.summary = pinnedHookBinaryProblem(ctx, binary, hookBinaryPlacesNow(), deep)
 	}
 	return report
 }
 
 // pinnedHookBinaryProblem checks a pinned binary: it must still be there,
-// outside a temporary or version-manager directory, and, when it is not this
-// binary, the same version.
-func pinnedHookBinaryProblem(ctx context.Context, binary string, places hookBinaryPlaces) (problem, fix, summary string) {
+// outside a temporary or version-manager directory, and, with deep, untracked
+// by any git repository and, when it is not this binary, the same version.
+func pinnedHookBinaryProblem(ctx context.Context, binary string, places hookBinaryPlaces, deep bool) (problem, fix, summary string) {
 	const rerun = "Run `entire enable --global` from the entire you want agents to use."
 	if info, err := os.Stat(binary); err != nil || info.IsDir() {
 		return fmt.Sprintf("they run %s, which is missing, so agents record nothing outside repositories with their own hooks.", binary),
@@ -328,6 +403,12 @@ func pinnedHookBinaryProblem(ctx context.Context, binary string, places hookBina
 		return fmt.Sprintf("they run %s, %s, which changes path with every version.", binary, refusal.what),
 			fmt.Sprintf("Install Entire with %s and run that binary's `entire enable --global`.", installAdvice()),
 			"binary is " + refusal.what
+	}
+	if !deep {
+		return "", "", ""
+	}
+	if gitTracksPath(ctx, binary) {
+		return fmt.Sprintf("they run %s, which a git repository tracks, so a checkout or pull can replace it.", binary), rerun, "binary tracked by git"
 	}
 	if isRunningBinary(binary) {
 		return "", "", ""

@@ -412,7 +412,7 @@ func writeUserLevelHooksLine(ctx context.Context, b *strings.Builder, agents []s
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
 	b.WriteString(strings.Join(agents, ", "))
-	binary := inspectHookBinary(ctx)
+	binary := inspectHookBinary(ctx, false)
 	if binary.binary != "" {
 		b.WriteString(sty.render(sty.dim, " · run "))
 		b.WriteString(binary.binary)
@@ -1571,7 +1571,7 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
 	if len(agents.userLevel) > 0 {
-		binary := inspectHookBinary(ctx)
+		binary := inspectHookBinary(ctx, false)
 		result.UserHooksBinary = binary.binary
 		result.UserHooksBinaryProblem = binary.problem
 	}

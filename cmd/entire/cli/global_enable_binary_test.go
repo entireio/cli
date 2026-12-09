@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 )
 
@@ -34,7 +35,7 @@ func pinTestHookBinary(t *testing.T) string {
 	t.Helper()
 	binary := writeFakeEntire(t, filepath.Join(t.TempDir(), "Entire Bin"), versioninfo.Version)
 	oldSelect, oldPlaces, oldProbe := selectGlobalHookBinary, hookBinaryPlacesNow, probeHookBinaryVersion
-	selectGlobalHookBinary = func() (string, error) { return binary, nil }
+	selectGlobalHookBinary = func(context.Context) (string, error) { return binary, nil }
 	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{} }
 	probeHookBinaryVersion = func(context.Context, string) (string, error) { return versioninfo.Version, nil }
 	t.Cleanup(func() {
@@ -214,7 +215,7 @@ func TestSelectHookBinary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			l, want := tc.build(t)
-			got, err := selectHookBinary(l.self, l.onPath, l.places)
+			got, err := selectHookBinary(context.Background(), l.self, l.onPath, l.places)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				assert.Contains(t, err.Error(), "`entire enable` in a single repository works from any", "the refusal is global enable's alone")
@@ -230,7 +231,7 @@ func TestSelectHookBinary(t *testing.T) {
 // in a temporary directory.
 func TestGlobalHookBinary_RefusesTheTestBinary(t *testing.T) {
 	t.Parallel()
-	_, err := globalHookBinary()
+	_, err := globalHookBinary(context.Background())
 	require.ErrorContains(t, err, "temporary build")
 }
 
@@ -275,7 +276,7 @@ func TestPinnedHookBinaryProblem(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			problem, fix, summary := pinnedHookBinaryProblem(ctx, tc.binary, places)
+			problem, fix, summary := pinnedHookBinaryProblem(ctx, tc.binary, places, true)
 			if tc.problem == "" {
 				assert.Empty(t, problem)
 				return
@@ -291,14 +292,78 @@ func TestPinnedHookBinaryProblem(t *testing.T) {
 // pin them.
 func TestInspectHookBinary_LegacyHooks(t *testing.T) {
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
-	report := inspectHookBinary(context.Background())
+	report := inspectHookBinary(context.Background(), true)
 	assert.Empty(t, report.binary)
 	assert.Contains(t, report.problem, "first entire on PATH")
 	assert.Contains(t, report.fix, "entire enable --global")
 
 	gone := filepath.Join(t.TempDir(), "gone", entireBinaryName)
 	require.NoError(t, agent.SetUserHookBinary(context.Background(), gone))
-	report = inspectHookBinary(context.Background())
+	report = inspectHookBinary(context.Background(), true)
 	assert.Equal(t, gone, report.binary)
 	assert.Contains(t, report.problem, "missing")
+}
+
+// gitRepoWith makes a git repository holding a committed symlink bin/entire
+// to target, and returns the repository root.
+func gitRepoWith(t *testing.T, target string) string {
+	t.Helper()
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	testutil.InitRepo(t, repo)
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "bin"), 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(repo, "bin", "entire")))
+	testutil.GitAdd(t, repo, "bin/entire")
+	testutil.GitCommit(t, repo, "bin")
+	return repo
+}
+
+// An `entire` a repository's environment puts first on PATH, a committed
+// symlink to the running binary, is passed over: a later pull could retarget
+// it. The same holds when the committed symlink is a directory on the way, and
+// a running binary a repository tracks is refused outright. An untracked file
+// in a work tree (Homebrew's prefix is one, a dev build's bin/ another) is
+// fine.
+func TestSelectHookBinary_PassesOverPathsGitTracks(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "home/.local/bin/entire")
+	self := filepath.Join(root, "home/.local/bin/entire")
+
+	repo := gitRepoWith(t, self)
+	got, err := selectHookBinary(ctx, self, []string{filepath.Join(repo, "bin", "entire"), self}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, self, got, "the committed symlink first on PATH is not pinned")
+
+	dirRepo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	testutil.InitRepo(t, dirRepo)
+	require.NoError(t, os.Symlink(filepath.Dir(self), filepath.Join(dirRepo, "tools")))
+	testutil.GitAdd(t, dirRepo, "tools")
+	testutil.GitCommit(t, dirRepo, "tools")
+	got, err = selectHookBinary(ctx, self, []string{filepath.Join(dirRepo, "tools", "entire")}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, self, got, "a committed directory symlink on the way is not pinned either")
+
+	untracked := filepath.Join(repo, "build", "entire")
+	require.NoError(t, os.MkdirAll(filepath.Dir(untracked), 0o755))
+	require.NoError(t, os.WriteFile(untracked, []byte("#!/bin/sh\n"), 0o755))
+	got, err = selectHookBinary(ctx, untracked, nil, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, untracked, got, "an untracked build in a work tree")
+
+	tracked := filepath.Join(repo, "vendor", "entire")
+	require.NoError(t, os.MkdirAll(filepath.Dir(tracked), 0o755))
+	require.NoError(t, os.WriteFile(tracked, []byte("#!/bin/sh\n"), 0o755))
+	testutil.GitAdd(t, repo, "vendor/entire")
+	testutil.GitCommit(t, repo, "vendor")
+	_, err = selectHookBinary(ctx, tracked, nil, hookBinaryPlaces{})
+	require.ErrorContains(t, err, "is tracked by one, so a checkout or pull can replace it")
+
+	problem, _, summary := pinnedHookBinaryProblem(ctx, filepath.Join(repo, "bin", "entire"), hookBinaryPlaces{}, true)
+	assert.Contains(t, problem, "which a git repository tracks")
+	assert.Equal(t, "binary tracked by git", summary)
 }

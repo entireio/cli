@@ -519,3 +519,68 @@ func TestUserHooks_UnpinnableBinaryIsRefused(t *testing.T) {
 		t.Errorf("settings written for an unpinnable binary (err = %v)", err)
 	}
 }
+
+// A release from before pinning does not recognize pinned hooks, so when it
+// runs with global enable on it adds a bare set beside them. The pinned
+// binary's next install takes that set out again rather than keep both,
+// which would run every event twice.
+func TestUserHooks_PinnedInstallRemovesABareSetBesideIt(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	ctx := context.Background()
+	ag := &ClaudeCodeAgent{}
+	binary := filepath.Join(t.TempDir(), "entire")
+	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	pinned := userEntireCommands(t, userDir)
+
+	// What the older release's merge leaves: its bare hooks added beside the
+	// pinned ones it took for the user's own.
+	path := filepath.Join(userDir, ClaudeSettingsFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	var hooks map[string][]ClaudeHookMatcher
+	if err := json.Unmarshal(settings["hooks"], &hooks); err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := userHookCommands("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks["Stop"] = append(hooks["Stop"], ClaudeHookMatcher{Hooks: []ClaudeHookEntry{{Type: "command", Command: cmds.silent(HookNameStop)}}})
+	hooks["UserPromptSubmit"] = append(hooks["UserPromptSubmit"], ClaudeHookMatcher{Hooks: []ClaudeHookEntry{{Type: "command", Command: cmds.silent(HookNameUserPromptSubmit)}}})
+	raw, err := json.Marshal(hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings["hooks"] = raw
+	out, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksOutdated {
+		t.Errorf("a bare set beside the pinned one: state = %v, want outdated", state)
+	}
+
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := userEntireCommands(t, userDir); strings.Join(got, "\n") != strings.Join(pinned, "\n") {
+		t.Errorf("the bare set was not removed:\n%s", strings.Join(got, "\n"))
+	}
+}

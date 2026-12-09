@@ -50,7 +50,7 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	}
 	// Before the disclosure too: a binary global enable cannot pin means
 	// nothing is being agreed to.
-	binary, err := selectGlobalHookBinary()
+	binary, err := selectGlobalHookBinary(ctx)
 	if err != nil {
 		cmd.SilenceUsage = true
 		return err

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -108,7 +107,7 @@ func TestEnableGlobal_RerunFromAnotherBinaryReplacesTheHooks(t *testing.T) {
 	before := userClaudeCommands(t, claudeDir)
 
 	other := writeFakeEntire(t, filepath.Join(t.TempDir(), "other bin"), "9.9.9")
-	selectGlobalHookBinary = func() (string, error) { return other, nil }
+	selectGlobalHookBinary = func(context.Context) (string, error) { return other, nil }
 	out, err = runRoot(t, "enable", "--global")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Updated Entire's hooks in Claude Code's user-level config")
@@ -196,6 +195,8 @@ func TestStatusAndDoctor_NameTheHookBinary(t *testing.T) {
 	assert.Contains(t, got.UserHooksBinaryProblem, "which is missing")
 	cmd, doctor = newTestCmd(t)
 	checkUserLevelHooks(cmd)
-	assert.True(t, strings.Contains(doctor.String(), "the next command of "+gone) ||
-		!strings.Contains(doctor.String(), "OUT OF DATE"), doctor.String())
+	// The hooks still run the binary enable --global pinned, so they are out of
+	// date against the new pin, and only that binary rewrites them.
+	assert.Contains(t, doctor.String(), "Claude Code user-level hooks: OUT OF DATE (version 2); the next command of "+gone+" rewrites them\n")
+	assert.Contains(t, doctor.String(), "User-level hooks: they run "+gone+", which is missing")
 }
