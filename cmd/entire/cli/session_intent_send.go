@@ -52,17 +52,14 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 	if !settings.IsSessionIntentEnabled(ctx) {
 		return
 	}
-	// The intent leaves the machine, so every configured redaction rule must
-	// be in effect before it is stored.
-	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
-		logging.Warn(logCtx, "session intent skipped: redaction is not configured", slog.String("error", err.Error()))
+	// Secrets never reach session state, so every configured rule must be in
+	// effect before the intent is stored. The privacy filter shells out and
+	// can take seconds inside a hook the agent waits on, so the sender runs it.
+	if err := ensureSessionIntentRedaction(ctx); err != nil {
+		logging.Warn(logCtx, "session intent skipped", slog.String("error", err.Error()))
 		return
 	}
-	if err := strategy.RedactionRulesUnloaded(); err != nil {
-		logging.Warn(logCtx, "session intent skipped: redaction rules did not load", slog.String("error", err.Error()))
-		return
-	}
-	text := trimSessionIntent(redact.StringWithPrivacyFilter(ctx, intent))
+	text := trimSessionIntent(redact.String(intent))
 	if text == "" {
 		return
 	}
@@ -102,6 +99,16 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Warn(logCtx, "session intent not recorded", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
+}
+
+func ensureSessionIntentRedaction(ctx context.Context) error {
+	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
+		return fmt.Errorf("redaction is not configured: %w", err)
+	}
+	if err := strategy.RedactionRulesUnloaded(); err != nil {
+		return fmt.Errorf("redaction rules did not load: %w", err)
+	}
+	return nil
 }
 
 // maybeSendSessionIntent starts a sender from a turn hook when a send is due:
@@ -241,7 +248,15 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	si := *st.SessionIntent
 	var body sessionIntentSet
 	if si.Pending() {
-		body.Intent, body.IntentAt, body.Branch = si.Text, &si.SetAt, st.Branch
+		// The hook stored the intent with the in-process rules applied; the
+		// privacy filter runs here, off the agent's path, before it is sent.
+		if err := ensureSessionIntentRedaction(ctx); err != nil {
+			blockSessionIntent(ctx, sessionID, now)
+			logging.Warn(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return nil
+		}
+		body.Intent = trimSessionIntent(redact.StringWithPrivacyFilter(ctx, si.Text))
+		body.IntentAt, body.Branch = &si.SetAt, st.Branch
 	}
 	if si.EndedDue() {
 		body.EndedAt = si.EndedAt
@@ -273,7 +288,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	case status >= 200 && status < 300:
 		logging.Debug(ctx, "session intent send accepted", slog.String("session_id", sessionID),
 			slog.Bool("intent", body.Intent != ""), slog.Bool("ended", body.EndedAt != nil))
-		return recordSessionIntentSent(ctx, sessionID, body, now)
+		return recordSessionIntentSent(ctx, sessionID, si.Text, body, now)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound:
 		blockSessionIntent(ctx, sessionID, now)
 		logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.Int("status", status))
@@ -281,7 +296,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	case sessionIntentRefused(status):
 		// entire-api refuses the same body the same way every time, so it is
 		// settled rather than resent at every turn end.
-		if err := recordSessionIntentSent(ctx, sessionID, body, now); err != nil {
+		if err := recordSessionIntentSent(ctx, sessionID, si.Text, body, now); err != nil {
 			return err
 		}
 		return fmt.Errorf("session intent send refused: status %d", status)
@@ -358,16 +373,17 @@ func trimSessionIntent(s string) string {
 	return string([]rune(s)[:sessionIntentMaxRunes])
 }
 
-// recordSessionIntentSent marks what entire-api has settled. A newer intent,
-// or a new end, set while the send was in flight stays pending.
-func recordSessionIntentSent(ctx context.Context, sessionID string, sent sessionIntentSet, now time.Time) error {
+// recordSessionIntentSent marks what entire-api has settled. stored is the
+// intent as stored, which sent carries after the privacy filter. A newer
+// intent, or a new end, set while the send was in flight stays pending.
+func recordSessionIntentSent(ctx context.Context, sessionID, stored string, sent sessionIntentSet, now time.Time) error {
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
 		if si == nil {
 			return strategy.ErrMutationSkip
 		}
-		if sent.Intent != "" && si.Text == sent.Intent {
-			si.SentText = sent.Intent
+		if sent.Intent != "" && si.Text == stored {
+			si.SentText = stored
 		}
 		if sent.EndedAt != nil && si.EndedAt != nil && si.EndedAt.Equal(*sent.EndedAt) {
 			si.EndedSent = true

@@ -297,6 +297,32 @@ func TestSessionIntent_ClaudeEchoRecordsRedactedIntent(t *testing.T) {
 	require.Equal(t, "rotate the deploy key and the CI secret", sessionIntentState(t, env, sessionID).Text)
 }
 
+// The privacy filter shells out and can take seconds, and Codex waits for its
+// tool hook, so the hook redacts with the in-process rules only and the
+// detached sender runs the privacy filter before anything leaves the machine.
+func TestSessionIntent_PrivacyFilterRunsInSenderNotHook(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	marker := filepath.Join(t.TempDir(), "opf-ran")
+	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"),
+		[]byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+	sessionID := startClaudeSession(t, env)
+
+	const token = "ghp_1234567890abcdefghijklmnopqrstuvwxABCD"
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("rotate the deploy key "+token))
+	require.NoFileExists(t, marker, "the hook must not run the privacy filter")
+	require.NotContains(t, sessionIntentState(t, env, sessionID).Text, token)
+
+	_, _ = env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth") //nolint:errcheck // only which process ran the filter matters
+	require.FileExists(t, marker, "the sender must run the privacy filter before sending")
+	for _, post := range server.recordedPosts() {
+		require.NotContains(t, post.Body["intent"], token)
+	}
+}
+
 // Nothing is recorded when the setting is off, in a review session, for a
 // subagent's echo, for a chained echo, or when redaction cannot be set up.
 func TestSessionIntent_HookRecordsNothing(t *testing.T) {
