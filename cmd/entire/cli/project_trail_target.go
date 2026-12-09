@@ -111,7 +111,12 @@ func checkTrailProjectPinForRepo(ctx context.Context, repoID string) error {
 	if err != nil {
 		return fmt.Errorf("project control plane: %w", err)
 	}
-	repo, err := core.GetRepo(ctx, coreapi.GetRepoParams{RepoId: repoID})
+	// The coreapi client bounds only connection setup, so a Core that accepts
+	// and stalls would hang the command before its spinner starts; bound it
+	// like the other routing lookups.
+	lookupCtx, cancel := context.WithTimeout(ctx, requiredCellResolveTimeout)
+	defer cancel()
+	repo, err := core.GetRepo(lookupCtx, coreapi.GetRepoParams{RepoId: repoID})
 	if err != nil {
 		return fmt.Errorf("resolve repository ownership: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -623,6 +624,31 @@ func TestCheckTrailProjectPinForRepo(t *testing.T) {
 
 	withFakeCellCore(t, &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: projectTrailTestProject}})
 	require.EqualError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"), "--project "+pinned+" no longer resolves to that project; nothing was done")
+
+	// The ownership lookup is bounded: the command's context has no
+	// deadline, and the coreapi client bounds only connection setup.
+	deadlined := &deadlineRecordingCellCore{fakeCellCore: &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: pinned}}}
+	prevCore := newCellCoreClient
+	newCellCoreClient = func() (cellCoreClient, error) { return deadlined, nil }
+	t.Cleanup(func() { newCellCoreClient = prevCore })
+	require.NoError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"))
+	require.True(t, deadlined.hadDeadline, "GetRepo must run under a deadline")
+	require.LessOrEqual(t, deadlined.remaining, requiredCellResolveTimeout)
+}
+
+// deadlineRecordingCellCore records whether GetRepo ran under a deadline.
+type deadlineRecordingCellCore struct {
+	*fakeCellCore
+
+	hadDeadline bool
+	remaining   time.Duration
+}
+
+func (c *deadlineRecordingCellCore) GetRepo(ctx context.Context, params coreapi.GetRepoParams) (*coreapi.RepoHeaders, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		c.hadDeadline, c.remaining = true, time.Until(deadline)
+	}
+	return c.fakeCellCore.GetRepo(ctx, params)
 }
 
 // A project ID pins the project: if its reference resolves to a different
