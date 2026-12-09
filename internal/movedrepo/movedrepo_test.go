@@ -31,6 +31,13 @@ func TestParse(t *testing.T) {
 			want:   Answer{Path: "et/acme/repo", Host: "aws-us-east-2.entire.io"},
 			ok:     true,
 		},
+		{
+			name:   "IPv6 cluster host",
+			detail: "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://[::1]:8080/et/acme/repo",
+			want:   Answer{Path: "et/acme/repo", Host: "[::1]:8080"},
+			ok:     true,
+		},
+		{name: "unbracketed IPv6 host", detail: "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://::1/et/acme/repo"},
 		{name: "plain not found", detail: "repo not found"},
 		{name: "remote names another repo", detail: "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/other"},
 		{name: "control character in the path", detail: "gh/owner/repo moved to et/acme/re\x1bpo. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/re\x1bpo"},
@@ -53,4 +60,11 @@ func TestAnswerText(t *testing.T) {
 	a := Answer{Path: "et/acme/repo", Host: "aws-us-east-2.entire.io"}
 	require.Equal(t, "entire://aws-us-east-2.entire.io/et/acme/repo", a.RemoteURL())
 	require.Equal(t, "gh/owner/repo was detached: it is now et/acme/repo, an Entire repo that no longer mirrors GitHub.", Summary("gh/owner/repo", a))
+}
+
+func TestShellWord(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "entire://aws-us-east-2.entire.io/et/acme/repo", ShellWord("entire://aws-us-east-2.entire.io/et/acme/repo"))
+	require.Equal(t, "'entire://[::1]:8080/et/acme/repo'", ShellWord("entire://[::1]:8080/et/acme/repo"))
+	require.Equal(t, `'it'\''s'`, ShellWord("it's"))
 }

@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/auth"
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/remotehelper/transport"
 )
@@ -73,9 +75,17 @@ func TestMovedAddressMessage_NamesTheNativeRepo(t *testing.T) {
 	var query url.Values
 	srv := serveCore(t, http.StatusNotFound, movedDetail, &query)
 
-	msg, ok := movedAddressMessage(t.Context(), clusterNotFound(), mustURL(t, "entire://aws-eu-central-1.entire.io/gh/EntireHQ/entire-web.git"), "origin", coreLookup(srv))
+	const raw = "entire://aws-eu-central-1.entire.io/gh/EntireHQ/entire-web.git"
+	var loaded string
+	state := func(_ context.Context, name string) repoState {
+		loaded = name
+		return repoState{fetchURLs: []string{raw}, born: true}
+	}
+
+	msg, ok := movedAddressMessage(t.Context(), clusterNotFound(), mustURL(t, raw), raw, "origin", coreLookup(srv), state)
 	require.True(t, ok)
 	require.Equal(t, movedSummary+"\nTo point origin at it:\n  git remote set-url origin entire://aws-us-east-2.entire.io/et/entirehq/entire-web", msg)
+	require.Equal(t, "origin", loaded)
 	require.Equal(t, url.Values{"provider": {"github"}, "owner": {"entirehq"}, "repo": {"entire-web"}}, query)
 }
 
@@ -86,7 +96,12 @@ func TestMovedAddressMessage_NoRemoteName(t *testing.T) {
 	srv := serveCore(t, http.StatusNotFound, movedDetail, nil)
 	const raw = "entire://aws-eu-central-1.entire.io/gh/entirehq/entire-web"
 
-	msg, ok := movedAddressMessage(t.Context(), clusterNotFound(), mustURL(t, raw), raw, coreLookup(srv))
+	state := func(context.Context, string) repoState {
+		t.Error("a URL is not a remote name to read config for")
+		return repoState{}
+	}
+
+	msg, ok := movedAddressMessage(t.Context(), clusterNotFound(), mustURL(t, raw), raw, raw, coreLookup(srv), state)
 	require.True(t, ok)
 	require.Equal(t, movedSummary+"\nIt is served at entire://aws-us-east-2.entire.io/et/entirehq/entire-web", msg)
 }
@@ -125,9 +140,77 @@ func TestMovedAddressMessage_KeepsTheUsualMessage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			msg, ok := movedAddressMessage(t.Context(), tc.err, mustURL(t, tc.remote), "origin", tc.lookup(t))
+			state := func(context.Context, string) repoState { return repoState{fetchURLs: []string{tc.remote}, born: true} }
+			msg, ok := movedAddressMessage(t.Context(), tc.err, mustURL(t, tc.remote), tc.remote, "origin", tc.lookup(t), state)
 			require.False(t, ok)
 			require.Empty(t, msg)
 		})
 	}
+}
+
+// The hint names the URL slot the failing URL fills: a remote may push
+// somewhere else than it fetches from, and the helper runs for both.
+func TestUpdateHint(t *testing.T) {
+	t.Parallel()
+	const (
+		oldURL = "entire://aws-eu-central-1.entire.io/gh/entirehq/entire-web"
+		other  = "git@github.com:entirehq/entire-web.git"
+		newURL = "entire://aws-us-east-2.entire.io/et/entirehq/entire-web"
+	)
+	for _, tc := range []struct {
+		name string
+		st   repoState
+		want string
+	}{
+		{name: "fetch URL", st: repoState{fetchURLs: []string{oldURL}, born: true}, want: "To point origin at it:\n  git remote set-url origin " + newURL},
+		{name: "push URL only", st: repoState{fetchURLs: []string{other}, pushURLs: []string{oldURL}, born: true}, want: "To point origin at it:\n  git remote set-url --push origin " + newURL},
+		{name: "both", st: repoState{fetchURLs: []string{oldURL}, pushURLs: []string{oldURL}, born: true}, want: "To point origin at it:\n  git remote set-url origin " + newURL + "\n  git remote set-url --push origin " + newURL},
+		// git clone: the repository is deleted when the fetch fails.
+		{name: "no commit yet", st: repoState{fetchURLs: []string{oldURL}}, want: "It is served at " + newURL},
+		// A URL the remote does not hold (insteadOf, a URL on the command line).
+		{name: "URL in no slot", st: repoState{fetchURLs: []string{other}, born: true}, want: "It is served at " + newURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, updateHint("origin", oldURL, newURL, tc.st))
+		})
+	}
+	require.Equal(t, "To point origin at it:\n  git remote set-url origin 'entire://[::1]:8080/et/entirehq/entire-web'",
+		updateHint("origin", oldURL, "entire://[::1]:8080/et/entirehq/entire-web", repoState{fetchURLs: []string{oldURL}, born: true}),
+		"an IPv6 host is quoted: its brackets are a glob in POSIX shells")
+}
+
+// loadRepoState reads the remote's slots and whether HEAD exists from git.
+func TestLoadRepoState(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitenv.Run(t, dir, "init", "-q")
+	gitenv.Run(t, dir, "remote", "add", "origin", "entire://a.example/gh/o/r")
+	gitenv.Run(t, dir, "remote", "set-url", "--push", "origin", "entire://b.example/gh/o/r")
+
+	load := loadRepoState(dir)
+	require.Equal(t, repoState{fetchURLs: []string{"entire://a.example/gh/o/r"}, pushURLs: []string{"entire://b.example/gh/o/r"}}, load(t.Context(), "origin"))
+
+	gitenv.Run(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first")
+	require.True(t, load(t.Context(), "origin").born)
+	require.Equal(t, repoState{born: true}, load(t.Context(), "missing"))
+}
+
+// The lookup goes to the core that authenticated the session: an
+// ENTIRE_TOKEN's audience, and none for a service account secret, whose
+// exchanged token is for the data plane.
+//
+// Not parallel: sets ENTIRE_TOKEN.
+func TestSessionCoreURL(t *testing.T) {
+	t.Run("ENTIRE_TOKEN", func(t *testing.T) {
+		t.Setenv(auth.EnvTokenVar, " "+makeTestJWT(t, "https://core.us.entire.io")+"\n")
+		got, err := sessionCoreURL(t.Context(), "cluster.example.com", nil)
+		require.NoError(t, err)
+		require.Equal(t, "https://core.us.entire.io", got)
+	})
+	t.Run("service account secret", func(t *testing.T) {
+		t.Setenv(auth.EnvTokenVar, auth.ServiceAccountSecretPrefix+"secret")
+		_, err := sessionCoreURL(t.Context(), "cluster.example.com", nil)
+		require.Error(t, err)
+	})
 }

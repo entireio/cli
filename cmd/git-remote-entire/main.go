@@ -153,7 +153,7 @@ func run(args []string) int {
 	if err := githelper.Run(ctx, proxy, protocolVersion, os.Stdin, os.Stdout); err != nil {
 		debuglog.Printf("helper session failed: %v", err)
 		_, usesEnvToken := os.LookupEnv(auth.EnvTokenVar)
-		msg, moved := movedAddressMessage(ctx, err, parsedURL, args[1], corePlacementsLookup(parsedURL.Host, httpClient, creds))
+		msg, moved := movedAddressMessage(ctx, err, parsedURL, rawURL, args[1], corePlacementsLookup(parsedURL.Host, httpClient, creds), loadRepoState(""))
 		if !moved {
 			msg = userMessage(err, parsedURL, usesEnvToken)
 		}

@@ -13,6 +13,7 @@ package movedrepo
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 )
@@ -32,11 +33,16 @@ var answerRes = []*regexp.Regexp{
 }
 
 // safePathRe and safeHostRe bound what Parse returns to characters that are
-// safe to print and to paste into a shell. They are not the server's naming
-// grammar: the CLI checks that on top, and git-remote-entire only prints.
+// safe to print. They are not the server's naming grammar: the CLI checks
+// that on top, and git-remote-entire only prints. A host is a DNS name or
+// IPv4 address, or a bracketed IPv6 literal, which the CLI's cluster host
+// check also admits; its brackets are why commands quote the URL (ShellWord).
 var (
 	safePathRe = regexp.MustCompile(`^` + gitremote.ForgeNative + `/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
-	safeHostRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
+	safeHostRe = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$`)
+	// shellSafeRe is what a POSIX shell, PowerShell and cmd.exe all read as
+	// one literal word.
+	shellSafeRe = regexp.MustCompile(`^[A-Za-z0-9._/:@%+=,-]+$`)
 )
 
 // Answer is the native repo a moved answer names.
@@ -68,6 +74,16 @@ func Parse(detail string) (Answer, bool) {
 // RemoteURL is the entire:// URL the moved repo is served at.
 func (a Answer) RemoteURL() string {
 	return scheme + a.Host + "/" + a.Path
+}
+
+// ShellWord renders s for a command the user is told to paste: as is when
+// every shell reads it as one word, single-quoted otherwise (an IPv6 host's
+// brackets are a glob in POSIX shells).
+func ShellWord(s string) string {
+	if shellSafeRe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Summary is the sentence every surface opens with, so `repo remote add` and a

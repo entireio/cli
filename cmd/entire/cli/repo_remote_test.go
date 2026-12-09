@@ -754,6 +754,12 @@ func TestDetachedRemoteError(t *testing.T) {
 		remote:    "entire://aws-us-east-2.entire.io/et/acme/repo",
 		cloneArg:  "/et/acme/repo",
 	}
+	ipv6 := &detachedAddressError{
+		from:      "gh/owner/repo",
+		nativeRef: "/et/acme/repo",
+		remote:    "entire://[::1]:8080/et/acme/repo",
+		cloneArg:  "/et/acme/repo",
+	}
 	for _, tc := range []struct {
 		name     string
 		detached *detachedAddressError
@@ -764,6 +770,7 @@ func TestDetachedRemoteError(t *testing.T) {
 		{name: "taken name", detached: detached, exists: true, want: "entire repo remote add origin /et/acme/repo --override"},
 		{name: "another core, new remote", detached: detached.answeredByOtherCore(), want: "git remote add origin entire://aws-us-east-2.entire.io/et/acme/repo"},
 		{name: "another core, taken name", detached: detached.answeredByOtherCore(), exists: true, want: "git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo"},
+		{name: "another core on an IPv6 host", detached: ipv6.answeredByOtherCore(), exists: true, want: "git remote set-url origin 'entire://[::1]:8080/et/acme/repo'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

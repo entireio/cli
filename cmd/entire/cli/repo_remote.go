@@ -614,9 +614,9 @@ func (e *detachedRemoteError) Error() string {
 	var command string
 	switch {
 	case d.otherCore && e.exists:
-		command = "git remote set-url " + e.remote + " " + d.remote
+		command = "git remote set-url " + e.remote + " " + movedrepo.ShellWord(d.remote)
 	case d.otherCore:
-		command = "git remote add " + e.remote + " " + d.remote
+		command = "git remote add " + e.remote + " " + movedrepo.ShellWord(d.remote)
 	case e.exists:
 		command = "entire repo remote add " + e.remote + " " + d.nativeRef + " --override"
 	default:

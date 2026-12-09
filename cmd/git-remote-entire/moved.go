@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,20 @@ var remoteNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // coreapi, tests serve the answer directly.
 type placementsLookup func(ctx context.Context, owner, repo string) error
 
+// repoState is what the hint needs to know about the repository git is
+// working in: where the named remote fetches and pushes, and whether the
+// repository has a commit yet.
+type repoState struct {
+	fetchURLs, pushURLs []string
+	// born is false before the first commit. That is every `git clone`,
+	// whose failure deletes the repository the hint would name; a set-url
+	// pasted afterwards would retarget whatever repository the user is in.
+	born bool
+}
+
+// repoStateLoader reads repoState for a remote. A seam, like placementsLookup.
+type repoStateLoader func(ctx context.Context, remoteName string) repoState
+
 // movedAddressMessage renders a failed session on a gh/ address a detach
 // released. The cluster only knows the repo is gone, so its 404 cannot say
 // where the repo went; core can, and does in its answer to the placement
@@ -45,7 +61,7 @@ type placementsLookup func(ctx context.Context, owner, repo string) error
 // ok is false for anything but a cluster 404 on a gh/ URL that core answers
 // as moved, and the caller keeps its usual message. Core names the moved repo
 // only to a caller who can pull it.
-func movedAddressMessage(ctx context.Context, err error, remote *url.URL, remoteName string, lookup placementsLookup) (string, bool) {
+func movedAddressMessage(ctx context.Context, err error, remote *url.URL, rawURL, remoteName string, lookup placementsLookup, loadState repoStateLoader) (string, bool) {
 	var status *transport.HTTPStatusError
 	if !errors.As(err, &status) || status.StatusCode != http.StatusNotFound ||
 		errors.Is(err, httpclient.ErrRequestPolicy) || errors.Is(err, context.Canceled) {
@@ -72,10 +88,61 @@ func movedAddressMessage(ctx context.Context, err error, remote *url.URL, remote
 	}
 
 	msg := movedrepo.Summary(gitremote.ForgeGitHub+"/"+owner+"/"+repo, answer)
+	var st repoState
 	if remoteNameRe.MatchString(remoteName) {
-		return fmt.Sprintf("%s\nTo point %s at it:\n  git remote set-url %s %s", msg, remoteName, remoteName, answer.RemoteURL()), true
+		st = loadState(ctx, remoteName)
 	}
-	return fmt.Sprintf("%s\nIt is served at %s", msg, answer.RemoteURL()), true
+	return msg + "\n" + updateHint(remoteName, rawURL, answer.RemoteURL(), st), true
+}
+
+// updateHint is the command that moves remoteName off rawURL, for the URL
+// slot it actually fills: the fetch URL, a pushurl, or both. The helper runs
+// for fetch and push alike, and a remote may push somewhere else than it
+// fetches from, so a plain set-url could replace a working fetch URL and
+// leave the failing push URL in place. With no slot to name (a clone, a URL
+// typed on the command line, a rewritten URL) the new URL alone is given.
+func updateHint(remoteName, rawURL, newURL string, st repoState) string {
+	word := movedrepo.ShellWord(newURL)
+	var commands []string
+	if st.born && slices.Contains(st.fetchURLs, rawURL) {
+		commands = append(commands, "git remote set-url "+remoteName+" "+word)
+	}
+	if st.born && slices.Contains(st.pushURLs, rawURL) {
+		commands = append(commands, "git remote set-url --push "+remoteName+" "+word)
+	}
+	if len(commands) == 0 {
+		return "It is served at " + newURL
+	}
+	return "To point " + remoteName + " at it:\n  " + strings.Join(commands, "\n  ")
+}
+
+// loadRepoState reads repoState with git in dir ("" for the working
+// directory). git runs the helper inside the repository with GIT_DIR set, so
+// the inherited environment selects the repository git is working on. Every
+// read failure leaves its field empty, which only drops a command from the
+// hint.
+func loadRepoState(dir string) repoStateLoader {
+	return func(ctx context.Context, remoteName string) repoState {
+		run := func(args ...string) (string, error) {
+			cmd := exec.CommandContext(ctx, "git", args...)
+			cmd.Dir = dir
+			out, err := cmd.Output()
+			return string(out), err
+		}
+		values := func(key string) []string {
+			out, err := run("config", "--get-all", key)
+			if err != nil {
+				return nil
+			}
+			return strings.Fields(out)
+		}
+		_, headErr := run("rev-parse", "--quiet", "--verify", "HEAD")
+		return repoState{
+			fetchURLs: values("remote." + remoteName + ".url"),
+			pushURLs:  values("remote." + remoteName + ".pushurl"),
+			born:      headErr == nil,
+		}
+	}
 }
 
 // corePlacementsLookup is the production placementsLookup: the placement

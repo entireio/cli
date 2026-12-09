@@ -1460,6 +1460,11 @@ func TestRepoClone_DetachedAnswerParsing(t *testing.T) {
 			detail: "gh/owner/repo moved to et/acme/repo.git. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo.git",
 			want:   detachedMessage("acme/repo", "/et/acme/repo"),
 		},
+		{
+			name:   "IPv6 cluster host",
+			detail: "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://[::1]:8080/et/acme/repo",
+			want:   `gh/owner/repo was detached and moved to et/acme/repo. Clone using "entire repo clone /et/acme/repo" or update your remote using "git remote set-url origin entire://[::1]:8080/et/acme/repo"`,
+		},
 		{name: "plain not found", detail: "repo not found"},
 		{name: "trailing text", detail: testDetachedDetail + " (since 2026-10-01)"},
 		{name: "control characters in the path", detail: `gh/owner/repo was detached and moved to et/acme/re` + "\x1b" + `po. Clone using "entire repo clone /et/acme/re` + "\x1b" + `po" or update your remote using "git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/re` + "\x1b" + `po"`},
