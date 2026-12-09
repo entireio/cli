@@ -821,7 +821,7 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 			return fmt.Errorf("open checkpoint store: %w", openErr)
 		}
 		lookup.store = reopened.Persistent
-		content, err = checkpoint.ReadLatestSessionContent(ctx, lookup.store, fullCheckpointID, summary)
+		content, err = checkpoint.ReadLatestSessionContent(ctx, transcriptOptionalReader{lookup.store}, fullCheckpointID, summary)
 		if err != nil {
 			stopLoad(false)
 			return fmt.Errorf("failed to reload checkpoint %s: %w", fullCheckpointID, err)
@@ -881,31 +881,31 @@ func loadCheckpointForExplain(ctx context.Context, lookup *explainCheckpointLook
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read checkpoint %s: %w", cpID, err)
 	}
-	content, contentErr := checkpoint.ReadLatestSessionContent(ctx, store, cpID, summary)
-	if errors.Is(contentErr, checkpoint.ErrNoTranscript) {
-		// A cross-repository marker has no transcript: the session's log is
-		// in its home repository.
-		if marker := crossRepoMarkerContent(ctx, store, cpID, summary); marker != nil {
-			return summary, marker, nil
-		}
-	}
+	content, contentErr := checkpoint.ReadLatestSessionContent(ctx, transcriptOptionalReader{store}, cpID, summary)
 	if contentErr != nil {
 		return nil, nil, fmt.Errorf("failed to read checkpoint content for %s: %w", cpID, contentErr)
 	}
 	return summary, content, nil
 }
 
-// crossRepoMarkerContent returns the latest session's metadata as content
-// when it is a cross-repository marker, else nil.
-func crossRepoMarkerContent(ctx context.Context, store checkpoint.SessionReader, cpID id.CheckpointID, summary *checkpoint.CheckpointSummary) *checkpoint.SessionContent {
-	if summary == nil || len(summary.Sessions) == 0 {
-		return nil
+// transcriptOptionalReader reads a session for explain even when its
+// checkpoint holds no transcript. Such a checkpoint is written on purpose when
+// the transcript could not be read at commit (a files/prompt-only checkpoint),
+// and still records the session's metadata and prompts, which explain shows.
+type transcriptOptionalReader struct {
+	checkpoint.SessionReader
+}
+
+func (r transcriptOptionalReader) ReadSessionContent(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*checkpoint.SessionContent, error) {
+	content, err := r.SessionReader.ReadSessionContent(ctx, checkpointID, sessionIndex)
+	if !errors.Is(err, checkpoint.ErrNoTranscript) {
+		return content, err //nolint:wrapcheck // callers wrap with checkpoint context
 	}
-	meta, err := store.ReadSessionMetadata(ctx, cpID, len(summary.Sessions)-1)
-	if err != nil || meta == nil || meta.CrossRepo == nil {
-		return nil
+	meta, prompts, metaErr := r.ReadSessionMetadataAndPrompts(ctx, checkpointID, sessionIndex)
+	if metaErr != nil || meta == nil {
+		return nil, err //nolint:wrapcheck // the reader's ErrNoTranscript, as without this fallback
 	}
-	return &checkpoint.SessionContent{Metadata: *meta}
+	return &checkpoint.SessionContent{Metadata: *meta, Prompts: prompts}, nil
 }
 
 // prefetchCheckpointBlobs navigates to the checkpoint's local subtree(s),

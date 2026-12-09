@@ -351,7 +351,7 @@ func loadCrossRepoHome(ctx context.Context, sessionID, homeWorktree string) (*Se
 	if err != nil {
 		return nil, fmt.Errorf("resolve the home repository: %w", err)
 	}
-	if sameDir(here, home) {
+	if paths.SameDir(here, home) {
 		return nil, errNotCrossRepo
 	}
 	store, err := session.NewStateStoreForCommonDir(home)
