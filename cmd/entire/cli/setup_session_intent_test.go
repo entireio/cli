@@ -126,13 +126,30 @@ func TestConfigureCmd_SessionIntentOptOutSurvivesOtherUpdates(t *testing.T) {
 	}
 }
 
-// Without --local the flag goes where configure writes by default, the project
-// file, which is how a team turns it off for everyone.
-func TestConfigureCmd_SessionIntentOffProject(t *testing.T) {
+// The opt-out is a personal choice, so without --local or --project it goes to
+// the local file even when the project file exists. Writing the committed file
+// by accident would turn intent off for the whole team and, once committed,
+// stop older releases from loading the team's settings.
+func TestConfigureCmd_SessionIntentDefaultsToLocal(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)
 
 	runConfigure(t, "--session-intent=false")
+
+	if got := rawDisable(t, settings.LoadLocalRaw); got != "true" {
+		t.Errorf("local disable_session_intent = %q, want true", got)
+	}
+	if got := rawDisable(t, settings.LoadProjectRaw); got != "" {
+		t.Errorf("project disable_session_intent = %q, want no project write", got)
+	}
+}
+
+// --project is how a team turns it off for everyone.
+func TestConfigureCmd_SessionIntentOffProject(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	runConfigure(t, "--project", "--session-intent=false")
 
 	if got := rawDisable(t, settings.LoadProjectRaw); got != "true" {
 		t.Errorf("project disable_session_intent = %q, want true", got)
@@ -190,5 +207,21 @@ func TestConfigureCmd_SessionIntentRefusesTrackedLocalFile(t *testing.T) {
 	}
 	if !settings.IsSessionIntentEnabled(context.Background()) {
 		t.Error("session intent off, want the default on")
+	}
+}
+
+// Turning intent on also clears a retired "session_intent": false, which
+// would otherwise keep it off.
+func TestConfigureCmd_SessionIntentOnClearsRetiredOptOut(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	if err := os.WriteFile(EntireSettingsLocalFile, []byte(`{"session_intent": false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runConfigure(t, "--local", "--session-intent")
+
+	if !settings.IsSessionIntentEnabled(context.Background()) {
+		t.Error("session intent still off after turning it on")
 	}
 }

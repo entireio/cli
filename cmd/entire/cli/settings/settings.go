@@ -257,9 +257,10 @@ type EntireSettings struct {
 	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
 
 	// Deprecated: the opt-in key from before session intent was on by
-	// default. Not read anywhere. Kept so the strict loader
-	// (DisallowUnknownFields) still accepts a "session_intent" key left in a
-	// settings file. Saved files only ever held true, the default now.
+	// default. Kept so the strict loader (DisallowUnknownFields) still accepts
+	// a "session_intent" key left in a settings file. Its true is the default
+	// now; its false was someone opting out, so a file that has it and no
+	// disable_session_intent is read as disabled (retiredSessionIntentOptOut).
 	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
@@ -1248,6 +1249,12 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	if err := dec.Decode(settings); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
+	if len(settings.SessionIntent) > 0 {
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(data, &raw) == nil && retiredSessionIntentOptOut(raw) {
+			settings.DisableSessionIntent = true
+		}
+	}
 
 	// Validate commit_linking if set
 	if settings.CommitLinking != "" && settings.CommitLinking != CommitLinkingAlways && settings.CommitLinking != CommitLinkingPrompt {
@@ -1597,6 +1604,9 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	}
 	if err := mergeRawBool(raw, "disable_session_intent", &settings.DisableSessionIntent); err != nil {
 		return err
+	}
+	if retiredSessionIntentOptOut(raw) {
+		settings.DisableSessionIntent = true
 	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
 		return err
@@ -2544,6 +2554,17 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 		return !boolVal // disabled = !push_sessions
 	}
 	return false
+}
+
+// retiredSessionIntentOptOut reports whether one settings file opts out through
+// the retired "session_intent": false. A disable_session_intent in the same
+// file decides instead.
+func retiredSessionIntentOptOut(raw map[string]json.RawMessage) bool {
+	if _, ok := raw["disable_session_intent"]; ok {
+		return false
+	}
+	v, ok := raw["session_intent"]
+	return ok && string(bytes.TrimSpace(v)) == "false"
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish

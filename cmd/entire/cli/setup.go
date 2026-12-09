@@ -360,11 +360,14 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 
 // updateSessionIntentSetting writes disable_session_intent: true to turn
 // session intent off, and removes the key to turn it on, so no false is ever
-// stored for a later save to drop. It touches that one key: a typed save would
-// also write "enabled", which turns Entire on in a disabled repository and
-// claims a globally enabled one for this person.
+// stored for a later save to drop. It touches only that key and the retired
+// session_intent: a typed save would also write "enabled", which turns Entire
+// on in a disabled repository and claims a globally enabled one for this
+// person. It writes the local file unless --project asks for the team's: the
+// opt-out is a personal choice, and the committed file also reaches teammates
+// on releases that refuse the key.
 func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
-	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+	targetFile, configDisplay := settingsTargetFile(ctx, !opts.UseProjectSettings, opts.UseProjectSettings)
 	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
 	if targetFile == settings.EntireSettingsLocalFile {
 		// A rejected local layer is ignored on load, so the write would change
@@ -380,6 +383,7 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
+	delete(raw, "session_intent")
 	if enabled {
 		delete(raw, "disable_session_intent")
 	} else {
@@ -1019,7 +1023,7 @@ Examples:
 	cmd.Flags().IntVar(&values.summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
-	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). With --local, --session-intent=false turns it off for you only")
+	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). --session-intent=false turns it off for you only; add --project to turn it off for everyone")
 
 	return cmd
 }
