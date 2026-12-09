@@ -1016,8 +1016,10 @@ func spawnedRecently(t *testing.T, env *TestEnv, sessionID string) bool {
 	return si != nil && si.SpawnedAt != nil && time.Since(*si.SpawnedAt) < time.Minute
 }
 
-// The list reads every page and names each session's owner: the username, or
-// the display name when Core has no username.
+// The list reads every page and names each session's owner like the web
+// console: the display name, then the Entire username or else the GitHub
+// login. It never shows a Google ID or an SSO email. Each row says when the
+// session was last heard from and when it stated its intent.
 func TestSessionIntents_List(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
@@ -1029,30 +1031,46 @@ func TestSessionIntents_List(t *testing.T) {
 				"agent": "claude-code", "session_id": "6f1d0c2e-1111-2222-3333-444455556666",
 				"intent": "ship the intent sender", "intent_at": now.Add(-5 * time.Minute).Format(time.RFC3339),
 				"branch": "feat/intents", "last_seen_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
-				"owner": map[string]any{"kind": "account", "account_id": "acc_1", "username": "octodev", "display_name": "Octo Dev", "avatar_url": nil, "handles": []any{}},
+				"owner": map[string]any{"kind": "account", "account_id": "acc_1", "username": "octodev", "display_name": "Octo Dev", "avatar_url": nil, "handles": []any{
+					map[string]any{"provider": "github", "handle": "octo-dev", "is_primary": true},
+				}},
 			},
 			{
 				"agent": "codex", "session_id": "a91b77f0-aaaa-bbbb-cccc-ddddeeeeffff",
-				"intent": "rotate the deploy key", "intent_at": now.Add(-time.Hour).Format(time.RFC3339),
+				"intent": "rotate the deploy key", "intent_at": now.Add(-3 * time.Hour).Format(time.RFC3339),
 				"last_seen_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
-				"owner":        map[string]any{"kind": "account", "account_id": "acc_2", "display_name": "Sam Keys", "avatar_url": nil, "handles": []any{}},
+				"owner":        map[string]any{"kind": "account", "account_id": "acc_2", "avatar_url": nil, "handles": []any{map[string]any{"provider": "github", "handle": "samkeys", "is_primary": true}}},
+			},
+			{
+				"agent": "pi", "session_id": "c0ffee00-aaaa-bbbb-cccc-ddddeeeeffff",
+				"intent": "tidy the docs", "intent_at": now.Add(-time.Hour).Format(time.RFC3339),
+				"last_seen_at": now.Add(-time.Hour).Format(time.RFC3339),
+				"owner": map[string]any{"kind": "account", "account_id": "acc_3", "display_name": "Pat Lee", "avatar_url": nil, "handles": []any{
+					map[string]any{"provider": "google", "handle": "google-100482", "is_primary": false},
+					map[string]any{"provider": "workos", "handle": "pat@corp.example", "is_primary": true},
+				}},
 			},
 		}
 	})
 
 	text := env.RunCLI("session", "intents", "--insecure-http-auth")
 	for _, want := range []string{
-		"ship the intent sender", "claude-code", "6f1d0c2e", "feat/intents", "octodev",
-		"rotate the deploy key", "codex", "a91b77f0", "Sam Keys",
+		"ship the intent sender\n  claude-code · 6f1d0c2e · feat/intents · Octo Dev (@octodev) · seen 2m ago · intent 5m ago\n",
+		"rotate the deploy key\n  codex · a91b77f0 · @samkeys · seen 10m ago · intent 3h ago\n",
+		"tidy the docs\n  pi · c0ffee00 · Pat Lee · seen 1h ago · intent 1h ago\n",
 	} {
 		require.Contains(t, text, want)
 	}
+	require.NotContains(t, text, "google-")
+	require.NotContains(t, text, "corp.example")
 
 	var parsed struct {
 		SessionIntents []map[string]any `json:"session_intents"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(env.RunCLI("session", "intents", "--json", "--insecure-http-auth")), &parsed))
-	require.Len(t, parsed.SessionIntents, 2, "both pages")
+	jsonOut := env.RunCLI("session", "intents", "--json", "--insecure-http-auth")
+	require.NotContains(t, jsonOut, "corp.example", "--json leaves out the owner's handles")
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &parsed))
+	require.Len(t, parsed.SessionIntents, 3, "every page")
 	require.Equal(t, "ship the intent sender", parsed.SessionIntents[0]["intent"])
 	require.Equal(t, "6f1d0c2e-1111-2222-3333-444455556666", parsed.SessionIntents[0]["session_id"])
 	owner, ok := parsed.SessionIntents[0]["owner"].(map[string]any)
@@ -1060,8 +1078,8 @@ func TestSessionIntents_List(t *testing.T) {
 	require.Equal(t, "octodev", owner["username"])
 }
 
-// The list shows each row's status, starts over once when a later page's
-// cursor is refused (the caller's access changed, or the cursor predates the
+// The text list leaves out the server's active/idle status, which --json
+// keeps. The list starts over once when a later page's cursor is refused (the caller's access changed, or the cursor predates the
 // server), and lists a session that moved between pages only once.
 func TestSessionIntents_ListStatusRestartAndRepeats(t *testing.T) {
 	t.Parallel()
@@ -1093,9 +1111,7 @@ func TestSessionIntents_ListStatusRestartAndRepeats(t *testing.T) {
 	for _, want := range []string{"fix the login redirect", "tidy the docs"} {
 		require.Contains(t, text, want)
 	}
-	require.Regexp(t, `1111aaaa[^\n]*active`, text)
-	require.Regexp(t, `2222bbbb[^\n]*idle`, text)
-	require.NotRegexp(t, `3333cccc[^\n]*(active|idle)`, text, "a row without a status shows none")
+	require.NotRegexp(t, `\b(active|idle)\b`, text, "seen says how recent a session is")
 
 	var parsed struct {
 		SessionIntents []map[string]any `json:"session_intents"`
