@@ -387,7 +387,7 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 	} else {
 		raw["disable_session_intent"] = json.RawMessage("true")
 	}
-	if err := save(path, raw); err != nil {
+	if err := save(ctx, path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
@@ -1957,7 +1957,7 @@ func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error
 func setEnabledRaw(
 	ctx context.Context,
 	load func(context.Context) (path string, raw map[string]json.RawMessage, exists bool, err error),
-	save func(path string, raw map[string]json.RawMessage) error,
+	save func(ctx context.Context, path string, raw map[string]json.RawMessage) error,
 	enabled bool,
 ) error {
 	path, raw, _, err := load(ctx)
@@ -1969,7 +1969,7 @@ func setEnabledRaw(
 		return fmt.Errorf("marshal enabled flag: %w", err)
 	}
 	raw["enabled"] = value
-	return save(path, raw)
+	return save(ctx, path, raw)
 }
 
 // saveEnabledState writes the caller-provided, already-target-scoped struct s

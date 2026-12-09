@@ -83,9 +83,11 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 // repository with neither settings file that the user settings file sets up
 // (global enable, or a repos entry setting enabled): it is git-branch where
 // the clone already has the legacy branch locally or as a remote-tracking ref
-// and git-refs otherwise (see autoCheckpointBackend). Because the recorded
-// decision is what a later settings file without a checkpoints block falls
-// back to, such a file never moves a clone off the backend it was using. A
+// and git-refs otherwise (see autoCheckpointBackend). The recorded decision
+// is what a later settings file without a checkpoints block falls back to,
+// and in a repository on only through global enable it is recorded before
+// the first settings file is written (ensureDecidedBeforeFirstSettingsFile),
+// so such a file never moves that clone off the backend it was using. A
 // repository with a settings file, no checkpoints block and no recorded
 // decision keeps the legacy git-branch default it was set up with.
 func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, CheckpointsSource, error) {

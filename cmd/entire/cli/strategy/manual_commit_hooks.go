@@ -204,7 +204,7 @@ func saveCommitLinkingAlways(ctx context.Context) error {
 
 	raw["commit_linking"] = json.RawMessage(`"` + settings.CommitLinkingAlways + `"`)
 
-	if err := settings.SaveLocalRaw(localPath, raw); err != nil {
+	if err := settings.SaveLocalRaw(ctx, localPath, raw); err != nil {
 		return err //nolint:wrapcheck // SaveLocalRaw already names the file and the failure
 	}
 	return nil
