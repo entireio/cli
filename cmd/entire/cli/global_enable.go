@@ -63,14 +63,16 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 			return err
 		}
 	}
-	// The pin before the flag, so hooks installed under the flag, here or by
-	// any other command, run this binary.
-	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
-		return fmt.Errorf("record the entire binary user-level hooks run: %w", err)
-	}
+	// The flag before the pin: a concurrent `entire disable --global` clears
+	// the pin only while the flag is off, so a pin recorded after this write
+	// survives it. A command in between may install hooks for the old pin;
+	// the install below replaces them.
 	path, err := usersettings.SetGlobalEnable(ctx, true)
 	if err != nil {
 		return err //nolint:wrapcheck // usersettings names the file and the reason
+	}
+	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
+		return fmt.Errorf("record the entire binary user-level hooks run: %w", err)
 	}
 	if alreadyOn {
 		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", path)
@@ -253,7 +255,8 @@ func runDisableGlobal(cmd *cobra.Command) error {
 			fmt.Fprintf(w, "Removed Entire's hooks from %s's user-level config: %s\n", installer.Type(), hooksPath)
 		}
 	}
-	if err := agent.SetUserHookBinary(ctx, ""); err != nil {
+	stillOff := func(ctx context.Context) bool { return !settings.UserTierEnablesEverywhere(ctx) }
+	if err := agent.ClearUserHookBinary(ctx, stillOff); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not forget the entire binary user-level hooks ran: %v\n", err)
 	}
 	if !wasOn {

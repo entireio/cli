@@ -229,15 +229,6 @@ const (
 	windowsPinnedPathRest = ";%PATH%& "
 )
 
-// SilentHookCommandForOS is WrapProductionSilentHookCommandForOS for the
-// given binary.
-func SilentHookCommandForOS(binary, command string, useWindows bool) string {
-	if useWindows {
-		return WrapWindowsSilentHookCommand(binary, command)
-	}
-	return WrapSilentHookCommand(binary, command)
-}
-
 // PinnedHookBinary returns the binary a pinned hook command runs, and false
 // for any other command, including a bare Entire hook.
 func PinnedHookBinary(command string) (string, bool) {

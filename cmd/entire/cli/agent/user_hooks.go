@@ -315,8 +315,9 @@ func (s userHookState) binary() (string, error) {
 }
 
 // setBinary records binary as the pinned one under the user-level lock, or
-// with "" removes the record.
-func (s userHookState) setBinary(ctx context.Context, binary string) error {
+// with "" removes the record, only while wanted (nil: always) still holds
+// once the lock is taken.
+func (s userHookState) setBinary(ctx context.Context, binary string, wanted func(context.Context) bool) error {
 	root, err := s.root(true)
 	if err != nil {
 		return fmt.Errorf("open user config directory: %w", err)
@@ -326,6 +327,9 @@ func (s userHookState) setBinary(ctx context.Context, binary string) error {
 		return fmt.Errorf("lock %s: %w", userHookLockFile, err)
 	}
 	defer release()
+	if wanted != nil && !wanted(ctx) {
+		return nil
+	}
 	if binary == "" {
 		if err := root.Remove(userHookBinaryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove %s: %w", userHookBinaryFile, err)
@@ -353,7 +357,15 @@ func UserHookBinary() (string, error) {
 // SetUserHookBinary records the binary user-level hooks run, which every
 // later user-level install writes into the hooks; "" removes the record.
 func SetUserHookBinary(ctx context.Context, binary string) error {
-	return userHookState{}.setBinary(ctx, binary)
+	return userHookState{}.setBinary(ctx, binary, nil)
+}
+
+// ClearUserHookBinary removes the record while wanted still holds under the
+// user-level lock: `entire disable --global` passes "global enable is still
+// off", so an `entire enable --global` that turned it back on in the meantime
+// keeps its pin.
+func ClearUserHookBinary(ctx context.Context, wanted func(context.Context) bool) error {
+	return userHookState{}.setBinary(ctx, "", wanted)
 }
 
 // removeDirsIfEmpty removes dirs, deepest first, each only while empty and

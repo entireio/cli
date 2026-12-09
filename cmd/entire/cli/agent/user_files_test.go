@@ -430,7 +430,7 @@ func TestUserHookBinary_RecordedAndRendered(t *testing.T) {
 	assert.Empty(t, got, "no record: hooks run the first entire on PATH")
 
 	binary := filepath.Join(t.TempDir(), "entire")
-	require.NoError(t, state.setBinary(ctx, binary))
+	require.NoError(t, state.setBinary(ctx, binary, nil))
 	got, err = state.binary()
 	require.NoError(t, err)
 	assert.Equal(t, binary, got)
@@ -458,10 +458,10 @@ func TestUserHookBinary_RecordedAndRendered(t *testing.T) {
 	assert.Equal(t, binary, seen)
 
 	// Pinning another binary makes the copy written for the first outdated.
-	require.NoError(t, state.setBinary(ctx, filepath.Join(t.TempDir(), "other", "entire")))
+	require.NoError(t, state.setBinary(ctx, filepath.Join(t.TempDir(), "other", "entire"), nil))
 	assert.Equal(t, UserHooksOutdated, file.Inspect().State)
 
-	require.NoError(t, state.setBinary(ctx, ""))
+	require.NoError(t, state.setBinary(ctx, "", nil))
 	got, err = state.binary()
 	require.NoError(t, err)
 	assert.Empty(t, got)
@@ -485,4 +485,22 @@ func TestUserHookBinary_UnreadableRecordInstallsNothing(t *testing.T) {
 	report = file.Inspect()
 	assert.Equal(t, UserHooksUnavailable, report.State)
 	require.ErrorContains(t, report.Err, userHookBinaryFile)
+}
+
+// Clearing the pin re-checks its condition under the lock, so `entire disable
+// --global` keeps a pin an `entire enable --global` recorded meanwhile.
+func TestUserHookBinary_ClearOnlyWhileWanted(t *testing.T) {
+	t.Parallel()
+	state := testState(t.TempDir())
+	ctx := context.Background()
+	binary := filepath.Join(t.TempDir(), "entire")
+	require.NoError(t, state.setBinary(ctx, binary, nil))
+	require.NoError(t, state.setBinary(ctx, "", func(context.Context) bool { return false }))
+	got, err := state.binary()
+	require.NoError(t, err)
+	assert.Equal(t, binary, got)
+	require.NoError(t, state.setBinary(ctx, "", func(context.Context) bool { return true }))
+	got, err = state.binary()
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }

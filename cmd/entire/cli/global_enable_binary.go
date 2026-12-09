@@ -64,7 +64,10 @@ func selectHookBinary(ctx context.Context, self string, onPath []string, places 
 	}
 	binary := filepath.Clean(self)
 	for _, candidate := range onPath {
-		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved && !gitTracksPath(ctx, candidate) {
+		// A refused entry is passed over for a later one: a Nix store's bin
+		// directory can come before the profile's on PATH.
+		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved &&
+			places.refuse(candidate) == nil && !gitTracksPath(ctx, candidate) {
 			binary = candidate
 			break
 		}
@@ -75,7 +78,10 @@ func selectHookBinary(ctx context.Context, self string, onPath []string, places 
 	if gitTracksPath(ctx, binary) {
 		return "", &hookBinaryRefusalError{binary: binary, tracked: true}
 	}
-	if err := agent.ValidateHookBinary(binary, false); err != nil {
+	// On Windows, Codex writes the cmd.exe form when no sh runs, which
+	// carries fewer paths; checked here so no agent is left half pinned.
+	windowsCmd := runtime.GOOS == windowsGOOS && agent.UseWindowsProductionHooks(ctx)
+	if err := agent.ValidateHookBinary(binary, windowsCmd); err != nil {
 		return "", fmt.Errorf("`entire enable --global` cannot pin this entire binary (`entire enable` in a single repository works from any install): %w", err)
 	}
 	return binary, nil
@@ -139,8 +145,8 @@ func currentHookBinaryPlaces() hookBinaryPlaces {
 	if cache, err := os.UserCacheDir(); err == nil {
 		places.temp = append(places.temp, filepath.Join(cache, "go-build"))
 	}
-	if dir := miseDataDir(); dir != "" {
-		places.managers = append(places.managers, versionManagerDir{what: "a mise-managed install", dir: filepath.Join(dir, "installs")})
+	if dir := miseInstallsDir(); dir != "" {
+		places.managers = append(places.managers, versionManagerDir{what: "a mise-managed install", dir: dir})
 	}
 	if dir := userDataDir("ASDF_DATA_DIR", ".asdf"); dir != "" {
 		places.managers = append(places.managers, versionManagerDir{what: "an asdf-managed install", dir: filepath.Join(dir, "installs")})
@@ -149,6 +155,18 @@ func currentHookBinaryPlaces() hookBinaryPlaces {
 		places.stores = append(places.stores, versionManagerDir{what: "a Nix store path", dir: "/nix/store"})
 	}
 	return places
+}
+
+// miseInstallsDir is where mise installs tools: $MISE_INSTALLS_DIR, else
+// installs under its data directory (as versioncheck.miseRoots reads them).
+func miseInstallsDir() string {
+	if dir := os.Getenv("MISE_INSTALLS_DIR"); filepath.IsAbs(dir) {
+		return dir
+	}
+	if dir := miseDataDir(); dir != "" {
+		return filepath.Join(dir, "installs")
+	}
+	return ""
 }
 
 // miseDataDir is mise's data directory: $MISE_DATA_DIR, else
@@ -244,47 +262,59 @@ func (p hookBinaryPlaces) refuse(binary string) error {
 	return nil
 }
 
-// gitTracksPath reports whether path, or a symlink it passes through on the
-// way to the file it resolves to, is content a git repository tracks. Each
-// hop is checked as written: the file itself and every symlink component of
-// its path, never a real directory, which may hold tracked files of its own
-// (Homebrew's prefix is a git work tree, and its bin directory holds the
-// tracked `brew`). A symlink loop counts as tracked.
+// gitTracksPath reports whether path, or any symlink met while resolving it,
+// is content a git repository tracks. It resolves the path one component at
+// a time, as the OS does, so a symlinked directory anywhere on the way (one
+// of the user's own pointing into a repository's tracked symlink, say) is
+// checked too, as is the file it ends at. Real directories are not checked:
+// they may hold tracked files of their own (Homebrew's prefix is a git work
+// tree whose bin directory holds the tracked `brew`). A path that does not
+// resolve, or a symlink loop, counts as tracked: nothing about it can be
+// vouched for.
 func gitTracksPath(ctx context.Context, path string) bool {
-	p := filepath.Clean(path)
-	for range 40 {
-		if trackedInWorkTree(ctx, p) {
+	path = filepath.Clean(path)
+	volume := filepath.VolumeName(path)
+	resolved := volume + string(filepath.Separator)
+	pending := splitPath(path[len(volume):])
+	for hops := 0; len(pending) > 0; {
+		next := pending[0]
+		pending = pending[1:]
+		switch next {
+		case ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		p := filepath.Join(resolved, next)
+		info, err := os.Lstat(p)
+		if err != nil {
 			return true
 		}
-		info, err := os.Lstat(p)
-		if err != nil || info.Mode()&os.ModeSymlink == 0 {
-			return false
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = p
+			continue
+		}
+		if hops++; hops > 40 || gitTracksEntry(ctx, p) {
+			return true
 		}
 		target, err := os.Readlink(p)
 		if err != nil {
-			return false
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(p), target)
-		}
-		p = filepath.Clean(target)
-	}
-	return true
-}
-
-// trackedInWorkTree reports whether a git repository tracks p, or a symlink
-// among the directories on its way. git finds the work tree itself, from the
-// directory each entry is in; outside any work tree the query just fails.
-func trackedInWorkTree(ctx context.Context, p string) bool {
-	if gitTracksEntry(ctx, p) {
-		return true
-	}
-	for dir := filepath.Dir(p); filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
-		if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 && gitTracksEntry(ctx, dir) {
 			return true
 		}
+		if filepath.IsAbs(target) {
+			volume = filepath.VolumeName(target)
+			resolved = volume + string(filepath.Separator)
+			target = target[len(volume):]
+		}
+		pending = append(splitPath(target), pending...)
 	}
-	return false
+	return gitTracksEntry(ctx, resolved)
+}
+
+// splitPath splits a path into its non-empty components.
+func splitPath(path string) []string {
+	return strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == filepath.Separator })
 }
 
 // gitTracksEntry reports whether the work tree around entry's directory

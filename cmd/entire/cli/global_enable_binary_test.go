@@ -161,6 +161,16 @@ func TestSelectHookBinary(t *testing.T) {
 			},
 		},
 		{
+			name: "Nix: a store bin directory first on PATH is passed over for the profile",
+			build: func(t *testing.T) (layout, string) {
+				root := installLayout(t, "nix/store/abc-entire-0.14.0/bin/entire", "home/.nix-profile/bin/entire")
+				link := filepath.Join(root, "home/.nix-profile/bin/entire")
+				store := filepath.Join(root, "nix/store/abc-entire-0.14.0/bin/entire")
+				places := hookBinaryPlaces{stores: []versionManagerDir{{what: "a Nix store path", dir: filepath.Join(root, "nix/store")}}}
+				return layout{self: store, onPath: []string{store, link}, places: places}, link
+			},
+		},
+		{
 			name: "Nix: a store path no profile points at is refused",
 			build: func(t *testing.T) (layout, string) {
 				root := installLayout(t, "nix/store/abc-entire-0.14.0/bin/entire")
@@ -348,6 +358,20 @@ func TestSelectHookBinary_PassesOverPathsGitTracks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, self, got, "a committed directory symlink on the way is not pinned either")
 
+	// The user's own untracked symlink into a repository whose committed
+	// symlink leads on to the binary's directory.
+	viaRepo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	testutil.InitRepo(t, viaRepo)
+	require.NoError(t, os.Symlink(filepath.Dir(self), filepath.Join(viaRepo, "tools")))
+	testutil.GitAdd(t, viaRepo, "tools")
+	testutil.GitCommit(t, viaRepo, "tools")
+	userBin := filepath.Join(t.TempDir(), "bin")
+	require.NoError(t, os.Symlink(filepath.Join(viaRepo, "tools"), userBin))
+	got, err = selectHookBinary(ctx, self, []string{filepath.Join(userBin, "entire")}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, self, got, "a committed symlink reached through the user's own one is not pinned")
+
 	untracked := filepath.Join(repo, "build", "entire")
 	require.NoError(t, os.MkdirAll(filepath.Dir(untracked), 0o755))
 	require.NoError(t, os.WriteFile(untracked, []byte("#!/bin/sh\n"), 0o755))
@@ -366,4 +390,16 @@ func TestSelectHookBinary_PassesOverPathsGitTracks(t *testing.T) {
 	problem, _, summary := pinnedHookBinaryProblem(ctx, filepath.Join(repo, "bin", "entire"), hookBinaryPlaces{}, true)
 	assert.Contains(t, problem, "which a git repository tracks")
 	assert.Equal(t, "binary tracked by git", summary)
+}
+
+// mise's own installs-directory override counts, as it does for the update
+// check.
+func TestCurrentHookBinaryPlaces_MiseInstallsDir(t *testing.T) {
+	installs := filepath.Join(t.TempDir(), "elsewhere")
+	t.Setenv("MISE_INSTALLS_DIR", installs)
+	var dirs []string
+	for _, m := range currentHookBinaryPlaces().managers {
+		dirs = append(dirs, m.dir)
+	}
+	assert.Contains(t, dirs, installs)
 }
