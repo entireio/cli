@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -29,4 +30,16 @@ func TestTrimSessionIntent(t *testing.T) {
 			require.True(t, strings.HasPrefix(tc.in, got))
 		})
 	}
+}
+
+// A deadline or cancellation while resolving origin is retried on the next
+// turn, not treated as an origin Entire can never post for.
+func TestOpenSessionIntentRepoClient_CanceledIsNotNoRepo(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := openSessionIntentRepoClient(ctx, false)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, errSessionIntentNoRepo)
 }

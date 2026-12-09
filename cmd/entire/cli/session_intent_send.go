@@ -341,6 +341,13 @@ var errSessionIntentNoRepo = errors.New("origin is not a repository on Entire")
 func openSessionIntentRepoClient(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
 	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
 	if err != nil {
+		// A deadline or cancellation says nothing about origin, so the next
+		// turn retries instead of the session backing off for an hour. Every
+		// other failure is permanent: a missing remote or an unparsable URL
+		// (failed SSH alias discovery falls back to the URL as written).
+		if ctx.Err() != nil {
+			return nil, "", fmt.Errorf("resolve origin: %w", err)
+		}
 		return nil, "", fmt.Errorf("%w: resolve origin: %w", errSessionIntentNoRepo, err)
 	}
 	if forge != mirrorCloneForge && forge != nativeCloneForge {
