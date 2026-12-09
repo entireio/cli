@@ -341,19 +341,22 @@ var errSessionIntentNoRepo = errors.New("origin is not a repository on Entire")
 //
 // Only a definite answer backs off: no origin, a URL that does not parse, or
 // a forge Entire does not host after identity discovery succeeded. A deadline,
-// a cancellation or a failed SSH alias lookup says nothing about origin, so it
-// fails this send and the next turn retries. That is why this uses the strict
+// a cancellation, a git command that could not run or a failed SSH alias
+// lookup says nothing about origin, so it fails this send and the next turn
+// retries. That is why this uses the strict
 // gitremote.ResolveInfo: the best-effort resolver leaves an alias's forge
 // empty when discovery fails, which would read as unsupported.
 func openSessionIntentRepoClient(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
-	rawURL, err := gitremote.GetRemoteURL(ctx, "origin")
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "", fmt.Errorf("resolve origin: %w", err)
-		}
-		return nil, "", fmt.Errorf("%w: %w", errSessionIntentNoRepo, err)
+	// GetRemoteURL would report every git failure (an unreadable config,
+	// safe.directory, a deadline) as a missing remote.
+	urls, found, err := gitremote.GetRemoteURLsInDirIfSet(ctx, "", nil, "origin")
+	switch {
+	case err != nil:
+		return nil, "", fmt.Errorf("read origin: %w", err)
+	case !found:
+		return nil, "", fmt.Errorf("%w: no origin remote", errSessionIntentNoRepo)
 	}
-	info, err := gitremote.ResolveInfo(ctx, "", nil, rawURL)
+	info, err := gitremote.ResolveInfo(ctx, "", nil, urls[0])
 	switch {
 	case info == nil && err != nil:
 		return nil, "", fmt.Errorf("%w: parse origin: %w", errSessionIntentNoRepo, err)
