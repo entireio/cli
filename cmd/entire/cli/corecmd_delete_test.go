@@ -68,20 +68,35 @@ func runCoreCmd(t *testing.T, newCmd func() *cobra.Command, srvURL string, args 
 //
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestControlPlaneDelete_Wiring(t *testing.T) {
+	// A project ID is looked up first (a GitHub owner's project is refused,
+	// and the output names it by reference); the others pass through.
 	cases := []struct {
-		noun     string
-		newCmd   func() *cobra.Command
-		wantPath string
+		noun      string
+		newCmd    func() *cobra.Command
+		wantPath  string
+		wantLabel string
 	}{
-		{"org", newOrgDeleteCmd, "/api/v1/orgs/" + testDeleteULID},
-		{"project", newProjectDeleteCmd, "/api/v1/projects/" + testDeleteULID},
-		{"repo", newRepoDeleteCmd, "/api/v1/repos/" + testDeleteULID},
+		{"org", newOrgDeleteCmd, "/api/v1/orgs/" + testDeleteULID, testDeleteULID},
+		{"project", newProjectDeleteCmd, "/api/v1/projects/" + testDeleteULID, "et/widgets"},
+		{"repo", newRepoDeleteCmd, "/api/v1/repos/" + testDeleteULID, testDeleteULID},
+	}
+	// serveLookup answers the project lookup; it reports whether it did.
+	serveLookup := func(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+		t.Helper()
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/"+testDeleteULID {
+			return false
+		}
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: testDeleteULID, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg})
+		return true
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.noun+"/force deletes via the right path", func(t *testing.T) {
 			var gotMethod, gotPath string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveLookup(t, w, r) {
+					return
+				}
 				gotMethod, gotPath = r.Method, r.URL.Path
 				w.WriteHeader(http.StatusNoContent)
 			}))
@@ -91,7 +106,10 @@ func TestControlPlaneDelete_Wiring(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, http.MethodDelete, gotMethod)
 			require.Equal(t, tc.wantPath, gotPath)
-			require.Contains(t, out, "✓ Deleted "+tc.noun+" "+testDeleteULID)
+			require.Contains(t, out, "✓ Deleted "+tc.noun+" "+tc.wantLabel)
+			if tc.wantLabel != testDeleteULID {
+				require.NotContains(t, out, testDeleteULID, "a project is named by reference, not its ID")
+			}
 			require.Empty(t, errOut, "no explicit ErrOrStderr writes expected")
 		})
 
@@ -108,8 +126,12 @@ func TestControlPlaneDelete_Wiring(t *testing.T) {
 		})
 
 		t.Run(tc.noun+"/refuses without --force when non-interactive", func(t *testing.T) {
-			// A ULID needs no resolve, so the refusal lands before any request.
-			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			// The refusal lands before any write; only the project lookup
+			// may run.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveLookup(t, w, r) {
+					return
+				}
 				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			}))
 			t.Cleanup(srv.Close)
