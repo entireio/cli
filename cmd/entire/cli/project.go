@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -30,11 +32,52 @@ func newProjectCmd() *cobra.Command {
 	return cmd
 }
 
-// projectColumns is the human table/field view of a project.
-var projectColumns = []string{"ID", colHeaderName, "OWNER-TYPE", "OWNER", colHeaderRegion}
+// projectColumns is the human table/field view of a project. REF is how every
+// command takes the project; project IDs are internal and not shown. NAME
+// dashes for a GitHub mirror project, whose server name (gh:mirrors:<owner
+// ID>) is internal too. OWNER is the owner's name.
+var projectColumns = []string{"REF", colHeaderName, "OWNER-TYPE", "OWNER", colHeaderRegion}
 
 func projectRow(p coreapi.Project) []string {
-	return []string{p.ID, p.Name, string(p.OwnerType), p.OwnerId, p.Region}
+	name := p.Name
+	if isMirrorProjectName(name) {
+		name = "-"
+	}
+	return []string{orDash(projectRef(p)), name, string(p.OwnerType), orDash(p.OwnerName.Or("")), p.Region}
+}
+
+// mirrorProjectNamePrefix marks the project Entire keeps for a GitHub owner's
+// mirrored repositories: Core names it gh:mirrors:<owner ID>, a name people
+// cannot create, and entire-api recognises mirror projects by the same prefix.
+const mirrorProjectNamePrefix = "gh:mirrors:"
+
+func isMirrorProjectName(name string) bool { return strings.HasPrefix(name, mirrorProjectNamePrefix) }
+
+// projectRef is the reference every command takes for a project: gh/<owner>
+// for a GitHub mirror project (Core reports the GitHub login as its
+// ownerName), et/<name> for an Entire project, lowercased as trail commands
+// print it. It is empty when no valid reference exists (a mirror whose owner
+// Core could not name), so nothing prints a value no command accepts.
+func projectRef(p coreapi.Project) string {
+	ref := nativeCloneForge + "/" + p.Name
+	if isMirrorProjectName(p.Name) {
+		ref = mirrorCloneForge + "/" + p.OwnerName.Or("")
+	}
+	if _, _, err := parseTrailProjectRef(ref); err != nil {
+		return ""
+	}
+	return strings.ToLower(ref)
+}
+
+// projectWireJSON is a project's --json object: the wire object, which
+// --json keeps whole as everywhere, plus the project's ref. v is a
+// *coreapi.Project or *coreapi.CreatedProject.
+func projectWireJSON(v any, p coreapi.Project) (map[string]json.RawMessage, error) {
+	return mergeSynthesizedField(v, "ref", func() string { return projectRef(p) })
+}
+
+func projectListJSON(projects []coreapi.Project) (any, error) {
+	return mergeSynthesizedEach(projects, "ref", projectRef)
 }
 
 func newProjectCreateCmd() *cobra.Command {
@@ -192,7 +235,11 @@ func checkCreatedCell(want string, project *coreapi.CreatedProject) error {
 // The cell is shown so a --cell caller can confirm the server honoured it.
 func printProjectCreated(cmd *cobra.Command, project *coreapi.CreatedProject) error {
 	if jsonRequested(cmd) {
-		return printJSON(cmd.OutOrStdout(), project)
+		obj, err := projectWireJSON(project, coreapi.Project{Name: project.Name})
+		if err != nil {
+			return err
+		}
+		return printJSON(cmd.OutOrStdout(), obj)
 	}
 	if cell := project.PrimaryProcessingCell.Or(""); project.Region != "" && cell != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "✓ Created project %s in %s, cell %s\n", project.Name, project.Region, cell)
@@ -213,11 +260,18 @@ func newProjectListCmd() *cobra.Command {
 		Short: "List projects you can see",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runCoreList(cmd, "No projects found.", projectColumns, projectRow, func(ctx context.Context, c *coreapi.Client) ([]coreapi.Project, error) {
+			view := listView[coreapi.Project]{
+				table:  func([]coreapi.Project) ([]string, func(coreapi.Project) []string) { return projectColumns, projectRow },
+				toJSON: projectListJSON,
+			}
+			return runCoreListShaped(cmd, "No projects found.", view, func(ctx context.Context, c *coreapi.Client) ([]coreapi.Project, error) {
 				// Both the global and org-scoped list endpoints filter by name
 				// server-side (case-insensitive), returning the single match under
 				// the response's `project` field (or 404 → empty result, not an
 				// error). Without --name we page through the full list.
+				if strings.Contains(name, "/") {
+					return listProjectsByReference(ctx, c, name, org)
+				}
 				if org != "" {
 					orgID, err := resolveOrgRef(ctx, c, org)
 					if err != nil {
@@ -246,23 +300,53 @@ func newProjectListCmd() *cobra.Command {
 					})
 				}
 				if name != "" {
-					out, err := c.ListProjects(ctx, coreapi.ListProjectsParams{Name: coreapi.NewOptString(name)})
-					if err != nil {
-						if isCoreNotFound(err) {
-							return nil, nil
-						}
-						return nil, err
-					}
-					return toProjectList(out.Project), nil
+					return listProjectsByName(ctx, c, name)
 				}
 				return listAllProjects(ctx, c)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "Filter by exact project name")
+	cmd.Flags().StringVar(&name, "name", "", "Show one project: et/<name>, gh/<owner>, or an exact name")
 	cmd.Flags().StringVar(&org, "org", "", "List projects owned by this org (name or ULID)")
 	addJSONFlag(cmd)
 	return cmd
+}
+
+// listProjectsByReference is `project list --name et/<name>` or
+// `gh/<owner>`, as REF prints it: the one project it names, kept only when
+// org (if given) owns it, or none.
+func listProjectsByReference(ctx context.Context, c *coreapi.Client, ref, org string) ([]coreapi.Project, error) {
+	p, err := resolveProject(ctx, c, ref)
+	if errors.Is(err, errNamedRefNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if org != "" {
+		orgID, err := resolveOrgRef(ctx, c, org)
+		if err != nil {
+			return nil, err
+		}
+		// ULIDs compare case-insensitively: a typed org ID keeps its case.
+		if p.OwnerType != coreapi.ProjectOwnerTypeOrg || !strings.EqualFold(p.OwnerId, orgID) {
+			return nil, nil
+		}
+	}
+	return []coreapi.Project{p}, nil
+}
+
+// listProjectsByName is `project list --name <exact name>`: the one project
+// with that name, or none.
+func listProjectsByName(ctx context.Context, c *coreapi.Client, name string) ([]coreapi.Project, error) {
+	out, err := c.ListProjects(ctx, coreapi.ListProjectsParams{Name: coreapi.NewOptString(name)})
+	if err != nil {
+		if isCoreNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return toProjectList(out.Project), nil
 }
 
 // listAllProjects pages through every project the caller can see.
@@ -283,15 +367,22 @@ func listAllProjects(ctx context.Context, c *coreapi.Client) ([]coreapi.Project,
 func newProjectGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <project>",
-		Short: "Show a project by name or ULID",
+		Short: "Show a project by its et/<name> or gh/<owner> reference",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCoreObject(cmd, projectColumns, projectRow, func(ctx context.Context, c *coreapi.Client) (*coreapi.Project, error) {
-				projID, err := resolveProjectRef(ctx, c, args[0])
+			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
+				p, err := resolveProject(ctx, c, args[0])
 				if err != nil {
-					return nil, err
+					return err
 				}
-				return c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: projID})
+				if jsonRequested(cmd) {
+					obj, err := projectWireJSON(&p, p)
+					if err != nil {
+						return err
+					}
+					return printJSON(cmd.OutOrStdout(), obj)
+				}
+				return printFields(cmd.OutOrStdout(), projectColumns, projectRow(p))
 			})
 		},
 	}
@@ -302,12 +393,23 @@ func newProjectGetCmd() *cobra.Command {
 func newProjectDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <project>",
-		Short: "Delete a project by name or ULID",
+		Short: "Delete a project by its et/<name> reference",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runControlPlaneDelete(cmd, "project", args[0],
 				func(ctx context.Context, c *coreapi.Client) (resolvedRef, error) {
-					return resolveProjectRefResolved(ctx, c, args[0])
+					r, err := resolveProjectRefNamed(ctx, c, args[0])
+					if errors.Is(err, errNamedRefNotFound) && looksLikeULID(args[0]) {
+						// An ID already gone: the delete's own 404 reports
+						// it as nothing to delete, as before the lookup.
+						return resolvedRef{ID: args[0]}, nil
+					}
+					if err == nil && r.Mirror {
+						// Entire keeps a GitHub owner's mirror project; it is
+						// not the caller's to delete, whatever Core allows.
+						return resolvedRef{}, fmt.Errorf("%s is a GitHub owner's project, which Entire manages; it cannot be deleted", r.Ref)
+					}
+					return r, err
 				},
 				func(ctx context.Context, c *coreapi.Client, id string) error {
 					_, err := c.DeleteProject(ctx, coreapi.DeleteProjectParams{ProjectId: id})
