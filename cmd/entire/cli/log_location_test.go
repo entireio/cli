@@ -26,11 +26,16 @@ func TestNewLogger_UnclaimedRepoLogsOutsideTheWorktree(t *testing.T) {
 	cases := map[string]struct {
 		userSettings func(repo string) string // "" keeps newGlobalOnlyRepo's file
 		localEnabled bool
+		badCommitted bool // a malformed .entire/settings.json makes the full load fail
 		inCache      bool
 	}{
 		"global only":     {inCache: true},
 		"org excluded":    {userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` }, inCache: true},
 		"folder excluded": {userSettings: folderOffSettings, inCache: true},
+		"org excluded, committed settings unreadable": {
+			userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` },
+			badCommitted: true, inCache: true,
+		},
 		"enabled locally": {localEnabled: true},
 		"exact entry":     {userSettings: func(string) string { return `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}` }},
 	}
@@ -45,6 +50,10 @@ func TestNewLogger_UnclaimedRepoLogsOutsideTheWorktree(t *testing.T) {
 			cache := t.TempDir()
 			t.Setenv(userdirs.EnvCacheHome, cache)
 			t.Chdir(repo)
+			if tc.badCommitted {
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.json"), []byte(`{not json`), 0o600))
+			}
 			if tc.localEnabled { // the developer enabled this worktree themselves
 				require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
 				require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.local.json"), []byte(`{"enabled": true}`), 0o600))
@@ -65,7 +74,11 @@ func TestNewLogger_UnclaimedRepoLogsOutsideTheWorktree(t *testing.T) {
 			_, statErr := root.Stat(name)
 			require.NoError(t, statErr, "the reader finds the file the logger wrote")
 			if tc.inCache {
-				assert.NoDirExists(t, filepath.Join(worktree, ".entire"), "nothing written in the working tree")
+				if tc.badCommitted {
+					assert.NoDirExists(t, filepath.Join(worktree, logging.LogsDir), "no log directory in the working tree")
+				} else {
+					assert.NoDirExists(t, filepath.Join(worktree, ".entire"), "nothing written in the working tree")
+				}
 				assert.True(t, filepath.IsAbs(display))
 				assert.FileExists(t, display)
 				realCache, evalErr := filepath.EvalSymlinks(cache)
