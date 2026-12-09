@@ -2917,7 +2917,7 @@ func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, target
 		if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
 			config != nil && alreadyDisabled {
 			targetSettings.Vercel = true
-			if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
+			if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 				return false, fmt.Errorf("save settings: %w", err)
 			}
 			fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
@@ -2941,7 +2941,7 @@ func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, target
 		}
 
 		targetSettings.Vercel = true
-		if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
+		if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 			return false, fmt.Errorf("save settings: %w", err)
 		}
 
