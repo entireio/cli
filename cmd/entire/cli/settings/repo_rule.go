@@ -76,6 +76,13 @@ func (r RepoRule) UserTierTurnsOn() bool {
 	return r.global
 }
 
+// UnclaimedBroadRule reports that a broad rule (global enable, the org rule
+// or a folder rule) decides this repository, on or off, and the developer
+// never claimed it. Entire must then leave its working tree untouched.
+func (r RepoRule) UnclaimedBroadRule() bool {
+	return !r.Claimed && (r.global || r.folder != nil)
+}
+
 // resolveRepoRule decides the RepoRule from this repository's `repos` matches
 // (in repoMatches order: folder rules, closest last, then exact keys, most
 // specific last), the honored local file and global enable. The org rule is

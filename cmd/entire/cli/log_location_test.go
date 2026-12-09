@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,21 +12,40 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
-// A repository on only through global enable keeps Entire's operational log
-// in the per-user cache, not in its working tree; `entire doctor logs` reads
-// it from there. An enabled repository keeps .entire/logs.
-func TestNewLogger_GlobalOnlyRepoLogsOutsideTheWorktree(t *testing.T) {
-	for name, globalOnly := range map[string]bool{"global only": true, "enabled": false} {
+// A repository a broad rule decides (global enable, or the org rule or a
+// folder rule leaving it out) and the developer never claimed keeps Entire's
+// operational log in the per-user cache, not in its working tree; `entire
+// doctor logs` reads it from there. A repository the developer enabled keeps
+// .entire/logs.
+func TestNewLogger_UnclaimedRepoLogsOutsideTheWorktree(t *testing.T) {
+	cases := map[string]struct {
+		userSettings func(repo string) string // "" keeps newGlobalOnlyRepo's file
+		localEnabled bool
+		inCache      bool
+	}{
+		"global only":     {inCache: true},
+		"org excluded":    {userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` }, inCache: true},
+		"folder excluded": {userSettings: folderOffSettings, inCache: true},
+		"enabled locally": {localEnabled: true},
+		"exact entry":     {userSettings: func(string) string { return `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}` }},
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			repo := newGlobalOnlyRepo(t, true)
+			testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+			if tc.userSettings != nil {
+				path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+				require.NoError(t, os.WriteFile(path, []byte(tc.userSettings(repo)), 0o600))
+			}
 			cache := t.TempDir()
 			t.Setenv(userdirs.EnvCacheHome, cache)
 			t.Chdir(repo)
-			if !globalOnly { // the developer enabled this worktree themselves
+			if tc.localEnabled { // the developer enabled this worktree themselves
 				require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o750))
 				require.NoError(t, os.WriteFile(filepath.Join(repo, ".entire", "settings.local.json"), []byte(`{"enabled": true}`), 0o600))
 			}
@@ -44,7 +64,7 @@ func TestNewLogger_GlobalOnlyRepoLogsOutsideTheWorktree(t *testing.T) {
 			require.NoError(t, err)
 			_, statErr := root.Stat(name)
 			require.NoError(t, statErr, "the reader finds the file the logger wrote")
-			if globalOnly {
+			if tc.inCache {
 				assert.NoDirExists(t, filepath.Join(worktree, ".entire"), "nothing written in the working tree")
 				assert.True(t, filepath.IsAbs(display))
 				assert.FileExists(t, display)
@@ -61,6 +81,12 @@ func TestNewLogger_GlobalOnlyRepoLogsOutsideTheWorktree(t *testing.T) {
 			}
 		})
 	}
+}
+
+// folderOffSettings is global enable with a folder rule turning off the
+// folder holding repo.
+func folderOffSettings(repo string) string {
+	return fmt.Sprintf(`{"global_enable": true, "repos": {%q: {"enabled": false}}}`, filepath.ToSlash(filepath.Dir(repo))+"/")
 }
 
 // A committed `"enabled": true` in a repository the developer never claimed

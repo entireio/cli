@@ -13,13 +13,15 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
-// globalOnlyLogDir is, for a repository on only through global enable, its
-// log directory's name in the per-user cache: the user never ran `entire
+// globalOnlyLogDir is, for a repository a broad rule (global enable, the org
+// rule or a folder rule) decides, on or off, and the developer never claimed,
+// its log directory's name in the per-user cache: the user never ran `entire
 // enable` there, so Entire's operational log must not appear in their working
-// tree. It is keyed by the worktree's path, readable by its folder name.
+// tree. A settings read error keeps .entire/logs. It is keyed by the worktree's path, readable by its folder name.
 // "" means the repository keeps its log in .entire/logs.
 func globalOnlyLogDir(ctx context.Context, worktreeRoot string) string {
-	if !onOnlyByGlobal(ctx) {
+	s, err := LoadEntireSettings(ctx)
+	if err != nil || !s.RepoRule().UnclaimedBroadRule() {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(worktreeRoot))
