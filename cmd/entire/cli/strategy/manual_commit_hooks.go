@@ -204,7 +204,7 @@ func saveCommitLinkingAlways(ctx context.Context) error {
 
 	raw["commit_linking"] = json.RawMessage(`"` + settings.CommitLinkingAlways + `"`)
 
-	if err := settings.SaveLocalRaw(localPath, raw); err != nil {
+	if err := settings.SaveLocalRaw(ctx, localPath, raw); err != nil {
 		return err //nolint:wrapcheck // SaveLocalRaw already names the file and the failure
 	}
 	return nil
@@ -3342,7 +3342,7 @@ func checkpointIDForSessions(ctx context.Context, states []*SessionState) (id.Ch
 			return checkpointID, nil
 		}
 	}
-	checkpointID, err := checkpoint.GenerateCheckpointID(ctx)
+	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
 		return id.EmptyCheckpointID, fmt.Errorf("generate checkpoint ID: %w", err)
 	}

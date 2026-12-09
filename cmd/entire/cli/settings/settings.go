@@ -1023,8 +1023,8 @@ func loadRaw(ctx context.Context, file, label string) (path string, raw map[stri
 // SaveProjectRaw writes a generic JSON object back to .entire/settings.json
 // atomically (temp file + rename). Callers should mutate the map returned by
 // LoadProjectRaw and pass it back here so unrelated fields are preserved.
-func SaveProjectRaw(path string, raw map[string]json.RawMessage) error {
-	return saveRaw(path, "project", raw)
+func SaveProjectRaw(ctx context.Context, path string, raw map[string]json.RawMessage) error {
+	return saveRaw(ctx, path, "project", raw)
 }
 
 // SaveLocalRaw writes a generic JSON object back to .entire/settings.local.json
@@ -1035,13 +1035,16 @@ func SaveProjectRaw(path string, raw map[string]json.RawMessage) error {
 // Pair with LoadLocalRaw for read-modify-write flows that target the local
 // override (e.g. persisting an interactive prompt's "always" choice without
 // touching the project-wide settings file).
-func SaveLocalRaw(path string, raw map[string]json.RawMessage) error {
-	return saveRaw(path, "local", raw)
+func SaveLocalRaw(ctx context.Context, path string, raw map[string]json.RawMessage) error {
+	return saveRaw(ctx, path, "local", raw)
 }
 
 // saveRaw writes a generic JSON settings object atomically (temp file +
-// rename). label matches loadRaw's error-wording convention.
-func saveRaw(filePath, label string, raw map[string]json.RawMessage) error {
+// rename). label matches loadRaw's error-wording convention. In a repository
+// on only through global enable, the checkpoint backend decision is recorded
+// before the first settings file is written (see
+// ensureDecidedBeforeFirstSettingsFile).
+func saveRaw(ctx context.Context, filePath, label string, raw map[string]json.RawMessage) error {
 	data, err := jsonutil.MarshalIndentWithNewline(raw, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal %s settings: %w", label, err)
@@ -1049,6 +1052,7 @@ func saveRaw(filePath, label string, raw map[string]json.RawMessage) error {
 	// writeConfinedAtomic creates the parent directory, which matters in a repo
 	// that has never created .entire/ — e.g. a bare `entire disable` in a fresh
 	// repo, which resolves to a raw flip before any directory exists.
+	ensureDecidedBeforeFirstSettingsFile(ctx)
 	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
 		return fmt.Errorf("writing %s settings: %w", label, err)
 	}
@@ -2501,7 +2505,7 @@ func SetCheckpointPushRemoteLocal(ctx context.Context, name string) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("encoding local strategy_options: %w", err)
 	}
-	if err := SaveLocalRaw(path, raw); err != nil {
+	if err := SaveLocalRaw(ctx, path, raw); err != nil {
 		return false, err
 	}
 	effective, err = Load(ctx)
@@ -2635,7 +2639,8 @@ func SaveLocal(ctx context.Context, settings *EntireSettings) error {
 	return saveToFile(ctx, settings, EntireSettingsLocalFile)
 }
 
-// saveToFile saves settings to the specified file path.
+// saveToFile saves settings to the specified file path, recording the
+// checkpoint backend decision first where saveRaw does.
 func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) error {
 	// Get absolute path for the file
 	filePathAbs, err := entiredir.PathTo(ctx, filePath)
@@ -2648,6 +2653,7 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
 
+	ensureDecidedBeforeFirstSettingsFile(ctx)
 	if err := writeConfinedAtomic(filePathAbs, data, 0o644); err != nil {
 		return fmt.Errorf("writing settings file: %w", err)
 	}

@@ -387,7 +387,7 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 	} else {
 		raw["disable_session_intent"] = json.RawMessage("true")
 	}
-	if err := save(path, raw); err != nil {
+	if err := save(ctx, path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
@@ -1057,9 +1057,12 @@ With --global, Entire is enabled in every repository you work in instead: it
 sets global_enable in your Entire user settings and adds Entire's hooks to the
 user-level config of Claude Code, Codex, Pi and OpenCode. It asks you to agree
 first (--yes agrees and prints what was agreed to) and does not set up the
-current repository.`,
+current repository. --checkpoint-backend with --global sets your default
+backend for repositories with no .entire settings file (those Entire is on in
+only through global enable); without it, such a repository keeps the legacy
+branch if it already has one and uses refs otherwise.`,
 		Annotations: map[string]string{skipGlobalEnableHooksAnnotation: skipGlobalEnableHooksEnabled},
-		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, func(cmd *cobra.Command, _ []string) (runErr error) {
+		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, func(cmd *cobra.Command, _ []string) (runErr error) {
 			ctx := cmd.Context()
 			// The destination report needs the choice pointer, not the answer,
 			// so it can be registered here (first, therefore run last) while
@@ -1623,8 +1626,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	opts.applyStrategyOptions(settings)
 
-	backend := resolveFirstRunCheckpointBackend(opts, firstRun)
-	if err := applyCheckpointBackendFlag(settings, backend); err != nil {
+	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
@@ -1747,21 +1749,39 @@ func printEnabledStatus(ctx context.Context, w io.Writer, opts EnableOptions) er
 	return nil
 }
 
-// resolveFirstRunCheckpointBackend decides the checkpoint storage backend
-// the setup flow writes. An explicit --checkpoint-backend always wins;
-// otherwise a first run takes the git-refs default silently (branch remains
-// selectable via --checkpoint-backend branch). The choice is written
-// explicitly into the new settings file, and the config-less runtime
-// fallback stays git-branch so existing repos are untouched. The default is
-// empty — write nothing — while ENTIRE_CHECKPOINTS_PRIMARY is active
-// (firstRunCheckpointBackendDefault returns ""): the env fully replaces
-// settings, so persisting a default would only write diverging config.
-func resolveFirstRunCheckpointBackend(opts EnableOptions, firstRun bool) string {
-	if opts.CheckpointBackend != "" {
-		return opts.CheckpointBackend
+// enableCheckpointBackend is the backend enable writes when no
+// --checkpoint-backend is given: the git-refs default on a first run, and,
+// in a repository with no settings file of its own (global enable makes
+// IsSetUpAny true everywhere), the backend already in effect from the user
+// preference or the clone's automatic decision. Creating the settings file
+// would otherwise drop those layers and leave the repository on the
+// git-branch fallback. Empty writes nothing. An explicit flag value wins.
+func enableCheckpointBackend(ctx context.Context, explicit string, firstRun bool) string {
+	if explicit != "" {
+		return explicit
 	}
 	if firstRun {
 		return firstRunCheckpointBackendDefault()
+	}
+	if settings.IsSetUp(ctx) || settings.IsSetUpLocal(ctx) {
+		return ""
+	}
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	if err != nil || cfg == nil {
+		return ""
+	}
+	switch source {
+	case settings.CheckpointsSourceUser, settings.CheckpointsSourceAuto,
+		settings.CheckpointsSourceAutoV1Branch, settings.CheckpointsSourceAutoUndecided:
+		return cfg.Primary.Type
+	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
+		settings.CheckpointsSourceAutoUnresolved, settings.CheckpointsSourceDefault:
+		// env replaces settings and a file's block already decides. With the
+		// legacy-branch lookup failed, nothing is written: the new settings
+		// file then leaves the repository on the git-branch fallback, which
+		// cannot hide a team's existing v1 checkpoints the way guessing
+		// git-refs could.
+		return ""
 	}
 	return ""
 }
@@ -1925,7 +1945,7 @@ func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error
 func setEnabledRaw(
 	ctx context.Context,
 	load func(context.Context) (path string, raw map[string]json.RawMessage, exists bool, err error),
-	save func(path string, raw map[string]json.RawMessage) error,
+	save func(ctx context.Context, path string, raw map[string]json.RawMessage) error,
 	enabled bool,
 ) error {
 	path, raw, _, err := load(ctx)
@@ -1937,7 +1957,7 @@ func setEnabledRaw(
 		return fmt.Errorf("marshal enabled flag: %w", err)
 	}
 	raw["enabled"] = value
-	return save(path, raw)
+	return save(ctx, path, raw)
 }
 
 // saveEnabledState writes the caller-provided, already-target-scoped struct s
@@ -2466,12 +2486,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	opts.applyStrategyOptions(targetSettings)
 
-	// Checkpoint storage backend: an explicit --checkpoint-backend wins; first
-	// runs otherwise get the git-refs backend written explicitly, matching the
-	// interactive setup path (runEnableInteractive).
-	if opts.CheckpointBackend == "" && firstRun {
-		opts.CheckpointBackend = firstRunCheckpointBackendDefault()
-	}
+	// Checkpoint storage backend: an explicit --checkpoint-backend wins;
+	// otherwise the same choice as the interactive path (runEnableInteractive).
+	opts.CheckpointBackend = enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)
 	if err := applyCheckpointBackendFlag(targetSettings, opts.CheckpointBackend); err != nil {
 		return err
 	}

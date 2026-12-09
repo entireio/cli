@@ -1084,7 +1084,7 @@ func TestAgentHelpGuidance_InheritedByLeafCommands(t *testing.T) {
 // `entire agent-help status` documents the JSON fields global enable added.
 func TestAgentHelpStatus_DocumentsGlobalEnableFields(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"enabled_by", "user_hooks", "user_hooks_shadowed", "uncovered_agents", "user_settings_error", "user_settings_ignored"} {
+	for _, field := range []string{"enabled_by", "user_hooks", "user_hooks_shadowed", "uncovered_agents", "checkpoint_backend", "checkpoint_backend_source", "user_settings_error", "user_settings_ignored"} {
 		if !strings.Contains(agentHelpGuidance["status"], field) {
 			t.Errorf("agent-help status does not document %s", field)
 		}
