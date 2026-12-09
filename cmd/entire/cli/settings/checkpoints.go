@@ -74,8 +74,9 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 //	ENTIRE_CHECKPOINTS_PRIMARY → settings.local.json → settings.json →
 //	then, with neither settings file: preferences.checkpoints in the user
 //	settings file → the per-clone decision (recorded, else made from local
-//	refs); with a settings file but no checkpoints block: the recorded
-//	per-clone decision → the legacy git-branch default
+//	refs) → the legacy git-branch default when the user settings file does
+//	not set the repository up; with a settings file but no checkpoints
+//	block: the per-clone decision alone
 //
 // preferences.checkpoints applies only to a repository with neither settings
 // file, and the backend it selects is recorded as the clone's decision when
