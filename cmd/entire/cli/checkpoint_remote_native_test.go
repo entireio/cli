@@ -292,6 +292,7 @@ func TestCheckpointRemoteChangeWarnings(t *testing.T) {
 	require.Contains(t, out.String(), "needs the git-refs checkpoint backend")
 	out.Reset()
 	warnEntireStoreBackend(context.Background(), &out, "entire:proj/checkpoints", checkpoint.BackendTypeGitRefs)
+	warnEntireStoreBackend(context.Background(), &out, "entire:proj/checkpoints", checkpointBackendRefsAlias)
 	warnEntireStoreBackend(context.Background(), &out, "github:proj/checkpoints", checkpoint.BackendTypeGitBranch)
 	require.Empty(t, out.String())
 }

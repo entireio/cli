@@ -212,8 +212,8 @@ func analyzeNativeStore(code nativeCodeRef, storeRepo string, resolutions []core
 			storeName = storeRepo
 		}
 		if codeOwner, storeProject := firstSegment(code.ref.FullName), firstSegment(storeName); !strings.EqualFold(codeOwner, storeProject) {
-			rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: the checkpoint repository's project (%s) must match %s's owner (%s). Until they match, pushes send checkpoints to %s instead of %s/%s",
-				code.display, storeProject, code.display, codeOwner, code.display, gitremote.ForgeNative, storeName)
+			rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: the checkpoint repository's project (%s) must match %s's owner (%s). Until they match, clones that haven't confirmed %s/%s for themselves (entire configure --local) push checkpoints to %s instead",
+				code.display, storeProject, code.display, codeOwner, gitremote.ForgeNative, storeName, code.display)
 		}
 		analyzeCodeHosting(&rep, code, storeDisplay, store, resolutions, &pushPlacement, &havePush)
 	} else {
@@ -357,6 +357,9 @@ func warnEntireStoreBackend(ctx context.Context, w io.Writer, flagValue, backend
 	if err != nil || provider != checkpointProviderEntire {
 		return
 	}
+	if typ, err := resolveCheckpointBackendType(backend); backend != "" && err == nil {
+		backend = typ // the "refs"/"branch" aliases name the same backends
+	}
 	if backend == "" {
 		cfg, err := settings.LoadCheckpointsConfig(ctx)
 		if err != nil || cfg == nil || checkpoint.PrimaryIsRefs(cfg) {
@@ -439,7 +442,7 @@ func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, 
 		opts.CheckpointRemote = checkpointProviderEntire + ":" + rep.canonicalRepo
 	}
 	if rep.pushURL == "" {
-		if !hasNativeStoreRemote(ctx, repo) {
+		if !hasEntireRemote(ctx) {
 			fmt.Fprintf(w, "Warning: couldn't find which Entire cluster hosts %s/%s, so no git remote was added and pushes will fail until one points at it: git remote add %s entire://<cluster>/%s/%s\n",
 				gitremote.ForgeNative, repo, nativeCheckpointRemoteName, gitremote.ForgeNative, repo)
 		}
@@ -548,9 +551,10 @@ func ensureNativeCheckpointGitRemote(ctx context.Context, pushURL string) string
 	return fmt.Sprintf("Added git remote %q (%s) so checkpoints reach their repository", nativeCheckpointRemoteName, pushURL)
 }
 
-// hasNativeStoreRemote reports whether some git remote already points at the
-// Entire-native store repo (on any cluster).
-func hasNativeStoreRemote(ctx context.Context, repo string) bool {
+// hasEntireRemote reports whether some git remote is an entire:// URL: the
+// hook then derives the store's cluster from it (see remote.PushURL), so a
+// push can work without the remote configure would have added.
+func hasEntireRemote(ctx context.Context) bool {
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		return false
@@ -564,9 +568,7 @@ func hasNativeStoreRemote(ctx context.Context, repo string) bool {
 		if err != nil {
 			continue
 		}
-		info, err := gitremote.ParseURL(strings.TrimSpace(u))
-		if err == nil && info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative &&
-			strings.EqualFold(info.Owner+"/"+info.Repo, repo) {
+		if info, err := gitremote.ParseURL(strings.TrimSpace(u)); err == nil && info.Protocol == gitremote.ProtocolEntire {
 			return true
 		}
 	}
