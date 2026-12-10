@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
@@ -293,25 +294,69 @@ func copyTranscript(t *testing.T, sess *Session) string {
 // A home moved with `git worktree move`, with another worktree then added at
 // its old path, is followed to where it went, by its marker: the turn is
 // recorded as the moved home's, not as an edit in the worktree now at the old
-// path.
+// path, and its stored transcript copy lands in the moved home, with nothing
+// in the worktree now at the old path: no transcript, and no prompt backfilled
+// there for want of one. The move comes mid-turn, so turn start never saw it;
+// the turn ends from the bare root and in the moved home.
 func TestBareRoot_MovedHomeIsFollowedNotItsReplacement(t *testing.T) {
+	t.Parallel()
+	for name, inMovedHome := range map[string]bool{"from the bare root": false, "in the moved home": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBareRootEnv(t)
+			sess := b.startTurnAtHome()
+			transcript := copyTranscript(t, sess)
+			replacement := b.RepoDir
+			moved := filepath.Join(b.root, "moved")
+			testutil.RunGit(t, b.root, "worktree", "move", replacement, moved)
+			testutil.RunGit(t, b.root, "worktree", "add", "-b", "feature/replacement", replacement)
+
+			hookDir := b.root
+			if inMovedHome {
+				hookDir = moved
+			}
+			out := b.userHook(hookDir, agentClaudeCode, "stop", map[string]string{
+				"session_id": sess.ID, "transcript_path": transcript,
+			})
+			require.NoError(t, out.Err, "stop: %s", out.Stderr)
+			assert.Empty(t, string(out.Stderr))
+
+			b.RepoDir = moved
+			state := b.AssertTurnEndRecorded(sess.ID, "f.txt")
+			assert.Empty(t, state.OtherWorktrees, "the turn was recorded as another worktree's")
+
+			assertStoredCopyOnlyIn(t, sess.ID, moved, replacement)
+		})
+	}
+}
+
+// A turn ending in the worktree git added at a moved home's old path, the
+// path its state still records, stores the session's transcript in the moved
+// home: the worktree at the old path is not the home, by its marker.
+func TestBareRoot_TurnEndInTheReplacementStoresTheCopyAtHome(t *testing.T) {
 	t.Parallel()
 	b := newBareRootEnv(t)
 	sess := b.startTurnAtHome()
 	transcript := copyTranscript(t, sess)
+	replacement := b.RepoDir
 	moved := filepath.Join(b.root, "moved")
-	testutil.RunGit(t, b.root, "worktree", "move", b.RepoDir, moved)
-	testutil.RunGit(t, b.root, "worktree", "add", "-b", "feature/replacement", b.RepoDir)
+	testutil.RunGit(t, b.root, "worktree", "move", replacement, moved)
+	testutil.RunGit(t, b.root, "worktree", "add", "-b", "feature/replacement", replacement)
 
-	out := b.userHook(b.root, agentClaudeCode, "stop", map[string]string{
+	out := b.userHook(replacement, agentClaudeCode, "stop", map[string]string{
 		"session_id": sess.ID, "transcript_path": transcript,
 	})
-	require.NoError(t, out.Err, "stop from the bare root: %s", out.Stderr)
-	assert.Empty(t, string(out.Stderr))
+	require.NoError(t, out.Err, "stop in the replacement: %s", out.Stderr)
+	assertStoredCopyOnlyIn(t, sess.ID, moved, replacement)
+}
 
-	b.RepoDir = moved
-	state := b.AssertTurnEndRecorded(sess.ID, "f.txt")
-	assert.Empty(t, state.OtherWorktrees, "the turn was recorded as another worktree's")
+// assertStoredCopyOnlyIn asserts that sessionID's stored transcript is in
+// home's .entire and that other holds no metadata for the session.
+func assertStoredCopyOnlyIn(t *testing.T, sessionID, home, other string) {
+	t.Helper()
+	metadataDir := paths.SessionMetadataDirFromSessionID(sessionID)
+	assert.FileExists(t, filepath.Join(home, metadataDir, paths.TranscriptFileName))
+	assert.NoDirExists(t, filepath.Join(other, metadataDir), "the worktree at the old path received the session's files")
 }
 
 // The legacy post-todo verb reads the payload the follow already buffered,
