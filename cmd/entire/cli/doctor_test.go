@@ -1215,6 +1215,28 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
 	require.Contains(t, stdout.String(), "✓ Claude Code hook config: OK")
 }
 
+// A failed install is doctor's error: it reports no fix, and the settings file
+// is left as it was.
+func TestCheckHookDrift_ClaudeCodeMissingHooksInstallFails(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
+	before, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	claudeDir := filepath.Dir(settingsPath)
+	require.NoError(t, os.Chmod(claudeDir, 0o500))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(claudeDir, 0o750)) })
+
+	cmd, stdout := newTestCmd(t)
+	require.Error(t, checkHookDrift(cmd, true))
+
+	require.NotContains(t, stdout.String(), "✓ Fixed")
+	after, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
+}
+
 // The install that adds missing hooks also replaces outdated Entire hooks, as
 // in a config from before the Agent and Skill matchers. Doctor says so, so
 // the user reviewing the settings diff is not surprised by it.

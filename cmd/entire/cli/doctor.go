@@ -174,10 +174,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	}
 
 	// Check 2: Disconnected metadata branches
-	metadataErr := checkDisconnectedMetadata(cmd, force)
-	if metadataErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("metadata check failed: %w", metadataErr), "Error: metadata check failed: %v\n", metadataErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, force))
 
 	fmt.Fprintln(cmd.OutOrStdout())
 
@@ -190,9 +187,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The git hook surface. Checked before the agent hook checks because it is
 	// the more fundamental one: if git hooks are broken, commits are not captured
 	// at all and agent-config drift is noise by comparison.
-	if hooksErr := checkGitHooks(cmd, force); hooksErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("git hook check failed: %w", hooksErr), "Error: git hook check failed: %v\n", hooksErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "git hook check", checkGitHooks(cmd, force))
 
 	// Before checkLogSink, because a symlinked .entire/logs is one of the reasons
 	// that check fires and this one names the cause.
@@ -247,9 +242,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	printCheckpointDestinationNote(ctx, cmd.OutOrStdout(), "Checkpoint destination: REVIEW")
 
 	// Shadow branches older versions left behind: storage only, never read.
-	if legacyErr := checkLegacyShadowBranches(cmd, force); legacyErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("legacy shadow branch check failed: %w", legacyErr), "Error: legacy shadow branch check failed: %v\n", legacyErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "legacy shadow branch check", checkLegacyShadowBranches(cmd, force))
 
 	// Ahead of stuck sessions: a session refused on one of these can show as
 	// stuck below, and this names the cause and the fix.
