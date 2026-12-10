@@ -593,6 +593,11 @@ type checkpointSyncInfo struct {
 	// one. Carried rather than rebuilt at render time so the text and the
 	// JSON cannot offer different fixes.
 	IgnoredRemedy string
+	// Malformed describes a checkpoint_remote entry that is present but
+	// unusable (settings.MalformedCheckpointRemote), so checkpoints use the
+	// elected remote as if none were configured. Empty when the entry is
+	// absent or usable. Unsanitized: it quotes a repository-controlled value.
+	Malformed string
 }
 
 // dedicatedCheckpointStoreInUse reports whether the status line should name
@@ -670,7 +675,7 @@ func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpoin
 // unpushed counter supplied, so a caller that already listed the outgoing
 // checkpoints does not list them again.
 func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, countUnpushed func(ctx context.Context, remoteName string) int) checkpointSyncInfo {
-	info := checkpointSyncInfo{PushDisabled: s.IsPushSessionsDisabled()}
+	info := checkpointSyncInfo{PushDisabled: s.IsPushSessionsDisabled(), Malformed: s.MalformedCheckpointRemote()}
 	// Only git-refs delivery reads the policy, so on git-branch it says nothing.
 	if refs, err := primaryBackendIsRefsAfter(ctx, ""); err == nil && refs {
 		if policy, err := settings.LoadCheckpointPushPolicy(ctx); err != nil {
@@ -767,6 +772,14 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		info.IgnoredRemedy = r.Remedy
 	}
 	return info
+}
+
+// malformedCheckpointRemoteLine is the status warning for a checkpoint_remote
+// entry settings rejects. The reason quotes the committed value, so it is
+// stripped of escape sequences before it reaches the terminal.
+func malformedCheckpointRemoteLine(reason string) string {
+	return "Ignoring checkpoint_remote: " + tuiutil.SanitizeDisplayText(reason) +
+		". Checkpoints use the git remote instead; fix or remove strategy_options.checkpoint_remote"
 }
 
 // IgnoredVerdict names the ownership verdict behind IgnoredRemote for --json;
@@ -871,6 +884,10 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		} else {
 			b.WriteString(sty.render(sty.yellow, "  ! "+line))
 		}
+	}
+	if info.Malformed != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}
 	if info.Unpushed > 0 {
 		line := formatUnpushedCheckpointsLine(info)
@@ -1424,6 +1441,10 @@ type statusJSON struct {
 	// read (only the user can settle it). Absent when the refusal was not an
 	// ownership verdict.
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
+	// CheckpointRemoteMalformed says why a configured checkpoint_remote is
+	// unusable (no provider or repo, or a repo that is not a valid owner/name
+	// path). Checkpoints then use the elected remote as if none were set.
+	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
 	// SessionIntent is whether agents are asked for a session intent; set
@@ -1560,6 +1581,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredReason = syncInfo.IgnoredReason
 		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
+		result.CheckpointRemoteMalformed = syncInfo.Malformed
 
 		result.ActiveSessions = statusActiveSessionsJSON(ctx)
 	}

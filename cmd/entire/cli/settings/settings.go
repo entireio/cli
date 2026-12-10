@@ -2477,10 +2477,77 @@ func (s *EntireSettings) GetCheckpointRemote() *CheckpointRemoteConfig {
 	if !providerOK || !repoOK || provider == "" || repo == "" {
 		return nil
 	}
-	if !strings.Contains(repo, "/") {
+	if !ValidCheckpointRepo(repo) {
 		return nil
 	}
 	return &CheckpointRemoteConfig{Provider: provider, Repo: repo}
+}
+
+// ValidCheckpointRepo reports whether repo is a checkpoint_remote repo path the
+// checkpoint URL can be built from: at least two slash-separated segments
+// (owner/name, or GitLab's group/subgroup/project), each non-empty, neither "."
+// nor "..", and made only of [A-Za-z0-9._-].
+//
+// The value usually comes from the committed .entire/settings.json, and the
+// first segment is the owner the ownership check compares against the
+// repository's remotes, while the whole value is pasted into a git URL. Both
+// must name the same repository. An empty owner ("/attacker/loot") gives the
+// check nothing to compare, and a dot segment ("myorg/../attacker/loot") passes
+// it as myorg while git normalizes the HTTPS URL to attacker/loot. The
+// character allowlist also keeps out query strings, fragments and
+// percent-escapes ("a%2fb/c") that a URL would reinterpret.
+func ValidCheckpointRepo(repo string) bool {
+	segments := strings.Split(repo, "/")
+	if len(segments) < 2 {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+		for i := range len(segment) {
+			if !isCheckpointRepoByte(segment[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isCheckpointRepoByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	default:
+		return c == '.' || c == '_' || c == '-'
+	}
+}
+
+// MalformedCheckpointRemote describes a checkpoint_remote entry that is present
+// but that GetCheckpointRemote rejects, or returns "" when the entry is absent
+// or usable. Checkpoints then fall back to the push remote as if none were
+// configured, which HasCheckpointRemoteKey callers cannot tell apart from a
+// deliberate choice, so `entire status` uses this to say the setting is being
+// ignored and why. The repo value is quoted as written: callers rendering it
+// to a terminal must sanitize it, since it is repository-controlled.
+func (s *EntireSettings) MalformedCheckpointRemote() string {
+	if s == nil || !s.HasCheckpointRemoteKey() || s.GetCheckpointRemote() != nil {
+		return ""
+	}
+	m, ok := s.StrategyOptions["checkpoint_remote"].(map[string]any)
+	if !ok {
+		return "checkpoint_remote is not an object"
+	}
+	provider, providerOK := m["provider"].(string)
+	repo, repoOK := m["repo"].(string)
+	switch {
+	case !providerOK || provider == "":
+		return "checkpoint_remote has no provider"
+	case !repoOK || repo == "":
+		return "checkpoint_remote has no repo"
+	default:
+		return fmt.Sprintf("checkpoint_remote repo %q is not a valid owner/name path", repo)
+	}
 }
 
 // SetCheckpointPushRemoteLocal records an explicit clone-local checkpoint push
