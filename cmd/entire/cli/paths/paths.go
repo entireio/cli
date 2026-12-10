@@ -130,7 +130,7 @@ func resolveWorktreeRoot(ctx context.Context) (string, error) {
 	// appending, because a duplicate key in the environment resolves to the
 	// first match on Unix, not the last. Everything else is inherited, so the
 	// GIT_DIR/GIT_WORK_TREE a hook exports still selects the worktree.
-	cmd.Env = envWithCMessages(os.Environ())
+	cmd.Env = EnvWithCMessages(os.Environ())
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -214,7 +214,7 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 // is in a bare repository. Any failure to get that answer is "no".
 func isBareRepository(ctx context.Context) bool {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-bare-repository")
-	cmd.Env = envWithCMessages(os.Environ())
+	cmd.Env = EnvWithCMessages(os.Environ())
 	out, err := cmd.Output()
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
@@ -227,9 +227,10 @@ func firstLine(b []byte) string {
 	return strings.TrimSpace(string(b))
 }
 
-// envWithCMessages returns env with the locale variables git consults for
-// message translation replaced by C, leaving everything else untouched.
-func envWithCMessages(env []string) []string {
+// EnvWithCMessages returns env with the locale variables git consults for
+// message translation replaced by C, leaving everything else untouched, for
+// callers that recognise one of git's fatals by its text.
+func EnvWithCMessages(env []string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		switch {

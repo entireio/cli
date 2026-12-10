@@ -291,13 +291,22 @@ root (or into `.bare`) fires hooks where git has no work tree. Before the
 `.entire` check, such a hook reads the session ID from its payload, finds the
 session's home among the worktrees `git worktree list` reports, and moves the
 process there (`followSessionHome`); from then on it is a hook fired at home.
-The home must be confirmed: for a session with a marker, the worktree holding
-it (found even after `git worktree move`, never one added at the old path);
-for one without, its recorded path and worktree ID. The lookup is read-only. A
-session with no state, a stale one, or one whose home can't be confirmed
-records nothing from there. Each agent with user-level hooks reads its own
-payload's session (`UserHookInstaller.HookSessionID`); other agents' hooks
-live in a worktree's project config, so they do not fire from a bare root.
+The home must be confirmed by its marker: the worktree holding it, found even
+after `git worktree move`. The hook runs only in that confirmed home, not in a
+worktree added at the old path, and the marker is checked again where the move
+lands. A session with no marker (saved before markers) is not followed, since
+git gives a removed worktree's path and ID to the next one added there; it is
+followed again once a turn at home marks it. The lookup is read-only. A session
+with no state, a stale one, or one whose home can't be confirmed records
+nothing from there. Repository selectors the hook inherits (`GIT_DIR`,
+`GIT_COMMON_DIR`, `GIT_WORK_TREE`) can make git report the bare root as a work
+tree; when git, asked without them, says the directory is a bare repository
+(or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops them and `GIT_INDEX_FILE`, so git resolves the repository and
+work tree as for a hook fired there without them. Object-store and namespace
+selectors (`GIT_NAMESPACE` and the like) are left as they are. Each agent
+with user-level hooks reads its own payload's session
+(`UserHookInstaller.HookSessionID`); other agents' hooks live in a worktree's
+project config, so they do not fire from a bare root.
 
 **Only the final trailer block links a saved commit** (`LinkedCheckpoints` in
 post-commit, attach and `explain --generate`). The message's last paragraph,
