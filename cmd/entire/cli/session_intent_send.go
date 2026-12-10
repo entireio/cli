@@ -226,9 +226,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return fmt.Errorf("invalid session id: %w", err)
 	}
-	// Hooks start the sender only where Entire is on, but one started just
-	// before `entire disable` would otherwise still send.
-	if !settings.IsSessionIntentEnabled(ctx) || !settings.IsSetUpAndEnabled(ctx) {
+	if !settings.IsSessionIntentEnabled(ctx) {
 		return nil
 	}
 	if !insecureHTTP {

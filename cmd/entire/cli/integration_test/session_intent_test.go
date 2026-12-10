@@ -767,21 +767,6 @@ func TestSessionIntent_OriginNotOnEntireBacksOff(t *testing.T) {
 	}
 }
 
-// A sender that runs after Entire was turned off in the repo sends nothing,
-// and leaves the intent pending.
-func TestSessionIntent_DisabledRepoSendsNothing(t *testing.T) {
-	t.Parallel()
-	env, server := newSessionIntentEnv(t)
-	sessionID := startClaudeSession(t, env)
-	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
-
-	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "settings.local.json"), []byte(`{"enabled": false}`), 0o600))
-	runSender(t, env, sessionID)
-	require.Empty(t, server.recordedPosts())
-	si := sessionIntentState(t, env, sessionID)
-	require.True(t, si.Pending(), "the intent stays pending")
-}
-
 // A session resumed after it ended sends its intent again with a time after
 // the end: entire-api resumes a session only for an intent stated after it
 // ended.
