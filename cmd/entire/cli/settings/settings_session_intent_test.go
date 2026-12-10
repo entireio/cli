@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -269,5 +270,50 @@ func TestSaveLocal_KeepsLocalOptIn(t *testing.T) {
 	if !after.IsSessionIntentEnabled() {
 		data, _ := os.ReadFile(filepath.Join(root, EntireSettingsLocalFile)) //nolint:errcheck // diagnostic only
 		t.Errorf("local opt-in dropped by the save: %s", data)
+	}
+}
+
+// A typed save of a merged Load writes each file's own disable_session_intent,
+// never the merged value: a local false must not delete the team's opt-out
+// from the project file, and a local true must not be copied into it.
+func TestSave_MergedLoadKeepsEachFilesOwnValue(t *testing.T) {
+	tests := []struct {
+		name        string
+		project     string
+		local       string
+		wantProject string // the project file's raw value, "" for absent
+	}{
+		{name: "local on keeps team off", project: `{"enabled":true,"disable_session_intent":true}`, local: `{"disable_session_intent":false}`, wantProject: "true"},
+		{name: "local off stays out of the project file", project: `{"enabled":true}`, local: `{"disable_session_intent":true}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := sessionIntentRepo(t, tt.project, tt.local)
+			t.Chdir(root)
+			paths.ClearWorktreeRootCache()
+			t.Cleanup(paths.ClearWorktreeRootCache)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			ctx := WithWorktreeRoot(context.Background(), root)
+			s, err := Load(ctx)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			if err := Save(ctx, s); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+
+			data, err := os.ReadFile(filepath.Join(root, EntireSettingsFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(data, &raw); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(raw[UserPreferenceDisableSessionIntent]); got != tt.wantProject {
+				t.Errorf("project disable_session_intent = %q, want %q: %s", got, tt.wantProject, data)
+			}
+		})
 	}
 }

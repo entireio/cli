@@ -2671,14 +2671,21 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
-	if !settings.DisableSessionIntent && fileStoresSessionIntentFalse(filePathAbs) {
-		// A stored false turns session intent on over a user-wide opt-out,
-		// and omitempty would drop it.
+	stored, hasStored := storedSessionIntent(filePathAbs)
+	if hasStored || settings.DisableSessionIntent {
+		// Write the file's own value, never the struct's: after a merged
+		// Load the struct holds the local file's value over the project's,
+		// so a local false would delete the team's opt-out and a local true
+		// would be copied into the committed file. A stored false also turns
+		// intent on over a user-wide opt-out, and omitempty would drop it.
 		raw := map[string]json.RawMessage{}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("marshaling settings: %w", err)
 		}
-		raw[UserPreferenceDisableSessionIntent] = json.RawMessage("false")
+		delete(raw, UserPreferenceDisableSessionIntent)
+		if hasStored {
+			raw[UserPreferenceDisableSessionIntent] = stored
+		}
 		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
 	}
 
@@ -2689,19 +2696,19 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	return nil
 }
 
-// fileStoresSessionIntentFalse reports whether the settings file at path sets
-// disable_session_intent to false. An unreadable or absent file does not.
-func fileStoresSessionIntentFalse(path string) bool {
+// storedSessionIntent returns the disable_session_intent value the settings
+// file at path stores, as written. An unreadable or absent file stores none.
+func storedSessionIntent(path string) (json.RawMessage, bool) {
 	data, err := readConfined(path)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(data, &raw) != nil {
-		return false
+		return nil, false
 	}
-	var v *bool
-	return json.Unmarshal(raw[UserPreferenceDisableSessionIntent], &v) == nil && v != nil && !*v
+	v, ok := raw[UserPreferenceDisableSessionIntent]
+	return v, ok
 }
 
 // SaveOptionsToFile writes settings loaded by LoadFromFile back to file
