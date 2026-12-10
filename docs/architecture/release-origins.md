@@ -362,6 +362,8 @@ invoking shell through `SHELL`, which also works with older released binaries.
 Fish's `fish_add_path` updates PATH immediately; restarting is only needed to
 load completion added to the shell configuration.
 
+On a first install the install directory is not on PATH yet, and the completion line lands above the PATH line the user adds afterwards, so the installer passes `--path-dir <install dir>` and the line runs `entire` from that directory. A binary whose `curl-bash-post-install --help` does not list `--path-dir` predates the flag and would write a bare `entire` call that fails in every new shell, so the installer skips post-install for it on a first install.
+
 ## Tests
 
 `scripts/test-release-origins.sh` (also `mise run test:release-origins`, and a

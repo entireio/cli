@@ -2437,18 +2437,25 @@ func setupEntireDirectory(ctx context.Context) (bool, error) { //nolint:unparam 
 }
 
 func newCurlBashPostInstallCmd() *cobra.Command {
-	return &cobra.Command{
+	var installerPathDir string
+	cmd := &cobra.Command{
 		Use:    "curl-bash-post-install",
 		Short:  "Post-install tasks for curl|bash installer",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w := cmd.OutOrStdout()
-			if err := promptShellCompletion(w); err != nil {
+			if err := promptShellCompletion(w, installerPathDir); err != nil {
 				fmt.Fprintf(w, "Note: Shell completion setup skipped: %v\n", err)
 			}
 			return nil
 		},
 	}
+	// A flag rather than an environment variable: the installer probes for it
+	// in --help, so a released binary that predates it is never asked to write
+	// a completion line that runs before the user's PATH setup.
+	cmd.Flags().StringVar(&installerPathDir, installerPathDirFlag, "",
+		"Install directory not yet on PATH; completion runs entire from it")
+	return cmd
 }
 
 // shellCompletionComment is the comment preceding the completion line
@@ -2459,12 +2466,13 @@ var errUnsupportedShell = errors.New("unsupported shell")
 
 const (
 	completionExecutable = "entire"
-	installerPathDirEnv  = "ENTIRE_INSTALLER_PATH_DIR"
+	installerPathDirFlag = "path-dir"
 )
 
 // shellCompletionTarget returns the rc file path and completion lines for the
-// user's current shell.
-func shellCompletionTarget() (shellName, rcFile, completionLine string, err error) {
+// user's current shell. installerPathDir is the install directory when the
+// installer found it missing from PATH, otherwise empty.
+func shellCompletionTarget(installerPathDir string) (shellName, rcFile, completionLine string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", "", fmt.Errorf("cannot determine home directory: %w", err)
@@ -2473,12 +2481,12 @@ func shellCompletionTarget() (shellName, rcFile, completionLine string, err erro
 	shell := os.Getenv("SHELL")
 
 	completionCommand := completionExecutable
-	if installDir := os.Getenv(installerPathDirEnv); installDir != "" {
+	if installerPathDir != "" {
 		// The first shell startup can encounter the completion line before the
 		// user-added PATH line. Keep their existing PATH and prepend the install
 		// directory only for completion generation. This syntax works in Bash,
 		// Zsh, and Fish.
-		completionCommand = fmt.Sprintf("env PATH=%s:\"$PATH\" entire", quoteShellWord(installDir))
+		completionCommand = fmt.Sprintf("env PATH=%s:\"$PATH\" entire", quoteShellWord(installerPathDir))
 	}
 
 	switch {
@@ -2519,8 +2527,8 @@ func quoteShellWord(value string) string {
 
 // promptShellCompletion offers to add shell completion to the user's rc file.
 // Only prompts if completion is not already configured.
-func promptShellCompletion(w io.Writer) error {
-	shellName, rcFile, completionLine, err := shellCompletionTarget()
+func promptShellCompletion(w io.Writer, installerPathDir string) error {
+	shellName, rcFile, completionLine, err := shellCompletionTarget(installerPathDir)
 	if err != nil {
 		if errors.Is(err, errUnsupportedShell) {
 			fmt.Fprintf(w, "Note: Shell completion not available for your shell. Supported: zsh, bash, fish.\n")
@@ -2561,12 +2569,12 @@ func promptShellCompletion(w io.Writer) error {
 	}
 
 	fmt.Fprintf(w, "✓ Shell completion added to %s\n", rcFile)
-	printShellCompletionActivation(w)
+	printShellCompletionActivation(w, installerPathDir)
 	return nil
 }
 
-func printShellCompletionActivation(w io.Writer) {
-	if os.Getenv(installerPathDirEnv) != "" {
+func printShellCompletionActivation(w io.Writer, installerPathDir string) {
+	if installerPathDir != "" {
 		fmt.Fprintln(w, "  Complete the installer's PATH setup.")
 	}
 	fmt.Fprintln(w, "  Restart your shell to activate shell completion.")

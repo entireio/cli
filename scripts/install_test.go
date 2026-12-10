@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,12 +22,18 @@ func TestInstallFromFishWithMissingPathRunsPostInstallAndShowsFishSetup(t *testi
 	for _, postInstallExit := range []string{"0", "1"} {
 		t.Run("post_install_exit_"+postInstallExit, func(t *testing.T) {
 			t.Parallel()
-			testFishInstall(t, postInstallExit)
+			testFishInstall(t, postInstallExit, true)
 		})
 	}
+	// A released binary without --path-dir would write a completion line that
+	// runs before the user's PATH setup; the first install must skip it.
+	t.Run("binary_without_path_dir", func(t *testing.T) {
+		t.Parallel()
+		testFishInstall(t, "0", false)
+	})
 }
 
-func testFishInstall(t *testing.T, postInstallExit string) {
+func testFishInstall(t *testing.T, postInstallExit string, supportsPathDir bool) {
 	t.Helper()
 
 	home := t.TempDir()
@@ -39,8 +46,14 @@ case "$1" in
         exit 0
         ;;
     curl-bash-post-install)
-        printf 'shell=%s\nxdg=%s\npath_dir=%s\n' \
-            "$SHELL" "$XDG_CONFIG_HOME" "$ENTIRE_INSTALLER_PATH_DIR" \
+        if [ "$2" = "--help" ]; then
+            if [ "$SUPPORTS_PATH_DIR" = true ]; then
+                printf '%s\n' '      --path-dir string   Install directory not yet on PATH'
+            fi
+            exit 0
+        fi
+        printf 'shell=%s\nxdg=%s\nargs=%s\n' \
+            "$SHELL" "$XDG_CONFIG_HOME" "$*" \
             > "$HOME/post-install-env"
         exit "$POST_INSTALL_EXIT"
         ;;
@@ -111,6 +124,7 @@ esac
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", installerPath(t))
 	cmd.Env = []string{
 		"POST_INSTALL_EXIT=" + postInstallExit,
+		"SUPPORTS_PATH_DIR=" + strconv.FormatBool(supportsPathDir),
 		"FIXTURE_ARCHIVE=" + archivePath,
 		"FIXTURE_CHECKSUM=" + checksumPath,
 		"HOME=" + home,
@@ -126,16 +140,26 @@ esac
 	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "entire")); err != nil {
 		t.Fatalf("installed binary: %v", err)
 	}
+	output := string(out)
 	postInstallEnv, err := os.ReadFile(filepath.Join(home, "post-install-env"))
-	if err != nil {
-		t.Fatalf("post-install marker: %v", err)
-	}
-	wantPostInstallEnv := "shell=fish\nxdg=" + xdgConfigHome + "\npath_dir=" + filepath.Join(home, ".local", "bin") + "\n"
-	if string(postInstallEnv) != wantPostInstallEnv {
-		t.Fatalf("post-install environment = %q, want %q", postInstallEnv, wantPostInstallEnv)
+	if !supportsPathDir {
+		if !os.IsNotExist(err) {
+			t.Fatalf("post-install ran on a binary without --path-dir (err=%v):\n%s", err, postInstallEnv)
+		}
+		if strings.Contains(output, "Running post-install actions") {
+			t.Fatalf("installer announced a skipped post-install:\n%s", output)
+		}
+	} else {
+		if err != nil {
+			t.Fatalf("post-install marker: %v", err)
+		}
+		wantPostInstallEnv := "shell=fish\nxdg=" + xdgConfigHome +
+			"\nargs=curl-bash-post-install --path-dir " + filepath.Join(home, ".local", "bin") + "\n"
+		if string(postInstallEnv) != wantPostInstallEnv {
+			t.Fatalf("post-install environment = %q, want %q", postInstallEnv, wantPostInstallEnv)
+		}
 	}
 
-	output := string(out)
 	if gotWarning := strings.Contains(output, "Post-install setup failed"); gotWarning != (postInstallExit != "0") {
 		t.Fatalf("unexpected post-install warning (exit %s):\n%s", postInstallExit, output)
 	}

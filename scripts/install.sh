@@ -620,22 +620,32 @@ main() {
     fi
 
     # Use the absolute binary path so first-time installs can run post-install
-    # actions before ~/.local/bin has been added to PATH. Tell post-install
-    # where the binary lives so any completion command it writes can use that
-    # directory as a PATH fallback until the user's shell setup is complete.
-    local installer_path_dir=""
+    # actions before ~/.local/bin has been added to PATH. The completion line
+    # it writes lands above the PATH line the user adds afterwards, so on a
+    # first install it must run entire from the install directory: pass that
+    # directory with --path-dir. A released binary that predates the flag would
+    # write a bare `entire` call that fails in every new shell, so skip
+    # post-install for it, as first installs did before.
+    local post_install_args=(curl-bash-post-install)
+    local run_post_install=1
     if [[ -z "$path_binary" ]]; then
-        installer_path_dir="$install_dir"
+        local post_install_help
+        post_install_help="$("$install_path" curl-bash-post-install --help 2>/dev/null || true)"
+        if [[ "$post_install_help" == *"--path-dir"* ]]; then
+            post_install_args+=(--path-dir "$install_dir")
+        else
+            run_post_install=0
+        fi
     fi
     local post_install_shell="${shell_name:-${SHELL:-}}"
-    info "Running post-install actions..."
-    # Override SHELL only for this child, including older released binaries,
-    # so completion targets the invoking shell rather than the login shell.
-    # Optional setup must not hide PATH instructions after a successful install.
-    if ! SHELL="$post_install_shell" \
-        ENTIRE_INSTALLER_PATH_DIR="$installer_path_dir" \
-        "$install_path" curl-bash-post-install; then
-        warn "Post-install setup failed. The binary is installed; shell completion can be configured later."
+    if [[ "$run_post_install" == 1 ]]; then
+        info "Running post-install actions..."
+        # Override SHELL only for this child, including older released binaries,
+        # so completion targets the invoking shell rather than the login shell.
+        # Optional setup must not hide PATH instructions after a successful install.
+        if ! SHELL="$post_install_shell" "$install_path" "${post_install_args[@]}"; then
+            warn "Post-install setup failed. The binary is installed; shell completion can be configured later."
+        fi
     fi
 
     if [[ -z "$path_binary" ]]; then

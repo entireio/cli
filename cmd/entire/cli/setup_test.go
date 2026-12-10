@@ -2277,7 +2277,6 @@ func TestShellCompletionTarget(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("SHELL", tt.shell)
-			t.Setenv(installerPathDirEnv, tt.installerPathDir)
 			t.Setenv("XDG_CONFIG_HOME", "")
 
 			configRoot := home
@@ -2292,7 +2291,7 @@ func TestShellCompletionTarget(t *testing.T) {
 				}
 			}
 
-			shellName, rcFile, completion, err := shellCompletionTarget()
+			shellName, rcFile, completion, err := shellCompletionTarget(tt.installerPathDir)
 
 			if tt.wantErrUnsupport {
 				if !errors.Is(err, errUnsupportedShell) {
@@ -2381,11 +2380,12 @@ func TestQuoteShellWord_RoundTrip(t *testing.T) {
 }
 
 func TestPrintShellCompletionActivation(t *testing.T) {
+	t.Parallel()
 	for _, installDir := range []string{"", "/tmp/entire/bin"} {
 		t.Run("installer_path_"+strconv.FormatBool(installDir != ""), func(t *testing.T) {
-			t.Setenv(installerPathDirEnv, installDir)
+			t.Parallel()
 			var out bytes.Buffer
-			printShellCompletionActivation(&out)
+			printShellCompletionActivation(&out, installDir)
 			if got := strings.Contains(out.String(), "Complete the installer's PATH setup."); got != (installDir != "") {
 				t.Fatalf("unexpected PATH guidance: %q", out.String())
 			}
