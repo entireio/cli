@@ -157,11 +157,7 @@ func readCrossRepoPointers() []crossRepoPointer {
 }
 
 func readCrossRepoPointersIn(root *os.Root) []crossRepoPointer {
-	var pointers []crossRepoPointer
-	for _, p := range readNamedCrossRepoPointersIn(root, 0) {
-		pointers = append(pointers, p.crossRepoPointer)
-	}
-	return pointers
+	return plainPointers(readNamedCrossRepoPointersIn(root, 0))
 }
 
 func plainPointers(named []namedCrossRepoPointer) []crossRepoPointer {
