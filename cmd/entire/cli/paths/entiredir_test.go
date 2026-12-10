@@ -870,8 +870,8 @@ func TestIsBareRepository(t *testing.T) {
 			if got := IsBareRepository(context.Background(), os.Environ()); got != tc.want {
 				t.Fatalf("IsBareRepository in %s = %v, want %v", tc.dir, got, tc.want)
 			}
-			if got := RefusesBareRepository(context.Background(), os.Environ()); got != tc.refused {
-				t.Fatalf("RefusesBareRepository in %s = %v, want %v", tc.dir, got, tc.refused)
+			if _, refused := BareRepositoryAnswer(context.Background(), os.Environ()); refused != tc.refused {
+				t.Fatalf("BareRepositoryAnswer in %s refused = %v, want %v", tc.dir, refused, tc.refused)
 			}
 		})
 	}

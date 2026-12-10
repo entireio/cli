@@ -116,7 +116,7 @@ func followSessionHome(cmd *cobra.Command) error {
 // GIT_COMMON_DIR set to a bare-clone root's own .bare, git reports the root as
 // the top level of a non-bare repository, and the hook would write `.entire`
 // into it. They are dropped only when git, asked without them, says the
-// directory is a bare repository (paths.IsBareRepository, which reads the
+// directory is a bare repository (paths.BareRepositoryAnswer, counting the
 // explicit policy's refusal as a yes), so selectors that name a work tree for
 // any other directory (a home-directory dotfiles repository, a hook git itself
 // runs) are honoured as before. One exception keeps them: under the explicit
@@ -131,10 +131,14 @@ func followSessionHome(cmd *cobra.Command) error {
 func dropSelectorsInBareRepository(ctx context.Context) error {
 	selectorFree := gitrepo.EnvWithoutRepoOverrides()
 	inherited := os.Environ()
-	if len(selectorFree) == len(inherited) || !paths.IsBareRepository(ctx, selectorFree) {
+	if len(selectorFree) == len(inherited) {
 		return nil
 	}
-	if paths.RefusesBareRepository(ctx, selectorFree) && paths.IsBareRepository(ctx, inherited) {
+	bare, refused := paths.BareRepositoryAnswer(ctx, selectorFree)
+	if !bare && !refused {
+		return nil
+	}
+	if refused && paths.IsBareRepository(ctx, inherited) {
 		return nil
 	}
 	for _, kv := range inherited {

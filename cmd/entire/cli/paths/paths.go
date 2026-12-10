@@ -216,20 +216,14 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 // repository", read in C messages) is itself a yes. Any other failure to get
 // an answer is "no".
 func IsBareRepository(ctx context.Context, env []string) bool {
-	bare, refused := bareRepositoryAnswer(ctx, env)
+	bare, refused := BareRepositoryAnswer(ctx, env)
 	return bare || refused
 }
 
-// RefusesBareRepository reports whether git, run with env, refuses the working
-// directory as a bare repository under safe.bareRepository=explicit.
-func RefusesBareRepository(ctx context.Context, env []string) bool {
-	_, refused := bareRepositoryAnswer(ctx, env)
-	return refused
-}
-
-// bareRepositoryAnswer runs `git rev-parse --is-bare-repository` with env:
-// bare is git's own yes, refused its explicit-policy refusal.
-func bareRepositoryAnswer(ctx context.Context, env []string) (bare, refused bool) {
+// BareRepositoryAnswer runs `git rev-parse --is-bare-repository` with env once:
+// bare is git's own yes, and refused is its refusal of the working directory
+// as a bare repository under safe.bareRepository=explicit.
+func BareRepositoryAnswer(ctx context.Context, env []string) (bare, refused bool) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-bare-repository")
 	cmd.Env = envWithCMessages(env)
 	out, err := cmd.Output()
