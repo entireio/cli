@@ -175,8 +175,8 @@ func newAuthTokenCmd() *cobra.Command {
 			"The output is a live credential — treat it as a secret. Only the token is\n" +
 			"printed to stdout; errors and the not-logged-in hint go to stderr so command\n" +
 			"substitution stays clean.",
-		Example: "  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://us.console.entire.io/api/v1/clusters\"\n" +
-			"  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://aws-us-east-2.api.entire.io/api/v1/me/activity\"",
+		Example: "  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://us.auth.entire.io/api/v1/clusters\"\n" +
+			"  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://aws-us-east-2.api.entire.io/api/v1/me/activity?timezone=UTC\"",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("jurisdiction") {
@@ -475,17 +475,9 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 			}
 		}
 	}
-	// global.homeJurisdiction is the account's own home region. The top-level
-	// me.Jurisdiction field is the serving node's region — reading that one is
-	// what used to make a geo-routed login report the wrong slug.
 	p.Jurisdiction, _ = me.Global.HomeJurisdiction.Get()
 	if ru, ok := me.RegionalUnavailable.Get(); ok {
 		p.ForeignRegion = true
-		// The block also carries a homeCoreUrl and a ready-made message, both
-		// deliberately ignored: that URL points at a console SPA that was
-		// retired (a bare "/" now redirects by role, so it lands on the admin
-		// bundle or the marketing site, never a profile page), and the message
-		// tells the user to open it. Take only the slug, which is sound.
 		if home := strings.TrimSpace(ru.Jurisdiction); home != "" && p.Jurisdiction == "" {
 			p.Jurisdiction = home
 		}
