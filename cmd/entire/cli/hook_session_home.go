@@ -125,9 +125,9 @@ func followSessionHome(cmd *cobra.Command) error {
 // Anywhere else a selector that already names the bare repository is dropped
 // too, since it would keep selecting it after the move into the session home.
 // Once dropped, the hook is one fired in the bare repository: it follows the
-// session home or records nothing. They are removed from this hook's process, rather than from
-// one subprocess, because every later git call in the hook would otherwise
-// inherit them; the agent and the next hook it runs keep them.
+// session home or records nothing. They are removed from this hook's process,
+// rather than from one subprocess, because every later git call in the hook
+// would otherwise inherit them; the agent and the next hook it runs keep them.
 func dropSelectorsInBareRepository(ctx context.Context) error {
 	selectorFree := gitrepo.EnvWithoutRepoOverrides()
 	inherited := os.Environ()
