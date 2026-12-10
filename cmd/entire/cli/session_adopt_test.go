@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -954,6 +955,7 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 		TurnID:                      "source-turn",
 		TurnCheckpointIDs:           []string{"abc123def456"},
 		LastCheckpointID:            id.MustCheckpointID("abc123def456"),
+		CheckpointIDs:               []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f"), id.MustCheckpointID("abc123def456")},
 		CondensationAttempt: &session.CondensationAttempt{
 			CheckpointID:    id.MustCheckpointID("fedcba987654"),
 			RecoveryPending: true,
@@ -1032,6 +1034,12 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 	}
 	if !adopted.LastCheckpointID.IsEmpty() {
 		t.Fatalf("LastCheckpointID = %s, want empty", adopted.LastCheckpointID.String())
+	}
+	// The checkpoint list is the agent session's history, not target-local
+	// bookkeeping: adoption continues the same session, so its next
+	// checkpoint follows the source's last one.
+	if want := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f"), id.MustCheckpointID("abc123def456")}; !slices.Equal(adopted.CheckpointIDs, want) {
+		t.Fatalf("CheckpointIDs = %v, want the source's %v", adopted.CheckpointIDs, want)
 	}
 	if adopted.CondensationAttempt != nil {
 		t.Fatalf("CondensationAttempt = %#v, want nil", adopted.CondensationAttempt)
@@ -1585,6 +1593,7 @@ func TestSessionAdopt_SameStoreReloadsSourceStateUnderLock(t *testing.T) {
 		WorktreeID:          sourceWorktreeID,
 		LastPrompt:          "fresh hook prompt",
 		SessionTurnCount:    9,
+		CheckpointIDs:       []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f")},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1621,6 +1630,9 @@ func TestSessionAdopt_SameStoreReloadsSourceStateUnderLock(t *testing.T) {
 	}
 	if loaded.SessionTurnCount != 9 {
 		t.Fatalf("loaded SessionTurnCount = %d, want fresh source value", loaded.SessionTurnCount)
+	}
+	if want := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f")}; !slices.Equal(loaded.CheckpointIDs, want) {
+		t.Fatalf("loaded CheckpointIDs = %v, want the session's history %v kept", loaded.CheckpointIDs, want)
 	}
 }
 

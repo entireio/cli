@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cp "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -287,94 +289,205 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 	// identity for imported sessions, leaving them unattributed.
 	authorName, authorEmail := cp.GetGitAuthorFromRepo(repo)
 
+	si := &sessionImporter{
+		stores:      stores,
+		imp:         imp,
+		opts:        opts,
+		existing:    existing,
+		anchors:     anchorResolver,
+		authorName:  authorName,
+		authorEmail: authorEmail,
+		res:         &res,
+		sessions:    len(files),
+	}
 	for sessionIndex, sf := range files {
 		// Stop before reading and splitting the next transcript.
 		if err := ctx.Err(); err != nil {
 			return res, err //nolint:wrapcheck // propagate context cancellation
 		}
 		res.SessionsScanned++
-		full, readErr := os.ReadFile(sf.Path)
-		if readErr != nil {
-			return res, fmt.Errorf("read %s: %w", sf.Path, readErr)
+		if err := si.importSession(ctx, sessionIndex, sf); err != nil {
+			return res, err
 		}
-		turns, splitErr := imp.SplitTurns(sf, full)
-		if splitErr != nil {
-			return res, fmt.Errorf("split %s session %s: %w", imp.Name(), sf.SessionID, splitErr)
-		}
-		opts.Progress.sessionStart(sessionIndex, len(files), string(imp.AgentType()), sf.SessionID, len(turns))
+	}
+	return res, nil
+}
 
-		// Redact the session transcript once and reuse it for every turn's
-		// checkpoint (each turn stores the full session transcript with its own
-		// CheckpointTranscriptStart). Redacting per turn would be O(turns).
-		// Computed lazily so a fully-skipped or dry-run file pays nothing.
-		var red redact.RedactedBytes
-		redacted := false
-		var lastCID id.CheckpointID
-		for turnIndex, turn := range turns {
-			// Ctrl-C must stop the import, and per turn rather than per session:
-			// one session can carry hundreds of turns, each a checkpoint write.
-			// The store guards its create path too, but only this stops the
-			// per-turn work leading up to it (reading, splitting, redacting),
-			// and it is the only brake at all under DryRun, which never writes.
-			if err := ctx.Err(); err != nil {
-				return res, err //nolint:wrapcheck // propagate context cancellation
-			}
-			cid, exists, cidErr := turnCheckpointID(sf.SessionID, turn, stores.PrimaryIsRefs(), existing)
-			if cidErr != nil {
-				return res, cidErr
-			}
-			lastCID = cid
-			if exists {
-				res.TurnsSkipped++
-				opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
-				continue
-			}
-			if opts.DryRun {
-				res.TurnsImported++ // counts what would import
-				opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
-				continue
-			}
-			if !redacted {
-				// Sanitize before redacting, like every other path that stores a
-				// transcript. Import reads raw third-party rollouts, so for Codex
-				// sessions this is where the encrypted payloads would otherwise be
-				// handed to the redaction layers — which then scan megabytes of
-				// base64 ciphertext only for the store to discard it.
-				r, rerr := redact.JSONLBytes(cp.DropImagesIfEnabled(ctx, cp.SanitizeTranscriptForAgentType(imp.AgentType(), full)))
-				if rerr != nil {
-					return res, fmt.Errorf("redact %s transcript: %w", sf.SessionID, rerr)
-				}
-				red = r
-				redacted = true
-			}
-			anchor, fromCandidate := anchorResolver.resolve(ctx, turn.CommitSHAs)
+// sessionImporter holds what every session of one Run shares, and the Result
+// it adds each session's turns to.
+type sessionImporter struct {
+	stores      *cp.Stores
+	imp         Importer
+	opts        Options
+	existing    map[string]bool
+	anchors     *turnAnchorResolver
+	authorName  string
+	authorEmail string
+	res         *Result
+	sessions    int
+}
+
+// importSession imports the turns of the session in sf, the sessionIndex-th of
+// the run.
+func (si *sessionImporter) importSession(ctx context.Context, sessionIndex int, sf SessionFile) error {
+	full, readErr := os.ReadFile(sf.Path)
+	if readErr != nil {
+		return fmt.Errorf("read %s: %w", sf.Path, readErr)
+	}
+	turns, splitErr := si.imp.SplitTurns(sf, full)
+	if splitErr != nil {
+		return fmt.Errorf("split %s session %s: %w", si.imp.Name(), sf.SessionID, splitErr)
+	}
+	si.opts.Progress.sessionStart(sessionIndex, si.sessions, string(si.imp.AgentType()), sf.SessionID, len(turns))
+
+	if si.opts.DryRun {
+		// Writes nothing, so it neither redacts, nor reads the session's
+		// state, nor takes its lock.
+		_, err := si.importTurns(ctx, sessionIndex, sf, turns, redact.RedactedBytes{}, &session.State{})
+		return err
+	}
+
+	// Redact the session transcript once and reuse it for every turn's
+	// checkpoint (each turn stores the full session transcript with its own
+	// CheckpointTranscriptStart). Redacting per turn would be O(turns).
+	// Only when a turn will be written, so a fully-skipped file pays nothing,
+	// and before the session's state lock is taken, so the lock is held for
+	// the checkpoint writes alone.
+	var red redact.RedactedBytes
+	if anyTurnToWrite(sf.SessionID, turns, si.stores.PrimaryIsRefs(), si.existing) {
+		// Sanitize before redacting, like every other path that stores a
+		// transcript. Import reads raw third-party rollouts, so for Codex
+		// sessions this is where the encrypted payloads would otherwise be
+		// handed to the redaction layers — which then scan megabytes of
+		// base64 ciphertext only for the store to discard it.
+		r, rerr := redact.JSONLBytes(cp.DropImagesIfEnabled(ctx, cp.SanitizeTranscriptForAgentType(si.imp.AgentType(), full)))
+		if rerr != nil {
+			return fmt.Errorf("redact %s transcript: %w", sf.SessionID, rerr)
+		}
+		red = r
+	}
+	return si.importLocked(ctx, sessionIndex, sf, turns, red)
+}
+
+// importLocked writes the session's turns and records them in its state.
+//
+// Under the session's state lock, so a checkpoint another process records
+// meanwhile (attach, a commit's condensation) cannot fall between a turn's
+// predecessor and its place in the list, or be dropped when the merged list
+// is saved. A lock that cannot be taken costs that guarantee, not the import.
+func (si *sessionImporter) importLocked(ctx context.Context, sessionIndex int, sf SessionFile, turns []Turn, red redact.RedactedBytes) error {
+	importAndRecord := func() error {
+		history := session.State{CheckpointIDs: existingCheckpointHistory(ctx, si.opts.RepoRoot, sf.SessionID)}
+		processed, importErr := si.importTurns(ctx, sessionIndex, sf, turns, red, &history)
+		// Track A: surface this session in `entire session list`, also when
+		// a turn failed: the turns written before it are the session's
+		// checkpoints, and its list must name them. Best-effort — the
+		// read-only checkpoints are the primary artifact, so a state-write
+		// failure must not abort the import. Not canceled with ctx: a
+		// Ctrl-C stops the turns, not the record of those written.
+		if serr := writeSessionState(context.WithoutCancel(ctx), si.imp, sf, turns[:processed], processed == len(turns), history.CheckpointIDs, si.opts.RepoRoot); serr != nil {
+			// Warn, not Debug: the user-visible symptom is an imported
+			// session missing from `entire sessions list` after a
+			// successful-looking import. Not aborting is correct (the
+			// checkpoints are the primary artifact); not telling is not.
+			logging.Warn(ctx, "import: failed to write imported session state; session will not appear in 'entire sessions list'",
+				"sessionID", sf.SessionID, "error", serr.Error())
+		}
+		return importErr
+	}
+	locked := false
+	err := withSessionStateLock(ctx, si.opts.RepoRoot, sf.SessionID, func() error {
+		locked = true
+		return importAndRecord()
+	})
+	if err != nil && !locked {
+		logging.Warn(ctx, "import: could not take the session state lock; importing without it",
+			"sessionID", sf.SessionID, "error", err.Error())
+		err = importAndRecord()
+	}
+	return err
+}
+
+// importTurns writes the session's turns and builds its checkpoint list in
+// history: what history already lists (an earlier import, and checkpoints
+// added since, by attach for example), then every turn's checkpoint in order,
+// skipped ones included. A turn already listed keeps its place; a new one
+// follows the list's last entry. It returns how many turns it finished, so a
+// failed turn and those after it stay out of the session's state.
+func (si *sessionImporter) importTurns(ctx context.Context, sessionIndex int, sf SessionFile, turns []Turn, red redact.RedactedBytes, history *session.State) (int, error) {
+	for turnIndex, turn := range turns {
+		// Ctrl-C must stop the import, and per turn rather than per session:
+		// one session can carry hundreds of turns, each a checkpoint write.
+		// The store guards its create path too, but only this stops the
+		// per-turn work leading up to it, and it is the only brake at all
+		// under DryRun, which never writes.
+		if err := ctx.Err(); err != nil {
+			return turnIndex, err //nolint:wrapcheck // propagate context cancellation
+		}
+		cid, exists, cidErr := turnCheckpointID(sf.SessionID, turn, si.stores.PrimaryIsRefs(), si.existing)
+		if cidErr != nil {
+			return turnIndex, cidErr
+		}
+		previous := history.PreviousCheckpointIDFor(cid)
+		switch {
+		case exists:
+			si.res.TurnsSkipped++
+			si.opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
+		case si.opts.DryRun:
+			si.res.TurnsImported++ // counts what would import
+			si.opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
+		default:
+			anchor, fromCandidate := si.anchors.resolve(ctx, turn.CommitSHAs)
 			if len(turn.CommitSHAs) > 0 && !fromCandidate {
 				logging.Debug(ctx, "import: turn anchor fell back",
 					"sessionID", sf.SessionID, "turnUUID", turn.UUID, "candidates", len(turn.CommitSHAs))
 			}
-			if err := writeTurn(ctx, stores, imp, cid, sf, red, turn, anchor, authorName, authorEmail); err != nil {
-				return res, err
+			if err := writeTurn(ctx, si.stores, si.imp, cid, previous, sf, red, turn, anchor, si.authorName, si.authorEmail); err != nil {
+				return turnIndex, err
 			}
-			existing[cid.String()] = true
-			res.TurnsImported++
-			opts.Progress.turnWritten(sessionIndex, turnIndex, len(turns))
+			si.existing[cid.String()] = true
+			si.res.TurnsImported++
+			si.opts.Progress.turnWritten(sessionIndex, turnIndex, len(turns))
 		}
+		history.RecordCheckpointID(cid)
+	}
+	return len(turns), nil
+}
 
-		// Track A: surface this session in `entire session list`. Best-effort —
-		// the read-only checkpoints above are the primary artifact, so a
-		// state-write failure must not abort the import.
-		if !opts.DryRun {
-			if serr := writeSessionState(ctx, imp, sf, turns, lastCID, opts.RepoRoot); serr != nil {
-				// Warn, not Debug: the user-visible symptom is an imported
-				// session missing from `entire sessions list` after a
-				// successful-looking import. Not aborting is correct (the
-				// checkpoints are the primary artifact); not telling is not.
-				logging.Warn(ctx, "import: failed to write imported session state; session will not appear in 'entire sessions list'",
-					"sessionID", sf.SessionID, "error", serr.Error())
-			}
+// anyTurnToWrite reports whether import would write one of turns: one whose
+// checkpoint does not exist yet. A turn whose ID cannot be derived counts, so
+// the import loop reports the error.
+func anyTurnToWrite(sessionID string, turns []Turn, ulids bool, existing map[string]bool) bool {
+	for _, turn := range turns {
+		if _, exists, err := turnCheckpointID(sessionID, turn, ulids, existing); err != nil || !exists {
+			return true
 		}
 	}
-	return res, nil
+	return false
+}
+
+// withSessionStateLock runs fn holding the session's state lock in the
+// repository at repoRoot, the lock every session state mutation takes.
+func withSessionStateLock(ctx context.Context, repoRoot, sessionID string, fn func() error) error {
+	commonDir, err := gitdir.CommonDirForWorktree(ctx, repoRoot)
+	if err != nil {
+		return fmt.Errorf("resolve git common dir for %s: %w", repoRoot, err)
+	}
+	return strategy.WithSessionStateLocks(ctx, sessionID, []string{commonDir}, fn) //nolint:wrapcheck // fn's errors pass through unchanged
+}
+
+// existingCheckpointHistory is the checkpoint list of the session's state in
+// this repository, or nil when it has none or it cannot be read.
+func existingCheckpointHistory(ctx context.Context, repoRoot, sessionID string) []id.CheckpointID {
+	store, err := session.NewStateStoreForWorktree(ctx, repoRoot)
+	if err != nil {
+		return nil
+	}
+	state, err := store.Load(ctx, sessionID)
+	if err != nil || state == nil {
+		return nil
+	}
+	return state.CheckpointIDs
 }
 
 // writeSessionState upserts a local session.State so an imported session shows
@@ -382,19 +495,37 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 // BaseCommit (imports are commit-less and must not be pinned to HEAD), and uses
 // the transcript's own timestamps — the forward-compat contract that keeps a
 // later commit-SHA link purely additive. It never clobbers a live or
-// manually-attached session that happens to share the ID. The store is scoped
-// to repoRoot — the repo being imported into — never the process CWD.
-func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, lastCheckpointID id.CheckpointID, repoRoot string) error {
-	if len(turns) == 0 {
+// manually-attached session that happens to share the ID: such a state only
+// takes the merged checkpoint list, so its next checkpoint follows the
+// imported ones. An incomplete pass (complete false: the import stopped before
+// its last turn) treats an existing imported state the same way, since turns
+// covers only a prefix of the session and would roll back the totals an
+// earlier, complete import recorded. The store is scoped to repoRoot — the
+// repo being imported into — never the process CWD. The caller holds the
+// session's state lock.
+func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, complete bool, checkpointIDs []id.CheckpointID, repoRoot string) error {
+	if len(turns) == 0 || len(checkpointIDs) == 0 {
 		return nil
 	}
 	store, err := session.NewStateStoreForWorktree(ctx, repoRoot)
 	if err != nil {
 		return fmt.Errorf("open session state store: %w", err)
 	}
-	if existing, lerr := store.Load(ctx, sf.SessionID); lerr == nil && existing != nil &&
-		!existing.Kind.IsImported() {
-		return nil // don't overwrite a real (live/attached) session
+	existing, err := store.Load(ctx, sf.SessionID)
+	if err != nil {
+		return fmt.Errorf("load session state %s: %w", sf.SessionID, err)
+	}
+	if existing != nil && (!existing.Kind.IsImported() || !complete) {
+		// A real (live/attached) session, or an imported one this pass did
+		// not cover in full: keep everything but the list.
+		if slices.Equal(existing.CheckpointIDs, checkpointIDs) {
+			return nil
+		}
+		existing.CheckpointIDs = checkpointIDs
+		if err := store.Save(ctx, existing); err != nil {
+			return fmt.Errorf("save session state %s: %w", sf.SessionID, err)
+		}
+		return nil
 	}
 
 	var started, ended time.Time
@@ -441,7 +572,9 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 		StepCount:           len(turns),
 		TokenUsage:          tokens,
 		LastPrompt:          session.TruncatePromptForStorage(turns[len(turns)-1].Prompt),
-		LastCheckpointID:    lastCheckpointID,
+		LastCheckpointID:    checkpointIDs[len(checkpointIDs)-1],
+		// The imported turns merged into the list the state already had.
+		CheckpointIDs: checkpointIDs,
 	}
 	if err := store.Save(ctx, state); err != nil {
 		return fmt.Errorf("save imported session state %s: %w", sf.SessionID, err)
@@ -449,7 +582,7 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 	return nil
 }
 
-func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid id.CheckpointID, sf SessionFile, red redact.RedactedBytes, turn Turn, anchorCommitSHA, authorName, authorEmail string) error {
+func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid, previous id.CheckpointID, sf SessionFile, red redact.RedactedBytes, turn Turn, anchorCommitSHA, authorName, authorEmail string) error {
 	if err := stores.Persistent.Write(ctx, cp.Session(cp.WriteOptions{
 		CheckpointID:              cid,
 		SessionID:                 sf.SessionID,
@@ -462,6 +595,7 @@ func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid id.Chec
 		Prompts:                   []string{turn.Prompt},
 		CheckpointsCount:          1,
 		CheckpointTranscriptStart: turn.LineStart,
+		PreviousCheckpointID:      &previous,
 		TokenUsage:                turn.Tokens,
 		CommitSHA:                 anchorCommitSHA,
 		AuthorName:                authorName,

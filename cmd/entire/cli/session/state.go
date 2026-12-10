@@ -217,6 +217,34 @@ type State struct {
 	//   - Cleared when session is reset (ResetSession deletes the state file entirely)
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids,omitempty"`
 
+	// CheckpointIDs is every checkpoint this session contributed to, oldest
+	// first: the session's own checkpoint history. Unlike TurnCheckpointIDs
+	// and LastCheckpointID it is never cleared.
+	// Lifecycle:
+	//   - Appended (RecordCheckpointID) when a condensation writes this
+	//     session into a checkpoint: post-commit (every contributing session of
+	//     a multi-session checkpoint), condense-by-ID, session-end eager
+	//     condense, snapshots, `session attach` and agent import
+	//   - An ID already listed keeps its position: an amend restoring the
+	//     trailer, a rewrite of the same checkpoint, or a retry after a crash
+	//     (CondensationAttempt) does not move or repeat it
+	//   - Kept by turn start, turn end, carry-forward, amend, adopt (the same
+	//     agent session moving to another worktree or repository) and re-homing
+	//   - A fork has another agent session ID, so it is another state and
+	//     starts its own list
+	//
+	// Each checkpoint's metadata records the last entry before it was added
+	// (PreviousCheckpointIDFor, checkpoint Metadata.PreviousCheckpointID).
+	// An empty list means the session has no checkpoint yet. A state saved
+	// by a CLI older than this field (which drops it on save) starts its list
+	// at the next checkpoint, and that checkpoint records itself as the
+	// session's first.
+	// Session metadata stored with the session log will carry the list.
+	// Growth is not capped: in the indented state file each ID takes 20 bytes
+	// (12-hex) or 34 bytes (ULID), so 2,000 checkpoints add 40-68 KB and about
+	// 0.4 ms to each load of the state (measured 2026-12-03).
+	CheckpointIDs []id.CheckpointID `json:"checkpoint_ids,omitempty"`
+
 	// LastInteractionTime is updated on agent-interaction events (TurnStart,
 	// TurnEnd, SessionStop, Compaction) but NOT on git commit hooks.
 	// Used for stale session detection in "entire doctor".
@@ -1047,6 +1075,31 @@ func (s *State) NormalizeAfterLoad(ctx context.Context) {
 func (s *State) ClearLegacyTranscriptOffsets() {
 	s.CondensedTranscriptLines = 0
 	s.TranscriptLinesAtStart = 0
+}
+
+// RecordCheckpointID appends cid to CheckpointIDs unless it is empty or
+// already listed, in which case it keeps its original position.
+func (s *State) RecordCheckpointID(cid id.CheckpointID) {
+	if cid.IsEmpty() || slices.Contains(s.CheckpointIDs, cid) {
+		return
+	}
+	s.CheckpointIDs = append(s.CheckpointIDs, cid)
+}
+
+// PreviousCheckpointIDFor returns the checkpoint before cid in this session's
+// CheckpointIDs, for checkpoint Metadata.PreviousCheckpointID: the entry
+// before cid when it is listed, otherwise the last entry, which is what cid
+// follows once RecordCheckpointID appends it. It returns the empty ID for the
+// session's first checkpoint.
+func (s *State) PreviousCheckpointIDFor(cid id.CheckpointID) id.CheckpointID {
+	before := s.CheckpointIDs
+	if i := slices.Index(s.CheckpointIDs, cid); i >= 0 {
+		before = s.CheckpointIDs[:i]
+	}
+	if len(before) == 0 {
+		return id.EmptyCheckpointID
+	}
+	return before[len(before)-1]
 }
 
 // PendingCondensationID returns the checkpoint ID reserved for an in-progress

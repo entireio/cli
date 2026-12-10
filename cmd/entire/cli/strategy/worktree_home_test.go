@@ -203,6 +203,7 @@ func TestTurnStart_RehomesInAReaddedHome(t *testing.T) {
 	state.StepCount = 3
 	state.CheckpointTranscriptStart = 1
 	state.LastCheckpointID = id.MustCheckpointID("abc123def456")
+	state.CheckpointIDs = []id.CheckpointID{id.MustCheckpointID("abc123def456")}
 	state.TokenUsage = &agent.TokenUsage{InputTokens: 42}
 	state.TaskRecords = []session.TaskRecord{{ToolUseID: "bg-old", StartedAt: launched, Background: true}}
 	oldBase := state.BaseCommit
@@ -222,6 +223,8 @@ func TestTurnStart_RehomesInAReaddedHome(t *testing.T) {
 	assert.Equal(t, testutil.GetHeadHash(t, linkedDir), after.BaseCommit)
 	assert.Equal(t, mark(t, linkedDir), after.WorktreeIncarnation)
 	assert.True(t, after.LastCheckpointID.IsEmpty())
+	assert.Equal(t, []id.CheckpointID{id.MustCheckpointID("abc123def456")}, after.CheckpointIDs,
+		"checkpoints made from the removed worktree are still this session's history")
 	assert.Equal(t, 5, after.CheckpointTranscriptStart, "the removed worktree's turns would condense into the new one's next commit")
 	assert.Zero(t, after.StepCount)
 	require.NotNil(t, after.RehomedAt)
