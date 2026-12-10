@@ -2671,12 +2671,37 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
+	if !settings.DisableSessionIntent && fileStoresSessionIntentFalse(filePathAbs) {
+		// A stored false turns session intent on over a user-wide opt-out,
+		// and omitempty would drop it.
+		raw := map[string]json.RawMessage{}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return fmt.Errorf("marshaling settings: %w", err)
+		}
+		raw[UserPreferenceDisableSessionIntent] = json.RawMessage("false")
+		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
+	}
 
 	ensureDecidedBeforeFirstSettingsFile(ctx)
 	if err := writeConfinedAtomic(filePathAbs, data, 0o644); err != nil {
 		return fmt.Errorf("writing settings file: %w", err)
 	}
 	return nil
+}
+
+// fileStoresSessionIntentFalse reports whether the settings file at path sets
+// disable_session_intent to false. An unreadable or absent file does not.
+func fileStoresSessionIntentFalse(path string) bool {
+	data, err := readConfined(path)
+	if err != nil {
+		return false
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return false
+	}
+	var v *bool
+	return json.Unmarshal(raw[UserPreferenceDisableSessionIntent], &v) == nil && v != nil && !*v
 }
 
 // SaveOptionsToFile writes settings loaded by LoadFromFile back to file

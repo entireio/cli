@@ -235,3 +235,39 @@ func TestSave_MergedLoadDoesNotCarryUserOptOut(t *testing.T) {
 		t.Errorf("project file gained the user opt-out: %s", data)
 	}
 }
+
+// A typed save of the local file keeps its explicit false, which is what turns
+// intent back on over an opt-out in the user settings file. omitempty would
+// otherwise drop it, and agent setup saves the local file this way.
+func TestSaveLocal_KeepsLocalOptIn(t *testing.T) {
+	root := sessionIntentRepo(t, `{"enabled":true}`, `{"disable_session_intent":false}`)
+	t.Chdir(root)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"preferences":{"disable_session_intent":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithWorktreeRoot(context.Background(), root)
+	s, err := Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !s.IsSessionIntentEnabled() {
+		t.Fatal("premise: the local false turns intent on")
+	}
+
+	if err := SaveLocal(ctx, s); err != nil {
+		t.Fatalf("SaveLocal: %v", err)
+	}
+
+	after, err := Load(ctx)
+	if err != nil {
+		t.Fatalf("Load after save: %v", err)
+	}
+	if !after.IsSessionIntentEnabled() {
+		data, _ := os.ReadFile(filepath.Join(root, EntireSettingsLocalFile)) //nolint:errcheck // diagnostic only
+		t.Errorf("local opt-in dropped by the save: %s", data)
+	}
+}
