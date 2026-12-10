@@ -896,7 +896,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	// which is sent even while recording is off) are withheld whenever a
 	// broad rule (global enable or a folder rule) rather than the developer's
 	// own claim covers the repository, org-excluded or not.
-	if !rule.Claimed && (overlay.globalEnable || rule.folder != nil) {
+	if rule.UnclaimedBroadRule() {
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",
@@ -2080,6 +2080,13 @@ func IsSetUpAny(ctx context.Context) bool {
 		return false
 	}
 	return localClaimsSetUp(ctx, root) || UserTierConfiguresRepo(ctx, root)
+}
+
+// LocalClaimsSetUp reports whether the developer claimed the repository at
+// worktreeRoot through .entire/settings.local.json (see localClaimsSetUp).
+// It reads only that file, so it works when the merged settings do not load.
+func LocalClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	return localClaimsSetUp(ctx, worktreeRoot)
 }
 
 // localClaimsSetUp reports whether .entire/settings.local.json is present,
