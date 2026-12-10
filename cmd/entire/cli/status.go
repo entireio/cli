@@ -889,6 +889,14 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		b.WriteString("\n")
 		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}
+	for _, f := range nativeStoreStatusFindings(ctx, s) {
+		b.WriteString("\n")
+		if f.Level == "note" {
+			b.WriteString(sty.render(sty.dim, "  "+f.Message))
+		} else {
+			b.WriteString(sty.render(sty.yellow, "  ! "+f.Message))
+		}
+	}
 	if info.Unpushed > 0 {
 		line := formatUnpushedCheckpointsLine(info)
 		// --outgoing lists the git-refs push queue; git-branch has no
@@ -1445,6 +1453,10 @@ type statusJSON struct {
 	// unusable (no provider or repo, or a repo that is not a valid owner/name
 	// path). Checkpoints then use the elected remote as if none were set.
 	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
+	// CheckpointRemoteHosting reports the hosting check for an Entire-native
+	// checkpoint_remote: whether entire.io will show the checkpoints, in
+	// plain language. The only field status fills from the control plane.
+	CheckpointRemoteHosting []statusNativeStoreFinding `json:"checkpoint_remote_hosting,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
 	// SessionIntent is whether agents are asked for a session intent; set
@@ -1582,6 +1594,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
 		result.CheckpointRemoteMalformed = syncInfo.Malformed
+		result.CheckpointRemoteHosting = nativeStoreStatusFindings(ctx, s)
 
 		result.ActiveSessions = statusActiveSessionsJSON(ctx)
 	}

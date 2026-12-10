@@ -34,7 +34,7 @@ var nativeTestHosts = map[string]string{
 
 func TestAnalyzeNativeStore(t *testing.T) {
 	t.Parallel()
-	github := codeRepoReference("https://github.com/org/app.git")
+	github := codeRepoReference("https://github.com/proj/app.git")
 	native := codeRepoReference("entire://aws-us-east-2.entire.io/et/proj/app")
 	storeUS := resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1",
 		placement("s1", "us-1", "us", "use2"))
@@ -42,7 +42,7 @@ func TestAnalyzeNativeStore(t *testing.T) {
 		placement("s1", "eu-1", "eu", "euc1"))
 	storeUS2 := resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1",
 		placement("s1", "us-2", "us", "use2"))
-	codeUS := resolution("github", "org/app", "org/app", coreapi.RepoResolutionStatusReady, "c1",
+	codeUS := resolution("github", "proj/app", "proj/app", coreapi.RepoResolutionStatusReady, "c1",
 		placement("c1", "us-1", "us", "use2"))
 
 	tests := []struct {
@@ -71,9 +71,9 @@ func TestAnalyzeNativeStore(t *testing.T) {
 		{
 			name:        "2 code repo not connected warns",
 			code:        github,
-			resolutions: []coreapi.RepoResolution{storeUS, resolution("github", "org/app", "", coreapi.RepoResolutionStatusNoMirror, "")},
+			resolutions: []coreapi.RepoResolution{storeUS, resolution("github", "proj/app", "", coreapi.RepoResolutionStatusNoMirror, "")},
 			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
-			wantText:    "org/app isn't connected to Entire",
+			wantText:    "proj/app isn't connected to Entire",
 			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
 			wantRepo:    "proj/checkpoints",
 		},
@@ -82,7 +82,7 @@ func TestAnalyzeNativeStore(t *testing.T) {
 			code:        github,
 			resolutions: []coreapi.RepoResolution{storeUS2, codeUS},
 			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
-			wantText:    "Use a checkpoint repository created in us-1",
+			wantText:    "Create the checkpoint repository in a project homed in us-1",
 			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
 		},
 		{
@@ -90,7 +90,7 @@ func TestAnalyzeNativeStore(t *testing.T) {
 			code:        github,
 			resolutions: []coreapi.RepoResolution{storeEU, codeUS},
 			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
-			wantText:    "data stays in the US, but et/proj/checkpoints is in the EU. This is a data-residency boundary",
+			wantText:    "data stays in the US, but et/proj/checkpoints is in the EU. Checkpoints can't cross that data-residency boundary",
 			wantPushURL: "entire://aws-eu-central-1.entire.io/et/proj/checkpoints",
 		},
 		{
@@ -118,12 +118,21 @@ func TestAnalyzeNativeStore(t *testing.T) {
 			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
 		},
 		{
+			name: "owners differ warns",
+			code: codeRepoReference("https://github.com/acme/app.git"),
+			resolutions: []coreapi.RepoResolution{storeUS,
+				resolution("github", "acme/app", "acme/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2"))},
+			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
+			wantText:    "the checkpoint repository's project (proj) must match acme/app's owner (acme)",
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		},
+		{
 			name: "6 processing primary not visible is a note",
 			code: github,
 			resolutions: []coreapi.RepoResolution{storeUS,
-				resolution("github", "org/app", "org/app", coreapi.RepoResolutionStatusReady, "hidden", placement("c2", "eu-1", "eu", "euc1"))},
+				resolution("github", "proj/app", "proj/app", coreapi.RepoResolutionStatusReady, "hidden", placement("c2", "eu-1", "eu", "euc1"))},
 			wantSev:     []nativeStoreSeverity{nativeStoreNote},
-			wantText:    "Couldn't verify where org/app is processed",
+			wantText:    "Couldn't verify where proj/app is processed",
 			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
 		},
 		{
@@ -131,7 +140,7 @@ func TestAnalyzeNativeStore(t *testing.T) {
 			code: github,
 			resolutions: []coreapi.RepoResolution{
 				resolution("entire", "PROJ/Checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2")),
-				resolution("github", "ORG/App", "org/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+				resolution("github", "PROJ/App", "proj/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
 			},
 			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
 			wantRepo:    "proj/checkpoints",
@@ -194,10 +203,10 @@ func (f *fakeNativeStoreClient) ListClusters(context.Context) (*coreapi.ListClus
 func TestCheckNativeCheckpointStore_SendsBothReposAndSkipsOnFailure(t *testing.T) {
 	t.Parallel()
 	c := &fakeNativeStoreClient{resolveErr: errors.New("dial tcp: timeout")}
-	rep := checkNativeCheckpointStore(context.Background(), c, codeRepoReference("git@github.com:org/app.git"), "proj/checkpoints")
+	rep := checkNativeCheckpointStore(context.Background(), c, codeRepoReference("git@github.com:proj/app.git"), "proj/checkpoints")
 	require.Equal(t, []coreapi.RepoReference{
 		{Provider: "entire", FullName: "proj/checkpoints"},
-		{Provider: "github", FullName: "org/app"},
+		{Provider: "github", FullName: "proj/app"},
 	}, c.requested)
 	_, blocked := rep.blocked()
 	require.False(t, blocked, "a control-plane failure must never block configure")
@@ -209,12 +218,12 @@ func TestCheckNativeCheckpointStore_SendsBothReposAndSkipsOnFailure(t *testing.T
 func TestPreflightNativeCheckpointRemote(t *testing.T) {
 	dir := t.TempDir()
 	testutil.InitRepo(t, dir)
-	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/org/app.git")
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/proj/app.git")
 	t.Chdir(dir)
 
 	fake := &fakeNativeStoreClient{resolutions: []coreapi.RepoResolution{
 		resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2")),
-		resolution("github", "org/app", "org/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+		resolution("github", "proj/app", "proj/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
 	}}
 	origClient, origDry := newNativeStoreClient, nativeStoreDryRunPush
 	t.Cleanup(func() { newNativeStoreClient, nativeStoreDryRunPush = origClient, origDry })
@@ -254,4 +263,28 @@ func TestPreflightNativeCheckpointRemote_IgnoresOtherProviders(t *testing.T) {
 	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
 	require.Empty(t, out.String())
 	require.False(t, opts.nativeCheckpointRemoteChecked)
+}
+
+// Not parallel: t.Chdir and a swapped package-level seam.
+func TestNativeStoreStatusFindings(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/proj/app.git")
+	t.Chdir(dir)
+	fake := &fakeNativeStoreClient{resolutions: []coreapi.RepoResolution{
+		resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "eu-1", "eu", "euc1")),
+		resolution("github", "proj/app", "proj/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+	}}
+	orig := newNativeStoreClient
+	t.Cleanup(func() { newNativeStoreClient = orig })
+	newNativeStoreClient = func() (nativeStoreClient, error) { return fake, nil }
+
+	native := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "entire", "repo": "proj/checkpoints"}}}
+	got := nativeStoreStatusFindings(context.Background(), native)
+	require.Len(t, got, 1)
+	require.Equal(t, "warning", got[0].Level)
+	require.Contains(t, got[0].Message, "data-residency boundary")
+
+	github := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "github", "repo": "proj/checkpoints"}}}
+	require.Nil(t, nativeStoreStatusFindings(context.Background(), github), "only an Entire-native store is checked")
 }

@@ -146,6 +146,11 @@ func processingPlacement(r coreapi.RepoResolution) (coreapi.RepoPlacement, bool)
 	return coreapi.RepoPlacement{}, false
 }
 
+func firstSegment(fullName string) string {
+	owner, _, _ := strings.Cut(strings.TrimSpace(fullName), "/")
+	return owner
+}
+
 // hostedIn renders where a set of placements lives, for messages.
 func hostedIn(placements []coreapi.RepoPlacement) string {
 	var cells []string
@@ -199,6 +204,14 @@ func analyzeNativeStore(code nativeCodeRef, storeRepo string, resolutions []core
 	// first placement with a known host.
 	pushPlacement, havePush := processingPlacement(store)
 	if code.ref != nil {
+		storeName := rep.canonicalRepo
+		if storeName == "" {
+			storeName = storeRepo
+		}
+		if codeOwner, storeProject := firstSegment(code.ref.FullName), firstSegment(storeName); !strings.EqualFold(codeOwner, storeProject) {
+			rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: the checkpoint repository's project (%s) must match %s's owner (%s)",
+				code.display, storeProject, code.display, codeOwner)
+		}
 		analyzeCodeHosting(&rep, code, storeDisplay, store, resolutions, &pushPlacement, &havePush)
 	} else {
 		rep.add(nativeStoreNote, "origin is not a GitHub or Entire repository, so whether its checkpoints will appear on entire.io was not checked")
@@ -252,15 +265,18 @@ func analyzeCodeHosting(rep *nativeStoreReport, code nativeCodeRef, storeDisplay
 		}
 	}
 	if sameJurisdiction {
-		rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: %s is hosted in %s, but %s is hosted in %s. Use a checkpoint repository created in %s",
+		rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: %s is hosted in %s, but %s is hosted in %s. Create the checkpoint repository in a project homed in %s",
 			code.display, code.display, primary.Cell, storeDisplay, hostedIn(store.Placements), primary.Cell)
 	} else {
 		storeJ := ""
 		if len(store.Placements) > 0 {
 			storeJ = store.Placements[0].Jurisdiction
 		}
-		rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: %s's data stays in %s, but %s is in %s. This is a data-residency boundary, so moving either repository is not a simple fix; use a checkpoint repository created in %s",
+		rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: %s's data stays in %s, but %s is in %s. Checkpoints can't cross that data-residency boundary; create the checkpoint repository in a project homed in %s",
 			code.display, code.display, jurisdictionLabel(primary.Jurisdiction), storeDisplay, jurisdictionLabel(storeJ), jurisdictionLabel(primary.Jurisdiction))
+		// Native repos live in their project's home cell and are never
+		// replicated across jurisdictions, so the only fix is a store in a
+		// project homed there.
 	}
 }
 
@@ -332,6 +348,48 @@ func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, 
 		fmt.Fprintf(w, "Warning: couldn't confirm you can push to %s: %v\n", remote.RedactURL(rep.pushURL), err)
 	}
 	return nil
+}
+
+// statusNativeStoreCheckTimeout keeps `entire status` responsive: the hosting
+// check is the only control-plane call status makes, and only for an
+// Entire-native checkpoint_remote.
+const statusNativeStoreCheckTimeout = 5 * time.Second
+
+// statusNativeStoreFinding is one hosting-check line in `entire status --json`.
+type statusNativeStoreFinding struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+// nativeStoreStatusFindings re-runs the hosting check for a configured
+// Entire-native checkpoint_remote, since where repositories are hosted can
+// change after configure. Nil for every other provider. Never blocks.
+func nativeStoreStatusFindings(ctx context.Context, s *EntireSettings) []statusNativeStoreFinding {
+	cr := s.GetCheckpointRemote()
+	if cr == nil || !strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusNativeStoreCheckTimeout)
+	defer cancel()
+	var code nativeCodeRef
+	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {
+		code = codeRepoReference(originURL)
+	}
+	var rep nativeStoreReport
+	if c, err := newNativeStoreClient(); err != nil {
+		rep.add(nativeStoreNote, "Couldn't reach Entire to check %s/%s, so the check was skipped", gitremote.ForgeNative, cr.Repo)
+	} else {
+		rep = checkNativeCheckpointStore(ctx, c, code, cr.Repo)
+	}
+	out := make([]statusNativeStoreFinding, 0, len(rep.findings))
+	for _, f := range rep.findings {
+		level := "note"
+		if f.severity != nativeStoreNote {
+			level = "warning"
+		}
+		out = append(out, statusNativeStoreFinding{Level: level, Message: f.message})
+	}
+	return out
 }
 
 func printNativeStoreFindings(w io.Writer, findings []nativeStoreFinding) {
