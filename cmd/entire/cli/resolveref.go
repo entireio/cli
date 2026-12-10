@@ -500,7 +500,7 @@ func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRe
 		return resolveRepoPathRef(ctx, c, ref, project)
 	}
 	if projectRef == "" {
-		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> to resolve it, use its /%s/<project>/<repo> path, or a repo ULID", ref, nativeCloneForge, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> or %s/<owner> to resolve it, use its /%s/<project>/<repo> or /%s/<owner>/<repo> path, or a repo ULID", ref, nativeCloneForge, mirrorCloneForge, nativeCloneForge, mirrorCloneForge)
 	}
 	// The path lookup takes names only. A project ULID has no name route, so
 	// it stays on the project-scoped listing.
@@ -614,10 +614,15 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projec
 		if err != nil {
 			return resolvedRef{}, fmt.Errorf("invalid repo ref %q: %w", ref, err)
 		}
-		if projectFlag.raw != "" && (!projectFlag.isMirror() || !strings.EqualFold(projectFlag.value, owner)) {
-			return resolvedRef{}, projectMismatchErr(projectFlag.raw, mirrorCloneForge+"/"+owner, ref)
+		named := mirrorCloneForge + "/" + owner
+		if projectFlag.raw != "" && !projectFlag.isID() && (!projectFlag.isMirror() || !strings.EqualFold(projectFlag.value, owner)) {
+			return resolvedRef{}, projectMismatchErr(projectFlag.raw, named, ref)
 		}
-		return resolveRepoByForgePath(ctx, c, mirrorCloneForge, owner, repoName)
+		resolved, err := resolveRepoByForgePath(ctx, c, mirrorCloneForge, owner, repoName)
+		if err != nil {
+			return resolvedRef{}, err
+		}
+		return resolved, checkRepoOwningProject(ctx, c, resolved.ID, projectFlag, named, ref)
 	}
 	project, repoName, parseErr := parseNativeCloneRef(ref)
 	if parseErr != nil {
@@ -646,16 +651,24 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projec
 	if err != nil {
 		return resolvedRef{}, err
 	}
-	if projectFlag.isID() {
-		repo, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: resolved.ID})
-		if err != nil {
-			return resolvedRef{}, fmt.Errorf("get repo: %w", err)
-		}
-		if !strings.EqualFold(projectFlag.value, repo.Response.OwningProjectId) {
-			return resolvedRef{}, projectMismatchErr(projectFlag.raw, nativeCloneForge+"/"+project, ref)
-		}
+	return resolved, checkRepoOwningProject(ctx, c, resolved.ID, projectFlag, nativeCloneForge+"/"+project, ref)
+}
+
+// checkRepoOwningProject compares a --project ULID with the resolved repo's
+// owning project (a mirror's is its owner's gh/ project); any other flag was
+// already compared by name.
+func checkRepoOwningProject(ctx context.Context, c repoRefClient, repoID string, projectFlag controlPlaneProject, named, ref string) error {
+	if !projectFlag.isID() {
+		return nil
 	}
-	return resolved, nil
+	repo, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: repoID})
+	if err != nil {
+		return fmt.Errorf("get repo: %w", err)
+	}
+	if !strings.EqualFold(projectFlag.value, repo.Response.OwningProjectId) {
+		return projectMismatchErr(projectFlag.raw, named, ref)
+	}
+	return nil
 }
 
 // resolveRepoPathResolved resolves the one repo spelling `repo grant` accepts,

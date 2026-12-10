@@ -54,6 +54,12 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 			// access follows GitHub; say so before asking.
 			return saTarget{}, fmt.Errorf("repo %s is a GitHub mirror; service accounts can be granted Entire repos only", labelRef)
 		}
+		if !declaresForge(tr.canon, nativeCloneForge) {
+			// Only the /et/ reading can work here, so only it is suggested.
+			if s := bareRefSuggestions(tr.canon, nativeCloneForge); len(s) > 0 {
+				return saTarget{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?", labelRef, s[0])
+			}
+		}
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
 	} else {

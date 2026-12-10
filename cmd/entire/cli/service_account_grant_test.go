@@ -52,10 +52,10 @@ func TestSAGrant(t *testing.T) {
 		require.NotContains(t, f.callList(), route)
 	})
 
-	t.Run("a forgeless path suggests both forges", func(t *testing.T) {
+	t.Run("a forgeless path suggests the native one only", func(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", "acme/web", "--role", "reader")
-		require.EqualError(t, err, `repo ref "acme/web" must name its forge — did you mean /et/acme/web or /gh/acme/web?`)
+		require.EqualError(t, err, `repo ref "acme/web" must name its forge — did you mean /et/acme/web?`)
 		require.NotContains(t, f.callList(), route)
 	})
 

@@ -514,6 +514,11 @@ func TestProjectReference_LeadingSlash(t *testing.T) {
 func forgePathHandler(t *testing.T, gotProvider, gotFullName *string, status coreapi.RepoResolutionStatus) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/repos/"+ulidRepoWeb) {
+			// The --project ULID agreement check: the repo's owning project.
+			writeJSONResponse(t, w, http.StatusOK, &coreapi.Repo{ID: ulidRepoWeb, Name: "web", OwningProjectId: ulidProjectWidgets})
+			return
+		}
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/repos/resolve") {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -564,7 +569,16 @@ func TestResolveRepoRef_GitHubPath(t *testing.T) {
 		_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", "gh/ACME")
 		require.NoError(t, err)
 	})
-	for _, project := range []string{"gh/other", "et/acme", "acme", ulidProjectWidgets} {
+	t.Run("--project as its owner project's ULID agrees", func(t *testing.T) {
+		t.Parallel()
+		var provider, full string
+		c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+		_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", ulidProjectWidgets)
+		require.NoError(t, err)
+		_, err = resolveRepoRef(context.Background(), c, "/gh/acme/web", ulidOrgGlobex)
+		require.EqualError(t, err, `supplied --project "`+ulidOrgGlobex+`" does not match the project "gh/acme" named in "/gh/acme/web"`)
+	})
+	for _, project := range []string{"gh/other", "et/acme", "acme"} {
 		t.Run("--project "+project+" disagrees", func(t *testing.T) {
 			t.Parallel()
 			var provider, full string
@@ -591,4 +605,22 @@ func TestResolveRepoRef_GitHubPath(t *testing.T) {
 			require.ErrorIs(t, err, errNamedRefNotFound)
 		})
 	}
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
+// A write Core refuses on a mirror reaches the user as Core's own reason.
+func TestRepoVisibilityEdit_MirrorShowsCoresRefusal(t *testing.T) {
+	var provider, full string
+	resolve := forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/repos/"+ulidRepoWeb+"/visibility") {
+			writeCoreProblem(t, w, http.StatusConflict, "visibility is governed by the GitHub upstream")
+			return
+		}
+		resolve(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "edit", "/gh/acme/web", "--visibility", "public")
+	require.ErrorContains(t, err, "visibility is governed by the GitHub upstream")
+	assert.Equal(t, repoProviderGitHub, provider)
 }
