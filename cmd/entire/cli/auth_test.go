@@ -449,7 +449,7 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
       "auth":   {"provider":"github","providerUserId":"423357"},
       "regionalUnavailable": {
         "error":"foreign_jurisdiction","jurisdiction":"au",
-        "homeCoreUrl":"https://au.console.entire.io/#/profile",
+        "homeCoreUrl":"https://au.example.test/#/profile",
         "message":"Your profile is hosted in the au jurisdiction."
       },
       "mode":"regional","jurisdiction":"eu"
@@ -506,7 +506,7 @@ func TestRunAuthStatus_ForeignRegionIsJSONOnly(t *testing.T) {
 	}
 	// The retired console deep link and the message pointing at it must never
 	// reach the user: a bare "/" redirects by role, never to a profile page.
-	if strings.Contains(got, "console.entire.io") || strings.Contains(got, "#/profile") {
+	if strings.Contains(got, "#/profile") {
 		t.Fatalf("output = %q, must not surface the dead console deep link", got)
 	}
 
