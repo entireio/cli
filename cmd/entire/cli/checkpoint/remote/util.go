@@ -375,26 +375,6 @@ func pushOwnershipURLs(ctx context.Context, opt FetchURLOptions, lead string) ([
 // refs local (queued) until the configuration is fixed.
 var ErrCheckpointRemoteUnroutable = errors.New("no URL can be derived for the configured checkpoint_remote")
 
-// checkpointRemoteUnclaimedError is ErrCheckpointRemoteUnroutable's sibling for a
-// committed checkpoint_remote that settings withheld because the developer
-// never claimed the repository (global enable only). It matches
-// ErrCheckpointRemoteUnroutable so every caller keeps checkpoints local, the
-// same as for a remote no URL can be built for: withholding a routing key
-// must never widen where checkpoints go.
-type checkpointRemoteUnclaimedError struct{}
-
-func (checkpointRemoteUnclaimedError) Error() string {
-	return "the committed checkpoint_remote applies only in repositories you enabled yourself; run 'entire enable' here, or set checkpoint_remote in your user settings' repos entry"
-}
-
-func (checkpointRemoteUnclaimedError) Is(target error) bool {
-	return target == ErrCheckpointRemoteUnroutable
-}
-
-// ErrCheckpointRemoteUnclaimed is returned for a withheld committed
-// checkpoint_remote; errors.Is matches ErrCheckpointRemoteUnroutable.
-var ErrCheckpointRemoteUnclaimed error = checkpointRemoteUnclaimedError{}
-
 // PushURL returns the effective checkpoint push URL for the current repository.
 // Unlike FetchURL, it derives protocol from the requested push remote, not
 // always origin.
@@ -433,9 +413,6 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	}
 
 	config := s.GetCheckpointRemote()
-	if config == nil && s.CheckpointRemoteWithheldForGlobalEnable() {
-		return "", false, ErrCheckpointRemoteUnclaimed
-	}
 	if config == nil {
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {

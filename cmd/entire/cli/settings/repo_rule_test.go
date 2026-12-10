@@ -16,7 +16,7 @@ import (
 // withheld and the status label all come from RepoRule.
 func TestRepoRule_KeyKinds(t *testing.T) {
 	const committedActing = `{"telemetry": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "acme/cp"}}}`
-	withheld := []string{"telemetry", committedCheckpointRemoteKey}
+	withheld := []string{"telemetry"}
 	for name, tc := range map[string]struct {
 		user      string // OUTER/INNER/ALIAS: folder keys; ROOTSLASH: this repo with a trailing slash; ROOT: this repo's path
 		committed string // replaces committedActing when set
@@ -106,9 +106,11 @@ func TestRepoRule_KeyKinds(t *testing.T) {
 			assert.Equal(t, tc.userOn, UserTierRepoRule(t.Context(), root).UserTierTurnsOn(), "user tier on, user file only")
 			if tc.withheld {
 				assert.NotEmpty(t, s.CommittedKeysIgnoredForGlobalEnable(), "withheld")
-				assert.Nil(t, s.GetCheckpointRemote(), "committed checkpoint_remote must not apply")
 				if tc.committed == "" {
 					assert.Equal(t, withheld, s.CommittedKeysIgnoredForGlobalEnable())
+					// The ownership gate, not the claim, decides a committed
+					// checkpoint_remote, so it still applies here.
+					assert.NotNil(t, s.GetCheckpointRemote(), "committed checkpoint_remote applies")
 				}
 			} else {
 				assert.Empty(t, s.CommittedKeysIgnoredForGlobalEnable(), "withheld")

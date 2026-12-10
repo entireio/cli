@@ -737,16 +737,6 @@ func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 	return s.committedKeysIgnoredForGlobalEnable
 }
 
-// CheckpointRemoteWithheldForGlobalEnable reports whether Load set aside a
-// committed strategy_options.checkpoint_remote because the developer never
-// claimed the repository. Checkpoints must then stay local: falling back to
-// the push remote would widen where transcripts go.
-func (s *EntireSettings) CheckpointRemoteWithheldForGlobalEnable() bool {
-	return slices.Contains(s.CommittedKeysIgnoredForGlobalEnable(), committedCheckpointRemoteKey)
-}
-
-const committedCheckpointRemoteKey = "strategy_options.checkpoint_remote"
-
 // ignoreCommittedForGlobalOnly clears the committed settings that would act on
 // the developer's behalf in a repository they never enabled, and returns the
 // keys it cleared. Summarization sends transcripts to a model provider and
@@ -755,8 +745,11 @@ const committedCheckpointRemoteKey = "strategy_options.checkpoint_remote"
 // only turns something off. Redaction is kept as committed: it chooses how
 // transcripts are scrubbed, and a secret scanner stays on whatever it says
 // (validateScannerSettings), so a repository may, say, swap betterleaks for
-// goredact for speed. checkpoint_remote is withheld too: it decides where
-// this developer's transcripts are pushed.
+// goredact for speed. checkpoint_remote is kept as committed: it has its own
+// ownership gate (checkpointRemoteIsInherited in checkpoint/remote), which
+// applies in every repository and refuses a store whose owner differs from
+// the repository's origin and push remotes, so a committed file cannot send
+// transcripts anywhere this developer does not already push.
 //
 // Applies whenever the developer never claimed the repository, including
 // when the committed file sets `enabled: true` (which only changes how the
@@ -781,10 +774,6 @@ func ignoreCommittedForGlobalOnly(settings *EntireSettings) []string {
 	if settings.Telemetry != nil && *settings.Telemetry {
 		settings.Telemetry = nil
 		ignored = append(ignored, "telemetry")
-	}
-	if _, ok := settings.StrategyOptions["checkpoint_remote"]; ok {
-		delete(settings.StrategyOptions, "checkpoint_remote")
-		ignored = append(ignored, committedCheckpointRemoteKey)
 	}
 	return ignored
 }
