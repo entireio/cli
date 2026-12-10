@@ -98,29 +98,9 @@ Trail number such as #166 in the query is matched as text.`,
 				jsonOutput = true // compact is a JSON shape
 			}
 
-			types, err := search.NormalizeTypes(typesFlag)
-			if err != nil {
-				return fmt.Errorf("validating --types: %w", err)
-			}
 			if codeFlag {
-				// Reject flags that only apply to checkpoint search.
-				for _, pair := range []struct{ flag, name string }{
-					{authorFlag, "--author"},
-					{dateFlag, "--date"},
-					{branchFlag, "--branch"},
-				} {
-					if pair.flag != "" {
-						return fmt.Errorf("%s cannot be used with --code", pair.name)
-					}
-				}
-				if len(typesFlag) > 0 {
-					return errors.New("--types cannot be used with --code")
-				}
-				if len(trailStatusFlags) > 0 {
-					return errors.New("--trail-status cannot be used with --code")
-				}
-				if cmd.Flags().Changed("page") {
-					return errors.New("--page cannot be used with --code")
+				if err := codeSearchFlagConflict(cmd, authorFlag, dateFlag, branchFlag, typesFlag, trailStatusFlags); err != nil {
+					return err
 				}
 
 				// For code search, only extract repo: inline filters from
@@ -174,7 +154,7 @@ Trail number such as #166 in the query is matched as text.`,
 				})
 			}
 
-			types, err = trailFilterTypes(types, len(trailStatusFlags) > 0)
+			types, err := searchResultTypes(typesFlag, trailStatusFlags)
 			if err != nil {
 				return err
 			}
@@ -495,6 +475,37 @@ func hasAllReposFilter(repos []string) bool {
 		}
 	}
 	return false
+}
+
+// codeSearchFlagConflict refuses the first set flag that only applies to
+// checkpoint search.
+func codeSearchFlagConflict(cmd *cobra.Command, author, date, branch string, types, trailStatuses []string) error {
+	for _, f := range []struct {
+		set  bool
+		name string
+	}{
+		{author != "", "--author"},
+		{date != "", "--date"},
+		{branch != "", "--branch"},
+		{cmd.Flags().Changed("page"), "--page"},
+		{len(types) > 0, "--types"},
+		{len(trailStatuses) > 0, "--trail-status"},
+	} {
+		if f.set {
+			return fmt.Errorf("%s cannot be used with --code", f.name)
+		}
+	}
+	return nil
+}
+
+// searchResultTypes validates --types and --trail-status and returns the types
+// to request.
+func searchResultTypes(typesFlag, trailStatuses []string) ([]string, error) {
+	types, err := search.NormalizeTypes(typesFlag)
+	if err != nil {
+		return nil, fmt.Errorf("validating --types: %w", err)
+	}
+	return trailFilterTypes(types, len(trailStatuses) > 0)
 }
 
 // trailFilterTypes narrows a search with no --types to trails when

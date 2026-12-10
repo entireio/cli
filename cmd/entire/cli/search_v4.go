@@ -774,6 +774,23 @@ func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *sear
 // Rerank scores share a space across cells (same Cohere model), so
 // interleaving is meaningful. All-cells-failed is an error; a partial failure
 // is noted in Warnings (and the flags) and the surviving cells are merged.
+// semanticCountsLowerBound marks the facets whose count is a floor: every
+// capped facet, and trails whenever served, since query-serve counts them from
+// its ranked set rather than every match.
+func semanticCountsLowerBound(truncated map[string]bool, trailsServed bool) map[string]bool {
+	if len(truncated) == 0 && !trailsServed {
+		return nil
+	}
+	out := make(map[string]bool, len(truncated)+1)
+	for facet := range truncated {
+		out[facet] = true
+	}
+	if trailsServed {
+		out[facetTrails] = true
+	}
+	return out
+}
+
 func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []cellCallResult[*search.Response]) (*search.Response, error) {
 	pages, failed, trailsOff, lastErr := classifySemanticCells(ctx, results)
 	if len(pages) == 0 {
@@ -822,19 +839,11 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 	}
 	if len(truncatedTypes) > 0 {
 		resp.TruncatedTypes = truncatedTypes
-		resp.CountsLowerBound = make(map[string]bool, len(truncatedTypes))
-		for facet := range truncatedTypes {
-			resp.CountsLowerBound[facet] = true
-		}
 	}
+	resp.CountsLowerBound = semanticCountsLowerBound(truncatedTypes, trailsServed)
 	if trailsServed {
-		// Trails are grouped within the returned page only, and query-serve
-		// counts them from its ranked set: always a lower bound.
+		// Trails are grouped within the returned page only.
 		resp.Grouping = search.GroupingPage
-		if resp.CountsLowerBound == nil {
-			resp.CountsLowerBound = map[string]bool{}
-		}
-		resp.CountsLowerBound[facetTrails] = true
 	}
 
 	anyRerankedField, anyReranked, allReranked := false, false, true
