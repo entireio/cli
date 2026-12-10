@@ -642,7 +642,7 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projec
 			}
 			return resolvedRef{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?%s", ref, strings.Join(suggestions, " or "), drop)
 		}
-		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected %s/<project>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected %s/<project>/<repo>, %s/<owner>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge, mirrorCloneForge)
 	}
 	if projectFlag.raw != "" && !projectFlag.isID() && (projectFlag.isMirror() || !strings.EqualFold(projectFlag.value, project)) {
 		return resolvedRef{}, projectMismatchErr(projectFlag.raw, nativeCloneForge+"/"+project, ref)
