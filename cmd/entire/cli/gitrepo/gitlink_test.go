@@ -35,8 +35,7 @@ func initGitlinkRepo(t *testing.T) string {
 }
 
 func TestGitlinkPaths(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 
 	subSrc := initGitlinkRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(subSrc, "lib.txt"), []byte("v1\n"), 0o644))
@@ -82,8 +81,7 @@ func TestGitlinkPaths(t *testing.T) {
 }
 
 func TestPathsStagedAsNew(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := initGitlinkRepo(t)
 
 	// Unborn HEAD: a staged file is staged as new, and so is one removed from
@@ -120,7 +118,6 @@ func TestPathsStagedAsNew(t *testing.T) {
 // combined with GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS or GIT_ICASE_PATHSPECS.
 func TestLiteralPathspecCommand_IgnoresConflictingPathspecEnv(t *testing.T) {
 	// Not parallel: t.Setenv.
-	isolateGitConfig(t)
 	dir := initGitlinkRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644))
 	gitIn(t, dir, "add", "a.txt")
@@ -142,8 +139,7 @@ func TestLiteralPathspecCommand_IgnoresConflictingPathspecEnv(t *testing.T) {
 }
 
 func TestPathStatuses(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := initGitlinkRepo(t)
 	for _, name := range []string{"clean.txt", "modified.txt", "deleted.txt", "staged.txt"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644))
@@ -177,8 +173,7 @@ func TestPathStatuses(t *testing.T) {
 // query list its subtree: diff-index reports only index entries that differ
 // from HEAD, so an unchanged directory produces no output at all.
 func TestGitlinkPaths_IndexQueryIsBoundedByDifferences(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := initGitlinkRepo(t)
 	for i := range 300 {
 		sub := filepath.Join(dir, "packages", fmt.Sprintf("p%03d", i))
@@ -201,8 +196,7 @@ func TestGitlinkPaths_IndexQueryIsBoundedByDifferences(t *testing.T) {
 // A staged, not yet committed submodule is a gitlink even when .gitmodules
 // sets `ignore = all` for it; that setting must not hide the index record.
 func TestGitlinkPaths_StagedSubmoduleWithIgnoreAll(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 
 	subSrc := initGitlinkRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(subSrc, "lib.txt"), []byte("v1\n"), 0o644))
