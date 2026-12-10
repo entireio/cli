@@ -37,6 +37,7 @@ const (
 	colHeaderCluster  = "CLUSTER"
 	colHeaderCreated  = "CREATED"
 	colHeaderGrantee  = "GRANTEE"
+	colHeaderHead     = "HEAD"
 	colHeaderName     = "NAME"
 	// colHeaderObjectFormat heads `repo list --show-object-format`.
 	colHeaderObjectFormat = "OBJECT FORMAT"
