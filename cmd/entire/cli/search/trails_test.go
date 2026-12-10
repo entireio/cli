@@ -64,7 +64,6 @@ func TestCellV4_TrailParams(t *testing.T) {
 		want  []string
 	}{
 		{"types", Config{Types: []string{"trails", "commits"}}, "types", []string{"trails,commits"}},
-		{"file_path", Config{Types: trails, FilePaths: []string{"a.go", "dir/b.go"}}, "file_path", []string{"a.go", "dir/b.go"}},
 		{"trail_status", Config{Types: trails, TrailStatuses: []string{"open", "closed"}}, "trail_status", []string{"open", "closed"}},
 	}
 	for _, tc := range cases {
@@ -82,15 +81,19 @@ func TestCellV4_TrailParams(t *testing.T) {
 	}
 }
 
-// TestCellV4_NoTrailParamsByDefault keeps the old request shape: no types and
-// no trail filter unless asked for.
-func TestCellV4_NoTrailParamsByDefault(t *testing.T) {
+// TestCellV4_DefaultAsksForEveryTypeWithTrails: a search with no types asks
+// for every type, trails included (the server's own default leaves trails
+// out), and sends no trail filter.
+func TestCellV4_DefaultAsksForEveryTypeWithTrails(t *testing.T) {
 	t.Parallel()
 	got, _, err := captureQuery(t, Config{Query: "q"}, http.StatusOK, `{"results":[],"total":0,"page":1}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"types", "file_path", "trail_status", "trail", "exclude_self"} {
+	if want := "repos,checkpoints,commits,prs,sessions,trails"; got.Get("types") != want {
+		t.Errorf("types = %q, want %q", got.Get("types"), want)
+	}
+	for _, p := range []string{"file_path", "trail_status", "trail", "exclude_self"} {
 		if got.Has(p) {
 			t.Errorf("%s sent without being asked for: %v", p, got)
 		}

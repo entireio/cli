@@ -58,8 +58,8 @@ func TestCellV4_URLConstruction(t *testing.T) {
 	if q.Get("author") != "alice" || q.Get("date") != "week" || q.Get("branch") != "main" || q.Get("page") != "2" {
 		t.Errorf("filter params not forwarded: %v", q)
 	}
-	if q.Has("types") {
-		t.Errorf("types param should not be set, got %q", q.Get("types"))
+	if q.Get("types") != "repos,checkpoints,commits,prs,sessions,trails" {
+		t.Errorf("types = %q, want every type including trails", q.Get("types"))
 	}
 	if capturedReq.Header.Get("Authorization") != "Bearer id-token-123" {
 		t.Errorf("auth header = %s, want 'Bearer id-token-123'", capturedReq.Header.Get("Authorization"))

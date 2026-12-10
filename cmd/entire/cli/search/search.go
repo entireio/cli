@@ -714,22 +714,34 @@ type Config struct {
 	Page     int    // 1-based page number (0 means omit, API defaults to 1)
 
 	// Types limits the result types (repos, checkpoints, commits, prs,
-	// sessions, trails); empty sends no types and the server returns all but
-	// trails. Naming trails is the only way to opt in to trail results.
+	// sessions, trails); empty asks for every type, trails included (see
+	// requestTypes).
 	Types []string
-	// Trail-only filters; the server refuses them unless Types names trails.
-	FilePaths     []string // trail Changes that touched any of these repo-relative paths
-	TrailStatuses []string // parent Trail status: open, closed
+	// TrailStatuses is a trail-only filter on the parent Trail's status (open,
+	// closed); the server refuses it unless the types sent include trails.
+	TrailStatuses []string
 }
 
-// WantsTrails reports whether the request opts in to trail results.
+// requestTypes is the types list sent to the search service: the caller's
+// list, or every type including trails. The service's own default leaves
+// trails out.
+func (c Config) requestTypes() []string {
+	if len(c.Types) > 0 {
+		return c.Types
+	}
+	return searchTypes
+}
+
+// WantsTrails reports whether the caller named trails in Types. Only then is a
+// server with trail search off reported: a default search that also gets
+// trails says nothing when that server leaves them out.
 func (c Config) WantsTrails() bool {
 	return slices.Contains(c.Types, TypesTrails)
 }
 
 // hasTrailFilters reports whether any trail-only filter is set.
 func (c Config) hasTrailFilters() bool {
-	return len(c.FilePaths) > 0 || len(c.TrailStatuses) > 0
+	return len(c.TrailStatuses) > 0
 }
 
 // ScopeSlugs resolves the repo scope of a search: the explicit repo filters
@@ -1075,8 +1087,8 @@ func jitter(d time.Duration) time.Duration {
 }
 
 // addCommonSearchParams sets the query params other than the repo scoping
-// (repo IDs are added by CellV4's caller). types is sent only when the caller
-// named types; without it the backend returns every type except trails.
+// (repo IDs are added by CellV4's caller). types is always sent: the
+// caller's list, or every type including trails (requestTypes).
 func addCommonSearchParams(q url.Values, cfg Config) {
 	if cfg.Limit > 0 {
 		q.Set("limit", strconv.Itoa(cfg.Limit))
@@ -1093,12 +1105,7 @@ func addCommonSearchParams(q url.Values, cfg Config) {
 	if cfg.Page > 0 {
 		q.Set("page", strconv.Itoa(cfg.Page))
 	}
-	if len(cfg.Types) > 0 {
-		q.Set("types", strings.Join(cfg.Types, ","))
-	}
-	for _, p := range cfg.FilePaths {
-		q.Add("file_path", p)
-	}
+	q.Set("types", strings.Join(cfg.requestTypes(), ","))
 	for _, st := range cfg.TrailStatuses {
 		q.Add("trail_status", st)
 	}

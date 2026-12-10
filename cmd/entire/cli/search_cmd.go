@@ -40,7 +40,6 @@ func newSearchCmd() *cobra.Command { //nolint:maintidx // command wiring is inhe
 		allReposFlag     bool
 		insecureHTTPAuth bool
 		typesFlag        []string
-		filePathFlags    []string
 		trailStatusFlags []string
 	)
 
@@ -73,16 +72,16 @@ cannot be resolved in another repo. This is unrelated to this command's
 CLI queries also support inline filters like author:<name>, date:<week|month>,
 branch:<name>, repo:<owner/name>, and repo:* to search all accessible repos.
 
-Trails are searched only when --types names trails. A trail hit is grouped by
-its parent Trail within the returned page and lists the matched Changes with
-their number, status, matched sections, and files touched; commits,
-checkpoints, and sessions stay separate results. --file-path and
---trail-status filter trail results and need --types to include trails.
---trail-status matches the parent Trail's status (open or closed), not its
-Changes'. To find one Trail, put its Trail ID (or a Change ID) in the query: it
+Results include trails by default; --types narrows the result types. A trail
+hit is grouped by its parent Trail within the returned page and lists the
+matched Changes with their number, status, matched sections, and files
+touched; commits, checkpoints, and sessions stay separate results.
+--trail-status filters trails only, so with it a search returns only trails;
+with --types, the list must include trails. It matches the parent Trail's
+status (open or closed), not its Changes'. To find one Trail, put its Trail ID (or a Change ID) in the query: it
 is looked up exactly. A project Trail number such as #166 in the query is
 matched as text.`,
-		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --types trails --file-path internal/auth/token.go --compact\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
+		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --trail-status open --compact\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -103,16 +102,14 @@ matched as text.`,
 			if err != nil {
 				return fmt.Errorf("validating --types: %w", err)
 			}
-			// Trail-only filters without trails in --types: refused, like the
-			// search service refuses them, so a filter is never silently
-			// dropped and read as "no match".
+			// Flags that only apply to semantic search, named in the --code
+			// refusal below.
 			var trailOnly []string
 			for _, f := range []struct {
 				set  bool
 				name string
 			}{
 				{len(typesFlag) > 0, "--types"},
-				{len(filePathFlags) > 0, "--file-path"},
 				{len(trailStatusFlags) > 0, "--trail-status"},
 			} {
 				if f.set {
@@ -192,10 +189,9 @@ matched as text.`,
 			// Extract inline filters (author:, date:, branch:, repo:) from query args.
 			// Keep the raw query for code search (which preserves author:/date:/branch:
 			// as literal text via extractInlineRepoFilters).
-			if !slices.Contains(types, search.TypesTrails) {
-				if filters := slices.DeleteFunc(trailOnly, func(f string) bool { return f == "--types" }); len(filters) > 0 {
-					return fmt.Errorf("%s needs --types to include trails", strings.Join(filters, ", "))
-				}
+			types, err = trailFilterTypes(types, slices.DeleteFunc(trailOnly, func(f string) bool { return f == "--types" }))
+			if err != nil {
+				return err
 			}
 
 			rawQuery := query
@@ -230,7 +226,7 @@ matched as text.`,
 			// query with only filters isn't rejected here. This guard runs
 			// before git/auth, so it can't call searchCfg.HasFilters() directly.
 			hasFilters := authorFlag != "" || dateFlag != "" || branchFlag != "" || len(repos) > 0 || allRepos ||
-				len(filePathFlags) > 0 || len(trailStatusFlags) > 0
+				len(trailStatusFlags) > 0
 
 			// Fast-fail: no query + non-interactive mode = error (before auth/git checks)
 			if query == "" && !hasFilters && (jsonOutput || !isTerminal || IsAccessibleMode()) {
@@ -266,7 +262,6 @@ matched as text.`,
 				Branch:   branchFlag,
 
 				Types:         types,
-				FilePaths:     filePathFlags,
 				TrailStatuses: trailStatusFlags,
 			}
 
@@ -371,9 +366,8 @@ matched as text.`,
 	cmd.Flags().StringVar(&branchFlag, "branch", "", "Filter by branch name")
 	cmd.Flags().StringSliceVar(&repoFlags, "repo", nil, "Filter by repository (gh/owner/repo, et/proj/repo, owner/repo, ULID, or *); repeatable and comma-separated for multiple repos")
 	cmd.Flags().BoolVar(&allReposFlag, "all-repos", false, "Search all accessible repos instead of just the current one")
-	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Trails are returned only when named")
-	cmd.Flags().StringSliceVar(&filePathFlags, "file-path", nil, "Trail results only: Changes that touched this repo-relative file path; for a directory use dir/* (a bare directory matches nothing); repeatable (needs --types trails)")
-	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Trail results only: the parent Trail's status (open, closed), not its Changes'; repeatable (needs --types trails)")
+	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Default: all")
+	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Filter trails by the parent Trail's status (open, closed), not its Changes'; repeatable. Searches trails only")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 
 	cmd.RegisterFlagCompletionFunc("date", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) { //nolint:errcheck,gosec // only fails if the flag isn't defined; defined directly above
@@ -478,6 +472,21 @@ func hasAllReposFilter(repos []string) bool {
 }
 
 // filterRepoWildcards returns repos with AllReposFilter entries removed.
+// trailFilterTypes applies the trail-only filters to the --types list. The
+// filters match trails only, so without --types they narrow the search to
+// trails; an explicit --types that leaves trails out is refused, as the
+// search service refuses it, so a filter is never silently dropped and read
+// as "no match".
+func trailFilterTypes(types, trailFilters []string) ([]string, error) {
+	if len(trailFilters) == 0 || slices.Contains(types, search.TypesTrails) {
+		return types, nil
+	}
+	if len(types) == 0 {
+		return []string{search.TypesTrails}, nil
+	}
+	return nil, fmt.Errorf("%s needs --types to include trails", strings.Join(trailFilters, ", "))
+}
+
 func filterRepoWildcards(repos []string) []string {
 	var out []string
 	for _, r := range repos {

@@ -208,9 +208,7 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"file-path without trails", []string{"--file-path", "a.go"}, "--file-path needs --types to include trails"},
 		{"trail-status without trails", []string{"--types", "commits", "--trail-status", "open"}, "--trail-status needs --types to include trails"},
-		{"several named", []string{"--file-path", "a.go", "--trail-status", "open"}, "--file-path, --trail-status needs --types to include trails"},
 		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
 		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
 		{"--trail is gone", []string{"--types", "trails", "--trail", "42"}, "unknown flag: --trail"},
@@ -382,5 +380,35 @@ func TestMergeSemanticV4Responses_ExactMatchesFirst(t *testing.T) {
 	}
 	if got := v4ResultIDs(t, resp.Results); !slices.Equal(got, []string{"PINNED", "a-hi", "b-mid", "a-lo"}) {
 		t.Errorf("order = %v, want PINNED first, then tier 0 by rerank", got)
+	}
+}
+
+// TestTrailFilterTypes: a trail-only filter narrows a search with no --types to
+// trails, keeps an explicit list that names trails, and is refused with a
+// list that leaves trails out.
+func TestTrailFilterTypes(t *testing.T) {
+	t.Parallel()
+	status := []string{"--trail-status"}
+	cases := []struct {
+		name    string
+		types   []string
+		filters []string
+		want    []string
+		wantErr bool
+	}{
+		{"no filter keeps the default", nil, nil, nil, false},
+		{"no filter keeps an explicit list", []string{"commits"}, nil, []string{"commits"}, false},
+		{"filter without --types narrows to trails", nil, status, []string{"trails"}, false},
+		{"filter with trails listed", []string{"commits", "trails"}, status, []string{"commits", "trails"}, false},
+		{"filter with trails left out", []string{"commits"}, status, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := trailFilterTypes(tc.types, tc.filters)
+			if (err != nil) != tc.wantErr || !slices.Equal(got, tc.want) {
+				t.Errorf("trailFilterTypes(%v, %v) = %v, %v", tc.types, tc.filters, got, err)
+			}
+		})
 	}
 }
