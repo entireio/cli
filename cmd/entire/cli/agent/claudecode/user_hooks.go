@@ -417,3 +417,8 @@ func (m *memSettingsFile) Write(data []byte, _ os.FileMode) error {
 	m.out = data
 	return nil
 }
+
+// HookSessionID returns the session_id a hook payload names.
+func (*ClaudeCodeAgent) HookSessionID(raw []byte) string {
+	return agent.PayloadSessionIDField(raw)
+}

@@ -114,10 +114,13 @@ func NewRootCmd() *cobra.Command {
 		// stop the command. Everything below that check reads or writes through
 		// `.entire` — IsSetUpAny stats .entire/settings.json and ensureLogger
 		// opens .entire/logs/entire.log — so it has to precede them. Only
-		// checkConfigBeforeRun, validateContextFlag and ensureGlobalEnableHooks
-		// are allowed above it, because they touch nothing under `.entire`: they
-		// read config.json, the flag, and the saved logins in the user's config
-		// dir, and the last one writes the agents' user-level config dirs.
+		// checkConfigBeforeRun, validateContextFlag, ensureGlobalEnableHooks and
+		// followSessionHome are allowed above it, because they touch nothing
+		// under `.entire`: they read config.json, the flag, and the saved logins
+		// in the user's config dir, ensureGlobalEnableHooks writes the agents'
+		// user-level config dirs, and followSessionHome reads session state in
+		// the git common dir and moves an agent hook into its session's home
+		// worktree, whose `.entire` the check then validates.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -132,6 +135,9 @@ func NewRootCmd() *cobra.Command {
 				return err
 			}
 			ensureGlobalEnableHooks(cmd)
+			if err := followSessionHome(cmd); err != nil {
+				return err
+			}
 			safe, err := checkEntireDirBeforeRun(cmd)
 			if err != nil {
 				return err
@@ -217,7 +223,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(inGroup(newSetupCmd(), groupSetup)) // 'configure' — non-agent settings; agent CRUD lives under 'agent'
 	cmd.AddCommand(inGroup(newEnableCmd(), groupSetup))
 	cmd.AddCommand(inGroup(newDisableCmd(), groupSetup))
-	cmd.AddCommand(inGroup(newStatusCmd(), groupSetup))
+	cmd.AddCommand(inGroup(allowWithoutWorkTree(newStatusCmd()), groupSetup))
 	experimental.Register(cmd, newBlameCmd()) // 'blame' (experimental)
 	experimental.Register(cmd, newWhyCmd())   // 'why' (experimental)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLoginCmd(), groupAccount)))

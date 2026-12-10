@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
@@ -289,13 +290,9 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
 	defer cancel()
 
-	forge, owner, repo, err := gitremote.ResolveRemoteRepo(ctx, "origin")
+	client, repoID, err := openSessionIntentRepoClient(ctx, insecureHTTP)
 	if err != nil {
-		return fmt.Errorf("resolve origin: %w", err)
-	}
-	client, repoID, err := newTrailAPIClient(ctx, insecureHTTP, forge, owner, repo)
-	if err != nil {
-		if errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
+		if errors.Is(err, errSessionIntentNoRepo) || errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
 			blockSessionIntent(ctx, sessionID, now)
 			logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", err.Error()))
 			return nil
@@ -335,6 +332,44 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	default:
 		return fmt.Errorf("session intent send: status %d", status)
 	}
+}
+
+// errSessionIntentNoRepo marks an origin the sender can never post for: none,
+// or one on a forge Entire does not host (GitLab, Bitbucket, self-hosted).
+// It backs off like a repository Entire does not know, rather than failing and
+// starting a sender on every turn.
+var errSessionIntentNoRepo = errors.New("origin is not a repository on Entire")
+
+// openSessionIntentRepoClient opens the API client for origin's repository.
+//
+// Only a definite answer backs off: no origin, a URL that does not parse, or
+// a forge Entire does not host after identity discovery succeeded. A deadline,
+// a cancellation, a git command that could not run or a failed SSH alias
+// lookup says nothing about origin, so it fails this send and the next turn
+// retries. That is why this uses the strict
+// gitremote.ResolveInfo: the best-effort resolver leaves an alias's forge
+// empty when discovery fails, which would read as unsupported.
+func openSessionIntentRepoClient(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
+	// GetRemoteURL would report every git failure (an unreadable config,
+	// safe.directory, a deadline) as a missing remote.
+	urls, found, err := gitremote.GetRemoteURLsInDirIfSet(ctx, "", nil, "origin")
+	switch {
+	case err != nil:
+		return nil, "", fmt.Errorf("read origin: %w", err)
+	case !found:
+		return nil, "", fmt.Errorf("%w: no origin remote", errSessionIntentNoRepo)
+	}
+	info, err := gitremote.ResolveInfo(ctx, "", nil, urls[0])
+	switch {
+	case info == nil && err != nil:
+		return nil, "", fmt.Errorf("%w: parse origin: %w", errSessionIntentNoRepo, err)
+	case err != nil:
+		return nil, "", fmt.Errorf("resolve origin identity: %w", err)
+	}
+	if info.Forge != mirrorCloneForge && info.Forge != nativeCloneForge {
+		return nil, "", fmt.Errorf("%w: unsupported forge %q", errSessionIntentNoRepo, info.Forge)
+	}
+	return newTrailAPIClient(ctx, insecureHTTP, info.Forge, info.Owner, info.Repo)
 }
 
 // sessionIntentRefused reports whether entire-api refused the body itself, so

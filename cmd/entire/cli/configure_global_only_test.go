@@ -34,7 +34,8 @@ func TestConfigure_GlobalOnlyRepoDoesNotClaim(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, s.EnabledOnlyByGlobal())
 	assert.Contains(t, s.CommittedKeysIgnoredForGlobalEnable(), "telemetry")
-	assert.Contains(t, s.CommittedKeysIgnoredForGlobalEnable(), "strategy_options.checkpoint_remote")
+	assert.NotContains(t, s.CommittedKeysIgnoredForGlobalEnable(), "strategy_options.checkpoint_remote",
+		"the committed checkpoint_remote is decided by its ownership gate, not withheld")
 
 	var status bytes.Buffer
 	require.NoError(t, runStatus(t.Context(), &status, false, false))
