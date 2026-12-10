@@ -941,12 +941,14 @@ type repoDirLocalFilters struct {
 // filterRepoDirByName applies --name. A value that opens with a forge token
 // (gh/acme, or /gh/acme as NAME used to print it) says where the ref starts,
 // so it matches a prefix of NAME: as a substring, gh/acme would also match
-// gh/xgh/acme-api and et/high/acme. Any other value is a substring of NAME.
+// gh/xgh/acme-api and et/high/acme. Any other value is a substring of NAME
+// with a leading slash added, which is how NAME used to print: a slash-led
+// value such as /gh or /web keeps matching where a segment starts.
 func filterRepoDirByName(rows []repoDirRow, name string) []repoDirRow {
 	// Lowered first: the match ignores case, so the forge check must too.
 	prefix := strings.ToLower(trimRefPrefix(name))
 	if !declaresForge(prefix, mirrorCloneForge) && !declaresForge(prefix, nativeCloneForge) {
-		return filterByName(rows, func(r repoDirRow) string { return r.Repo }, name)
+		return filterByName(rows, func(r repoDirRow) string { return "/" + r.Repo }, name)
 	}
 	return slices.DeleteFunc(rows, func(r repoDirRow) bool {
 		return !strings.HasPrefix(strings.ToLower(r.Repo), prefix)
@@ -1351,7 +1353,7 @@ func newRepoMirrorListCmd() *cobra.Command {
 	// server-side implementation must leave the group.
 	cmd.Flags().StringVar(&cluster, "cluster", "", "Keep only repos mirrored on this cluster, by public host as `entire cluster list` prints it (drops onboardable candidates)")
 	cmd.Flags().StringVar(&owner, "owner", "", "Filter by upstream owner login")
-	cmd.Flags().StringVar(&name, "name", "", "Filter by substring of the NAME column, e.g. acme/web or gh/acme (case-insensitive)")
+	cmd.Flags().StringVar(&name, "name", "", "Filter by the NAME column (case-insensitive): a value starting with gh/ or et/ matches from the start, e.g. gh/acme; any other matches anywhere, e.g. acme/web")
 	cmd.Flags().StringVar(&status, "status", "", "Filter by exact STATUS (mirrors: ready/processing/failed/suspended, matching any of a repo's placements; candidates: available/owner-only)")
 	cmd.Flags().StringVar(&access, "access", "", "Filter by exact ACCESS (candidates only: read/write/admin)")
 	cmd.Flags().BoolVar(&private, "private", false, "Filter by visibility: --private for private only, --private=false for public only (omit for all)")

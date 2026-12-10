@@ -2682,6 +2682,11 @@ func TestFilterRepoDirByName(t *testing.T) {
 		{"/et/", []string{"et/high/acme", "et/acme/site"}},
 		{"acme", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme", "et/acme/site"}},
 		{"acme/web", []string{"gh/acme/web"}},
+		{"/gh", []string{"gh/acme/web", "gh/xgh/acme-api"}},
+		{"/et", []string{"et/high/acme", "et/acme/site"}},
+		{"/web", []string{"gh/acme/web"}},
+		{"/high", []string{"et/high/acme"}},
+		{"gh", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme"}},
 		{"", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme", "et/acme/site"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
