@@ -173,6 +173,7 @@ Commands:
   attach   Attach an existing agent session
   adopt    Adopt an active session from another worktree
   resume   Switch to a branch and resume its session
+  intents  List what agent sessions in this repository are working on
 
 Examples:
   entire session list                      List all sessions
@@ -183,7 +184,8 @@ Examples:
   entire session current                   Active session for cwd
   entire session attach <session-id>       Attach an external session
   entire session adopt <session-id> --from ../repo  Adopt a moved session
-  entire session resume <branch>           Resume from a branch`,
+  entire session resume <branch>           Resume from a branch
+  entire session intents                   What sessions here are working on`,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
 				return errors.New("not a git repository")
@@ -200,6 +202,7 @@ Examples:
 	cmd.AddCommand(newAttachCmd())
 	cmd.AddCommand(newAdoptCmd())
 	cmd.AddCommand(newResumeCmd())
+	cmd.AddCommand(newSessionIntentsCmd())
 
 	return cmd
 }

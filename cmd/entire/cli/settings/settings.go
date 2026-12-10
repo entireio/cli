@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,41 @@ type EntireSettings struct {
 	// serialize — a rejected instruction must not be written back to disk as
 	// if the user had removed it. See enforceAgentPromptTrust.
 	agentPromptRejections []AgentPromptRejection
+
+	// userPromptOwnership records which agent instruction fields the user
+	// settings file supplied, so enforceAgentPromptTrust can recognise them.
+	// That file cannot be written by a repository, so it is a trusted source
+	// exactly as clone preferences are — but the gate only knew about two
+	// layers, and an unrecognised source is dropped.
+	userPromptOwnership userPromptOwnership
+
+	// userCheckpointRemote is the checkpoint_remote this repository's `repos`
+	// entry in the user settings file supplied, or nil. Recorded so the
+	// ownership check can recognise it without re-reading that file. See
+	// UserTierSuppliesCheckpointRemote.
+	userCheckpointRemote *CheckpointRemoteConfig
+
+	// userLayerRejections records preference blocks (or this repository's
+	// repos entries) dropped from the user settings file, one human-readable
+	// line each. Unexported for the same reason as its siblings: a block that
+	// was ignored must not be written back as if the user had removed it.
+	// Surfaced via UserLayerRejections.
+	userLayerRejections []string
+
+	// enabledOnlyByGlobal and committedKeysIgnoredForGlobalEnable record that
+	// this repository is on only through `global_enable`, and which committed
+	// keys were set aside because of it. Unexported so they never serialize.
+	// See EnabledOnlyByGlobal.
+	enabledOnlyByGlobal                 bool
+	unclaimedByDeveloper                bool
+	committedKeysIgnoredForGlobalEnable []string
+	// notRecordedReason is why the developer's own settings leave this
+	// repository unrecorded (their org rule, or a `repos` entry or folder
+	// rule with enabled:false). See NotRecordedReason.
+	notRecordedReason string
+	// repoRule is how the developer's own settings decide this repository.
+	// See RepoRule.
+	repoRule RepoRule
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -217,15 +253,22 @@ type EntireSettings struct {
 	// should include a vercel.json that disables deployments for Entire branches.
 	Vercel bool `json:"vercel,omitempty"`
 
-	// SessionIntent asks every agent session to keep a one-line session intent:
-	// what the whole session is working toward, not the latest prompt. When
-	// true, each prompt's model-context injection tells the agent to run
+	// DisableSessionIntent stops agent sessions from being asked for a
+	// one-line session intent: what the whole session is working toward, not
+	// the latest prompt. While intent is on, each prompt's model-context
+	// injection tells the agent to run
 	// `echo "Entire-Session-Intent: <session goal>"` when the session has none
-	// yet or its overall direction changes or widens; the
-	// transcript converters turn that call into a session_intent block.
-	// Defaults to false. Either settings layer may turn it on: the injected
-	// text is fixed by the CLI, never taken from settings.
-	SessionIntent bool `json:"session_intent,omitempty"`
+	// yet or its overall direction changes or widens; the transcript
+	// converters turn that call into a session_intent block. Intent is on by
+	// default, so the stored value is the opt-out, and the zero value is the
+	// default. The injected text is fixed by the CLI, never taken from settings.
+	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
+
+	// Deprecated: the opt-in key from nightlies before session intent was on
+	// by default; its docs told teams to commit it. Not read anywhere. Kept so
+	// the strict loader (DisallowUnknownFields) still accepts a
+	// "session_intent" key in settings files, as LocalDev and Investigate are.
+	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
@@ -688,8 +731,8 @@ func validateScannerSettings(s *EntireSettings) error {
 }
 
 // Load loads the Entire settings from .entire/settings.json, then applies
-// clone-local preferences from the git common dir, then applies any overrides
-// from .entire/settings.local.json if it exists.
+// clone-local preferences from the git common dir, the user settings tier,
+// and finally any overrides from .entire/settings.local.json if it exists.
 // Returns default settings if no settings or preferences file exists.
 // Works correctly from any subdirectory within the repository.
 func Load(ctx context.Context) (*EntireSettings, error) {
@@ -797,23 +840,86 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		applyClonePreferences(settings, preferences)
 	}
 
-	// Apply local overrides if they exist — but only from a file that is
-	// genuinely local. See localLayerTrackedReason.
+	// Local overrides apply last, and only from a file that is genuinely
+	// local (see localLayerTrackedReason). It is read here, ahead of the user
+	// tier, because whether global_enable alone turns this repository on
+	// depends on it.
 	localData, err := readConfined(localSettingsFileAbs)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("reading local settings file: %w", err)
-		}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		// Local file doesn't exist, continue without overrides
-	} else if classifyLocalSettings(ctx, localSettingsFileAbs) == localTracked {
+	case err != nil:
+		return nil, fmt.Errorf("reading local settings file: %w", err)
+	case classifyLocalSettings(ctx, localSettingsFileAbs) == localTracked:
 		// Dropped only on PROOF that the file is tracked. Discarding every
 		// local setting because a repository could not be read would be a
 		// worse failure than the one being guarded against — the exec-bearing
 		// OPF command applies the stricter policy for itself.
 		settings.localLayerRejection = localLayerTrackedReason
 		localData = nil
-	} else if err := mergeJSON(settings, localData); err != nil {
-		return nil, fmt.Errorf("merging local settings: %w", err)
+	}
+
+	overlay := loadUserOverlay(ctx)
+	repoRoot := worktreeRootOfSettingsFile(settingsFileAbs)
+	repoMatches := overlay.repoMatches(ctx, repoRoot)
+	repoPrefs := matchPreferences(repoMatches)
+	rule := resolveRepoRule(repoMatches, localData, overlay.globalEnable)
+	settings.repoRule = rule
+	// unclaimed: the repository is on through a broad rule (global enable or
+	// a folder rule) the developer never confirmed here. Decided without the
+	// committed file's `enabled: true`, which anyone who can push may write.
+	onBeforeOrg := settings.Enabled
+	if rule.Source == RuleFolder {
+		onBeforeOrg = *rule.Enabled
+	}
+	unclaimed := !rule.Claimed && (overlay.globalEnable || rule.folder != nil) && onBeforeOrg
+	settings.unclaimedByDeveloper = unclaimed
+	if unclaimed && rule.Source == RuleGlobal {
+		if reason := overlay.orgRuleExcludes(ctx, repoRoot); reason != "" {
+			// The org rule narrows global enable only: a repository the
+			// developer turned on themselves, or by a folder rule, or that the
+			// committed settings turn off, is decided before it.
+			settings.Enabled = false
+			settings.notRecordedReason = reason
+			// Off, so not on through a broad rule: enable and disable treat
+			// it as a repository that is off, not one to claim.
+			settings.unclaimedByDeveloper = false
+			off := false
+			settings.repoRule.Source, settings.repoRule.Enabled = RuleOrg, &off
+		} else {
+			// A committed `enabled: true` is the repository asking to be
+			// tracked, so the repository reads as normally enabled.
+			settings.enabledOnlyByGlobal = !committedSetsEnabledTrue(settingsFileAbs)
+		}
+	}
+	// The keys that act on the developer's behalf (telemetry among them,
+	// which is sent even while recording is off) are withheld whenever a
+	// broad rule (global enable or a folder rule) rather than the developer's
+	// own claim covers the repository, org-excluded or not.
+	if rule.UnclaimedBroadRule() {
+		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
+		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
+			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",
+				slog.String("keys", strings.Join(ignored, ", ")))
+		}
+	}
+
+	// The user tier (~/.config/entire/settings.json) applies above clone
+	// preferences and below the per-worktree local file: machine-wide
+	// preferences first, then this repository's entry.
+	//
+	// Unlike every layer around it, this one resolves without a git repository
+	// at all, so it is also the only tier readable when repository resolution
+	// itself fails.
+	applyUserTier(settings, overlay, repoPrefs)
+
+	if localData != nil {
+		if err := mergeJSON(settings, localData); err != nil {
+			return nil, fmt.Errorf("merging local settings: %w", err)
+		}
+	}
+	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
+		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(rule.Key))
 	}
 
 	// openai_privacy_filter.command is executed, so it is honored only from a
@@ -918,8 +1024,8 @@ func loadRaw(ctx context.Context, file, label string) (path string, raw map[stri
 // SaveProjectRaw writes a generic JSON object back to .entire/settings.json
 // atomically (temp file + rename). Callers should mutate the map returned by
 // LoadProjectRaw and pass it back here so unrelated fields are preserved.
-func SaveProjectRaw(path string, raw map[string]json.RawMessage) error {
-	return saveRaw(path, "project", raw)
+func SaveProjectRaw(ctx context.Context, path string, raw map[string]json.RawMessage) error {
+	return saveRaw(ctx, path, "project", raw)
 }
 
 // SaveLocalRaw writes a generic JSON object back to .entire/settings.local.json
@@ -930,24 +1036,20 @@ func SaveProjectRaw(path string, raw map[string]json.RawMessage) error {
 // Pair with LoadLocalRaw for read-modify-write flows that target the local
 // override (e.g. persisting an interactive prompt's "always" choice without
 // touching the project-wide settings file).
-func SaveLocalRaw(path string, raw map[string]json.RawMessage) error {
-	return saveRaw(path, "local", raw)
+func SaveLocalRaw(ctx context.Context, path string, raw map[string]json.RawMessage) error {
+	return saveRaw(ctx, path, "local", raw)
 }
 
 // saveRaw writes a generic JSON settings object atomically (temp file +
-// rename). label matches loadRaw's error-wording convention.
-func saveRaw(filePath, label string, raw map[string]json.RawMessage) error {
-	data, err := jsonutil.MarshalIndentWithNewline(raw, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal %s settings: %w", label, err)
-	}
+// rename). label matches loadRaw's error-wording convention. In a repository
+// on only through global enable, the checkpoint backend decision is recorded
+// before the first settings file is written (see
+// ensureDecidedBeforeFirstSettingsFile).
+func saveRaw(ctx context.Context, filePath, label string, raw map[string]json.RawMessage) error {
 	// writeConfinedAtomic creates the parent directory, which matters in a repo
 	// that has never created .entire/ — e.g. a bare `entire disable` in a fresh
 	// repo, which resolves to a raw flip before any directory exists.
-	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
-		return fmt.Errorf("writing %s settings: %w", label, err)
-	}
-	return nil
+	return saveRawOrdered(ctx, filePath, label, raw, nil)
 }
 
 // ClonePreferencesPath returns the clone-local preferences path in the git common dir.
@@ -981,9 +1083,7 @@ func ModifyClonePreferences(ctx context.Context, fn func(*ClonePreferences) erro
 // Use this when you have settings content from a non-file source (e.g., git show).
 func LoadFromBytes(data []byte) (*EntireSettings, error) {
 	s := &EntireSettings{Enabled: true}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(s); err != nil {
+	if err := decodeSettingsStrict(data, s); err != nil {
 		return nil, fmt.Errorf("parsing settings: %w", err)
 	}
 	if s.Redaction != nil {
@@ -992,6 +1092,19 @@ func LoadFromBytes(data []byte) (*EntireSettings, error) {
 		}
 	}
 	return s, nil
+}
+
+// decodeSettingsStrict decodes a settings file that must be exactly one JSON
+// value with no unknown keys. Anything after the first value (a second object
+// from concatenated writes, or stray characters) makes the file unreadable:
+// decoding only the first value would silently honor part of the file.
+func decodeSettingsStrict(data []byte, dst *EntireSettings) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err //nolint:wrapcheck // callers prefix the file being parsed
+	}
+	return jsonutil.RequireEOF(dec) //nolint:wrapcheck // callers prefix the file being parsed
 }
 
 // readConfined reads filePath through an os.Root, refusing outright to read it
@@ -1174,9 +1287,7 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 		return nil, fmt.Errorf("%w", err)
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(settings); err != nil {
+	if err := decodeSettingsStrict(data, settings); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
 
@@ -1438,10 +1549,8 @@ func applyClonePreferences(settings *EntireSettings, prefs *ClonePreferences) {
 // project-level review configuration.
 func mergeJSON(settings *EntireSettings, data []byte) error {
 	// Validate that there are no unknown keys using strict decoding.
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var temp EntireSettings
-	if err := dec.Decode(&temp); err != nil {
+	if err := decodeSettingsStrict(data, &temp); err != nil {
 		return fmt.Errorf("parsing JSON: %w", err)
 	}
 
@@ -1526,7 +1635,7 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {
 		return err
 	}
-	if err := mergeRawBool(raw, "session_intent", &settings.SessionIntent); err != nil {
+	if err := mergeRawBool(raw, "disable_session_intent", &settings.DisableSessionIntent); err != nil {
 		return err
 	}
 	if err := mergeRawBoolPtr(raw, "telemetry", &settings.Telemetry); err != nil {
@@ -1942,11 +2051,57 @@ func IsSetUpLocal(ctx context.Context) bool {
 	return entireFileExists(ctx, SettingsLocalName)
 }
 
-// IsSetUpAny returns true if Entire has been set up in the current repository,
-// checking both .entire/settings.json and .entire/settings.local.json.
-// Use this to detect any prior setup, even if only local settings exist.
+// IsSetUpAny returns true if Entire has been set up for the current
+// repository, in any tier: .entire/settings.json, .entire/settings.local.json,
+// or the user settings file.
+//
+// The third one is not optional. Both .entire files live in the WORKTREE, and
+// a linked worktree of a repository configured only outside it has neither —
+// `git worktree add` copies no untracked file, and there is no hook that fires
+// when a worktree is created. Answering from those two alone therefore reports
+// "never set up" in a tree whose hooks are installed and firing (they live in
+// the git common dir, which every worktree shares), and every one of them
+// becomes a silent no-op that drops all capture. That is the same failure
+// IsSetUpAndEnabled's doc comment describes for `enable --local`, reached by
+// adding a worktree instead of by checking the wrong file.
+//
+// The local file counts only when it claims the repository (see
+// localClaimsSetUp): Entire writes keys such as commit_linking there on its
+// own in a repository on only through global enable, and that file must not
+// keep the repository "set up" once global enable is off.
 func IsSetUpAny(ctx context.Context) bool {
-	return IsSetUp(ctx) || IsSetUpLocal(ctx)
+	if IsSetUp(ctx) {
+		return true
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		// No resolvable worktree means nothing to match a repos entry or a
+		// local file against.
+		return false
+	}
+	return localClaimsSetUp(ctx, root) || UserTierConfiguresRepo(ctx, root)
+}
+
+// LocalClaimsSetUp reports whether the developer claimed the repository at
+// worktreeRoot through .entire/settings.local.json (see localClaimsSetUp).
+// It reads only that file, so it works when the merged settings do not load.
+func LocalClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	return localClaimsSetUp(ctx, worktreeRoot)
+}
+
+// localClaimsSetUp reports whether .entire/settings.local.json is present,
+// honored (not rejected as tracked, the rule Load applies), and carries an
+// `enabled` key, which `entire enable` and `entire disable` write.
+func localClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	_, localPath := worktreeSettingsPaths(worktreeRoot)
+	data, err := readConfined(localPath)
+	if err != nil {
+		return false
+	}
+	if classifyLocalSettings(ctx, localPath) == localTracked {
+		return false
+	}
+	return localSetsEnabled(data)
 }
 
 // entireFileExists reports whether name exists directly under .entire. Lstat,
@@ -2196,9 +2351,14 @@ func (s *EntireSettings) IsSummarizeEnabled() bool {
 
 // CheckpointRemoteConfig holds the structured checkpoint remote configuration.
 // Stored in strategy_options.checkpoint_remote as {"provider": "github", "repo": "org/repo"}.
+// The json tags are load bearing even though GetCheckpointRemote builds this
+// by hand from strategy_options: the user settings file decodes INTO it
+// directly, under DisallowUnknownFields. Without tags, Go's case-insensitive
+// field matching would accept "Provider" and "provider" alike, so the schema a
+// user is told to write would not be the only one that works.
 type CheckpointRemoteConfig struct {
-	Provider string // e.g., "github"
-	Repo     string // e.g., "org/checkpoints-repo"
+	Provider string `json:"provider"` // e.g., "github"
+	Repo     string `json:"repo"`     // e.g., "org/checkpoints-repo"
 }
 
 // Owner returns the owner portion of the repo field (before the slash).
@@ -2352,7 +2512,7 @@ func SetCheckpointPushRemoteLocal(ctx context.Context, name string) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("encoding local strategy_options: %w", err)
 	}
-	if err := SaveLocalRaw(path, raw); err != nil {
+	if err := SaveLocalRaw(ctx, path, raw); err != nil {
 		return false, err
 	}
 	effective, err = Load(ctx)
@@ -2434,14 +2594,20 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
-// their session intent (session_intent). Off by default and when settings
-// cannot be loaded.
+// their session intent: on unless disable_session_intent is set.
+func (s *EntireSettings) IsSessionIntentEnabled() bool {
+	return s != nil && !s.DisableSessionIntent
+}
+
+// IsSessionIntentEnabled reports whether agent sessions are asked to publish
+// their session intent. Off when settings cannot be loaded, since a person's
+// opt-out cannot be read then either.
 func IsSessionIntentEnabled(ctx context.Context) bool {
 	s, err := Load(ctx)
 	if err != nil {
 		return false
 	}
-	return s.SessionIntent
+	return s.IsSessionIntentEnabled()
 }
 
 // IsExternalAgentsEnabled checks if external agent discovery is enabled in settings.
@@ -2480,7 +2646,8 @@ func SaveLocal(ctx context.Context, settings *EntireSettings) error {
 	return saveToFile(ctx, settings, EntireSettingsLocalFile)
 }
 
-// saveToFile saves settings to the specified file path.
+// saveToFile saves settings to the specified file path, recording the
+// checkpoint backend decision first where saveRaw does.
 func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) error {
 	// Get absolute path for the file
 	filePathAbs, err := entiredir.PathTo(ctx, filePath)
@@ -2493,8 +2660,121 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
 
+	ensureDecidedBeforeFirstSettingsFile(ctx)
 	if err := writeConfinedAtomic(filePathAbs, data, 0o644); err != nil {
 		return fmt.Errorf("writing settings file: %w", err)
+	}
+	return nil
+}
+
+// SaveOptionsToFile writes settings loaded by LoadFromFile back to file
+// (EntireSettingsFile or EntireSettingsLocalFile) for option-only writers such
+// as `entire configure`. It never adds an "enabled" key the file did not
+// already have: LoadFromFile defaults a missing file to Enabled=true, and
+// persisting that would claim a repository that is on only through global
+// enable. An existing "enabled" key is written back unchanged.
+func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
+	var label string
+	switch file {
+	case EntireSettingsFile:
+		label = "project"
+	case EntireSettingsLocalFile:
+		label = "local"
+	default:
+		return fmt.Errorf("unknown settings target %q", file)
+	}
+	path, existing, exists, err := loadRaw(ctx, file, label)
+	if err != nil {
+		return err
+	}
+	data, err := jsonutil.MarshalWithNoHTMLEscape(s)
+	if err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	if _, had := existing["enabled"]; !had {
+		delete(raw, "enabled")
+	}
+	var order []string
+	if exists {
+		if prev, readErr := readConfined(path); readErr == nil {
+			order = topLevelKeyOrder(prev)
+		}
+	}
+	return saveRawOrdered(ctx, path, label, raw, order)
+}
+
+// topLevelKeyOrder returns the top-level keys of a JSON object in file order,
+// or nil when data is not one.
+func topLevelKeyOrder(data []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// saveRawOrdered is saveRaw keeping the keys in order first, in that order,
+// then any others sorted, so rewriting a file does not reorder its keys.
+func saveRawOrdered(ctx context.Context, filePath, label string, raw map[string]json.RawMessage, order []string) error {
+	keys := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, k := range order {
+		if _, ok := raw[k]; ok && !seen[k] {
+			keys = append(keys, k)
+			seen[k] = true
+		}
+	}
+	var rest []string
+	for k := range raw {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	keys = append(keys, rest...)
+
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		name, err := jsonutil.MarshalWithNoHTMLEscape(k)
+		if err != nil {
+			return fmt.Errorf("marshal %s settings: %w", label, err)
+		}
+		buf.Write(name)
+		buf.WriteByte(':')
+		buf.Write(raw[k])
+	}
+	buf.WriteByte('}')
+	data, err := jsonutil.MarshalIndentWithNewline(json.RawMessage(buf.Bytes()), "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	ensureDecidedBeforeFirstSettingsFile(ctx)
+	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
+		return fmt.Errorf("writing %s settings: %w", label, err)
 	}
 	return nil
 }

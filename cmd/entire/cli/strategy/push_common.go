@@ -655,7 +655,8 @@ func checkpointRefRejectionReason(err error) string {
 // ref. Non-branch refs and URL targets skip the optimization and let git
 // handle the no-op case.
 // Does not check any settings — callers are responsible for gating.
-func pushRefIfNeeded(ctx context.Context, target string, ref plumbing.ReferenceName) (delivered bool, err error) {
+// beforePush, when set, runs once a push is about to start.
+func pushRefIfNeeded(ctx context.Context, target string, ref plumbing.ReferenceName, beforePush func()) (delivered bool, err error) {
 	repo, err := OpenRepository(ctx)
 	if err != nil {
 		logging.Debug(ctx, "push skipped: open repository failed",
@@ -679,6 +680,9 @@ func pushRefIfNeeded(ctx context.Context, target string, ref plumbing.ReferenceN
 		return true, nil
 	}
 
+	if beforePush != nil {
+		beforePush()
+	}
 	return doPushRef(ctx, target, ref)
 }
 

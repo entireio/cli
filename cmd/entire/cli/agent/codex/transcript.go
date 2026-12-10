@@ -28,6 +28,7 @@ var (
 	_ agent.TokenCalculator             = (*CodexAgent)(nil)
 	_ agent.InventoryAwareExtractor     = (*CodexAgent)(nil)
 	_ agent.PromptExtractor             = (*CodexAgent)(nil)
+	_ agent.ModelExtractor              = (*CodexAgent)(nil)
 	_ agent.RestoredSessionPathResolver = (*CodexAgent)(nil)
 	_ agent.TranscriptSanitizer         = (*CodexAgent)(nil)
 )
@@ -345,6 +346,13 @@ func extractFilesFromLine(lineData []byte) []string {
 		return nil
 	}
 	return extractFilesFromParsedLine(line)
+}
+
+// ApplyPatchFiles returns every file path an apply_patch envelope touches,
+// across Add/Update/Delete entries (renames count as both paths), or nil when
+// input is not a patch envelope.
+func ApplyPatchFiles(input string) []string {
+	return extractFilesFromApplyPatch(input)
 }
 
 // extractFilesFromApplyPatch returns every file path in an apply_patch envelope,

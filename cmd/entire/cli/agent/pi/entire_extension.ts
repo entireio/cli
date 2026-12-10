@@ -9,8 +9,82 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import * as path from "node:path";
+//__ENTIRE_USER_LEVEL_IMPORTS__
+
+// On Windows, Node and Bun look for a program started by bare name in the
+// child's working directory before PATH, so an sh.exe at a repository root
+// would run in place of the shell the hooks start. On Windows the hooks
+// therefore start the first sh on PATH by its full path, and give it
+// NoDefaultCurrentDirectoryInExePath=1 so cmd.exe, and other Windows programs
+// that honour the variable, started further down also resolve from PATH only.
+// This process's own environment is left as it is.
+let shPath: string | null | undefined;
+
+// hookShell returns the program the hooks start as `sh`: the bare name off
+// Windows, where lookup already uses PATH only; on Windows the full path of
+// the first sh on PATH, or null when there is none, in which case the hook is
+// skipped as a missing sh always was. Looked up once per process.
+function hookShell(): string | null {
+  if (process.platform !== "win32") return "sh";
+  if (shPath === undefined) shPath = findOnPath("sh");
+  return shPath;
+}
+
+// findOnPath returns the first name+extension file in a PATH directory,
+// trying the extensions the runtime itself would try, in its order. libuv in
+// Node tries .com then .exe in each directory (search_path in
+// src/win/process.c). Bun tries .exe, .cmd and .bat in every directory, then
+// .com in a second pass (src/which/lib.rs). Empty and relative entries are
+// skipped: they name the working directory or a directory below it.
+function findOnPath(name: string): string | null {
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH");
+  const dirs = (key ? process.env[key] ?? "" : "").split(path.delimiter).map((e) => e.replace(/^"(.*)"$/, "$1")).filter(isFixedDir);
+  const passes = process.versions.bun ? [[".exe", ".cmd", ".bat"], [".com"]] : [[".com", ".exe"]];
+  for (const exts of passes) {
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, name + ext);
+        try {
+          if (statSync(candidate).isFile()) return candidate;
+        } catch {
+          // not here
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// A bash call whose command holds this marker may publish the session intent
+// (`echo "Entire-Session-Intent: <goal>"`). Only such calls go to the
+// session_intent hook, which parses the command itself.
+const SESSION_INTENT_MARKER = "Entire-Session-Intent:";
+
+// isFixedDir reports whether a PATH entry names a directory independent of
+// the working directory. A Windows entry rooted without a drive ("\bin")
+// follows the current drive, so only drive-letter and UNC roots count there.
+function isFixedDir(dir: string): boolean {
+  if (!path.isAbsolute(dir)) return false;
+  return path.sep !== "\\" || /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(dir);
+}
+
+// hookEnv is the environment hooks run with: this process's own off Windows;
+// on Windows a copy with NoDefaultCurrentDirectoryInExePath=1 (any differently
+// cased copy replaced, since Windows variable names ignore case).
+function hookEnv(): Record<string, string | undefined> {
+  if (process.platform !== "win32") return process.env;
+  const env: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toUpperCase() !== "NODEFAULTCURRENTDIRECTORYINEXEPATH") env[k] = v;
+  }
+  env.NoDefaultCurrentDirectoryInExePath = "1";
+  return env;
+}
 
 export default function (pi: ExtensionAPI) {
+  //__ENTIRE_USER_LEVEL_STEP_ASIDE__
   // A Pi subagent is a nested `pi` process (subagent extensions spawn one per task
   // with cwd inside the project, where Pi auto-discovers this same project-local
   // extension), so it would otherwise forward its own lifecycle as the user's
@@ -43,10 +117,15 @@ export default function (pi: ExtensionAPI) {
   function fireHook(hookName: string, data: Record<string, unknown>): Promise<string> {
     return new Promise((resolve) => {
       try {
+        const sh = hookShell();
+        if (!sh) {
+          resolve("");
+          return;
+        }
         const child = execFile(
-          "sh",
+          sh,
           ["-c", `${ENTIRE_CMD} hooks pi ${hookName}`],
-          { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+          { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: hookEnv() },
           (_err, stdout) => resolve(typeof stdout === "string" ? stdout : ""),
         );
         // A hook that exits without reading its payload (or a missing `entire`)
@@ -95,9 +174,18 @@ export default function (pi: ExtensionAPI) {
   // while still inheriting the parent's TTY, and Entire's git hooks live in
   // .git/hooks independently of this extension, so a nested subagent that commits
   // needs this hardening at least as much as the parent does.
+  // Session intent echoes by tool call id, noted before the hardening below
+  // rewrites the command and published from tool_result once the echo ran:
+  // a call can still be blocked or denied after tool_call. Only the top-level
+  // Pi publishes: a nested Pi is a subagent.
+  const intentEchoes = new Map<string, string>();
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
     const input = event.input as { command?: string };
+    if (!nested && typeof event.toolCallId === "string" && typeof input.command === "string" &&
+        input.command.includes(SESSION_INTENT_MARKER)) {
+      intentEchoes.set(event.toolCallId, input.command);
+    }
     if (typeof input.command !== "string" || input.command.includes("GIT_TERMINAL_PROMPT=")) {
       return;
     }
@@ -107,6 +195,19 @@ export default function (pi: ExtensionAPI) {
   // Everything below forwards session lifecycle to Entire, which only the
   // top-level Pi may do.
   if (nested) return;
+
+  pi.on("tool_result", async (event, ctx) => {
+    const command = intentEchoes.get(event.toolCallId);
+    if (command === undefined) return;
+    intentEchoes.delete(event.toolCallId);
+    if (event.isError) return;
+    // Not awaited: the hook records the intent and starts a detached sender.
+    void fireHook("session_intent", {
+      type: "session_intent",
+      session_file: ctx?.sessionManager?.getSessionFile?.(),
+      command,
+    });
+  });
 
   pi.on("input", async (event) => {
     const skill = parseSkillInvocation(event.text);

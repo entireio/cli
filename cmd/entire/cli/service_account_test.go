@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -159,6 +161,16 @@ func (f *saFakeCore) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONResponse(t, w, http.StatusOK, nativeResolution("acme/web", saTestRepoID))
+	case "GET /api/v1/project-resolver/gh/acme":
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ResolveProjectOutputBody{
+			Project: coreapi.Project{
+				ID: saTestProjectID, Name: mirrorProjectNamePrefix + "1234", OwnerName: coreapi.NewOptString("acme"),
+				OwnerType: coreapi.ProjectOwnerTypeOrg,
+			},
+			Reference: coreapi.ProjectReference{Host: "gh", Project: "acme"},
+		})
+	case "GET /api/v1/projects/" + saTestProjectID:
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg})
 	case "GET " + saBase:
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListServiceAccountsOutputBody{ServiceAccounts: f.accounts})
 	case "POST " + saBase:
@@ -231,7 +243,7 @@ func TestSACreate(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "create", "acme", "ci")
 		require.NoError(t, err)
-		require.Contains(t, out, "✓ Created service account acme/ci ("+saTestID+")")
+		require.Contains(t, out, "✓ Created service account et/acme/ci ("+saTestID+")")
 		require.Contains(t, out, "Next: entire service-account grant "+saTestID+" --repo <repo> --role writer")
 		require.JSONEq(t, `{"project_id":"`+saTestProjectID+`","name":"ci"}`, f.body(route))
 	})
@@ -253,10 +265,10 @@ func TestSACreate(t *testing.T) {
 		typ    string
 		want   string
 	}{
-		{"typed name in use", http.StatusConflict, "name already in use in project", saProblemNameInUse, "service account acme/ci already exists"},
-		{"typed quota", http.StatusConflict, "service account limit reached", saProblemQuota, "owner of project acme reached its service account limit"},
+		{"typed name in use", http.StatusConflict, "name already in use in project", saProblemNameInUse, "service account et/acme/ci already exists"},
+		{"typed quota", http.StatusConflict, "service account limit reached", saProblemQuota, "owner of project et/acme reached its service account limit"},
 		{"untyped 409 keeps core's prose", http.StatusConflict, "name already in use in project", "", "name already in use in project"},
-		{"403 names the project", http.StatusForbidden, "permission denied", "", "you need manage access to project acme"},
+		{"403 names the project", http.StatusForbidden, "permission denied", "", "you need manage access to project et/acme"},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,13 +301,56 @@ func TestSAListGetDelete(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "get", "acme/ci")
 		require.NoError(t, err)
-		require.Contains(t, out, saTestProjectID)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
+		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
+	})
+
+	t.Run("get by gh/<owner>/name", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", "gh/acme/ci")
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +gh/acme$`, out)
+		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
+		require.NotContains(t, out, mirrorProjectNamePrefix, "a mirror project's name is internal")
+	})
+
+	// By svc_ ID the project comes from one GetProject; when that read fails
+	// the command still succeeds, dashing PROJECT and saying why on stderr.
+	t.Run("get by ID shows the project reference", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", saTestID)
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
+	})
+	t.Run("get by ID when the project cannot be read", func(t *testing.T) {
+		f, srv := newSAFakeCore(t)
+		f.fail("GET /api/v1/projects/"+saTestProjectID, http.StatusForbidden, "permission denied", "")
+		stdout, stderr, err := runCoreCmd(t, newServiceAccountCmd, srv.URL, "get", saTestID)
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +-$`, stdout)
+		require.NotContains(t, stdout, saTestProjectID)
+		require.Contains(t, stderr, "Warning: could not read the project of service account")
+	})
+
+	t.Run("get by projectULID/name shows the reference, not the ID", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", saTestProjectID+"/ci")
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
+		require.NotContains(t, out, saTestProjectID)
+	})
+
+	t.Run("get by et/project/name", func(t *testing.T) {
+		_, srv := newSAFakeCore(t)
+		out, err := runSA(t, srv.URL, "get", "et/acme/ci")
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^PROJECT +et/acme$`, out)
 	})
 
 	t.Run("get misses an unknown name", func(t *testing.T) {
 		_, srv := newSAFakeCore(t)
 		_, err := runSA(t, srv.URL, "get", "acme/deploy")
-		require.EqualError(t, err, `no service account "deploy" in project acme`)
+		require.EqualError(t, err, `no service account "deploy" in project et/acme`)
 	})
 
 	t.Run("delete with --force", func(t *testing.T) {
@@ -374,7 +429,7 @@ func TestResolveSARef_Grammar(t *testing.T) {
 		t.Run(ref, func(t *testing.T) {
 			t.Parallel()
 			_, err := resolveSARef(t.Context(), nil, ref)
-			require.ErrorContains(t, err, "use svc_<id> or <project>/<name>")
+			require.ErrorContains(t, err, "use svc_<id>, et/<project>/<name>, or gh/<owner>/<name>")
 		})
 	}
 
@@ -385,4 +440,19 @@ func TestResolveSARef_Grammar(t *testing.T) {
 		require.Equal(t, "acme", project)
 		require.Equal(t, "ci/nightly", name)
 	})
+}
+
+// A cancelled command fails rather than printing the table with the project
+// dashed: the lookup fallback is for lookup failures only.
+func TestSAProjectRef_CancelledFails(t *testing.T) {
+	t.Parallel()
+	_, srv := newSAFakeCore(t)
+	c, err := coreapi.NewWithBearer(srv.URL, "tok")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var errW bytes.Buffer
+	_, err = saProjectRef(ctx, c, &errW, saRef{ID: saTestID}, saTestProjectID)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, errW.String())
 }

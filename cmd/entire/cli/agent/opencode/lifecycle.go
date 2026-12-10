@@ -17,6 +17,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -63,6 +64,7 @@ const (
 	HookNameCompaction    = "compaction"
 	HookNameSubagentStart = "subagent-start"
 	HookNameSubagentStop  = "subagent-stop"
+	HookNameSessionIntent = "session-intent"
 )
 
 // HookNames returns the hook verbs this agent supports.
@@ -75,6 +77,7 @@ func (a *OpenCodeAgent) HookNames() []string {
 		HookNameCompaction,
 		HookNameSubagentStart,
 		HookNameSubagentStop,
+		HookNameSessionIntent,
 	}
 }
 
@@ -127,6 +130,15 @@ func (a *OpenCodeAgent) ParseHookEvent(ctx context.Context, hookName string, std
 			Model:      raw.Model,
 			Timestamp:  time.Now(),
 		}, nil
+
+	case HookNameSessionIntent:
+		// The plugin sends only a top-level session's bash calls that mention
+		// the marker; the command is parsed here, as everywhere else.
+		raw, err := agent.ReadAndParseHookInput[sessionIntentRaw](stdin)
+		if err != nil {
+			return nil, err
+		}
+		return agent.SessionIntentToolUse(raw.SessionID, raw.Command), nil
 
 	case HookNameCompaction:
 		raw, err := agent.ReadAndParseHookInput[sessionInfoRaw](stdin)
@@ -280,12 +292,44 @@ func (a *OpenCodeAgent) PrepareTranscript(ctx context.Context, sessionRef string
 		return fmt.Errorf("empty session ID in transcript path: %s", sessionRef)
 	}
 
-	// Always call fetchAndCacheExport to get fresh transcript data.
+	// Always refresh the export to get fresh transcript data.
 	// This is critical for resumed sessions where the cached file may contain stale data
 	// from a previous turn. Unlike turn-end (which always runs export), mid-turn commits
 	// need to refresh the transcript to capture agent activity since the last export.
-	_, err := a.fetchAndCacheExport(ctx, sessionID)
+	//
+	// The export goes to the checkout the session records (sessionRef), not to
+	// the one the commit runs in: a commit from a linked worktree would otherwise
+	// refresh a copy condensation never reads.
+	_, err := a.fetchAndCacheExportIn(ctx, sessionRefRepoRoot(ctx, sessionRef, sessionID), sessionID)
 	return err
+}
+
+// sessionRefRepoRoot returns the worktree root whose .entire/tmp holds
+// sessionRef. The root is read off the path only as a candidate: it is used
+// when sessionRef is exactly <root>/.entire/tmp/<sessionID>.json and git's own
+// metadata shows <root> is a worktree of the current repository (same common
+// dir). Otherwise it returns the current worktree root, as before.
+func sessionRefRepoRoot(ctx context.Context, sessionRef, sessionID string) string {
+	current, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return "." // today's fallback: export beside the current directory
+	}
+	if !filepath.IsAbs(sessionRef) {
+		return current
+	}
+	tmpDir := filepath.Dir(filepath.Clean(sessionRef))
+	candidate := filepath.Dir(filepath.Dir(tmpDir))
+	if filepath.Join(candidate, paths.EntireTmpDir, sessionID+".json") != filepath.Clean(sessionRef) || candidate == current {
+		return current
+	}
+	want, err := gitrepo.ResolveWorktreeMetadata(current)
+	if err != nil {
+		return current // cannot prove the same repository; keep today's root
+	}
+	if same, err := gitrepo.SameRepositoryAs(want, candidate); err != nil || !same {
+		return current // not a worktree of this repository
+	}
+	return candidate
 }
 
 // FetchTranscript materializes the session's transcript via `opencode export`
@@ -341,14 +385,19 @@ func mockExportName(sessionID string) (string, bool) {
 // pre-write the transcript file to .entire/tmp/<sessionID>.json before
 // triggering the hook. See integration_test/hooks.go:SimulateOpenCodeTurnEnd.
 func (a *OpenCodeAgent) fetchAndCacheExport(ctx context.Context, sessionID string) (string, error) {
-	if err := validation.ValidateSessionID(sessionID); err != nil {
-		return "", fmt.Errorf("invalid session ID for export: %w", err)
-	}
-
 	// Get worktree root for the temp directory
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		repoRoot = "."
+	}
+	return a.fetchAndCacheExportIn(ctx, repoRoot, sessionID)
+}
+
+// fetchAndCacheExportIn is fetchAndCacheExport writing under an explicit
+// worktree root.
+func (a *OpenCodeAgent) fetchAndCacheExportIn(ctx context.Context, repoRoot, sessionID string) (string, error) {
+	if err := validation.ValidateSessionID(sessionID); err != nil {
+		return "", fmt.Errorf("invalid session ID for export: %w", err)
 	}
 
 	// Every read, write, and rename below goes through the shared .entire root.

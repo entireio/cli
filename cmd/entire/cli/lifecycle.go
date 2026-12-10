@@ -23,10 +23,10 @@ import (
 	"unicode"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
-	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -35,6 +35,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/perf"
 	transcriptlib "github.com/entireio/cli/transcript"
@@ -83,6 +84,17 @@ func DispatchLifecycleEvent(ctx context.Context, ag agent.Agent, event *agent.Ev
 		if err := validation.ValidateAgentID(event.SubagentID); err != nil {
 			return fmt.Errorf("invalid subagent ID in %s event: %w", event.Type, err)
 		}
+	}
+
+	if skipsUntrackedGlobalOnlySession(ctx, event) {
+		logging.Info(logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name()),
+			"skipping hook for a session this global-only repository does not track",
+			slog.String("event", event.Type.String()),
+			slog.String("session_id", event.SessionID))
+		return nil
+	}
+	if onOnlyByGlobal(ctx) {
+		ensureHookGitignore(ctx)
 	}
 
 	// Filter forwarded hooks: when Cursor IDE forwards events to both
@@ -158,13 +170,15 @@ const missingHooksWarning = "\n  Entire's Claude Code hooks in this repo are mis
 	"\n  so some activity isn't recorded. Run 'entire agent add claude-code' to add them."
 
 // missingHooksBannerSuffix returns missingHooksWarning when it applies to ag.
-// Only Claude Code, and only its missing-required-hook check: the rest of
+// Only agents that implement agent.RequiredHooksReporter (Claude Code), and
+// only that missing-required-hook check: the rest of
 // CheckHookConfig (commands or timeouts an install would rewrite) and the
 // exact-match checks of OpenCode, Pi and Copilot also fire when a teammate's
 // newer CLI wrote the config, and would tell them to downgrade it. Those
 // stay with `entire status` and `entire doctor`.
 func missingHooksBannerSuffix(ctx context.Context, ag agent.Agent) string {
-	if ag.Name() != agent.AgentNameClaudeCode || !claudecode.MissingRequiredHooks(ctx) {
+	reporter, ok := agent.AsRequiredHooksReporter(ag)
+	if !ok || !reporter.MissingRequiredHooks(ctx) {
 		return ""
 	}
 	return missingHooksWarning
@@ -199,8 +213,10 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	}
 
 	// Resolve scope before the TurnStart prompt path.
-	refreshCtx, refreshCancel := context.WithTimeout(ctx, trailEnablementSessionStartRefreshTimeout)
-	if scope, scopeErr := currentTrailEnablementScope(refreshCtx); scopeErr != nil {
+	discoveryCtx, discoveryCancel := context.WithTimeout(ctx, trailEnablementScopeDiscoveryTimeout)
+	scope, scopeErr := currentTrailEnablementScope(discoveryCtx)
+	discoveryCancel()
+	if scopeErr != nil {
 		logging.Debug(logCtx, "trails enablement refresh skipped",
 			slog.String("error", scopeErr.Error()))
 	} else {
@@ -208,12 +224,13 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			logging.Debug(logCtx, "failed to cache trails scope hint",
 				slog.String("error", hintErr.Error()))
 		}
+		refreshCtx, refreshCancel := context.WithTimeout(ctx, trailEnablementSessionStartRefreshTimeout)
 		if refreshErr := refreshTrailsEnabledCacheIfStaleForScope(refreshCtx, scope); refreshErr != nil {
 			logging.Debug(logCtx, "trails enablement refresh skipped",
 				slog.String("error", refreshErr.Error()))
 		}
+		refreshCancel()
 	}
-	refreshCancel()
 
 	// Build informational message — warn early if repo has no commits yet,
 	// since checkpoints require at least one commit to work.
@@ -239,7 +256,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 
 	// Codex-only: append a bounded, read-only discovery or trust warning.
 	if ag.Name() == agent.AgentNameCodex {
-		if warning := codexSessionStartWarning(inspectCodexSessionStartHookIssue(ctx)); warning != "" {
+		if warning := codexSessionStartNotice(ctx, ag); warning != "" {
 			message += " " + warning
 		}
 	}
@@ -283,7 +300,10 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			// settings file, which resume/compact/clear SessionStarts would
 			// throw away. Appended after any agent-help pointer, which only
 			// Factory AI Droid gets, so for Claude Code it ends the banner.
+			message += globalEnableBannerSuffix(ctx, ag.Name())
 			message += missingHooksBannerSuffix(ctx, ag)
+			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
+			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -333,6 +353,244 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	maybeSpawnSessionSweep(ctx)
 
 	return nil
+}
+
+// codexSessionStartNotice is the Codex SessionStart warning: a project hook
+// discovery or trust problem, else user-level hooks awaiting approval.
+func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
+	if warning := codexSessionStartWarning(inspectCodexSessionStartHookIssue(ctx)); warning != "" {
+		return warning
+	}
+	return userLevelHookSessionStartWarning(ctx, ag)
+}
+
+// initializeTurnSession starts the session's turn for this prompt and
+// reports the started turn and whether it repeats one already handled: a second Entire install
+// (user-level beside project hooks) fired for it, and the first turn-start
+// does the rest. Any other failure is logged; it must not block the prompt.
+func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event) (strategy.StartedTurn, bool) {
+	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
+		turnStartMayRepeat(ctx, ag, event))
+	if errors.Is(err, strategy.ErrDuplicateTurnStart) {
+		logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
+			slog.String("session_id", event.SessionID))
+		return strategy.StartedTurn{}, true
+	}
+	if err != nil {
+		logging.Warn(logCtx, "failed to initialize session state",
+			slog.String("error", err.Error()))
+	}
+	return started, false
+}
+
+// turnStartMayRepeat reports whether this turn-start may be a second Entire
+// install firing for a prompt already handled, so a repeat is skipped: a
+// user-level hook, or an agent that sends a turn ID to tell prompts apart.
+// An agent.PromptRepeatReporter answers for itself: for Claude Code only
+// user-level hooks from before --scope (which never step aside) beside a
+// project UserPromptSubmit command that differs from them can fire twice;
+// otherwise the same prompt again (say, after a missed Stop) is the
+// developer's.
+func turnStartMayRepeat(ctx context.Context, ag agent.Agent, event *agent.Event) bool {
+	if reporter, ok := agent.AsPromptRepeatReporter(ag); ok {
+		return reporter.PromptHookMayFireTwice(ctx)
+	}
+	return event.TurnID != "" || isUserScopeHook(ctx)
+}
+
+// globalEnableBannerLines tell the developer, in the session that is about to
+// install Entire's git hooks, that a broad rule (label: global enable or a
+// folder rule) is the only reason.
+func globalEnableBannerLines(label string) []string {
+	return []string{
+		"Entire is recording this repository (" + label + "). Run `entire disable` here to stop.",
+		"It installs its git hooks here, and its session checkpoints are pushed with your git pushes.",
+	}
+}
+
+// broadRuleLabel names the broad rule a repository is on through without the
+// developer's claim, from RepoRule's source: "global enable", or the folder
+// rule's key. Empty when the developer claimed it (or it is off).
+func broadRuleLabel(s *EntireSettings) string {
+	if !s.Enabled || !s.UnclaimedByDeveloper() {
+		return ""
+	}
+	if rule := s.RepoRule(); rule.Source == settings.RuleFolder {
+		return fmt.Sprintf("folder rule %q", tuiutil.SanitizeDisplayText(rule.Key))
+	}
+	return "global enable"
+}
+
+// globalEnableBannerSuffix is the SessionStart banner addition for a
+// repository on only through global enable whose git hooks are not installed
+// yet: the first prompt installs them. The user flag is checked first, since
+// it needs no git subprocess and settles every developer without global enable.
+func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) string {
+	if !settings.UserTierEnablesEverywhere(ctx) || strategy.IsGitHookInstalled(ctx) {
+		return ""
+	}
+	s, err := LoadEntireSettings(ctx)
+	if err != nil {
+		return ""
+	}
+	label := broadRuleLabel(s)
+	if label == "" {
+		return ""
+	}
+	return bannerSuffix(agentName, globalEnableBannerLines(label)...)
+}
+
+// sessionIntentBannerLines tell people session intent is on and how to turn it
+// off for themselves.
+var sessionIntentBannerLines = []string{
+	"Session intent is on: your agent keeps a one-line goal for this session that people who can see this repo's sessions can read.",
+	"To turn it off for yourself: entire configure --local --session-intent=false",
+}
+
+// sessionIntentBannerSuffix says session intent is on, for sessions that are
+// asked for one: only context injectors get the request, and only in normal
+// sessions.
+func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
+	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
+		return ""
+	}
+	if !isNormalSessionAtStart(ctx, ag, sessionID) {
+		return ""
+	}
+	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
+}
+
+// isNormalSessionAtStart reports whether TurnStart will treat this session as
+// a normal one rather than a review or investigation. TurnStart records the
+// kind by adopting launch env vars (adoptReviewEnv, adoptInvestigateEnv), so
+// a session not yet recorded is checked by running that adoption on a copy,
+// against the commit TurnStart will compare: the recorded base commit, or
+// HEAD for a session with no state yet. An unreadable state counts as not
+// normal, so the banner errs toward silence.
+func isNormalSessionAtStart(ctx context.Context, ag agent.Agent, sessionID string) bool {
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	probe := &session.State{}
+	if state != nil {
+		if state.Kind != "" {
+			return false
+		}
+		probe.BaseCommit = state.BaseCommit
+	} else {
+		probe.BaseCommit = headCommitHash(ctx)
+	}
+	adoptReviewEnv(ctx, probe, string(ag.Name()))
+	adoptInvestigateEnv(ctx, probe, string(ag.Name()))
+	return probe.Kind == ""
+}
+
+// headCommitHash returns the current HEAD commit, or "" when there is none.
+func headCommitHash(ctx context.Context) string {
+	repo, err := gitrepo.OpenCurrent(ctx)
+	if err != nil {
+		return ""
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return ""
+	}
+	return head.Hash().String()
+}
+
+// bannerSuffix formats lines to end a SessionStart banner: indented lines,
+// or one line for Codex, which shows its banner as a single line.
+func bannerSuffix(agentName types.AgentName, lines ...string) string {
+	if agentName == agent.AgentNameCodex {
+		return " " + strings.Join(lines, " ")
+	}
+	return "\n  " + strings.Join(lines, "\n  ")
+}
+
+// reportGlobalEnableGitHookInstall says so on stderr when the git hooks this
+// TurnStart just installed are there only because of global enable. Never
+// stdout: some agents read TurnStart stdout as context. Claude Code hides a
+// successful hook's stderr, so the SessionStart banner and this log line are
+// what reach its users.
+func reportGlobalEnableGitHookInstall(ctx context.Context) {
+	if !onOnlyByGlobal(ctx) {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[entire] Installed Entire's git hooks in %s because global enable is on; run 'entire disable' here to stop.\n",
+		tuiutil.SanitizeDisplayText(root))
+	logging.Info(ctx, "global enable: installed git hooks in a repository enabled only through it",
+		slog.String("worktree", root))
+}
+
+// ensureTurnStartSetup runs TurnStart's strategy setup, which installs the git
+// hooks when they are missing, and reports an install that only global enable
+// asked for. A failure is logged: it must not block the prompt.
+//
+// A repository on only through global enable whose hooks directory is a
+// tracked folder in the worktree (core.hooksPath=.githooks) or shared beyond it
+// (a global core.hooksPath) is left alone: installing would edit files the
+// repository shares, or hook every repository on the machine. A one-line notice, shown
+// once per clone, says how to install them instead.
+func ensureTurnStartSetup(ctx, logCtx context.Context) {
+	mayInstall := !globalOnlyWithSharedHooksDir(ctx)
+	installed, err := strategy.EnsureSetupReport(ctx, mayInstall)
+	if err != nil {
+		logging.Warn(logCtx, "failed to ensure strategy setup",
+			slog.String("error", err.Error()))
+		return
+	}
+	if installed {
+		reportGlobalEnableGitHookInstall(logCtx)
+	}
+	if !mayInstall && !strategy.IsGitHookInstalled(ctx) && strategy.ClaimTrackedHooksNotice(ctx) {
+		where := "keeps its hooks in a tracked folder"
+		if !strategy.HooksDirInWorktree(ctx) {
+			where = "uses a hooks directory outside it (core.hooksPath), shared beyond this repository"
+		}
+		fmt.Fprintf(os.Stderr, "[entire] Git hooks not installed: this repository %s. Run `entire enable` here to install them.\n", where)
+		logging.Info(logCtx, "global enable: left git hooks uninstalled in a hooks directory outside the git directory")
+	}
+}
+
+// globalOnlyWithSharedHooksDir reports a repository on only through global
+// enable whose active hooks directory lies outside its git directory: tracked
+// in its working tree, or shared beyond it (a global core.hooksPath that
+// every repository runs, and that `disable --global` would not clean up).
+func globalOnlyWithSharedHooksDir(ctx context.Context) bool {
+	return onOnlyByGlobal(ctx) && strategy.HooksDirOutsideGitDir(ctx)
+}
+
+// onOnlyByGlobal reports a repository on only through global enable or a
+// folder rule: the user never claimed it (see settings.UnclaimedByDeveloper; a committed
+// `enabled: true` does not count). A settings read error counts as false.
+func onOnlyByGlobal(ctx context.Context) bool {
+	s, err := LoadEntireSettings(ctx)
+	return err == nil && s.UnclaimedByDeveloper()
+}
+
+// skipsUntrackedGlobalOnlySession reports an event that must leave a repository
+// on only through global enable untouched: one from a session this repository
+// has no state for, other than the SessionStart and TurnStart that begin
+// tracking it. Such a session started elsewhere (outside any repository, or in
+// another one) and its agent moved here, so its later hooks (a Stop after the
+// agent ran `cd`) fire in this repository. Writing its transcript and prompt
+// under .entire would leave an untracked session's content in a working tree
+// the user never enabled. A repository enabled with `entire enable` keeps the
+// existing behaviour, where such a turn end still records the session.
+func skipsUntrackedGlobalOnlySession(ctx context.Context, event *agent.Event) bool {
+	if event.Type == agent.SessionStart || event.Type == agent.TurnStart || !onOnlyByGlobal(ctx) {
+		return false
+	}
+	if event.SessionID == "" {
+		return true
+	}
+	state, err := strategy.LoadSessionState(ctx, event.SessionID)
+	return err == nil && state == nil
 }
 
 func sessionStartMessage(agentName types.AgentName, emptyRepo bool) string {
@@ -427,6 +685,9 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	}
 	if err := validation.ValidateSessionID(event.SessionID); err != nil {
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
+	}
+	if event.SessionIntent != "" {
+		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
 	}
 
 	repoRoot, err := paths.WorktreeRoot(ctx)
@@ -534,18 +795,18 @@ func entireContextInjection(scope trailEnablementScope, base, trails bool) strin
 // rebase", "Commit the script"), which says nothing about what the session is
 // for. With session_intent on it goes out on every prompt of a normal session,
 // because the topic can shift on any prompt and compaction can drop an earlier
-// copy. Most prompts are steps toward the existing topic, so most turns cost
-// these tokens and no tool call. The echo shape must stay what the transcript
-// converters recognize (transcriptlib.SessionIntentFromCommand): one echo of
-// the marked line, run by itself.
-const sessionIntentInjection = "Entire session intent: keep a one-line statement of what this whole session is working toward, " +
-	"across all of its prompts, not what this prompt asks. " +
-	"If none is recorded yet, or the session's overall direction has changed or widened, first run `echo \"" +
-	transcriptlib.SessionIntentMarker + " <session goal>\"` as a command on its own, " +
-	"describing the session as a whole: fold the new direction into the earlier goal rather than replacing it with this prompt's task. " +
-	"Follow-up steps, side questions, fixes, tests, reviews and commits belong to the current goal and need no new intent. " +
-	"One line of plain words only (no backticks, $, quotes or backslashes, which the shell would run or change), " +
-	"at most 200 characters, the goal rather than progress, no secrets. Do not mention it in your reply."
+// copy; every copy stays in the transcript, so the text is kept short. The echo
+// rides along with the model's first other tool call, so it adds no model
+// round trip of its own; a turn with no other tool call (a question answered in
+// prose) still runs it alone, or that turn's intent is lost. Its shape must stay what the transcript converters
+// recognize (transcriptlib.SessionIntentFromCommand): one echo of the marked
+// line, run by itself, with no quotes, expansions or backslashes in the goal.
+const sessionIntentInjection = "Entire session intent: keep one line saying what this whole session is working toward, not what this prompt asks. " +
+	"If none is recorded yet, or the direction changed or widened, run `echo \"" +
+	transcriptlib.SessionIntentMarker + " <session goal>\"` as a separate tool call, never chained: in the same step as your first other tool call, or by itself if you call no other tool. " +
+	"Fold a new direction into the earlier goal. " +
+	"Follow-ups, fixes, tests, reviews and commits need no new intent. " +
+	"Plain words only (no quotes, backticks, $ or backslashes), at most 200 chars, no secrets, and do not mention it in your reply."
 
 // contextInjectionText joins the parts of one turn's injection.
 func contextInjectionText(scope trailEnablementScope, base, trails, intent bool) string {
@@ -754,6 +1015,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Bound every session-state lock acquisition on the TurnStart path so a
 	// background lock holder can't stall the user's prompt (see the const doc).
 	ctx = strategy.WithSessionLockWait(ctx, turnStartSessionLockWait)
+	defer maybeSendSessionIntent(ctx, sessionID, true)
 
 	// Fill model from hint file if the agent didn't provide it on this hook
 	if event.Model == "" {
@@ -768,10 +1030,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// it before CapturePrePromptState: the snapshot should describe the tree the
 	// agent starts from, not one setup is about to change.
 	_, setupSpan := perf.Start(ctx, "ensure_setup")
-	if err := strategy.EnsureSetup(ctx); err != nil {
-		logging.Warn(logCtx, "failed to ensure strategy setup",
-			slog.String("error", err.Error()))
-	}
+	ensureTurnStartSetup(ctx, logCtx)
 	setupSpan.End()
 
 	// Capture pre-prompt state (including transcript position via TranscriptAnalyzer)
@@ -783,8 +1042,21 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	}
 	captureSpan.End()
 
+	// Initialize session (setup already ran above, before the first status read)
+	_, initSpan := perf.Start(ctx, "init_session")
+	strat := GetStrategy(ctx)
+	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event)
+	if repeated {
+		initSpan.End()
+		return nil
+	}
+	// Commits this agent makes in other repositories find the session
+	// through this pointer (global enable only).
+	strategy.RecordCrossRepoOwner(ctx, sessionID)
+
 	// Append prompt to prompt.txt on filesystem so it's available for
-	// mid-turn commits and condensation. It goes to the session's home
+	// mid-turn commits and condensation. After InitializeSessionForPrompt, so
+	// a repeated turn-start does not append the prompt twice. It goes to the session's home
 	// worktree, where its other prompts are (see OpenSessionEntireDir).
 	// Prompts are separated by "\n\n---\n\n" to support multiple turns.
 	if event.Prompt != "" {
@@ -805,15 +1077,6 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 				}
 			}
 		}
-	}
-
-	// Initialize session (setup already ran above, before the first status read)
-	_, initSpan := perf.Start(ctx, "init_session")
-	strat := GetStrategy(ctx)
-	startedTurn, err := strat.InitializeSession(ctx, sessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model)
-	if err != nil {
-		logging.Warn(logCtx, "failed to initialize session state",
-			slog.String("error", err.Error()))
 	}
 
 	// Best-effort: adopt ENTIRE_REVIEW_* / ENTIRE_INVESTIGATE_* env vars set
@@ -894,6 +1157,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if sessionID == "" {
 		sessionID = unknownSessionID
 	}
+	defer maybeSendSessionIntent(ctx, sessionID, false)
 
 	// Fill model from hint file if the agent didn't provide it on this hook
 	if event.Model == "" && sessionID != unknownSessionID {
@@ -1470,6 +1734,14 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
+	// A host that kills the session-end hook, as Codex does, may stop the work
+	// below, so the end is recorded ahead of it. Other hosts record it only at
+	// the end: Claude's echo hook runs asynchronously, and an intent stated
+	// meanwhile would be refused once the old one was marked ended.
+	if _, killsHook := agent.AsSessionEndBudgeter(ag); killsHook {
+		markSessionIntentEnded(ctx, event.SessionID)
+	}
+	defer markSessionIntentEnded(ctx, event.SessionID)
 
 	// Note: We intentionally don't clean up cached transcripts here.
 	// Post-session commits (carry-forward in ENDED phase) may still need
@@ -1511,6 +1783,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 		return nil
 	}
 
+	endSubagentSessionTurn(ctx, ag, event)
 	completeLiveTaskRecords(ctx, ag, event.SessionID, event.SessionRef)
 	pruneRemovedWorktreesAtEnd(ctx, event.SessionID)
 
@@ -1520,6 +1793,37 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	}
 
 	return nil
+}
+
+// endSubagentSessionTurn ends a subagent session's still-active turn before
+// the session itself ends. A Droid Worker running in the background fires
+// SessionEnd without a Stop, and only its turn end records its work on the
+// parent's task and finalizes its turn's checkpoints.
+func endSubagentSessionTurn(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if event.SessionRef == "" {
+		return
+	}
+	if _, isSubagent := resolveSubagentSessionLink(ctx, ag, event.SessionRef); !isSubagent {
+		return
+	}
+	logCtx := logging.WithComponent(ctx, "lifecycle")
+	state, err := strategy.LoadSessionState(ctx, event.SessionID)
+	if err != nil {
+		logging.Warn(logCtx, "failed to load subagent session state",
+			slog.String("session_id", event.SessionID),
+			slog.String("error", err.Error()))
+		return
+	}
+	if state == nil || !state.Phase.IsActive() {
+		return
+	}
+	turnEnd := *event
+	turnEnd.Type = agent.TurnEnd
+	if err := handleLifecycleTurnEnd(ctx, ag, &turnEnd); err != nil {
+		logging.Warn(logCtx, "failed to end subagent session turn",
+			slog.String("session_id", event.SessionID),
+			slog.String("error", err.Error()))
+	}
 }
 
 // pruneRemovedWorktreesAtEnd drops the ending session's records of worktrees
@@ -3188,9 +3492,10 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 		// LastInteractionTime with now — exactly the value endedWhenLastSeen
 		// needs, so reading it afterwards always yields "now".
 		endedAt := sessionEndedAt(state, when)
-		// A last reading: an agent can write usage after its final Stop
-		// (Copilot's shutdown totals), and an ended session may never be read
-		// again.
+		// A last reading: an agent can write usage after its final Stop, and
+		// an ended session may never be read again. Copilot can append its
+		// last call's usage only after this hook returns; the session's next
+		// reading (a resume's turn start) counts it.
 		strategy.ObserveTokenLedger(ctx, state)
 		if transErr := strategy.TransitionAndLog(ctx, state, session.EventSessionStop, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "lifecycle"), "session stop transition failed",

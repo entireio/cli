@@ -179,7 +179,7 @@ func breakMarkerChecks(t *testing.T, root string) {
 	t.Helper()
 	notADir := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
-	for _, r := range []string{root, resolveExisting(root)} {
+	for _, r := range []string{root, paths.ResolveExisting(root)} {
 		worktreeCommonDirs.Store(r, notADir)
 		t.Cleanup(func() { worktreeCommonDirs.Delete(r) })
 	}

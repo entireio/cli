@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/coreapi"
 )
 
 func TestRedactGitStderr_RedactsCredentialedURLs(t *testing.T) {
@@ -328,7 +331,7 @@ func TestResolveRemoteRepoRef(t *testing.T) {
 			name: "falls back to origin when the target remote names no Entire forge",
 			remotes: map[string]string{
 				"origin": "git@github.com:octocat/hello-world.git",
-				"weird":  "git@gitlab.com:acme/app.git",
+				"weird":  "https://gitlab.com/acme/app.git",
 			},
 			remote:    "weird",
 			wantOwner: "octocat", wantRepo: "hello-world",
@@ -359,7 +362,7 @@ func TestResolveRemoteRepoRef(t *testing.T) {
 		},
 		{
 			name:    "an origin on neither forge errors naming the reason",
-			remotes: map[string]string{"origin": "git@gitlab.com:acme/app.git"},
+			remotes: map[string]string{"origin": "https://gitlab.com/acme/app.git"},
 			wantErr: "not an Entire or GitHub repo",
 		},
 	}
@@ -664,4 +667,140 @@ func TestGitStderrKeepsAQuotedURLsSentence(t *testing.T) {
 	require.NotContains(t, got, "tok")
 	require.Contains(t, got, "fatal: could not set 'remote.origin.url' to ")
 	require.Contains(t, got, "https://third/z")
+}
+
+// movedGitHubRef is testGitHubRef as `remote add` holds it.
+var movedGitHubRef = mirrorRepoRef{forge: mirrorCloneForge, owner: "owner", repo: "repo"}
+
+// stubCoreClients points the active context at active and every cluster's
+// core at cluster; a nil client fails the dial, so a test proves it is unused.
+//
+// Not parallel-safe: replaces package-global client seams.
+func stubCoreClients(t *testing.T, active, cluster *coreapi.Client) {
+	t.Helper()
+	dial := func(c *coreapi.Client) (*coreapi.Client, error) {
+		if c == nil {
+			return nil, errors.New("this core must not be dialled")
+		}
+		return c, nil
+	}
+	prevActive, prevCluster := activeCoreClient, clusterCoreClient
+	activeCoreClient = func(context.Context) (*coreapi.Client, error) { return dial(active) }
+	clusterCoreClient = func(context.Context, string) (*coreapi.Client, error) { return dial(cluster) }
+	t.Cleanup(func() { activeCoreClient, clusterCoreClient = prevActive, prevCluster })
+}
+
+func detachedCore(t *testing.T) *coreapi.Client {
+	t.Helper()
+	// The wording core sends today.
+	c, err := coreapi.NewWithBearer(servePlacementsNotFound(t, "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo"), "tok")
+	require.NoError(t, err)
+	return c
+}
+
+// The placement lookup hands a detached answer back as one, from the active
+// context and from the core fronting --cluster, which is marked as another core.
+//
+// Not parallel: swaps package-global client seams.
+func TestResolveRemoteMirrorURL_DetachedAddress(t *testing.T) {
+	t.Run("active context", func(t *testing.T) {
+		stubCoreClients(t, detachedCore(t), nil)
+		_, err := resolveRemoteMirrorURL(cloneTestCmdWithContext(t), movedGitHubRef, testGitHubRef, "")
+		var detached *detachedAddressError
+		require.ErrorAs(t, err, &detached)
+		require.False(t, detached.otherCore)
+		require.Equal(t, "et/acme/repo", detached.nativeRef)
+	})
+	t.Run("core fronting --cluster", func(t *testing.T) {
+		stubCoreClients(t, nil, detachedCore(t))
+		_, err := resolveRemoteMirrorURL(cloneTestCmdWithContext(t), movedGitHubRef, testGitHubRef, "aws-us-east-2.entire.io")
+		var detached *detachedAddressError
+		require.ErrorAs(t, err, &detached)
+		require.True(t, detached.otherCore)
+	})
+	t.Run("active context standing in for an unknown cluster", func(t *testing.T) {
+		stubCoreClients(t, detachedCore(t), nil)
+		unreachableCluster(t, true)
+		_, err := resolveRemoteMirrorURL(cloneTestCmdWithContext(t), movedGitHubRef, testGitHubRef, "wrongcluster")
+		var detached *detachedAddressError
+		require.ErrorAs(t, err, &detached)
+		require.False(t, detached.otherCore)
+		require.NotContains(t, err.Error(), "no such host", "the DNS failure stays a debug detail")
+	})
+}
+
+// A 404 that is not a detached answer still fails as core sent it.
+//
+// Not parallel: swaps package-global client seams.
+func TestResolveRemoteMirrorURL_PlainNotFoundStillFails(t *testing.T) {
+	c, err := coreapi.NewWithBearer(servePlacementsNotFound(t, "repo not found"), "tok")
+	require.NoError(t, err)
+	stubCoreClients(t, c, nil)
+
+	_, err = resolveRemoteMirrorURL(cloneTestCmdWithContext(t), movedGitHubRef, testGitHubRef, "")
+	require.EqualError(t, err, "repo not found")
+}
+
+// The printed command is the one that finishes the job: `remote add` in its
+// own form when the /et/ path resolves on the active context, with
+// --override only when the name is taken, and git's own command for the URL
+// another core named.
+func TestDetachedRemoteError(t *testing.T) {
+	t.Parallel()
+	const moved = "gh/owner/repo was detached: it is now et/acme/repo, an Entire repo that no longer mirrors GitHub.\nTo point origin at it:\n  "
+	detached := &detachedAddressError{
+		from:      "gh/owner/repo",
+		nativeRef: "/et/acme/repo",
+		remote:    "entire://aws-us-east-2.entire.io/et/acme/repo",
+		cloneArg:  "/et/acme/repo",
+	}
+	ipv6 := &detachedAddressError{
+		from:      "gh/owner/repo",
+		nativeRef: "/et/acme/repo",
+		remote:    "entire://[::1]:8080/et/acme/repo",
+		cloneArg:  "/et/acme/repo",
+	}
+	for _, tc := range []struct {
+		name     string
+		detached *detachedAddressError
+		exists   bool
+		want     string
+	}{
+		{name: "new remote", detached: detached, want: "entire repo remote add origin /et/acme/repo"},
+		{name: "taken name", detached: detached, exists: true, want: "entire repo remote add origin /et/acme/repo --override"},
+		{name: "another core, new remote", detached: detached.answeredByOtherCore(), want: "git remote add origin entire://aws-us-east-2.entire.io/et/acme/repo"},
+		{name: "another core, taken name", detached: detached.answeredByOtherCore(), exists: true, want: "git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo"},
+		{name: "another core on an IPv6 host", detached: ipv6.answeredByOtherCore(), exists: true, want: "git remote set-url origin 'entire://[::1]:8080/et/acme/repo'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := &detachedRemoteError{detached: tc.detached, remote: "origin", exists: tc.exists}
+			require.Equal(t, moved+tc.want, err.Error())
+		})
+	}
+}
+
+// End to end: the remote is left as it was, even with --override, and the
+// command to repoint it is what the user sees.
+//
+// Not parallel: changes the process CWD and package-global client seams.
+func TestRepoRemoteAdd_DetachedAddressLeavesTheRemote(t *testing.T) {
+	const oldURL = "entire://aws-eu-central-1.entire.io/gh/owner/repo"
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	_, err := gitRunner(t.Context(), dir, "remote", "add", "origin", oldURL)
+	require.NoError(t, err)
+	t.Chdir(dir)
+	stubCoreClients(t, detachedCore(t), nil)
+
+	cmd := newRepoRemoteAddCmd()
+	cmd.SetContext(t.Context())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"origin", "--override"})
+	err = cmd.Execute()
+
+	require.EqualError(t, err, "gh/owner/repo was detached: it is now et/acme/repo, an Entire repo that no longer mirrors GitHub.\nTo point origin at it:\n  entire repo remote add origin et/acme/repo --override")
+	require.Equal(t, oldURL, remoteURL(t, dir, "origin"))
 }

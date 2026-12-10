@@ -283,18 +283,18 @@ func repoViewRef(r *coreapi.Repo) string {
 // reportRepoCreation reports the successful POST even when waiting failed,
 // unlike runCoreMutation. A nonzero exit does not mean another POST is safe.
 //
-// ref is the repo's /et/<project>/<repo> ref, or empty when it is not known.
+// ref is the repo's et/<project>/<repo> ref, or empty when it is not known.
 // The repo is named and `repo view` addressed by it (else by the server's
 // path, see repoViewRef); with neither, the view lines are dropped, since that
 // verb takes no ULID. The ID is always given for support to act on.
 func reportRepoCreation(cmd *cobra.Command, result *coreapi.Repo, ref string, noWait bool, waitErr error) error {
 	// Quoted: the ref is server-derived and goes into commands the user pastes
 	// into a shell.
-	viewRef := cmp.Or(ref, repoViewRef(result))
+	viewRef := cmp.Or(ref, trimRefPrefix(repoViewRef(result)))
 	if viewRef != "" {
 		viewRef = shellArg(viewRef)
 	}
-	// The repo is named by its fully qualified path, /et/<project>/<repo>.
+	// The repo is named by its fully qualified reference, et/<project>/<repo>.
 	// Without one the ID is the only handle on the new repo, so the name
 	// carries it.
 	shown := fmt.Sprintf("%s (%s)", result.Name, result.ID)
@@ -310,7 +310,7 @@ func reportRepoCreation(cmd *cobra.Command, result *coreapi.Repo, ref string, no
 	}
 	var outputErr error
 	if jsonRequested(cmd) {
-		wire, err := repoCreateOutput(result)
+		wire, err := repoCreateOutput(result, ref)
 		if err != nil {
 			outputErr = err
 		} else {
