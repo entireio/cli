@@ -372,7 +372,7 @@ func TestStoredSessionRoot_UnreadableMarkerKeepsTheHome(t *testing.T) { //nolint
 	clearSessionMatchCaches()
 	home, ok := ResolveSessionHomeWorktree(t.Context(), state.SessionID)
 	require.True(t, ok, "the recovered marker did not confirm the home")
-	assert.Equal(t, linkedDir, home)
+	assert.True(t, paths.SameDir(linkedDir, home), "home %s, want %s", home, linkedDir)
 	loaded := mustLoad(t, s, state.SessionID)
 	assertStoredCopyIn(t, loaded, "linked-home", linkedDir)
 	clearStagedFilesIn(t.Context(), storedSessionRootOrNil(t.Context(), loaded), state.SessionID, linkedDir)
