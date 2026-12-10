@@ -54,7 +54,7 @@ func enterWorktreeView(ctx context.Context, state *SessionState, root string) (l
 	state.BaseCommit = entry.BaseCommit
 	state.FilesTouched, state.TouchedFileHashes = entry.FilesTouched, entry.TouchedFileHashes
 	state.InWorktreeView = true
-	state.ViewHomePath = home.Path
+	state.ViewHomePath, state.ViewHomeID = home.Path, homeID
 
 	return func() {
 		// The entry as it was, with what processing left in the view.
@@ -69,7 +69,7 @@ func enterWorktreeView(ctx context.Context, state *SessionState, root string) (l
 		state.WorktreePath, state.WorktreeID = home.Path, homeID
 		state.BaseCommit = home.BaseCommit
 		state.FilesTouched, state.TouchedFileHashes = home.FilesTouched, home.TouchedFileHashes
-		state.InWorktreeView, state.ViewHomePath = false, ""
+		state.InWorktreeView, state.ViewHomePath, state.ViewHomeID = false, "", ""
 		if len(left.FilesTouched) > 0 {
 			state.OtherWorktrees[key] = &left
 		}
