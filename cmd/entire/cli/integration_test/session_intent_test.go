@@ -646,6 +646,7 @@ func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
 		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
 		runSender(t, env, sessionID)
 		optOutOfSessionIntent(t, env)
+		ageSpawn(t, env, sessionID)
 
 		require.NoError(t, env.SimulateSessionEnd(sessionID))
 		endedAt := sessionIntentState(t, env, sessionID).EndedAt
