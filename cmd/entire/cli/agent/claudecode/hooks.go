@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -820,20 +822,28 @@ func (c *ClaudeCodeAgent) MissingRequiredHooks(ctx context.Context) bool {
 // PostToolUse hook that catches the session intent echo, so no intent is sent
 // however often the agent echoes one. Read-only; an unreadable file reports
 // false.
+//
+// The shared settings file must lack the hook, so `entire doctor` can add it,
+// and so must every project settings file Claude Code loads for this session:
+// launched from a subdirectory, the root's shared file is not loaded and
+// user-level hooks may catch the echo instead, and the local file can carry
+// the hook (see loadedSettingsCatchSessionIntent).
 func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context) bool {
 	settings, err := loadClaudeSettings(ctx)
-	return err == nil && hasEntireHook(settings.Hooks.Stop) && !hasSessionIntentHook(settings.Hooks.PostToolUse)
+	if err != nil || !hasEntireHook(settings.Hooks.Stop) || hasSessionIntentHook(settings.Hooks.PostToolUse) {
+		return false
+	}
+	return !loadedSettingsCatchSessionIntent(ctx)
 }
 
 // hasSessionIntentHook reports whether a hook catches the intent echo:
-// Entire's session-intent command under a matcher that covers Bash. An empty
-// or "*" matcher runs for every tool, so it covers Bash too. Another Entire
-// command under Bash does not count: only the session-intent verb parses the
-// echo. Every command shape Entire writes names the verb after the agent.
+// Entire's session-intent command under a matcher that covers Bash. Another
+// Entire command under Bash does not count: only the session-intent verb
+// parses the echo. Every command shape Entire writes names the verb after the
+// agent.
 func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 	for _, matcher := range matchers {
-		if matcher.Matcher != "" && matcher.Matcher != "*" &&
-			!slices.Contains(splitMatcherTools(matcher.Matcher), sessionIntentToolMatcher) {
+		if !matcherCoversTool(matcher.Matcher, sessionIntentToolMatcher) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {
@@ -893,6 +903,26 @@ func splitMatcherTools(matcher string) []string {
 		}
 	}
 	return tools
+}
+
+// matcherCoversTool reports whether a Claude Code tool matcher runs its hooks
+// for tool. An empty or "*" matcher runs for every tool, and a list of tool
+// names (letters, digits and underscores, separated by | or ,) matches its
+// names exactly. Anything else is a regular expression; it counts when it
+// matches anywhere in the name, so an unclear pattern leans toward covering
+// the tool rather than reporting a working hook missing.
+func matcherCoversTool(matcher, tool string) bool {
+	if matcher == "" || matcher == "*" {
+		return true
+	}
+	isList := strings.IndexFunc(matcher, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_|, ", r)
+	}) < 0
+	if isList {
+		return slices.Contains(splitMatcherTools(matcher), tool)
+	}
+	re, err := regexp.Compile(matcher)
+	return err == nil && re.MatchString(tool)
 }
 
 // hasEntireHookCoveringTools reports whether an Entire hook is installed under a

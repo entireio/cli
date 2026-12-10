@@ -1267,6 +1267,10 @@ const claudeHooksWithoutIntentHook = `{
 func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
 	t.Parallel()
 	env := NewRepoWithCommit(t)
+	// Claude Code runs hooks with its launch directory set; launched here,
+	// it loads this repo's .claude/settings.json.
+	launchDir := "CLAUDE_PROJECT_DIR=" + env.RepoDir
+	env.ExtraEnv = append(env.ExtraEnv, launchDir)
 	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
 	sess := env.NewSession()
 
@@ -1281,7 +1285,7 @@ func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
 
 	prompt := func(text string) string {
 		input := map[string]any{"session_id": sess.ID, "transcript_path": "", "prompt": text}
-		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input))
+		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input, launchDir))
 	}
 	require.NotContains(t, prompt("first"), transcriptlib.SessionIntentMarker)
 	require.NotContains(t, prompt("second"), transcriptlib.SessionIntentMarker)

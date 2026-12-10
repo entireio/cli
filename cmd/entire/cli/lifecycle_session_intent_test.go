@@ -210,7 +210,10 @@ func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Cont
 // claiming intent is shared, and prompts must stop asking for an echo nothing
 // catches. Once the hook is back, both return to normal.
 func TestSessionIntent_IntentHookMissing(t *testing.T) {
-	// Cannot use t.Parallel() because we use t.Chdir().
+	// Cannot use t.Parallel() because we use t.Chdir() and t.Setenv().
+	// Claude Code sets the launch directory for its hooks; clear it so a run
+	// inside a Claude session answers for this repository.
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	ctx := context.Background()
 	sessionID := "test-intent-hook-missing"
 	setupContextInjectionRepo(t, sessionID, true)

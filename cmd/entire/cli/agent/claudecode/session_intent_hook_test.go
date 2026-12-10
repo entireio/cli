@@ -132,11 +132,18 @@ func TestMissingSessionIntentHook(t *testing.T) {
 			}
 			return ms
 		}, want: true, wantRequired: true},
+		{name: "intent hook under an anchored pattern", install: true, edit: setBashMatcher("^Bash$")},
+		{name: "intent hook under a pattern for every tool", install: true, edit: setBashMatcher(".*")},
+		{name: "intent hook under a pattern that misses Bash", install: true, edit: setBashMatcher("Notebook.*"), want: true, wantRequired: true},
+		{name: "intent hook under a list without Bash", install: true, edit: setBashMatcher("Read|Edit"), want: true, wantRequired: true},
 		{name: "not installed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Cannot use t.Parallel(): t.Chdir.
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv. Claude Code
+			// sets the launch directory for its hooks; clear it so a run
+			// inside a Claude session answers for this directory.
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
 			tempDir := t.TempDir()
 			t.Chdir(tempDir)
 			a := &ClaudeCodeAgent{}
@@ -152,6 +159,62 @@ func TestMissingSessionIntentHook(t *testing.T) {
 			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx))
 			require.Equal(t, tt.wantRequired, a.MissingRequiredHooks(ctx))
 		})
+	}
+}
+
+// Claude Code loads .claude/settings.json from the session's launch directory
+// and .claude/settings.local.json from the repository root. With the root's
+// shared file lacking the intent hook, intent is still sent when the session
+// never loads that file, so user-level hooks run instead, or when the local
+// file carries the hook. The missing-required-hooks check still reports the
+// shared file, which is what teammates load and doctor repairs.
+func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
+	tests := []struct {
+		name      string
+		launchDir string // relative to the repo root
+		local     bool   // an intent hook in .claude/settings.local.json
+		want      bool
+	}{
+		{name: "launched from the root", launchDir: ".", want: true},
+		{name: "launched from a subdirectory", launchDir: "sub"},
+		{name: "intent hook in the local settings", launchDir: ".", local: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			removePostToolUseMatcher(t, tempDir, "Bash")
+			launchDir := filepath.Join(tempDir, tt.launchDir)
+			require.NoError(t, os.MkdirAll(launchDir, 0o750))
+			t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			if tt.local {
+				local := ClaudeSettings{}
+				local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
+				data, err := json.Marshal(local)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".claude", "settings.local.json"), data, 0o600))
+			}
+
+			ctx := context.Background()
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx))
+			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
+		})
+	}
+}
+
+// setBashMatcher returns an edit that moves the entries under Bash to matcher.
+func setBashMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		for i := range ms {
+			if ms[i].Matcher == "Bash" {
+				ms[i].Matcher = matcher
+			}
+		}
+		return ms
 	}
 }
 

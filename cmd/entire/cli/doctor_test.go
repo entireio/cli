@@ -1166,6 +1166,7 @@ func writeClaudeHooksMissingIntentHook(t *testing.T, dir string) string {
 // that --force applies every other fix too, since that can discard sessions.
 // It says intents are not sent, because the missing hook is the intent one.
 func TestCheckHookDrift_ClaudeCodeMissingHooksWithoutForce(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
@@ -1189,6 +1190,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksWithoutForce(t *testing.T) {
 // With --force doctor adds the missing hooks, keeps the user's own, and the
 // config then reads as current.
 func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
@@ -1217,6 +1219,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
 // in a config from before the Agent and Skill matchers. Doctor says so, so
 // the user reviewing the settings diff is not surprised by it.
 func TestCheckHookDrift_ClaudeCodeMissingHooksReportsOtherChanges(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	claudeDir := filepath.Join(dir, claudeDirName)
@@ -1257,6 +1260,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 			dir := setupGitRepoForPhaseTest(t)
 			t.Chdir(dir)
 			if tt.intentOff {

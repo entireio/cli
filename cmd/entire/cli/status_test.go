@@ -1528,6 +1528,7 @@ func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 			dir := setupTestRepo(t)
 			writeSettings(t, tc.settings)
 			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "Bash")
@@ -1551,6 +1552,7 @@ func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
 // Current hooks send intents, so status says plain "on" and the JSON has no
 // unsent agents.
 func TestRunStatus_SessionIntentCurrentHooks(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)
 	installCurrentClaudeHooks(t, dir)

@@ -196,24 +196,12 @@ const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
 // cwdIsLaunchDir stands the process working directory in for an unset
 // $CLAUDE_PROJECT_DIR; only reports outside a session pass it.
 func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[string]bool, bool) {
-	repoRoot, err := resolveInstallRepoRoot(ctx)
-	if err != nil {
+	files, ok := loadedProjectSettings(ctx, cwdIsLaunchDir)
+	if !ok {
 		return nil, false
 	}
-	userPath, userErr := userClaudeSettingsPath()
 	events := map[string]bool{}
-	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
-		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
-		if err != nil {
-			continue
-		}
-		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
-			continue
-		}
-		data, err := cfg.Read()
-		if err != nil {
-			continue
-		}
+	for _, data := range files {
 		var settings struct {
 			Hooks map[string]json.RawMessage `json:"hooks"`
 		}
@@ -228,6 +216,57 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 		}
 	}
 	return events, true
+}
+
+// loadedSettingsCatchSessionIntent reports whether a hook catches the session
+// intent echo in this session, judged by the project settings Claude Code
+// loads (see projectEntireHookEvents): one of them carries Entire's
+// session-intent hook, or none carries an Entire PostToolUse hook, so the
+// user-level hooks run for that event instead. An unresolved repository
+// answers true: not knowing must never stop the intent request.
+func loadedSettingsCatchSessionIntent(ctx context.Context) bool {
+	files, ok := loadedProjectSettings(ctx, true)
+	if !ok {
+		return true
+	}
+	projectPostToolUse := false
+	for _, data := range files {
+		var settings ClaudeSettings
+		if json.Unmarshal(data, &settings) != nil {
+			continue
+		}
+		if hasSessionIntentHook(settings.Hooks.PostToolUse) {
+			return true
+		}
+		projectPostToolUse = projectPostToolUse || hasEntireHook(settings.Hooks.PostToolUse)
+	}
+	return !projectPostToolUse
+}
+
+// loadedProjectSettings returns the contents of the project settings files
+// Claude Code loads for this session (see projectEntireHookEvents), skipping
+// one that is the user-level file or cannot be read. ok is false only when
+// the repository root cannot be resolved.
+func loadedProjectSettings(ctx context.Context, cwdIsLaunchDir bool) ([][]byte, bool) {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return nil, false
+	}
+	userPath, userErr := userClaudeSettingsPath()
+	var files [][]byte
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
+		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
+		if err != nil {
+			continue
+		}
+		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
+			continue
+		}
+		if data, err := cfg.Read(); err == nil {
+			files = append(files, data)
+		}
+	}
+	return files, true
 }
 
 // projectSettingsLocation is one project settings file, as a root and a path
