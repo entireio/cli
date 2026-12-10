@@ -2477,6 +2477,10 @@ func (s *EntireSettings) GetCheckpointRemote() *CheckpointRemoteConfig {
 	if !providerOK || !repoOK || provider == "" || repo == "" {
 		return nil
 	}
+	// Surrounding whitespace is a typo, not a different repository: trimmed,
+	// so it does not read as unconfigured and send checkpoints to the code
+	// remote instead.
+	repo = strings.TrimSpace(repo)
 	if !ValidCheckpointRepo(repo) {
 		return nil
 	}
