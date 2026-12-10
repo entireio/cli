@@ -303,9 +303,10 @@ nothing from there. Repository selectors the hook inherits (`GIT_DIR`,
 tree; when git, asked without them, says the directory is a bare repository
 (or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops
 them and `GIT_INDEX_FILE`, so git resolves the repository and work tree as for
-a hook fired there without them. Selectors git already resolves as that bare
-repository, such as `GIT_DIR` alone naming `.bare` under the explicit policy,
-are kept, and the hook records nothing. Object-store and namespace
+a hook fired there without them. The one exception is `GIT_DIR` alone naming
+`.bare` when the hook fires inside it under the explicit policy: git refuses
+`.bare` without the selector, so it is kept, and the hook records nothing.
+Object-store and namespace
 selectors (`GIT_NAMESPACE` and the like) are left as they are. Each agent
 with user-level hooks reads its own payload's session
 (`UserHookInstaller.HookSessionID`); other agents' hooks live in a worktree's

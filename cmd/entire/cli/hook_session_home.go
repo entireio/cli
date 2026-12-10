@@ -117,13 +117,15 @@ func followSessionHome(cmd *cobra.Command) error {
 // the top level of a non-bare repository, and the hook would write `.entire`
 // into it. They are dropped only when git, asked without them, says the
 // directory is a bare repository (paths.IsBareRepository, which reads the
-// explicit policy's refusal as a yes) and, asked with them, does not: selectors
-// that name a work tree for any other directory (a home-directory dotfiles
-// repository, a hook git itself runs) are honoured as before, and so are ones
-// that already describe the bare repository, such as GIT_DIR alone naming it,
-// which git accepts under the explicit policy. Once dropped, the hook is one
-// fired in the bare repository: it follows the session home or records
-// nothing. They are removed from this hook's process, rather than from
+// explicit policy's refusal as a yes), so selectors that name a work tree for
+// any other directory (a home-directory dotfiles repository, a hook git itself
+// runs) are honoured as before. One exception keeps them: under the explicit
+// policy git refuses the directory without them but takes GIT_DIR alone naming
+// it as bare, and dropping that would turn git's answer into the refusal.
+// Anywhere else a selector that already names the bare repository is dropped
+// too, since it would keep selecting it after the move into the session home.
+// Once dropped, the hook is one fired in the bare repository: it follows the
+// session home or records nothing. They are removed from this hook's process, rather than from
 // one subprocess, because every later git call in the hook would otherwise
 // inherit them; the agent and the next hook it runs keep them.
 func dropSelectorsInBareRepository(ctx context.Context) error {
@@ -132,7 +134,7 @@ func dropSelectorsInBareRepository(ctx context.Context) error {
 	if len(selectorFree) == len(inherited) || !paths.IsBareRepository(ctx, selectorFree) {
 		return nil
 	}
-	if paths.IsBareRepository(ctx, inherited) {
+	if paths.RefusesBareRepository(ctx, selectorFree) && paths.IsBareRepository(ctx, inherited) {
 		return nil
 	}
 	for _, kv := range inherited {

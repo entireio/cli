@@ -216,14 +216,28 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 // repository", read in C messages) is itself a yes. Any other failure to get
 // an answer is "no".
 func IsBareRepository(ctx context.Context, env []string) bool {
+	bare, refused := bareRepositoryAnswer(ctx, env)
+	return bare || refused
+}
+
+// RefusesBareRepository reports whether git, run with env, refuses the working
+// directory as a bare repository under safe.bareRepository=explicit.
+func RefusesBareRepository(ctx context.Context, env []string) bool {
+	_, refused := bareRepositoryAnswer(ctx, env)
+	return refused
+}
+
+// bareRepositoryAnswer runs `git rev-parse --is-bare-repository` with env:
+// bare is git's own yes, refused its explicit-policy refusal.
+func bareRepositoryAnswer(ctx context.Context, env []string) (bare, refused bool) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-bare-repository")
 	cmd.Env = envWithCMessages(env)
 	out, err := cmd.Output()
 	if err == nil {
-		return strings.TrimSpace(string(out)) == "true"
+		return strings.TrimSpace(string(out)) == "true", false
 	}
 	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && bytes.Contains(exitErr.Stderr, []byte("cannot use bare repository"))
+	return false, errors.As(err, &exitErr) && bytes.Contains(exitErr.Stderr, []byte("cannot use bare repository"))
 }
 
 // firstLine trims git's stderr to its opening line, which carries the fatal.

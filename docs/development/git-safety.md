@@ -179,8 +179,9 @@ One agent-hook exception drops inherited selectors from the whole process:
 when the hook's directory is a bare repository (`dropSelectorsInBareRepository`):
 git, asked without them, says so, or refuses it as one under
 `safe.bareRepository=explicit` ("cannot use bare repository", read in C
-messages). Selectors git already resolves as that bare repository, such as
-`GIT_DIR` alone naming it under the explicit policy, are kept.
+messages). The one exception: when git refuses the directory without them
+under the explicit policy but accepts it as bare with them (`GIT_DIR` alone
+naming it), they are kept.
 Selectors can otherwise make git report a bare-clone root as a work tree, and
 the hook would write `.entire` there. Selectors in any other directory are
 honored.

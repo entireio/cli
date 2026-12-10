@@ -850,13 +850,14 @@ func TestIsBareRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
-		dir    string
-		global string
-		want   bool
+		dir     string
+		global  string
+		want    bool
+		refused bool
 	}{
 		"bare-clone root":        {dir: root, want: true},
 		".bare":                  {dir: bare, want: true},
-		".bare, explicit policy": {dir: bare, global: explicit, want: true},
+		".bare, explicit policy": {dir: bare, global: explicit, want: true, refused: true},
 		"root, explicit policy":  {dir: root, global: explicit, want: true},
 		"non-bare repository":    {dir: plain},
 		"outside any repository": {dir: t.TempDir()},
@@ -868,6 +869,9 @@ func TestIsBareRepository(t *testing.T) {
 			t.Chdir(tc.dir)
 			if got := IsBareRepository(context.Background(), os.Environ()); got != tc.want {
 				t.Fatalf("IsBareRepository in %s = %v, want %v", tc.dir, got, tc.want)
+			}
+			if got := RefusesBareRepository(context.Background(), os.Environ()); got != tc.refused {
+				t.Fatalf("RefusesBareRepository in %s = %v, want %v", tc.dir, got, tc.refused)
 			}
 		})
 	}

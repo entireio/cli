@@ -405,6 +405,12 @@ func TestBareRoot_InheritedRepoSelectorsDoNotMakeTheRootAWorkTree(t *testing.T) 
 			bare := filepath.Join(root, ".bare")
 			return []string{"GIT_DIR=" + bare, "GIT_COMMON_DIR=" + bare}
 		}},
+		"git dir alone naming .bare": {"", func(root string) []string {
+			return []string{"GIT_DIR=" + filepath.Join(root, ".bare")}
+		}},
+		"git dir alone in .bare": {".bare", func(root string) []string {
+			return []string{"GIT_DIR=" + filepath.Join(root, ".bare")}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
