@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +30,9 @@ import (
 //
 //	.entire/settings.json → clone preferences → preferences → repos[<origin>] →
 //	repos[<sibling worktree path>] → repos[<this worktree path>] → .entire/settings.local.json
+//
+// disable_session_intent is the exception: a true in .entire/settings.json
+// wins over every later layer. See resolveSessionIntent.
 //
 // A failure in one of these blocks drops just that block, with the reason
 // recorded for the consumer to report — a review preference must never be able
@@ -73,6 +78,12 @@ type UserPreferences struct {
 	// only by LoadCheckpointsConfig, below both settings files: a repository
 	// whose settings pin a backend keeps it.
 	Checkpoints *CheckpointsConfig `json:"checkpoints,omitempty"`
+
+	// DisableSessionIntent is this developer's session intent opt-out, for
+	// every repository (`preferences`) or one (`repos`). Pointer-shaped so a
+	// repository's false can turn intent back on over a machine-wide true.
+	// See resolveSessionIntent.
+	DisableSessionIntent *bool `json:"disable_session_intent,omitempty"`
 }
 
 // userOverlay is everything the user tier contributes to one settings load.
@@ -86,6 +97,10 @@ type userOverlay struct {
 	preferences  *UserPreferences
 	repos        map[string]json.RawMessage
 	rejections   []string
+	// sessionIntentUnknown says why a block that may hold the session intent
+	// opt-out could not be read, so the opt-out has to be assumed; "" when
+	// nothing was lost.
+	sessionIntentUnknown string
 }
 
 // loadUserOverlay reads the user settings file. An unreadable or invalid file
@@ -99,6 +114,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 	if err != nil {
 		logging.Debug(ctx, "user settings unreadable; skipping user tier",
 			slog.String("error", err.Error()))
+		overlay.sessionIntentUnknown = "it could not be read"
 		return overlay
 	}
 	if enabled, err := decodeGlobalEnable(us); err != nil {
@@ -111,6 +127,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
 			overlay.reject(ctx, fmt.Sprintf("%s: %v", userPreferencesBlock, err))
+			overlay.noteRejectedOptOut(userPreferencesBlock, raw)
 		} else {
 			overlay.preferences = overlay.withoutPerRepoKeys(ctx, prefs)
 		}
@@ -119,6 +136,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 		var repos map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &repos); err != nil {
 			overlay.reject(ctx, fmt.Sprintf("%s: must be an object keyed by forge/owner/repo, host/owner/repo, or absolute path: %v", userReposBlock, err))
+			overlay.noteRejectedOptOut(userReposBlock, nil)
 		} else {
 			overlay.repos = repos
 		}
@@ -260,6 +278,9 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		logging.Debug(ctx, "repos: origin keys unavailable; matching by path only",
 			slog.String("error", err.Error()))
 		originKeys = nil
+		if !errors.Is(err, usersettings.ErrOriginNotNormalizable) {
+			o.noteUnmatchedOriginOptOuts()
+		}
 	}
 
 	var matched []repoMatch
@@ -282,6 +303,7 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
+			o.noteRejectedOptOut(fmt.Sprintf("%s[%q]", userReposBlock, name), raw)
 			continue
 		}
 		if prefs != nil && prefs.Checkpoints != nil {
@@ -308,6 +330,27 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		o.reject(ctx, reason)
 	}
 	return matched
+}
+
+// noteRejectedOptOut records a block Entire rejected that may carry the
+// session intent opt-out. A nil raw is a block that is not an object at all.
+func (o *userOverlay) noteRejectedOptOut(block string, raw json.RawMessage) {
+	if o.sessionIntentUnknown != "" || (raw != nil && !mayDisableSessionIntent(raw)) {
+		return
+	}
+	o.sessionIntentUnknown = "Entire rejects " + block + ", which may turn it off"
+}
+
+// noteUnmatchedOriginOptOuts handles an origin that could not be read: an
+// origin-keyed entry may name this repository and carry its session intent
+// opt-out, and skipping it would send intents the developer turned off.
+func (o *userOverlay) noteUnmatchedOriginOptOuts() {
+	for _, name := range slices.Sorted(maps.Keys(o.repos)) {
+		if raw := o.repos[name]; !IsPathKey(name) && mayDisableSessionIntent(raw) {
+			o.sessionIntentUnknown = fmt.Sprintf("this repository's origin could not be read to match %s[%q]", userReposBlock, name)
+			return
+		}
+	}
 }
 
 // compareRepoMatches orders matches by group, then depth (closest last).
@@ -831,6 +874,10 @@ const (
 	UserPreferenceTelemetry         = "telemetry"
 	UserPreferenceSummaryGeneration = "summary_generation"
 )
+
+// UserPreferenceDisableSessionIntent is the preferences key `entire configure
+// --global --session-intent` writes.
+const UserPreferenceDisableSessionIntent = "disable_session_intent"
 
 // UserPreferenceSet reports whether the user settings file's preferences
 // block sets key to a non-null value. An unreadable file reads as unset.

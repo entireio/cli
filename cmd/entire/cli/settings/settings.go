@@ -135,6 +135,11 @@ type EntireSettings struct {
 	// repoRule is how the developer's own settings decide this repository.
 	// See RepoRule.
 	repoRule RepoRule
+	// sessionIntentOff and sessionIntentBy are the session intent answer
+	// across every layer, and the layer that decided it. See
+	// resolveSessionIntent.
+	sessionIntentOff bool
+	sessionIntentBy  string
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -262,6 +267,8 @@ type EntireSettings struct {
 	// converters turn that call into a session_intent block. Intent is on by
 	// default, so the stored value is the opt-out, and the zero value is the
 	// default. The injected text is fixed by the CLI, never taken from settings.
+	// It holds only what the repository's settings files say; the user
+	// settings file's opt-out is applied by IsSessionIntentEnabled.
 	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
 
 	// Deprecated: the opt-in key from nightlies before session intent was on
@@ -830,6 +837,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	if err != nil {
 		return nil, fmt.Errorf("reading settings file: %w", err)
 	}
+	projectDisablesSessionIntent := settings.DisableSessionIntent
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -917,6 +925,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		if err := mergeJSON(settings, localData); err != nil {
 			return nil, fmt.Errorf("merging local settings: %w", err)
 		}
+	}
+	if err := resolveSessionIntent(settings, projectDisablesSessionIntent, overlay, repoMatches, localData); err != nil {
+		return nil, err
 	}
 	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
 		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(rule.Key))
@@ -2594,9 +2605,10 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
-// their session intent: on unless disable_session_intent is set.
+// their session intent: on unless disable_session_intent is set in a layer
+// that decides it (see resolveSessionIntent).
 func (s *EntireSettings) IsSessionIntentEnabled() bool {
-	return s != nil && !s.DisableSessionIntent
+	return s != nil && !s.DisableSessionIntent && !s.sessionIntentOff
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
@@ -2697,6 +2709,11 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	}
 	if _, had := existing["enabled"]; !had {
 		delete(raw, "enabled")
+	}
+	// A stored false turns session intent on over a user-wide opt-out, and
+	// omitempty would drop it. No typed writer changes this key.
+	if v, had := existing[UserPreferenceDisableSessionIntent]; had {
+		raw[UserPreferenceDisableSessionIntent] = v
 	}
 	var order []string
 	if exists {

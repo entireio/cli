@@ -389,6 +389,21 @@ func TestSessionIntent_HookRecordsNothing(t *testing.T) {
 		require.Nil(t, sessionIntentState(t, env, sessionID))
 	})
 
+	t.Run("user settings off for this repository", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		// The opt-out lives only in the user settings file, keyed by the
+		// repository's origin, so it reaches a worktree with no local file.
+		userSettings, err := json.Marshal(map[string]any{
+			"repos": map[string]any{"gh/entireio/cli": map[string]any{"disable_session_intent": true}},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire-test-config", "settings.json"), userSettings, 0o600))
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+
 	t.Run("review session", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newSessionIntentEnv(t)

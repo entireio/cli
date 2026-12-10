@@ -4,9 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // Session intent is on unless a layer sets disable_session_intent, and the
@@ -92,4 +96,142 @@ func sessionIntentRepo(t *testing.T, project, local string) string {
 		}
 	}
 	return root
+}
+
+// The user settings file is the one personal layer every worktree and clone
+// shares. A team's opt-out in the project file always wins; otherwise the
+// person's most specific choice wins: preferences, then this repository's
+// repos entry, then the local file. A user tier that cannot be read, or a
+// dropped block that may hold the opt-out, means off, so a typo never turns
+// sharing back on.
+//
+// t.Setenv points the user config directory at a temp dir, so these subtests
+// cannot run in parallel.
+func TestLoad_SessionIntentUserTier(t *testing.T) {
+	const widgets = `"gh/acme/widgets"`
+	tests := []struct {
+		name    string
+		project string
+		local   string // empty: no local file
+		user    string // empty: no user settings file
+		// gitConfigBroken makes reading the origin fail, as a git error
+		// on the hook path would.
+		gitConfigBroken bool
+		want            bool
+		offBy           string // substring of SessionIntentOffBy when off
+	}{
+		{name: "no user file", want: true},
+		{name: "unreadable user file beats local on", local: `{"disable_session_intent":false}`, user: `{"preferences":`, offBy: "could not be read"},
+		{name: "rejected opt-out beats local on", local: `{"disable_session_intent":false}`, user: `{"preferences":{"disable_session_intent":true,"no_such_key":1}}`, offBy: "Entire rejects"},
+		{name: "rejected preferences with the opt-out in other case", user: `{"preferences":{"DISABLE_SESSION_INTENT":true,"no_such_key":1}}`, offBy: "Entire rejects"},
+		{name: "rejected repo entry with the opt-out in other case", user: `{"repos":{` + widgets + `:{"Disable_Session_Intent":true,"no_such_key":1}}}`, offBy: "Entire rejects"},
+		{name: "origin unreadable with a repo opt-out", user: `{"repos":{` + widgets + `:{"disable_session_intent":true}}}`, gitConfigBroken: true, offBy: "origin could not be read"},
+		{name: "origin unreadable without an opt-out", user: `{"repos":{` + widgets + `:{"log_level":"debug"}}}`, gitConfigBroken: true, want: true},
+		{name: "preferences off", user: `{"preferences":{"disable_session_intent":true}}`, offBy: "preferences"},
+		{name: "this repo's entry off", user: `{"repos":{` + widgets + `:{"disable_session_intent":true}}}`, offBy: `repos["gh/acme/widgets"]`},
+		{name: "another repo's entry off", user: `{"repos":{"gh/other/thing":{"disable_session_intent":true}}}`, want: true},
+		{name: "repo entry turns it on over preferences", user: `{"preferences":{"disable_session_intent":true},"repos":{` + widgets + `:{"disable_session_intent":false}}}`, want: true},
+		{name: "local turns it off over repo entry", local: `{"disable_session_intent":true}`, user: `{"repos":{` + widgets + `:{"disable_session_intent":false}}}`, offBy: EntireSettingsLocalFile},
+		{name: "local turns it on over preferences", local: `{"disable_session_intent":false}`, user: `{"preferences":{"disable_session_intent":true}}`, want: true},
+		{name: "local silent keeps repo entry off", local: `{"log_level":"debug"}`, user: `{"repos":{` + widgets + `:{"disable_session_intent":true}}}`, offBy: "repos"},
+		{name: "team off beats preferences on", project: `{"enabled":true,"disable_session_intent":true}`, user: `{"preferences":{"disable_session_intent":false}}`, offBy: EntireSettingsFile},
+		{name: "team off beats repo entry on", project: `{"enabled":true,"disable_session_intent":true}`, user: `{"repos":{` + widgets + `:{"disable_session_intent":false}}}`, offBy: EntireSettingsFile},
+		{name: "team off beats local on", project: `{"enabled":true,"disable_session_intent":true}`, local: `{"disable_session_intent":false}`, offBy: EntireSettingsFile},
+		{name: "unreadable user file", user: `{"preferences":`, offBy: "could not be read"},
+		{name: "rejected preferences with the opt-out", user: `{"preferences":{"disable_session_intent":true,"no_such_key":1}}`, offBy: "Entire rejects"},
+		{name: "rejected preferences with a bad opt-out value", user: `{"preferences":{"disable_session_intent":"yes"}}`, offBy: "Entire rejects"},
+		{name: "rejected preferences without the opt-out", user: `{"preferences":{"telemetry":"yes"}}`, want: true},
+		{name: "rejected repo entry with the opt-out", user: `{"repos":{` + widgets + `:{"disable_session_intent":true,"no_such_key":1}}}`, offBy: "Entire rejects"},
+		{name: "rejected other repo's entry", user: `{"repos":{"gh/other/thing":{"disable_session_intent":true,"no_such_key":1}}}`, want: true},
+		{name: "repos block not an object", user: `{"repos":[]}`, offBy: "Entire rejects"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := tt.project
+			if project == "" {
+				project = `{"enabled":true}`
+			}
+			root := sessionIntentRepo(t, project, tt.local)
+			testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+			if tt.gitConfigBroken {
+				appendFile(t, filepath.Join(root, ".git", "config"), "[remote \"origin\"\n\turl\n")
+			}
+			configDir := t.TempDir()
+			t.Setenv(userdirs.EnvConfigDir, configDir)
+			t.Cleanup(ClearOriginKeyCache)
+			ClearOriginKeyCache()
+			if tt.user != "" {
+				if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(tt.user), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ctx := WithWorktreeRoot(context.Background(), root)
+			got, err := Load(ctx)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got.IsSessionIntentEnabled() != tt.want {
+				t.Fatalf("IsSessionIntentEnabled() = %v, want %v (off by %q)", got.IsSessionIntentEnabled(), tt.want, got.SessionIntentOffBy())
+			}
+			offBy := got.SessionIntentOffBy()
+			if tt.want && offBy != "" {
+				t.Errorf("SessionIntentOffBy() = %q while on, want empty", offBy)
+			}
+			if !tt.want && !strings.Contains(offBy, tt.offBy) {
+				t.Errorf("SessionIntentOffBy() = %q, want it to contain %q", offBy, tt.offBy)
+			}
+		})
+	}
+}
+
+func appendFile(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Some writers load the merged settings and save the whole struct to a
+// repository file (interactive enable does). A person's opt-out from the user
+// settings file must not ride along into the committed file, where it would
+// turn intent off for the whole team.
+//
+// Not parallel: Save resolves its target from the working directory, so the
+// test runs inside its temp repository with t.Chdir.
+func TestSave_MergedLoadDoesNotCarryUserOptOut(t *testing.T) {
+	root := sessionIntentRepo(t, `{"enabled":true}`, "")
+	t.Chdir(root)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"preferences":{"disable_session_intent":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithWorktreeRoot(context.Background(), root)
+	s, err := Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if s.IsSessionIntentEnabled() {
+		t.Fatal("premise: the user opt-out turns intent off")
+	}
+
+	if err := Save(ctx, s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, EntireSettingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "disable_session_intent") {
+		t.Errorf("project file gained the user opt-out: %s", data)
+	}
 }
