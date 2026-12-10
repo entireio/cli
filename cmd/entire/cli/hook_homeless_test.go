@@ -1,0 +1,227 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+
+	"github.com/spf13/cobra"
+)
+
+const homelessPointersDir = "session-owners-homeless"
+
+// readSpy is hook stdin that records whether anything read it.
+type readSpy struct {
+	r     *strings.Reader
+	reads int
+}
+
+func (s *readSpy) Read(p []byte) (int, error) {
+	s.reads++
+	return s.r.Read(p)
+}
+
+func newReadSpy() *readSpy {
+	const sessionID = "s1"
+	payload, _ := json.Marshal(map[string]string{"session_id": sessionID, "transcript_path": "/nowhere/" + sessionID + ".jsonl", "prompt": "hi"}) //nolint:errcheck,errchkjson // fixed map
+	return &readSpy{r: strings.NewReader(string(payload))}
+}
+
+// homelessDirs isolates the user config and cache and returns them with an
+// empty start directory outside any repository.
+func homelessDirs(t *testing.T, userSettings string) (cfg, cache, start string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, cache, start = filepath.Join(base, "config"), filepath.Join(base, "cache"), filepath.Join(base, "work", "start")
+	for _, d := range []string{cfg, cache, start} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(userdirs.EnvConfigDir, cfg)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	if userSettings != "" {
+		if err := os.WriteFile(filepath.Join(cfg, usersettings.FileName), []byte(userSettings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cfg, cache, start
+}
+
+// dirEntries lists every path under dir, relative to it.
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	var got []string
+	err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p != dir {
+			rel, _ := filepath.Rel(dir, p) //nolint:errcheck // under dir
+			got = append(got, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func hookCmd(in *readSpy) *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetIn(in)
+	return cmd
+}
+
+var testOwner = proclive.Identity{PID: 4242, Start: "s", Host: "h"}
+
+// stubEnv resolves the start directory and owner without the host; failOn
+// fails the test when the gate reaches those steps.
+func stubEnv(t *testing.T, start string, failOn bool) homelessHookEnv {
+	t.Helper()
+	return homelessHookEnv{
+		goos: "linux",
+		getwd: func() (string, error) {
+			if failOn {
+				t.Error("start directory resolved")
+			}
+			return start, nil
+		},
+		resolveOwner: func() (proclive.Identity, bool) {
+			if failOn {
+				t.Error("owner resolved")
+			}
+			return testOwner, true
+		},
+	}
+}
+
+// With global enable off, a hook outside a repository reads nothing but the
+// user settings file: not its stdin, and it writes nothing anywhere.
+func TestHomelessGate_ZeroIOWhenGlobalOff(t *testing.T) {
+	for name, file := range map[string]string{"no user settings": "", "global enable off": `{"global_enable": false}`} {
+		t.Run(name, func(t *testing.T) {
+			cfg, cache, start := homelessDirs(t, file)
+			t.Chdir(start)
+			before := dirEntries(t, cfg)
+			in := newReadSpy()
+			if err := executeAgentHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, false); err != nil {
+				t.Fatal(err)
+			}
+			if in.reads != 0 {
+				t.Error("the hook read its stdin")
+			}
+			if after := dirEntries(t, cfg); len(after) != len(before) {
+				t.Errorf("config dir changed: %v", after)
+			}
+			if got := dirEntries(t, cache); len(got) != 0 {
+				t.Errorf("cache written: %v", got)
+			}
+			if got := dirEntries(t, start); len(got) != 0 {
+				t.Errorf("start directory written: %v", got)
+			}
+		})
+	}
+}
+
+// With global enable on, the same hook records the turn, and logs (if at all)
+// under the user cache, never the start directory.
+func TestHomelessGate_RecordsTurn(t *testing.T) {
+	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+	in := newReadSpy()
+	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, stubEnv(t, start, false))
+	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
+		t.Fatalf("homeless pointers = %v, want one", got)
+	}
+	if got := dirEntries(t, start); len(got) != 0 {
+		t.Errorf("start directory written: %v", got)
+	}
+}
+
+// A folder rule that turns the start directory off records nothing there.
+func TestHomelessGate_FolderRuleOff(t *testing.T) {
+	cfg, _, start := homelessDirs(t, "")
+	folder := filepath.Dir(start) + string(filepath.Separator)
+	rule, err := json.Marshal(map[string]any{"global_enable": true, "repos": map[string]any{folder: map[string]any{"enabled": false}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, usersettings.FileName), rule, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := newReadSpy()
+	env := stubEnv(t, start, false)
+	env.resolveOwner = func() (proclive.Identity, bool) {
+		t.Error("owner resolved under a folder rule that is off")
+		return testOwner, true
+	}
+	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, env)
+	if in.reads != 0 {
+		t.Error("the hook read its stdin")
+	}
+	if _, err := os.Stat(filepath.Join(cfg, homelessPointersDir)); !os.IsNotExist(err) {
+		t.Errorf("pointer directory created: %v", err)
+	}
+}
+
+// On Windows (no process introspection) the hook stops before anything else:
+// global enable is on, yet nothing is resolved, read or written.
+func TestHomelessGate_WindowsNoIO(t *testing.T) {
+	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
+	env := stubEnv(t, start, true)
+	env.goos = windowsGOOS
+	in := newReadSpy()
+	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, env)
+	if in.reads != 0 {
+		t.Error("the hook read its stdin")
+	}
+	for _, d := range []string{cfg, cache, start} {
+		if got := dirEntries(t, d); len(got) > 1 { // cfg holds settings.json
+			t.Errorf("%s written: %v", d, got)
+		}
+	}
+}
+
+// When the agent process cannot be identified, or the agent publishes no
+// session ID (OpenCode), nothing is recorded and stdin is not read.
+func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
+	cases := map[string]struct {
+		agent   string
+		noOwner bool
+	}{
+		"agent without a session ID": {agent: string(agent.AgentNameOpenCode)},
+		"owner not resolvable":       {agent: string(agent.AgentNameClaudeCode), noOwner: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+			env := stubEnv(t, start, false)
+			if tc.noOwner {
+				env.resolveOwner = func() (proclive.Identity, bool) { return proclive.Identity{}, false }
+			}
+			in := newReadSpy()
+			recordHomelessHook(hookCmd(in), types.AgentName(tc.agent), "session-start", env)
+			if in.reads != 0 {
+				t.Error("the hook read its stdin")
+			}
+			if _, err := os.Stat(filepath.Join(cfg, homelessPointersDir)); !os.IsNotExist(err) {
+				t.Errorf("pointer directory created: %v", err)
+			}
+		})
+	}
+}

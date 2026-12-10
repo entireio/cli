@@ -126,8 +126,11 @@ func ensureGitHookGitignore(ctx context.Context) {
 // an inherited one: the shared per-agent command deliberately defines no hook, so
 // anything else attached to it (Antigravity's title-tee) is not stamped either.
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
-	// Skip silently if not in a git repository - hooks shouldn't prevent the agent from working
+	// Outside a git repository only global enable records anything (the
+	// session's homeless pointer); otherwise skip silently - hooks shouldn't
+	// prevent the agent from working.
 	if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
+		recordHomelessHook(cmd, agentName, hookName, defaultHomelessHookEnv)
 		return nil
 	}
 
