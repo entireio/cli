@@ -288,7 +288,7 @@ Trail number such as #166 in the query is matched as text.`,
 					fmt.Fprintln(w, "No results found.")
 					return nil
 				}
-				renderSearchStatic(w, resp.Results, query, resp.Total, len(resp.CountsLowerBound) > 0, styles)
+				renderSearchStatic(w, resp.Results, query, resp.Total, searchTotalIsLowerBound(resp), styles)
 				return nil
 			}
 
@@ -475,6 +475,13 @@ func hasAllReposFilter(repos []string) bool {
 		}
 	}
 	return false
+}
+
+// searchTotalIsLowerBound reports whether a per-type cap cut the results, so
+// the static total is a floor. Not CountsLowerBound: trails are always marked
+// there, which would put "+" on every search that returns trails.
+func searchTotalIsLowerBound(resp *search.Response) bool {
+	return len(resp.TruncatedTypes) > 0
 }
 
 // codeSearchFlagConflict refuses the first set flag that only applies to

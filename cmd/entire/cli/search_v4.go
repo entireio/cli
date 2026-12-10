@@ -737,6 +737,23 @@ func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *sear
 	return len(merged), counts
 }
 
+// semanticCountsLowerBound marks the facets whose count is a floor: every
+// capped facet, and trails whenever served, since query-serve counts them from
+// its ranked set rather than every match.
+func semanticCountsLowerBound(truncated map[string]bool, trailsServed bool) map[string]bool {
+	if len(truncated) == 0 && !trailsServed {
+		return nil
+	}
+	out := make(map[string]bool, len(truncated)+1)
+	for facet := range truncated {
+		out[facet] = true
+	}
+	if trailsServed {
+		out[facetTrails] = true
+	}
+	return out
+}
+
 // mergeSemanticV4Responses interleaves per-cell query-serve responses into
 // one final page. THE CROSS-CELL MERGE ORDERING CONTRACT lives here and in
 // the BFF's mergeCellResponses (entire.io api/src/routes/search.ts) — the two
@@ -765,7 +782,7 @@ func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *sear
 //     in truncated_types, unioned with the cells' own truncated_types
 //     (capSemanticPerType). No global cut.
 //  5. Counts and total derive from the FINAL list (deriveSemanticCounts);
-//     counts_lower_bound == the capped facets.
+//     counts_lower_bound == the capped facets, plus trails whenever served.
 //  6. Flags: truncated = any cell truncated; partial = truncated ∨ any cell
 //     failed ∨ any cell partial ∨ mixed rerank capability; coverage_incomplete
 //     = the same minus rerank-mix; reranked = every cell reranked (emitted
@@ -774,23 +791,6 @@ func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *sear
 // Rerank scores share a space across cells (same Cohere model), so
 // interleaving is meaningful. All-cells-failed is an error; a partial failure
 // is noted in Warnings (and the flags) and the surviving cells are merged.
-// semanticCountsLowerBound marks the facets whose count is a floor: every
-// capped facet, and trails whenever served, since query-serve counts them from
-// its ranked set rather than every match.
-func semanticCountsLowerBound(truncated map[string]bool, trailsServed bool) map[string]bool {
-	if len(truncated) == 0 && !trailsServed {
-		return nil
-	}
-	out := make(map[string]bool, len(truncated)+1)
-	for facet := range truncated {
-		out[facet] = true
-	}
-	if trailsServed {
-		out[facetTrails] = true
-	}
-	return out
-}
-
 func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []cellCallResult[*search.Response]) (*search.Response, error) {
 	pages, failed, trailsOff, lastErr := classifySemanticCells(ctx, results)
 	if len(pages) == 0 {

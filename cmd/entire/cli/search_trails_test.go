@@ -387,3 +387,35 @@ func TestTrailFilterTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchTotalIsLowerBound_OnlyWhenCapped(t *testing.T) {
+	t.Parallel()
+	cell := func() *search.Response {
+		return &search.Response{Grouping: "page", Results: []search.Result{
+			trailHit("T1", 0.9, "C1"),
+			trailHit("T2", 0.5, "C2"),
+		}}
+	}
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  bool
+	}{
+		{"trails served, nothing capped", 10, false},
+		{"trails capped", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp, err := mergeSemanticV4Responses(context.Background(), tc.limit, 1, []cellCallResult[*search.Response]{v4CellOK(cell())})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !resp.CountsLowerBound[facetTrails] {
+				t.Fatalf("counts_lower_bound = %v, want trails marked", resp.CountsLowerBound)
+			}
+			if got := searchTotalIsLowerBound(resp); got != tc.want {
+				t.Errorf("searchTotalIsLowerBound = %v, want %v (truncated types %v)", got, tc.want, resp.TruncatedTypes)
+			}
+		})
+	}
+}
