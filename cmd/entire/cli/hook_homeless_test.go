@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -140,14 +141,38 @@ func TestHomelessGate_ZeroIOWhenGlobalOff(t *testing.T) {
 	}
 }
 
-// With global enable on, the same hook records the turn, and logs (if at all)
-// under the user cache, never the start directory.
-func TestHomelessGate_RecordsTurn(t *testing.T) {
-	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
-	in := newReadSpy()
-	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, stubEnv(t, start, false))
+// With global enable on, the same hook run through executeAgentHook records
+// the session's pointer and logs under the user cache (logs/homeless), never
+// in the start directory.
+func TestHomelessGate_RecordsThroughExecuteAgentHook(t *testing.T) {
+	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
+	t.Chdir(start)
+	t.Setenv(logging.LogLevelEnvVar, "debug")
+	saved := defaultHomelessHookEnv
+	defaultHomelessHookEnv = stubEnv(t, start, false)
+	t.Cleanup(func() { defaultHomelessHookEnv = saved })
+
+	cmd := hookCmd(newReadSpy())
+	if err := executeAgentHook(cmd, agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, false); err != nil {
+		t.Fatal(err)
+	}
+	l := logging.LoggerFromContext(cmd.Context())
+	if l == nil {
+		t.Fatal("no logger installed")
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
 		t.Fatalf("homeless pointers = %v, want one", got)
+	}
+	logFile := filepath.Join(cache, "entire", filepath.FromSlash(homelessLogDir), logging.LogFileName)
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("no homeless log: %v (cache holds %v)", err, dirEntries(t, cache))
+	}
+	if !strings.Contains(string(data), "outside any repository") {
+		t.Errorf("log = %s", data)
 	}
 	if got := dirEntries(t, start); len(got) != 0 {
 		t.Errorf("start directory written: %v", got)
@@ -227,20 +252,19 @@ func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
 	}
 }
 
-// Session start, prompt submit, stop and session end move the pointer
-// through its states; a subagent hook changes nothing.
+// Only session end marks the pointer ended; every hook keeps one pointer per
+// session.
 func TestHomelessGate_HookSequence(t *testing.T) {
 	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
 	steps := []struct {
 		hook      string
-		wantState string
 		wantEnded bool
 	}{
-		{claudecode.HookNameSessionStart, "idle", false},
-		{claudecode.HookNameUserPromptSubmit, "in_progress", false},
-		{claudecode.HookNameSubagentStart, "in_progress", false},
-		{claudecode.HookNameStop, "idle", false},
-		{claudecode.HookNameSessionEnd, "idle", true},
+		{claudecode.HookNameSessionStart, false},
+		{claudecode.HookNameUserPromptSubmit, false},
+		{claudecode.HookNameSubagentStart, false},
+		{claudecode.HookNameStop, false},
+		{claudecode.HookNameSessionEnd, true},
 	}
 	for _, step := range steps {
 		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, step.hook, stubEnv(t, start, false))
@@ -253,13 +277,12 @@ func TestHomelessGate_HookSequence(t *testing.T) {
 			t.Fatal(err)
 		}
 		var p struct {
-			TurnState string `json:"turn_state"`
-			Ended     bool   `json:"ended"`
+			Ended bool `json:"ended"`
 		}
 		if err := json.Unmarshal(raw, &p); err != nil {
 			t.Fatal(err)
 		}
-		if p.TurnState != step.wantState || p.Ended != step.wantEnded {
+		if p.Ended != step.wantEnded {
 			t.Errorf("%s: pointer %s", step.hook, raw)
 		}
 	}

@@ -50,24 +50,17 @@ const crossRepoPointersDir = "session-owners"
 // the session its committing agent belongs to.
 //
 // A pointer with no Worktree is homeless: its session started outside any
-// repository (see cross_repo_homeless.go), and the turn fields record where
-// that session is. Homeless pointers live in crossRepoHomelessDir.
+// repository (see cross_repo_homeless.go). Homeless pointers live in
+// crossRepoHomelessDir.
 type crossRepoPointer struct {
-	// Schema versions the homeless fields below; 0 for homed pointers.
-	Schema    int               `json:"schema,omitempty"`
 	SessionID string            `json:"session_id"`
 	AgentType types.AgentType   `json:"agent,omitempty"`
 	Owner     proclive.Identity `json:"owner"`
 	Worktree  string            `json:"worktree"`
 
-	TurnID        string    `json:"turn_id,omitempty"`
-	TurnState     string    `json:"turn_state,omitempty"`
-	TurnStartedAt time.Time `json:"turn_started_at,omitzero"`
-	UpdatedAt     time.Time `json:"updated_at,omitzero"`
-	Ended         bool      `json:"ended,omitempty"`
-	// CheckpointIDs lists the checkpoints linked to the session, never
-	// cleared. Nothing appends to it yet.
-	CheckpointIDs []string `json:"checkpoint_ids,omitempty"`
+	// UpdatedAt and Ended are set on homeless pointers only.
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	Ended     bool      `json:"ended,omitempty"`
 }
 
 // crossRepoPointerName is the pointer file name for a session and its owner: a
@@ -105,16 +98,8 @@ func openCrossRepoPointers(dir string, create bool) (*os.Root, error) {
 // whose turn just started in this repository, and drops pointers of exited
 // owners. Only with global enable on, and only for a session with a recorded
 // owner (none on platforms proclive cannot introspect). Best effort.
-//
-// With homeless set, sessionID started outside any repository and the
-// pointer records that event instead (see recordHomelessPointer): this is the
-// only writer of either kind of pointer.
-func RecordCrossRepoOwner(ctx context.Context, sessionID string, homeless *HomelessEvent) {
-	if sessionID == "" || !settings.UserTierEnablesEverywhere(ctx) {
-		return
-	}
-	if homeless != nil {
-		recordHomelessPointer(ctx, sessionID, *homeless)
+func RecordCrossRepoOwner(ctx context.Context, sessionID string) {
+	if !crossRepoRecording(ctx, sessionID) {
 		return
 	}
 	state, err := LoadSessionState(ctx, sessionID)
@@ -135,6 +120,12 @@ func RecordCrossRepoOwner(ctx context.Context, sessionID string, homeless *Homel
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 	gcCrossRepoPointers(ctx, current)
+}
+
+// crossRepoRecording reports whether a pointer is recorded for sessionID:
+// global enable is on and the session has an ID.
+func crossRepoRecording(ctx context.Context, sessionID string) bool {
+	return sessionID != "" && settings.UserTierEnablesEverywhere(ctx)
 }
 
 func writeCrossRepoPointer(p crossRepoPointer) error {
@@ -241,13 +232,8 @@ func gcCrossRepoPointers(ctx context.Context, current crossRepoPointer) {
 }
 
 // pointerSessionEnded reports whether p's session state in its home is ended
-// or absent. An unreadable home keeps the pointer. A homeless pointer has no
-// home state: only its own Ended says so (homelessPointerEnded applies the
-// rest of the homeless rules).
+// or absent. An unreadable home keeps the pointer.
 func pointerSessionEnded(ctx context.Context, p crossRepoPointer) bool {
-	if p.Worktree == "" {
-		return p.Ended
-	}
 	if !filepath.IsAbs(p.Worktree) {
 		return false
 	}

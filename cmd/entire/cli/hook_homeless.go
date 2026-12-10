@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"log/slog"
 	"os"
 	"runtime"
 
@@ -67,7 +68,7 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	if !ok {
 		return
 	}
-	ensureHomelessLogger(cmd)
+	installLogger(cmd, newHomelessLogger)
 	ctx = logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
 	event, err := handler.ParseHookEvent(agent.WithReadOnlyParse(ctx), hookName, cmd.InOrStdin())
 	if err != nil || event == nil || event.SessionID == "" {
@@ -86,7 +87,9 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	default:
 		return
 	}
-	strategy.RecordCrossRepoOwner(ctx, event.SessionID, &strategy.HomelessEvent{
-		Kind: kind, AgentType: ag.Type(), Owner: owner, TurnID: event.TurnID,
+	strategy.RecordHomelessOwner(ctx, event.SessionID, strategy.HomelessEvent{
+		Kind: kind, AgentType: ag.Type(), Owner: owner,
 	})
+	logging.Debug(ctx, "recorded a session event outside any repository",
+		slog.String("session_id", event.SessionID), slog.String("hook", hookName))
 }

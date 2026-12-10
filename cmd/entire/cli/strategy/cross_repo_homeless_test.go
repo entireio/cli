@@ -44,11 +44,11 @@ func readHomeless(t *testing.T) []crossRepoPointer {
 }
 
 func record(ctx context.Context, kind HomelessEventKind, owner proclive.Identity, at time.Time) {
-	RecordCrossRepoOwner(ctx, "s1", &HomelessEvent{Kind: kind, AgentType: agent.AgentTypeClaudeCode, Owner: owner, TurnID: "turn-s1", Now: at})
+	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: kind, AgentType: agent.AgentTypeClaudeCode, Owner: owner, Now: at})
 }
 
 // Homeless pointers go to their own directory, which selection (and binaries
-// that predate it) never read, and carry the turn fields.
+// that predate it) never read, and record the session end.
 func TestHomelessPointer_SeparateDir(t *testing.T) {
 	cfg := globalOn(t)
 	ctx := context.Background()
@@ -66,14 +66,14 @@ func TestHomelessPointer_SeparateDir(t *testing.T) {
 		t.Fatalf("got %d homeless pointers, want 1", len(got))
 	}
 	p := got[0]
-	if p.Worktree != "" || p.Schema != homelessPointerSchema || p.TurnID != "turn-s1" || p.TurnState != TurnStateInProgress || !p.TurnStartedAt.Equal(t0.Add(time.Minute)) || p.Ended {
+	if p.Worktree != "" || !p.UpdatedAt.Equal(t0.Add(time.Minute)) || p.Ended {
 		t.Fatalf("pointer = %+v", p)
 	}
 
 	record(ctx, HomelessTurnEnd, ownerA, t0.Add(2*time.Minute))
 	record(ctx, HomelessSessionEnd, ownerA, t0.Add(3*time.Minute))
 	p = readHomeless(t)[0]
-	if p.TurnState != TurnStateIdle || !p.Ended || p.TurnID != "turn-s1" || !p.TurnStartedAt.Equal(t0.Add(time.Minute)) {
+	if !p.Ended || !p.UpdatedAt.Equal(t0.Add(3*time.Minute)) {
 		t.Fatalf("after session end: %+v", p)
 	}
 }
@@ -98,7 +98,7 @@ type v0137Pointer struct {
 
 // A v0.13.7 binary writes its pointers (same file name scheme, older struct)
 // only to session-owners: a homeless pointer of the same session and owner
-// keeps every turn field, and v0.13.7's reader of that directory sees no
+// keeps its fields, and v0.13.7's reader of that directory sees no
 // homeless session.
 func TestHomelessPointer_V0137WriterDoesNotClobber(t *testing.T) {
 	cfg := globalOn(t)
@@ -120,7 +120,7 @@ func TestHomelessPointer_V0137WriterDoesNotClobber(t *testing.T) {
 	}
 
 	got := readHomeless(t)
-	if len(got) != 1 || got[0].TurnState != TurnStateInProgress || got[0].TurnID != "turn-s1" || got[0].Worktree != "" {
+	if len(got) != 1 || !got[0].UpdatedAt.Equal(t0) || got[0].Worktree != "" {
 		t.Fatalf("homeless pointer changed: %+v", got)
 	}
 	entries, err := os.ReadDir(homed)
@@ -143,13 +143,11 @@ func TestHomelessPointer_V0137WriterDoesNotClobber(t *testing.T) {
 // session end: the older session ends when its owner records the new one.
 func TestHomelessEnded_ClearWithoutSessionEnd(t *testing.T) {
 	t.Parallel()
-	old := crossRepoPointer{SessionID: "s1", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, TurnState: TurnStateInProgress, TurnStartedAt: t0, UpdatedAt: t0}
-	cleared := crossRepoPointer{SessionID: "s2", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, TurnState: TurnStateIdle, UpdatedAt: t0.Add(time.Minute)}
+	old := crossRepoPointer{SessionID: "s1", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, UpdatedAt: t0}
+	cleared := crossRepoPointer{SessionID: "s2", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, UpdatedAt: t0.Add(time.Minute)}
 	other := crossRepoPointer{SessionID: "s3", AgentType: agent.AgentTypeClaudeCode, Owner: ownerB, UpdatedAt: t0.Add(time.Hour)}
 	all := []crossRepoPointer{old, cleared, other}
-	now := t0.Add(2 * time.Minute)
-
-	if !homelessPointerEnded(old, all, allAlive) || homelessPointerActive(old, all, allAlive, now) {
+	if !homelessPointerEnded(old, all, allAlive) {
 		t.Fatal("the session before /clear is still live")
 	}
 	if homelessPointerEnded(cleared, all, allAlive) {
@@ -159,57 +157,20 @@ func TestHomelessEnded_ClearWithoutSessionEnd(t *testing.T) {
 	if homelessPointerEnded(old, []crossRepoPointer{old, other}, allAlive) {
 		t.Fatal("another owner's session ended this one")
 	}
-}
-
-// OpenCode runs several sessions in one process: a newer one does not end
-// the others.
-func TestHomelessEnded_MultiSessionOwnerExempt(t *testing.T) {
-	t.Parallel()
-	first := crossRepoPointer{SessionID: "s1", AgentType: agent.AgentTypeOpenCode, Owner: ownerA, TurnState: TurnStateInProgress, TurnStartedAt: t0, UpdatedAt: t0}
-	second := crossRepoPointer{SessionID: "s2", AgentType: agent.AgentTypeOpenCode, Owner: ownerA, UpdatedAt: t0.Add(time.Minute)}
-	all := []crossRepoPointer{first, second}
-	if homelessPointerEnded(first, all, allAlive) || !homelessPointerActive(first, all, allAlive, t0.Add(2*time.Minute)) {
-		t.Fatal("a newer session of a multi-session owner ended an older one")
-	}
-	first.Ended = true
-	if !homelessPointerEnded(first, all, allAlive) {
+	old.Ended = true
+	if !homelessPointerEnded(old, []crossRepoPointer{old}, allAlive) {
 		t.Fatal("a recorded session end is ignored")
 	}
-}
-
-// A turn whose turn end never arrived stops counting as active after
-// homelessTurnLimit; an exited owner ends it at once.
-func TestHomelessActive_StaleTurn(t *testing.T) {
-	t.Parallel()
-	p := crossRepoPointer{SessionID: "s1", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, TurnState: TurnStateInProgress, TurnStartedAt: t0, UpdatedAt: t0}
-	all := []crossRepoPointer{p}
-	if !homelessPointerActive(p, all, allAlive, t0.Add(time.Hour)) {
-		t.Fatal("a fresh turn is not active")
-	}
-	if homelessPointerActive(p, all, allAlive, t0.Add(homelessTurnLimit+time.Minute)) {
-		t.Fatal("a turn with a missed turn end stayed active")
-	}
 	dead := func(proclive.Identity) proclive.Liveness { return proclive.LivenessDead }
-	if homelessPointerActive(p, all, dead, t0.Add(time.Minute)) {
-		t.Fatal("a turn of an exited owner is active")
-	}
-	// Activity after the turn start without a new one (a later session start).
-	later := p
-	later.UpdatedAt = t0.Add(time.Minute)
-	if homelessPointerActive(later, all, allAlive, t0.Add(2*time.Minute)) {
-		t.Fatal("a turn with later activity is active")
-	}
-	idle := p
-	idle.TurnState = TurnStateIdle
-	if homelessPointerActive(idle, all, allAlive, t0.Add(time.Minute)) {
-		t.Fatal("an idle session is active")
+	if !homelessPointerEnded(cleared, all, dead) {
+		t.Fatal("a session of an exited owner is not ended")
 	}
 }
 
 // GC examines at most crossRepoGCMaxFiles pointers per pass; among them it
-// removes ended, too old and misfiled pointers and keeps the current and live
-// ones. The homed GC treats a homeless pointer by its Ended flag alone.
-func TestGC_BoundsAndHomelessBranch(t *testing.T) {
+// removes ended and too old pointers and keeps the current and live
+// ones.
+func TestGC_Bounds(t *testing.T) {
 	globalOn(t)
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
 	if err != nil {
@@ -234,10 +195,9 @@ func TestGC_BoundsAndHomelessBranch(t *testing.T) {
 	}
 
 	current := crossRepoPointer{SessionID: "current", Owner: ownerA, Ended: true, UpdatedAt: now}
-	live := crossRepoPointer{SessionID: "live", Owner: ownerB, TurnState: TurnStateInProgress, UpdatedAt: now}
+	live := crossRepoPointer{SessionID: "live", Owner: ownerB, UpdatedAt: now}
 	ended := crossRepoPointer{SessionID: "ended", Owner: ownerC, Ended: true, UpdatedAt: now}
-	misfiled := crossRepoPointer{SessionID: "homed", Owner: ownerC, Worktree: "/repo", UpdatedAt: now}
-	for _, p := range []crossRepoPointer{current, live, ended, misfiled} {
+	for _, p := range []crossRepoPointer{current, live, ended} {
 		if err := writeCrossRepoPointerIn(root, p); err != nil {
 			t.Fatal(err)
 		}
@@ -249,10 +209,6 @@ func TestGC_BoundsAndHomelessBranch(t *testing.T) {
 	}
 	if len(kept) != 2 || !slices.Contains(kept, "current") || !slices.Contains(kept, "live") {
 		t.Fatalf("kept %v, want current and live", kept)
-	}
-
-	if !pointerSessionEnded(context.Background(), ended) || pointerSessionEnded(context.Background(), live) {
-		t.Fatal("the homed GC does not judge a homeless pointer by Ended")
 	}
 }
 

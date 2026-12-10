@@ -559,38 +559,24 @@ other repository's own git hooks; nothing scans for it later.
 
 #### Sessions started outside a repository (global enable)
 
-An agent started in a folder that is not a git repository (a folder of
-repositories, say) has no home and no session state. Its agent hooks record
-only a **homeless pointer**; nothing links its commits yet.
+An agent started in a folder that is not a git repository has no session
+state. Its agent hooks record only a **homeless pointer**; nothing links its
+commits yet.
 
-- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows;
-  nothing without `global_enable` (the user settings file is the only read,
-  stdin is not consumed, nothing is written); nothing when a `repos` folder
-  or path rule turns the start directory off (`settings.UserTierRepoRule` on
-  the working directory); nothing for an agent that publishes no session ID
-  (`agent.CallerSessionIdentifier`; OpenCode today) or whose process
-  `proclive` cannot identify. Logs go to `userdirs.CacheRoot()/logs/homeless/`,
-  never the start directory.
-- **Pointer**: session start, turn start and turn end write the pointer
-  (`RecordCrossRepoOwner` in homeless mode, the only writer of either kind);
-  session end sets `ended`; other hooks do nothing. It is the homed pointer
-  with `worktree: ""` plus `schema`, `turn_id`, `turn_state`
-  (`in_progress`/`idle`), `turn_started_at`, `updated_at`, `ended` and
-  `checkpoint_ids` (never cleared; empty until linking lands). These fields
-  are provisional except `checkpoint_ids`.
+- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
+  without `global_enable`, when a `repos` rule turns the start directory off,
+  for an agent that publishes no session ID (`agent.CallerSessionIdentifier`),
+  or when `proclive` cannot identify the agent process. Logs go to
+  `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
+- **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
+  session end write it; session end sets `ended`. It is the homed pointer with
+  `worktree: ""`, `updated_at` and `ended`.
 - **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
-  `session-owners/`: v0.13.7 and older count every pointer there in their
-  ancestry check and rewrite its files with their older struct, which would
-  drop the turn fields. `entire disable --global` removes both directories.
-- **Ended / active** (`homelessPointerEnded`, `homelessPointerActive`): ended
-  when `ended` is set, the owner exited, or the same owner recorded another
-  session since (Claude Code's `/clear` starts one without a session end);
-  owners that run several sessions at once (OpenCode) are exempt from the last
-  rule. Active means not ended, `in_progress`, no activity since the turn
-  start, and a turn no older than 6 hours, so a missed turn end goes stale.
-- **GC**: only on session start and session end, at most 256 files per pass:
-  ended sessions, pointers untouched for 30 days and misfiled homed pointers
-  are removed; the pointer just written stays until the next pass.
+  `session-owners/`, whose files v0.13.7 and older rewrite with their older
+  struct. `entire disable --global` removes both.
+- **GC** (session start and end, at most 256 files per pass): removes pointers
+  of ended sessions (`ended`, owner exited, or the same owner recorded a newer
+  session, as after Claude Code's `/clear`) and pointers untouched for 30 days.
 
 ### Turn-End State
 
