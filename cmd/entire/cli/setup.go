@@ -480,9 +480,8 @@ func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) 
 		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab)
 	}
 
-	repoParts := strings.SplitN(repo, "/", 2)
-	if len(repoParts) != 2 || repoParts[0] == "" || repoParts[1] == "" {
-		return "", "", fmt.Errorf("repo must be in owner/name format, got %q", repo)
+	if !settings.ValidCheckpointRepo(repo) {
+		return "", "", fmt.Errorf("repo must be in owner/name format (segments of letters, digits, '.', '_' or '-', none empty, '.' or '..'), got %q", repo)
 	}
 
 	return provider, repo, nil

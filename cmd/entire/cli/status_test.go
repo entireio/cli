@@ -3155,6 +3155,50 @@ func TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable(t *testing.T) {
 	}
 }
 
+// TestRunStatus_MalformedCheckpointRemote: a checkpoint_remote whose repo
+// would dodge the ownership check is ignored, so checkpoints use origin, and
+// status must say so rather than leave the setting silently without effect.
+// The value is repository-controlled, so the text form is sanitized.
+//
+// Not parallel: setupTestRepo changes CWD and isolates process environment.
+func TestRunStatus_MalformedCheckpointRemote(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/../attacker/loot\u001b[2J"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var text bytes.Buffer
+	if err := runStatus(t.Context(), &text, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+	out := text.String()
+	if !strings.Contains(out, "Ignoring checkpoint_remote:") || !strings.Contains(out, "myorg/../attacker/loot") {
+		t.Errorf("expected a malformed checkpoint_remote warning naming the value, got:\n%s", out)
+	}
+	if strings.Contains(out, "\x1b[2J") {
+		t.Errorf("the repo-controlled value reached the terminal unsanitized:\n%q", out)
+	}
+	if !strings.Contains(out, "Checkpoints sync to: ") || strings.Contains(out, "dedicated checkpoint remote") {
+		t.Errorf("checkpoints must sync to origin, not a dedicated store, got:\n%s", out)
+	}
+
+	var js bytes.Buffer
+	if err := runStatus(t.Context(), &js, false, true); err != nil {
+		t.Fatalf("runStatus(json) error = %v", err)
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(js.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	var malformed string
+	if err := json.Unmarshal(result["checkpoint_remote_malformed"], &malformed); err != nil || !strings.Contains(malformed, "not a valid owner/name path") {
+		t.Errorf("missing checkpoint_remote_malformed: %s", js.String())
+	}
+	if string(result["checkpoint_sync_remote_source"]) == `"dedicated"` {
+		t.Errorf("a malformed store must not be reported as dedicated: %s", js.String())
+	}
+}
+
 func TestRunStatus_CheckpointSyncHiddenWhenNoRemotes(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
 	setupTestRepo(t)
