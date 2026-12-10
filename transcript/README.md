@@ -408,3 +408,7 @@ Decode each streamed record into a zero `Record`. `encoding/json` leaves fields 
 ### Resource use
 
 A `Folder` keeps every message in memory and has no limits of its own. Applying a record costs time in the record's size, with one exception: the first `append` or `result` after a `message` record splits that record's content into blocks, once. Until an `append` or a matching `result` takes the split blocks over as the content, they are kept beside the original bytes, so such a message briefly costs twice its size. Producing a line costs time in that message's size, and `Lines` in the size of all messages. A caller folding records from an untrusted source must bound the number and size of records and messages itself.
+
+Codex desktop `response_item` records also preserve assistant `agent_message`
+text from `author.role` and text blocks from custom-tool output arrays. Event
+mirrors and encrypted reasoning stay excluded; tool results remain paired by call ID.
