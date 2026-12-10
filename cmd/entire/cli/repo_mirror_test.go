@@ -2635,15 +2635,58 @@ func TestRepoRefsPrintWithoutLeadingSlash(t *testing.T) {
 }
 
 // --name matches the NAME column, which no longer has a leading slash; a
-// filter typed in the older /gh/... form still matches.
+// filter typed in the older /gh/... form still matches, and either form stays
+// anchored at the forge rather than matching an owner that merely ends in it.
 //
 // Not parallel: serveRepoList swaps the package-level core client.
 func TestRepoMirrorList_NameFilterTakesEitherForm(t *testing.T) {
 	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
 	for _, name := range []string{"gh/acme", "/gh/acme"} {
-		serveRepoList(t, []coreapi.RepoIndexEntry{onboardedEntry("acme/web", "private", "us"), onboardedEntry("other/web", "private", "us")}, clusters, false)
+		serveRepoList(t, []coreapi.RepoIndexEntry{
+			onboardedEntry("acme/web", "private", "us"),
+			onboardedEntry("other/web", "private", "us"),
+			onboardedEntry("xgh/acme-api", "private", "us"),
+		}, clusters, false)
 		stdout, _ := runMirrorList(t, "--name", name)
 		assert.Contains(t, stdout, "gh/acme/web", name)
 		assert.NotContains(t, stdout, "other/web", name)
+		assert.NotContains(t, stdout, "xgh/acme-api", name)
+	}
+}
+
+func TestFilterRepoDirByName(t *testing.T) {
+	t.Parallel()
+	rows := func() []repoDirRow {
+		return []repoDirRow{
+			{Repo: "gh/acme/web"},
+			{Repo: "gh/xgh/acme-api"},
+			{Repo: "et/high/acme"},
+			{Repo: "et/acme/site"},
+		}
+	}
+	names := func(rs []repoDirRow) []string {
+		out := make([]string, len(rs))
+		for i, r := range rs {
+			out[i] = r.Repo
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"gh/acme", []string{"gh/acme/web"}},
+		{"/gh/acme", []string{"gh/acme/web"}},
+		{"GH/Acme", []string{"gh/acme/web"}},
+		{"et/acme", []string{"et/acme/site"}},
+		{"/et/", []string{"et/high/acme", "et/acme/site"}},
+		{"acme", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme", "et/acme/site"}},
+		{"acme/web", []string{"gh/acme/web"}},
+		{"", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme", "et/acme/site"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, names(filterRepoDirByName(rows(), tc.name)))
+		})
 	}
 }

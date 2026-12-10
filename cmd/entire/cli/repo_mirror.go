@@ -938,6 +938,21 @@ type repoDirLocalFilters struct {
 	serverOrder bool
 }
 
+// filterRepoDirByName applies --name. A value that opens with a forge token
+// (gh/acme, or /gh/acme as NAME used to print it) says where the ref starts,
+// so it matches a prefix of NAME: as a substring, gh/acme would also match
+// gh/xgh/acme-api and et/high/acme. Any other value is a substring of NAME.
+func filterRepoDirByName(rows []repoDirRow, name string) []repoDirRow {
+	// Lowered first: the match ignores case, so the forge check must too.
+	prefix := strings.ToLower(trimRefPrefix(name))
+	if !declaresForge(prefix, mirrorCloneForge) && !declaresForge(prefix, nativeCloneForge) {
+		return filterByName(rows, func(r repoDirRow) string { return r.Repo }, name)
+	}
+	return slices.DeleteFunc(rows, func(r repoDirRow) bool {
+		return !strings.HasPrefix(strings.ToLower(r.Repo), prefix)
+	})
+}
+
 // applyRepoDirLocal runs the client-side filter/sort pipeline
 // over rows. The server cannot filter or sort the directory, so this applies
 // only to the rows the caller fetched.
@@ -949,9 +964,7 @@ func applyRepoDirLocal(f repoDirLocalFilters, rows []repoDirRow) ([]repoDirRow, 
 	if f.availableOnly {
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return !r.candidate })
 	}
-	// NAME prints without a leading slash; a --name copied in the older
-	// /gh/... form still matches.
-	rows = filterByName(rows, func(r repoDirRow) string { return r.Repo }, trimRefPrefix(f.name))
+	rows = filterRepoDirByName(rows, f.name)
 	if f.owner != "" {
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool {
 			return !strings.EqualFold(mirrorRefOwner(r.Repo), f.owner)
