@@ -53,7 +53,6 @@ func captureQuery(t *testing.T, cfg Config, status int, body string) (url.Values
 
 const emptyTrailPage = `{"results":[],"total":0,"page":1,"grouping":"page","counts":{"trails":0}}`
 
-// TestCellV4_TrailParams covers request building, one case per trail flag.
 func TestCellV4_TrailParams(t *testing.T) {
 	t.Parallel()
 	trails := []string{TypesTrails}
@@ -93,10 +92,8 @@ func TestCellV4_DefaultAsksForEveryTypeWithTrails(t *testing.T) {
 	if want := "repos,checkpoints,commits,prs,sessions,trails"; got.Get("types") != want {
 		t.Errorf("types = %q, want %q", got.Get("types"), want)
 	}
-	for _, p := range []string{"file_path", "trail_status", "trail", "exclude_self"} {
-		if got.Has(p) {
-			t.Errorf("%s sent without being asked for: %v", p, got)
-		}
+	if got.Has("trail_status") {
+		t.Errorf("trail_status sent without being asked for: %v", got)
 	}
 }
 
@@ -139,7 +136,7 @@ func TestCellV4_TrailsOff(t *testing.T) {
 	t.Run("other 400 stays a server error", func(t *testing.T) {
 		t.Parallel()
 		_, _, err := captureQuery(t, Config{Query: "q", Types: []string{TypesTrails}}, http.StatusBadRequest,
-			`{"error":"file_path must be relative to the repo root"}`)
+			`{"error":"invalid trail_status"}`)
 		var statusErr *HTTPStatusError
 		if errors.Is(err, ErrTrailSearchUnavailable) || !errors.As(err, &statusErr) {
 			t.Fatalf("err = %v, want a plain HTTPStatusError", err)

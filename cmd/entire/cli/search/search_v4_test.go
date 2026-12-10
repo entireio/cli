@@ -16,7 +16,7 @@ import (
 
 // TestCellV4_URLConstruction verifies the per-cell v4 primitive hits the
 // query-serve route, sends repo ULIDs as repeated params, carries the identity
-// token, forwards every filter param, and sends no types unless asked.
+// token, forwards every filter param, and asks for every type.
 func TestCellV4_URLConstruction(t *testing.T) {
 	t.Parallel()
 

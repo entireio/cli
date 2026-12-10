@@ -34,8 +34,6 @@ func trailRow(t *testing.T) search.Result {
 	return r
 }
 
-func trailCount(n int) *int { return &n }
-
 // TestWriteSearchCompactJSON_TrailHit is the ticket's done-when: a compact
 // trail hit shows the parent title, Change number, status, matched section,
 // and files touched, grouped under the parent Trail.
@@ -44,7 +42,7 @@ func TestWriteSearchCompactJSON_TrailHit(t *testing.T) {
 	resp := &search.Response{
 		Results:  []search.Result{trailRow(t)},
 		Total:    1,
-		Counts:   &search.TypeCounts{Trails: trailCount(1)},
+		Counts:   &search.TypeCounts{Trails: iptr(1)},
 		Grouping: "page",
 	}
 	var buf bytes.Buffer
@@ -211,8 +209,6 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 		{"trail-status without trails", []string{"--types", "commits", "--trail-status", "open"}, "--trail-status needs --types to include trails"},
 		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
 		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
-		{"--trail is gone", []string{"--types", "trails", "--trail", "42"}, "unknown flag: --trail"},
-		{"--exclude-self is gone", []string{"--types", "trails", "--exclude-self"}, "unknown flag: --exclude-self"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,7 +239,7 @@ func TestSearchCmd_TrailStatusIsTheTrailStatus(t *testing.T) {
 	if flag == nil {
 		t.Fatal("no --trail-status flag")
 	}
-	if !strings.Contains(flag.Usage, "parent Trail's status") || !strings.Contains(flag.Usage, "open, closed") || strings.Contains(flag.Usage, "merged") {
+	if !strings.Contains(flag.Usage, "parent Trail's status") || !strings.Contains(flag.Usage, "open, closed") {
 		t.Errorf("--trail-status help = %q, want it to name the parent Trail's status and its values", flag.Usage)
 	}
 }
@@ -383,31 +379,27 @@ func TestMergeSemanticV4Responses_ExactMatchesFirst(t *testing.T) {
 	}
 }
 
-// TestTrailFilterTypes: a trail-only filter narrows a search with no --types to
-// trails, keeps an explicit list that names trails, and is refused with a
-// list that leaves trails out.
 func TestTrailFilterTypes(t *testing.T) {
 	t.Parallel()
-	status := []string{"--trail-status"}
 	cases := []struct {
-		name    string
-		types   []string
-		filters []string
-		want    []string
-		wantErr bool
+		name        string
+		types       []string
+		trailStatus bool
+		want        []string
+		wantErr     bool
 	}{
-		{"no filter keeps the default", nil, nil, nil, false},
-		{"no filter keeps an explicit list", []string{"commits"}, nil, []string{"commits"}, false},
-		{"filter without --types narrows to trails", nil, status, []string{"trails"}, false},
-		{"filter with trails listed", []string{"commits", "trails"}, status, []string{"commits", "trails"}, false},
-		{"filter with trails left out", []string{"commits"}, status, nil, true},
+		{"no filter keeps the default", nil, false, nil, false},
+		{"no filter keeps an explicit list", []string{"commits"}, false, []string{"commits"}, false},
+		{"filter without --types narrows to trails", nil, true, []string{"trails"}, false},
+		{"filter with trails listed", []string{"commits", "trails"}, true, []string{"commits", "trails"}, false},
+		{"filter with trails left out", []string{"commits"}, true, nil, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := trailFilterTypes(tc.types, tc.filters)
+			got, err := trailFilterTypes(tc.types, tc.trailStatus)
 			if (err != nil) != tc.wantErr || !slices.Equal(got, tc.want) {
-				t.Errorf("trailFilterTypes(%v, %v) = %v, %v", tc.types, tc.filters, got, err)
+				t.Errorf("trailFilterTypes(%v, %v) = %v, %v", tc.types, tc.trailStatus, got, err)
 			}
 		})
 	}

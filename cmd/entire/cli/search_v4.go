@@ -369,8 +369,12 @@ func bm25Of(r search.Result) float64 {
 // row was not reranked (its cell fell back). Rows without a score sort after
 // reranked ones, matching the BFF's rerankOf.
 func rerankOf(r search.Result) float64 {
-	if r.Meta.RerankScore != nil {
-		return *r.Meta.RerankScore
+	return metaRerank(r.Meta)
+}
+
+func metaRerank(m search.Meta) float64 {
+	if m.RerankScore != nil {
+		return *m.RerankScore
 	}
 	return 0
 }
@@ -426,7 +430,7 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 	if len(pages) == 0 && lastErr == nil {
 		switch {
 		case len(trailsOff) > 0:
-			lastErr = errTrailSearchUnavailable
+			lastErr = fmt.Errorf("%w; search other types by leaving trails out of --types", search.ErrTrailSearchUnavailable)
 		case len(unmatched) > 0:
 			// Takes priority over the region message: a cell answering proves
 			// its region serves semantic search.
@@ -443,10 +447,6 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 	}
 	return pages, failed, trailsOff, lastErr
 }
-
-// errTrailSearchUnavailable is returned when every answering cell has trail
-// search off and trails was the only type asked for.
-var errTrailSearchUnavailable = errors.New("trail search is not enabled on the search service yet; search other types by leaving trails out of --types")
 
 // errNoRepoAvailable is returned when at least one cell answered but none
 // matched the repo filter. A typo'd name or missing access cannot reach this
@@ -627,15 +627,17 @@ func withJoinedChanges(r search.Result, more []search.TrailChange) search.Result
 	t := *r.Trail
 	seen := make(map[string]bool, len(t.Changes)+len(more))
 	changes := make([]search.TrailChange, 0, len(t.Changes)+len(more))
-	for _, c := range append(slices.Clone(t.Changes), more...) {
-		if c.ID != "" && seen[c.ID] {
-			continue
+	for _, src := range [][]search.TrailChange{t.Changes, more} {
+		for i := range src {
+			if id := src[i].ID; id != "" && seen[id] {
+				continue
+			}
+			seen[src[i].ID] = true
+			changes = append(changes, src[i])
 		}
-		seen[c.ID] = true
-		changes = append(changes, c)
 	}
 	sort.SliceStable(changes, func(i, j int) bool {
-		ri, rj := changeRerank(changes[i]), changeRerank(changes[j])
+		ri, rj := metaRerank(changes[i].SearchMeta), metaRerank(changes[j].SearchMeta)
 		if ri != rj {
 			return ri > rj
 		}
@@ -646,13 +648,6 @@ func withJoinedChanges(r search.Result, more []search.TrailChange) search.Result
 	return r
 }
 
-func changeRerank(c search.TrailChange) float64 {
-	if c.SearchMeta.RerankScore != nil {
-		return *c.SearchMeta.RerankScore
-	}
-	return 0
-}
-
 // Facet names for the wire maps (truncated_types / counts_lower_bound) — the
 // BFF's RESULT_TYPE_TO_FACET values.
 const (
@@ -661,7 +656,7 @@ const (
 	facetCommits     = "commits"
 	facetPRs         = "prs"
 	facetSessions    = "sessions"
-	facetTrails      = "trails"
+	facetTrails      = search.TypesTrails
 )
 
 // semanticFacetOf maps a wire result type to its counts/truncation facet name
@@ -799,12 +794,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 		logging.Debug(ctx, "semantic search: trail search off", "cells", trailsOff)
 		warnings = append(warnings, fmt.Sprintf("trail search is not enabled in %d region(s); trail results from there are missing", len(trailsOff)))
 	}
-	trailsServed := false
-	for _, p := range pages {
-		if p.body.Grouping != "" {
-			trailsServed = true
-		}
-	}
+	trailsServed := slices.ContainsFunc(pages, func(p semanticCellPage) bool { return p.body.Grouping != "" })
 
 	merged := rankSemanticResults(pages)
 	merged = dedupSemanticResults(merged)
@@ -839,7 +829,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 	if trailsServed {
 		// Trails are grouped within the returned page only, and query-serve
 		// counts them from its ranked set: always a lower bound.
-		resp.Grouping = "page"
+		resp.Grouping = search.GroupingPage
 		if resp.CountsLowerBound == nil {
 			resp.CountsLowerBound = map[string]bool{}
 		}

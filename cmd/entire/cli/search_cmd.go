@@ -78,9 +78,9 @@ matched Changes with their number, status, matched sections, and files
 touched; commits, checkpoints, and sessions stay separate results.
 --trail-status filters trails only, so with it a search returns only trails;
 with --types, the list must include trails. It matches the parent Trail's
-status (open or closed), not its Changes'. To find one Trail, put its Trail ID (or a Change ID) in the query: it
-is looked up exactly. A project Trail number such as #166 in the query is
-matched as text.`,
+status (open or closed), not its Changes'. To find one Trail, put its
+Trail ID (or a Change ID) in the query: it is looked up exactly. A project
+Trail number such as #166 in the query is matched as text.`,
 		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --trail-status open --compact\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -102,21 +102,6 @@ matched as text.`,
 			if err != nil {
 				return fmt.Errorf("validating --types: %w", err)
 			}
-			// Flags that only apply to semantic search, named in the --code
-			// refusal below.
-			var trailOnly []string
-			for _, f := range []struct {
-				set  bool
-				name string
-			}{
-				{len(typesFlag) > 0, "--types"},
-				{len(trailStatusFlags) > 0, "--trail-status"},
-			} {
-				if f.set {
-					trailOnly = append(trailOnly, f.name)
-				}
-			}
-
 			if codeFlag {
 				// Reject flags that only apply to checkpoint search.
 				for _, pair := range []struct{ flag, name string }{
@@ -128,8 +113,11 @@ matched as text.`,
 						return fmt.Errorf("%s cannot be used with --code", pair.name)
 					}
 				}
-				if len(trailOnly) > 0 {
-					return fmt.Errorf("%s cannot be used with --code", trailOnly[0])
+				if len(typesFlag) > 0 {
+					return errors.New("--types cannot be used with --code")
+				}
+				if len(trailStatusFlags) > 0 {
+					return errors.New("--trail-status cannot be used with --code")
 				}
 				if cmd.Flags().Changed("page") {
 					return errors.New("--page cannot be used with --code")
@@ -186,13 +174,14 @@ matched as text.`,
 				})
 			}
 
-			// Extract inline filters (author:, date:, branch:, repo:) from query args.
-			// Keep the raw query for code search (which preserves author:/date:/branch:
-			// as literal text via extractInlineRepoFilters).
-			types, err = trailFilterTypes(types, slices.DeleteFunc(trailOnly, func(f string) bool { return f == "--types" }))
+			types, err = trailFilterTypes(types, len(trailStatusFlags) > 0)
 			if err != nil {
 				return err
 			}
+
+			// Extract inline filters (author:, date:, branch:, repo:) from query args.
+			// Keep the raw query for code search (which preserves author:/date:/branch:
+			// as literal text via extractInlineRepoFilters).
 
 			rawQuery := query
 			parsed := search.ParseSearchInput(query)
@@ -471,22 +460,20 @@ func hasAllReposFilter(repos []string) bool {
 	return false
 }
 
-// filterRepoWildcards returns repos with AllReposFilter entries removed.
-// trailFilterTypes applies the trail-only filters to the --types list. The
-// filters match trails only, so without --types they narrow the search to
-// trails; an explicit --types that leaves trails out is refused, as the
-// search service refuses it, so a filter is never silently dropped and read
-// as "no match".
-func trailFilterTypes(types, trailFilters []string) ([]string, error) {
-	if len(trailFilters) == 0 || slices.Contains(types, search.TypesTrails) {
+// trailFilterTypes narrows a search with no --types to trails when
+// --trail-status is set, and refuses an explicit --types that leaves trails
+// out: the search service would reject the filter (400) rather than apply it.
+func trailFilterTypes(types []string, trailStatus bool) ([]string, error) {
+	if !trailStatus || slices.Contains(types, search.TypesTrails) {
 		return types, nil
 	}
 	if len(types) == 0 {
 		return []string{search.TypesTrails}, nil
 	}
-	return nil, fmt.Errorf("%s needs --types to include trails", strings.Join(trailFilters, ", "))
+	return nil, errors.New("--trail-status needs --types to include trails")
 }
 
+// filterRepoWildcards returns repos with AllReposFilter entries removed.
 func filterRepoWildcards(repos []string) []string {
 	var out []string
 	for _, r := range repos {
@@ -1198,6 +1185,15 @@ type compactTrailSection struct {
 	Snippet string `json:"snippet,omitempty"`
 }
 
+// compactRepo is the owner/name slug of a compact hit, or the bare name when
+// the owner is unknown.
+func compactRepo(org, repo string) string {
+	if org != "" && repo != "" {
+		return org + "/" + repo
+	}
+	return repo
+}
+
 // newCompactTrail trims a trail result for --compact. Server text (titles,
 // snippets) is flattened to one line and truncated like every compact title.
 func newCompactTrail(t *search.TrailResult) *compactTrail {
@@ -1208,20 +1204,17 @@ func newCompactTrail(t *search.TrailResult) *compactTrail {
 		out.Status = p.Status
 	}
 	for _, c := range t.Changes {
-		repo := c.Repo
-		if c.Org != "" && repo != "" {
-			repo = c.Org + "/" + repo
-		}
 		change := compactTrailChange{
 			Number:               c.Number,
 			Title:                truncateOneLine(c.Title, compactTitleMaxLen),
 			Status:               c.Status,
-			Repo:                 repo,
+			Repo:                 compactRepo(c.Org, c.Repo),
 			Branch:               c.Branch,
 			Author:               c.Author.Login,
 			URL:                  c.HTMLURL,
 			FilesTouched:         c.FilesTouched,
 			FilesTouchedComplete: c.FilesTouchedComplete,
+			MatchedSections:      make([]compactTrailSection, 0, len(c.MatchedSections)),
 		}
 		for _, sec := range c.MatchedSections {
 			change.MatchedSections = append(change.MatchedSections, compactTrailSection{
@@ -1262,15 +1255,11 @@ func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int)
 	hits := make([]compactSearchHit, 0, len(pageResults))
 	for i := range pageResults {
 		r := &pageResults[i]
-		repo := r.ResultRepo()
-		if org := r.ResultOrg(); org != "" && repo != "" {
-			repo = org + "/" + repo
-		}
 		title := truncateOneLine(r.ResultTitle(), compactTitleMaxLen)
 		hit := compactSearchHit{
 			ID:              r.ResultID(),
 			Type:            r.Type,
-			Repo:            repo,
+			Repo:            compactRepo(r.ResultOrg(), r.ResultRepo()),
 			Branch:          r.ResultBranch(),
 			Author:          r.ResultAuthor(),
 			Date:            r.ResultCreatedAt(),

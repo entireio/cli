@@ -89,6 +89,9 @@ const (
 // DefaultLimit is the default number of results to fetch per request, matching the UI.
 const DefaultLimit = 100
 
+// GroupingPage is Response.Grouping when trail results were served.
+const GroupingPage = "page"
+
 // MatchTypeExact is the matchType of a known-item row: a pasted Trail or
 // Change id, commit SHA or checkpoint id the search service looked up
 // exactly. Such rows carry no relevance score.
@@ -190,19 +193,17 @@ func (t *TrailRef) UnmarshalJSON(b []byte) error {
 	var w struct {
 		plain
 
-		Body          *string `json:"body"`
-		BodyTruncated *bool   `json:"bodyTruncated"`
+		Body          string `json:"body"`
+		BodyTruncated bool   `json:"bodyTruncated"`
 	}
 	if err := json.Unmarshal(b, &w); err != nil {
 		return fmt.Errorf("decoding trail: %w", err)
 	}
 	*t = TrailRef(w.plain)
-	if t.Intent == "" && w.Body != nil {
-		t.Intent = *w.Body
+	if t.Intent == "" {
+		t.Intent = w.Body
 	}
-	if !t.IntentTruncated && w.BodyTruncated != nil {
-		t.IntentTruncated = *w.BodyTruncated
-	}
+	t.IntentTruncated = t.IntentTruncated || w.BodyTruncated
 	return nil
 }
 
@@ -256,12 +257,15 @@ type TrailResult struct {
 	ChangesComplete bool          `json:"changesComplete"`
 }
 
-// lead returns the best-matched Change, or nil when the row carries none.
-func (t *TrailResult) lead() *TrailChange {
-	if t == nil || len(t.Changes) == 0 {
-		return nil
+// fromLead reads a field of a trail result's best-matched Change, or "" when
+// it carries none.
+func fromLead(get func(*TrailChange) string) func(*TrailResult) string {
+	return func(t *TrailResult) string {
+		if len(t.Changes) == 0 {
+			return ""
+		}
+		return get(&t.Changes[0])
 	}
-	return &t.Changes[0]
 }
 
 // Result wraps a search result with its type and ranking metadata.
@@ -370,7 +374,7 @@ func (r *Result) UnmarshalJSON(b []byte) error {
 
 // resultField dispatches to the accessor matching the result's type, guarding
 // against a nil payload (returns "" for nil or unknown types like repo/pr).
-func resultField(r *Result, fromCheckpoint func(*CheckpointResult) string, fromCommit func(*CommitResult) string, fromSession func(*SessionResult) string) string {
+func resultField(r *Result, fromCheckpoint func(*CheckpointResult) string, fromCommit func(*CommitResult) string, fromSession func(*SessionResult) string, fromTrail func(*TrailResult) string) string {
 	switch r.Type {
 	case TypeCheckpoint:
 		if r.Checkpoint != nil {
@@ -384,18 +388,10 @@ func resultField(r *Result, fromCheckpoint func(*CheckpointResult) string, fromC
 		if r.Session != nil {
 			return fromSession(r.Session)
 		}
-	}
-	return ""
-}
-
-// trailField reads a field of a trail result's best-matched Change, or "" for
-// any other type or a trail row without Changes.
-func (r *Result) trailField(get func(*TrailChange) string) string {
-	if r.Type != TypeTrail {
-		return ""
-	}
-	if c := r.Trail.lead(); c != nil {
-		return get(c)
+	case TypeTrail:
+		if r.Trail != nil {
+			return fromTrail(r.Trail)
+		}
 	}
 	return ""
 }
@@ -420,10 +416,8 @@ func (r *Result) ResultOrg() string {
 	if v := resultField(r,
 		func(c *CheckpointResult) string { return c.Org },
 		func(c *CommitResult) string { return c.Org },
-		func(s *SessionResult) string { return s.Org }); v != "" {
-		return v
-	}
-	if v := r.trailField(func(c *TrailChange) string { return c.Org }); v != "" {
+		func(s *SessionResult) string { return s.Org },
+		fromLead(func(c *TrailChange) string { return c.Org })); v != "" {
 		return v
 	}
 	if v := r.rawString("org"); v != "" {
@@ -440,10 +434,8 @@ func (r *Result) ResultRepo() string {
 	if v := resultField(r,
 		func(c *CheckpointResult) string { return c.Repo },
 		func(c *CommitResult) string { return c.Repo },
-		func(s *SessionResult) string { return s.Repo }); v != "" {
-		return v
-	}
-	if v := r.trailField(func(c *TrailChange) string { return c.Repo }); v != "" {
+		func(s *SessionResult) string { return s.Repo },
+		fromLead(func(c *TrailChange) string { return c.Repo })); v != "" {
 		return v
 	}
 	if v := r.rawString("repo", "name"); v != "" {
@@ -473,10 +465,8 @@ func (r *Result) ResultBranch() string {
 				return *s.Branch
 			}
 			return ""
-		}); v != "" {
-		return v
-	}
-	if v := r.trailField(func(c *TrailChange) string { return c.Branch }); v != "" {
+		},
+		fromLead(func(c *TrailChange) string { return c.Branch })); v != "" {
 		return v
 	}
 	return r.rawString("headBranch")
@@ -487,10 +477,8 @@ func (r *Result) ResultCreatedAt() string {
 	if v := resultField(r,
 		func(c *CheckpointResult) string { return c.CreatedAt },
 		func(c *CommitResult) string { return c.CreatedAt },
-		func(s *SessionResult) string { return s.CreatedAt }); v != "" {
-		return v
-	}
-	if v := r.trailField(func(c *TrailChange) string { return c.CreatedAt }); v != "" {
+		func(s *SessionResult) string { return s.CreatedAt },
+		fromLead(func(c *TrailChange) string { return c.CreatedAt })); v != "" {
 		return v
 	}
 	return r.rawString("createdAt")
@@ -517,10 +505,8 @@ func (r *Result) ResultAuthor() string {
 				return *s.AuthorUsername
 			}
 			return ""
-		}); v != "" {
-		return v
-	}
-	if v := r.trailField(func(c *TrailChange) string { return c.Author.Login }); v != "" {
+		},
+		fromLead(func(c *TrailChange) string { return c.Author.Login })); v != "" {
 		return v
 	}
 	return r.rawString("userLogin")
@@ -540,13 +526,13 @@ func (r *Result) ResultID() string {
 				return s.SessionID
 			}
 			return s.MatchedCheckpointID // server-folded legacy session (ENT-1595)
+		},
+		func(t *TrailResult) string {
+			if t.ProjectTrail != nil && t.ProjectTrail.ID != "" {
+				return t.ProjectTrail.ID
+			}
+			return fromLead(func(c *TrailChange) string { return c.ID })(t)
 		}); id != "" {
-		return id
-	}
-	if r.Type == TypeTrail && r.Trail != nil && r.Trail.ProjectTrail != nil && r.Trail.ProjectTrail.ID != "" {
-		return r.Trail.ProjectTrail.ID
-	}
-	if id := r.trailField(func(c *TrailChange) string { return c.ID }); id != "" {
 		return id
 	}
 	return r.rawString("id")
@@ -614,15 +600,14 @@ func (r *Result) ResultTitle() string {
 			}
 			return c.CommitMessage
 		},
-		func(s *SessionResult) string { return s.DisplayName }); v != "" {
-		return v
-	}
-	// A Trail row is titled by its parent Trail; a Change with no parent (or
-	// whose parent title was withheld) by the Change itself.
-	if r.Type == TypeTrail && r.Trail != nil && r.Trail.ProjectTrail != nil && r.Trail.ProjectTrail.Title != "" {
-		return r.Trail.ProjectTrail.Title
-	}
-	if v := r.trailField(func(c *TrailChange) string { return c.Title }); v != "" {
+		func(s *SessionResult) string { return s.DisplayName },
+		func(t *TrailResult) string {
+			// The parent title can be withheld; the Change's title stands in.
+			if t.ProjectTrail != nil && t.ProjectTrail.Title != "" {
+				return t.ProjectTrail.Title
+			}
+			return fromLead(func(c *TrailChange) string { return c.Title })(t)
+		}); v != "" {
 		return v
 	}
 	return r.rawString("title", "name", "fullName")
@@ -732,16 +717,11 @@ func (c Config) requestTypes() []string {
 	return searchTypes
 }
 
-// WantsTrails reports whether the caller named trails in Types. Only then is a
+// wantsTrails reports whether the caller named trails in Types. Only then is a
 // server with trail search off reported: a default search that also gets
 // trails says nothing when that server leaves them out.
-func (c Config) WantsTrails() bool {
+func (c Config) wantsTrails() bool {
 	return slices.Contains(c.Types, TypesTrails)
-}
-
-// hasTrailFilters reports whether any trail-only filter is set.
-func (c Config) hasTrailFilters() bool {
-	return len(c.TrailStatuses) > 0
 }
 
 // ScopeSlugs resolves the repo scope of a search: the explicit repo filters
@@ -776,7 +756,7 @@ func (c Config) ScopeSlugs() (slugs []string, allRepos bool) {
 
 // HasFilters reports whether any filter fields are set on the config.
 func (c Config) HasFilters() bool {
-	return c.Author != "" || c.Date != "" || c.Branch != "" || len(c.Repos) > 0 || c.AllRepos || c.hasTrailFilters()
+	return c.Author != "" || c.Date != "" || c.Branch != "" || len(c.Repos) > 0 || c.AllRepos || len(c.TrailStatuses) > 0
 }
 
 // ParsedInput holds the parsed query and optional filters extracted from search input.
@@ -989,7 +969,7 @@ func CellV4(ctx context.Context, client *api.Client, cfg Config, repoIDs []strin
 		return nil, ErrCellUnavailable
 	}
 	resp, err := parseSearchResponse(status, body)
-	if cfg.WantsTrails() {
+	if cfg.wantsTrails() {
 		return classifyTrailsOff(resp, err)
 	}
 	return resp, err
