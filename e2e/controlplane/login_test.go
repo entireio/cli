@@ -151,8 +151,7 @@ func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, 
 		if u := a.page.URL(); u != lastURL {
 			lastURL, lastChange = u, time.Now()
 		} else if time.Since(lastChange) > stallAfter {
-			a.captureStall(redact)
-			return fmt.Errorf("login stalled on %s for %s (see %s)", pageName(u), stallAfter, stallArtifactPrefix)
+			return fmt.Errorf("login stalled on %s for %s (%s)", pageName(u), stallAfter, a.captureStall(redact))
 		}
 		if err := a.step(); err != nil {
 			return err
@@ -160,26 +159,43 @@ func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, 
 	}
 }
 
-const stallArtifactPrefix = "login-stall.*"
-
 // captureStall saves the stalled page to the artifact run dir: its buttons
 // and text, redacted, and a screenshot only of a GitHub page (Entire's device
-// page shows the code).
-func (a *approver) captureStall(redact *strings.Replacer) {
+// page shows the code). It returns which files it saved, and why any is
+// missing.
+func (a *approver) captureStall(redact *strings.Replacer) string {
 	dir := testutil.ArtifactRunDir()
-	title, _ := a.page.Title()
-	body, _ := a.page.Locator("body").InnerText()
-	buttons, _ := a.page.Evaluate(`() => [...document.querySelectorAll('button, input[type=submit]')]
+	title, titleErr := a.page.Title()
+	body, bodyErr := a.page.Locator("body").InnerText()
+	buttons, buttonsErr := a.page.Evaluate(`() => [...document.querySelectorAll('button, input[type=submit]')]
 		.map(b => (b.disabled ? '[disabled] ' : '') + (b.innerText || b.value || '').trim())`)
-	report := fmt.Sprintf("page: %s\ntitle: %s\n\nbuttons:\n%v\n\nbody:\n%s\n", pageName(a.page.URL()), title, buttons, body)
-	_ = os.WriteFile(filepath.Join(dir, "login-stall.txt"), []byte(redact.Replace(report)), 0o644)
+	report := fmt.Sprintf("page: %s\ntitle: %s\n\nbuttons:\n%v\n\nbody:\n%s\n\nread errors: %v\n",
+		pageName(a.page.URL()), title, buttons, body, errors.Join(titleErr, bodyErr, buttonsErr))
 
+	var saved, failed []string
+	if err := os.WriteFile(filepath.Join(dir, "login-stall.txt"), []byte(redact.Replace(report)), 0o644); err != nil {
+		failed = append(failed, "login-stall.txt: "+err.Error())
+	} else {
+		saved = append(saved, "login-stall.txt")
+	}
 	if u, err := url.Parse(a.page.URL()); err == nil && u.Host == "github.com" {
-		_, _ = a.page.Screenshot(playwright.PageScreenshotOptions{
+		if _, err := a.page.Screenshot(playwright.PageScreenshotOptions{
 			Path:     playwright.String(filepath.Join(dir, "login-stall.png")),
 			FullPage: playwright.Bool(true),
-		})
+		}); err != nil {
+			failed = append(failed, "login-stall.png: "+err.Error())
+		} else {
+			saved = append(saved, "login-stall.png")
+		}
 	}
+	note := "saved " + strings.Join(saved, ", ")
+	if len(saved) == 0 {
+		note = "nothing saved"
+	}
+	if len(failed) > 0 {
+		note += "; failed " + strings.Join(failed, "; ")
+	}
+	return redact.Replace(note)
 }
 
 // pageName is a page URL without its query, which on the device page carries
