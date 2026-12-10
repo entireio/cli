@@ -33,6 +33,9 @@ curl -fsSL https://entire.com/install.sh | bash  # macOS and Linux, without Home
 irm https://entire.com/install.ps1 | iex         # Windows PowerShell 5.1+
 ```
 
+The installer is a Bash script. Fish users should keep the trailing `| bash`;
+the installer provides Fish-specific PATH setup when needed.
+
 For the nightly channel (prerelease builds with the latest changes):
 
 ```bash
