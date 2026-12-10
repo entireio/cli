@@ -40,6 +40,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/perf"
 	"github.com/entireio/cli/redact"
+	transcriptlib "github.com/entireio/cli/transcript"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -751,6 +752,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		Agent:                       opts.Agent,
 		Model:                       opts.Model,
 		TurnID:                      opts.TurnID,
+		CrossRepo:                   opts.CrossRepo,
 		TranscriptIdentifierAtStart: opts.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   opts.CheckpointTranscriptStart,
 		TranscriptLinesAtStart:      opts.CheckpointTranscriptStart, //nolint:staticcheck // deliberate: written so older CLIs can still read the metadata
@@ -1213,6 +1215,9 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 			StartLine:  startLine,
 		})
 	}
+	if err == nil && !usedAgent {
+		compacted, err = redactSessionIntents(compacted)
+	}
 	if err != nil {
 		compactSpan.RecordError(err)
 		logging.Warn(compactCtx, "compact transcript generation failed, skipping transcript.jsonl",
@@ -1250,6 +1255,31 @@ func (s *treeWriter) writeCompactTranscript(ctx context.Context, agentType types
 		Hash: blobHash,
 	}
 	return &boundary
+}
+
+// redactSessionIntents redacts the lines of a compact transcript that can
+// hold a session intent block, which the compactor adds only to a line with
+// the marker. It builds an intent from a command's text with runs of
+// whitespace collapsed, so text the redactor saw apart ("ACME  1234") can come
+// back joined after the transcript was redacted. Every other line is left as
+// it was redacted before compaction.
+func redactSessionIntents(compacted []byte) ([]byte, error) {
+	marker := []byte(transcriptlib.SessionIntentMarker)
+	if !bytes.Contains(compacted, marker) {
+		return compacted, nil
+	}
+	lines := bytes.SplitAfter(compacted, []byte("\n"))
+	for i, line := range lines {
+		if !bytes.Contains(line, marker) {
+			continue
+		}
+		redacted, err := redact.JSONLBytes(line)
+		if err != nil {
+			return nil, fmt.Errorf("redact session intents: %w", err)
+		}
+		lines[i] = redacted.Bytes()
+	}
+	return bytes.Join(lines, nil), nil
 }
 
 // NormalizeFilesTouched returns files deduplicated, sorted, and normalized to
@@ -1408,24 +1438,15 @@ func (s *GitStore) Read(ctx context.Context, checkpointID id.CheckpointID) (*Che
 // readSummaryFromCheckpointTree reads the root CheckpointSummary from a checkpoint
 // tree (the tree holding metadata.json plus the numbered session dirs). It is
 // shared by the git-branch store (which descends to <shard>/<id>) and the
-// git-refs store (whose ref tree is the checkpoint tree directly). It returns
-// (nil, nil) when metadata.json is absent so callers normalize a missing
-// checkpoint to ErrCheckpointNotFound via the contract.
+// git-refs store (whose ref tree is the checkpoint tree directly).
+//
+// It returns (nil, nil) only when metadata.json is absent from the tree, so
+// callers normalize a missing checkpoint to ErrCheckpointNotFound via the
+// contract. A metadata.json that is listed but cannot be read (its blob could
+// not be fetched) is an error: the checkpoint exists, and reporting it absent
+// sends the user after the wrong cause, while a session lookup would fall back
+// to position and, on gapped session folders, read the wrong session.
 func readSummaryFromCheckpointTree(checkpointTree *FetchingTree) (*CheckpointSummary, error) {
-	// Read root metadata.json as CheckpointSummary (auto-fetches blob if needed)
-	metadataFile, err := checkpointTree.File(paths.MetadataFileName)
-	if err != nil {
-		return nil, nil //nolint:nilnil,nilerr // metadata.json not found
-	}
-	return parseSummaryFile(metadataFile)
-}
-
-// readSummaryForSessionLookup returns (nil, nil) only when metadata.json is
-// absent from the tree. Unlike readSummaryFromCheckpointTree, a metadata.json
-// that exists but cannot be read (a failed blob fetch) is an error: the session
-// lookup would otherwise fall back to position and, on a checkpoint with gapped
-// session folders, silently read the wrong session.
-func readSummaryForSessionLookup(checkpointTree *FetchingTree) (*CheckpointSummary, error) {
 	if _, err := checkpointTree.inner.FindEntry(paths.MetadataFileName); err != nil {
 		if errors.Is(err, object.ErrEntryNotFound) {
 			return nil, nil //nolint:nilnil // metadata.json absent
@@ -1471,7 +1492,7 @@ func (s *GitStore) getSessionTree(ctx context.Context, checkpointID id.Checkpoin
 // sessionTreeAt resolves the session at position sessionIndex of the
 // checkpoint's sessions list. Shared by both persistent backends.
 func sessionTreeAt(checkpointTree *FetchingTree, sessionIndex int) (*FetchingTree, error) {
-	summary, err := readSummaryForSessionLookup(checkpointTree)
+	summary, err := readSummaryFromCheckpointTree(checkpointTree)
 	if err != nil {
 		return nil, err
 	}
@@ -1558,7 +1579,7 @@ func (s *GitStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.Che
 // backends. A session that cannot be read carries its error in its result so
 // the others are still returned.
 func readSessionsMetadataFromTree(ctx context.Context, checkpointTree *FetchingTree) ([]SessionMetadataResult, error) {
-	summary, err := readSummaryForSessionLookup(checkpointTree)
+	summary, err := readSummaryFromCheckpointTree(checkpointTree)
 	if err != nil {
 		return nil, err
 	}

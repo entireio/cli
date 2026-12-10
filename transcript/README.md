@@ -88,6 +88,27 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
 - Image: passed through from the source verbatim. The image source is either
   inline base64 or an `entire-asset:assets/…` placeholder left by image
   externalization.
+- Session intent: `{"type": "session_intent", "text": string}`, on assistant
+  lines only, right after the `tool_use` block that published it. An agent
+  publishes its session's goal by running a shell command that is a single
+  `echo "Entire-Session-Intent: <goal>"` and nothing else; every converter and
+  the fold recognize that call, whatever the agent names its shell tool, from
+  the tool input's `command` or `cmd` (a string, or an argument vector such as
+  `["bash", "-lc", "<script>"]`). The `tool_use` block itself is kept as it
+  is. `text` has control characters and runs of whitespace collapsed to single
+  spaces and is cut to 200 characters. An echo chained with other commands,
+  redirected, or with an argument the shell would expand (`$`, a backtick, an
+  unquoted `*`, `?`, `[`, `{`, `}`, `~`, `#`, `^` or `=`) is
+  not an intent. Neither is an echo with a flag (`-n`, `-e`, `-E`) or with a
+  backslash left in its text, because shells disagree on what those print. A
+  word must be one piece, all unquoted or one quoted string: a word joined
+  from several pieces (`ACME-""1234`) is not an intent, so each word of `text` appears whole in the command. An
+  argument vector is either `echo` with its arguments or a shell (`sh`,
+  `bash`, `zsh`, `dash` or `ksh`, bare or as a path) with `-c` or `-lc` and a
+  script. `text` still has its whitespace collapsed, so it can hold text
+  that redaction of the command did not match: redact a line that has a
+  `session_intent` block again before storing it. The latest block in a transcript is the session's current
+  intent; `SessionIntents` lists them in order.
 - Anchor: `{"type": "anchor", "session": string, "turn": string}`, the one
   block of an anchor line (see Turn anchors).
 - Any other block type is passed through verbatim. Thinking blocks are dropped
@@ -387,3 +408,7 @@ Decode each streamed record into a zero `Record`. `encoding/json` leaves fields 
 ### Resource use
 
 A `Folder` keeps every message in memory and has no limits of its own. Applying a record costs time in the record's size, with one exception: the first `append` or `result` after a `message` record splits that record's content into blocks, once. Until an `append` or a matching `result` takes the split blocks over as the content, they are kept beside the original bytes, so such a message briefly costs twice its size. Producing a line costs time in that message's size, and `Lines` in the size of all messages. A caller folding records from an untrusted source must bound the number and size of records and messages itself.
+
+Codex desktop `response_item` records also preserve assistant `agent_message`
+text from `author.role` and text blocks from custom-tool output arrays. Event
+mirrors and encrypted reasoning stay excluded; tool results remain paired by call ID.

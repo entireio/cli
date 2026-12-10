@@ -381,7 +381,7 @@ always runnable in every build.
   the create — after the readiness wait, or straight away with `--no-wait`,
   which core accepts on a provisioning repo — skipped when the create already
   reports it; its failure keeps the repo and prints the `repo edit` that
-  finishes the job. Output names the repo by its path, `/et/<project>/<repo>`:
+  finishes the job. Output names the repo by its reference, `et/<project>/<repo>`:
   from the server's full name or `/et/`
   path, else the resolved project name, else (a ULID `--project` with neither)
   one project lookup, made only then and only when the output would use it.
@@ -713,6 +713,25 @@ always runnable in every build.
   path form, `--project` is checked for agreement: a name compares
   case-insensitively before any request, a ULID against the resolved repo's
   owning project at the cost of one `GetRepo`.
+  Every project input (positional, `--project`, or the project half of a
+  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`,
+  with an optional leading `/` as repo references take it.
+  `et/<name>` is always a name, even one shaped like a ULID; `gh/<owner>`
+  resolves through Core's project resolver. Control-plane commands also take
+  a bare name or project ULID, unadvertised; a bare name that misses offers
+  `gh/<name>`. Trail and agent `--project` refuse a bare name but take a
+  project ULID, pinned: every later resolution of the project must return
+  that ID or the command stops before reading or writing. A GitHub owner's
+  project is refused by repo-scoped `--project`, by `project delete` in any
+  form, and by `repo create` (a ULID is left to Core, which refuses it);
+  other writes are left to Core. Project IDs are not shown to people: tables
+  show REF and the owner's name, messages name the reference, and `--json`
+  keeps the server's record whole and adds `ref` (project) or `projectRef`
+  (repo).
+  Repos print the same way, as `et/<project>/<repo>` and
+  `gh/<owner>/<repo>` with no leading `/` (input takes either), including
+  the `repo` field `repo list` and `repo mirror list` add to `--json`;
+  Core's own `path` field keeps its `/`.
   Native names are validated client-side against the server's own rules
   (`nativeProjectRe`/`nativeRepoRe`, mirroring `normalizeName` in entiredb
   `core/resource/project_name.go`); those bounds are server parity only and buy
@@ -1035,7 +1054,7 @@ agents at, instead of enumerating a surface that goes stale.
 When trails are enabled, the first-turn injection introduces a trail as
 project-level intent across repositories and branches. It asks agents to inspect
 the current branch's trail, reuse intent where appropriate, and keep the trail's
-description current. Command details come from `entire agent-help trail`; the
+intent current. Command details come from `entire agent-help trail`; the
 injection retains auto-detected repository context without listing unrelated
 checkpoint or setup workflows.
 
@@ -1261,3 +1280,9 @@ it. Wrap confirmations and other fields in a form, and do not duplicate the
 - Always use the accessibility helpers for any `huh` forms/prompts
 - Test new interactive features with `ACCESSIBLE=1` to ensure they work
 - The accessible mode is documented in `--help` output
+
+### Product changelog
+
+`entire changelog` lists product announcements and CLI releases without login or
+repository setup. `changelog search` searches their full text; `--only-cli` limits
+either command to CLI releases. See [Product changelog](../changelog-command.md).

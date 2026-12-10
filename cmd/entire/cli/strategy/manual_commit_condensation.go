@@ -103,6 +103,12 @@ type condenseOpts struct {
 	// so it can also release the copy afterwards. nil means CondenseSession
 	// resolves it itself, once.
 	storedRoot *os.Root
+
+	// agentCommitFiles is set by PostCommit only, when the session's own agent
+	// made the commit mid-turn (isAgentOwnCommit). The checkpoint's
+	// files_touched then credits these committed files (every one, or for an
+	// amend those the amend changed), not just the recorded ones.
+	agentCommitFiles map[string]struct{}
 }
 
 // redactSessionJSONLBytes runs the regex-only redaction pipeline (the
@@ -780,7 +786,11 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	if storedRoot == nil {
 		storedRoot = storedSessionRootOrNil(ctx, state)
 	}
-	sessionData, extractErr := s.extractSessionDataFrom(ctx, ag, state, storedRoot)
+	// The session the agent-commit fast path stamped this trailer for made the
+	// commit: its checkpoint is written even without a transcript or recorded
+	// files, since the trailer already names it (agentStampedFor).
+	stampedFor := agentStampedFor(ctx, checkpointID, state.SessionID)
+	sessionData, extractErr := s.extractSessionDataFrom(ctx, ag, state, storedRoot, stampedFor)
 	if extractErr != nil {
 		extractSessionDataSpan.RecordError(extractErr)
 		extractSessionDataSpan.End()
@@ -809,11 +819,13 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 		}
 	}
 
-	if skipped := skipIfNothingToCondense(logCtx, sessionData, state, checkpointID); skipped != nil {
-		return skipped, nil
+	if !stampedFor {
+		if skipped := skipIfNothingToCondense(logCtx, sessionData, state, checkpointID); skipped != nil {
+			return skipped, nil
+		}
 	}
 
-	filterFilesTouched(sessionData, committedFiles, state)
+	filterFilesTouched(sessionData, committedFiles, state, o.agentCommitFiles)
 
 	// sessionData.Transcript is left as the raw transcript; only the sanitized,
 	// externalized, redacted copy is stored.
@@ -823,8 +835,12 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	if err != nil {
 		return nil, err
 	}
-	if skipped := skipIfPostRedactionEmpty(logCtx, redactedTranscript, sessionData, state, checkpointID); skipped != nil {
-		return skipped, nil
+	// A trailer the fast path stamped for this session is already in the
+	// commit, so its checkpoint is written even when nothing is left to store.
+	if !stampedFor {
+		if skipped := skipIfPostRedactionEmpty(logCtx, redactedTranscript, sessionData, state, checkpointID); skipped != nil {
+			return skipped, nil
+		}
 	}
 
 	// Telemetry-only search probe, computed exactly once for every result this
@@ -1107,8 +1123,21 @@ func redactSessionTranscript(
 // were registered at SessionStart but never produced anything (e.g. ephemeral
 // Codex sessions whose hooks fired with a null transcript_path and never
 // reached SaveStep) inherit another session's committed files.
-func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[string]struct{}, state *SessionState) {
+//
+// agentCommitFiles (condenseOpts.agentCommitFiles), when set, means the
+// session's own agent made the commit mid-turn: the result is every credited
+// file outside Entire and agent metadata, plus committed metadata files the
+// session recorded editing, and the evidence-of-work guard is skipped because
+// the commit itself is the evidence. Only the checkpoint's files_touched
+// changes; session state and carry-forward still use the recorded files.
+// The session the fast path stamped the trailer for (agentStampedFor) earns
+// whole-commit credit only this way, under the same rule.
+func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[string]struct{}, state *SessionState, agentCommitFiles map[string]struct{}) {
 	if len(committedFiles) == 0 {
+		return
+	}
+	if len(agentCommitFiles) > 0 {
+		sessionData.FilesTouched = agentCommitFilesTouched(sessionData.FilesTouched, committedFiles, agentCommitFiles)
 		return
 	}
 	if len(sessionData.FilesTouched) > 0 {
@@ -1131,6 +1160,28 @@ func filterFilesTouched(sessionData *ExtractedSessionData, committedFiles map[st
 		return
 	}
 	sessionData.FilesTouched = committedFilesExcludingMetadata(committedFiles)
+}
+
+// agentCommitFilesTouched returns the sorted union of the recorded files the
+// commit contains and every credited file outside Entire metadata. Recorded
+// files matter for metadata paths (e.g. opencode.json) the session itself
+// edited, which the ordinary recorded ∩ committed path also keeps.
+func agentCommitFilesTouched(recorded []string, committedFiles, credited map[string]struct{}) []string {
+	union := committedFilesExcludingMetadata(credited)
+	seen := make(map[string]struct{}, len(union))
+	for _, f := range union {
+		seen[f] = struct{}{}
+	}
+	for _, f := range recorded {
+		_, inCommit := committedFiles[f]
+		_, dup := seen[f]
+		if inCommit && !dup {
+			seen[f] = struct{}{}
+			union = append(union, f)
+		}
+	}
+	slices.Sort(union)
+	return union
 }
 
 // sessionHasEvidenceOfWork returns true when the session looks like a real
@@ -1584,16 +1635,22 @@ func condensationTranscript(ctx context.Context, ag agent.Agent, state *SessionS
 //     missing transcript will not appear: degrade likewise. Erroring here made
 //     the zombie sweep retry such a session at every session start until it
 //     aged out.
-//   - Anything else is a transient race (the file exists but the write has not
-//     landed): error, so the failed condensation leaves session state
-//     untouched and the next commit re-condenses with the populated transcript.
+//   - Anything else is treated as a transient race (the file exists but the
+//     write has not landed): error, leaving session state untouched for the
+//     next commit. That commit gets a new checkpoint ID, so this applies only
+//     where no trailer depends on the write (see extractSessionDataFrom).
 func (s *ManualCommitStrategy) extractSessionData(ctx context.Context, ag agent.Agent, state *SessionState) (*ExtractedSessionData, error) {
-	return s.extractSessionDataFrom(ctx, ag, state, storedSessionRootOrNil(ctx, state))
+	return s.extractSessionDataFrom(ctx, ag, state, storedSessionRootOrNil(ctx, state), false)
 }
 
 // extractSessionDataFrom is extractSessionData with the stored-copy root
-// already resolved (see condensationTranscript).
-func (s *ManualCommitStrategy) extractSessionDataFrom(ctx context.Context, ag agent.Agent, state *SessionState, storedRoot *os.Root) (*ExtractedSessionData, error) {
+// already resolved (see condensationTranscript). stampedFor marks the session
+// the agent-commit fast path stamped the trailer for (agentStampedFor): a
+// missing transcript then degrades like the cases above, since erroring would
+// leave the already-written trailer naming a checkpoint that never exists. A
+// failed condensation does not retry into the same ID: the reservation is
+// taken only after extraction succeeds.
+func (s *ManualCommitStrategy) extractSessionDataFrom(ctx context.Context, ag agent.Agent, state *SessionState, storedRoot *os.Root, stampedFor bool) (*ExtractedSessionData, error) {
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	transcript, transcriptPath := condensationTranscript(ctx, ag, state, storedRoot)
 
@@ -1606,7 +1663,7 @@ func (s *ManualCommitStrategy) extractSessionDataFrom(ctx context.Context, ag ag
 				slog.String("agent_type", string(state.AgentType)),
 			)
 			return &ExtractedSessionData{FilesTouched: state.FilesTouched}, nil
-		case lateWriter || state.StepCount > 0 || state.IsEnded():
+		case lateWriter || state.StepCount > 0 || state.IsEnded() || stampedFor:
 			logging.Warn(logCtx, "transcript unavailable at condensation, degrading to files/prompt-only checkpoint",
 				slog.String("session_id", state.SessionID),
 				slog.Int("step_count", state.StepCount))
@@ -2035,13 +2092,13 @@ func storedSessionFileName(sessionID, base string) (string, error) {
 // stored transcript and prompt copy from.
 //
 // The copy is written by the session's own turn-end hooks, so it lives in the
-// worktree the session ran in (state.WorktreePath). That is usually the current
-// worktree, but the sweep and doctor condense sessions recorded in other
-// worktrees of the same repository, and reading the current worktree's .entire
-// for those finds nothing — the checkpoint then loses its transcript when the
-// agent's live file is gone. foreignWorktreeEntireRoot handles that one case;
-// anything it does not positively accept falls back to the current worktree,
-// which is the behaviour before it existed.
+// session's home worktree. That is usually the current worktree, but the
+// sweep and doctor condense sessions homed in other worktrees of the same
+// repository, and reading the current worktree's .entire for those finds
+// nothing — the checkpoint then loses its transcript when the agent's live
+// file is gone. homeEntireRoot handles that case; anything it does not
+// positively accept falls back to the current worktree, which is the
+// behaviour before it existed.
 //
 // Every reader of the stored copy goes through it — condensation, the
 // commit-time content gate, prompts and the pending preview — and the
@@ -2049,13 +2106,15 @@ func storedSessionFileName(sessionID, base string) (string, error) {
 // ends in another worktree of the repository adds to the same copy rather
 // than starting a second one there.
 func storedSessionRoot(ctx context.Context, state *SessionState) (*os.Root, error) {
-	home := state.WorktreePath
+	home := state
 	if state.InWorktreeView {
-		// WorktreePath names the committing worktree for the view; the copy
-		// is still the home's.
-		home = state.ViewHomePath
+		// WorktreePath and WorktreeID name the committing worktree for the
+		// view; the copy is still the home's.
+		view := *state
+		view.WorktreePath, view.WorktreeID = state.ViewHomePath, state.ViewHomeID
+		home = &view
 	}
-	if root, ok := foreignWorktreeEntireRoot(ctx, home, entiredir.OpenAtForRead); ok {
+	if root, _ := homeEntireRoot(ctx, home, entiredir.OpenAtForRead); root != nil {
 		return root, nil
 	}
 	return entiredir.OpenForRead(ctx) //nolint:wrapcheck // callers treat any failure as "no stored copy"
@@ -2071,81 +2130,91 @@ func storedSessionRootOrNil(ctx context.Context, state *SessionState) *os.Root {
 	return root
 }
 
-// foreignWorktreeEntireRoot opens the .entire directory of recorded, a
-// worktree path read from a session-state file, when and only when that path
-// is a different worktree registered for THIS repository. ok is false for an
-// empty or relative path, the current worktree itself, a path git does not
-// list for this repository, and a .entire that is missing, a symlink, or
-// otherwise fails paths.ValidateEntireDirAt. A refusal is never returned as
-// an error, but it is logged at Warn naming the reason: the caller is a
-// condensation, which then reads the current worktree's copy instead, and a
-// transcript-less or stale checkpoint should be explainable from the log. The
-// common cases (no recorded path, or the current worktree) return without
-// logging.
+// homeEntireRoot opens the .entire directory of state's home worktree when,
+// and only when, that home is confirmed (confirmedHome) and is not the
+// current worktree. root is nil, and refused false, for a session with no
+// recorded home and for a home that is the current worktree. root is nil and
+// refused true when the home cannot be confirmed (a path git does not list for
+// this repository, a relative path, a worktree git added at the home's path
+// after moving or removing it) or its .entire is missing, a symlink, or
+// otherwise fails paths.ValidateEntireDirAt. A refusal is never returned as an
+// error, but it is logged at Warn naming the reason: the caller then uses the
+// current worktree's copy instead, and a transcript-less or stale checkpoint
+// should be explainable from the log. The common cases (no recorded path, or
+// the current worktree is the home) return without logging or listing
+// worktrees.
 //
-// recorded arrived as data, so it is never used as a root base. It only
-// selects an entry from `git worktree list`, and the path git printed is what
-// the root is opened on. The comparison is lexical on cleaned paths: resolving
-// symlinks in recorded to make it match would let the state file pick the
-// directory.
-func foreignWorktreeEntireRoot(ctx context.Context, recorded string, open func(worktreeRoot string) (*os.Root, error)) (*os.Root, bool) {
+// The recorded path arrived as data, so it is never used as a root base. It
+// only selects an entry from `git worktree list`, and the path git printed is
+// what the root is opened on. A home moved by `git worktree move` before any
+// hook could record its new path is found by its marker, so while it is
+// confirmed the worktree git then added at its old path neither receives nor
+// supplies the session's copy.
+func homeEntireRoot(ctx context.Context, state *SessionState, open func(worktreeRoot string) (*os.Root, error)) (root *os.Root, refused bool) {
+	recorded := state.WorktreePath
 	if recorded == "" {
 		return nil, false
 	}
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	refuse := func(reason string, attrs ...any) (*os.Root, bool) {
-		logging.Warn(logCtx, "stored session copy: not reading from the session's recorded worktree; condensation uses the current worktree's copy instead",
+		logging.Warn(logCtx, "stored session copy: not using the session's home worktree; using the current worktree's copy instead",
 			append([]any{slog.String("reason", reason), slog.String("recorded_worktree", recorded)}, attrs...)...)
-		return nil, false
+		return nil, true
 	}
 	current, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		return refuse("current worktree unresolved", slog.String("error", err.Error()))
 	}
-	if filepath.Clean(recorded) == filepath.Clean(current) {
+	// The current worktree is the home at its recorded path under the rule
+	// confirmedHome applies there, or as the home moved here. A session
+	// without a marker has only its path, and a fallback would land here
+	// anyway. A worktree at a marked session's recorded path that its marker
+	// and ID do not confirm may be one git added there after the home moved,
+	// so that is left to confirmedHome.
+	atRecorded := filepath.Clean(recorded) == filepath.Clean(current)
+	if state.WorktreeID == "" || state.WorktreeIncarnation == "" {
+		if atRecorded {
+			return nil, false
+		}
+	} else if verdict := homeAt(ctx, state, current); verdict == homeMovedHere || (atRecorded && homeAtPath(state, current, verdict)) {
 		return nil, false
-	}
-	if !filepath.IsAbs(recorded) {
-		return refuse("recorded worktree path is not absolute")
 	}
 	registered, err := gitrepo.ListWorktreePaths(ctx, current)
 	if err != nil {
 		return refuse("git worktree list failed", slog.String("error", err.Error()))
 	}
-	want := filepath.Clean(recorded)
-	var match string
-	for _, p := range registered {
-		if filepath.Clean(p) == want {
-			match = p
-			break
-		}
+	home, proof := confirmedHome(ctx, state, registered)
+	if proof == homeNotConfirmed {
+		return refuse("session's home worktree could not be confirmed for this repository")
 	}
-	if match == "" || !filepath.IsAbs(match) {
-		return refuse("recorded worktree is not registered for this repository")
+	if paths.SameDir(home, current) {
+		return nil, false
 	}
-	if err := paths.ValidateEntireDirAt(match); err != nil {
-		return refuse("recorded worktree's .entire failed validation", slog.String("error", err.Error()))
+	if err := paths.ValidateEntireDirAt(home); err != nil {
+		return refuse("home worktree's .entire failed validation", slog.String("error", err.Error()))
 	}
-	root, err := open(match)
+	root, err = open(home)
 	if err != nil {
-		return refuse("recorded worktree's .entire could not be opened", slog.String("error", err.Error()))
+		return refuse("home worktree's .entire could not be opened", slog.String("error", err.Error()))
 	}
-	return root, true
+	return root, false
 }
 
 // OpenSessionEntireDir opens, for writing, the .entire directory that holds
-// sessionID's stored transcript and prompt copy: its home worktree's, under
-// the same rules storedSessionRoot reads it by, else the current worktree's
-// (a session with no state yet, or whose home git no longer lists). A session
-// resumed in another worktree of the repository therefore keeps one copy, in
-// the place every reader looks.
+// sessionID's stored transcript and prompt copy: its confirmed home
+// worktree's, under the same rules storedSessionRoot reads it by, else the
+// current worktree's (a session with no state yet, or whose home can't be
+// confirmed). A session resumed in another worktree of the repository
+// therefore keeps one copy, in the place every reader looks, and while a moved
+// home is confirmed a worktree git added at its old path receives none of it.
 func OpenSessionEntireDir(ctx context.Context, sessionID string) (*os.Root, error) {
 	state, err := LoadSessionState(ctx, sessionID)
 	if err == nil && state != nil && state.WorktreePath != "" {
-		if root, ok := foreignWorktreeEntireRoot(ctx, state.WorktreePath, entiredir.OpenAt); ok {
+		root, refused := homeEntireRoot(ctx, state, entiredir.OpenAt)
+		if root != nil {
 			return root, nil
 		}
-		if current, wtErr := paths.WorktreeRoot(ctx); wtErr == nil && !isSessionHomeWorktree(current, state) {
+		if refused {
 			// The copy now starts over here, where readers of this session
 			// won't look while its home is registered: say so.
 			logging.Warn(logging.WithComponent(ctx, "checkpoint"), "session's home worktree .entire unavailable; storing its transcript and prompts in the current worktree",
@@ -2257,7 +2326,7 @@ func ensureCondensationAttemptID(ctx context.Context, state *SessionState) (id.C
 	if checkpointID := state.PendingCondensationID(); checkpointID != id.EmptyCheckpointID {
 		return checkpointID, false, nil
 	}
-	checkpointID, err := cpkg.GenerateCheckpointID(ctx)
+	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
 		return id.EmptyCheckpointID, false, fmt.Errorf("generate checkpoint ID: %w", err)
 	}
@@ -2309,11 +2378,11 @@ func openSessionCondensationRepository(ctx context.Context, state *SessionState)
 		if err != nil {
 			return nil, fmt.Errorf("resolve current repository metadata: %w", err)
 		}
-		sessionMetadata, err := gitrepo.ResolveWorktreeMetadata(state.WorktreePath)
 		// The metadata resolver validates any linked-worktree registration the
 		// Git directory claims. Compare the validated common directories
 		// without spawning git under the lock.
-		if err == nil && sameDir(currentMetadata.CommonDir, sessionMetadata.CommonDir) {
+		same, err := gitrepo.SameRepositoryAs(currentMetadata, state.WorktreePath)
+		if err == nil && same {
 			var repo *git.Repository
 			repo, err = gitrepo.OpenPath(state.WorktreePath)
 			if err == nil {

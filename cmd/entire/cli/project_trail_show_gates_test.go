@@ -122,7 +122,7 @@ func TestProjectTrailShowTextIncludesChangeGates(t *testing.T) {
 	require.NoError(t, err)
 	require.Regexp(t, `(?s)  Changes:\n.*`+
 		`  Gates for widget/7:\n    Mergeable: no\n    Head:      abc1234d\n    Conflicts: clean\n    Gates:\n      ✗ checks  failed  1 check failed\n.*`+
-		`  Gates for widget/8:\n.*\nDescription:\n`, out, "gates sit under the changes, before the description")
+		`  Gates for widget/8:\n.*\nIntent:\n`, out, "gates sit under the changes, before the intent")
 	require.NotContains(t, out, "Gates for api/3", "a merged change prints no gates")
 	require.NotContains(t, out, "Gates for web/4", "an unreadable change prints no gates")
 }
