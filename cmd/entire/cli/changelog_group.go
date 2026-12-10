@@ -10,6 +10,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/changelog"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/mdrender"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/spf13/cobra"
 )
 
@@ -85,7 +86,13 @@ func writeChangelog(w io.Writer, entries []changelog.Entry, asJSON bool) error {
 		if i > 0 {
 			markdown.WriteString("\n---\n\n")
 		}
-		fmt.Fprintf(&markdown, "# %s\n\n%s · %s\n\n%s\n", entry.Title, entry.Date, entry.URL, entry.Content)
+		// Entries are server text: strip escape sequences and control runes
+		// before they reach the terminal, in both rendered and plain output.
+		fmt.Fprintf(&markdown, "# %s\n\n%s · %s\n\n%s\n",
+			tuiutil.SanitizeDisplayLine(entry.Title),
+			tuiutil.SanitizeDisplayLine(entry.Date),
+			tuiutil.SanitizeDisplayLine(entry.URL),
+			tuiutil.SanitizeTerminalText(entry.Content))
 	}
 	output := markdown.String()
 	if !IsAccessibleMode() {

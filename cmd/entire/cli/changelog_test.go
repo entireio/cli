@@ -181,6 +181,28 @@ func TestChangelogOutput(t *testing.T) {
 	}
 }
 
+func TestChangelogOutputStripsTerminalControls(t *testing.T) {
+	t.Parallel()
+	entry := changelog.Entry{
+		Title:   "Update\x1b]0;owned\x07",
+		Date:    "2026-09-01\u202e",
+		URL:     "https://entire.io/blog/update\x1b[2J",
+		Content: "Body\x1b[2J line\r\nnext\x1b]8;;https://evil.example\x07link\x1b]8;;\x07",
+	}
+	var out bytes.Buffer
+	require.NoError(t, writeChangelog(&out, []changelog.Entry{entry}, false))
+	for _, control := range []string{"\x1b", "\x07", "\r", "\u202e"} {
+		require.NotContains(t, out.String(), control)
+	}
+	require.Contains(t, out.String(), "# Update\n")
+	require.Contains(t, out.String(), "Body line\nnextlink\n")
+	out.Reset()
+	require.NoError(t, writeChangelog(&out, []changelog.Entry{entry}, true))
+	var decoded []changelog.Entry
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	require.Equal(t, []changelog.Entry{entry}, decoded, "JSON output keeps the stored values")
+}
+
 func TestChangelogAgentHelp(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"changelog", "--json"}, {"changelog", "search", "--json"}} {
