@@ -55,5 +55,6 @@ func TestResolvePushSettings_CommittedCheckpointRemoteAppliesUnderGlobalEnable(t
 	require.NoError(t, ps.withheld)
 	assert.True(t, ps.hasCheckpointURL())
 	assert.Equal(t, "https://github.com/myorg/app-checkpoints.git", ps.checkpointURL)
+	assert.Equal(t, "myorg/app-checkpoints", ps.checkpointRepo, "the notice names the store, not the URL")
 	assert.False(t, skipsCheckpointPush(ps))
 }

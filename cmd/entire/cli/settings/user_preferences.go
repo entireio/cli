@@ -748,8 +748,9 @@ func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 // goredact for speed. checkpoint_remote is kept as committed: it has its own
 // ownership gate (checkpointRemoteIsInherited in checkpoint/remote), which
 // applies in every repository and refuses a store whose owner differs from
-// the repository's origin and push remotes, so a committed file cannot send
-// transcripts anywhere this developer does not already push.
+// the owner of origin and of every push URL. That compares owners, not
+// repositories: a well-formed committed value can name any store under that
+// owner, not only repositories this developer pushes to.
 //
 // Applies whenever the developer never claimed the repository, including
 // when the committed file sets `enabled: true` (which only changes how the
