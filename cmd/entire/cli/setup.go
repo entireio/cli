@@ -375,9 +375,9 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 	}
 	switch on := s.IsSessionIntentEnabled(); {
 	case enabled && !on:
-		fmt.Fprintf(w, "Session intent stays off here: %s turns it off.\n", s.SessionIntentOffBy())
+		fmt.Fprintf(w, "Session intent stays off here (turned off by %s).\n", s.SessionIntentOffBy())
 	case !enabled && on:
-		fmt.Fprintf(w, "Session intent stays on here: %s turns it on.\n", s.SessionIntentOnBy())
+		fmt.Fprintf(w, "Session intent stays on here (turned on by %s).\n", s.SessionIntentOnBy())
 	}
 	return nil
 }
