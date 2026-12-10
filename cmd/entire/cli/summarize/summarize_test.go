@@ -829,6 +829,10 @@ func TestBuildCondensedTranscriptFromBytes_Codex_CustomToolCall(t *testing.T) {
 	if entries[2].Type != EntryTypeTool || entries[2].ToolName != "apply_patch" {
 		t.Fatalf("expected apply_patch tool entry, got: %#v", entries[2])
 	}
+	// The detail names the patched files, not the patch body.
+	if entries[2].ToolDetail != "hello.txt" {
+		t.Fatalf("apply_patch detail = %q, want the patched file path", entries[2].ToolDetail)
+	}
 
 	if entries[3].Type != EntryTypeAssistant || entries[3].Content != "Done." {
 		t.Fatalf("unexpected final entry: %#v", entries[3])

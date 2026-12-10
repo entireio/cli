@@ -348,6 +348,13 @@ func extractFilesFromLine(lineData []byte) []string {
 	return extractFilesFromParsedLine(line)
 }
 
+// ApplyPatchFiles returns every file path an apply_patch envelope touches,
+// across Add/Update/Delete entries (renames count as both paths), or nil when
+// input is not a patch envelope.
+func ApplyPatchFiles(input string) []string {
+	return extractFilesFromApplyPatch(input)
+}
+
 // extractFilesFromApplyPatch returns every file path in an apply_patch envelope,
 // across Add/Update/Delete entries, deduplicated.
 func extractFilesFromApplyPatch(input string) []string {
