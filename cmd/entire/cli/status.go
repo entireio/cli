@@ -61,6 +61,11 @@ func newStatusCmd() *cobra.Command {
 	return cmd
 }
 
+// noWorkTreeStatus is status's report for a bare repository, such as the root
+// of a bare-clone layout: agent hooks fired there record only for a session
+// that started in one of the repository's worktrees.
+const noWorkTreeStatus = "repository has no work tree (a bare repository): sessions started here are not recorded; run from a worktree"
+
 func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) error {
 	if jsonOutput {
 		return runStatusJSON(ctx, w)
@@ -68,8 +73,12 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 
 	// Check if we're in a git repository
 	if _, repoErr := paths.WorktreeRoot(ctx); repoErr != nil {
+		if errors.Is(repoErr, paths.ErrNoWorkTree) {
+			fmt.Fprintln(w, "✕ "+noWorkTreeStatus)
+			return nil
+		}
 		fmt.Fprintln(w, "✕ not a git repository")
-		return nil //nolint:nilerr // Not being in a git repo is a valid status, not an error
+		return nil
 	}
 
 	if err := settings.UserSettingsReadError(ctx); err != nil {
@@ -688,13 +697,6 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	}
 	if elected.Name == "" {
 		return info // no remotes configured: only report disabled pushing, if set
-	}
-
-	if s.GetCheckpointRemote() == nil && s.CheckpointRemoteWithheldForGlobalEnable() && !info.PushDisabled {
-		// Pre-push keeps checkpoints local rather than send them to the
-		// elected remote (resolvePushSettings), so do not name it.
-		info.Err = checkpointremote.ErrCheckpointRemoteUnclaimed.Error()
-		return info
 	}
 
 	// Dedicated checkpoint_remote mode is reported only when the direction
@@ -1470,6 +1472,9 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 	}
 
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		if errors.Is(err, paths.ErrNoWorkTree) {
+			return writeJSON(statusJSON{Error: noWorkTreeStatus})
+		}
 		return writeJSON(statusJSON{Error: "not a git repository"})
 	}
 

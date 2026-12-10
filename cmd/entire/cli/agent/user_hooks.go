@@ -99,6 +99,13 @@ type UserHookInstaller interface {
 	// InspectUserHooks reports the user-level hooks' health without writing.
 	InspectUserHooks(ctx context.Context) UserHookReport
 
+	// HookSessionID returns the session a raw hook payload names, by the rule
+	// the agent's ParseHookEvent uses, without handling the event: it reads
+	// nothing but the payload, so it is safe from a directory with no work
+	// tree, where a hook must find its session before it can run. "" when
+	// the payload does not parse or names none.
+	HookSessionID(raw []byte) string
+
 	// ProjectHooksSupersede reports whether the current checkout has its own
 	// Entire install for this agent that the agent will run, so the
 	// user-level entry point must do nothing. Checked fresh on every event by
@@ -434,4 +441,16 @@ func (u UserConfigFile) resolve() (string, error) {
 		return "", fmt.Errorf("resolve symlink %s: %w", u.Path, err)
 	}
 	return resolved, nil
+}
+
+// PayloadSessionIDField is HookSessionID for an agent whose every hook
+// payload names its session in a top-level session_id.
+func PayloadSessionIDField(raw []byte) string {
+	var payload struct {
+		SessionID string `json:"session_id"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	return payload.SessionID
 }

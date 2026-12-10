@@ -18,10 +18,12 @@ func newSessionIntentsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "intents",
 		Short: "List what active agent sessions in this repository are working on",
-		Long: `List the intents of active agent sessions in the current repository, as
-their agents stated them. Each is marked active (heard from within the hour)
-or idle (within the last day); ended sessions are not listed. Sessions publish
-an intent unless it is turned off (entire configure --session-intent=false).`,
+		Long: `List the intents of agent sessions in the current repository heard from
+within the last day, as their agents stated them. Each line shows the agent,
+session, branch and owner, when the session was last seen (it reports in at
+most every 15 minutes, at the start and end of a turn) and when it stated its
+intent. Ended sessions are not listed. Sessions publish an intent unless it is
+turned off (entire configure --session-intent=false).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -75,11 +77,11 @@ func writeSessionIntents(w io.Writer, repo string, rows []sessionIntentRow) {
 		if who := row.Owner.name(); who != "" {
 			parts = append(parts, terminalSafe(who))
 		}
-		if row.Status != "" {
-			parts = append(parts, row.Status)
+		if !row.LastSeenAt.IsZero() {
+			parts = append(parts, "seen "+timeAgo(row.LastSeenAt))
 		}
 		if !row.IntentAt.IsZero() {
-			parts = append(parts, timeAgo(row.IntentAt))
+			parts = append(parts, "intent "+timeAgo(row.IntentAt))
 		}
 		fmt.Fprintf(w, "  %s\n", strings.Join(parts, " · "))
 	}

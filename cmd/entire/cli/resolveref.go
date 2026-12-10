@@ -500,7 +500,7 @@ func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRe
 		return resolveRepoPathRef(ctx, c, ref, project)
 	}
 	if projectRef == "" {
-		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> or %s/<owner> to resolve it, use its /%s/<project>/<repo> or /%s/<owner>/<repo> path, or a repo ULID", ref, nativeCloneForge, mirrorCloneForge, nativeCloneForge, mirrorCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> or %s/<owner> to resolve it, use its %s/<project>/<repo> or %s/<owner>/<repo> path, or a repo ULID", ref, nativeCloneForge, mirrorCloneForge, nativeCloneForge, mirrorCloneForge)
 	}
 	// The path lookup takes names only. A project ULID has no name route, so
 	// it stays on the project-scoped listing.
@@ -642,7 +642,7 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projec
 			}
 			return resolvedRef{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?%s", ref, strings.Join(suggestions, " or "), drop)
 		}
-		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected /%s/<project>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected %s/<project>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge)
 	}
 	if projectFlag.raw != "" && !projectFlag.isID() && (projectFlag.isMirror() || !strings.EqualFold(projectFlag.value, project)) {
 		return resolvedRef{}, projectMismatchErr(projectFlag.raw, nativeCloneForge+"/"+project, ref)
@@ -688,7 +688,7 @@ func checkRepoOwningProject(ctx context.Context, c repoRefClient, repoID string,
 // resolveRepoPathRef does.
 func resolveRepoPathResolved(ctx context.Context, c repoRefClient, ref string) (resolvedRef, error) {
 	if !declaresForge(ref, nativeCloneForge) {
-		return resolvedRef{}, fmt.Errorf("repo %q must be a /%s/<project>/<repo> path", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q must be an %s/<project>/<repo> path", ref, nativeCloneForge)
 	}
 	project, repoName, err := parseNativeCloneRef(ref)
 	if err != nil {
@@ -779,7 +779,7 @@ func noRepoNamedErr(name string) error {
 // as sent, so `widgets.git --project acme` misses exactly as it does with a
 // project ULID and needs the same explanation.
 func noRepoAtPathErr(forge, owner, repoName string) error {
-	msg := fmt.Sprintf("repo /%s/%s/%s not found or not shared with you", forge, owner, repoName)
+	msg := fmt.Sprintf("repo %s/%s/%s not found or not shared with you", forge, owner, repoName)
 	return &namedRefNotFoundError{message: msg + gitSuffixMissHint(repoName)}
 }
 

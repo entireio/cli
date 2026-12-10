@@ -307,13 +307,15 @@ type State struct {
 	LinkedByWorktreeEntry bool `json:"-"`
 
 	// InWorktreeView is set in memory, never stored, while the home fields
-	// (FilesTouched, TouchedFileHashes, BaseCommit, WorktreePath) hold another
+	// (FilesTouched, TouchedFileHashes, BaseCommit, WorktreePath, WorktreeID) hold another
 	// worktree's entry instead of the home's, for a commit in that worktree.
 	InWorktreeView bool `json:"-"`
 
-	// ViewHomePath is the home's WorktreePath while InWorktreeView, in memory
-	// only: the stored transcript and prompt copy stays in the home's .entire.
+	// ViewHomePath and ViewHomeID are the home's WorktreePath and WorktreeID
+	// while InWorktreeView, in memory only: the stored transcript and prompt
+	// copy stays in the home's .entire, which is found by the home's marker.
 	ViewHomePath string `json:"-"`
+	ViewHomeID   string `json:"-"`
 
 	// HomeNotHere is set in memory, never stored, while a commit is processed
 	// in a worktree at the session's recorded home path that its home marker
@@ -1409,6 +1411,20 @@ func NewStateStoreForWorktree(ctx context.Context, worktreeRoot string) (*StateS
 	return newStateStoreAt(commonDir), nil
 }
 
+// NewStateStoreForCommonDir creates a state store for the repository whose
+// git common directory is commonDir, already resolved by the caller (for
+// instance with gitdir.CommonDirForPath, which ignores a hook's inherited
+// GIT_DIR where NewStateStoreForWorktree honors it).
+func NewStateStoreForCommonDir(commonDir string) (*StateStore, error) {
+	if !filepath.IsAbs(commonDir) {
+		return nil, fmt.Errorf("git common dir %q is not absolute", commonDir)
+	}
+	if err := ensureTestIsolatedStateDir(commonDir); err != nil {
+		return nil, err
+	}
+	return newStateStoreAt(commonDir), nil
+}
+
 // ensureTestIsolatedStateDir fails loud when `go test` code reaches a
 // session state directory outside the temp root: the test is missing repo
 // isolation (testutil.InitRepo + t.Chdir, or NewStateStoreForWorktree /
@@ -1471,6 +1487,13 @@ func NewStateStoreWithDir(stateDir string) *StateStore {
 // Stale sessions (ended longer than StaleSessionThreshold ago) are automatically deleted.
 func (s *StateStore) Load(ctx context.Context, sessionID string) (*State, error) {
 	return s.load(ctx, sessionID, true)
+}
+
+// LoadReadOnly is Load for a caller that must not change what it reads: a
+// store this process does not own (another repository's), or a passive
+// lookup. A stale record is returned as-is, with IsStale true, never deleted.
+func (s *StateStore) LoadReadOnly(ctx context.Context, sessionID string) (*State, error) {
+	return s.load(ctx, sessionID, false)
 }
 
 // load reads one session. When deleteStale is false the record is returned

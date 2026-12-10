@@ -204,7 +204,7 @@ func TestResolveRepoRef_ProjectEtReference(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, repoProviderGitHub, provider, "never the entire provider")
 		assert.Equal(t, "acme/web", full)
-		assert.Equal(t, "/gh/acme/web", r.Name)
+		assert.Equal(t, "gh/acme/web", r.Name)
 	})
 	t.Run("an /et/ path disagrees with --project gh/", func(t *testing.T) {
 		t.Parallel()
@@ -388,7 +388,7 @@ func TestRepoList_MirrorProject(t *testing.T) {
 	srv := mirrorProjectServer(t)
 	out, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "gh/acme")
 	require.NoError(t, err)
-	assert.Contains(t, out, "/gh/acme/web")
+	assert.Contains(t, out, "gh/acme/web")
 	assertNoInternalIDs(t, out)
 
 	for _, args := range [][]string{
@@ -502,7 +502,7 @@ func TestProjectReference_LeadingSlash(t *testing.T) {
 
 	out, _, err = runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "/gh/acme")
 	require.NoError(t, err)
-	assert.Contains(t, out, "/gh/acme/web")
+	assert.Contains(t, out, "gh/acme/web")
 
 	host, project, err := parseTrailProjectRef("/gh/acme")
 	require.NoError(t, err)
@@ -556,7 +556,7 @@ func TestResolveRepoRef_GitHubPath(t *testing.T) {
 			r, err := resolveRepoRefResolved(context.Background(), c, ref, "")
 			require.NoError(t, err)
 			assert.Equal(t, ulidRepoWeb, r.ID)
-			assert.Equal(t, "/gh/acme/web", r.Name)
+			assert.Equal(t, "gh/acme/web", r.Name)
 			assert.Equal(t, repoProviderGitHub, provider)
 			assert.Equal(t, "acme/web", full)
 			assert.Equal(t, int64(1), calls.Load())
@@ -593,7 +593,7 @@ func TestResolveRepoRef_GitHubPath(t *testing.T) {
 		var provider, full string
 		c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusMoved))
 		_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", "")
-		require.EqualError(t, err, "repo /gh/acme/web was detached and moved to /et/widgets/web; use that path")
+		require.EqualError(t, err, "repo gh/acme/web was detached and moved to et/widgets/web; use that path")
 	})
 	for _, status := range []coreapi.RepoResolutionStatus{coreapi.RepoResolutionStatusUnavailable, coreapi.RepoResolutionStatusNoMirror} {
 		t.Run(string(status)+" is not found", func(t *testing.T) {
@@ -601,7 +601,7 @@ func TestResolveRepoRef_GitHubPath(t *testing.T) {
 			var provider, full string
 			c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, status))
 			_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", "")
-			require.EqualError(t, err, "repo /gh/acme/web not found or not shared with you")
+			require.EqualError(t, err, "repo gh/acme/web not found or not shared with you")
 			require.ErrorIs(t, err, errNamedRefNotFound)
 		})
 	}

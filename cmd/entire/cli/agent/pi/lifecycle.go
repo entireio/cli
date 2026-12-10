@@ -157,10 +157,7 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 	}
 	payload := *parsed
 
-	sessionID := payload.SessionID
-	if sessionID == "" {
-		sessionID = extractSessionIDFromPath(payload.SessionFile)
-	}
+	sessionID := payloadSessionID(payload)
 
 	now := time.Now()
 
@@ -333,6 +330,25 @@ func captureTranscript(ctx context.Context, sessionID, piSessionFile string) str
 	// SessionRef, which travels into checkpoint metadata and back out to
 	// callers that resolve it from anywhere in the repo.
 	return filepath.Join(worktreeRoot, paths.EntireDir, filepath.FromSlash(name))
+}
+
+// payloadSessionID is the session a payload names: its session_id, else the
+// one in its session file's name (the extension sends only the file).
+func payloadSessionID(payload piHookPayload) string {
+	if payload.SessionID != "" {
+		return payload.SessionID
+	}
+	return extractSessionIDFromPath(payload.SessionFile)
+}
+
+// HookSessionID returns the session a raw hook payload names: its
+// session_id, else the one in its session file's name.
+func (*PiAgent) HookSessionID(raw []byte) string {
+	var payload piHookPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	return payloadSessionID(payload)
 }
 
 // extractSessionIDFromPath extracts the UUID from a Pi session filename.

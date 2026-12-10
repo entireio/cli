@@ -57,11 +57,12 @@ func TestNoticeGlobalEnablePush_NeverPrintsAURL(t *testing.T) {
 		ps   pushSettings
 		want string
 	}{
-		"https remote":     {pushSettings{remote: "https://user:secret@example.com/acme/app.git"}, "this push's remote"},
-		"scp remote":       {pushSettings{remote: "git@example.com:acme/app.git"}, "this push's remote"},
-		"scp without user": {pushSettings{remote: "example.com:acme/app.git"}, "this push's remote"},
-		"local path":       {pushSettings{remote: "/srv/git/app.git"}, "this push's remote"},
-		"checkpoint url":   {pushSettings{remote: "origin", checkpointURL: "https://user:secret@example.com/acme/cp.git"}, "your checkpoint remote"},
+		"https remote":            {pushSettings{remote: "https://user:secret@example.com/acme/app.git"}, "this push's remote"},
+		"scp remote":              {pushSettings{remote: "git@example.com:acme/app.git"}, "this push's remote"},
+		"scp without user":        {pushSettings{remote: "example.com:acme/app.git"}, "this push's remote"},
+		"local path":              {pushSettings{remote: "/srv/git/app.git"}, "this push's remote"},
+		"checkpoint url":          {pushSettings{remote: "origin", checkpointURL: "https://user:secret@example.com/acme/cp.git", checkpointRepo: "acme/cp"}, `the checkpoint remote "acme/cp"`},
+		"checkpoint url, no repo": {pushSettings{remote: "origin", checkpointURL: "https://user:secret@example.com/acme/cp.git"}, "the checkpoint remote."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			noticeRepo(t)

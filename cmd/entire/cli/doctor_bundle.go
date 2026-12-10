@@ -138,7 +138,7 @@ func writeDoctorBundle(ctx context.Context, repoRoot, outPath string, raw bool) 
 	case err != nil:
 		return fmt.Errorf("open %s: %w", paths.EntireDir, err)
 	}
-	if dir := globalOnlyLogDir(ctx, repoRoot); dir != "" {
+	if dir := unclaimedLogDir(ctx, repoRoot); dir != "" {
 		cacheRoot, err := userdirs.CacheRoot()
 		if err != nil {
 			return fmt.Errorf("open the log cache: %w", err)

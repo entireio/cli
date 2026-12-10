@@ -896,7 +896,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	// which is sent even while recording is off) are withheld whenever a
 	// broad rule (global enable or a folder rule) rather than the developer's
 	// own claim covers the repository, org-excluded or not.
-	if !rule.Claimed && (overlay.globalEnable || rule.folder != nil) {
+	if rule.UnclaimedBroadRule() {
 		settings.committedKeysIgnoredForGlobalEnable = ignoreCommittedForGlobalOnly(settings)
 		if ignored := settings.committedKeysIgnoredForGlobalEnable; len(ignored) > 0 {
 			logging.Debug(ctx, "global enable: ignoring committed settings this developer has not opted into",
@@ -1083,9 +1083,7 @@ func ModifyClonePreferences(ctx context.Context, fn func(*ClonePreferences) erro
 // Use this when you have settings content from a non-file source (e.g., git show).
 func LoadFromBytes(data []byte) (*EntireSettings, error) {
 	s := &EntireSettings{Enabled: true}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(s); err != nil {
+	if err := decodeSettingsStrict(data, s); err != nil {
 		return nil, fmt.Errorf("parsing settings: %w", err)
 	}
 	if s.Redaction != nil {
@@ -1094,6 +1092,19 @@ func LoadFromBytes(data []byte) (*EntireSettings, error) {
 		}
 	}
 	return s, nil
+}
+
+// decodeSettingsStrict decodes a settings file that must be exactly one JSON
+// value with no unknown keys. Anything after the first value (a second object
+// from concatenated writes, or stray characters) makes the file unreadable:
+// decoding only the first value would silently honor part of the file.
+func decodeSettingsStrict(data []byte, dst *EntireSettings) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err //nolint:wrapcheck // callers prefix the file being parsed
+	}
+	return jsonutil.RequireEOF(dec) //nolint:wrapcheck // callers prefix the file being parsed
 }
 
 // readConfined reads filePath through an os.Root, refusing outright to read it
@@ -1276,9 +1287,7 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 		return nil, fmt.Errorf("%w", err)
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(settings); err != nil {
+	if err := decodeSettingsStrict(data, settings); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
 
@@ -1540,10 +1549,8 @@ func applyClonePreferences(settings *EntireSettings, prefs *ClonePreferences) {
 // project-level review configuration.
 func mergeJSON(settings *EntireSettings, data []byte) error {
 	// Validate that there are no unknown keys using strict decoding.
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var temp EntireSettings
-	if err := dec.Decode(&temp); err != nil {
+	if err := decodeSettingsStrict(data, &temp); err != nil {
 		return fmt.Errorf("parsing JSON: %w", err)
 	}
 
@@ -2073,6 +2080,13 @@ func IsSetUpAny(ctx context.Context) bool {
 		return false
 	}
 	return localClaimsSetUp(ctx, root) || UserTierConfiguresRepo(ctx, root)
+}
+
+// LocalClaimsSetUp reports whether the developer claimed the repository at
+// worktreeRoot through .entire/settings.local.json (see localClaimsSetUp).
+// It reads only that file, so it works when the merged settings do not load.
+func LocalClaimsSetUp(ctx context.Context, worktreeRoot string) bool {
+	return localClaimsSetUp(ctx, worktreeRoot)
 }
 
 // localClaimsSetUp reports whether .entire/settings.local.json is present,

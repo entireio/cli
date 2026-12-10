@@ -515,14 +515,9 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	// the user may have made intermediate commits without entering new
 	// prompts, causing HEAD to diverge
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
-	if err != nil || len(sessions) == 0 {
+	if s.prepareCommitMsgNotForSessions(ctx, logCtx, commitMsgFile, source, sessions, err) {
 		findSessionsSpan.RecordError(err)
 		findSessionsSpan.End()
-		// No active sessions or error listing - silently skip (hooks must be resilient)
-		logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
-			slog.String("strategy", "manual-commit"),
-			slog.String("source", source),
-		)
 		return nil
 	}
 	findSessionsSpan.End()
@@ -662,6 +657,24 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	writeCommitMessageSpan.End()
 
 	return nil
+}
+
+// prepareCommitMsgNotForSessions reports whether this repository's sessions
+// are not linked to the commit: listing them failed or found none (hooks must
+// be resilient, so it silently skips), or the commit is a session's homed in
+// another repository (prepareCrossRepoCommitMsg).
+func (s *ManualCommitStrategy) prepareCommitMsgNotForSessions(ctx, logCtx context.Context, commitMsgFile, source string, sessions []*SessionState, listErr error) bool {
+	if listErr == nil && s.prepareCrossRepoCommitMsg(ctx, commitMsgFile, sessions) {
+		return true
+	}
+	if listErr != nil || len(sessions) == 0 {
+		logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
+			slog.String("strategy", "manual-commit"),
+			slog.String("source", source),
+		)
+		return true
+	}
+	return false
 }
 
 // trailerPromptContext returns what the trailer prompt shows and whether to
@@ -1709,6 +1722,13 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
 	// for this trailer, however long the prompt or editor took in between, and
 	// for an existing target the session that owns it (ownsPreexistingTarget).
+	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID]) {
+		findSessionsSpan.End()
+		// B's own active sessions did not make this commit, but HEAD moved
+		// under them; keep their BaseCommit in step as the no-trailer path does.
+		s.postCommitUpdateBaseCommitOnly(ctx, head)
+		return nil
+	}
 	ctx = withLinkedSessions(ctx, linkedByStamp[checkpointID])
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
 	findSessionsSpan.RecordError(err)
@@ -1750,18 +1770,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// These are immutable within this hook invocation and used by multiple
 	// per-session functions (filesOverlapWithContent, filesWithRemainingAgentChanges).
 	_, resolveTreesSpan := perf.Start(ctx, "resolve_commit_trees")
-	var headTree *object.Tree
-	if t, err := commit.Tree(); err == nil {
-		headTree = t
-	}
-	var parentTree *object.Tree
-	if commit.NumParents() > 0 {
-		if parent, err := commit.Parent(0); err == nil {
-			if t, err := parent.Tree(); err == nil {
-				parentTree = t
-			}
-		}
-	}
+	headTree, parentTree := commitAndParentTrees(commit)
 
 	committedFileSet := filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)
 	resolveTreesSpan.End()
@@ -4516,6 +4525,22 @@ func recordFinalizeInterruption(ctx, logCtx context.Context, state *SessionState
 func markFinalizeIncomplete(state *SessionState) {
 	now := time.Now().UTC()
 	state.CaptureDegradedAt = &now
+}
+
+// commitAndParentTrees returns commit's tree and its first parent's, each nil
+// when it cannot be read (or, for the parent, when there is none).
+func commitAndParentTrees(commit *object.Commit) (headTree, parentTree *object.Tree) {
+	if t, err := commit.Tree(); err == nil {
+		headTree = t
+	}
+	if commit.NumParents() > 0 {
+		if parent, err := commit.Parent(0); err == nil {
+			if t, err := parent.Tree(); err == nil {
+				parentTree = t
+			}
+		}
+	}
+	return headTree, parentTree
 }
 
 // filesChangedInCommit returns the set of files changed in a commit using git diff-tree.

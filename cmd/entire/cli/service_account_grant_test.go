@@ -40,22 +40,34 @@ func TestSAGrant(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		f.fail("GET /api/v1/projects/"+saTestProjectID+"/repos", http.StatusNotFound, "repo not found", "")
 		_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", "01HZX7QABCDEFGHJKMNPQRSTVW", "--role", "reader")
-		require.EqualError(t, err, `no repo named "01HZX7QABCDEFGHJKMNPQRSTVW" in the service account's project; --repo takes a repo name or its /et/<project>/<repo> path, not a ULID`)
+		require.EqualError(t, err, `no repo named "01HZX7QABCDEFGHJKMNPQRSTVW" in the service account's project; --repo takes a repo name or its et/<project>/<repo> path, not a ULID`)
 		require.NotContains(t, f.callList(), route)
 	})
 
 	t.Run("a GitHub mirror path is refused before any request", func(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", "/gh/acme/web", "--role", "reader")
-		require.EqualError(t, err, "repo /gh/acme/web is a GitHub mirror; service accounts can be granted Entire repos only")
+		require.EqualError(t, err, "repo gh/acme/web is a GitHub mirror; service accounts can be granted Entire repos only")
 		require.NotContains(t, f.callList(), "POST /api/v1/repos/resolve")
 		require.NotContains(t, f.callList(), route)
 	})
 
+	// A pair with no valid et/ reading (a two-character project, a name
+	// ending in '.') is refused plainly: the gh/ reading would be refused too.
+	for _, ref := range []string{"ab/web", "acme/web."} {
+		t.Run("no et/ reading for "+ref, func(t *testing.T) {
+			f, srv := newSAFakeCore(t)
+			_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", ref, "--role", "reader")
+			require.EqualError(t, err, `invalid repo ref "`+ref+`": expected a repo name or its et/<project>/<repo> path`)
+			require.NotContains(t, err.Error(), "gh/")
+			require.NotContains(t, f.callList(), "POST /api/v1/repos/resolve")
+		})
+	}
+
 	t.Run("a forgeless path suggests the native one only", func(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", "acme/web", "--role", "reader")
-		require.EqualError(t, err, `repo ref "acme/web" must name its forge — did you mean /et/acme/web?`)
+		require.EqualError(t, err, `repo ref "acme/web" must name its forge — did you mean et/acme/web?`)
 		require.NotContains(t, f.callList(), route)
 	})
 

@@ -73,6 +73,14 @@ instead of exchanging it. `entire auth
 status --json` reports `credential_source: sa_secret` for it. Never send the
 secret itself as a bearer, and never name it in an error.
 
+`GET /me` is the caller-identity call for every credential, a person's login
+or a service account. `entire auth status --json` reports its `global.kind` as
+`account_type` and its `global.accountId` as `account_id`; the CLI reads
+neither from the bearer's claims. `account_type` is absent when the login
+server sends no `kind`. A raw JWT's unverified `aud` picks the server that
+answers `/me`, so the identity is only as trustworthy as the reported `server`;
+a reader verifying identity must check both.
+
 When a command resolves auth *outside* a `coreapi.Client` (e.g. `entire auth
 status`, which builds its own `/me` client), it must apply the same
 env-token-first precedence itself — see `resolveAuthStatusTarget` /
