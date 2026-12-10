@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/e2e/entire"
+	"github.com/entireio/cli/e2e/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -61,7 +64,7 @@ func deviceLogin(ctx context.Context, dir, username, password, totpSecret string
 		close(exited)
 	}()
 
-	approveErr := approveInBrowser(ctx, exited, approvalURL, code, username, password, totpSecret)
+	approveErr := approveInBrowser(ctx, exited, approvalURL, code, username, password, totpSecret, redact)
 	if approveErr != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -109,7 +112,7 @@ func readDevicePrompt(stdout *bufio.Reader) (code, approvalURL string, err error
 }
 
 // approveInBrowser drives the approval page until the login process exits.
-func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, code, username, password, totpSecret string) error {
+func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, code, username, password, totpSecret string, redact *strings.Replacer) error {
 	pw, err := playwright.Run()
 	if err != nil {
 		return fmt.Errorf("start playwright (install it with `go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium`): %w", err)
@@ -148,11 +151,34 @@ func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, 
 		if u := a.page.URL(); u != lastURL {
 			lastURL, lastChange = u, time.Now()
 		} else if time.Since(lastChange) > stallAfter {
-			return fmt.Errorf("login stalled on %s for %s", pageName(u), stallAfter)
+			a.captureStall(redact)
+			return fmt.Errorf("login stalled on %s for %s (see %s)", pageName(u), stallAfter, stallArtifactPrefix)
 		}
 		if err := a.step(); err != nil {
 			return err
 		}
+	}
+}
+
+const stallArtifactPrefix = "login-stall.*"
+
+// captureStall saves the stalled page to the artifact run dir: its buttons
+// and text, redacted, and a screenshot only of a GitHub page (Entire's device
+// page shows the code).
+func (a *approver) captureStall(redact *strings.Replacer) {
+	dir := testutil.ArtifactRunDir()
+	title, _ := a.page.Title()
+	body, _ := a.page.Locator("body").InnerText()
+	buttons, _ := a.page.Evaluate(`() => [...document.querySelectorAll('button, input[type=submit]')]
+		.map(b => (b.disabled ? '[disabled] ' : '') + (b.innerText || b.value || '').trim())`)
+	report := fmt.Sprintf("page: %s\ntitle: %s\n\nbuttons:\n%v\n\nbody:\n%s\n", pageName(a.page.URL()), title, buttons, body)
+	_ = os.WriteFile(filepath.Join(dir, "login-stall.txt"), []byte(redact.Replace(report)), 0o644)
+
+	if u, err := url.Parse(a.page.URL()); err == nil && u.Host == "github.com" {
+		_, _ = a.page.Screenshot(playwright.PageScreenshotOptions{
+			Path:     playwright.String(filepath.Join(dir, "login-stall.png")),
+			FullPage: playwright.Bool(true),
+		})
 	}
 }
 
