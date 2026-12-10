@@ -296,3 +296,16 @@ func TestSSHIdentityDispatchReportsDiscoveryFailure(t *testing.T) {
 	assert.NotContains(t, err.Error(), "not a GitHub")
 	assert.Empty(t, slug)
 }
+
+func TestSSHIdentityFailedDiscoveryDoesNotHoldBackSessionIntent(t *testing.T) {
+	setupSSHIdentityRepo(t, "github.com extra") // malformed ssh -G output
+	_, _, err := openSessionIntentRepoClient(t.Context(), false)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errSessionIntentNoRepo, "a failed lookup is not a definitive unsupported origin")
+}
+
+func TestSSHIdentityUnsupportedHoldsBackSessionIntent(t *testing.T) {
+	setupSSHIdentityRepo(t, "github.com.evil.example")
+	_, _, err := openSessionIntentRepoClient(t.Context(), false)
+	require.ErrorIs(t, err, errSessionIntentNoRepo)
+}

@@ -234,8 +234,17 @@ func (s *sessionIntentServer) set(fn func(*sessionIntentServer)) {
 // --insecure-http-auth.
 func newSessionIntentEnv(t *testing.T) (*TestEnv, *sessionIntentServer) {
 	t.Helper()
+	return newSessionIntentEnvWithOrigin(t, "https://github.com/entireio/cli.git")
+}
+
+// newSessionIntentEnvWithOrigin is newSessionIntentEnv with another origin,
+// or none when originURL is empty.
+func newSessionIntentEnvWithOrigin(t *testing.T, originURL string) (*TestEnv, *sessionIntentServer) {
+	t.Helper()
 	env := NewFeatureBranchEnv(t)
-	addTrailResumeIntegrationOrigin(t, env, "https://github.com/entireio/cli.git")
+	if originURL != "" {
+		addTrailResumeIntegrationOrigin(t, env, originURL)
+	}
 	server := newSessionIntentServer(t)
 	configureTrailResumeIntegrationAuth(t, env, server.URL)
 	return env, server
@@ -727,6 +736,35 @@ func TestSessionIntent_NotOnboardedBacksOff(t *testing.T) {
 	sess.CreateTranscript("make the button red", nil)
 	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
 	require.False(t, spawnedRecently(t, env, sess.ID), "a blocked session starts no sender")
+}
+
+// An origin Entire can never host backs off like a repo Entire does not know,
+// instead of failing and starting a sender every turn.
+func TestSessionIntent_OriginNotOnEntireBacksOff(t *testing.T) {
+	t.Parallel()
+	for name, originURL := range map[string]string{
+		"gitlab origin": "https://gitlab.com/acme/app.git",
+		"no origin":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, server := newSessionIntentEnvWithOrigin(t, originURL)
+			sess := env.NewSession()
+			require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
+			runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it"))
+
+			runSender(t, env, sess.ID)
+			require.Empty(t, server.recordedPosts())
+			si := sessionIntentState(t, env, sess.ID)
+			require.NotNil(t, si.BlockedUntil, "the sender backs off")
+			require.True(t, si.BlockedUntil.After(time.Now()))
+
+			ageSpawn(t, env, sess.ID)
+			sess.CreateTranscript("make the button red", nil)
+			require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+			require.False(t, spawnedRecently(t, env, sess.ID), "a blocked session starts no sender")
+		})
+	}
 }
 
 // A session resumed after it ended sends its intent again with a time after
