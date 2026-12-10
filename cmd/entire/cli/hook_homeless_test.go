@@ -10,6 +10,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
@@ -223,5 +224,70 @@ func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
 				t.Errorf("pointer directory created: %v", err)
 			}
 		})
+	}
+}
+
+// Session start, prompt submit, stop and session end move the pointer
+// through its states; a subagent hook changes nothing.
+func TestHomelessGate_HookSequence(t *testing.T) {
+	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+	steps := []struct {
+		hook      string
+		wantState string
+		wantEnded bool
+	}{
+		{claudecode.HookNameSessionStart, "idle", false},
+		{claudecode.HookNameUserPromptSubmit, "in_progress", false},
+		{claudecode.HookNameSubagentStart, "in_progress", false},
+		{claudecode.HookNameStop, "idle", false},
+		{claudecode.HookNameSessionEnd, "idle", true},
+	}
+	for _, step := range steps {
+		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, step.hook, stubEnv(t, start, false))
+		files := dirEntries(t, filepath.Join(cfg, homelessPointersDir))
+		if len(files) != 1 {
+			t.Fatalf("%s: pointers = %v", step.hook, files)
+		}
+		raw, err := os.ReadFile(filepath.Join(cfg, homelessPointersDir, files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p struct {
+			TurnState string `json:"turn_state"`
+			Ended     bool   `json:"ended"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.TurnState != step.wantState || p.Ended != step.wantEnded {
+			t.Errorf("%s: pointer %s", step.hook, raw)
+		}
+	}
+	if got := dirEntries(t, start); len(got) != 0 {
+		t.Errorf("start directory written: %v", got)
+	}
+}
+
+// Pi's turn end stages its transcript under <repo>/.entire/tmp in a
+// repository; outside one its parse must not copy it into the start
+// directory.
+func TestHomelessGate_PiTurnEndStagesNothing(t *testing.T) {
+	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+	t.Chdir(start)
+	transcript := filepath.Join(cfg, "pi-session.jsonl")
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]string{"session_id": "p1", "session_file": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &readSpy{r: strings.NewReader(string(payload))}
+	recordHomelessHook(hookCmd(in), agent.AgentNamePi, pi.HookNameAgentEnd, stubEnv(t, start, false))
+	if got := dirEntries(t, start); len(got) != 0 {
+		t.Errorf("start directory written: %v", got)
+	}
+	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
+		t.Errorf("pointers = %v, want one", got)
 	}
 }

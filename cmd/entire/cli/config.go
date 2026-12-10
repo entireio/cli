@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -124,6 +125,25 @@ func ensureLogger(cmd *cobra.Command) {
 		return
 	}
 	l, err := newLogger(ctx)
+	if err != nil {
+		return
+	}
+	cmd.SetContext(logging.WithLogger(ctx, l))
+}
+
+// homelessLogDir is where hooks outside a repository log, under the user
+// cache: there is no .entire to log in, and the start directory is the
+// user's, never Entire's.
+var homelessLogDir = path.Join(logging.LogsName, "homeless")
+
+// ensureHomelessLogger is ensureLogger for an agent hook outside any
+// repository, where newLogger has no worktree: it logs under homelessLogDir.
+func ensureHomelessLogger(cmd *cobra.Command) {
+	ctx := cmd.Context()
+	if logging.LoggerFromContext(ctx) != nil {
+		return
+	}
+	l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: homelessLogDir, Level: resolveLogLevel(ctx)})
 	if err != nil {
 		return
 	}

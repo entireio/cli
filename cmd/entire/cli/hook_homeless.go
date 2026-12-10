@@ -2,7 +2,6 @@ package cli
 
 import (
 	"os"
-	"path"
 	"runtime"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -11,7 +10,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
-	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
 )
@@ -29,11 +27,6 @@ var defaultHomelessHookEnv = homelessHookEnv{
 	getwd:        os.Getwd, //nolint:forbidigo // the start directory is not in a repository
 	resolveOwner: proclive.ResolveOwner,
 }
-
-// homelessLogDir is where hooks outside a repository log, under the user
-// cache: there is no .entire to log in, and the start directory is the
-// user's, never Entire's.
-var homelessLogDir = path.Join(logging.LogsName, "homeless")
 
 // recordHomelessHook handles an agent hook fired outside any repository.
 // Only global enable records anything there, and the checks run before any
@@ -74,14 +67,9 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	if !ok {
 		return
 	}
-	if logging.LoggerFromContext(ctx) == nil {
-		if l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: homelessLogDir, Level: resolveLogLevel(ctx)}); err == nil {
-			ctx = logging.WithLogger(ctx, l)
-			cmd.SetContext(ctx) // main closes the logger on the command's context
-		}
-	}
-	ctx = logging.WithAgent(logging.WithComponent(ctx, "hooks"), agentName)
-	event, err := handler.ParseHookEvent(ctx, hookName, cmd.InOrStdin())
+	ensureHomelessLogger(cmd)
+	ctx = logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
+	event, err := handler.ParseHookEvent(agent.WithReadOnlyParse(ctx), hookName, cmd.InOrStdin())
 	if err != nil || event == nil || event.SessionID == "" {
 		return
 	}

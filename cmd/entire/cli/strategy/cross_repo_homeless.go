@@ -87,7 +87,7 @@ func recordHomelessPointer(ctx context.Context, sessionID string, ev HomelessEve
 		now = time.Now().UTC()
 	}
 	p := crossRepoPointer{SessionID: sessionID, AgentType: ev.AgentType, Owner: ev.Owner}
-	if prev, ok := readCrossRepoPointerIn(root, crossRepoPointerName(p)); ok && prev.SessionID == sessionID && prev.Owner == ev.Owner {
+	if prev, ok := readCrossRepoPointerIn(root, crossRepoPointerName(p)); ok {
 		p = prev
 	}
 	p.Schema, p.Worktree, p.AgentType, p.UpdatedAt = homelessPointerSchema, "", ev.AgentType, now

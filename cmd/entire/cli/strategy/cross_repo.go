@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -195,7 +196,10 @@ func readNamedCrossRepoPointersIn(root *os.Root, limit int) []namedCrossRepoPoin
 		return nil
 	}
 	if limit > 0 && len(entries) > limit {
-		entries = entries[:limit]
+		// Start at a random entry so successive passes cover the whole
+		// directory, not the same name-sorted prefix.
+		off := rand.IntN(len(entries)) //nolint:gosec // spreading work, not security
+		entries = append(entries[off:], entries[:off]...)[:limit]
 	}
 	pointers := make([]namedCrossRepoPointer, 0, len(entries))
 	for _, entry := range entries {
