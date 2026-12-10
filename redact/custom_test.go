@@ -380,3 +380,18 @@ func TestConfigureCustomRules_UserRulesApplyAlongsideSameLabel(t *testing.T) {
 		t.Fatalf("both same-label rules must redact, got %q", got)
 	}
 }
+
+func TestValidatePattern_ErrorOmitsPattern(t *testing.T) {
+	t.Parallel()
+	const secret = "(hunter2-secret"
+	err := ValidatePattern(secret)
+	if err == nil {
+		t.Fatal("want an error for an unbalanced pattern")
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("error leaks the pattern: %v", err)
+	}
+	if ValidatePattern("a*") == nil || ValidatePattern("ab+") != nil {
+		t.Fatal("empty-matching must fail and a normal pattern must pass")
+	}
+}

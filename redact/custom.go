@@ -38,10 +38,14 @@ type CustomRulesConfig struct {
 
 // ValidatePattern reports why a user-supplied pattern would be skipped by
 // ConfigureCustomRules or ConfigurePII (it fails to compile or can match the
-// empty string), or nil when it would be used.
+// empty string), or nil when it would be used. The error never contains the
+// pattern, which may be the very value the rule exists to keep out of logs.
 func ValidatePattern(pattern string) error {
 	_, err := compileUserPattern(pattern)
-	return err
+	if err == nil {
+		return nil
+	}
+	return errors.New(compileErrorAttr(err).Value.String())
 }
 
 // LabeledPattern is one user-supplied regex and the label that names it.
