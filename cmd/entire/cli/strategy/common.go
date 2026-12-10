@@ -134,6 +134,9 @@ func EnsureSetupReport(ctx context.Context, mayInstallHooks bool) (installedGitH
 	if err := EnsureEntireGitignore(ctx); err != nil {
 		return false, err
 	}
+	// Before EnsurePrimaryRef, which creates the v1 branch under the
+	// git-branch backend: deciding after it would always find that branch.
+	EnsureCheckpointBackendDecided(ctx)
 
 	// Ensure the entire/checkpoints/v1 orphan branch exists for permanent session storage
 	repo, err := OpenRepository(ctx)

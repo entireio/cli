@@ -114,7 +114,7 @@ func runMirrorDetach(cmd *cobra.Command, repoRef string, opts mirrorDetachOption
 		// Independent lookups. No shared context, so one failing does not
 		// cancel the other into a misleading error; the project's error wins.
 		g.Go(func() error {
-			var project resolvedRef
+			var project coreapi.Project
 			project, projectErr = resolveProjectByName(ctx, c, into.owner)
 			projectID, projectName = project.ID, project.Name
 			return nil

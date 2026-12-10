@@ -727,6 +727,21 @@ always runnable in every build.
   path form, `--project` is checked for agreement: a name compares
   case-insensitively before any request, a ULID against the resolved repo's
   owning project at the cost of one `GetRepo`.
+  Every project input (positional, `--project`, or the project half of a
+  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`,
+  with an optional leading `/` as repo references print it.
+  `et/<name>` is always a name, even one shaped like a ULID; `gh/<owner>`
+  resolves through Core's project resolver. Control-plane commands also take
+  a bare name or project ULID, unadvertised; a bare name that misses offers
+  `gh/<name>`. Trail and agent `--project` refuse a bare name but take a
+  project ULID, pinned: every later resolution of the project must return
+  that ID or the command stops before reading or writing. A GitHub owner's
+  project is refused by repo-scoped `--project`, by `project delete` in any
+  form, and by `repo create` (a ULID is left to Core, which refuses it);
+  other writes are left to Core. Project IDs are not shown to people: tables
+  show REF and the owner's name, messages name the reference, and `--json`
+  keeps the server's record whole and adds `ref` (project) or `projectRef`
+  (repo).
   Native names are validated client-side against the server's own rules
   (`nativeProjectRe`/`nativeRepoRe`, mirroring `normalizeName` in entiredb
   `core/resource/project_name.go`); those bounds are server parity only and buy

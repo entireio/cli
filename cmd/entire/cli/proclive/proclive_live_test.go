@@ -214,3 +214,25 @@ func TestCurrentAncestry_ExcludesALiveNonAncestor(t *testing.T) {
 		t.Error("the parent is an ancestor and must not be excluded")
 	}
 }
+
+// One checker judges several identities as Check does each one.
+func TestNewChecker_MatchesCheck(t *testing.T) {
+	t.Parallel()
+	self, ok := IdentityOf(os.Getpid())
+	if !ok {
+		t.Fatal("IdentityOf(self) failed")
+	}
+	reused := self
+	reused.Start = "bogus"
+	foreign := self
+	foreign.Host = "another-host"
+	check := NewChecker()
+	for _, id := range []Identity{self, reused, foreign, {}} {
+		if got, want := check(id), Check(id); got != want {
+			t.Errorf("checker(%+v) = %v, Check = %v", id, got, want)
+		}
+	}
+	if got := check(self); got != LivenessAlive {
+		t.Errorf("checker(self) = %v, want alive", got)
+	}
+}

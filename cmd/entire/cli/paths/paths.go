@@ -406,3 +406,31 @@ func ExtractSessionIDFromTranscriptPath(transcriptPath string) string {
 	}
 	return ""
 }
+
+// SameDir reports whether a and b name the same directory once symlinks are
+// resolved.
+func SameDir(a, b string) bool {
+	return ResolveExisting(a) == ResolveExisting(b)
+}
+
+// ResolveExisting resolves symlinks in the longest existing prefix of path
+// and keeps the rest, so a file that doesn't exist yet still resolves under
+// its worktree's real path.
+func ResolveExisting(path string) string {
+	cleaned := filepath.Clean(path)
+	var missing []string
+	for cur := cleaned; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+	}
+}

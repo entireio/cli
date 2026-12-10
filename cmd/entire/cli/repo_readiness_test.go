@@ -339,7 +339,7 @@ func TestRepoView_AnInterruptedReadinessReadIsNotSwallowed(t *testing.T) {
 // Not parallel: runCoreCmd replaces the shared client constructor.
 func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	t.Run("the record's own fields survive", func(t *testing.T) {
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private","capabilities":{"canManage":true,"canPush":true,"canPull":false}}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private","objectFormat":"sha256","capabilities":{"canManage":true,"canPush":true,"canPull":false}}`,
 			testDeleteULID, testProjectULID)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -351,6 +351,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 		require.Equal(t, testProjectULID, got["owningProjectId"], "a ULID, where .project carries the mutable name")
 		require.Equal(t, "entire", got["provider"])
 		require.Equal(t, "web", got["name"])
+		require.Equal(t, "sha256", got["objectFormat"], "the object format the text view leaves out")
 		require.Equal(t, map[string]any{"canManage": true, "canPush": true, "canPull": false}, got["capabilities"],
 			"the permissions answer nothing else in this command gives")
 		// And the view's own keys alongside, under the spellings mirror list uses.

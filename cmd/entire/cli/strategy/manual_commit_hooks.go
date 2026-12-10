@@ -204,7 +204,7 @@ func saveCommitLinkingAlways(ctx context.Context) error {
 
 	raw["commit_linking"] = json.RawMessage(`"` + settings.CommitLinkingAlways + `"`)
 
-	if err := settings.SaveLocalRaw(localPath, raw); err != nil {
+	if err := settings.SaveLocalRaw(ctx, localPath, raw); err != nil {
 		return err //nolint:wrapcheck // SaveLocalRaw already names the file and the failure
 	}
 	return nil
@@ -515,14 +515,9 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	// the user may have made intermediate commits without entering new
 	// prompts, causing HEAD to diverge
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
-	if err != nil || len(sessions) == 0 {
+	if s.prepareCommitMsgNotForSessions(ctx, logCtx, commitMsgFile, source, sessions, err) {
 		findSessionsSpan.RecordError(err)
 		findSessionsSpan.End()
-		// No active sessions or error listing - silently skip (hooks must be resilient)
-		logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
-			slog.String("strategy", "manual-commit"),
-			slog.String("source", source),
-		)
 		return nil
 	}
 	findSessionsSpan.End()
@@ -664,6 +659,24 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	return nil
 }
 
+// prepareCommitMsgNotForSessions reports whether this repository's sessions
+// are not linked to the commit: listing them failed or found none (hooks must
+// be resilient, so it silently skips), or the commit is a session's homed in
+// another repository (prepareCrossRepoCommitMsg).
+func (s *ManualCommitStrategy) prepareCommitMsgNotForSessions(ctx, logCtx context.Context, commitMsgFile, source string, sessions []*SessionState, listErr error) bool {
+	if listErr == nil && s.prepareCrossRepoCommitMsg(ctx, commitMsgFile, sessions) {
+		return true
+	}
+	if listErr != nil || len(sessions) == 0 {
+		logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
+			slog.String("strategy", "manual-commit"),
+			slog.String("source", source),
+		)
+		return true
+	}
+	return false
+}
+
 // trailerPromptContext returns what the trailer prompt shows and whether to
 // ask: the first session's agent type and the commit_linking setting.
 func (s *ManualCommitStrategy) trailerPromptContext(ctx context.Context, sessions []*SessionState) (types.AgentType, string) {
@@ -738,7 +751,15 @@ func (s *ManualCommitStrategy) inheritSquashedCheckpointTrailers(ctx context.Con
 	if len(inherited) == 0 {
 		return nil
 	}
-	if !squashTouchesStagedPath(ctx, squashed) {
+	touched, err := squashTouchesStagedPath(ctx, squashed)
+	if err != nil {
+		stripInheritedCheckpointTrailers(commitMsgFile, inherited)
+		logging.Warn(logCtx, "prepare-commit-msg: could not read staged paths to check the squash message; not inheriting its trailers",
+			slog.String("source", source),
+			slog.String("error", err.Error()))
+		return nil
+	}
+	if !touched {
 		stripInheritedCheckpointTrailers(commitMsgFile, inherited)
 		logging.Debug(logCtx, "prepare-commit-msg: ignored stale squash message whose commits changed none of the staged paths",
 			slog.String("source", source),
@@ -822,16 +843,20 @@ func squashedCheckpoints(ctx context.Context, squashed []*object.Commit) []id.Ch
 // abandoned, so the file alone is not proof that the current staged work
 // belongs to those commits; matching paths rather than content keeps a squash
 // whose files were touched up before committing.
-func squashTouchesStagedPath(ctx context.Context, squashed []*object.Commit) bool {
+// An error means the staged paths could not be read, so the answer is unknown.
+func squashTouchesStagedPath(ctx context.Context, squashed []*object.Commit) (bool, error) {
 	files, err := getStagedFiles(ctx)
-	if err != nil || len(files) == 0 {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if len(files) == 0 {
+		return false, nil
 	}
 	staged := make(map[string]bool, len(files))
 	for _, f := range files {
 		staged[f] = true
 	}
-	return slices.ContainsFunc(squashed, func(commit *object.Commit) bool { return commitChangesAnyPath(commit, staged) })
+	return slices.ContainsFunc(squashed, func(commit *object.Commit) bool { return commitChangesAnyPath(commit, staged) }), nil
 }
 
 // commitChangesAnyPath reports whether c changed one of wanted relative to its
@@ -1120,6 +1145,10 @@ type postCommitActionHandler struct {
 	// foreign marks a session whose agent provably did not make this commit
 	// (see commitProvenance); it condenses only on committed-file overlap.
 	foreign bool
+	// agentCommitFiles is set when the session's own agent made this commit
+	// mid-turn (isAgentOwnCommit): its checkpoint credits these committed
+	// files (wholeCommitCreditFiles).
+	agentCommitFiles map[string]struct{}
 
 	// Cached git objects — resolved once per PostCommit invocation to avoid
 	// redundant reads across filesOverlapWithContent, filesWithRemainingAgentChanges,
@@ -1183,6 +1212,7 @@ func (h *postCommitActionHandler) HandleCondense(state *session.State) error {
 			repoDir:            h.repoDir,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
+			agentCommitFiles:   h.agentCommitFiles,
 		})
 	} else {
 		h.s.updateBaseCommitIfChanged(h.ctx, state, h.newHead, h.repoDir)
@@ -1209,9 +1239,150 @@ func (h *postCommitActionHandler) HandleCondenseIfFilesTouched(state *session.St
 			repoDir:            h.repoDir,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
+			agentCommitFiles:   h.agentCommitFiles,
 		})
 	} else {
 		h.s.updateBaseCommitIfChanged(h.ctx, state, h.newHead, h.repoDir)
+	}
+	return nil
+}
+
+// isAgentOwnCommit reports whether the session's own agent made this commit
+// during an ACTIVE turn: positive provenance evidence (commitProvenance), a
+// non-merge commit, and no rebase or cherry-pick replaying older commits. A
+// commit the agent makes is its work even when a file in it predates the
+// session's baseline (a file copied in before the first prompt), so its
+// checkpoint credits every committed file. This covers nested agents (codex
+// exec inside Claude: both sessions are named, both count) and a `!git commit`
+// typed inside the agent, which runs under the agent's process. Merges keep
+// the recorded ∩ committed rule: they carry other branches' work. A user
+// commit after the turn ends is not ACTIVE and keeps that rule too.
+func isAgentOwnCommit(origin commitOrigin, state *SessionState, commit *object.Commit, rebaseInProgress bool) bool {
+	return origin == originAgentMade && state.Phase.IsActive() && commit != nil &&
+		commit.NumParents() <= 1 && !rebaseInProgress
+}
+
+// wholeCommitCreditFiles returns the committed files an agent's own commit
+// (isAgentOwnCommit) credits to its session, or nil for a cherry-pick
+// (including one finished by hand after a conflict), a revert, or a commit
+// that re-commits a path an earlier reset dropped (see resetDroppedPaths).
+// Merges, rebases and squashes are excluded before this. An amend credits only
+// the files it changed in the amended commit; the rest are the pre-amend
+// commit's work. Because the amend rewrites the same checkpoint, priorFiles
+// supplies what the session already credited there, and those still in the
+// commit are kept. A commit HEAD's reflog does not record (unreadable, or
+// core.logAllRefUpdates=false) earns nothing: withholding is the safe side.
+func wholeCommitCreditFiles(ctx context.Context, repoDir string, commit *object.Commit, committed map[string]struct{}, priorFiles func() []string) map[string]struct{} {
+	entries := headReflog(ctx)
+	if len(entries) == 0 || !entries[0].newHash.Equal(commit.Hash) {
+		return nil
+	}
+	latest := entries[0]
+	action := reflogAction(latest.msg)
+	if strings.HasPrefix(action, "commit") {
+		dropped, ok := resetDroppedPaths(ctx, repoDir, entries[1:])
+		if !ok {
+			return nil
+		}
+		for f := range dropped {
+			if _, ok := committed[f]; ok {
+				// e.g. `git reset --soft HEAD~N && git commit [--amend]`: the
+				// commit carries the replaced commits' work.
+				return nil
+			}
+		}
+	}
+	switch action {
+	case "commit (amend)":
+		amended, err := gitops.DiffTreeFiles(ctx, repoDir, latest.oldHash.String(), commit.Hash.String())
+		if err != nil {
+			logging.Warn(logging.WithComponent(ctx, "checkpoint"), "post-commit: git diff-tree for an amend failed; no whole-commit credit",
+				slog.String("error", err.Error()))
+			return nil
+		}
+		credited := make(map[string]struct{}, len(amended))
+		for f := range amended {
+			if _, ok := committed[f]; ok {
+				credited[f] = struct{}{}
+			}
+		}
+		for _, f := range priorFiles() {
+			if _, ok := committed[f]; ok {
+				credited[f] = struct{}{}
+			}
+		}
+		return credited
+	case "commit (cherry-pick)":
+		// A conflicted cherry-pick finished with `git commit`: git has removed
+		// CHERRY_PICK_HEAD by post-commit, so only the reflog tells.
+		return nil
+	case "commit", "commit (initial)":
+		return committed
+	default:
+		return nil
+	}
+}
+
+// reflogAction is the action of a reflog message: the text before ": ", so a
+// tool's GIT_REFLOG_ACTION such as "commit-custom-tool" is not a commit.
+func reflogAction(msg string) string {
+	action, _, _ := strings.Cut(msg, ": ")
+	return action
+}
+
+// resetDroppedPaths returns the paths a reset dropped, when the nearest entry
+// before the commit that moved HEAD (looking past earlier commits, stashes and
+// branch switches that leave HEAD where it is) is a reset; nil otherwise. The
+// paths are the tree diff between the reset's old and new HEAD, so dropped
+// commits still on a remote count too. ok is false when that diff cannot be
+// read, so the caller withholds credit.
+func resetDroppedPaths(ctx context.Context, repoDir string, entries []reflogEntry) (map[string]struct{}, bool) {
+	for _, e := range entries {
+		switch action := reflogAction(e.msg); {
+		case strings.HasPrefix(action, "commit"), e.oldHash == e.newHash:
+			continue
+		case action == "reset":
+			dropped, err := gitops.DiffTreeFiles(ctx, repoDir, e.newHash.String(), e.oldHash.String())
+			if err != nil {
+				return nil, false
+			}
+			return dropped, true
+		}
+		return nil, true
+	}
+	return nil, true
+}
+
+// checkpointSessionFiles returns the files_touched sessionID already has in
+// checkpointID, or nil when the checkpoint or session is not stored yet.
+func (s *ManualCommitStrategy) checkpointSessionFiles(ctx context.Context, repo *git.Repository, checkpointID id.CheckpointID, sessionID string) []string {
+	logCtx := logging.WithComponent(ctx, "checkpoint")
+	warn := func(err error) {
+		logging.Warn(logCtx, "post-commit: cannot read the amended checkpoint; its earlier files are not kept",
+			slog.String("checkpoint_id", checkpointID.String()), slog.String("error", err.Error()))
+	}
+	store, err := s.getPersistentStore(ctx, repo)
+	if err != nil {
+		warn(err)
+		return nil
+	}
+	summary, err := store.Read(ctx, checkpointID)
+	if errors.Is(err, checkpoint.ErrCheckpointNotFound) || (err == nil && summary == nil) {
+		return nil
+	}
+	if err != nil {
+		warn(err)
+		return nil
+	}
+	for i := range summary.Sessions {
+		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
+		if err != nil {
+			warn(err)
+			continue
+		}
+		if meta != nil && meta.SessionID == sessionID {
+			return meta.FilesTouched
+		}
 	}
 	return nil
 }
@@ -1516,8 +1687,8 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// The sessions prepare linked are taken before its stamps: prepare records
 	// them after the stamp, so a later commit's prepare racing this hook can
 	// lose its stamp here, as before, but never keep its stamp without them.
-	linkedByStamp := takeStampedSessions(ctx)
-	ids, stamped, redone, moved := linkedTrailersOf(ctx, commit)
+	linkedByStamp, agentStamps := takeStampRecords(ctx)
+	ids, stamped, redone, moved, foldsIn := linkedTrailersOf(ctx, commit)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
 
@@ -1536,6 +1707,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	if slices.Contains(moved, checkpointID) {
 		ctx = withRecordedCommitLink(ctx, head.Hash().String())
 	}
+	ctx = withAgentStampOf(ctx, checkpointID, stamped, agentStamps)
 
 	_, findSessionsSpan := perf.Start(ctx, "find_sessions_for_worktree")
 	worktreePath, err := paths.WorktreeRoot(ctx)
@@ -1550,6 +1722,13 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
 	// for this trailer, however long the prompt or editor took in between, and
 	// for an existing target the session that owns it (ownsPreexistingTarget).
+	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID]) {
+		findSessionsSpan.End()
+		// B's own active sessions did not make this commit, but HEAD moved
+		// under them; keep their BaseCommit in step as the no-trailer path does.
+		s.postCommitUpdateBaseCommitOnly(ctx, head)
+		return nil
+	}
 	ctx = withLinkedSessions(ctx, linkedByStamp[checkpointID])
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
 	findSessionsSpan.RecordError(err)
@@ -1571,6 +1750,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	}
 
 	provenance := newCommitProvenance(ctx, sessions)
+	provenance.creditWithheld = foldsIn
 
 	// Build transition context
 	isRebase := isGitSequenceOperation(ctx)
@@ -1590,18 +1770,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// These are immutable within this hook invocation and used by multiple
 	// per-session functions (filesOverlapWithContent, filesWithRemainingAgentChanges).
 	_, resolveTreesSpan := perf.Start(ctx, "resolve_commit_trees")
-	var headTree *object.Tree
-	if t, err := commit.Tree(); err == nil {
-		headTree = t
-	}
-	var parentTree *object.Tree
-	if commit.NumParents() > 0 {
-		if parent, err := commit.Parent(0); err == nil {
-			if t, err := parent.Tree(); err == nil {
-				parentTree = t
-			}
-		}
-	}
+	headTree, parentTree := commitAndParentTrees(commit)
 
 	committedFileSet := filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)
 	resolveTreesSpan.End()
@@ -1647,7 +1816,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 			var condensed bool
 			newSkillEvents, condensedSignal, condensed = s.postCommitProcessSessionLocked(iterCtx, repo, state, &transitionCtx, checkpointID,
 				head, commit, newHead, worktreePath, headTree, parentTree,
-				committedFileSet, sessionsWithCommittedFiles, condensedTelemetry, provenance.isForeign(sessionID))
+				committedFileSet, sessionsWithCommittedFiles, condensedTelemetry, provenance.origin(sessionID))
 			state.LinkedByWorktreeEntry, state.HomeNotHere = false, false
 			if inView {
 				leave()
@@ -1961,7 +2130,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 	committedFileSet map[string]struct{},
 	sessionsWithCommittedFiles int,
 	condensedTelemetry *commitCondensedEmitter,
-	foreign bool,
+	origin commitOrigin,
 ) (newSkillEvents []agent.SkillEvent, condensedSignal *commitCondensedSignal, condensed bool) {
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	if state.LinkedByWorktreeEntry && !overlapsFiles(state.FilesTouched, committedFileSet) {
@@ -1981,6 +2150,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 	_, checkContentSpan := perf.Start(ctx, "check_session_content")
 	hasNew := s.postCommitHasNewContent(ctx, repo, state, committedFileSet)
 	transitionCtx.HasFilesTouched = len(state.FilesTouched) > 0
+	foreign := origin == originForeign
 	filesTouchedBefore := s.postCommitFilesTouchedBefore(ctx, state, foreign)
 	// Like FilesTouched, the recorded hashes are cleared by condensation but
 	// needed afterwards for the carry-forward decision.
@@ -1994,6 +2164,13 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 		slog.Int("files_touched_before", len(filesTouchedBefore)),
 		slog.Any("files", filesTouchedBefore),
 	)
+
+	var agentCommitFiles map[string]struct{}
+	if isAgentOwnCommit(origin, state, commit, transitionCtx.IsRebaseInProgress) {
+		agentCommitFiles = wholeCommitCreditFiles(ctx, repoDir, commit, committedFileSet, func() []string {
+			return s.checkpointSessionFiles(ctx, repo, checkpointID, state.SessionID)
+		})
+	}
 
 	// Run the state machine transition with handler for strategy-specific actions.
 	_, transitionAndCondenseSpan := perf.Start(ctx, "transition_and_condense")
@@ -2020,6 +2197,7 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 		}),
 		condensedTelemetry: condensedTelemetry,
 		foreign:            foreign,
+		agentCommitFiles:   agentCommitFiles,
 	}
 
 	if err := TransitionAndLog(ctx, state, session.EventGitCommit, *transitionCtx, handler); err != nil {
@@ -2111,6 +2289,18 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 	return handler.newSkillEvents, handler.condensedSignal, handler.condensed
 }
 
+// advanceWindowAfterCondense moves the session's checkpoint window past what
+// the condensation stored. A checkpoint the agent-commit fast path stamped for
+// this session but wrote without a transcript (agentStampedFor) stored none of
+// it, so the window stays put and the next checkpoint covers that transcript,
+// rather than restarting at 0 and re-covering earlier checkpoints.
+func advanceWindowAfterCondense(ctx context.Context, state *SessionState, result *CondenseResult) {
+	if result.TotalTranscriptLines == 0 && agentStampedFor(ctx, result.CheckpointID, state.SessionID) {
+		return
+	}
+	state.AdvanceCheckpointWindow(result.TotalTranscriptLines)
+}
+
 // condenseAndUpdateState runs condensation for a session and updates state afterward.
 // Returns whether condensation succeeded, plus the skill events it appended to
 // session state (for telemetry after the surrounding session gate releases).
@@ -2180,7 +2370,7 @@ func (s *ManualCommitStrategy) condenseAndUpdateState(
 		// work was not. Keep its existing SaveStep count, which keeps the
 		// session pending (State.HasPendingWork) until a home commit consumes it.
 		state.StepCount = pendingStepCount
-		state.AdvanceCheckpointWindow(result.TotalTranscriptLines)
+		advanceWindowAfterCondense(ctx, state, result)
 		state.CheckpointTranscriptSize = result.TranscriptSizeBaseline
 		logging.Info(logCtx, "session guest-condensed from a sibling worktree; home worktree state untouched",
 			slog.String("strategy", "manual-commit"),
@@ -2195,7 +2385,7 @@ func (s *ManualCommitStrategy) condenseAndUpdateState(
 	newHead := head.Hash().String()
 	state.BaseCommit = newHead
 	resetCheckpointWindow(state)
-	state.AdvanceCheckpointWindow(result.TotalTranscriptLines)
+	advanceWindowAfterCondense(ctx, state, result)
 	state.CheckpointTranscriptSize = result.TranscriptSizeBaseline
 	state.FilesTouched = nil
 	state.TouchedFileHashes = nil
@@ -3058,9 +3248,9 @@ func (s *ManualCommitStrategy) tryAgentCommitFastPath(ctx context.Context, commi
 // writes its transcript file only AFTER the Stop hook, so mid-turn the
 // recorded path routinely points at a missing or still-empty file; only an
 // on-disk stat tells the truth. Other agents keep the cheap path-only check:
-// for them an empty transcript file at commit time is a transient write race,
-// and condensation errors-and-retries rather than skipping, so the trailer
-// heals on the next commit.
+// a transcript that turns out empty or unreadable at condensation does not
+// leave the trailer dangling, because the session the fast path stamped for
+// condenses without one (agentStampedFor).
 //
 // NOTE: conservative approximation of the skip gate in CondenseSession (which
 // checks extracted data, not raw state). Keep aligned.
@@ -3145,6 +3335,7 @@ func (s *ManualCommitStrategy) addTrailerForAgentCommit(logCtx context.Context, 
 	if !recordStampedTrailer(logCtx, cpID) {
 		return nil
 	}
+	recordAgentStamp(logCtx, cpID, state.SessionID)
 
 	logging.Info(logCtx, "prepare-commit-msg: agent commit trailer added",
 		slog.String("strategy", "manual-commit"),
@@ -3165,7 +3356,7 @@ func checkpointIDForSessions(ctx context.Context, states []*SessionState) (id.Ch
 			return checkpointID, nil
 		}
 	}
-	checkpointID, err := checkpoint.GenerateCheckpointID(ctx)
+	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
 		return id.EmptyCheckpointID, fmt.Errorf("generate checkpoint ID: %w", err)
 	}
@@ -4334,6 +4525,22 @@ func recordFinalizeInterruption(ctx, logCtx context.Context, state *SessionState
 func markFinalizeIncomplete(state *SessionState) {
 	now := time.Now().UTC()
 	state.CaptureDegradedAt = &now
+}
+
+// commitAndParentTrees returns commit's tree and its first parent's, each nil
+// when it cannot be read (or, for the parent, when there is none).
+func commitAndParentTrees(commit *object.Commit) (headTree, parentTree *object.Tree) {
+	if t, err := commit.Tree(); err == nil {
+		headTree = t
+	}
+	if commit.NumParents() > 0 {
+		if parent, err := commit.Parent(0); err == nil {
+			if t, err := parent.Tree(); err == nil {
+				parentTree = t
+			}
+		}
+	}
+	return headTree, parentTree
 }
 
 // filesChangedInCommit returns the set of files changed in a commit using git diff-tree.
