@@ -40,6 +40,23 @@ func TestNewLogger_UnclaimedRepoLogsOutsideTheWorktree(t *testing.T) {
 			userSettings: func(string) string { return `{"global_enable": true, "record_orgs": ["gh/other"]}` },
 			badCommitted: true, inCache: true,
 		},
+		// What `entire disable` writes in a repository on only through
+		// global enable: the repository's own entry turns it off.
+		"exact entry off": {userSettings: func(string) string {
+			return `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`
+		}, inCache: true},
+		"exact entry off, committed settings unreadable": {
+			userSettings: func(string) string {
+				return `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`
+			},
+			badCommitted: true, inCache: true,
+		},
+		"exact entry off, enabled locally": {
+			userSettings: func(string) string {
+				return `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`
+			},
+			localEnabled: true,
+		},
 		"enabled locally": {localEnabled: true},
 		"exact entry":     {userSettings: func(string) string { return `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": true}}}` }},
 	}

@@ -18,7 +18,9 @@ import (
 // rule or a folder rule) decides, on or off, and the developer never claimed,
 // its log directory's name in the per-user cache: the user never ran `entire
 // enable` there, so Entire's operational log must not appear in their working
-// tree. It is keyed by the worktree's path, readable by its folder name. When
+// tree. The same holds for a repository its own `repos` entry turns off (what
+// `entire disable` writes under global enable) with no local file outranking
+// it. It is keyed by the worktree's path, readable by its folder name. When
 // the merged settings do not load, a local claim keeps the log in the worktree
 // and otherwise the user settings file alone decides.
 // "" means the repository keeps its log in .entire/logs.
@@ -32,7 +34,7 @@ func unclaimedLogDir(ctx context.Context, worktreeRoot string) string {
 		}
 		rule = settings.UserTierRepoRule(ctx, worktreeRoot)
 	}
-	if !rule.UnclaimedBroadRule() {
+	if !rule.UnclaimedBroadRule() && !rule.ExactOff() {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(worktreeRoot))
