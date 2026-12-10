@@ -340,15 +340,78 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 	return nil
 }
 
-// updateSessionIntentSetting writes disable_session_intent: true to turn
-// session intent off, and removes the key to turn it on, so no false is ever
-// stored for a later save to drop. It touches only that key: a typed save
-// would also write "enabled", which turns Entire on in a disabled repository
-// and claims a globally enabled one for this person. It writes the local file unless --project asks for the team's: the
-// opt-out is a personal choice, and the committed file also reaches teammates
-// on releases that refuse the key.
-func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
-	targetFile, configDisplay := settingsTargetFile(ctx, !opts.UseProjectSettings, opts.UseProjectSettings)
+// updateSessionIntentSetting records this person's session intent choice.
+// Without a scope flag it goes to this repository's `repos` entry in the user
+// settings file, which covers every clone and worktree of it; --global writes
+// the user settings file's preferences, for every repository. Both store an
+// explicit false to turn intent on, so a repository can be on over a
+// machine-wide opt-out. --local and --project write that settings file.
+func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions, global bool) error {
+	switch {
+	case global:
+		path, _, err := settings.SetUserPreference(ctx, settings.UserPreferenceDisableSessionIntent, !enabled, true)
+		if err != nil {
+			return fmt.Errorf("failed to save session intent: %w", err)
+		}
+		fmt.Fprintf(w, "✓ Session intent %s for you in every repository (%s)\n", onOff(enabled), path)
+	case opts.UseLocalSettings || opts.UseProjectSettings:
+		if err := updateSessionIntentFile(ctx, w, enabled, opts); err != nil {
+			return err
+		}
+	default:
+		root, err := paths.WorktreeRoot(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to resolve repository: %w", err)
+		}
+		keys, err := settings.SetRepoSessionIntentDisabled(ctx, root, !enabled)
+		if err != nil {
+			return fmt.Errorf("failed to save session intent: %w", err)
+		}
+		fmt.Fprintf(w, "✓ Session intent %s for you %s (%s)\n", onOff(enabled), repoScopeDisplay(keys), usersettings.Path())
+	}
+	s, err := settings.Load(ctx)
+	if err != nil {
+		return nil //nolint:nilerr // the write succeeded; the effective state is only reported
+	}
+	switch on := s.IsSessionIntentEnabled(); {
+	case enabled && !on:
+		fmt.Fprintf(w, "Session intent stays off here: %s turns it off.\n", s.SessionIntentOffBy())
+	case !enabled && on:
+		fmt.Fprintf(w, "Session intent stays on here: %s turns it on.\n", s.SessionIntentOnBy())
+	}
+	return nil
+}
+
+// repoScopeDisplay says which repositories a `repos` write covers: every
+// clone when an origin key was written, else the worktrees of one clone.
+func repoScopeDisplay(keys []string) string {
+	var origins []string
+	for _, key := range keys {
+		if !settings.IsPathKey(key) {
+			origins = append(origins, key)
+		}
+	}
+	if len(origins) > 0 {
+		return "in every clone and worktree of " + settings.DisplayKeys(origins)
+	}
+	return "in every worktree of " + settings.DisplayKeys(keys)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// updateSessionIntentFile writes disable_session_intent: true to the file
+// --local or --project selects to turn session intent off, and removes the
+// key to turn it on, so no false is ever stored for a later save to drop. It
+// touches only that key: a typed save would also write "enabled", which turns
+// Entire on in a disabled repository and claims a globally enabled one for
+// this person.
+func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
+	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
 	if targetFile == settings.EntireSettingsLocalFile {
 		// A rejected local layer is ignored on load, so the write would change
@@ -365,27 +428,36 @@ func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, 
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 	if enabled {
-		delete(raw, "disable_session_intent")
+		delete(raw, settings.UserPreferenceDisableSessionIntent)
 	} else {
-		raw["disable_session_intent"] = json.RawMessage("true")
+		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("true")
 	}
 	if err := save(ctx, path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
-	if s, err := settings.Load(ctx); enabled && err == nil && !s.IsSessionIntentEnabled() {
-		fmt.Fprintf(w, "Session intent stays off: %s turns it off for this repository.\n", otherSettingsFile(targetFile))
-	}
 	return nil
 }
 
-// otherSettingsFile names the settings file configure did not write, the only
-// other layer that can still turn session intent off.
-func otherSettingsFile(targetFile string) string {
-	if targetFile == settings.EntireSettingsLocalFile {
-		return settings.EntireSettingsFile
+// checkSessionIntentScope refuses --global outside its one use, before any
+// flag has changed anything.
+func checkSessionIntentScope(cmd *cobra.Command, opts EnableOptions, global bool) error {
+	if !global {
+		return nil
 	}
-	return settings.EntireSettingsLocalFile
+	if opts.UseLocalSettings || opts.UseProjectSettings {
+		return errors.New("--global cannot be combined with --local or --project")
+	}
+	var others []string
+	cmd.Flags().Visit(func(f *pflag.Flag) {
+		if f.Name != flagGlobal && f.Name != flagSessionIntent {
+			others = append(others, "--"+f.Name)
+		}
+	})
+	if !hasSessionIntentFlag(cmd) || len(others) > 0 {
+		return errors.New("--global applies only to --session-intent; run other settings without it")
+	}
+	return nil
 }
 
 // updateGlobalSettings persists telemetry / hook-mode flags and reinstalls the
@@ -880,6 +952,7 @@ type configureValues struct {
 	summarizeModel          string
 	summarizeTimeoutSeconds int
 	sessionIntent           bool
+	global                  bool
 }
 
 // updateConfigureFileSettings applies, in order, the configure flags that
@@ -907,7 +980,7 @@ func updateConfigureFileSettings(ctx context.Context, cmd *cobra.Command, values
 		}
 	}
 	if hasSessionIntentFlag(cmd) {
-		return updateSessionIntentSetting(ctx, w, values.sessionIntent, opts)
+		return updateSessionIntentSetting(ctx, w, values.sessionIntent, opts, values.global)
 	}
 	return nil
 }
@@ -935,7 +1008,8 @@ Examples:
   entire configure --checkpoint-push-policy manual   # Keep checkpoints local until 'entire checkpoint push'
   entire configure --summarize-provider claude-code
   entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate
-  entire configure --local --session-intent=false    # Stop sharing session intent yourself`,
+  entire configure --session-intent=false            # Stop sharing session intent in this repository
+  entire configure --global --session-intent=false   # Stop sharing it in every repository`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
@@ -943,6 +1017,10 @@ Examples:
 				cmd.SilenceUsage = true
 				fmt.Fprintln(cmd.ErrOrStderr(), "Not a git repository. Please run 'entire configure' from within a git repository.")
 				return NewSilentError(errors.New("not a git repository"))
+			}
+
+			if err := checkSessionIntentScope(cmd, opts, values.global); err != nil {
+				return err
 			}
 
 			if !hasConfigureSettingsFlags(cmd) {
@@ -1003,7 +1081,8 @@ Examples:
 	cmd.Flags().IntVar(&values.summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
-	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). --session-intent=false turns it off for you only; add --project to turn it off for everyone")
+	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). --session-intent=false turns it off for you in every clone and worktree of this repository; add --global for every repository, --local for this worktree only, or --project for everyone")
+	cmd.Flags().BoolVar(&values.global, flagGlobal, false, "With --session-intent: apply to every repository, in your user settings")
 
 	return cmd
 }
