@@ -1229,3 +1229,9 @@ it. Wrap confirmations and other fields in a form, and do not duplicate the
 - Always use the accessibility helpers for any `huh` forms/prompts
 - Test new interactive features with `ACCESSIBLE=1` to ensure they work
 - The accessible mode is documented in `--help` output
+
+### Product changelog
+
+`entire changelog` lists product announcements and CLI releases without login or
+repository setup. `changelog search` searches their full text; `--only-cli` limits
+either command to CLI releases. See [Product changelog](../changelog-command.md).
