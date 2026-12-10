@@ -63,7 +63,7 @@ func enableExternalAgentsLocally(ctx context.Context) (externalAgentsGrant, erro
 		return externalAgentsGrant{}, fmt.Errorf("failed to load local settings: %w", err)
 	}
 	raw["external_agents"] = json.RawMessage("true")
-	if err := settings.SaveLocalRaw(path, raw); err != nil {
+	if err := settings.SaveLocalRaw(ctx, path, raw); err != nil {
 		return externalAgentsGrant{}, fmt.Errorf("failed to save external_agents setting: %w", err)
 	}
 	return verifyExternalAgentsGrant(ctx), nil

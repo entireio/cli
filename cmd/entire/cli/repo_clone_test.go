@@ -9,6 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -80,9 +83,9 @@ func TestParseMirrorCloneRef(t *testing.T) {
 // control plane could never match costs a shape error rather than a round trip.
 func TestParseNativeCloneRef(t *testing.T) {
 	t.Parallel()
-	// Bounds are the server's: projects 3-32 chars, repos 1-64.
+	// Bounds are the server's: projects 3-32 chars, repos 1-100.
 	maxProject := "a" + strings.Repeat("b", 30) + "c"
-	maxRepo := "a" + strings.Repeat("b", 62) + "c"
+	maxRepo := "a" + strings.Repeat("b", 98) + "c"
 	tests := []struct {
 		name        string
 		ref         string
@@ -121,6 +124,14 @@ func TestParseNativeCloneRef(t *testing.T) {
 		// ban, so these interior runs are names the server accepts: a
 		// per-segment regex would wrongly refuse them.
 		{name: "consecutive hyphens", ref: "/et/paul/dog--bark", wantProject: "paul", wantRepo: "dog--bark"},
+		// GitHub repo-name parity (entiredb #5699): '_' anywhere, a leading
+		// '.', and up to 100 characters. A repo created under these rules
+		// must be nameable by every command that takes an /et/ path.
+		{name: "underscore in repo", ref: "/et/paul/dog_bark", wantProject: "paul", wantRepo: "dog_bark"},
+		{name: "underscores at the edges", ref: "/et/paul/_dogbark_", wantProject: "paul", wantRepo: "_dogbark_"},
+		{name: "underscore-only repo", ref: "/et/paul/_", wantProject: "paul", wantRepo: "_"},
+		{name: "leading dot in repo", ref: "/et/paul/.github", wantProject: "paul", wantRepo: ".github"},
+		{name: "leading dot survives the suffix cut", ref: "/et/paul/.github.git", wantProject: "paul", wantRepo: ".github"},
 		{name: "hyphen beside a dot", ref: "/et/paul/dog-.bark", wantProject: "paul", wantRepo: "dog-.bark"},
 
 		// No forge token: not a native ref, whatever the names look like.
@@ -145,7 +156,6 @@ func TestParseNativeCloneRef(t *testing.T) {
 		{name: "empty repo", ref: "/et/paul/", wantErr: true},
 		{name: "forge token in the project position", ref: "/et/gh/foo", wantErr: true},
 		{name: "underscore in project", ref: "/et/foo_bar/dogbark", wantErr: true},
-		{name: "underscore in repo", ref: "/et/paul/dog_bark", wantErr: true},
 		{name: "space in repo", ref: "/et/paul/dog bark", wantErr: true},
 		{name: "two-char project cannot exist server-side", ref: "/et/ab/dogbark", wantErr: true},
 		{name: "over-long project", ref: "/et/" + maxProject + "d/dogbark", wantErr: true},
@@ -154,13 +164,14 @@ func TestParseNativeCloneRef(t *testing.T) {
 		{name: "trailing hyphen in project", ref: "/et/paul-/dogbark", wantErr: true},
 		{name: "leading hyphen in repo", ref: "/et/paul/-dogbark", wantErr: true},
 		{name: "trailing hyphen in repo", ref: "/et/paul/dogbark-", wantErr: true},
-		{name: "leading dot in repo", ref: "/et/paul/.dogbark", wantErr: true},
 		{name: "trailing dot in repo", ref: "/et/paul/dogbark.", wantErr: true},
+		{name: "dot-only single-char repo", ref: "/et/paul/.", wantErr: true},
+		{name: "hyphen-only repo", ref: "/et/paul/-", wantErr: true},
 		{name: "consecutive dots in repo", ref: "/et/paul/dog..bark", wantErr: true},
 		{name: "dot-only repo", ref: "/et/paul/..", wantErr: true},
 		{name: "git suffix alone leaves no name", ref: "/et/paul/.git", wantErr: true},
 		// The trim can manufacture a dot-only name here too; nativeRepoRe's
-		// leading-dot rule is what refuses it.
+		// trailing-dot rule is what refuses it.
 		{name: "dot-only once the suffix is dropped", ref: "/et/paul/..git", wantErr: true},
 	}
 	for _, tt := range tests {
@@ -203,6 +214,9 @@ func TestCloneRefAlwaysRequiresItsForgePrefix(t *testing.T) {
 		"Paul/DogBark",
 		"paul/dogbark.git",
 		"acme/tool",
+		// A pasted entire.com URL names no forge either.
+		"entire.com/acme/tool",
+		"https://entire.com/acme/tool",
 	}
 
 	t.Run("neither grammar accepts a bare pair", func(t *testing.T) {
@@ -244,8 +258,8 @@ func TestCloneRefAlwaysRequiresItsForgePrefix(t *testing.T) {
 		_, _, nativeErr := parseNativeCloneRef("acme/tool")
 		_, _, _, mirrorErr := parseMirrorCloneRef("acme/tool")
 		msg := invalidCloneRefError("acme/tool", nativeErr, mirrorErr).Error()
-		require.Contains(t, msg, "/et/acme/tool")
-		require.Contains(t, msg, "/gh/acme/tool")
+		require.Contains(t, msg, "et/acme/tool")
+		require.Contains(t, msg, "gh/acme/tool")
 	})
 
 	// `repo clone` is no longer the only command parsing a forge-prefixed ref:
@@ -268,6 +282,54 @@ func TestCloneRefAlwaysRequiresItsForgePrefix(t *testing.T) {
 				require.Errorf(t, err, "resolveRepoRef(%q, project=%q) must not accept a forge-less pair", ref, project)
 			}
 			require.Zerof(t, calls.Load(), "ref %q must be refused before the control plane", ref)
+		}
+	})
+}
+
+// The entire.com URL spelling is accepted only where a user types a ref, and
+// canonicalized there (newTypedRef). The strict parsers behind it, and the ones
+// that read server text, never accept it: a URL in a server answer must not be
+// treated as a ref the user typed.
+func TestStrictParsersRejectEntireComURLs(t *testing.T) {
+	t.Parallel()
+
+	urls := []string{
+		"https://entire.com/et/proj/repo",
+		"entire.com/et/proj/repo",
+		"https://entire.com/gh/o/r",
+		"entire.com/gh/o/r",
+	}
+	for _, in := range urls {
+		_, _, nativeErr := parseNativeCloneRef(in)
+		require.Errorf(t, nativeErr, "parseNativeCloneRef(%q)", in)
+		_, _, _, mirrorErr := parseMirrorCloneRef(in)
+		require.Errorf(t, mirrorErr, "parseMirrorCloneRef(%q)", in)
+	}
+
+	t.Run("parseDetachedDetail", func(t *testing.T) {
+		t.Parallel()
+		const url = "https://entire.com/et/proj/repo"
+		for _, detail := range []string{
+			"gh/o/r was detached and moved to " + url + `. Clone using "entire repo clone /et/proj/repo" or update your remote using "git remote set-url origin entire://h.entire.io/` + url + `"`,
+			"gh/o/r moved to " + url + ". Update your remote: git remote set-url origin entire://h.entire.io/" + url,
+			"gh/o/r moved to entire.com/et/proj/repo. Update your remote: git remote set-url origin entire://h.entire.io/entire.com/et/proj/repo",
+		} {
+			_, ok := parseDetachedDetail(detail)
+			require.Falsef(t, ok, "detail %q", detail)
+		}
+		// Control: the same sentence with the path form parses.
+		_, ok := parseDetachedDetail("gh/o/r moved to et/proj/repo. Update your remote: git remote set-url origin entire://h.entire.io/et/proj/repo")
+		require.True(t, ok)
+	})
+
+	t.Run("parseEntireCloneURL", func(t *testing.T) {
+		t.Parallel()
+		for _, in := range []string{
+			"entire://h/entire.com/et/proj/repo",
+			"entire://h/https://entire.com/et/proj/repo",
+		} {
+			_, _, err := parseEntireCloneURL(in)
+			require.Errorf(t, err, "parseEntireCloneURL(%q)", in)
 		}
 	})
 }
@@ -295,13 +357,15 @@ func TestBareRefSuggestions(t *testing.T) {
 		ref  string
 		want []string
 	}{
-		{name: "legal on both", ref: "paul/dogbark", want: []string{"/et/paul/dogbark", "/gh/paul/dogbark"}},
-		{name: "leading slash", ref: "/paul/dogbark", want: []string{"/et/paul/dogbark", "/gh/paul/dogbark"}},
+		{name: "legal on both", ref: "paul/dogbark", want: []string{"et/paul/dogbark", "gh/paul/dogbark"}},
+		{name: "leading slash", ref: "/paul/dogbark", want: []string{"et/paul/dogbark", "gh/paul/dogbark"}},
+		// Repo names take GitHub's '_' and leading '.', so these read both ways.
+		{name: "underscore is legal on both", ref: "paul/dog_bark", want: []string{"et/paul/dog_bark", "gh/paul/dog_bark"}},
+		{name: "leading dot is legal on both", ref: "paul/.foo", want: []string{"et/paul/.foo", "gh/paul/.foo"}},
 		// Each of these is a legal GitHub name and an illegal native one, so
 		// only the mirror reading is possible.
-		{name: "underscore is GitHub-only", ref: "paul/dog_bark", want: []string{"/gh/paul/dog_bark"}},
-		{name: "leading dot is GitHub-only", ref: "paul/.foo", want: []string{"/gh/paul/.foo"}},
-		{name: "two-char project is GitHub-only", ref: "ab/dogbark", want: []string{"/gh/ab/dogbark"}},
+		{name: "trailing dot is GitHub-only", ref: "paul/foo.", want: []string{"gh/paul/foo."}},
+		{name: "two-char project is GitHub-only", ref: "ab/dogbark", want: []string{"gh/ab/dogbark"}},
 		// Neither grammar can take these, so there is nothing to suggest.
 		{name: "dot-only repo", ref: "paul/..", want: nil},
 		{name: "space", ref: "paul/dog bark", want: nil},
@@ -330,23 +394,23 @@ func TestInvalidCloneRefError(t *testing.T) {
 		want     string
 		dontWant string
 	}{
-		{name: "ssh github url points at /gh/", ref: "git@github.com:Foo/Bar", want: "pass GitHub mirrors as /gh/foo/bar"},
-		{name: "https github url points at /gh/", ref: "https://github.com/foo/bar.git", want: "pass GitHub mirrors as /gh/foo/bar"},
-		{name: "dot-only github url gets no /gh/ hint", ref: "git@github.com:foo/..", want: cloneRefShapes, dontWant: "/gh/foo/.."},
+		{name: "ssh github url points at /gh/", ref: "git@github.com:Foo/Bar", want: "pass GitHub mirrors as gh/foo/bar"},
+		{name: "https github url points at /gh/", ref: "https://github.com/foo/bar.git", want: "pass GitHub mirrors as gh/foo/bar"},
+		{name: "dot-only github url gets no /gh/ hint", ref: "git@github.com:foo/..", want: cloneRefShapes, dontWant: "gh/foo/.."},
 		{name: "bad owner keeps mirror reason", ref: "/gh/foo_bar/baz", want: "owner: letters, digits, '-'", dontWant: cloneRefShapes},
 		{name: "dot-only repo keeps mirror reason", ref: "/gh/foo/..", want: "repo cannot be dot-only", dontWant: cloneRefShapes},
 		{name: "missing repo keeps mirror reason", ref: "gh/foo", want: "expected gh/<owner>/<repo>", dontWant: cloneRefShapes},
 		{name: "bad project keeps native reason", ref: "/et/foo_bar/dogbark", want: `project "foo_bar" is not a name the server accepts`, dontWant: cloneRefShapes},
-		{name: "bad repo keeps native reason", ref: "/et/paul/dog_bark", want: `repo "dog_bark" is not a name the server accepts`, dontWant: cloneRefShapes},
+		{name: "bad repo keeps native reason", ref: "/et/paul/dog bark", want: `repo "dog bark" is not a name the server accepts`, dontWant: cloneRefShapes},
 		{name: "dot-only native repo keeps native reason", ref: "/et/paul/..", want: "no consecutive dots", dontWant: cloneRefShapes},
 		{name: "empty native repo keeps native reason", ref: "/et/paul/", want: `repo "" is not a name the server accepts`, dontWant: cloneRefShapes},
-		{name: "truncated et ref names the missing segment", ref: "/et/paul", want: "expected /et/<project>/<repo> (2 names after the et token, got 1)", dontWant: cloneRefShapes},
+		{name: "truncated et ref names the missing segment", ref: "/et/paul", want: "expected et/<project>/<repo> (2 names after the et token, got 1)", dontWant: cloneRefShapes},
 		{name: "et ref without a leading slash keeps native reason", ref: "et/ab/cd", want: `project "ab" is not a name the server accepts`, dontWant: cloneRefShapes},
 		// A bare pair declared no forge, so neither parser's reason describes
 		// anything the user did; it gets the readings that would parse instead.
-		{name: "bare pair is offered both forges", ref: "paul/dogbark", want: "did you mean /et/paul/dogbark or /gh/paul/dogbark?", dontWant: cloneRefShapes},
-		{name: "bare pair legal on one forge is offered that one", ref: "paul/.foo", want: "did you mean /gh/paul/.foo?", dontWant: "is not a name the server accepts"},
-		{name: "host-qualified pair points at /gh/", ref: "github.com/acme/app", want: "pass GitHub mirrors as /gh/acme/app"},
+		{name: "bare pair is offered both forges", ref: "paul/dogbark", want: "did you mean et/paul/dogbark or gh/paul/dogbark?", dontWant: cloneRefShapes},
+		{name: "bare pair legal on one forge is offered that one", ref: "paul/foo.", want: "did you mean gh/paul/foo.?", dontWant: "is not a name the server accepts"},
+		{name: "host-qualified pair points at /gh/", ref: "github.com/acme/app", want: "pass GitHub mirrors as gh/acme/app"},
 		{name: "unsuggestable bare pair lists all shapes", ref: "paul/dog bark", want: cloneRefShapes},
 		{name: "unknown shape lists all shapes", ref: "/gl/foo/bar", want: cloneRefShapes, dontWant: "expected gh/"},
 		{name: "single segment lists all shapes", ref: "dogbark", want: cloneRefShapes},
@@ -1350,7 +1414,7 @@ func TestRepoClone_DetachedAddressNamesTheNativeRepo(t *testing.T) {
 	srvURL := servePlacementsNotFound(t, "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo")
 
 	_, err := resolveCloneURLAgainst(t, srvURL, "")
-	require.EqualError(t, err, testDetachedDetail)
+	require.EqualError(t, err, detachedMessage("acme/repo", "et/acme/repo"))
 	require.NotContains(t, err.Error(), "mirror add", "a released address must not be onboarded again")
 }
 
@@ -1362,7 +1426,7 @@ func TestRepoClone_UnmirroredAddressOffersOnboarding(t *testing.T) {
 	srvURL := servePlacements(t, nil)
 
 	_, err := resolveCloneURLAgainst(t, srvURL, "")
-	require.EqualError(t, err, "no mirror found for /gh/owner/repo; run 'entire repo mirror add /gh/owner/repo' to onboard it")
+	require.EqualError(t, err, "no mirror found for gh/owner/repo; run 'entire repo mirror add gh/owner/repo' to onboard it")
 }
 
 // The message is rebuilt from core's prose, so the cases that prose can take
@@ -1379,22 +1443,27 @@ func TestRepoClone_DetachedAnswerParsing(t *testing.T) {
 		{
 			name:   "dotted repo name",
 			detail: `gh/owner/repo was detached and moved to et/acme/entire-trails.el. Clone using "entire repo clone /et/acme/entire-trails.el" or update your remote using "git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/entire-trails.el"`,
-			want:   detachedMessage("acme/entire-trails.el", "/et/acme/entire-trails.el"),
+			want:   detachedMessage("acme/entire-trails.el", "et/acme/entire-trails.el"),
 		},
 		{
 			name:   "the wording core sends today",
 			detail: "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo",
-			want:   detachedMessage("acme/repo", "/et/acme/repo"),
+			want:   detachedMessage("acme/repo", "et/acme/repo"),
 		},
 		{
 			name:   "uppercase names, as the grammar admits",
 			detail: `gh/owner/repo was detached and moved to et/Acme/Repo. Clone using "entire repo clone /et/Acme/Repo" or update your remote using "git remote set-url origin entire://aws-us-east-2.entire.io/et/Acme/Repo"`,
-			want:   detachedMessage("Acme/Repo", "/et/Acme/Repo"),
+			want:   detachedMessage("Acme/Repo", "et/Acme/Repo"),
 		},
 		{
 			name:   "a .git suffix is not part of the name",
 			detail: "gh/owner/repo moved to et/acme/repo.git. Update your remote: git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/repo.git",
-			want:   detachedMessage("acme/repo", "/et/acme/repo"),
+			want:   detachedMessage("acme/repo", "et/acme/repo"),
+		},
+		{
+			name:   "IPv6 cluster host",
+			detail: "gh/owner/repo moved to et/acme/repo. Update your remote: git remote set-url origin entire://[::1]:8080/et/acme/repo",
+			want:   `gh/owner/repo was detached and moved to et/acme/repo. Clone using "entire repo clone et/acme/repo" or update your remote using "git remote set-url origin entire://[::1]:8080/et/acme/repo"`,
 		},
 		{name: "plain not found", detail: "repo not found"},
 		{name: "trailing text", detail: testDetachedDetail + " (since 2026-10-01)"},
@@ -1402,7 +1471,11 @@ func TestRepoClone_DetachedAnswerParsing(t *testing.T) {
 		{name: "path the grammar refuses", detail: `gh/owner/repo was detached and moved to et/a/b. Clone using "entire repo clone /et/a/b" or update your remote using "git remote set-url origin entire://aws-us-east-2.entire.io/et/a/b"`},
 		{name: "not an et/ path", detail: `gh/owner/repo was detached and moved to gh/other/repo. Clone using "entire repo clone /gh/other/repo" or update your remote using "git remote set-url origin entire://aws-us-east-2.entire.io/gh/other/repo"`},
 		{name: "remote names another repo", detail: `gh/owner/repo was detached and moved to et/acme/repo. Clone using "entire repo clone /et/acme/repo" or update your remote using "git remote set-url origin entire://aws-us-east-2.entire.io/et/acme/other"`},
-		{name: "remote host refused", detail: `gh/owner/repo was detached and moved to et/acme/repo. Clone using "entire repo clone /et/acme/repo" or update your remote using "git remote set-url origin entire://localhost:1/et/acme/repo"`},
+		{
+			name:   "a loopback remote host",
+			detail: `gh/owner/repo was detached and moved to et/acme/repo. Clone using "entire repo clone /et/acme/repo" or update your remote using "git remote set-url origin entire://localhost:1/et/acme/repo"`,
+			want:   `gh/owner/repo was detached and moved to et/acme/repo. Clone using "entire repo clone et/acme/repo" or update your remote using "git remote set-url origin entire://localhost:1/et/acme/repo"`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srvURL := servePlacementsNotFound(t, tc.detail)
@@ -1445,12 +1518,13 @@ func TestRepoClone_DetachedAddressThroughTheUnknownClusterFallback(t *testing.T)
 	unreachableCluster(t, true)
 
 	_, err := resolveCloneURLAgainst(t, srvURL, "wrongcluster")
-	require.EqualError(t, err, testDetachedDetail)
+	require.EqualError(t, err, detachedMessage("acme/repo", "et/acme/repo"))
 }
 
 // The placement resolver is shared by remote, mirror remove/detach and grant
-// routing, so the message is rebuilt by `repo clone` alone: the shared
-// resolver keeps core's answer as the plain API error it always was.
+// routing, so the answer is read by its callers (`repo clone` prints it,
+// `repo remote add` follows it): the shared resolver keeps core's answer as
+// the plain API error it always was.
 func TestResolvePullablePlacements_DetachedAnswerStaysCoreError(t *testing.T) {
 	t.Parallel()
 	c, err := coreapi.NewWithBearer(servePlacementsNotFound(t, testDetachedDetail), "tok")
@@ -1459,4 +1533,172 @@ func TestResolvePullablePlacements_DetachedAnswerStaysCoreError(t *testing.T) {
 	_, err = resolvePullablePlacements(t.Context(), c, "owner", "repo")
 	require.Error(t, err)
 	require.Equal(t, testDetachedDetail, coreapi.APIError(err))
+}
+
+// cloneURLFromRef resolves ref through resolveRepoRemoteURL against a fake
+// control plane serving one native repo (paul/dogbark).
+//
+// Not parallel-safe: replaces the package-global activeCoreClient.
+func cloneURLFromRef(t *testing.T, ref string) (cloneURL, queried string, err error) {
+	t.Helper()
+	c := serveNativeRepoFixture(t, nativeRepoFixture{
+		repo: coreapi.Repo{
+			ID:              testNativeRepoULID,
+			Name:            "dogbark",
+			OwningProjectId: testProjectULID,
+			ClusterHost:     coreapi.NewOptString("aws-ap-southeast-2.entire.io"),
+			Path:            coreapi.NewOptString("/et/paul/dogbark"),
+		},
+		queriedFullName: &queried,
+	})
+	prev := activeCoreClient
+	activeCoreClient = func(context.Context) (*coreapi.Client, error) { return c, nil }
+	t.Cleanup(func() { activeCoreClient = prev })
+	cloneURL, err = resolveRepoRemoteURL(cloneTestCmdWithContext(t), ref, "", clonePlacementPicker())
+	return cloneURL, queried, err
+}
+
+// Not parallel: swaps the package-global activeCoreClient.
+func TestResolveRepoRemoteURL_EntireComURLs(t *testing.T) {
+	const want = "entire://aws-ap-southeast-2.entire.io/et/paul/dogbark"
+	for _, ref := range []string{
+		"/et/paul/dogbark",
+		"https://entire.com/et/paul/dogbark",
+		"https://entire.com/et/paul/dogbark/",
+		"entire.com/et/paul/dogbark",
+		"  https://entire.com/et/paul/dogbark  ",
+		"HTTPS://ENTIRE.COM/et/paul/dogbark",
+	} {
+		t.Run(ref, func(t *testing.T) {
+			got, queried, err := cloneURLFromRef(t, ref)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			require.Equal(t, "paul/dogbark", queried, "the native branch parsed the canonical ref")
+		})
+	}
+}
+
+// Not parallel: swaps the package-global activeCoreClient.
+func TestResolveRepoRemoteURL_EntireComMirrorURL(t *testing.T) {
+	srvURL := servePlacements(t, []coreapi.ResolvedPlacement{{ClusterHost: defaultClusterHost}})
+	prev := activeCoreClient
+	activeCoreClient = func(context.Context) (*coreapi.Client, error) {
+		return coreapi.NewWithBearer(srvURL, "tok")
+	}
+	t.Cleanup(func() { activeCoreClient = prev })
+	for _, ref := range []string{"/gh/owner/repo", "https://entire.com/gh/owner/repo", "entire.com/gh/owner/repo"} {
+		got, err := resolveRepoRemoteURL(cloneTestCmdWithContext(t), ref, "", clonePlacementPicker())
+		require.NoError(t, err, ref)
+		require.Equal(t, entireCloneURLScheme+defaultClusterHost+"/gh/owner/repo", got, ref)
+	}
+}
+
+// A pasted URL must never become an entire:// passthrough, even when it
+// embeds one.
+//
+// Not parallel: swaps the package-global activeCoreClient.
+func TestResolveRepoRemoteURL_EntireComNeverPassesThrough(t *testing.T) {
+	_, _, err := cloneURLFromRef(t, "https://entire.com/entire://evil.example/et/a/b")
+	require.Error(t, err)
+	require.ErrorContains(t, err, "invalid <repo>")
+}
+
+// Not parallel: swaps the package-global activeCoreClient.
+func TestResolveRepoRemoteURL_EntireComErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		ref      string
+		want     []string
+		dontWant []string
+	}{
+		{
+			name: "missing repo echoes the typed URL",
+			ref:  "https://entire.com/et/paul",
+			want: []string{`invalid <repo> "https://entire.com/et/paul": expected et/<project>/<repo> (2 names after the et token, got 1)`},
+		},
+		{
+			name:     "forge-less URL echoes as typed with the did-you-mean",
+			ref:      "entire.com/foo/bar",
+			want:     []string{`invalid <repo> "entire.com/foo/bar"`, "et/foo/bar or gh/foo/bar"},
+			dontWant: []string{`"/foo/bar"`},
+		},
+		{
+			name:     "credentials are never echoed",
+			ref:      "https://u:secret@entire.com/et/paul/dogbark",
+			want:     []string{"invalid <repo>"},
+			dontWant: []string{"secret"},
+		},
+		{
+			name: "uppercase forge token is refused like the path form",
+			ref:  "ENTIRE.COM/ET/paul/dogbark",
+			want: []string{`invalid <repo> "ENTIRE.COM/ET/paul/dogbark"`},
+		},
+		{
+			name: "extra path segments get a targeted error",
+			ref:  "https://entire.com/et/paul/dogbark/tree/main",
+			want: []string{`invalid <repo> "https://entire.com/et/paul/dogbark/tree/main"`, "URL has extra path segments; use et/<project>/<repo>"},
+		},
+		{
+			name: "query string gets a targeted error",
+			ref:  "https://entire.com/et/paul/dogbark?x=1",
+			want: []string{`invalid <repo> "https://entire.com/et/paul/dogbark?x=1"`, "URL has extra path segments; use et/<project>/<repo>"},
+		},
+		{
+			name: "fragment gets a targeted error",
+			ref:  "https://entire.com/gh/owner/repo#readme",
+			want: []string{`invalid <repo> "https://entire.com/gh/owner/repo#readme"`, "URL has extra path segments; use gh/<owner>/<repo>"},
+		},
+		{
+			name: "query is echoed as typed",
+			ref:  "https://entire.com/et/acme/web?tab=x",
+			want: []string{`invalid <repo> "https://entire.com/et/acme/web?tab=x"`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := cloneURLFromRef(t, tt.ref)
+			require.Error(t, err)
+			for _, w := range tt.want {
+				require.Contains(t, err.Error(), w)
+			}
+			for _, w := range tt.dontWant {
+				require.NotContains(t, err.Error(), w)
+			}
+		})
+	}
+}
+
+// [target-dir] is passed to git exactly as typed; only <repo> is canonicalized.
+//
+// Not parallel: replaces PATH and activeCoreClient.
+func TestRepoClone_TargetDirIsNotCanonicalized(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake git is a shell script")
+	}
+	binDir := t.TempDir()
+	argsFile := filepath.Join(binDir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	t.Setenv("PATH", binDir)
+
+	c := serveNativeRepo(t, coreapi.Repo{
+		ID:              testNativeRepoULID,
+		Name:            "dogbark",
+		OwningProjectId: testProjectULID,
+		ClusterHost:     coreapi.NewOptString("aws-ap-southeast-2.entire.io"),
+		Path:            coreapi.NewOptString("/et/paul/dogbark"),
+	})
+	prev := activeCoreClient
+	activeCoreClient = func(context.Context) (*coreapi.Client, error) { return c, nil }
+	t.Cleanup(func() { activeCoreClient = prev })
+
+	cmd := newRepoCloneCmd()
+	cmd.SetOut(&nopWriter{})
+	cmd.SetErr(&nopWriter{})
+	cmd.SetArgs([]string{"entire.com/et/paul/dogbark", "entire.com/et/paul/dogbark"})
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+
+	data, err := os.ReadFile(argsFile)
+	require.NoError(t, err)
+	require.Equal(t, "clone\nentire://aws-ap-southeast-2.entire.io/et/paul/dogbark\nentire.com/et/paul/dogbark\n", string(data))
 }

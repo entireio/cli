@@ -114,7 +114,10 @@ func runControlPlaneDelete(
 		if !proceed {
 			return nil
 		}
-		if err := del(ctx, c, resolved.ID); err != nil {
+		stop := startSpinner(cmd.ErrOrStderr(), "Deleting "+label)
+		err = del(ctx, c, resolved.ID)
+		stop(false)
+		if err != nil {
 			// Idempotent delete: a resource that's already gone (a 404 from the
 			// delete call — e.g. a ULID passed straight through, or a concurrent
 			// delete) is the desired end state, not an error.
@@ -190,6 +193,8 @@ func runCoreList[T any](cmd *cobra.Command, empty string, headers []string, row 
 type listView[T any] struct {
 	table  func(items []T) (headers []string, row func(T) []string)
 	toJSON func(items []T) (any, error)
+	// fold, when set, merges items for the table only; --json keeps every item.
+	fold func(items []T) []T
 }
 
 // runCoreListShaped is runCoreList with the rendering decided after the fetch.
@@ -241,6 +246,9 @@ func renderCoreListShaped[T any](cmd *cobra.Command, empty string, view listView
 			return nil
 		}
 		headers, row := view.table(items)
+		if view.fold != nil {
+			items = view.fold(items)
+		}
 		return printTable(cmd.OutOrStdout(), headers, items, row)
 	}
 }
@@ -300,6 +308,19 @@ func mergeSynthesizedField(v any, field string, synth func() string) (map[string
 	}
 	obj[field] = encoded
 	return obj, nil
+}
+
+// mergeSynthesizedEach is mergeSynthesizedField for each item of a list.
+func mergeSynthesizedEach[T any](items []T, field string, synth func(T) string) ([]map[string]json.RawMessage, error) {
+	out := make([]map[string]json.RawMessage, 0, len(items))
+	for i := range items {
+		obj, err := mergeSynthesizedField(&items[i], field, func() string { return synth(items[i]) })
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
+	}
+	return out, nil
 }
 
 // coreListFetchBudget bounds how many entries a bounded list command fetches

@@ -245,8 +245,8 @@ func TestResolveProjectRef(t *testing.T) {
 			}
 		})
 		_, err := resolveProjectRef(context.Background(), c, "nope")
-		if err == nil || !strings.Contains(err.Error(), "no project named") {
-			t.Errorf("resolveProjectRef unknown name: err = %v, want a \"no project named\" error", err)
+		if err == nil || !strings.Contains(err.Error(), `no Entire project named "nope"`) {
+			t.Errorf("resolveProjectRef unknown name: err = %v, want a \"no Entire project named\" error", err)
 		}
 	})
 }
@@ -365,7 +365,7 @@ func TestResolveRepoRef(t *testing.T) {
 		})
 		_, err := resolveRepoRef(context.Background(), c, "nope", "widgets")
 		require.ErrorIs(t, err, errNamedRefNotFound)
-		require.EqualError(t, err, "repo /et/widgets/nope not found or not shared with you")
+		require.EqualError(t, err, "repo et/widgets/nope not found or not shared with you")
 	})
 }
 
@@ -412,7 +412,7 @@ func TestResolveRepoByProjectName_GitSuffixMissCarriesHint(t *testing.T) {
 			t.Parallel()
 			_, err := resolveRepoRef(context.Background(), c, name, "widgets")
 			require.ErrorIs(t, err, errNamedRefNotFound)
-			require.EqualError(t, err, `repo /et/widgets/`+name+` not found or not shared with you; ".git" is never part of a repo name, so if you meant "web", drop the suffix`)
+			require.EqualError(t, err, `repo et/widgets/`+name+` not found or not shared with you; ".git" is never part of a repo name, so if you meant "web", drop the suffix`)
 		})
 	}
 }
@@ -531,8 +531,8 @@ func TestResolveRepoRef_NativePathEchoesOnlyTheServersName(t *testing.T) {
 		got, err := resolveRepoRefResolved(context.Background(), c, ref, "")
 		require.NoError(t, err)
 		require.Equal(t, ulidRepoWeb, got.ID)
-		require.Equal(t, "/et/audit1/renamed", got.Name, "the label must carry the name the server matched")
-		require.Equal(t, "/et/audit1/renamed ("+ulidRepoWeb+")", resolvedRefLabel(ref, got))
+		require.Equal(t, "et/audit1/renamed", got.Name, "the label must carry the name the server matched")
+		require.Equal(t, "et/audit1/renamed ("+ulidRepoWeb+")", resolvedRefLabel(ref, got))
 	})
 
 	t.Run("no server name leaves the label to the typed ref", func(t *testing.T) {
@@ -585,7 +585,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		})
 		_, err := resolveRepoRef(context.Background(), c, "/et/widgets/web", "")
 		require.ErrorIs(t, err, errNamedRefNotFound)
-		require.EqualError(t, err, "repo /et/widgets/web not found or not shared with you")
+		require.EqualError(t, err, "repo et/widgets/web not found or not shared with you")
 	})
 
 	t.Run("--project agreeing with the path is allowed", func(t *testing.T) {
@@ -693,7 +693,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		if err == nil {
 			t.Fatal("a forge-less pair must be refused")
 		}
-		for _, want := range []string{"/et/acme/tool", "--project", "widgets"} {
+		for _, want := range []string{"et/acme/tool", "--project", "widgets"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("suggestion = %q, want it to contain %q", err, want)
 			}
@@ -705,7 +705,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 
 	t.Run("a bare pair names no forge and is refused with the /et/ suggestion", func(t *testing.T) {
 		t.Parallel()
-		refuseLocally(t, "widgets/web", "/et/widgets/web")
+		refuseLocally(t, "widgets/web", "et/widgets/web")
 	})
 
 	t.Run("a malformed /et/ ref keeps the native parser's reason", func(t *testing.T) {
@@ -719,7 +719,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		// slash first would send it to the by-name lookup slash and all — a
 		// guaranteed 404, since names can never contain '/'.
 		for _, ref := range []string{"a/b/c/d", "/web", "web/"} {
-			refuseLocally(t, ref, "/et/<project>/<repo>")
+			refuseLocally(t, ref, "et/<project>/<repo>")
 		}
 	})
 }
@@ -780,7 +780,7 @@ func TestResolveRepoPath(t *testing.T) {
 					w.WriteHeader(http.StatusInternalServerError)
 				})
 				_, err := resolveRepoPath(context.Background(), c, ref)
-				require.EqualError(t, err, "repo "+strconv.Quote(ref)+" must be a /et/<project>/<repo> path")
+				require.EqualError(t, err, "repo "+strconv.Quote(ref)+" must be an et/<project>/<repo> path")
 				require.Zero(t, calls.Load())
 			})
 		}
@@ -820,7 +820,7 @@ func TestResolveRepoRefResolved_ReportsServerPath(t *testing.T) {
 	got, err := resolveRepoRefResolved(context.Background(), c, "/et/widgets/web", "")
 	require.NoError(t, err)
 	require.Equal(t, ulidRepoWeb, got.ID)
-	require.Equal(t, "/et/widgets/web", got.Name)
+	require.Equal(t, "et/widgets/web", got.Name)
 }
 
 // TestResolveRepoRefResolved_FallsBackToName pins the project-scoped lookup,
@@ -961,7 +961,7 @@ func TestResolveGranteeProvider(t *testing.T) {
 				t.Errorf("encode identity: %v", err)
 			}
 		})
-		provider, puid, err := resolveGranteeProvider(context.Background(), c, "github:alice")
+		provider, puid, err := resolveGranteeProvider(context.Background(), c, "github:alice", false)
 		if err != nil {
 			t.Fatalf("resolveGranteeProvider: %v", err)
 		}
@@ -987,7 +987,7 @@ func TestResolveGranteeProvider(t *testing.T) {
 					t.Errorf("encode identity: %v", err)
 				}
 			})
-			provider, puid, err := resolveGranteeProvider(context.Background(), c, ref)
+			provider, puid, err := resolveGranteeProvider(context.Background(), c, ref, false)
 			if err != nil {
 				t.Fatalf("resolveGranteeProvider: %v", err)
 			}
@@ -1003,7 +1003,7 @@ func TestResolveGranteeProvider(t *testing.T) {
 			t.Error("unexpected HTTP call for an invalid handle")
 			w.WriteHeader(http.StatusInternalServerError)
 		})
-		if _, _, err := resolveGranteeProvider(context.Background(), c, "alice"); err == nil {
+		if _, _, err := resolveGranteeProvider(context.Background(), c, "alice", false); err == nil {
 			t.Error("resolveGranteeProvider expected error for non-qualified handle")
 		}
 		if n := calls.Load(); n != 0 {
@@ -1017,7 +1017,7 @@ func TestResolveGranteeProvider(t *testing.T) {
 			t.Error("unexpected HTTP call for a ULID grantee")
 			w.WriteHeader(http.StatusInternalServerError)
 		})
-		_, _, err := resolveGranteeProvider(context.Background(), c, wiringGranteeULID)
+		_, _, err := resolveGranteeProvider(context.Background(), c, wiringGranteeULID, false)
 		if err == nil {
 			t.Fatal("resolveGranteeProvider expected error for a ULID grantee")
 		}
@@ -1036,7 +1036,7 @@ func TestResolveGranteeProvider(t *testing.T) {
 				t.Errorf("encode identity: %v", err)
 			}
 		})
-		if _, _, err := resolveGranteeProvider(context.Background(), c, "github:alice"); err == nil {
+		if _, _, err := resolveGranteeProvider(context.Background(), c, "github:alice", false); err == nil {
 			t.Error("resolveGranteeProvider expected error for empty provider user id")
 		}
 	})

@@ -16,6 +16,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/redact"
 )
 
@@ -537,6 +538,10 @@ type checkpointSessionJSON struct {
 	InvestigateRunID string `json:"investigate_run_id,omitempty"`
 	InvestigateTopic string `json:"investigate_topic,omitempty"`
 
+	// CrossRepo marks a commit made here by a session homed in another
+	// repository (global enable).
+	CrossRepo *checkpoint.CrossRepoMarker `json:"cross_repo,omitempty"`
+
 	// Error is set when this session's metadata could not be read. The Index
 	// field remains valid; all other content fields are zero. Consumers can
 	// detect this by checking for a non-empty Error.
@@ -608,7 +613,7 @@ func writeCheckpointJSONEnvelope(w, errW io.Writer, cpID id.CheckpointID, envelo
 		problems = append(problems, fmt.Sprintf("%d session(s) unreadable", len(failedSessions)))
 	}
 	if envelope.TasksError != "" {
-		fmt.Fprintf(errW, "checkpoint %s: failed to list subagent task records: %s\n", cpID, envelope.TasksError)
+		tuiutil.FprintfTerminalText(errW, "checkpoint %s: failed to list subagent task records: %s\n", cpID, envelope.TasksError)
 		problems = append(problems, "task records unreadable")
 	}
 	var failedTasks []string
@@ -618,7 +623,7 @@ func writeCheckpointJSONEnvelope(w, errW io.Writer, cpID id.CheckpointID, envelo
 		}
 	}
 	if len(failedTasks) > 0 {
-		fmt.Fprintf(errW, "checkpoint %s: failed to read %d subagent task record(s) (%s)\n",
+		tuiutil.FprintfTerminalText(errW, "checkpoint %s: failed to read %d subagent task record(s) (%s)\n",
 			cpID, len(failedTasks), strings.Join(failedTasks, ", "))
 		problems = append(problems, fmt.Sprintf("%d task record(s) unreadable", len(failedTasks)))
 	}
@@ -739,6 +744,7 @@ func sessionMetadataToJSON(idx int, meta *checkpoint.Metadata) checkpointSession
 		Kind:             meta.Kind,
 		ReviewSkills:     meta.ReviewSkills,
 		TurnID:           meta.TurnID,
+		CrossRepo:        meta.CrossRepo,
 		IsTask:           meta.IsTask,
 		ToolUseID:        meta.ToolUseID,
 		FilesTouched:     meta.FilesTouched,

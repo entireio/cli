@@ -19,7 +19,7 @@ One JSON object per line, each line terminated by `\n`.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `v` | int | yes | Always `1`. |
-| `type` | string | yes | `user` or `assistant`. |
+| `type` | string | yes | `user` or `assistant`, or `anchor` for a turn anchor line (see Turn anchors). Readers skip types they do not know. |
 | `agent` | string | no | The CLI agent registry name (`claude-code`, `codex`, `copilot-cli`, `cursor`, `factoryai-droid`, `opencode`, `pi`, `antigravity`); otherwise the agent type string, e.g. for external agents. An open set. |
 | `cli_version` | string | no | Version of the producer that wrote the line. The name is historical. |
 | `ts` | string | no | Source timestamp where available, normally RFC 3339. May be omitted or empty when the native transcript has no timestamp. The generic JSONL converter copies source timestamps verbatim, so a non-string value can occur; readers ignore it. |
@@ -74,14 +74,43 @@ Pi, one native message per call (no fragments to merge): `model` is `message.mod
   success. `declined` is `true` for a call the user declined, which never
   ran; its `status` is `error`, as it was before the field existed, so a
   reader that only checks `status` counts it as failed. `cwd` is the
-  working directory of the call as the agent records it. Only the Codex
-  item path writes these three: a command's exit code and own `cwd`, and
+  working directory of the call as the agent records it. The Codex item
+  path writes all three: a command's exit code and own `cwd`, and
   for a file change (whose paths are absolute) the `cwd` of its turn, from
-  the rollout's latest `turn_context`. Older lines and other agents' lines
-  have none of them.
+  the rollout's latest `turn_context`. The Codex `response_item` path also
+  writes `exitCode` when a `function_call_output` is the JSON envelope older
+  shell tools write, `{"output":…,"metadata":{"exit_code":N}}`: the
+  envelope's `output` becomes the result's output, and a non-zero code sets
+  `status` to `error`. Only an object with exactly those two keys,
+  matched case-sensitively, is read this way, and never the output of an MCP
+  or other namespaced tool (a name containing `__`, or a `namespace` field),
+  whose schema is its own. Other agents' lines have none of these fields.
 - Image: passed through from the source verbatim. The image source is either
   inline base64 or an `entire-asset:assets/…` placeholder left by image
   externalization.
+- Session intent: `{"type": "session_intent", "text": string}`, on assistant
+  lines only, right after the `tool_use` block that published it. An agent
+  publishes its session's goal by running a shell command that is a single
+  `echo "Entire-Session-Intent: <goal>"` and nothing else; every converter and
+  the fold recognize that call, whatever the agent names its shell tool, from
+  the tool input's `command` or `cmd` (a string, or an argument vector such as
+  `["bash", "-lc", "<script>"]`). The `tool_use` block itself is kept as it
+  is. `text` has control characters and runs of whitespace collapsed to single
+  spaces and is cut to 200 characters. An echo chained with other commands,
+  redirected, or with an argument the shell would expand (`$`, a backtick, an
+  unquoted `*`, `?`, `[`, `{`, `}`, `~`, `#`, `^` or `=`) is
+  not an intent. Neither is an echo with a flag (`-n`, `-e`, `-E`) or with a
+  backslash left in its text, because shells disagree on what those print. A
+  word must be one piece, all unquoted or one quoted string: a word joined
+  from several pieces (`ACME-""1234`) is not an intent, so each word of `text` appears whole in the command. An
+  argument vector is either `echo` with its arguments or a shell (`sh`,
+  `bash`, `zsh`, `dash` or `ksh`, bare or as a path) with `-c` or `-lc` and a
+  script. `text` still has its whitespace collapsed, so it can hold text
+  that redaction of the command did not match: redact a line that has a
+  `session_intent` block again before storing it. The latest block in a transcript is the session's current
+  intent; `SessionIntents` lists them in order.
+- Anchor: `{"type": "anchor", "session": string, "turn": string}`, the one
+  block of an anchor line (see Turn anchors).
 - Any other block type is passed through verbatim. Thinking blocks are dropped
   by the converters.
 
@@ -122,6 +151,30 @@ was running (shown failed), a fallback time, and the turn's working
 directory (`TurnCWD`, shown on a file change's result as the stored line
 shows its `turn_context` cwd). Usage is not part of it:
 a stream attaches each call's usage itself, as an `OpUsage` record.
+
+### Turn anchors
+
+An anchor line marks where a turn starts in the agent's own session log and names it:
+
+```json
+{"v":1,"agent":"claude-code","cli_version":"0.13.6","type":"anchor","ts":"2026-11-29T10:00:00Z","id":"<native id>","content":[{"type":"anchor","session":"claude-code:<agent session id>","turn":"a1b2c3d4e5f6"}]}
+```
+
+`session` is `<agent name>:<agent session ID>` (the CLI keys session state by the agent session ID alone), and `turn` is the turn ID the CLI generated for the turn, the value checkpoint metadata records as `turn_id`. Both are made only of ASCII letters, digits, `.`, `_` and `-` (with the one `:` in `session`), and each value (agent name, agent session ID, turn ID) is 1 to 128 characters long (`MaxTurnAnchorTokenLen`); anything longer is neither written nor read. An anchor line has no model or token fields. `id` is the ID the agent gave the entry that held the anchor, when it has one; `ts` is that entry's timestamp.
+
+At the start of every turn the CLI injects the anchor text into the agent's context as the first line of the text it injects (`FormatTurnAnchor` writes it, `ParseTurnAnchor` reads it):
+
+```
+<entire-anchor v="1" session="claude-code:<agent session id>" turn="a1b2c3d4e5f6"/>
+```
+
+The agent stores that context in its session log right after the turn's user message, and converting the log turns it into an anchor line at the same place, so an anchor line normally follows the user line of the turn it names. That is not guaranteed: an anchor can follow an assistant fragment, and a slice that starts at `StartLine` can begin with one. Readers tie an anchor to its turn by `turn`, never by position. Only context that starts with the anchor counts: an anchor anywhere else (a prompt, a file, another hook's output, a later line) is not one. The converters read it from:
+
+- Claude Code: an `attachment` entry of type `hook_additional_context`, from any of its content strings. `id` is the entry's `uuid`. Claude Code only; Cursor and Droid lines are never read for anchors.
+- Codex: a `response_item` message with role `developer`, from any of its `input_text` parts, on both the item path and the `response_item` path. `id` is the message's `id`. App-server notifications (`CodexNotificationRecords`) carry none: the context is not an item.
+- Pi: a `custom_message` entry of custom type `entire-context`. `id` is the entry's `id`. It is kept or dropped with the active branch, like a message, but it never decides the branch: on the live path it is sent once a message below it joins the branch, normally the turn's first assistant message.
+
+`Line.Anchor` returns an anchor line's `TurnAnchor`. Readers that do not know anchor lines skip them as an unknown `type`.
 
 ### Evolution rules
 
@@ -182,6 +235,27 @@ the options are ignored. Anything else is converted first.
 
 ```go
 lines, err := transcript.Parse(native, transcript.Options{Agent: "claude-code", CLIVersion: "0.5.1"})
+```
+
+Converting detects the native format from the content. `Options.Format`
+names it instead, as one of the `Format` constants (`KnownFormat` checks a
+value); an unknown value is an error. A named format converts exactly as
+detection does for that format, with two differences:
+
+- `FormatClaudeCode` selects Claude Code's per-call usage whatever `Agent` is.
+- `FormatPi` converts a Pi session whose header is not its first line (Oh My
+  Pi writes a title slot first), which detection does not recognize.
+
+The format is not checked against the content: content in another format
+mostly converts to nothing, without an error.
+
+An external agent whose transcript is a built-in agent's format, such as a
+Codex fork, can import this package and call it from its own
+`compact-transcript` with the format named, pinning the CLI version it was
+tested against:
+
+```go
+lines, err := transcript.Parse(native, transcript.Options{Agent: "sarvam", CLIVersion: "0.5.1", Format: transcript.FormatCodex})
 ```
 
 To get one checkpoint's portion of a session, convert with the boundary and
@@ -285,16 +359,17 @@ One JSON object per record. An omitted field and a zero-length one mean the same
 
 | Field | Type | Ops | Notes |
 | --- | --- | --- | --- |
-| `op` | string | all | `message`, `append`, `result`, `usage` or `drop`. |
+| `op` | string | all | `message`, `append`, `result`, `usage`, `drop` or `anchor`. |
 | `id` | string | all | The fold key: unique and stable within a session. Required. |
-| `sourceId` | string | `message` | The agent's own message ID, printed as the line's `id`. Differs from `id` when the agent reuses an ID for a later, separate message. |
+| `sourceId` | string | `message`, `anchor` | The agent's own message ID, printed as the line's `id`. Differs from `id` when the agent reuses an ID for a later, separate message. |
 | `role` | string | `message` | `user` or `assistant`; becomes the line's `type`. Required on `message`. |
-| `ts` | any JSON | `message`, `append` | Copied to the line's `ts` verbatim. An `append` without `ts` clears the timestamp. |
+| `ts` | any JSON | `message`, `append`, `anchor` | Copied to the line's `ts` verbatim. An `append` without `ts` clears the timestamp. |
 | `content` | any JSON | `message`, `append` | Normally an array of blocks. `message` replaces the content; `append` adds the blocks of an array and ignores anything else. Appending to content that is not an array discards that content, since it has no blocks. |
 | `toolUseId` | string | `result` | The `tool_use` block to target, searching from the end. Empty targets the last `tool_use` block. |
 | `result` | object | `result` | The tool result object described under Blocks. Required on `result`. |
 | `usage` | object | `message`, `append`, `usage` | Optional per-call snapshot (`model`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `cacheWrite5mTokens`, `cacheWrite1hTokens`, `reasoningTokens`). When present it replaces the message's whole snapshot, and the line's usage fields come from it instead of `inputTokens`/`outputTokens`. |
 | `inputTokens`, `outputTokens` | int | `message`, `append`, `usage` | A non-zero value replaces the previous one; agents report cumulative usage. |
+| `anchor` | object | `anchor` | The turn anchor, `{"session": string, "turn": string}` (see Turn anchors). Required, with both values in the anchor's character set and length limit. |
 
 What each op does to the message `id` names:
 
@@ -303,10 +378,11 @@ What each op does to the message `id` names:
 - `result` sets the result of one `tool_use` block. Nothing changes when the content is not an array, when one of its blocks is not an object, or when no block matches.
 - `usage` updates token counts and, when it carries `usage`, the per-call snapshot.
 - `drop` hides the message.
+- `anchor` creates a turn anchor, or restates one: source ID, timestamp and anchor are replaced, and a dropped anchor is restored. It folds to an anchor line. `drop` hides an anchor and `message` turns it into a message; `append`, `result` and `usage` leave it as it is. An `anchor` on the ID of a user or assistant message, from this batch or an earlier one, is rejected: agents store the anchor in an entry of its own.
 
-Every op except `message` must target a message created earlier, in this batch or a previous one.
+Every op except `message` and `anchor` must target a message created earlier, in this batch or a previous one.
 
-Compatibility: new optional fields may be added, and readers ignore fields they do not know. A new op is a breaking change: `Apply` rejects a batch containing an op it does not know.
+Compatibility: new optional fields may be added, and readers ignore fields they do not know. `Apply` rejects a batch containing an op it does not know, so a new op reaches a consumer only once that consumer folds with a `Folder` that knows it, or keeps unknown records out of its fold. `anchor` is such an op, added after the others. The minimum consumer that accepts it is entire-api with change 1054 (trail 4614): its live ingest stores records with an op or role it does not know verbatim and leaves them out of its fold. Producers send `anchor` records only to consumers at or past that point.
 
 ### Incremental folding
 
@@ -332,3 +408,7 @@ Decode each streamed record into a zero `Record`. `encoding/json` leaves fields 
 ### Resource use
 
 A `Folder` keeps every message in memory and has no limits of its own. Applying a record costs time in the record's size, with one exception: the first `append` or `result` after a `message` record splits that record's content into blocks, once. Until an `append` or a matching `result` takes the split blocks over as the content, they are kept beside the original bytes, so such a message briefly costs twice its size. Producing a line costs time in that message's size, and `Lines` in the size of all messages. A caller folding records from an untrusted source must bound the number and size of records and messages itself.
+
+Codex desktop `response_item` records also preserve assistant `agent_message`
+text from `author.role` and text blocks from custom-tool output arrays. Event
+mirrors and encrypted reasoning stay excluded; tool results remain paired by call ID.

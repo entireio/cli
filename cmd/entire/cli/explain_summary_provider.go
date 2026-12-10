@@ -20,9 +20,11 @@ import (
 )
 
 var (
-	loadSummarySettings            = LoadEntireSettings
-	loadSummarySettingsFromFile    = settings.LoadFromFile
-	saveLocalSummarySettings       = SaveEntireSettingsLocal
+	loadSummarySettings         = LoadEntireSettings
+	loadSummarySettingsFromFile = settings.LoadFromFile
+	saveLocalSummarySettings    = func(ctx context.Context, s *settings.EntireSettings) error {
+		return settings.SaveOptionsToFile(ctx, s, settings.EntireSettingsLocalFile)
+	}
 	getSummaryAgent                = agent.Get
 	listRegisteredAgents           = agent.List
 	isSummaryCLIAvailable          = agent.IsSummaryCLIAvailable
@@ -202,8 +204,10 @@ func autoSelectSummaryProvider(ctx context.Context, w io.Writer, name types.Agen
 	if err != nil {
 		return nil, err
 	}
-	flagFlipped, saveErr := persistSummaryProviderSelection(ctx, provider.Name, provider.Model, origin)
+	flagFlipped, userPath, saveErr := persistSummaryProviderSelection(ctx, provider.Name, provider.Model, origin)
 	switch {
+	case saveErr == nil && userPath != "":
+		printUserPreferenceSaved(w, userPath)
 	case errors.Is(saveErr, errSelectionNotPersistable):
 		// Not a warning: nothing went wrong and the run is unaffected. Say what
 		// would make the choice stick, since re-selecting it on every run is the
@@ -421,7 +425,28 @@ func validateSummaryProvider(provider string) error {
 // plugin can actually run; in that case it returns flagFlipped=true so the
 // caller can surface a one-time notice. The flag is written to local because
 // the provider choice is already machine-specific (depends on $PATH).
-func persistSummaryProviderSelection(ctx context.Context, provider types.AgentName, model string, origin summarySelectionOrigin) (flagFlipped bool, err error) {
+//
+// In a repository that is on only through global enable, the choice is the
+// developer's for every repository, so it goes to the user settings file's
+// preferences instead and userPath names that file; an automatic choice never
+// replaces a value already there. An external provider keeps the local path,
+// since its grant is not a user preference.
+func persistSummaryProviderSelection(ctx context.Context, provider types.AgentName, model string, origin summarySelectionOrigin) (flagFlipped bool, userPath string, err error) {
+	if eff, loadErr := settings.Load(ctx); loadErr == nil && eff.UnclaimedByDeveloper() {
+		if ag, getErr := getSummaryAgent(provider); getErr != nil || !external.IsExternal(ag) {
+			choice := &settings.SummaryGenerationSettings{}
+			choice.SetProvider(string(provider), model)
+			path, written, setErr := settings.SetUserPreference(ctx, settings.UserPreferenceSummaryGeneration, choice, origin == selectionByUser)
+			if setErr != nil {
+				return false, "", fmt.Errorf("saving summary provider selection: %w", setErr)
+			}
+			if !written {
+				return false, "", nil
+			}
+			return false, path, nil
+		}
+	}
+
 	targetFileAbs, err := paths.AbsPath(ctx, settings.EntireSettingsLocalFile)
 	if err != nil {
 		targetFileAbs = settings.EntireSettingsLocalFile
@@ -429,7 +454,7 @@ func persistSummaryProviderSelection(ctx context.Context, provider types.AgentNa
 
 	s, err := loadSummarySettingsFromFile(targetFileAbs)
 	if err != nil {
-		return false, fmt.Errorf("loading settings for update: %w", err)
+		return false, "", fmt.Errorf("loading settings for update: %w", err)
 	}
 	if s.SummaryGeneration == nil {
 		s.SummaryGeneration = &settings.SummaryGenerationSettings{}
@@ -458,16 +483,16 @@ func persistSummaryProviderSelection(ctx context.Context, provider types.AgentNa
 	// false claim written to disk instead of printed.
 	if ag, getErr := getSummaryAgent(provider); getErr == nil && external.IsExternal(ag) && !s.ExternalAgents {
 		if origin != selectionByUser {
-			return false, errSelectionNotPersistable
+			return false, "", errSelectionNotPersistable
 		}
 		s.ExternalAgents = true
 		flagFlipped = true
 	}
 
 	if err := saveLocalSummarySettings(ctx, s); err != nil {
-		return false, fmt.Errorf("saving summary provider selection: %w", err)
+		return false, "", fmt.Errorf("saving summary provider selection: %w", err)
 	}
-	return flagFlipped, nil
+	return flagFlipped, "", nil
 }
 
 // summaryProviderRows builds the structured rows used by the summary-generation

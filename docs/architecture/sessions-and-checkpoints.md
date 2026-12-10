@@ -170,6 +170,20 @@ are cleared until Codex verifies the rollout again. A cleared task falls back to
 the Claude-layout lookup (`agent-<id>.jsonl`) and, for Codex, the verified
 inventory; a cleared Droid Worker transcript is not recovered.
 
+#### Turn anchors
+
+At every turn start, agents that store injected context in their transcript (`agent.TurnAnchorInjector`: Claude Code, Codex, Pi) receive a one-line anchor in the model context. Its purpose is to let a later reader of the agent's own session log find where each turn starts and join it to checkpoints, which record the same `turn_id`:
+
+```
+<entire-anchor v="1" session="claude-code:6f1d0c2e-9b7a-4c1e-8d2f-0a1b2c3d4e5f" turn="a1b2c3d4e5f6"/>
+```
+
+`session` is `<agent name>:<agent session ID>`, built from the hook that fired: `ag.Name()` and the session ID from its payload. Session state is keyed by the agent session ID alone; the agent name only keeps sessions of different agents apart for a reader of the anchor, and nothing looks state up by the combined value. `turn` is the `TurnID` session state saved for the turn that is starting; `InitializeSession` reports it from the saved state, so a turn start that saved nothing (state write failed, source session adopted away) sends no anchor rather than the previous turn's ID. The attributes are in a fixed order and their values are limited to ASCII letters, digits, `.`, `_` and `-` (plus the one `:` in `session`), so a parser can match the line exactly with no unescaping; values outside that set produce no anchor. `v` changes only for a change a v1 parser would misread, and parsers must keep accepting every version, because old anchors stay in stored logs.
+
+The anchor goes out on every turn of every session, including review and investigate sessions, which skip Entire's pointer text. A hook writes one payload, so on a turn that also carries the pointer text the anchor is its first line, followed by a blank line and the pointer. It is skipped when the session belongs to another agent than the one whose hook fired (a forwarded hook, such as Cursor running Claude Code's hooks). That check knows the owner only once session state records it: a forwarded Claude Code hook that fires first on a new Cursor session with no transcript path labels that turn `claude-code:<cursor session id>` until Cursor's own hook corrects the owner. It does no harm, because Cursor's log is never read for anchors. Injection is best-effort and never fails the hook.
+
+Where the anchor lands: each agent stores the injected context right after the turn's user message, Claude Code as an `attachment` of type `hook_additional_context`, Codex as a developer message, Pi as a `custom_message` of type `entire-context`. Stored copies keep it: Claude Code's `TranscriptSanitizer` blanks hook context as before but keeps the anchor line that starts Entire's context (and nothing after it), and the Codex and Pi sanitizers do not touch these entries. Converting a log (the root `transcript` module, for checkpoints' `transcript.jsonl` and for live records) turns each anchor into an anchor line, or an `anchor` record on the live path, placed where the agent stored it; [`transcript/README.md`](../../transcript/README.md#turn-anchors) specifies both. Nothing in the CLI reads anchors back yet.
+
 #### Commit-to-session linking
 
 The commit hooks (prepare-commit-msg / post-commit) resolve which sessions a
@@ -271,6 +285,33 @@ they rely on turn start having followed or re-homed first. A sibling
 worktree's hook that runs between a move and the moved home's next hook
 still reads the stored transcript copy from the hook's own worktree.
 
+**A hook from a bare repository runs from the session's home.** Agents run
+hooks in the session's current directory, so an agent that cds to a bare-clone
+root (or into `.bare`) fires hooks where git has no work tree. Before the
+`.entire` check, such a hook reads the session ID from its payload, finds the
+session's home among the worktrees `git worktree list` reports, and moves the
+process there (`followSessionHome`); from then on it is a hook fired at home.
+The home must be confirmed by its marker: the worktree holding it, found even
+after `git worktree move`. The hook runs only in that confirmed home, not in a
+worktree added at the old path, and the marker is checked again where the move
+lands. A session with no marker (saved before markers) is not followed, since
+git gives a removed worktree's path and ID to the next one added there; it is
+followed again once a turn at home marks it. The lookup is read-only. A session
+with no state, a stale one, or one whose home can't be confirmed records
+nothing from there. Repository selectors the hook inherits (`GIT_DIR`,
+`GIT_COMMON_DIR`, `GIT_WORK_TREE`) can make git report the bare root as a work
+tree; when git, asked without them, says the directory is a bare repository
+(or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops
+them and `GIT_INDEX_FILE`, so git resolves the repository and work tree as for
+a hook fired there without them. The one exception is `GIT_DIR` alone naming
+`.bare` when the hook fires inside it under the explicit policy: git refuses
+`.bare` without the selector, so it is kept, and the hook records nothing.
+Object-store and namespace
+selectors (`GIT_NAMESPACE` and the like) are left as they are. Each agent
+with user-level hooks reads its own payload's session
+(`UserHookInstaller.HookSessionID`); other agents' hooks live in a worktree's
+project config, so they do not fire from a bare root.
+
 **Only the final trailer block links a saved commit** (`LinkedCheckpoints` in
 post-commit, attach and `explain --generate`). The message's last paragraph,
 after trailing blank and comment lines, links the commit when git's trailer
@@ -322,9 +363,14 @@ commit.
   (`stampedTrailer`) only when prepare recorded stamping it: each ID it stamps
   (one it generates, or a session's reserved one) goes into
   `entire-stamped-trailers.json` in the per-worktree git dir until the next
-  post-commit, which consumes it. The trailer an amend restores names an
+  post-commit, which consumes it. Beside it, `entire-stamped-sessions.json`
+  records the sessions prepare linked for each stamped ID, and post-commit
+  keeps them when it matches sessions again (`withLinkedSessions`): one that
+  looks idle by then, after a long prompt or editor wait, is still condensed
+  into the trailer prepare wrote. The trailer an amend restores names an
   existing checkpoint and is not recorded: post-commit condenses into it for
-  its owner without a stamp, and a record a cancelled amend left would let a
+  its owner without a stamp, keeping that owner however idle it looks
+  (`ownsPreexistingTarget`), and a record a cancelled amend left would let a
   later commit naming it skip its own trailer. Prepare writes a trailer only once
   its stamp is recorded (`recordStampedTrailer`). A draft that already names
   another ID (pasted into `-m`, `-F` or a template) gets prepare's own trailer
@@ -463,6 +509,53 @@ sessions with nothing pending (`State.HasPendingWork`) are left to `entire docto
 (and the existing orphan cleanup). The 7-day stale-session
 purge bounds the sweep's window: a zombie that stays unfixed past 7 days is
 removed by the purge, not the sweep. See `cmd/entire/cli/session_sweep.go`.
+
+#### Commits in other repositories (global enable)
+
+With `global_enable` on, a session's agent may commit in a repository other
+than its home. That commit links to the session at commit time, through the
+other repository's own git hooks; nothing scans for it later.
+
+- **Pointer**: each turn start writes a pointer (session ID, agent, owner
+  identity, home worktree) under `userdirs.ConfigRoot()/session-owners/`,
+  named by a hash of the session ID and the owner's `proclive` identity, so
+  one owner hosting several sessions (OpenCode) keeps each; a turn start drops the
+  owner's other pointers whose session ended. Pointers of exited owners are dropped at the next turn
+  start; `entire disable --global` removes them all.
+- **Gate**: the committing repository B links only when `global_enable` is on
+  and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
+  session of B whose owner is an ancestor of the committing process made the
+  commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
+  commit never gets two links.
+- **Evidence** (`selectCrossRepoPointer`, derived from `newCommitProvenance` but stricter):
+  only a pointer whose owner is an ancestor of the committing process counts;
+  a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
+  inherited from an outer agent. When a caller-session variable is present,
+  only the ancestor pointers it names count and they must name one session; a
+  variable naming no ancestor pointer leaves the commit unlinked (no
+  fallback), and so does another session's owner nearer the commit than the
+  claimed one (a nested agent inheriting its parent's variable). Without one,
+  pointers of owners that host the user's terminals (IDE-hosted agents) do not
+  count, and the rest must name one session; when they share one owner, only
+  its active sessions count. Any ambiguity leaves the commit unlinked.
+  Known limit: a nested agent that writes no pointer but inherits an outer
+  agent's variable links to the outer session. Where `proclive` cannot walk
+  ancestry (Windows), nothing is an ancestor, so nothing links.
+- **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
+  checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
+  HomeRepoID, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  repository A is read only (`LoadReadOnly`, common dir resolved with
+  `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
+  written. Repository names come from `publicRepoKey`: the normalized origin,
+  else the directory name, never a local path; the home repository appears
+  only as `HomeRepoID`, a hash of its key, so a public B does not spell out
+  a private A's name. The hash is unkeyed: anyone who guesses A's name can
+  confirm it, and no command maps the ID back, so it obscures rather than
+  hides. `entire checkpoint explain`
+  shows the marker: the session ID and the home's `HomeRepoID`, not its name.
+- **Gap**: a repository that never had Entire's git hooks (no session there and
+  no `entire enable`) has nothing to run at commit time, so its commits are not
+  linked until it has hooks.
 
 ### Turn-End State
 
@@ -1225,7 +1318,7 @@ Strategies determine checkpoint timing and type:
 
 Each `PendingCheckpoint` includes `SessionID` and `SessionPrompt` to help identify which checkpoint belongs to which session when multiple sessions are interleaved.
 
-`checkpoint list --pending` lists work that is not a checkpoint yet, plus resume points. Turn-end work has no identity until a commit condenses it, so the listing leads with a **preview of the next checkpoint** (`ManualCommitStrategy.PreviewNextCheckpoint`): one entry per session in this worktree with pending work (`State.HasPendingWork`; fully condensed ended sessions are left out, as PostCommit skips them), showing the turns since the last checkpoint (`StepCount`), the files touched, its task records, and the prompts since the last checkpoint (prompt.txt, then the agent's transcript extractor from `CheckpointTranscriptStart`). The preview reads session state and local metadata only; it never prepares a transcript. In `--json` a preview is an id-less element with `"is_next_checkpoint": true` and a `next_checkpoint` object; the command help documents the shape.
+`checkpoint list --pending` lists work that is not a checkpoint yet, plus resume points. Turn-end work has no identity until a commit condenses it, so the listing leads with a **preview of the next checkpoint** (`ManualCommitStrategy.PreviewNextCheckpoint`): one entry per session in this worktree with pending work (`State.HasPendingWork`; fully condensed ended sessions are left out, as PostCommit skips them, and so are a sibling worktree's sessions idle beyond `recentSessionWindow` that recorded no edits here, which commit linking drops), showing the turns since the last checkpoint (`StepCount`), the files touched, its task records, and the prompts since the last checkpoint (prompt.txt, then the agent's transcript extractor from `CheckpointTranscriptStart`). The preview reads session state and local metadata only; it never prepares a transcript. In `--json` a preview is an id-less element with `"is_next_checkpoint": true` and a `next_checkpoint` object; the command help documents the shape.
 
 After the preview, a `PendingCheckpoint` row is one of two things:
 

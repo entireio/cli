@@ -33,6 +33,9 @@ curl -fsSL https://entire.com/install.sh | bash  # macOS and Linux, without Home
 irm https://entire.com/install.ps1 | iex         # Windows PowerShell 5.1+
 ```
 
+The installer is a Bash script. Fish users should keep the trailing `| bash`;
+the installer provides Fish-specific PATH setup when needed.
+
 For the nightly channel (prerelease builds with the latest changes):
 
 ```bash
@@ -59,11 +62,11 @@ entire status                    # current sessions and where checkpoints are up
 entire login
 
 entire repo mirror add                          # wizard: pick repos and clusters
-entire repo clone /gh/<owner>/<repo> --nearest
+entire repo clone gh/<owner>/<repo> --nearest
 
 entire project create                           # wizard: owner, name, region
-entire repo create <name> --project <project>
-entire repo clone /et/<project>/<name>
+entire repo create <name> --project et/<project>
+entire repo clone et/<project>/<name>
 ```
 
 Then `cd` into the clone and run `entire enable` there to capture sessions in it.
@@ -82,15 +85,15 @@ Entire hosts Git repositories on clusters in several regions, so agents can clon
 
 - **Region** — where an organization's or project's data stays: a jurisdiction such as `us` or `eu`, set with `--region` when you create it.
 - **Cluster** — an Entire Git host, such as `aws-eu-central-1.entire.io`. `entire cluster list` shows them; a repository can have copies on several.
-- **Project** — holds Entire-native repositories and belongs to an organization or a personal account. Repository and project commands take its plain name (`--project acme`); Trail commands take `et/<project>`, and treat a GitHub owner as the project for its mirrors (`gh/<owner>`).
+- **Project** — holds repositories and belongs to an organization or a personal account. Every command names it the same way: `et/<project>` for an Entire project, `gh/<owner>` for a GitHub owner's mirrored repositories. `entire project list` shows each project's reference, and `entire repo list --project et/acme` (or `gh/acme`) lists its repositories; `entire repo list` alone lists every repository you can see.
 - **Mirror** — a copy of a repository on one cluster. GitHub repositories are mirrored from their GitHub upstream, and native repositories can be mirrored to more clusters. `entire repo mirror` manages both.
 
-Repository references name their forge: `/et/<project>/<repo>` for an Entire-native repository, `/gh/<owner>/<repo>` for a GitHub mirror, or a full `entire://<cluster>/…` clone URL.
+Repository references name their forge: `et/<project>/<repo>` for an Entire-native repository, `gh/<owner>/<repo>` for a GitHub mirror (a leading `/` is also accepted), or a full `entire://<cluster>/…` clone URL.
 
 ```bash
 entire repo create web --project acme                   # Entire-native, private by default
-entire repo mirror add /gh/acme/web --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io
-entire repo clone /gh/acme/web --nearest                # time each cluster and use the fastest
+entire repo mirror add gh/acme/web --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io
+entire repo clone gh/acme/web --nearest                # time each cluster and use the fastest
 entire repo remote add entire                           # add Entire to an existing checkout, beside origin
 ```
 

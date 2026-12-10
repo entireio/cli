@@ -12,22 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// isolateGitConfig keeps the developer's global and system git config — in
-// particular a global excludes file — out of git subprocesses for the rest of
-// the test, so ignore results depend only on the fixture's own .gitignore.
-// gitrepo has no process-wide isolation (no TestMain), so this is done per
-// test with t.Setenv, which is why these tests cannot run in parallel.
-func isolateGitConfig(t *testing.T) {
-	t.Helper()
-	empty := filepath.Join(t.TempDir(), "empty-gitconfig")
-	require.NoError(t, os.WriteFile(empty, nil, 0o600))
-	t.Setenv("GIT_CONFIG_GLOBAL", empty)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-}
-
 func TestIgnoredPaths(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := t.TempDir()
 	initCmd := exec.CommandContext(t.Context(), "git", "init", "-q", dir)
 	initCmd.Env = EnvWithoutRepoOverrides()
@@ -58,8 +44,7 @@ func TestIgnoredPaths(t *testing.T) {
 // batch is retried per path: the refused path is reported as refused and every
 // other answer is kept.
 func TestIgnoredPaths_RetriesPerPathAndReportsRefused(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	subSrc := initGitlinkRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(subSrc, "lib.txt"), []byte("v1\n"), 0o644))
 	gitIn(t, subSrc, "add", "lib.txt")
@@ -78,8 +63,7 @@ func TestIgnoredPaths_RetriesPerPathAndReportsRefused(t *testing.T) {
 // When git cannot answer at all (not a repository), nothing is reported as
 // refused: the error is returned so the caller keeps every path.
 func TestIgnoredPaths_SystemicFailureIsAnError(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	// Not parallel: GIT_CEILING_DIRECTORIES uses t.Setenv.
 	notARepo := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(notARepo))
 	_, refused, err := IgnoredPaths(context.Background(), notARepo, nil, []string{"a.txt", "b.txt"})
@@ -104,9 +88,7 @@ func submoduleIgnoreRepo(t *testing.T) string {
 // One refused path among 400 is found by bisection, not by asking git about
 // every path on its own.
 func TestIgnoredPaths_BisectsARefusedBatch(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv, and the counter is
-	// package-global.
-	isolateGitConfig(t)
+	// Not parallel: the counter is package-global.
 	dir := submoduleIgnoreRepo(t)
 
 	paths := make([]string, 0, 400)
@@ -131,9 +113,7 @@ func TestIgnoredPaths_BisectsARefusedBatch(t *testing.T) {
 // Paths beneath a symlinked directory are found in process and never sent to
 // git, so the batch is answered by one check-ignore with no retry.
 func TestIgnoredPaths_SymlinkedAncestorNeedsNoRetry(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv, and the counter is
-	// package-global.
-	isolateGitConfig(t)
+	// Not parallel: the counter is package-global.
 	if err := os.Symlink(t.TempDir(), filepath.Join(t.TempDir(), "probe")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
