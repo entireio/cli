@@ -475,17 +475,9 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 			}
 		}
 	}
-	// global.homeJurisdiction is the account's own home region. The top-level
-	// me.Jurisdiction field is the serving node's region — reading that one is
-	// what used to make a geo-routed login report the wrong slug.
 	p.Jurisdiction, _ = me.Global.HomeJurisdiction.Get()
 	if ru, ok := me.RegionalUnavailable.Get(); ok {
 		p.ForeignRegion = true
-		// The block also carries a homeCoreUrl and a ready-made message, both
-		// deliberately ignored: that URL points at a console SPA that was
-		// retired (a bare "/" now redirects by role, so it lands on the admin
-		// bundle or the marketing site, never a profile page), and the message
-		// tells the user to open it. Take only the slug, which is sound.
 		if home := strings.TrimSpace(ru.Jurisdiction); home != "" && p.Jurisdiction == "" {
 			p.Jurisdiction = home
 		}
