@@ -727,3 +727,48 @@ func TestFetchTranscript_ReportsInvalidJSON(t *testing.T) {
 		t.Fatalf("FetchTranscript error = %v, want %q", err, want)
 	}
 }
+
+// The plugin says when it starts a turn with nowhere to put Entire's context.
+func TestParseHookEvent_TurnStart_NoContext(t *testing.T) {
+	t.Parallel()
+	ag := &OpenCodeAgent{}
+	for input, want := range map[string]bool{
+		`{"session_id": "sess-1", "prompt": "hi"}`:                   false,
+		`{"session_id": "sess-1", "prompt": "", "no_context": true}`: true,
+	} {
+		event, err := ag.ParseHookEvent(context.Background(), HookNameTurnStart, strings.NewReader(input))
+		require.NoError(t, err)
+		require.Equal(t, want, event.NoContextInjection, input)
+	}
+}
+
+// The envelope carries the text for OpenCode 1 and the keyed entries for
+// OpenCode 2.
+func TestRenderContextInjection_TextAndEntries(t *testing.T) {
+	t.Parallel()
+	ag := &OpenCodeAgent{}
+	out, err := ag.RenderContextInjection(agent.ContextInjection{
+		Text:    "base intent",
+		Entries: []agent.ContextEntry{{Key: "entire", Text: "base"}, {Key: "entire-session-intent", Text: "intent"}},
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"inject_context":"base intent","inject_entries":[{"key":"entire","text":"base"},{"key":"entire-session-intent","text":"intent"}]}`, string(out))
+
+	out, err = ag.RenderContextInjection(agent.ContextInjection{Text: "  "})
+	require.NoError(t, err)
+	require.Nil(t, out)
+}
+
+// The OpenCode 1 plugin says its compaction dropped Entire's context.
+func TestParseHookEvent_Compaction_ContextDropped(t *testing.T) {
+	t.Parallel()
+	ag := &OpenCodeAgent{}
+	for input, want := range map[string]bool{
+		`{"session_id": "sess-1"}`:                          false,
+		`{"session_id": "sess-1", "context_dropped": true}`: true,
+	} {
+		event, err := ag.ParseHookEvent(context.Background(), HookNameCompaction, strings.NewReader(input))
+		require.NoError(t, err)
+		require.Equal(t, want, event.ContextDropped, input)
+	}
+}

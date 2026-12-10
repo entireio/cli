@@ -183,15 +183,24 @@ func extractFilePaths(state *ToolState) []string {
 	return nil
 }
 
-// ExtractTextFromParts extracts text content from message parts.
+// ExtractTextFromParts extracts text content from message parts, without the
+// context Entire's plugin added to a user message at turn start. Other
+// synthetic text, such as an attachment's contents, stays.
 func ExtractTextFromParts(parts []Part) string {
 	var texts []string
 	for _, part := range parts {
-		if part.Type == partTypeText && part.Text != "" {
+		if part.Type == partTypeText && part.Text != "" && !isEntireContext(part) {
 			texts = append(texts, part.Text)
 		}
 	}
 	return strings.Join(texts, "\n")
+}
+
+// isEntireContext reports whether part is the context Entire's plugin added
+// to a user message on OpenCode 1: synthetic text tagged with metadata
+// {"entire": "context"}.
+func isEntireContext(part Part) bool {
+	return part.Synthetic && part.Metadata["entire"] == "context"
 }
 
 // OnlySyntheticText reports whether every text part is synthetic: a user

@@ -173,32 +173,14 @@ func TestInstallHooks_AppliesContextInjection(t *testing.T) {
 	}
 
 	content := string(data)
-	// The plugin must read the injection envelope from the turn-start hook's
-	// stdout and apply it to the system prompt via the chat system transform.
+	// The plugin stores Entire's context in the session (plugin_context_test.go
+	// covers how). It never re-adds it to each call's system prompt.
 	if !strings.Contains(content, `inject_context`) {
-		t.Fatal("plugin file should parse the inject_context envelope")
+		t.Error("plugin should read the inject_context envelope")
 	}
-	if !strings.Contains(content, `"experimental.chat.system.transform"`) {
-		t.Fatal("plugin file should apply injection via experimental.chat.system.transform")
-	}
-	if !strings.Contains(content, `output.system.push(pendingInjection)`) {
-		t.Fatal("plugin file should push the injection onto the system prompt")
-	}
-	// Every session-reset site must clear the stashed injection so a session
-	// change cannot leak the prior session's context into the next session.
-	resetSites := []struct{ name, start, end string }{
-		{"resetSessionTracking", "function resetSessionTracking", "return true"},
-		{"session.deleted", `case "session.deleted"`, `callHookSync("session-end"`},
-		{"server.instance.disposed", `case "server.instance.disposed"`, `callHookSync("session-end"`},
-	}
-	for _, site := range resetSites {
-		_, after, found := strings.Cut(content, site.start)
-		if !found {
-			t.Fatalf("plugin file missing reset site %q", site.name)
-		}
-		body, _, _ := strings.Cut(after, site.end)
-		if !strings.Contains(body, `pendingInjection = null`) {
-			t.Fatalf("%s should clear pendingInjection to avoid cross-session leakage", site.name)
+	for _, gone := range []string{"experimental.chat.system.transform", "pendingInjection", "e.system.push"} {
+		if strings.Contains(content, gone) {
+			t.Errorf("plugin should not use %q: context is stored in the session, not re-added per call", gone)
 		}
 	}
 }
@@ -467,10 +449,6 @@ func TestInstallHooks_ChildSessionsNeverFireLifecycleHooks(t *testing.T) {
 	// A background child's idle is a child event too.
 	if finishIdx := strings.Index(content, "finishBackgroundTask(props.sessionID)"); finishIdx == -1 || finishIdx >= guardIdx {
 		t.Fatalf("background completion must be checked before the child guard: finish=%d guard=%d", finishIdx, guardIdx)
-	}
-	// The one-time context injection is for the user's session only.
-	if !strings.Contains(content, "if (input?.sessionID && childSessions.has(input.sessionID)) return") {
-		t.Fatal("system.transform must not spend the parent's injection on a child session")
 	}
 }
 

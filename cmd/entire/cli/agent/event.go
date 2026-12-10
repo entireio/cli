@@ -97,6 +97,16 @@ type Event struct {
 	// Prompt is the user's prompt text (populated on TurnStart events).
 	Prompt string
 
+	// NoContextInjection, on a TurnStart, says the agent cannot place context
+	// into the model on this turn, so Entire injects nothing and keeps any
+	// once-per-session context for a later turn.
+	NoContextInjection bool
+
+	// ContextDropped, on a Compaction, says the compaction removed the context
+	// Entire injected, so Entire sends its once-per-session text again on the
+	// next turn.
+	ContextDropped bool
+
 	// Model is the LLM model identifier (e.g., "claude-sonnet-4-20250514").
 	// Populated on SessionStart (Claude Code), ModelUpdate,
 	// and TurnStart/TurnEnd events when the agent provides model info.

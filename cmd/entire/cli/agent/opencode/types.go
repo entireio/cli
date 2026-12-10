@@ -19,6 +19,17 @@ type turnStartRaw struct {
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt"`
 	Model     string `json:"model"`
+	// NoContext is set when the plugin starts the turn from an event, after
+	// OpenCode 1 saved the message, so it has nowhere to put Entire's context.
+	NoContext bool `json:"no_context"`
+}
+
+// compactionRaw matches the JSON payload for compaction.
+type compactionRaw struct {
+	SessionID string `json:"session_id"`
+	// ContextDropped is set by the OpenCode 1 plugin, whose compaction drops
+	// the context Entire added to the session.
+	ContextDropped bool `json:"context_dropped"`
 }
 
 // turnEndRaw matches the JSON payload for turn-end (session idle).
@@ -132,10 +143,13 @@ type Part struct {
 	Text string `json:"text,omitempty"`
 	// Synthetic marks text OpenCode wrote into the conversation itself, such
 	// as a background task's result injected as a user message.
-	Synthetic bool       `json:"synthetic,omitempty"`
-	Tool      string     `json:"tool,omitempty"`
-	CallID    string     `json:"callID,omitempty"`
-	State     *ToolState `json:"state,omitempty"`
+	Synthetic bool `json:"synthetic,omitempty"`
+	// Metadata is a part's free-form metadata; Entire's plugin tags the
+	// context it adds at turn start with {"entire": "context"}.
+	Metadata map[string]any `json:"metadata,omitempty"`
+	Tool     string         `json:"tool,omitempty"`
+	CallID   string         `json:"callID,omitempty"`
+	State    *ToolState     `json:"state,omitempty"`
 }
 
 // ToolState represents tool execution state.
