@@ -140,9 +140,14 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 			si.EndedAt = nil
 			si.EndedSent = false
 			si.SentText = ""
+			si.SentSetAt = nil
 			si.SetAt = now
 		}
-		if !si.SendDue(now) || (si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter) {
+		// A resume always starts a sender: the one the end started may be
+		// sending the end right now, and no later hook may come to send the
+		// resumed intent. Senders take turns, so this one sends after it.
+		throttled := !revived && si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter
+		if !si.SendDue(now) || throttled {
 			if revived {
 				return nil
 			}
@@ -428,8 +433,9 @@ func trimSessionIntent(s string) string {
 
 // recordSessionIntentSent marks what entire-api has settled. stored is the
 // intent as stored, which sent carries after the privacy filter. entire-api
-// now holds it even if the agent stated another intent meanwhile, so that one
-// differs from SentText and stays pending, as does a new end.
+// now holds it even if the agent stated another intent meanwhile, or a turn
+// start resumed the session, so that one differs from SentText or SentSetAt
+// and stays pending, as does a new end.
 func recordSessionIntentSent(ctx context.Context, sessionID, stored string, sent sessionIntentSet, now time.Time) error {
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
@@ -438,6 +444,7 @@ func recordSessionIntentSent(ctx context.Context, sessionID, stored string, sent
 		}
 		if sent.Intent != "" {
 			si.SentText = stored
+			si.SentSetAt = sent.IntentAt
 		}
 		if sent.EndedAt != nil && si.EndedAt != nil && si.EndedAt.Equal(*sent.EndedAt) {
 			si.EndedSent = true
