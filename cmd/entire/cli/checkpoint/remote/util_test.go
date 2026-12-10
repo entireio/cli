@@ -1527,29 +1527,43 @@ func TestDeriveTokenOriginURL_RewritesGitHostTransports(t *testing.T) {
 	}
 }
 
-// TestPushURL_WithholdsUnclaimedCommittedRemote: with global enable on and the
-// repository never claimed, settings withhold the committed checkpoint_remote.
-// PushURL must not then fall back to the push remote (which would send
-// checkpoints to the code repository); it reports the store as unroutable.
+// TestPushURL_GlobalEnableUnclaimedCommittedRemote: with global enable on and
+// the repository never claimed, a committed checkpoint_remote is decided by
+// the ownership gate alone, as in any repository: a store owned by the
+// repository's own owner is used, and one owned by anybody else falls back to
+// the push remote.
 //
 // Not parallel: t.Setenv and t.Chdir.
-func TestPushURL_WithholdsUnclaimedCommittedRemote(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv(userdirs.EnvConfigDir, configDir)
-	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	repoDir := t.TempDir()
-	testutil.InitRepo(t, repoDir)
-	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/myorg/app.git")
-	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/app-checkpoints"}}}`)
-	t.Chdir(repoDir)
+func TestPushURL_GlobalEnableUnclaimedCommittedRemote(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		store       string
+		wantURL     string
+		wantEnabled bool
+	}{
+		{name: "same owner uses the store", store: "myorg/app-checkpoints", wantURL: "https://github.com/myorg/app-checkpoints.git", wantEnabled: true},
+		{name: "other owner falls back to the push remote", store: "someone-else/loot", wantURL: "https://github.com/myorg/app.git", wantEnabled: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configDir := t.TempDir()
+			t.Setenv(userdirs.EnvConfigDir, configDir)
+			if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", "https://github.com/myorg/app.git")
+			writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"`+tc.store+`"}}}`)
+			t.Chdir(repoDir)
 
-	gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
-	if !errors.Is(err, ErrCheckpointRemoteUnroutable) || !errors.Is(err, ErrCheckpointRemoteUnclaimed) {
-		t.Fatalf("PushURL() error = %v, want ErrCheckpointRemoteUnclaimed", err)
-	}
-	if gotEnabled || gotURL != "" {
-		t.Fatalf("PushURL() = (%q, %v), want no URL", gotURL, gotEnabled)
+			s, err := settings.Load(context.Background())
+			require.NoError(t, err)
+			require.True(t, s.UnclaimedByDeveloper(), "the repository must be on only through global enable")
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantURL, gotURL)
+			require.Equal(t, tc.wantEnabled, gotEnabled)
+		})
 	}
 }

@@ -380,7 +380,7 @@ func TestRepoList_MirrorProject(t *testing.T) {
 	srv := mirrorProjectServer(t)
 	out, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "gh/acme")
 	require.NoError(t, err)
-	assert.Contains(t, out, "/gh/acme/web")
+	assert.Contains(t, out, "gh/acme/web")
 	assertNoInternalIDs(t, out)
 
 	for _, args := range [][]string{
@@ -494,7 +494,7 @@ func TestProjectReference_LeadingSlash(t *testing.T) {
 
 	out, _, err = runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "/gh/acme")
 	require.NoError(t, err)
-	assert.Contains(t, out, "/gh/acme/web")
+	assert.Contains(t, out, "gh/acme/web")
 
 	host, project, err := parseTrailProjectRef("/gh/acme")
 	require.NoError(t, err)

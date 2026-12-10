@@ -129,7 +129,8 @@ func projectTrailProjectFlag(cmd *cobra.Command) string {
 }
 
 // trimForgeSlash drops the leading / of /et/... or /gh/..., the form repo
-// references print, so a project or service account copied from one parses.
+// references used to print, so a project or service account typed that way
+// parses.
 func trimForgeSlash(ref string) string {
 	if strings.HasPrefix(ref, "/"+nativeCloneForge+"/") || strings.HasPrefix(ref, "/"+mirrorCloneForge+"/") {
 		return ref[1:]

@@ -134,7 +134,7 @@ func TestRepoGrantWrite_RefusesAMirrorRef(t *testing.T) {
 			_, _, err := runCoreCmd(t, newRepoGrantCmd, srv.URL, tc.args...)
 			require.ErrorContains(t, err, "is a GitHub mirror")
 			require.ErrorContains(t, err, "manage collaborators on GitHub")
-			require.ErrorContains(t, err, "entire repo grant list /gh/acme/widget")
+			require.ErrorContains(t, err, "entire repo grant list gh/acme/widget")
 			require.ErrorContains(t, err, "shows who has access to the repo")
 			require.Empty(t, paths, "a ref the verb cannot act on costs no round trip")
 		})
@@ -365,7 +365,7 @@ func TestRepoGrantList_GuessedClusterSaysSo(t *testing.T) {
 		var dialPaths []string
 		undialable := grantActiveCoreServer(t, &dialPaths, "https://eu.example/mirrors")
 		_, _, err = runCoreCmd(t, newRepoGrantCmd, undialable.URL, "list", "/gh/acme/widget")
-		require.ErrorContains(t, err, "entire repo view /gh/acme/widget",
+		require.ErrorContains(t, err, "entire repo view gh/acme/widget",
 			"placements resolved, so the verb that lists them can answer")
 	})
 }
@@ -422,14 +422,14 @@ func TestRepoGrant_RefErrorsMatchTheAcceptedGrammar(t *testing.T) {
 
 	err := run("list", "acme/widget")
 	require.ErrorContains(t, err, "must name its forge")
-	require.ErrorContains(t, err, "/et/acme/widget")
-	require.ErrorContains(t, err, "/gh/acme/widget")
+	require.ErrorContains(t, err, "et/acme/widget")
+	require.ErrorContains(t, err, "gh/acme/widget")
 
 	err = run("list", "https://github.com/acme/widget.git")
-	require.ErrorContains(t, err, "pass GitHub repositories as /gh/acme/widget")
+	require.ErrorContains(t, err, "pass GitHub repositories as gh/acme/widget")
 
 	err = run("add", "acme/widget", "github:alice", "--role", "reader")
-	require.ErrorContains(t, err, "must be a /et/<project>/<repo> path")
+	require.ErrorContains(t, err, "must be an et/<project>/<repo> path")
 
 	require.Empty(t, paths, "a ref that names no repo costs no round trip")
 }
@@ -516,7 +516,7 @@ func TestRepoGrantWrite_RefusesAMirrorURL(t *testing.T) {
 			require.Error(t, want)
 			_, _, err := runCoreCmd(t, newRepoGrantCmd, srv.URL, verb, url, "github:alice")
 			require.Error(t, err)
-			require.ErrorContains(t, err, "entire repo grant list /gh/acme/widget")
+			require.ErrorContains(t, err, "entire repo grant list gh/acme/widget")
 			require.ErrorContains(t, err, fmt.Sprintf("%q", url), "the error echoes what was typed")
 			require.Equal(t, want.Error(), strings.Replace(err.Error(), url, "/gh/acme/widget", 1))
 			require.Empty(t, paths, "a ref the verb cannot act on costs no round trip")
