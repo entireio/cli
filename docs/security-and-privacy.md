@@ -705,8 +705,11 @@ decides, and within a tier the most specific entry wins:
 
 Only 1 and 2 claim a repository as yours. In a repository covered only by a
 folder rule, the org rule or global enable, the committed keys that act on
-your behalf (`telemetry: true`, summarization settings and
-`checkpoint_remote`) are ignored until you run `entire enable` there. One
+your behalf (`telemetry: true` and summarization settings) are ignored until
+you run `entire enable` there. A committed `checkpoint_remote` is not among
+them: it passes the same ownership check as in any repository, so a store
+owned by the repository's own owner is used and one owned by anybody else is
+ignored in favour of your push remote. One
 resolver (`settings.RepoRule`) decides all of this for every consumer.
 
 `entire enable --global` asks once, after consent, whether to record all

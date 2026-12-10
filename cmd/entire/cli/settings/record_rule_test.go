@@ -180,7 +180,8 @@ func TestOrgRule_DisableInForkAdmittedThroughUpstream(t *testing.T) {
 
 // A repository the org rule leaves out is still unclaimed: committed keys
 // that act on the developer's behalf, telemetry among them (command telemetry
-// is sent even while recording is off), stay withheld.
+// is sent even while recording is off), stay withheld. A committed
+// checkpoint_remote is not among them: its ownership gate decides it.
 func TestOrgRule_ExcludedRepoWithholdsCommittedTelemetry(t *testing.T) {
 	_, root := newFolderRepo(t)
 	writeUserSettings(t, `{"global_enable": true, "record_orgs": ["github.com/other"]}`)
@@ -190,7 +191,7 @@ func TestOrgRule_ExcludedRepoWithholdsCommittedTelemetry(t *testing.T) {
 	s := loadAt(t, root)
 	assert.False(t, s.Enabled)
 	assert.Nil(t, s.Telemetry, "committed telemetry must not opt this developer in")
-	assert.NotContains(t, s.StrategyOptions, "checkpoint_remote")
+	assert.Contains(t, s.StrategyOptions, "checkpoint_remote")
 }
 
 // A remote git recognizes only through config.worktree (with

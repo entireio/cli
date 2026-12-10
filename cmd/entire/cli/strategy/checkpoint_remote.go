@@ -80,6 +80,10 @@ type pushSettings struct {
 	// When set, checkpoint/trails branches are pushed directly to this URL
 	// instead of the remote name. Empty means use the remote name.
 	checkpointURL string
+	// checkpointRepo is the configured store's owner/name, set with
+	// checkpointURL. Safe to show, unlike the URL, which can carry
+	// credentials.
+	checkpointRepo string
 	// pushDisabled is true if push_sessions is explicitly set to false.
 	pushDisabled bool
 	// checkpointRemoteConfigured records that settings NAME a checkpoint_remote,
@@ -142,11 +146,6 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
-		if s.CheckpointRemoteWithheldForGlobalEnable() {
-			// The committed checkpoint_remote was set aside, not absent:
-			// keep checkpoints local rather than send them to the push remote.
-			ps.withheld = remote.ErrCheckpointRemoteUnclaimed
-		}
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true
@@ -168,6 +167,7 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 	}
 
 	ps.checkpointURL = checkpointURL
+	ps.checkpointRepo = config.Repo
 
 	// If the v1 checkpoint branch doesn't exist locally, try to fetch it from the URL.
 	// This is a one-time operation — once the branch exists locally, subsequent pushes

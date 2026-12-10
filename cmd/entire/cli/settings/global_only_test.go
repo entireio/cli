@@ -101,9 +101,10 @@ const committedWithIgnorableKeys = `{
 
 // In a repository the developer never claimed (global enable on, no repos
 // entry or local enabled), the committed file's other keys apply, but the
-// ones that act on the developer's behalf (summarization, telemetry, the
-// checkpoint destination) are withheld, even though the committed
-// enabled:true makes the repository read as normally enabled.
+// ones that act on the developer's behalf (summarization, telemetry) are
+// withheld, even though the committed enabled:true makes the repository read
+// as normally enabled. The committed checkpoint_remote applies: its ownership
+// gate decides it in every repository, claimed or not.
 func TestGlobalOnly_WithholdsCommittedActingKeys(t *testing.T) {
 	s := loadGlobalOnlyCase(t, committedWithIgnorableKeys, "", false, `{"global_enable": true}`)
 	assert.False(t, s.EnabledOnlyByGlobal(), "committed enabled:true reads as normally enabled")
@@ -117,9 +118,10 @@ func TestGlobalOnly_WithholdsCommittedActingKeys(t *testing.T) {
 	assert.Nil(t, s.SummaryGeneration)
 	assert.Zero(t, s.SummaryTimeoutSeconds)
 	assert.Nil(t, s.Telemetry)
-	assert.Nil(t, s.GetCheckpointRemote())
+	require.NotNil(t, s.GetCheckpointRemote())
+	assert.Equal(t, "acme/checkpoints", s.GetCheckpointRemote().Repo)
 	assert.ElementsMatch(t,
-		[]string{"strategy_options.summarize", "summary_generation", "summary_timeout_seconds", "telemetry", "strategy_options.checkpoint_remote"},
+		[]string{"strategy_options.summarize", "summary_generation", "summary_timeout_seconds", "telemetry"},
 		s.CommittedKeysIgnoredForGlobalEnable())
 }
 
