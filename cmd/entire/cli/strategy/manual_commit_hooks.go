@@ -515,14 +515,9 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	// the user may have made intermediate commits without entering new
 	// prompts, causing HEAD to diverge
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
-	if err != nil || len(sessions) == 0 {
+	if s.prepareCommitMsgNotForSessions(ctx, logCtx, commitMsgFile, source, sessions, err) {
 		findSessionsSpan.RecordError(err)
 		findSessionsSpan.End()
-		// No active sessions or error listing - silently skip (hooks must be resilient)
-		logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
-			slog.String("strategy", "manual-commit"),
-			slog.String("source", source),
-		)
 		return nil
 	}
 	findSessionsSpan.End()
@@ -662,6 +657,24 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	writeCommitMessageSpan.End()
 
 	return nil
+}
+
+// prepareCommitMsgNotForSessions reports whether this repository's sessions
+// are not linked to the commit: listing them failed or found none (hooks must
+// be resilient, so it silently skips), or the commit is a session's homed in
+// another repository (prepareCrossRepoCommitMsg).
+func (s *ManualCommitStrategy) prepareCommitMsgNotForSessions(ctx, logCtx context.Context, commitMsgFile, source string, sessions []*SessionState, listErr error) bool {
+	if listErr == nil && s.prepareCrossRepoCommitMsg(ctx, commitMsgFile, sessions) {
+		return true
+	}
+	if listErr != nil || len(sessions) == 0 {
+		logging.Debug(logCtx, "prepare-commit-msg: no active sessions",
+			slog.String("strategy", "manual-commit"),
+			slog.String("source", source),
+		)
+		return true
+	}
+	return false
 }
 
 // trailerPromptContext returns what the trailer prompt shows and whether to
@@ -1674,7 +1687,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// The sessions prepare linked are taken before its stamps: prepare records
 	// them after the stamp, so a later commit's prepare racing this hook can
 	// lose its stamp here, as before, but never keep its stamp without them.
-	linkedByStamp := takeStampedSessions(ctx)
+	linkedByStamp, agentStamps := takeStampRecords(ctx)
 	ids, stamped, redone, moved, foldsIn := linkedTrailersOf(ctx, commit)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
@@ -1694,6 +1707,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	if slices.Contains(moved, checkpointID) {
 		ctx = withRecordedCommitLink(ctx, head.Hash().String())
 	}
+	ctx = withAgentStampOf(ctx, checkpointID, stamped, agentStamps)
 
 	_, findSessionsSpan := perf.Start(ctx, "find_sessions_for_worktree")
 	worktreePath, err := paths.WorktreeRoot(ctx)
@@ -1708,6 +1722,13 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
 	// for this trailer, however long the prompt or editor took in between, and
 	// for an existing target the session that owns it (ownsPreexistingTarget).
+	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID]) {
+		findSessionsSpan.End()
+		// B's own active sessions did not make this commit, but HEAD moved
+		// under them; keep their BaseCommit in step as the no-trailer path does.
+		s.postCommitUpdateBaseCommitOnly(ctx, head)
+		return nil
+	}
 	ctx = withLinkedSessions(ctx, linkedByStamp[checkpointID])
 	sessions, err := s.findSessionsForCommitLinking(ctx, worktreePath)
 	findSessionsSpan.RecordError(err)
@@ -1749,18 +1770,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// These are immutable within this hook invocation and used by multiple
 	// per-session functions (filesOverlapWithContent, filesWithRemainingAgentChanges).
 	_, resolveTreesSpan := perf.Start(ctx, "resolve_commit_trees")
-	var headTree *object.Tree
-	if t, err := commit.Tree(); err == nil {
-		headTree = t
-	}
-	var parentTree *object.Tree
-	if commit.NumParents() > 0 {
-		if parent, err := commit.Parent(0); err == nil {
-			if t, err := parent.Tree(); err == nil {
-				parentTree = t
-			}
-		}
-	}
+	headTree, parentTree := commitAndParentTrees(commit)
 
 	committedFileSet := filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)
 	resolveTreesSpan.End()
@@ -2279,6 +2289,18 @@ func (s *ManualCommitStrategy) postCommitProcessSessionLocked(
 	return handler.newSkillEvents, handler.condensedSignal, handler.condensed
 }
 
+// advanceWindowAfterCondense moves the session's checkpoint window past what
+// the condensation stored. A checkpoint the agent-commit fast path stamped for
+// this session but wrote without a transcript (agentStampedFor) stored none of
+// it, so the window stays put and the next checkpoint covers that transcript,
+// rather than restarting at 0 and re-covering earlier checkpoints.
+func advanceWindowAfterCondense(ctx context.Context, state *SessionState, result *CondenseResult) {
+	if result.TotalTranscriptLines == 0 && agentStampedFor(ctx, result.CheckpointID, state.SessionID) {
+		return
+	}
+	state.AdvanceCheckpointWindow(result.TotalTranscriptLines)
+}
+
 // condenseAndUpdateState runs condensation for a session and updates state afterward.
 // Returns whether condensation succeeded, plus the skill events it appended to
 // session state (for telemetry after the surrounding session gate releases).
@@ -2348,7 +2370,7 @@ func (s *ManualCommitStrategy) condenseAndUpdateState(
 		// work was not. Keep its existing SaveStep count, which keeps the
 		// session pending (State.HasPendingWork) until a home commit consumes it.
 		state.StepCount = pendingStepCount
-		state.AdvanceCheckpointWindow(result.TotalTranscriptLines)
+		advanceWindowAfterCondense(ctx, state, result)
 		state.CheckpointTranscriptSize = result.TranscriptSizeBaseline
 		logging.Info(logCtx, "session guest-condensed from a sibling worktree; home worktree state untouched",
 			slog.String("strategy", "manual-commit"),
@@ -2363,7 +2385,7 @@ func (s *ManualCommitStrategy) condenseAndUpdateState(
 	newHead := head.Hash().String()
 	state.BaseCommit = newHead
 	resetCheckpointWindow(state)
-	state.AdvanceCheckpointWindow(result.TotalTranscriptLines)
+	advanceWindowAfterCondense(ctx, state, result)
 	state.CheckpointTranscriptSize = result.TranscriptSizeBaseline
 	state.FilesTouched = nil
 	state.TouchedFileHashes = nil
@@ -3226,9 +3248,9 @@ func (s *ManualCommitStrategy) tryAgentCommitFastPath(ctx context.Context, commi
 // writes its transcript file only AFTER the Stop hook, so mid-turn the
 // recorded path routinely points at a missing or still-empty file; only an
 // on-disk stat tells the truth. Other agents keep the cheap path-only check:
-// for them an empty transcript file at commit time is a transient write race,
-// and condensation errors-and-retries rather than skipping, so the trailer
-// heals on the next commit.
+// a transcript that turns out empty or unreadable at condensation does not
+// leave the trailer dangling, because the session the fast path stamped for
+// condenses without one (agentStampedFor).
 //
 // NOTE: conservative approximation of the skip gate in CondenseSession (which
 // checks extracted data, not raw state). Keep aligned.
@@ -3313,6 +3335,7 @@ func (s *ManualCommitStrategy) addTrailerForAgentCommit(logCtx context.Context, 
 	if !recordStampedTrailer(logCtx, cpID) {
 		return nil
 	}
+	recordAgentStamp(logCtx, cpID, state.SessionID)
 
 	logging.Info(logCtx, "prepare-commit-msg: agent commit trailer added",
 		slog.String("strategy", "manual-commit"),
@@ -4502,6 +4525,22 @@ func recordFinalizeInterruption(ctx, logCtx context.Context, state *SessionState
 func markFinalizeIncomplete(state *SessionState) {
 	now := time.Now().UTC()
 	state.CaptureDegradedAt = &now
+}
+
+// commitAndParentTrees returns commit's tree and its first parent's, each nil
+// when it cannot be read (or, for the parent, when there is none).
+func commitAndParentTrees(commit *object.Commit) (headTree, parentTree *object.Tree) {
+	if t, err := commit.Tree(); err == nil {
+		headTree = t
+	}
+	if commit.NumParents() > 0 {
+		if parent, err := commit.Parent(0); err == nil {
+			if t, err := parent.Tree(); err == nil {
+				parentTree = t
+			}
+		}
+	}
+	return headTree, parentTree
 }
 
 // filesChangedInCommit returns the set of files changed in a commit using git diff-tree.

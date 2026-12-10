@@ -83,7 +83,9 @@ func newHooksCmd() *cobra.Command {
 			continue
 		}
 		if handler, ok := agent.AsHookSupport(ag); ok {
-			sub := newAgentHooksCmd(agentName, handler)
+			// An agent hook runs in a bare repository: it follows its
+			// session's home (followSessionHome) or records nothing.
+			sub := allowWithoutWorkTree(newAgentHooksCmd(agentName, handler))
 			// title-tee is not a lifecycle verb: it runs globally (outside
 			// git repos, without the enabled check) and owns its stdout.
 			//

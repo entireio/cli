@@ -297,7 +297,7 @@ func TestGuestTurnEnd_UnregisteredCheckoutIsSkippedForLinkedHome(t *testing.T) {
 	entry := state.OtherWorktrees[session.WorktreeKey("")]
 	require.NotNil(t, entry, "the main worktree's step wasn't recorded for it")
 	assert.Equal(t, []string{"b.go"}, entry.FilesTouched)
-	assert.True(t, sameDir(entry.Path, mainDir), "entry path = %s", entry.Path)
+	assert.True(t, paths.SameDir(entry.Path, mainDir), "entry path = %s", entry.Path)
 	assert.True(t, hasWorktreeEntry(t.Context(), state, mainDir))
 	assert.False(t, hasWorktreeEntry(t.Context(), state, checkout), "the main worktree's record counts in the checkout")
 }
@@ -365,7 +365,7 @@ func TestGuestTurnEnd_VanishedEmptyIDHomeIsNotAdopted(t *testing.T) {
 	testutil.WriteFile(t, checkout, "a.go", "package a // in the checkout")
 	saveStepIn(t, s, sid, []string{"a.go"}, nil)
 	before := mustLoad(t, s, sid)
-	require.True(t, sameDir(before.WorktreePath, checkout), "precondition: homed in the checkout")
+	require.True(t, paths.SameDir(before.WorktreePath, checkout), "precondition: homed in the checkout")
 
 	chdirWorktree(t, mainDir)
 	require.NoError(t, os.RemoveAll(checkout))

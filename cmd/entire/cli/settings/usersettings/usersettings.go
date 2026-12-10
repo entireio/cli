@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -168,12 +167,8 @@ func decode(data []byte) (*UserSettings, error) {
 	if err := decoder.Decode(&settings); err != nil {
 		return nil, fmt.Errorf("parsing user settings: %w", err)
 	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return nil, errors.New("parsing user settings: multiple JSON values")
-		}
-		return nil, fmt.Errorf("parsing user settings: trailing data: %w", err)
+	if err := jsonutil.RequireEOF(decoder); err != nil {
+		return nil, fmt.Errorf("parsing user settings: %w", err)
 	}
 	return &settings, nil
 }
@@ -356,7 +351,9 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 // repository it is. A URL that names no forge repository contributes nothing;
 // a git failure is returned.
 func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
-	env := gitrepo.EnvWithoutRepoOverrides() // the hook path; see OriginKeys
+	// The hook path; see OriginKeys. Untranslated messages, appended last so
+	// they win: callers match git's "not a git repository" in stderr.
+	env := append(gitrepo.EnvWithoutRepoOverrides(), "LC_ALL=C", "LANGUAGE=")
 	urls, err := gitremote.RemoteURLsAllScopesInDir(ctx, worktreeRoot, env)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // gitremote names the command

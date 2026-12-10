@@ -344,6 +344,12 @@ const stampedSessionsFile = "entire-stamped-sessions.json"
 type stampedSessions struct {
 	CheckpointID id.CheckpointID `json:"checkpoint_id"`
 	SessionIDs   []string        `json:"session_ids"`
+	// AgentStamp is the one session the agent-commit fast path
+	// (addTrailerForAgentCommit) stamped this trailer for. That session made
+	// the commit by the fast path's own selection, so post-commit writes its
+	// checkpoint even without a transcript or recorded files
+	// (agentStampedFor). Older CLIs ignore the field.
+	AgentStamp string `json:"agent_stamp,omitempty"`
 }
 
 // recordStampedSessions records the sessions ctx marks as linked for cpID,
@@ -354,21 +360,31 @@ func recordStampedSessions(ctx context.Context, cpID id.CheckpointID) {
 	if len(sessionIDs) == 0 {
 		return
 	}
-	if err := writeStampedSessions(ctx, stampedSessions{CheckpointID: cpID, SessionIDs: sessionIDs}); err != nil {
+	if err := updateStampedSessions(ctx, cpID, func(e *stampedSessions) {
+		*e = stampedSessions{CheckpointID: cpID, SessionIDs: sessionIDs}
+	}); err != nil {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "prepare-commit-msg: could not record the sessions linked to the trailer",
 			slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
 }
 
-func writeStampedSessions(ctx context.Context, entry stampedSessions) error {
+// updateStampedSessions applies update to cpID's stampedSessionsFile entry (a
+// new one when absent) in a single read-modify-write.
+func updateStampedSessions(ctx context.Context, cpID id.CheckpointID, update func(*stampedSessions)) error {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
 		return err
 	}
+	entry := stampedSessions{CheckpointID: cpID}
 	entries := slices.DeleteFunc(readStampedSessionsIn(root), func(e stampedSessions) bool {
-		return e.CheckpointID == entry.CheckpointID
+		if e.CheckpointID == cpID {
+			entry = e
+			return true
+		}
+		return false
 	})
+	update(&entry)
 	data, err := json.Marshal(append(entries, entry))
 	if err != nil {
 		return fmt.Errorf("encode stamped sessions: %w", err)
@@ -376,21 +392,29 @@ func writeStampedSessions(ctx context.Context, entry stampedSessions) error {
 	return jsonutil.WriteFileAtomicIn(root, stampedSessionsFile, data, 0o600) //nolint:wrapcheck // recordStampedSessions logs it with context
 }
 
-// takeStampedSessions returns the sessions prepare-commit-msg linked to each
+// takeStampRecords returns the sessions prepare-commit-msg linked to each
 // trailer it stamped since the last post-commit, by checkpoint ID, and
 // consumes the record.
-func takeStampedSessions(ctx context.Context) map[id.CheckpointID][]string {
+// It also returns, by checkpoint ID, the session the agent-commit fast path
+// stamped each trailer for.
+func takeStampRecords(ctx context.Context) (linked map[id.CheckpointID][]string, agentStamps map[id.CheckpointID]string) {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	entries := readStampedSessionsIn(root)
 	_ = osroot.RemoveNoSymlinks(root, stampedSessionsFile) //nolint:errcheck // absent when prepare stamped nothing
-	linked := make(map[id.CheckpointID][]string, len(entries))
+	linked = make(map[id.CheckpointID][]string, len(entries))
+	agentStamps = make(map[id.CheckpointID]string)
 	for _, e := range entries {
-		linked[e.CheckpointID] = e.SessionIDs
+		if len(e.SessionIDs) > 0 {
+			linked[e.CheckpointID] = e.SessionIDs
+		}
+		if e.AgentStamp != "" {
+			agentStamps[e.CheckpointID] = e.AgentStamp
+		}
 	}
-	return linked
+	return linked, agentStamps
 }
 
 func readStampedSessionsIn(root *os.Root) []stampedSessions {
@@ -453,6 +477,50 @@ func readStampedTrailersIn(root *os.Root) []id.CheckpointID {
 		return nil
 	}
 	return stamped
+}
+
+// recordAgentStamp records, in cpID's stampedSessionsFile entry, that the fast
+// path stamped cpID for sessionID. Prepare writes it after the stamp, and
+// post-commit takes the entry before the stamps, like the linked sessions.
+// Best-effort: without the record post-commit applies the ordinary gates.
+func recordAgentStamp(ctx context.Context, cpID id.CheckpointID, sessionID string) {
+	if err := updateStampedSessions(ctx, cpID, func(e *stampedSessions) { e.AgentStamp = sessionID }); err != nil {
+		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "prepare-commit-msg: could not record the agent stamp",
+			slog.String("checkpoint_id", cpID.String()),
+			slog.String("error", err.Error()))
+	}
+}
+
+type agentStampKey struct{}
+
+type agentStamp struct {
+	checkpointID id.CheckpointID
+	sessionID    string
+}
+
+// withAgentStamp marks a post-commit whose condensation target the fast path
+// stamped for sessionID.
+func withAgentStamp(ctx context.Context, cpID id.CheckpointID, sessionID string) context.Context {
+	return context.WithValue(ctx, agentStampKey{}, agentStamp{checkpointID: cpID, sessionID: sessionID})
+}
+
+// withAgentStampOf marks ctx with the session the fast path stamped
+// checkpointID for, when prepare recorded both the stamp and its session.
+func withAgentStampOf(ctx context.Context, checkpointID id.CheckpointID, stamped map[id.CheckpointID]bool, stamps map[id.CheckpointID]string) context.Context {
+	if sessionID := stamps[checkpointID]; sessionID != "" && stamped[checkpointID] {
+		return withAgentStamp(ctx, checkpointID, sessionID)
+	}
+	return ctx
+}
+
+// agentStampedFor reports whether the fast path stamped checkpointID for
+// sessionID in this commit. That session made the commit, so condensation
+// writes its checkpoint even when its transcript cannot be read and it
+// recorded no files: the trailer is already in the commit, and skipping or
+// failing would leave it naming a checkpoint that never exists.
+func agentStampedFor(ctx context.Context, checkpointID id.CheckpointID, sessionID string) bool {
+	stamp, ok := ctx.Value(agentStampKey{}).(agentStamp)
+	return ok && sessionID != "" && stamp.checkpointID == checkpointID && stamp.sessionID == sessionID
 }
 
 func checkpointSet(ids []id.CheckpointID) map[id.CheckpointID]bool {

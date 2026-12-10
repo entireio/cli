@@ -1773,19 +1773,23 @@ func TestFetch_AbortStalledKillsSilentFetch(t *testing.T) {
 }
 
 // A slow transfer that keeps reporting progress must run as long as it needs.
+// The idle clock starts before git does, so the window also has to cover
+// starting git and the fake ssh: at 1s a loaded -race run reported a stall
+// before the first progress line. 2s keeps a 10x margin over the 0.2s gaps
+// while the 3s transfer still outlives it.
 //
 // Not parallel: sets stallAbortIdle and env vars.
 func TestFetch_AbortStalledLetsProgressingFetchRun(t *testing.T) {
-	remote := fakeSSH(t, "for i in 1 2 3 4 5 6 7 8; do echo progress $i >&2; sleep 0.2; done\nexit 1\n")
+	remote := fakeSSH(t, "i=1; while [ $i -le 15 ]; do echo progress $i >&2; sleep 0.2; i=$((i+1)); done\nexit 1\n")
 	orig := stallAbortIdle
-	stallAbortIdle = 1 * time.Second
+	stallAbortIdle = 2 * time.Second
 	t.Cleanup(func() { stallAbortIdle = orig })
 
 	elapsed, err := abortStalledFetch(t, remote)
 	require.Error(t, err, "the fake ssh always fails")
 	require.NotErrorIs(t, err, ErrFetchStalled)
 	assert.Greater(t, elapsed, stallAbortIdle, "the fetch must outlive the idle window")
-	assert.Contains(t, err.Error(), "progress 8")
+	assert.Contains(t, err.Error(), "progress 15")
 }
 
 // GIT_SSH names a program git runs without a shell; once it is carried into

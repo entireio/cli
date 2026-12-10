@@ -608,6 +608,8 @@ firing a full SessionStart/UserPromptSubmit/Stop cycle for each. Factory AI
 Droid does this for Workers: its `PostToolUse` fires when the Worker is
 *dispatched*, not when it finishes, so the worktree is still untouched at
 `SubagentEnd` and only the Worker's own session boundary delimits its work.
+A background Worker (Droid 1.29+) can fire `SessionEnd` without a `Stop`;
+SessionEnd then runs the still-active turn's turn end first.
 
 **Do NOT implement** when subagents block the parent's turn (Claude Code's Task
 tool) — the `SubagentEnd` path already bounds that work correctly.

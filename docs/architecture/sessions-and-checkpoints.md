@@ -285,6 +285,20 @@ they rely on turn start having followed or re-homed first. A sibling
 worktree's hook that runs between a move and the moved home's next hook
 still reads the stored transcript copy from the hook's own worktree.
 
+**A hook from a bare repository runs from the session's home.** Agents run
+hooks in the session's current directory, so an agent that cds to a bare-clone
+root (or into `.bare`) fires hooks where git has no work tree. Before the
+`.entire` check, such a hook reads the session ID from its payload, finds the
+session's home among the worktrees `git worktree list` reports, and moves the
+process there (`followSessionHome`); from then on it is a hook fired at home.
+The home must be confirmed: for a session with a marker, the worktree holding
+it (found even after `git worktree move`, never one added at the old path);
+for one without, its recorded path and worktree ID. The lookup is read-only. A
+session with no state, a stale one, or one whose home can't be confirmed
+records nothing from there. Each agent with user-level hooks reads its own
+payload's session (`UserHookInstaller.HookSessionID`); other agents' hooks
+live in a worktree's project config, so they do not fire from a bare root.
+
 **Only the final trailer block links a saved commit** (`LinkedCheckpoints` in
 post-commit, attach and `explain --generate`). The message's last paragraph,
 after trailing blank and comment lines, links the commit when git's trailer
@@ -482,6 +496,53 @@ sessions with nothing pending (`State.HasPendingWork`) are left to `entire docto
 (and the existing orphan cleanup). The 7-day stale-session
 purge bounds the sweep's window: a zombie that stays unfixed past 7 days is
 removed by the purge, not the sweep. See `cmd/entire/cli/session_sweep.go`.
+
+#### Commits in other repositories (global enable)
+
+With `global_enable` on, a session's agent may commit in a repository other
+than its home. That commit links to the session at commit time, through the
+other repository's own git hooks; nothing scans for it later.
+
+- **Pointer**: each turn start writes a pointer (session ID, agent, owner
+  identity, home worktree) under `userdirs.ConfigRoot()/session-owners/`,
+  named by a hash of the session ID and the owner's `proclive` identity, so
+  one owner hosting several sessions (OpenCode) keeps each; a turn start drops the
+  owner's other pointers whose session ended. Pointers of exited owners are dropped at the next turn
+  start; `entire disable --global` removes them all.
+- **Gate**: the committing repository B links only when `global_enable` is on
+  and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
+  session of B whose owner is an ancestor of the committing process made the
+  commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
+  commit never gets two links.
+- **Evidence** (`selectCrossRepoPointer`, derived from `newCommitProvenance` but stricter):
+  only a pointer whose owner is an ancestor of the committing process counts;
+  a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
+  inherited from an outer agent. When a caller-session variable is present,
+  only the ancestor pointers it names count and they must name one session; a
+  variable naming no ancestor pointer leaves the commit unlinked (no
+  fallback), and so does another session's owner nearer the commit than the
+  claimed one (a nested agent inheriting its parent's variable). Without one,
+  pointers of owners that host the user's terminals (IDE-hosted agents) do not
+  count, and the rest must name one session; when they share one owner, only
+  its active sessions count. Any ambiguity leaves the commit unlinked.
+  Known limit: a nested agent that writes no pointer but inherits an outer
+  agent's variable links to the outer session. Where `proclive` cannot walk
+  ancestry (Windows), nothing is an ancestor, so nothing links.
+- **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
+  checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
+  HomeRepoID, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  repository A is read only (`LoadReadOnly`, common dir resolved with
+  `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
+  written. Repository names come from `publicRepoKey`: the normalized origin,
+  else the directory name, never a local path; the home repository appears
+  only as `HomeRepoID`, a hash of its key, so a public B does not spell out
+  a private A's name. The hash is unkeyed: anyone who guesses A's name can
+  confirm it, and no command maps the ID back, so it obscures rather than
+  hides. `entire checkpoint explain`
+  shows the marker: the session ID and the home's `HomeRepoID`, not its name.
+- **Gap**: a repository that never had Entire's git hooks (no session there and
+  no `entire enable`) has nothing to run at commit time, so its commits are not
+  linked until it has hooks.
 
 ### Turn-End State
 

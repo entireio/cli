@@ -1050,6 +1050,9 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 		initSpan.End()
 		return nil
 	}
+	// Commits this agent makes in other repositories find the session
+	// through this pointer (global enable only).
+	strategy.RecordCrossRepoOwner(ctx, sessionID)
 
 	// Append prompt to prompt.txt on filesystem so it's available for
 	// mid-turn commits and condensation. After InitializeSessionForPrompt, so
@@ -1773,6 +1776,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 		return nil
 	}
 
+	endSubagentSessionTurn(ctx, ag, event)
 	completeLiveTaskRecords(ctx, ag, event.SessionID, event.SessionRef)
 	pruneRemovedWorktreesAtEnd(ctx, event.SessionID)
 
@@ -1782,6 +1786,37 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	}
 
 	return nil
+}
+
+// endSubagentSessionTurn ends a subagent session's still-active turn before
+// the session itself ends. A Droid Worker running in the background fires
+// SessionEnd without a Stop, and only its turn end records its work on the
+// parent's task and finalizes its turn's checkpoints.
+func endSubagentSessionTurn(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if event.SessionRef == "" {
+		return
+	}
+	if _, isSubagent := resolveSubagentSessionLink(ctx, ag, event.SessionRef); !isSubagent {
+		return
+	}
+	logCtx := logging.WithComponent(ctx, "lifecycle")
+	state, err := strategy.LoadSessionState(ctx, event.SessionID)
+	if err != nil {
+		logging.Warn(logCtx, "failed to load subagent session state",
+			slog.String("session_id", event.SessionID),
+			slog.String("error", err.Error()))
+		return
+	}
+	if state == nil || !state.Phase.IsActive() {
+		return
+	}
+	turnEnd := *event
+	turnEnd.Type = agent.TurnEnd
+	if err := handleLifecycleTurnEnd(ctx, ag, &turnEnd); err != nil {
+		logging.Warn(logCtx, "failed to end subagent session turn",
+			slog.String("session_id", event.SessionID),
+			slog.String("error", err.Error()))
+	}
 }
 
 // pruneRemovedWorktreesAtEnd drops the ending session's records of worktrees
@@ -3450,9 +3485,10 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 		// LastInteractionTime with now — exactly the value endedWhenLastSeen
 		// needs, so reading it afterwards always yields "now".
 		endedAt := sessionEndedAt(state, when)
-		// A last reading: an agent can write usage after its final Stop
-		// (Copilot's shutdown totals), and an ended session may never be read
-		// again.
+		// A last reading: an agent can write usage after its final Stop, and
+		// an ended session may never be read again. Copilot can append its
+		// last call's usage only after this hook returns; the session's next
+		// reading (a resume's turn start) counts it.
 		strategy.ObserveTokenLedger(ctx, state)
 		if transErr := strategy.TransitionAndLog(ctx, state, session.EventSessionStop, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "lifecycle"), "session stop transition failed",

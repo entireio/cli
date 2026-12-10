@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1045,18 +1046,10 @@ func SaveLocalRaw(ctx context.Context, path string, raw map[string]json.RawMessa
 // before the first settings file is written (see
 // ensureDecidedBeforeFirstSettingsFile).
 func saveRaw(ctx context.Context, filePath, label string, raw map[string]json.RawMessage) error {
-	data, err := jsonutil.MarshalIndentWithNewline(raw, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal %s settings: %w", label, err)
-	}
 	// writeConfinedAtomic creates the parent directory, which matters in a repo
 	// that has never created .entire/ — e.g. a bare `entire disable` in a fresh
 	// repo, which resolves to a raw flip before any directory exists.
-	ensureDecidedBeforeFirstSettingsFile(ctx)
-	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
-		return fmt.Errorf("writing %s settings: %w", label, err)
-	}
-	return nil
+	return saveRawOrdered(ctx, filePath, label, raw, nil)
 }
 
 // ClonePreferencesPath returns the clone-local preferences path in the git common dir.
@@ -1090,9 +1083,7 @@ func ModifyClonePreferences(ctx context.Context, fn func(*ClonePreferences) erro
 // Use this when you have settings content from a non-file source (e.g., git show).
 func LoadFromBytes(data []byte) (*EntireSettings, error) {
 	s := &EntireSettings{Enabled: true}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(s); err != nil {
+	if err := decodeSettingsStrict(data, s); err != nil {
 		return nil, fmt.Errorf("parsing settings: %w", err)
 	}
 	if s.Redaction != nil {
@@ -1101,6 +1092,19 @@ func LoadFromBytes(data []byte) (*EntireSettings, error) {
 		}
 	}
 	return s, nil
+}
+
+// decodeSettingsStrict decodes a settings file that must be exactly one JSON
+// value with no unknown keys. Anything after the first value (a second object
+// from concatenated writes, or stray characters) makes the file unreadable:
+// decoding only the first value would silently honor part of the file.
+func decodeSettingsStrict(data []byte, dst *EntireSettings) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err //nolint:wrapcheck // callers prefix the file being parsed
+	}
+	return jsonutil.RequireEOF(dec) //nolint:wrapcheck // callers prefix the file being parsed
 }
 
 // readConfined reads filePath through an os.Root, refusing outright to read it
@@ -1283,9 +1287,7 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 		return nil, fmt.Errorf("%w", err)
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(settings); err != nil {
+	if err := decodeSettingsStrict(data, settings); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
 
@@ -1547,10 +1549,8 @@ func applyClonePreferences(settings *EntireSettings, prefs *ClonePreferences) {
 // project-level review configuration.
 func mergeJSON(settings *EntireSettings, data []byte) error {
 	// Validate that there are no unknown keys using strict decoding.
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var temp EntireSettings
-	if err := dec.Decode(&temp); err != nil {
+	if err := decodeSettingsStrict(data, &temp); err != nil {
 		return fmt.Errorf("parsing JSON: %w", err)
 	}
 
@@ -2656,6 +2656,118 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	ensureDecidedBeforeFirstSettingsFile(ctx)
 	if err := writeConfinedAtomic(filePathAbs, data, 0o644); err != nil {
 		return fmt.Errorf("writing settings file: %w", err)
+	}
+	return nil
+}
+
+// SaveOptionsToFile writes settings loaded by LoadFromFile back to file
+// (EntireSettingsFile or EntireSettingsLocalFile) for option-only writers such
+// as `entire configure`. It never adds an "enabled" key the file did not
+// already have: LoadFromFile defaults a missing file to Enabled=true, and
+// persisting that would claim a repository that is on only through global
+// enable. An existing "enabled" key is written back unchanged.
+func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
+	var label string
+	switch file {
+	case EntireSettingsFile:
+		label = "project"
+	case EntireSettingsLocalFile:
+		label = "local"
+	default:
+		return fmt.Errorf("unknown settings target %q", file)
+	}
+	path, existing, exists, err := loadRaw(ctx, file, label)
+	if err != nil {
+		return err
+	}
+	data, err := jsonutil.MarshalWithNoHTMLEscape(s)
+	if err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	if _, had := existing["enabled"]; !had {
+		delete(raw, "enabled")
+	}
+	var order []string
+	if exists {
+		if prev, readErr := readConfined(path); readErr == nil {
+			order = topLevelKeyOrder(prev)
+		}
+	}
+	return saveRawOrdered(ctx, path, label, raw, order)
+}
+
+// topLevelKeyOrder returns the top-level keys of a JSON object in file order,
+// or nil when data is not one.
+func topLevelKeyOrder(data []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// saveRawOrdered is saveRaw keeping the keys in order first, in that order,
+// then any others sorted, so rewriting a file does not reorder its keys.
+func saveRawOrdered(ctx context.Context, filePath, label string, raw map[string]json.RawMessage, order []string) error {
+	keys := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, k := range order {
+		if _, ok := raw[k]; ok && !seen[k] {
+			keys = append(keys, k)
+			seen[k] = true
+		}
+	}
+	var rest []string
+	for k := range raw {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	keys = append(keys, rest...)
+
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		name, err := jsonutil.MarshalWithNoHTMLEscape(k)
+		if err != nil {
+			return fmt.Errorf("marshal %s settings: %w", label, err)
+		}
+		buf.Write(name)
+		buf.WriteByte(':')
+		buf.Write(raw[k])
+	}
+	buf.WriteByte('}')
+	data, err := jsonutil.MarshalIndentWithNewline(json.RawMessage(buf.Bytes()), "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal %s settings: %w", label, err)
+	}
+	ensureDecidedBeforeFirstSettingsFile(ctx)
+	if err := writeConfinedAtomic(filePath, data, 0o644); err != nil {
+		return fmt.Errorf("writing %s settings: %w", label, err)
 	}
 	return nil
 }

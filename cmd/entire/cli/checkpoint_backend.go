@@ -128,7 +128,7 @@ func updateCheckpointBackend(ctx context.Context, w io.Writer, opts EnableOption
 
 	applyCheckpointBackend(s, typ)
 
-	if err := saveSettingsToTarget(ctx, s, targetFile); err != nil {
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 

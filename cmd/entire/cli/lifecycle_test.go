@@ -1484,8 +1484,8 @@ func TestHandleClaudeCodePostTodo_IsANoOp(t *testing.T) {
 
 	input := `{"session_id":"sess-posttodo","transcript_path":"","tool_name":"TodoWrite",` +
 		`"tool_use_id":"toolu-todowrite-01","tool_input":{"todos":[{"content":"do work","status":"completed"}]}}`
-	require.NoError(t, handleClaudeCodePostTodoFromReader(ctx, strings.NewReader(input)))
-	require.Error(t, handleClaudeCodePostTodoFromReader(ctx, strings.NewReader("{not json")))
+	require.NoError(t, handleClaudeCodePostTodo(ctx, strings.NewReader(input)))
+	require.Error(t, handleClaudeCodePostTodo(ctx, strings.NewReader("{not json")))
 }
 
 // --- handleLifecycleCompaction tests ---
