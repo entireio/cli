@@ -301,8 +301,11 @@ with no state, a stale one, or one whose home can't be confirmed records
 nothing from there. Repository selectors the hook inherits (`GIT_DIR`,
 `GIT_COMMON_DIR`, `GIT_WORK_TREE`) can make git report the bare root as a work
 tree; when git, asked without them, says the directory is a bare repository
-(or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops them and `GIT_INDEX_FILE`, so git resolves the repository and
-work tree as for a hook fired there without them. Object-store and namespace
+(or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops
+them and `GIT_INDEX_FILE`, so git resolves the repository and work tree as for
+a hook fired there without them. Selectors git already resolves as that bare
+repository, such as `GIT_DIR` alone naming `.bare` under the explicit policy,
+are kept, and the hook records nothing. Object-store and namespace
 selectors (`GIT_NAMESPACE` and the like) are left as they are. Each agent
 with user-level hooks reads its own payload's session
 (`UserHookInstaller.HookSessionID`); other agents' hooks live in a worktree's
