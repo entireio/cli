@@ -1421,6 +1421,10 @@ type statusJSON struct {
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
+	// Redaction lists the redaction rule sets in effect with their sources,
+	// and user_redaction parts not applied. Omitted when the user settings
+	// file has no user_redaction, as the text output omits it.
+	Redaction *redactionStatusJSON `json:"redaction,omitempty"`
 	// SessionIntent is whether agents are asked for a session intent; set
 	// whenever Entire is enabled, so an explicit false shows an opt-out took.
 	SessionIntent *bool  `json:"session_intent,omitempty"`
@@ -1505,6 +1509,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		UserSettingsIgnored: s.UserLayerRejections(),
 		UserSettingsError:   userSettingsErr,
 		NotRecordedReason:   s.NotRecordedReason(),
+		Redaction:           effectiveRedaction(s, loadUserRedactionHere(ctx)),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())

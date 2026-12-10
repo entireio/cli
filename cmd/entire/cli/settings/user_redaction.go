@@ -94,8 +94,7 @@ type userRedactionBlock struct {
 // LoadUserRedaction resolves the user rule set for worktreeRoot: the `all`
 // entry, then every `repos` entry naming this repository (keys matched as the
 // `repos` block matches them). An empty worktreeRoot is "outside any
-// repository" and yields `all` alone, which is also the repository-independent
-// rule set. Never fails: problems are recorded in Rejections and Unloaded.
+// repository" and yields `all` alone. Never fails: problems are recorded in Rejections and Unloaded.
 func LoadUserRedaction(ctx context.Context, worktreeRoot string) *UserRedaction {
 	ur := &UserRedaction{}
 	us, err := usersettings.Load(ctx)
@@ -321,31 +320,43 @@ func (ur *UserRedaction) enablesScanner(field func(*UserRedactionRules) *Scanner
 	return false
 }
 
-// Summary describes each applied entry on one line, "<source>: <what it
-// adds>", for status and doctor. Patterns are counted, never printed.
-func (ur *UserRedaction) Summary() []string {
+// RedactionRuleSetSummary is one rule set in effect and what it adds, for
+// status and doctor. Patterns are counted, never printed.
+type RedactionRuleSetSummary struct {
+	Source string `json:"source"`
+	Rules  string `json:"rules"`
+}
+
+// RedactionRuleSetSourceRepo is the source of the repository's own rules.
+const RedactionRuleSetSourceRepo = "repo"
+
+// Summary describes each applied entry.
+func (ur *UserRedaction) Summary() []RedactionRuleSetSummary {
 	if ur == nil {
 		return nil
 	}
-	lines := make([]string, 0, len(ur.Entries))
+	out := make([]RedactionRuleSetSummary, 0, len(ur.Entries))
 	for _, e := range ur.Entries {
-		lines = append(lines, e.Source+": "+describeRedactionRules(e.Rules.CustomRedactions, e.Rules.PII, e.Rules.Betterleaks, e.Rules.Goredact))
+		out = append(out, RedactionRuleSetSummary{Source: e.Source, Rules: describeRedactionRules(e.Rules.CustomRedactions, e.Rules.PII, e.Rules.Betterleaks, e.Rules.Goredact)})
 	}
-	return lines
+	return out
 }
 
-// RepoRedactionSummary describes the repository's settings-file rules in the same form
-// as UserRedaction.Summary.
-func (s *EntireSettings) RepoRedactionSummary() string {
+// RepoRedactionSummary describes the repository's settings-file rules in the
+// same form as UserRedaction.Summary.
+func (s *EntireSettings) RepoRedactionSummary() RedactionRuleSetSummary {
+	sum := RedactionRuleSetSummary{Source: RedactionRuleSetSourceRepo}
 	if s == nil || s.Redaction == nil {
-		return "repo settings: " + describeRedactionRules(nil, nil, nil, nil) + " (rule packs in .entire/redactors/ not listed)"
+		sum.Rules = describeRedactionRules(nil, nil, nil, nil)
+	} else {
+		r := s.Redaction
+		sum.Rules = describeRedactionRules(r.CustomRedactions, r.PII, r.Betterleaks, r.Goredact)
+		if !s.BetterleaksEnabled() {
+			sum.Rules += ", betterleaks off"
+		}
 	}
-	r := s.Redaction
-	desc := describeRedactionRules(r.CustomRedactions, r.PII, r.Betterleaks, r.Goredact)
-	if !s.BetterleaksEnabled() {
-		desc += ", betterleaks off"
-	}
-	return "repo settings: " + desc + " (rule packs in .entire/redactors/ not listed)"
+	sum.Rules += " (rule packs in .entire/redactors/ not listed)"
+	return sum
 }
 
 func describeRedactionRules(custom map[string]string, pii *PIISettings, betterleaks, goredact *ScannerSettings) string {

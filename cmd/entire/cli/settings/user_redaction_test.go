@@ -154,6 +154,6 @@ func TestUserRedaction_Summary(t *testing.T) {
 	}}}`)
 
 	ur := LoadUserRedaction(t.Context(), "")
-	assert.Equal(t, []string{"user:all: 2 custom pattern(s), PII (email, ip) + 1 PII pattern(s), goredact on"}, ur.Summary())
-	assert.Equal(t, "repo settings: built-in rules only (rule packs in .entire/redactors/ not listed)", (&EntireSettings{}).RepoRedactionSummary())
+	assert.Equal(t, []RedactionRuleSetSummary{{Source: "user:all", Rules: "2 custom pattern(s), PII (email, ip) + 1 PII pattern(s), goredact on"}}, ur.Summary())
+	assert.Equal(t, RedactionRuleSetSummary{Source: "repo", Rules: "built-in rules only (rule packs in .entire/redactors/ not listed)"}, (&EntireSettings{}).RepoRedactionSummary())
 }

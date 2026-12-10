@@ -162,32 +162,6 @@ func TestUserRedaction_NoRepoUsesAll(t *testing.T) {
 	requireKept(t, "foldertok_123456", "foldertok_123456")
 }
 
-// The repository-independent set never carries a repository's rules, even
-// when asked for from inside one, and switching sets drops the previous one.
-func TestUserRedaction_UserOnlyRuleSetIgnoresRepo(t *testing.T) {
-	setupUserRedaction(t,
-		`{"enabled":true,"redaction":{"custom_redactions":{"REPO":"repotok_[0-9]{6}"},"pii":{"enabled":true}}}`,
-		`{"user_redaction":{"all":{"custom_redactions":{"MINE":"minetok_[0-9]{6}"}},"repos":{"/":{"custom_redactions":{"FOLDER":"foldertok_[0-9]{6}"}}}}}`)
-
-	if err := EnsureRedactionConfigured(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireRedacted(t, "repotok_123456 minetok_654321 foldertok_123456 dev@example.com",
-		"repotok_123456", "minetok_654321", "foldertok_123456", "dev@example.com")
-
-	if err := EnsureUserOnlyRedactionConfigured(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireRedacted(t, "minetok_654321", "minetok_654321")
-	requireKept(t, "repotok_123456 foldertok_123456 dev@example.com", "repotok_123456", "foldertok_123456", "dev@example.com")
-
-	// And back: the repository's set is configured again, not remembered stale.
-	if err := EnsureRedactionConfigured(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireRedacted(t, "repotok_123456", "repotok_123456")
-}
-
 // The redaction prefix cache keys on redact.ConfigFingerprint, so user rules
 // must move it; otherwise output redacted without them would be reused.
 func TestUserRedaction_ChangesConfigFingerprint(t *testing.T) {

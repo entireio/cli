@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,20 @@ func TestUserRedaction_CheckpointAndExplain(t *testing.T) {
 
 	status := env.RunCLI("status")
 	require.Contains(t, status, "user:all: 1 custom pattern(s)", "status must show the user rule set and its source")
+
+	var js struct {
+		Redaction struct {
+			RuleSets []struct {
+				Source string `json:"source"`
+				Rules  string `json:"rules"`
+			} `json:"rule_sets"`
+		} `json:"redaction"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(env.RunCLI("status", "--json")), &js))
+	require.Len(t, js.Redaction.RuleSets, 2, "status --json must list the repo and user rule sets")
+	require.Equal(t, "repo", js.Redaction.RuleSets[0].Source)
+	require.Equal(t, "user:all", js.Redaction.RuleSets[1].Source)
+	require.Equal(t, "1 custom pattern(s)", js.Redaction.RuleSets[1].Rules)
 }
 
 // The session intent is redacted with the user's rule before it is recorded.

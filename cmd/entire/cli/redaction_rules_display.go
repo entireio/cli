@@ -30,9 +30,8 @@ func writeEffectiveRedaction(w io.Writer, s *settings.EntireSettings, user *sett
 		return
 	}
 	fmt.Fprintf(w, "%sRedaction rules (each set applies in addition to the others):\n", indent)
-	fmt.Fprintf(w, "%s  %s\n", indent, s.RepoRedactionSummary())
-	for _, line := range user.Summary() {
-		fmt.Fprintf(w, "%s  %s\n", indent, line)
+	for _, set := range effectiveRedaction(s, user).RuleSets {
+		fmt.Fprintf(w, "%s  %s: %s\n", indent, set.Source, set.Rules)
 	}
 	for _, reason := range user.Rejections {
 		fmt.Fprintf(w, "%s  ignoring user redaction: %s\n", indent, reason)
@@ -40,6 +39,34 @@ func writeEffectiveRedaction(w io.Writer, s *settings.EntireSettings, user *sett
 	if user.Unloaded != nil {
 		fmt.Fprintf(w, "%s  ! commands that send redacted content off this machine (doctor bundle, session intent) refuse to run until this is fixed\n", indent)
 	}
+}
+
+// redactionStatusJSON is `entire status --json`'s view of the redaction rule
+// sets in effect, mirroring writeEffectiveRedaction.
+type redactionStatusJSON struct {
+	RuleSets []settings.RedactionRuleSetSummary `json:"rule_sets"`
+	// Rejections are user_redaction parts that were not applied, one reason
+	// each, including a scanner a user entry tried to turn off.
+	Rejections []string `json:"rejections,omitempty"`
+	// Unloaded is set when a user rule is not in effect, so commands that
+	// send redacted content off the machine refuse to run.
+	Unloaded string `json:"unloaded,omitempty"`
+}
+
+// effectiveRedaction is the rule sets in effect here, or nil when the user
+// settings file has no user_redaction (status output is then unchanged).
+func effectiveRedaction(s *settings.EntireSettings, user *settings.UserRedaction) *redactionStatusJSON {
+	if user.Empty() && len(user.Rejections) == 0 {
+		return nil
+	}
+	out := &redactionStatusJSON{
+		RuleSets:   append([]settings.RedactionRuleSetSummary{s.RepoRedactionSummary()}, user.Summary()...),
+		Rejections: user.Rejections,
+	}
+	if user.Unloaded != nil {
+		out.Unloaded = user.Unloaded.Error()
+	}
+	return out
 }
 
 // checkUserRedaction is doctor's report on the user's redaction rules.
