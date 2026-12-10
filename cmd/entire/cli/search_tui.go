@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,11 +134,21 @@ const (
 	typeFilterCheckpoints typeFilter = typeFilter(search.TypeCheckpoint)
 	typeFilterCommits     typeFilter = typeFilter(search.TypeCommit)
 	typeFilterSessions    typeFilter = typeFilter(search.TypeSession)
+	typeFilterTrails      typeFilter = typeFilter(search.TypeTrail)
 	typeFilterCode        typeFilter = "code"
 )
 
 // tabOrder is the left-to-right tab sequence cycled by the ←/→ keys.
-var tabOrder = []typeFilter{typeFilterCommits, typeFilterSessions, typeFilterCode}
+var tabOrder = []typeFilter{typeFilterCommits, typeFilterSessions, typeFilterTrails, typeFilterCode}
+
+// initialTab is the leftmost tab, or Trails when trails are all the search asks
+// for: the other semantic tabs would be empty.
+func initialTab(cfg search.Config) typeFilter {
+	if slices.Equal(cfg.Types, []string{search.TypesTrails}) {
+		return typeFilterTrails
+	}
+	return typeFilterCommits
+}
 
 // searchModel is the bubbletea model for interactive search results.
 type searchModel struct {
@@ -252,32 +263,38 @@ func (m searchModel) selectedCodeResult() *codesearch.Result {
 // computeTypeCounts calculates per-tab counts from the loaded results,
 // falling back to API-provided counts when available. Checkpoints have no tab
 // (they fold into sessions server-side), so they are not counted here.
-func (m searchModel) computeTypeCounts() (commits, sessions int) {
+func (m searchModel) computeTypeCounts() (commits, sessions, trails int) {
 	if m.counts != nil {
-		return m.counts.Commits, m.counts.Sessions
+		trails = m.loadedCount(typeFilterTrails)
+		if m.counts.Trails != nil {
+			trails = *m.counts.Trails
+		}
+		return m.counts.Commits, m.counts.Sessions, trails
 	}
+	return m.loadedCount(typeFilterCommits), m.loadedCount(typeFilterSessions), m.loadedCount(typeFilterTrails)
+}
+
+func (m searchModel) loadedCount(f typeFilter) int {
+	n := 0
 	for _, r := range m.results {
-		switch typeFilter(r.Type) {
-		case typeFilterCommits:
-			commits++
-		case typeFilterSessions:
-			sessions++
-		case typeFilterAll, typeFilterCode, typeFilterCheckpoints:
-			// not shown as a tab; skip
+		if typeFilter(r.Type) == f {
+			n++
 		}
 	}
-	return
+	return n
 }
 
 // tabTotal returns the active tab's server-side result count and whether it is
 // a lower bound. Falls back to the loaded count where no per-type total exists.
 func (m searchModel) tabTotal() (total int, lowerBound bool) {
-	cm, ss := m.computeTypeCounts()
+	cm, ss, tr := m.computeTypeCounts()
 	switch m.filterType {
 	case typeFilterCommits:
 		return cm, m.countsLowerBound["commits"]
 	case typeFilterSessions:
 		return ss, m.countsLowerBound["sessions"] || m.countsLowerBound["checkpoints"]
+	case typeFilterTrails:
+		return tr, m.countsLowerBound["trails"]
 	case typeFilterAll:
 		return max(m.total, len(m.results)), false
 	case typeFilterCode, typeFilterCheckpoints:
@@ -324,7 +341,7 @@ func newSearchModel(results []search.Result, query string, total int, cfg search
 		styles:     styles,
 		browseVP:   viewport.New(viewport.WithWidth(ss.width), viewport.WithHeight(1)), // height set on first WindowSizeMsg
 		darkBg:     termenv.HasDarkBackground(),
-		filterType: typeFilterCommits, // default to the leftmost tab (Commits), matching the web UI order
+		filterType: initialTab(cfg),
 		// Command layer overrides with its session searcher; instrumented
 		// anyway so a forgotten override never silently drops telemetry.
 		semanticSearch: instrumentSemanticSearcher("entire search", newSemanticSearcher(false)),
@@ -836,7 +853,7 @@ func (m searchModel) viewSearchMode() string {
 
 // viewTypeTabs renders the type filter tabs with counts.
 func (m searchModel) viewTypeTabs() string {
-	cmCount, ssCount := m.computeTypeCounts()
+	cmCount, ssCount, trCount := m.computeTypeCounts()
 
 	renderTab := func(label string, filter typeFilter, count int, lowerBound bool) string {
 		suffix := ""
@@ -862,6 +879,7 @@ func (m searchModel) viewTypeTabs() string {
 	tabs := []string{
 		renderTab("Commits", typeFilterCommits, cmCount, m.countsLowerBound["commits"]),
 		renderTab("Sessions", typeFilterSessions, ssCount, m.countsLowerBound["sessions"] || m.countsLowerBound["checkpoints"]),
+		renderTab("Trails", typeFilterTrails, trCount, m.countsLowerBound["trails"]),
 		renderTab("Code", typeFilterCode, len(m.codeResults), false),
 	}
 
@@ -1285,6 +1303,8 @@ func (m searchModel) renderDetailContent(r search.Result, contentWidth int, show
 		return m.renderCommitDetail(r, contentWidth, showSections)
 	case search.TypeSession:
 		return m.renderSessionDetail(r, contentWidth, showSections)
+	case search.TypeTrail:
+		return m.renderTrailDetail(r, contentWidth, showSections)
 	default:
 		return m.renderCheckpointDetail(r, contentWidth, showSections)
 	}
@@ -1489,6 +1509,54 @@ func (m searchModel) renderSessionDetail(r search.Result, contentWidth int, show
 	}
 	w.field("Created", formatDetailCreatedAt(ss.CreatedAt, m.styles))
 
+	return w.String()
+}
+
+// renderTrailDetail shows the parent Trail (absent for a Change with no parent)
+// and each of its matched Changes on this page.
+func (m searchModel) renderTrailDetail(r search.Result, contentWidth int, showSections bool) string {
+	w := m.newDetailWriter("Trail Detail", contentWidth, showSections)
+	tr := r.Trail
+	if tr == nil {
+		return w.String()
+	}
+	if p := tr.ProjectTrail; p != nil {
+		w.section("TRAIL")
+		w.field("Trail", "#"+strconv.Itoa(p.Number))
+		w.wrappedField("Title", p.Title)
+		if p.Status != "" {
+			w.field("Status", p.Status)
+		}
+		if p.Intent != "" {
+			w.wrappedField("Intent", stringutil.CollapseWhitespace(p.Intent))
+		}
+	}
+	for _, c := range tr.Changes {
+		w.section("CHANGE #" + strconv.Itoa(c.Number))
+		w.wrappedField("Title", c.Title)
+		w.field("Status", c.Status)
+		w.field("Repo", compactRepo(c.Org, c.Repo))
+		if c.Branch != "" {
+			w.field("Branch", c.Branch)
+		}
+		if c.Author.Login != "" {
+			w.field("Author", c.Author.Login)
+		}
+		w.matchField(c.SearchMeta)
+		for _, sec := range c.MatchedSections {
+			w.wrappedField("Matched", sec.Section+": "+stringutil.CollapseWhitespace(sec.Snippet))
+		}
+		if len(c.FilesTouched) > 0 {
+			files := strings.Join(c.FilesTouched, ", ")
+			if !c.FilesTouchedComplete {
+				files += ", …"
+			}
+			w.wrappedField("Files", files)
+		}
+		if c.HTMLURL != "" {
+			w.field("URL", c.HTMLURL)
+		}
+	}
 	return w.String()
 }
 

@@ -419,3 +419,62 @@ func TestSearchTotalIsLowerBound_OnlyWhenCapped(t *testing.T) {
 		})
 	}
 }
+
+func trailTUIModel(t *testing.T, cfg search.Config) searchModel {
+	t.Helper()
+	hit := trailHit("T1", 0.9, "C1")
+	hit.Trail.ProjectTrail.Number = 42
+	hit.Trail.ProjectTrail.Title = "Retry token refresh"
+	hit.Trail.Changes[0].Number = 7
+	hit.Trail.Changes[0].Title = "Back off on 429"
+	hit.Trail.Changes[0].Status = "merged"
+	hit.Trail.Changes[0].MatchedSections = []search.TrailMatchedSection{{Section: "intent", Snippet: "retry with backoff"}}
+	hit.Trail.Changes[0].FilesTouched = []string{"auth/refresh.go"}
+	results := append(testMultiTypeResults(), hit)
+	m := newSearchModel(results, "retry", len(results), cfg, statusStyles{colorEnabled: false, width: 120}, nil)
+	return initTestViewport(m)
+}
+
+func TestSearchModel_TrailsTabShowsTrailRows(t *testing.T) {
+	t.Parallel()
+	m := trailTUIModel(t, search.Config{Owner: "o", Repo: "r", Limit: 20})
+	if view := m.View().Content; !strings.Contains(view, "Trails 1") {
+		t.Errorf("tab bar has no Trails count:\n%s", view)
+	}
+	m = m.switchTab(typeFilterTrails)
+	if got := len(m.filteredResults()); got != 1 {
+		t.Fatalf("trails tab rows = %d, want 1", got)
+	}
+	m = m.refreshBrowseContent()
+	if view := m.View().Content; !strings.Contains(view, "Retry token refresh") {
+		t.Errorf("trails tab does not list the Trail:\n%s", view)
+	}
+	detail := m.renderDetailContent(*m.selectedResult(), 100, true)
+	for _, want := range []string{"#42", "CHANGE #7", "Back off on 429", "merged", "intent: retry with backoff", "auth/refresh.go"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("trail detail missing %q:\n%s", want, detail)
+		}
+	}
+}
+
+func TestSearchModel_TrailsOnlySearchOpensOnTrailsTab(t *testing.T) {
+	t.Parallel()
+	m := trailTUIModel(t, search.Config{Owner: "o", Repo: "r", Limit: 20, Types: []string{search.TypesTrails}})
+	if m.filterType != typeFilterTrails {
+		t.Fatalf("filterType = %q, want %q", m.filterType, typeFilterTrails)
+	}
+	if got := len(m.filteredResults()); got != 1 {
+		t.Errorf("visible rows = %d, want the 1 trail", got)
+	}
+}
+
+func TestSearchModel_TrailsTabUsesAPICount(t *testing.T) {
+	t.Parallel()
+	m := trailTUIModel(t, search.Config{Owner: "o", Repo: "r", Limit: 20})
+	m.counts = &search.TypeCounts{Commits: 1, Sessions: 1, Trails: iptr(9)}
+	m.countsLowerBound = map[string]bool{"trails": true}
+	m = m.switchTab(typeFilterTrails)
+	if total, lower := m.tabTotal(); total != 9 || !lower {
+		t.Errorf("trails tab total = %d (lower bound %v), want 9+", total, lower)
+	}
+}
