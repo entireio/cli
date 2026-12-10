@@ -28,6 +28,11 @@ func resolveSessionIntent(settings *EntireSettings, projectOff bool, overlay use
 		off, by = *p.DisableSessionIntent, "preferences in "+userSettingsDisplay()
 	}
 	for _, m := range matches {
+		// A folder rule covering only another worktree of this clone applies
+		// here only to turn things off.
+		if m.sibling && m.prefs.DisableSessionIntent != nil && !*m.prefs.DisableSessionIntent {
+			continue
+		}
 		if m.prefs.DisableSessionIntent != nil {
 			off, by = *m.prefs.DisableSessionIntent, fmt.Sprintf("%s[%q] in %s", userReposBlock, m.key, userSettingsDisplay())
 		}
@@ -51,7 +56,9 @@ func resolveSessionIntent(settings *EntireSettings, projectOff bool, overlay use
 }
 
 // localSessionIntentOptOut returns the local file's disable_session_intent,
-// with set false when the file does not set it or sets it to null.
+// with set false when the file does not set it or sets it to null. The
+// settings decoder accepts the key in any case, so every spelling counts, and
+// any of them holding true turns intent off.
 func localSessionIntentOptOut(localData []byte) (disabled, set bool, err error) {
 	if localData == nil {
 		return false, false, nil
@@ -60,18 +67,19 @@ func localSessionIntentOptOut(localData []byte) (disabled, set bool, err error) 
 	if err := json.Unmarshal(localData, &raw); err != nil {
 		return false, false, fmt.Errorf("merging local settings: %w", err)
 	}
-	value, ok := raw[UserPreferenceDisableSessionIntent]
-	if !ok {
-		return false, false, nil
+	for key, value := range raw {
+		if !strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
+			continue
+		}
+		var v *bool
+		if err := unmarshalField(UserPreferenceDisableSessionIntent, value, &v); err != nil {
+			return false, false, err
+		}
+		if v != nil {
+			disabled, set = disabled || *v, true
+		}
 	}
-	var v *bool
-	if err := unmarshalField(UserPreferenceDisableSessionIntent, value, &v); err != nil {
-		return false, false, err
-	}
-	if v == nil {
-		return false, false, nil
-	}
-	return *v, true, nil
+	return disabled, set, nil
 }
 
 // mayDisableSessionIntent reports whether a user-tier block that failed to

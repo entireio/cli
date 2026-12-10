@@ -145,6 +145,8 @@ func TestLoad_SessionIntentUserTier(t *testing.T) {
 		{name: "rejected repo entry with the opt-out", user: `{"repos":{` + widgets + `:{"disable_session_intent":true,"no_such_key":1}}}`, offBy: "Entire rejects"},
 		{name: "rejected other repo's entry", user: `{"repos":{"gh/other/thing":{"disable_session_intent":true,"no_such_key":1}}}`, want: true},
 		{name: "repos block not an object", user: `{"repos":[]}`, offBy: "Entire rejects"},
+		{name: "local opt-out in other case", local: `{"DISABLE_SESSION_INTENT":true}`, offBy: EntireSettingsLocalFile},
+		{name: "local opt-out in other case beats repo entry on", local: `{"Disable_Session_Intent":true}`, user: `{"repos":{` + widgets + `:{"disable_session_intent":false}}}`, offBy: EntireSettingsLocalFile},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -315,5 +317,27 @@ func TestSave_MergedLoadKeepsEachFilesOwnValue(t *testing.T) {
 				t.Errorf("project disable_session_intent = %q, want %q: %s", got, tt.wantProject, data)
 			}
 		})
+	}
+}
+
+// A folder rule that covers only another worktree of this clone may turn
+// recording off here, but its disable_session_intent: false must not turn
+// intent on here over the person's opt-out.
+func TestLoad_SiblingFolderRuleDoesNotTurnIntentOn(t *testing.T) {
+	base, root := newFolderRepo(t)
+	testutil.WriteFile(t, root, "f.txt", "x")
+	testutil.GitAdd(t, root, "f.txt")
+	testutil.GitCommit(t, root, "init")
+	sibling := filepath.Join(base, "elsewhere", "sib")
+	testutil.RunGit(t, root, "worktree", "add", "-b", "side", sibling)
+	usersettings.ClearCommonDirCache()
+	writeUserSettings(t, `{"preferences":{"disable_session_intent":true},"repos":{`+
+		jsonString(filepath.Join(base, "elsewhere")+"/")+`:{"enabled":false,"disable_session_intent":false},`+
+		jsonString(root+"/")+`:{"enabled":true}}}`)
+
+	s := loadAt(t, root)
+
+	if s.IsSessionIntentEnabled() {
+		t.Error("a folder rule for a sibling worktree turned intent on here")
 	}
 }
