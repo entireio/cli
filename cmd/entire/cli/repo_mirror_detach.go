@@ -388,19 +388,13 @@ func writeDetachPlan(w io.Writer, ref mirrorRepoRef, target string, plan *coreap
 	return nil
 }
 
-// refPath spells a wire address ("et/acme/web", maybe with a leading /) the
-// way repo references print.
-func refPath(s string) string {
-	return strings.TrimPrefix(s, "/")
-}
-
 // renderDetachResult prints a real detach's answer. Every status but complete
 // leaves the repository frozen, so each says so. state is the last state read,
 // nil when none was made: only it says whether a stall resumes on its own.
 func renderDetachResult(w io.Writer, ref mirrorRepoRef, res *coreapi.DetachRepoResult, state *coreapi.RepoDetachState) {
 	native := ref.qualified()
 	if name := res.NativeName.Or(""); name != "" {
-		native = refPath(name)
+		native = trimRefPrefix(name)
 	}
 	switch status := res.Status.Or(""); status {
 	case detachStatusComplete:
@@ -421,7 +415,7 @@ func renderDetachResult(w io.Writer, ref mirrorRepoRef, res *coreapi.DetachRepoR
 	if len(res.ReleasedAddresses) > 0 {
 		released := make([]string, len(res.ReleasedAddresses))
 		for i, a := range res.ReleasedAddresses {
-			released[i] = refPath(a)
+			released[i] = trimRefPrefix(a)
 		}
 		fmt.Fprintf(w, "Released: %s\n", strings.Join(released, ", "))
 	}

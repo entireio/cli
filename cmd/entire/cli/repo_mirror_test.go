@@ -481,7 +481,7 @@ func TestReportMirrorResults(t *testing.T) {
 		require.Contains(t, out.String(), mirrorStatusSyncing)
 		require.NotContains(t, out.String(), mirrorStatusTimedOut)
 		require.Contains(t, out.String(), "The initial clone is still running in the background")
-		require.Equal(t, 1, strings.Count(out.String(), "entire repo view /gh/octocat/hello-world\n"), "one check command per repo, not per cluster")
+		require.Equal(t, 1, strings.Count(out.String(), "entire repo view gh/octocat/hello-world\n"), "one check command per repo, not per cluster")
 		require.NotContains(t, out.String(), "git clone")
 		require.NotContains(t, out.String(), "entire repo remote add")
 		require.Empty(t, errW.String())
@@ -496,8 +496,8 @@ func TestReportMirrorResults(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Contains(t, out.String(), "These initial clones are still running in the background")
-		require.Contains(t, out.String(), "entire repo view /gh/octocat/hello-world\n")
-		require.Contains(t, out.String(), "entire repo view /gh/octocat/spoon-knife\n")
+		require.Contains(t, out.String(), "entire repo view gh/octocat/hello-world\n")
+		require.Contains(t, out.String(), "entire repo view gh/octocat/spoon-knife\n")
 	})
 
 	// Still syncing is not a failure, but it must not mask one either: a
@@ -513,9 +513,9 @@ func TestReportMirrorResults(t *testing.T) {
 		var silent *SilentError
 		require.ErrorAs(t, err, &silent)
 		require.ErrorContains(t, err, "1 mirror(s) failed")
-		require.Contains(t, out.String(), "entire repo view /gh/octocat/hello-world\n")
+		require.Contains(t, out.String(), "entire repo view gh/octocat/hello-world\n")
 		require.NotContains(t, out.String(), "entire repo view /gh/octocat/spoon-knife")
-		require.Contains(t, errW.String(), "/gh/octocat/spoon-knife @ eu-west-1: the initial clone failed")
+		require.Contains(t, errW.String(), "gh/octocat/spoon-knife @ eu-west-1: the initial clone failed")
 		require.NotContains(t, errW.String(), "hello-world")
 	})
 
@@ -532,7 +532,7 @@ func TestReportMirrorResults(t *testing.T) {
 		require.ErrorAs(t, err, &silent)
 		require.ErrorContains(t, err, "1 mirror(s) failed")
 		require.Contains(t, out.String(), "git clone "+mirrorURL, "the successful one is still usable")
-		require.Contains(t, errW.String(), "/et/acme/web @ aws-ap-south-1: the seed failed")
+		require.Contains(t, errW.String(), "et/acme/web @ aws-ap-south-1: the seed failed")
 	})
 
 	t.Run("no results prints nothing", func(t *testing.T) {
@@ -2123,7 +2123,7 @@ func TestRemoveOneMirror(t *testing.T) {
 		got := removeOneMirror(t.Context(), target, c, nil, time.Minute, nil)
 		require.NoError(t, got.err)
 		require.Equal(t, mirrorStatusRemoved, got.status)
-		require.Equal(t, "/gh/octocat/hello-world", got.ref())
+		require.Equal(t, "gh/octocat/hello-world", got.ref())
 	})
 
 	// A failure folds into the result rather than returning: one placement must
@@ -2513,7 +2513,7 @@ func TestRepoMirrorRemove_ClusterFlag(t *testing.T) {
 		stdout, err := run("/gh/o/r", "--cluster", "eu.example")
 		require.NoError(t, err)
 		require.Equal(t, []string{"eu.example"}, deleted)
-		require.Contains(t, stdout, "/gh/o/r")
+		require.Contains(t, stdout, "gh/o/r")
 		require.Contains(t, stdout, mirrorStatusRemoved)
 	})
 

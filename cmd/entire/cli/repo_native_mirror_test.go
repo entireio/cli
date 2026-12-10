@@ -402,7 +402,7 @@ func TestCreateOneNativeMirror_RefusalReachesTheResult(t *testing.T) {
 
 	require.Equal(t, mirrorStatusError, res.status)
 	require.ErrorContains(t, res.err, "still being torn down")
-	require.ErrorContains(t, res.err, "/et/acme/web")
+	require.ErrorContains(t, res.err, "et/acme/web")
 }
 
 // testMirrorClusterSlug is the cluster every wait-loop fixture places on; the

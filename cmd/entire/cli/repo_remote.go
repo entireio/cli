@@ -472,7 +472,7 @@ func runRepoRemoteAdd(cmd *cobra.Command, args []string, cluster string, overrid
 	if err != nil {
 		return err
 	}
-	qualified := "/" + repoRef.forge + "/" + repoRef.owner + "/" + repoRef.repo
+	qualified := repoRef.qualified()
 
 	mirrorURL, err := resolveRemoteMirrorURL(cmd, repoRef, qualified, clusterHost)
 	var detached *detachedAddressError

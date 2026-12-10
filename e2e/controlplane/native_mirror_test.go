@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -205,7 +206,7 @@ func TestControlPlane_NativeMirrorLifecycle(t *testing.T) {
 	// unnoticed, this suite not running on PRs.
 	phase("add is idempotent and says so", func(t *testing.T) {
 		stdout, _ := mustRunEntire(t, dir, "repo", "mirror", "add", ref, "--cluster", target.Host, "--no-wait")
-		require.Contains(t, stdout, shown)
+		requirePrintsRef(t, stdout, shown)
 		require.Contains(t, stdout, "exists", "a second add must report the placement it found, not a fresh create")
 		require.NotContains(t, stdout, "registered", "registered is for a placement this run created")
 	})
@@ -225,7 +226,7 @@ func TestControlPlane_NativeMirrorLifecycle(t *testing.T) {
 	phase("remove tears the replica down", func(t *testing.T) {
 		stdout, stderr, err := runEntireWithTimeout(t, dir, nativeMirrorStepTimeout, "repo", "mirror", "remove", ref, "--cluster", target.Host)
 		require.NoError(t, err, stderr)
-		require.Contains(t, stdout, shown)
+		requirePrintsRef(t, stdout, shown)
 		require.Contains(t, stdout, "removed")
 
 		after, _ := mustRunEntire(t, dir, "repo", "view", ref, "--json")
@@ -261,7 +262,7 @@ func waitForRepoListed(t *testing.T, dir, ref string, args ...string) {
 	deadline := time.Now().Add(repoListedTimeout)
 	for {
 		stdout, _ := mustRunEntire(t, dir, listArgs...)
-		if strings.Contains(stdout, strings.TrimPrefix(ref, "/")) {
+		if printsRef(stdout, strings.TrimPrefix(ref, "/")) {
 			return
 		}
 		require.True(t, time.Now().Before(deadline), "entire %s never listed %s within %s; last output:\n%s",
@@ -374,4 +375,17 @@ func remoteAddPhases(t *testing.T, phase func(string, func(*testing.T)), clone, 
 		require.Contains(t, stdout, primaryURL,
 			"the replaced URL is echoed, since --override copies it nowhere")
 	})
+}
+
+// printsRef reports whether out names ref as a reference of its own, not
+// inside a longer one: "et/a/b" must not match "/et/a/b" or the
+// "entire://host/et/a/b" clone URL, so an output that still printed the old
+// slashed form fails.
+func printsRef(out, ref string) bool {
+	return regexp.MustCompile(`(^|[\s"'(])` + regexp.QuoteMeta(ref) + `($|[\s"',)])`).MatchString(out)
+}
+
+func requirePrintsRef(t *testing.T, out, ref string) {
+	t.Helper()
+	require.True(t, printsRef(out, ref), "output does not name %s on its own:\n%s", ref, out)
 }

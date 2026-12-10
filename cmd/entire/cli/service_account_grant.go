@@ -48,7 +48,7 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		// A path names its own project. A forgeless <project>/<repo> gets the
 		// /et/ suggestion.
 		tr := newTypedRef(repo)
-		labelRef = redactRefForError(tr.canon)
+		labelRef = trimRefPrefix(redactRefForError(tr.canon))
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
 	} else {
