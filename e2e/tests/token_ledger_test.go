@@ -63,8 +63,9 @@ func TestTokenLedger_EveryCallCountedOnce(t *testing.T) {
 			}
 			// Copilot can append its last call's usage after the session's
 			// final hook returns. Take the session's next reading (a resume's
-			// turn start) so that call counts as pending, not missing.
-			if !strategy.ObserveTokenLedger(ctx, state) {
+			// turn start) so that call counts as pending, not missing. Other
+			// agents must have counted everything at their hooks.
+			if ag.Name() == agent.AgentNameCopilotCLI && !strategy.ObserveTokenLedger(ctx, state) {
 				t.Fatalf("%s: the next reading dropped the ledger", state.SessionID)
 			}
 			ledger := state.TokenLedger
