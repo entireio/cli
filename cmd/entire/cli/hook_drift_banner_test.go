@@ -34,21 +34,28 @@ func installCurrentClaudeHooks(t *testing.T, dir string) string {
 	return filepath.Join(dir, claudeDirName, claudecode.ClaudeSettingsFileName)
 }
 
-func TestMissingHooksBannerSuffix_MissingSkillHook(t *testing.T) {
-	dir := setupGitRepoForPhaseTest(t)
-	t.Chdir(dir)
-	settingsPath := installCurrentClaudeHooks(t, dir)
-
+// removeClaudePostToolUseMatcher drops every PostToolUse entry under matcher
+// from the Claude Code settings file, as a config from an older CLI lacks it.
+func removeClaudePostToolUseMatcher(t *testing.T, settingsPath, matcher string) {
+	t.Helper()
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	var settings map[string]map[string][]map[string]any
 	require.NoError(t, json.Unmarshal(data, &settings))
+	before := len(settings["hooks"]["PostToolUse"])
 	settings["hooks"]["PostToolUse"] = slices.DeleteFunc(settings["hooks"]["PostToolUse"], func(m map[string]any) bool {
-		return m["matcher"] == "Skill"
+		return m["matcher"] == matcher
 	})
+	require.Less(t, len(settings["hooks"]["PostToolUse"]), before, "fixture should have had a %s entry", matcher)
 	data, err = json.Marshal(settings)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+}
+
+func TestMissingHooksBannerSuffix_MissingSkillHook(t *testing.T) {
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "Skill")
 
 	require.Equal(t, missingHooksWarning, missingHooksBannerSuffix(context.Background(), mustGetAgent(t, agent.AgentNameClaudeCode)))
 }
