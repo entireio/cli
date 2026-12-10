@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -19,20 +22,52 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
 // flagGlobal is `entire enable --global` / `entire disable --global`.
 const flagGlobal = "global"
 
+// `entire enable --global --org <host/org>` (repeatable) records only
+// repositories in those orgs; `--all` records every repository again.
+const (
+	flagRecordOrg = "org"
+	flagRecordAll = "all"
+)
+
 // runEnableGlobal turns Entire on in every repository: it sets
 // `global_enable: true` in the user settings file and installs every in-use
 // agent's user-level hooks now rather than on the next command. It does not
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
-func runEnableGlobal(cmd *cobra.Command, yes bool) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes"); err != nil {
+func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) error {
+	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll, flagCheckpointBackend); err != nil {
 		return err
+	}
+	// Resolved before the disclosure so a bad value agrees to nothing.
+	backendType := ""
+	if cmd.Flags().Changed(flagCheckpointBackend) {
+		typ, err := resolveCheckpointBackendType(checkpointBackend)
+		if err != nil {
+			cmd.SilenceUsage = true
+			return err
+		}
+		backendType = typ
+	}
+	orgs, _ := cmd.Flags().GetStringSlice(flagRecordOrg) //nolint:errcheck // defined on this command
+	setOrgs := cmd.Flags().Changed(flagRecordOrg)
+	if setOrgs && cmd.Flags().Changed(flagRecordAll) {
+		cmd.SilenceUsage = true
+		return errors.New("--org and --all cannot be combined")
+	}
+	// Before global_enable is written: a bad org (`--org ""` included) must
+	// not leave it on with a rule other than the one asked for.
+	if setOrgs {
+		if _, err := settings.ParseRecordOrgs(orgs); err != nil {
+			cmd.SilenceUsage = true
+			return fmt.Errorf("--org: %w", err)
+		}
 	}
 	// Before the already-on short-circuit: an agent re-running it is answering
 	// for the user just the same. Without a terminal --yes still works, for a
@@ -48,36 +83,243 @@ func runEnableGlobal(cmd *cobra.Command, yes bool) error {
 	if err := userSettingsWritable(cmd); err != nil {
 		return err
 	}
+	// Before the disclosure too: a binary global enable cannot pin means
+	// nothing is being agreed to.
+	binary, err := selectGlobalHookBinary(ctx)
+	if err != nil {
+		cmd.SilenceUsage = true
+		return err
+	}
 	// Turning it on again adds nothing to agree to.
 	alreadyOn := settings.UserTierEnablesEverywhere(ctx)
+	var ruleErr error
 	if !alreadyOn {
 		confirmed, err := confirmGlobalEnable(cmd, yes, globalEnableDisclosure)
 		if err != nil || !confirmed {
 			return err
 		}
+		// On a first run the recording choice comes before global_enable is
+		// written: with no rule saved yet, a cancelled choice would otherwise
+		// record every repository.
+		skipped, err := chooseRecordingRule(cmd, orgs, yes)
+		if err != nil {
+			return err
+		}
+		if skipped {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Global enable was not turned on.")
+			return NewSilentError(errors.New("recording choice cancelled"))
+		}
 	}
-	path, err := usersettings.SetGlobalEnable(ctx, true)
+	// The flag before the pin: a concurrent `entire disable --global` clears
+	// the pin only while the flag is off, so a pin recorded after this write
+	// survives it. A command in between may install hooks for the old pin;
+	// the install below replaces them.
+	// With --checkpoint-backend, the flag and the backend are one write, so a
+	// backend that cannot be recorded leaves global enable off too.
+	var path string
+	if backendType != "" {
+		path, err = settings.EnableGlobalWithCheckpointBackend(ctx, backendType)
+	} else {
+		path, err = usersettings.SetGlobalEnable(ctx, true)
+	}
 	if err != nil {
-		return err //nolint:wrapcheck // usersettings names the file and the reason
+		return err //nolint:wrapcheck // the settings packages name the file and the reason
+	}
+	if err := agent.SetUserHookBinary(ctx, binary); err != nil {
+		return fmt.Errorf("record the entire binary user-level hooks run: %w", err)
 	}
 	if alreadyOn {
-		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", path)
+		fmt.Fprintf(w, "Entire is already enabled in every repository you work in (global_enable in %s).\n", displayHomePath(path))
 	} else {
-		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", path)
+		fmt.Fprintf(w, "Entire is now enabled in every repository you work in (global_enable in %s).\n", displayHomePath(path))
 	}
+	reportGlobalCheckpointBackend(ctx, w, backendType, path)
 
+	// On a re-run, the hooks go in even when the rule could not be saved:
+	// global_enable is already on, and a skipped choice keeps the rule.
+	if alreadyOn {
+		_, ruleErr = chooseRecordingRule(cmd, orgs, yes)
+	}
 	// A warning, not a failure: global_enable is already written, and the
 	// hooks below must still be installed.
 	if err := recordGlobalTelemetryChoice(cmd, yes); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: telemetry choice not saved: %v\n", err)
 	}
 
-	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
+	fmt.Fprintf(w, "Agents' user-level hooks run %s; run `entire enable --global` from another entire to switch.\n", binary)
+
+	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
 	})
-	warnIfPathEntireRejectsScope(ctx, cmd.ErrOrStderr())
 	writeGlobalEnableCoverage(ctx, w)
-	return nil
+	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
+	return ruleErr
+}
+
+// chooseRecordingRule sets which repositories global enable records: --org
+// sets the org rule and --all clears it; otherwise, with a terminal and no
+// --yes, it asks. --yes and a run with no terminal keep the saved rule: with
+// none saved that records every repository, and a rule kept from before
+// `entire disable --global` is not dropped silently. skipped reports a
+// cancelled prompt, which saves nothing.
+func chooseRecordingRule(cmd *cobra.Command, orgs []string, yes bool) (skipped bool, err error) {
+	ctx := cmd.Context()
+	switch {
+	case cmd.Flags().Changed(flagRecordOrg):
+		return false, settings.SetRecordOrgs(ctx, orgs) //nolint:wrapcheck // settings names the file and the reason
+	case cmd.Flags().Changed(flagRecordAll):
+		return false, settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
+	case yes || !interactive.CanPromptInteractively():
+		return false, nil
+	}
+	rule := settings.LoadRecordingRule(ctx)
+	current := rule.Orgs
+	onlyOrgs := len(current) > 0 || rule.OrgsInvalid
+	orgText := settings.DisplayKeys(current)
+	if !onlyOrgs {
+		orgText = currentRepoOrg(ctx)
+	}
+	form := NewAccessibleForm(
+		huh.NewGroup(huh.NewSelect[bool]().
+			Title("Which repositories should Entire record?").
+			Options(huh.NewOption("All repositories", false), huh.NewOption("Only repositories in my organization(s)", true)).
+			Value(&onlyOrgs)),
+		huh.NewGroup(huh.NewInput().
+			Title("Organizations (host/org, comma-separated)").
+			Placeholder("github.com/entireio").
+			Value(&orgText).
+			Validate(validateOrgList)).
+			WithHideFunc(func() bool { return !onlyOrgs }),
+	)
+	// Rendered where the user can see it, like every other prompt: with
+	// stdout redirected the form would otherwise draw nowhere and wait.
+	if _, err := runPromptFormThen(ctx, cmd.ErrOrStderr(), form, nil, func(render io.Writer, formErr error) error {
+		if formErr == nil {
+			return nil
+		}
+		skipped = true
+		return handleFormCancellation(render, "Recording choice", formErr)
+	}); err != nil || skipped {
+		return skipped, err
+	}
+	if !onlyOrgs {
+		return false, settings.SetRecordOrgs(ctx, nil) //nolint:wrapcheck // settings names the file and the reason
+	}
+	return false, settings.SetRecordOrgs(ctx, splitOrgList(orgText)) //nolint:wrapcheck // settings names the file and the reason
+}
+
+func splitOrgList(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+func validateOrgList(text string) error {
+	_, err := settings.ParseRecordOrgs(splitOrgList(text))
+	return err //nolint:wrapcheck // shown as typed in the prompt
+}
+
+// currentRepoOrg is the org of the repository the command runs in
+// as typed ("github.com/entireio" for gh/entireio/cli), or "" outside one or without an origin.
+func currentRepoOrg(ctx context.Context) string {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return ""
+	}
+	keys, _, err := usersettings.OriginKeys(ctx, root)
+	if err != nil || len(keys) == 0 {
+		return ""
+	}
+	if i := strings.LastIndex(keys[0], "/"); i > 0 {
+		return settings.DisplayKey(keys[0][:i])
+	}
+	return ""
+}
+
+// writeRecordingRule prints which repositories global enable records and
+// what the developer turned off, from the user settings file alone: each
+// entry when listAll (`entire status --global`), else one count line.
+func writeRecordingRule(w io.Writer, rule settings.RecordingRule, listAll bool) {
+	switch {
+	case !rule.GlobalEnable:
+		// Nothing is recorded by global enable; a saved org rule waits for it.
+	case rule.OrgsInvalid:
+		fmt.Fprintf(w, "Recording: only repositories turned on with `entire enable` — the %s setting in your user settings is invalid; fix it, or run `entire enable --global --org <host/org>` or `--all`.\n", settings.RecordOrgsKey)
+	case len(rule.Orgs) == 0:
+		fmt.Fprintln(w, "Recording: all repositories.")
+	default:
+		fmt.Fprintf(w, "Recording: only repositories in %s.\n", tuiutil.SanitizeDisplayText(settings.DisplayKeys(rule.Orgs)))
+	}
+	if len(rule.TurnedOff) == 0 {
+		return
+	}
+	if !listAll {
+		fmt.Fprintf(w, "Turned off: %s — see `entire status --global`.\n", turnedOffCount(rule.TurnedOff))
+		return
+	}
+	fmt.Fprintln(w, "Turned off:")
+	for _, key := range rule.TurnedOff {
+		fmt.Fprintf(w, "  %s\n", tuiutil.SanitizeDisplayText(settings.DisplayKey(key)))
+	}
+	fmt.Fprintln(w, "Turn one back on with `entire enable` inside it.")
+}
+
+// turnedOffCount is "2 repositories, 1 folder": the repository entries and
+// folder rules among keys, each part omitted when zero.
+func turnedOffCount(keys []string) string {
+	folders := 0
+	for _, key := range keys {
+		if usersettings.IsFolderKey(key) {
+			folders++
+		}
+	}
+	var parts []string
+	if repos := len(keys) - folders; repos > 0 {
+		parts = append(parts, plural(repos, "repository", "repositories"))
+	}
+	if folders > 0 {
+		parts = append(parts, plural(folders, "folder", "folders"))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// displayHomePath shows a path under the home directory as ~/rest.
+func displayHomePath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if rel, err := filepath.Rel(home, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		if rel == "." {
+			return "~"
+		}
+		return "~" + string(filepath.Separator) + rel
+	}
+	return path
+}
+
+// reportGlobalCheckpointBackend says which backend repositories without a
+// setting of their own get: --checkpoint-backend's, recorded with the flag in
+// path, when given. Without the flag nothing is written: an existing
+// preference stays as the user wrote it, and with none each repository
+// decides for itself (the legacy branch where it already has one, refs
+// otherwise), which a machine-wide refs default would override for every
+// repository whose team is still on the legacy branch.
+func reportGlobalCheckpointBackend(ctx context.Context, w io.Writer, backendType, path string) {
+	if backendType != "" {
+		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (preferences.checkpoints in %s).\n", backendType, path)
+		return
+	}
+	if existing := settings.UserCheckpointBackend(ctx); existing != "" {
+		fmt.Fprintf(w, "Checkpoint backend for repositories with no .entire settings file: %s (your existing preference).\n", existing)
+		return
+	}
+	fmt.Fprintln(w, "Repositories with no .entire settings file keep the legacy entire/checkpoints/v1 branch if they already have it, and use refs otherwise.")
 }
 
 // recordGlobalTelemetryChoice asks the telemetry question `entire enable`
@@ -126,12 +368,27 @@ type userHookInstallResult struct {
 	err error
 }
 
-// installUserHooks installs every agent's user-level hooks while global
-// enable stays on, handing each result to onResult.
-func installUserHooks(ctx context.Context, onResult func(installer agent.UserHookInstaller, result userHookInstallResult)) {
+// installUserHooks installs every agent's user-level hooks while wanted
+// holds, handing each result to onResult.
+func installUserHooks(ctx context.Context, wanted func(context.Context) bool, onResult func(installer agent.UserHookInstaller, result userHookInstallResult)) {
 	for _, installer := range userHookInstallers() {
-		install, err := installer.EnsureUserHooks(ctx, settings.UserTierEnablesEverywhere)
+		install, err := installer.EnsureUserHooks(ctx, wanted)
 		onResult(installer, userHookInstallResult{UserHookInstall: install, err: err})
+	}
+}
+
+// userHooksStillWanted is the condition each user-level install re-checks
+// under its lock: global enable is still on and the hooks still pin binary
+// ("" for none), so neither `entire disable --global` nor an `entire enable
+// --global` from another binary is undone by a command that read the old
+// state just before.
+func userHooksStillWanted(binary string) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if !settings.UserTierEnablesEverywhere(ctx) {
+			return false
+		}
+		current, err := agent.UserHookBinary()
+		return err == nil && current == binary
 	}
 }
 
@@ -180,10 +437,14 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 // runEnableGlobalOr is the enable command's RunE: with --global it runs
 // runEnableGlobal instead of run, so none of run's defers fire. They report
 // the current repository as enabled, and --global does not enable it.
-func runEnableGlobalOr(global, yes *bool, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+func runEnableGlobalOr(global, yes *bool, checkpointBackend *string, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		if *global {
-			return runEnableGlobal(cmd, *yes)
+			return runEnableGlobal(cmd, *yes, *checkpointBackend)
+		}
+		if cmd.Flags().Changed(flagRecordOrg) || cmd.Flags().Changed(flagRecordAll) {
+			cmd.SilenceUsage = true
+			return errors.New("--org and --all apply only with --global")
 		}
 		return run(cmd, args)
 	}
@@ -224,6 +485,13 @@ func runDisableGlobal(cmd *cobra.Command) error {
 		case removed:
 			fmt.Fprintf(w, "Removed Entire's hooks from %s's user-level config: %s\n", installer.Type(), hooksPath)
 		}
+	}
+	if err := strategy.ClearCrossRepoPointers(); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Could not remove the cross-repository session pointers: %v\n", err)
+	}
+	stillOff := func(ctx context.Context) bool { return !settings.UserTierEnablesEverywhere(ctx) }
+	if err := agent.ClearUserHookBinary(ctx, stillOff); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not forget the entire binary user-level hooks ran: %v\n", err)
 	}
 	if !wasOn {
 		return nil
@@ -277,40 +545,57 @@ func confirmGlobalEnable(cmd *cobra.Command, yes bool, disclosure string) (bool,
 // the developer enabled this repository themselves when it was on only through
 // global enable (see enableInUserSettings). Best effort: enable already
 // succeeded, so a failure here is a warning.
-func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer) {
-	if _, err := enableInUserSettings(ctx, w, false); err != nil {
+func claimRepoFromGlobalEnable(ctx context.Context, w, errW io.Writer, scoped bool) {
+	if _, err := enableInUserSettings(ctx, w, false, !scoped); err != nil {
 		fmt.Fprintf(errW, "Warning: Entire stays enabled here only through global enable: %v\n", err)
 	}
 }
 
-// enableInUserSettings is `entire enable` in a repository while global enable
-// is on: when the repository is on only through global enable, or (with
+// enableInUserSettings is `entire enable` in a repository the user settings
+// file decides (global enable, a folder rule, or its own entry): when the
+// repository is on only through global enable or a folder rule, or (with
 // includeDisabled) off, it writes `enabled: true` to the repository's `repos`
 // entry in the user settings file. That claims every clone and worktree, lets
 // the committed settings global enable set aside apply, and never edits the
 // team's committed file. It reports whether it handled the enable. An agent
 // cannot enable a repository for the developer; for a repository that is off,
 // it is told so and nothing changes.
-func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled bool) (bool, error) {
-	if !settings.UserTierEnablesEverywhere(ctx) {
-		return false, nil
-	}
+//
+// repairExact (an enable that named no settings file) lets it flip this
+// repository's own `enabled: false` entry that a local file outranked.
+func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, repairExact bool) (bool, error) {
 	s, err := LoadEntireSettings(ctx)
 	if err != nil {
 		return false, nil //nolint:nilerr // the regular enable path reports a settings error
+	}
+	// Without global enable, only a folder rule or this repository's own
+	// entry can keep it off over the settings files the regular path writes.
+	rule := s.RepoRule()
+	// After the regular path rewrote a local file that outranks this
+	// repository's own `enabled: false` entry, the entry still turns every
+	// other clone off: flip it as well, as `entire disable` wrote it.
+	staleExactOff := repairExact && !includeDisabled && rule.Source == settings.RuleLocal && rule.ExactEntryOff()
+	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact && !staleExactOff {
+		return false, nil
 	}
 	onlyByGlobal := s.UnclaimedByDeveloper()
 	// A local file that turned this worktree off outranks a repos entry; the
 	// regular path rewrites it.
 	off := includeDisabled && !s.Enabled && !scopeExplicitlyDisabled(ctx, false)
-	if !onlyByGlobal && !off {
+	if !onlyByGlobal && !off && !staleExactOff {
 		return false, nil
 	}
 	if caller := review.DetectAgentSession(); caller != "" {
+		if staleExactOff && !onlyByGlobal && !off {
+			return false, nil // the agent cannot turn other clones on; this worktree's enable stands
+		}
 		if onlyByGlobal && includeDisabled {
 			return false, nil // the regular path runs, and the claim after it says so
 		}
 		state := "enabled here only through global enable"
+		if rule.Source == settings.RuleFolder {
+			state = "enabled here only through a folder rule"
+		}
 		if off {
 			state = "disabled here"
 		}
@@ -356,7 +641,7 @@ func describeRepoKey(key string) string {
 	if settings.IsPathKey(key) {
 		return "every worktree of " + tuiutil.SanitizeDisplayText(key)
 	}
-	return "every clone of " + tuiutil.SanitizeDisplayText(key)
+	return "every clone of " + tuiutil.SanitizeDisplayText(settings.DisplayKey(key))
 }
 
 // rejectFlagsWithGlobal refuses any other flag of this command beside
@@ -386,12 +671,26 @@ func rejectFlagsWithGlobal(cmd *cobra.Command, allowed ...string) error {
 // with the flag on, it makes sure its hooks are in every in-use agent's
 // user-level config (Claude Code, Codex, Pi, OpenCode). Best effort: this
 // never fails a command.
+//
+// Only the binary the hooks run keeps them up to date: any other `entire`
+// (an older install, a dev build) leaves them alone rather than rewrite them
+// in its own format for a binary that may not understand it, or point them at
+// itself. Hooks from an earlier global enable pin nothing and are kept up to
+// date by every `entire`, as before; status and doctor say to pin them.
 func ensureGlobalEnableHooks(cmd *cobra.Command) {
 	ctx := cmd.Context()
 	if skipsGlobalEnableHooks(cmd) || !settings.UserTierEnablesEverywhere(ctx) {
 		return
 	}
-	installUserHooks(ctx, func(installer agent.UserHookInstaller, result userHookInstallResult) {
+	binary, err := agent.UserHookBinary()
+	if err != nil {
+		logging.Debug(ctx, "global enable: cannot read the pinned entire binary", slog.String("error", err.Error()))
+		return
+	}
+	if binary != "" && !isRunningBinary(binary) {
+		return
+	}
+	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		switch {
 		case errors.Is(result.err, agent.ErrUserHooksNotInUse):
 		case result.err != nil:

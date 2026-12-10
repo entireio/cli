@@ -17,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/internal/coreapi"
+	"github.com/entireio/cli/internal/movedrepo"
 )
 
 // mirrorCloneRefRe parses the clone-ref shape `entire repo clone` accepts:
@@ -761,29 +762,6 @@ func resolvePullablePlacements(ctx context.Context, c *coreapi.Client, owner, re
 	return out.Placements, nil
 }
 
-// detachedAddressRes read core's answer for a gh/ address a detach released:
-// a 404 whose detail names the et/ repo and the remote it serves at
-// (entiredb core/coreapi/tombstone.go, movedGitHubAddress.message). Core says
-// "gh/<owner>/<repo> moved to et/<project>/<repo>. Update your remote: git
-// remote set-url origin entire://<host>/et/…". The sentence this command
-// prints — `gh/<owner>/<repo> was detached and moved to et/<project>/<repo>.
-// Clone using "entire repo clone /et/<project>/<repo>" or update your remote
-// using "git remote set-url origin entire://<host>/et/…"` — is accepted too,
-// so core can adopt it without a CLI release. Each yields the et/ path, the
-// remote's host and the remote's path.
-//
-// The detail is the only carrier — this problem has no structured field for
-// it — so this is a parse of server prose, anchored at both ends, and a detail
-// neither matches keeps the plain rendering. A repo name may hold dots, so the
-// path ends at the ". Clone" or ". Update" that follows it, not at the first
-// dot.
-var detachedAddressRes = []*regexp.Regexp{
-	regexp.MustCompile(`^\S+ was detached and moved to (` + nativeCloneForge + `/\S+)\. Clone using "entire repo clone /\S+" or update your remote using "git remote set-url origin ` +
-		entireCloneURLScheme + `([^/\s"]+)/(` + nativeCloneForge + `/[^\s"]+)"$`),
-	regexp.MustCompile(`^\S+ moved to (` + nativeCloneForge + `/\S+)\. Update your remote: git remote set-url origin ` +
-		entireCloneURLScheme + `([^/\s]+)/(` + nativeCloneForge + `/\S+)$`),
-}
-
 // detachedAddressError is a clone of a released gh/ address. The message is
 // rebuilt from what core's detail named rather than echoed, so the address is
 // the one the user typed, the names have passed the native grammar, and the
@@ -801,6 +779,9 @@ type detachedAddressError struct {
 	remote string
 	// cloneArg is what the user is told to clone.
 	cloneArg string
+	// otherCore is set when a core other than the active context's answered,
+	// so nativeRef may name nothing (or another repo) on the active context.
+	otherCore bool
 }
 
 func (e *detachedAddressError) Error() string {
@@ -815,6 +796,7 @@ func (e *detachedAddressError) Error() string {
 func (e *detachedAddressError) answeredByOtherCore() *detachedAddressError {
 	detached := *e
 	detached.cloneArg = detached.remote
+	detached.otherCore = true
 	return &detached
 }
 
@@ -847,21 +829,20 @@ type detachedTarget struct {
 
 // parseDetachedDetail reads a detached answer: an et/ path the native grammar
 // accepts, a remote that repeats it, and a host validateClusterHost admits.
+// movedrepo.Parse, which git-remote-entire shares, reads the wording; the
+// checks here are on top of it.
 // The names come back parsed, so what is printed is canonical (no .git
 // suffix) and nothing from the server reaches it unvalidated.
 func parseDetachedDetail(detail string) (detachedTarget, bool) {
-	for _, re := range detachedAddressRes {
-		m := re.FindStringSubmatch(detail)
-		if m == nil {
-			continue
-		}
-		project, repo, err := parseNativeCloneRef(m[1])
-		if err != nil || m[1] != m[3] || validateClusterHost(m[2]) != nil {
-			return detachedTarget{}, false
-		}
-		return detachedTarget{project: project, repo: repo, host: m[2]}, true
+	answer, ok := movedrepo.Parse(detail)
+	if !ok {
+		return detachedTarget{}, false
 	}
-	return detachedTarget{}, false
+	project, repo, err := parseNativeCloneRef(answer.Path)
+	if err != nil || validateClusterHost(answer.Host) != nil {
+		return detachedTarget{}, false
+	}
+	return detachedTarget{project: project, repo: repo, host: answer.Host}, true
 }
 
 // placementPicker adapts selectPlacement's messages to the calling verb. The

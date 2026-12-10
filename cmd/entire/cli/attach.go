@@ -1501,10 +1501,13 @@ func suggestFetchCommand(ctx context.Context, refspec string) string {
 // resolveCheckpointID returns the checkpoint plan's commit links, or a new ID.
 func resolveCheckpointID(ctx context.Context, plan attachLinkPlan) (id.CheckpointID, bool) {
 	if plan.mode == attachJoinExisting {
+		// Joining an existing checkpoint still writes to it, so settle this
+		// clone's backend first, as a new ID does (GenerateCheckpointID).
+		strategy.EnsureCheckpointBackendDecided(ctx)
 		return plan.linked, true
 	}
 
-	cpID, err := cpkg.GenerateCheckpointID(ctx)
+	cpID, err := strategy.GenerateCheckpointID(ctx)
 	if err != nil {
 		// Generation only fails if crypto/rand fails — extremely unlikely.
 		// Fall back to empty which will cause WriteCommitted to fail with a clear error.

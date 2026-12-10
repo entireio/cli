@@ -538,6 +538,10 @@ type checkpointSessionJSON struct {
 	InvestigateRunID string `json:"investigate_run_id,omitempty"`
 	InvestigateTopic string `json:"investigate_topic,omitempty"`
 
+	// CrossRepo marks a commit made here by a session homed in another
+	// repository (global enable).
+	CrossRepo *checkpoint.CrossRepoMarker `json:"cross_repo,omitempty"`
+
 	// Error is set when this session's metadata could not be read. The Index
 	// field remains valid; all other content fields are zero. Consumers can
 	// detect this by checking for a non-empty Error.
@@ -740,6 +744,7 @@ func sessionMetadataToJSON(idx int, meta *checkpoint.Metadata) checkpointSession
 		Kind:             meta.Kind,
 		ReviewSkills:     meta.ReviewSkills,
 		TurnID:           meta.TurnID,
+		CrossRepo:        meta.CrossRepo,
 		IsTask:           meta.IsTask,
 		ToolUseID:        meta.ToolUseID,
 		FilesTouched:     meta.FilesTouched,

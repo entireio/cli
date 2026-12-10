@@ -28,6 +28,10 @@ const (
 	HookNameBeforeAgentStart = "before_agent_start"
 	HookNameAgentEnd         = "agent_end"
 	HookNameSessionShutdown  = "session_shutdown"
+	// HookNameSessionIntent is not a Pi event: the extension sends it from a
+	// successful tool_result for a bash command that holds the session intent
+	// marker, noted at its tool_call.
+	HookNameSessionIntent = "session_intent"
 )
 
 // HookNames returns the verbs registered as `entire hooks pi <name>`.
@@ -37,6 +41,7 @@ func (a *PiAgent) HookNames() []string {
 		HookNameBeforeAgentStart,
 		HookNameAgentEnd,
 		HookNameSessionShutdown,
+		HookNameSessionIntent,
 	}
 }
 
@@ -83,6 +88,8 @@ type piHookPayload struct {
 	SessionID   string              `json:"session_id,omitempty"`
 	Prompt      string              `json:"prompt,omitempty"`
 	SkillEvents []piSkillEventInput `json:"skill_events,omitempty"`
+	// Command is a bash call's command, on session_intent only.
+	Command string `json:"command,omitempty"`
 }
 
 type piSkillEventInput struct {
@@ -202,6 +209,9 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 			Model:      extractModelFromPiSessionFile(sessionRef),
 			Timestamp:  now,
 		}, nil
+
+	case HookNameSessionIntent:
+		return agent.SessionIntentToolUse(sessionID, payload.Command), nil
 
 	case HookNameSessionShutdown:
 		// Pi fires session_shutdown and agent_end on session teardown, and the

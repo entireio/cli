@@ -44,23 +44,35 @@ func userHooksPath() (string, error) {
 	return filepath.Join(home, HooksFileName), nil
 }
 
-// userHookCommand picks the command form for the user-level hooks. A file
-// that already carries every hook in one form keeps it without re-running the
-// Windows sh probe: a slow or failed probe would otherwise flip the form,
-// rewrite every command, and make Codex ask for approval again.
-func userHookCommand(ctx context.Context, existing []byte, exists bool) func(managedHook) string {
+// userHookCommand picks the command form for the user-level hooks, each
+// running binary (see agent.UserHookBinary). A file that already carries
+// every hook in one form keeps it without re-running the Windows sh probe: a
+// slow or failed probe would otherwise flip the form, rewrite every command,
+// and make Codex ask for approval again.
+func userHookCommand(ctx context.Context, existing []byte, exists bool, binary string) (func(managedHook) string, error) {
 	prefix := userHookCommandPrefix()
 	formFor := func(windows bool) func(managedHook) string {
-		return func(h managedHook) string { return h.wrap(prefix+h.verb, windows) }
+		return func(h managedHook) string { return h.command(binary, prefix+h.verb, windows) }
 	}
+	windows := false
+	found := false
 	if exists {
-		for _, windows := range []bool{false, true} {
-			if allHooksInstalled(existing, formFor(windows)) {
-				return formFor(windows)
+		for _, form := range []bool{false, true} {
+			if allHooksInstalled(existing, formFor(form)) {
+				windows, found = form, true
+				break
 			}
 		}
 	}
-	return formFor(agent.UseWindowsProductionHooks(ctx))
+	if !found {
+		windows = agent.UseWindowsProductionHooks(ctx)
+	}
+	if binary != "" {
+		if err := agent.ValidateHookBinary(binary, windows); err != nil {
+			return nil, fmt.Errorf("cannot pin the entire binary in Codex's hooks: %w", err)
+		}
+	}
+	return formFor(windows), nil
 }
 
 // allHooksInstalled reports whether data holds every managed hook as
@@ -96,8 +108,12 @@ func userHooksFile(ctx context.Context) (agent.MergedUserFile, error) {
 			// A file that does not parse is left to the merge to report.
 			return err != nil || len(entireHookLabels(document)) > 0
 		},
-		Merge: func(data []byte, exists bool) ([]byte, int, error) {
-			return mergeEntireHooks(data, exists, false, userHookCommand(ctx, data, exists))
+		Merge: func(data []byte, exists bool, binary string) ([]byte, int, error) {
+			commandFor, err := userHookCommand(ctx, data, exists, binary)
+			if err != nil {
+				return nil, 0, err
+			}
+			return mergeEntireHooks(data, exists, false, commandFor)
 		},
 		Strip: stripEntireHooks,
 	}, nil

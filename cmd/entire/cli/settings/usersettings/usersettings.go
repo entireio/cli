@@ -23,8 +23,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,6 +38,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -165,12 +167,8 @@ func decode(data []byte) (*UserSettings, error) {
 	if err := decoder.Decode(&settings); err != nil {
 		return nil, fmt.Errorf("parsing user settings: %w", err)
 	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return nil, errors.New("parsing user settings: multiple JSON values")
-		}
-		return nil, fmt.Errorf("parsing user settings: trailing data: %w", err)
+	if err := jsonutil.RequireEOF(decoder); err != nil {
+		return nil, fmt.Errorf("parsing user settings: %w", err)
 	}
 	return &settings, nil
 }
@@ -283,11 +281,28 @@ func NormalizeOrigin(rawURL string) string {
 	if err != nil || info == nil || info.Owner == "" || info.Repo == "" {
 		return ""
 	}
+	if !plainPathSegments(info.Owner + "/" + info.Repo) {
+		return ""
+	}
 	prefix, ok := forgePrefix(info)
 	if !ok {
 		return ""
 	}
 	return strings.ToLower(prefix + "/" + info.Owner + "/" + info.Repo)
+}
+
+// plainPathSegments reports whether every segment of an owner/repo path names
+// itself: not empty, "." or "..", and no "/" once percent-decoded. A remote
+// like host/myorg/../evil/x would otherwise key under myorg while git talks
+// to evil.
+func plainPathSegments(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		decoded, err := url.PathUnescape(seg)
+		if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\") {
+			return false
+		}
+	}
+	return true
 }
 
 // OriginKeys returns the normalized origin keys for a worktree, derived from
@@ -327,6 +342,29 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 		return nil, true, errors.New("origin remote cannot be normalized")
 	}
 	return keys, true, nil
+}
+
+// RemoteKeys returns the normalized keys of every fetch and push URL of every
+// remote git recognizes in the worktree (origin, upstream, a fork's
+// parent...), from any config scope and with git's URL rewrites applied, for
+// rules that ask whether a repository belongs somewhere rather than which
+// repository it is. A URL that names no forge repository contributes nothing;
+// a git failure is returned.
+func RemoteKeys(ctx context.Context, worktreeRoot string) ([]string, error) {
+	// The hook path; see OriginKeys. Untranslated messages, appended last so
+	// they win: callers match git's "not a git repository" in stderr.
+	env := append(gitrepo.EnvWithoutRepoOverrides(), "LC_ALL=C", "LANGUAGE=")
+	urls, err := gitremote.RemoteURLsAllScopesInDir(ctx, worktreeRoot, env)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // gitremote names the command
+	}
+	var keys []string
+	for _, url := range urls {
+		if key := NormalizeOrigin(url); key != "" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
 }
 
 // ExpandTilde expands a `repos` path key to an absolute, slash-separated path.
@@ -403,8 +441,14 @@ var (
 // create or remove repositories at a reused path within one process call it.
 func ClearCommonDirCache() {
 	commonDirMu.Lock()
-	defer commonDirMu.Unlock()
 	clear(commonDirByPath)
+	commonDirMu.Unlock()
+	pathFormsMu.Lock()
+	clear(pathFormsByPath)
+	pathFormsMu.Unlock()
+	worktreesMu.Lock()
+	clear(worktreesByRoot)
+	worktreesMu.Unlock()
 }
 
 func commonDirCached(ctx context.Context, dir string) (string, error) {
@@ -487,4 +531,118 @@ func forgePrefix(info *gitremote.Info) (string, bool) {
 		prefix = info.CanonicalHost()
 	}
 	return prefix, prefix != ""
+}
+
+// IsFolderKey reports whether a `repos` key is a folder rule: an absolute or
+// ~-relative path ending in a separator, which covers every repository at or
+// under that folder rather than naming one.
+func IsFolderKey(key string) bool {
+	key = strings.TrimSpace(key)
+	if !strings.HasSuffix(key, "/") && !strings.HasSuffix(key, `\`) {
+		return false
+	}
+	return strings.HasPrefix(key, "/") || strings.HasPrefix(key, "~") || filepath.IsAbs(key) || filepath.VolumeName(key) != ""
+}
+
+// NamesWorktreeOfClone reports whether a trailing-slash path key names the
+// root of any worktree of the clone worktreeRoot belongs to. Such a key was a
+// path key before folder rules existed and keeps that meaning, so a key for a
+// sibling worktree still matches this one. Worktree lists are memoized per
+// root for the process; failures are not cached.
+func NamesWorktreeOfClone(ctx context.Context, key, worktreeRoot string) bool {
+	if PathIsRoot(key, worktreeRoot) {
+		return true
+	}
+	return slices.ContainsFunc(cloneWorktreeRoots(ctx, worktreeRoot), func(root string) bool { return PathIsRoot(key, root) })
+}
+
+// FolderCoversSibling reports whether the folder rule key covers another
+// worktree of the clone worktreeRoot belongs to (the main checkout or a linked
+// worktree, which tools such as the Codex app put outside the repository's
+// folder), with FolderCovers' depth. The list comes from the repository's own
+// git directory, so callers apply it only to rules that turn recording off.
+func FolderCoversSibling(ctx context.Context, key, worktreeRoot string) (int, bool) {
+	for _, root := range cloneWorktreeRoots(ctx, worktreeRoot) {
+		if depth, ok := FolderCovers(key, root); ok {
+			return depth, true
+		}
+	}
+	return 0, false
+}
+
+// cloneWorktreeRoots lists the roots of every worktree of the clone
+// worktreeRoot belongs to, memoized per root for the process; failures are
+// not cached and yield none.
+func cloneWorktreeRoots(ctx context.Context, worktreeRoot string) []string {
+	worktreesMu.Lock()
+	roots, ok := worktreesByRoot[worktreeRoot]
+	worktreesMu.Unlock()
+	if ok {
+		return roots
+	}
+	listed, err := gitrepo.ListWorktreePaths(ctx, worktreeRoot)
+	if err != nil {
+		// Not cached: the failure may be transient.
+		logging.Debug(ctx, "repos: cannot list worktrees; matching this worktree only",
+			slog.String("error", err.Error()))
+		return nil
+	}
+	worktreesMu.Lock()
+	worktreesByRoot[worktreeRoot] = listed
+	worktreesMu.Unlock()
+	return listed
+}
+
+var (
+	worktreesMu     sync.Mutex
+	worktreesByRoot = map[string][]string{}
+)
+
+// FolderCovers reports whether the folder rule key covers worktreeRoot (the
+// root is the folder or lies under it, on a separator boundary), and how
+// specific it is: the length of the folder's symlink-resolved path, so the
+// closest of several matching folders is the longest. Both sides are compared in raw and
+// symlink-resolved form, case-folded where the filesystem folds case.
+func FolderCovers(key, worktreeRoot string) (int, bool) {
+	expanded, err := ExpandTilde(key)
+	if err != nil || expanded == "" {
+		return 0, false
+	}
+	rootForms := cachedPathForms(worktreeRoot)
+	folderForms := cachedPathForms(expanded)
+	for _, folder := range folderForms {
+		prefix := strings.TrimSuffix(folder, "/") + "/"
+		for _, root := range rootForms {
+			if root == folder || strings.HasPrefix(root, prefix) {
+				// Ranked by the symlink-resolved spelling (the last form), so
+				// every rule is measured in one coordinate system and a long
+				// alias of an outer folder cannot outrank a closer one.
+				return len(folderForms[len(folderForms)-1]), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// pathFormsByPath memoizes pathForms (one EvalSymlinks per path) for the
+// process lifetime, folded where the filesystem folds case: folder rules are
+// checked on every settings.Load, several times per hook.
+var (
+	pathFormsMu     sync.Mutex
+	pathFormsByPath = map[string][]string{}
+)
+
+func cachedPathForms(path string) []string {
+	key := filepath.Clean(path)
+	pathFormsMu.Lock()
+	defer pathFormsMu.Unlock()
+	if forms, ok := pathFormsByPath[key]; ok {
+		return forms
+	}
+	forms := pathForms(key)
+	if caseInsensitivePaths {
+		foldForms(forms)
+	}
+	pathFormsByPath[key] = forms
+	return forms
 }

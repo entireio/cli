@@ -80,7 +80,7 @@ func (w *worktreeAt) home(ctx context.Context, state *SessionState) homeVerdict 
 	}
 	defer closeAdmin()
 
-	atPath := isSessionHomeWorktree(w.root, state) || sameDir(w.root, state.WorktreePath)
+	atPath := isSessionHomeWorktree(w.root, state) || paths.SameDir(w.root, state.WorktreePath)
 	marker, err := readIncarnation(admin)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), err == nil && marker != state.WorktreeIncarnation:
@@ -121,7 +121,7 @@ func movedFrom(ctx context.Context, admin *os.Root, adminPath, root, recorded st
 		// worktree.useRelativePaths records it relative to the admin directory.
 		gitDir = filepath.Join(adminPath, gitDir)
 	}
-	if !sameDir(gitDir, filepath.Join(root, ".git")) {
+	if !paths.SameDir(gitDir, filepath.Join(root, ".git")) {
 		return false
 	}
 	registered, err := gitrepo.ListWorktreePaths(ctx, root)
@@ -129,7 +129,7 @@ func movedFrom(ctx context.Context, admin *os.Root, adminPath, root, recorded st
 		return false
 	}
 	for _, p := range registered {
-		if !sameDir(p, recorded) {
+		if !paths.SameDir(p, recorded) {
 			continue
 		}
 		id, err := paths.GetWorktreeID(p)

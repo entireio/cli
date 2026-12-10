@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 )
@@ -55,7 +54,7 @@ func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, ses
 	}
 	defer repo.Close()
 
-	checkpointID, err := cpkg.GenerateCheckpointID(ctx)
+	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
 		return id.EmptyCheckpointID, fmt.Errorf("generate checkpoint ID: %w", err)
 	}

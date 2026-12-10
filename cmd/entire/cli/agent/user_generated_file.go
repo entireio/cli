@@ -23,8 +23,9 @@ type GeneratedUserFile struct {
 	Path string
 	// Marker is a string only Entire's file contains.
 	Marker string
-	// Content is what the file should hold.
-	Content string
+	// Render returns what the file should hold, its hooks running binary
+	// (see UserHookBinary; "" for the first `entire` on PATH).
+	Render func(binary string) (string, error)
 	// Version finds the stamped hook version in the file (one digit group).
 	Version *regexp.Regexp
 	// RemoveDir also removes the file's directory, when empty, on removal,
@@ -44,12 +45,25 @@ func (g GeneratedUserFile) Ensure(ctx context.Context, wanted func(context.Conte
 	return g.state.ensure(ctx, g.Path, wanted, g.apply)
 }
 
+// content renders the file for the pinned binary.
+func (g GeneratedUserFile) content() (string, error) {
+	binary, err := g.state.binary()
+	if err != nil {
+		return "", err
+	}
+	return g.Render(binary)
+}
+
 func (g GeneratedUserFile) apply(rec *userHookRecord) (UserHookInstall, error) {
 	result := UserHookInstall{Path: g.Path}
+	content, err := g.content()
+	if err != nil {
+		return result, err
+	}
 	file := UserConfigFile{Path: g.Path}
 	existing, err := file.Read()
 	switch {
-	case err == nil && generatedStateFromContent(string(existing), g.Marker, g.Content) == HooksCurrent:
+	case err == nil && generatedStateFromContent(string(existing), g.Marker, content) == HooksCurrent:
 		// Equal but for line endings (a CRLF checkout of a dotfiles repo):
 		// rewriting would only be converted back.
 		return result, nil
@@ -73,7 +87,7 @@ func (g GeneratedUserFile) apply(rec *userHookRecord) (UserHookInstall, error) {
 			rec.CreatedDirs = append(rec.CreatedDirs, dir)
 		}
 	}
-	return result, file.Write([]byte(g.Content), 0o644)
+	return result, file.Write([]byte(content), 0o644)
 }
 
 // missingDirs returns the file's directory and its ancestors below Home that
@@ -139,7 +153,12 @@ func (g GeneratedUserFile) Inspect() UserHookReport {
 		report.State, report.Err = UserHooksUnavailable, err
 		return report
 	}
-	switch generatedStateFromContent(string(data), g.Marker, g.Content) {
+	content, err := g.content()
+	if err != nil {
+		report.State, report.Err = UserHooksUnavailable, err
+		return report
+	}
+	switch generatedStateFromContent(string(data), g.Marker, content) {
 	case HooksAbsent:
 		// Not "missing": no command will add the hooks while it is there.
 		report.State = UserHooksUnavailable

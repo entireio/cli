@@ -39,16 +39,16 @@ func SplitEditsByWorktree(ctx context.Context, hookRoot string, edited []string)
 	trees := make([]worktree, 0, len(registered))
 	for _, p := range registered {
 		if filepath.IsAbs(p) {
-			trees = append(trees, worktree{printed: p, resolved: resolveExisting(p)})
+			trees = append(trees, worktree{printed: p, resolved: paths.ResolveExisting(p)})
 		}
 	}
-	hook := resolveExisting(hookRoot)
+	hook := paths.ResolveExisting(hookRoot)
 	byTree := map[string][]string{}
 	for _, path := range edited {
 		if !filepath.IsAbs(path) {
 			continue // relative to the hook's tree, which records its own files
 		}
-		resolved := resolveExisting(path)
+		resolved := paths.ResolveExisting(path)
 		var owner worktree
 		ownerRel := ""
 		for _, tree := range trees {
@@ -114,7 +114,7 @@ func pruneRemovedWorktrees(ctx context.Context, sessionID, hookRoot string, list
 				// Can't tell which entry this worktree is: prune nothing.
 				return ErrMutationSkip
 			}
-			live[session.WorktreeKey(id)] = resolveExisting(p)
+			live[session.WorktreeKey(id)] = paths.ResolveExisting(p)
 		}
 		changed := false
 		for key, work := range state.OtherWorktrees {
@@ -145,34 +145,6 @@ func pruneRemovedWorktrees(ctx context.Context, sessionID, hookRoot string, list
 	if err != nil && !errors.Is(err, ErrStateNotFound) {
 		logging.Debug(logging.WithComponent(ctx, "session"), "could not prune records of removed worktrees",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
-}
-
-// sameDir reports whether a and b name the same directory once symlinks are
-// resolved.
-func sameDir(a, b string) bool {
-	return resolveExisting(a) == resolveExisting(b)
-}
-
-// resolveExisting resolves symlinks in the longest existing prefix of path
-// and keeps the rest, so a file that doesn't exist yet still resolves under
-// its worktree's real path.
-func resolveExisting(path string) string {
-	cleaned := filepath.Clean(path)
-	var missing []string
-	for cur := cleaned; ; {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(missing) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, missing[i])
-			}
-			return resolved
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return cleaned
-		}
-		missing = append(missing, filepath.Base(cur))
-		cur = parent
 	}
 }
 
