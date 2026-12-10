@@ -1796,14 +1796,21 @@ func endSubagentSessionTurn(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if _, isSubagent := resolveSubagentSessionLink(ctx, ag, event.SessionRef); !isSubagent {
 		return
 	}
+	logCtx := logging.WithComponent(ctx, "lifecycle")
 	state, err := strategy.LoadSessionState(ctx, event.SessionID)
-	if err != nil || state == nil || !state.Phase.IsActive() {
+	if err != nil {
+		logging.Warn(logCtx, "failed to load subagent session state",
+			slog.String("session_id", event.SessionID),
+			slog.String("error", err.Error()))
+		return
+	}
+	if state == nil || !state.Phase.IsActive() {
 		return
 	}
 	turnEnd := *event
 	turnEnd.Type = agent.TurnEnd
 	if err := handleLifecycleTurnEnd(ctx, ag, &turnEnd); err != nil {
-		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "failed to end subagent session turn",
+		logging.Warn(logCtx, "failed to end subagent session turn",
 			slog.String("session_id", event.SessionID),
 			slog.String("error", err.Error()))
 	}
