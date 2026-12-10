@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -406,5 +409,70 @@ func TestSave_KeepsCaseVariantOptOut(t *testing.T) {
 				t.Error("the save dropped the case-variant opt-out")
 			}
 		})
+	}
+}
+
+// Turning intent on or off for a repository never edits a folder rule, even
+// one whose path is this worktree: it also covers every repository below it.
+func TestSetRepoSessionIntentDisabled_LeavesFolderRules(t *testing.T) {
+	_, root := newFolderRepo(t)
+	folder := jsonString(root + "/")
+	writeUserSettings(t, `{"repos":{`+folder+`:{"disable_session_intent":true}}}`)
+
+	keys, err := SetRepoSessionIntentDisabled(context.Background(), root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if slices.Contains(keys, root+"/") {
+		t.Errorf("wrote the folder rule: %v", keys)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Repos map[string]map[string]any `json:"repos"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	if got := file.Repos[root+"/"]["disable_session_intent"]; got != true {
+		t.Errorf("folder rule disable_session_intent = %v, want true", got)
+	}
+}
+
+// When git cannot read the origin, the opt-out is refused rather than keyed
+// by this clone's path, which would leave other clones sharing.
+func TestSetRepoSessionIntentDisabled_RefusesUnreadableOrigin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script in place of git")
+	}
+	root := sessionIntentRepo(t, `{"enabled":true}`, "")
+	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	// Only the origin lookup fails, as a transient git error would; every
+	// other git command still runs.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = remote ] && [ \"$2\" = get-url ]; then exit 1; fi\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	t.Cleanup(ClearOriginKeyCache)
+	ClearOriginKeyCache()
+
+	_, err = SetRepoSessionIntentDisabled(context.Background(), root, true)
+
+	if err == nil || !strings.Contains(err.Error(), "origin") {
+		t.Errorf("err = %v, want an origin read error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(configDir, usersettings.FileName)); !os.IsNotExist(statErr) {
+		t.Errorf("user settings file written: %v", statErr)
 	}
 }

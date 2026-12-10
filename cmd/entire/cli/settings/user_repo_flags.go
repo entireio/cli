@@ -25,9 +25,14 @@ func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) ([]s
 // --session-intent` opts this developer out, or back in, for every clone and
 // worktree of the repository. It returns every key it wrote, sorted.
 //
-// Unlike `enabled`, it always writes the repository's own key as well (its
-// origin, else its main worktree's path): an entry that already matches may
-// name only this clone's path, and the choice is meant for every clone.
+// Unlike `enabled`, the choice is meant for every clone, so:
+//   - it always writes the repository's own key as well (its origin, else its
+//     main worktree's path), since an entry that already matches may name only
+//     this clone's path;
+//   - it refuses when git cannot read the origin, rather than keying the
+//     choice by this clone's path;
+//   - it never writes a folder rule, even one whose path is this worktree,
+//     since that rule also covers every repository below it.
 func SetRepoSessionIntentDisabled(ctx context.Context, worktreeRoot string, disabled bool) ([]string, error) {
 	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceDisableSessionIntent, disabled, true)
 }
@@ -43,15 +48,18 @@ func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) ([
 	return setRepoFlagWith(ctx, worktreeRoot, field, value, false)
 }
 
-// setRepoFlagWith is setRepoFlag, also writing the repository's own key when
-// withOwnKey is set even if other entries already match.
-func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, withOwnKey bool) ([]string, error) {
+// setRepoFlagWith is setRepoFlag, or with everyClone set the stricter write
+// SetRepoSessionIntentDisabled describes.
+func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, everyClone bool) ([]string, error) {
 	if worktreeRoot == "" {
 		return nil, errors.New("no repository to configure")
 	}
 	// Uncached: a write is rare, and the cache is cleared after it anyway.
 	originKeys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
 	if err != nil {
+		if everyClone && !errors.Is(err, usersettings.ErrOriginNotNormalizable) {
+			return nil, fmt.Errorf("cannot tell which repository this is: %w", err)
+		}
 		originKeys = nil // unnormalizable or unreadable: key by path, as repoPreferences matches
 	}
 	fallbackKey, err := repoEntryKey(ctx, worktreeRoot, originKeys)
@@ -71,11 +79,14 @@ func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, wit
 		}
 		var matched []string
 		for name := range repos {
+			if everyClone && usersettings.IsFolderKey(name) {
+				continue
+			}
 			if repoKeyMatches(ctx, name, originKeys, worktreeRoot) {
 				matched = append(matched, name)
 			}
 		}
-		if len(matched) == 0 || (withOwnKey && !slices.Contains(matched, fallbackKey)) {
+		if len(matched) == 0 || (everyClone && !slices.Contains(matched, fallbackKey)) {
 			matched = append(matched, fallbackKey)
 		}
 		slices.Sort(matched)
