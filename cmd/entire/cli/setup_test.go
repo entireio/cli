@@ -2379,6 +2379,40 @@ func TestQuoteShellWord_RoundTrip(t *testing.T) {
 	}
 }
 
+// The installer runs post-install on a first install only when
+// `entire curl-bash-post-install --help` lists --path-dir, so the real command
+// must advertise the flag and accept it.
+func TestCurlBashPostInstallPathDirFlag(t *testing.T) {
+	// The literal scripts/install.sh searches the help output for.
+	const installerProbe = "--path-dir"
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SHELL", "")
+
+	root := NewRootCmd()
+	var help bytes.Buffer
+	root.SetOut(&help)
+	root.SetErr(&help)
+	root.SetArgs([]string{"curl-bash-post-install", "--help"})
+	if err := root.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("--help: %v", err)
+	}
+	if !strings.Contains(help.String(), installerProbe) {
+		t.Fatalf("help does not list %s, so the installer would skip post-install:\n%s", installerProbe, help.String())
+	}
+
+	root = NewRootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"curl-bash-post-install", installerProbe, "/tmp/entire/bin"})
+	if err := root.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("%s rejected: %v\n%s", installerProbe, err, out.String())
+	}
+	if !strings.Contains(out.String(), "Shell completion not available") {
+		t.Fatalf("post-install did not run: %q", out.String())
+	}
+}
+
 func TestPrintShellCompletionActivation(t *testing.T) {
 	t.Parallel()
 	for _, installDir := range []string{"", "/tmp/entire/bin"} {
