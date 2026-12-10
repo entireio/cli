@@ -427,6 +427,8 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
+	// The settings decoder reads the key in any case, so every spelling goes.
+	settings.DeleteSessionIntentKeys(raw)
 	switch {
 	case !enabled:
 		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("true")

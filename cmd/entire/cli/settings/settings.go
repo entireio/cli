@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -2671,8 +2672,8 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
-	stored, hasStored := storedSessionIntent(filePathAbs)
-	if hasStored || settings.DisableSessionIntent {
+	stored := storedSessionIntent(filePathAbs)
+	if len(stored) > 0 || settings.DisableSessionIntent {
 		// Write the file's own value, never the struct's: after a merged
 		// Load the struct holds the local file's value over the project's,
 		// so a local false would delete the team's opt-out and a local true
@@ -2682,10 +2683,8 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("marshaling settings: %w", err)
 		}
-		delete(raw, UserPreferenceDisableSessionIntent)
-		if hasStored {
-			raw[UserPreferenceDisableSessionIntent] = stored
-		}
+		DeleteSessionIntentKeys(raw)
+		maps.Copy(raw, stored)
 		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
 	}
 
@@ -2696,19 +2695,40 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	return nil
 }
 
-// storedSessionIntent returns the disable_session_intent value the settings
-// file at path stores, as written. An unreadable or absent file stores none.
-func storedSessionIntent(path string) (json.RawMessage, bool) {
+// storedSessionIntent returns every disable_session_intent key the settings
+// file at path stores, in any case, with its value as written. An unreadable
+// or absent file stores none.
+func storedSessionIntent(path string) map[string]json.RawMessage {
 	data, err := readConfined(path)
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(data, &raw) != nil {
-		return nil, false
+		return nil
 	}
-	v, ok := raw[UserPreferenceDisableSessionIntent]
-	return v, ok
+	return sessionIntentEntries(raw)
+}
+
+// sessionIntentEntries returns raw's disable_session_intent keys in any case:
+// the settings decoder matches field names case-insensitively, so each of
+// them is read as the setting.
+func sessionIntentEntries(raw map[string]json.RawMessage) map[string]json.RawMessage {
+	found := map[string]json.RawMessage{}
+	for key, value := range raw {
+		if strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
+			found[key] = value
+		}
+	}
+	return found
+}
+
+// DeleteSessionIntentKeys removes disable_session_intent from raw in every
+// case the settings decoder would read.
+func DeleteSessionIntentKeys(raw map[string]json.RawMessage) {
+	for key := range sessionIntentEntries(raw) {
+		delete(raw, key)
+	}
 }
 
 // SaveOptionsToFile writes settings loaded by LoadFromFile back to file
@@ -2743,9 +2763,11 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 		delete(raw, "enabled")
 	}
 	// A stored false turns session intent on over a user-wide opt-out, and
-	// omitempty would drop it. No typed writer changes this key.
-	if v, had := existing[UserPreferenceDisableSessionIntent]; had {
-		raw[UserPreferenceDisableSessionIntent] = v
+	// omitempty would drop it. No typed writer changes this key, so the file
+	// keeps every spelling of it as written.
+	if stored := sessionIntentEntries(existing); len(stored) > 0 {
+		DeleteSessionIntentKeys(raw)
+		maps.Copy(raw, stored)
 	}
 	var order []string
 	if exists {

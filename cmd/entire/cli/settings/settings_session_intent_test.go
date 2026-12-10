@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -339,5 +340,71 @@ func TestLoad_SiblingFolderRuleDoesNotTurnIntentOn(t *testing.T) {
 
 	if s.IsSessionIntentEnabled() {
 		t.Error("a folder rule for a sibling worktree turned intent on here")
+	}
+}
+
+// The settings decoder reads disable_session_intent in any case, so every
+// writer keeps a case-variant opt-out as the file stores it.
+func TestSave_KeepsCaseVariantOptOut(t *testing.T) {
+	tests := []struct {
+		name    string
+		project string
+		local   string
+		save    func(context.Context, *EntireSettings) error
+		load    func(context.Context) (*EntireSettings, error)
+	}{
+		{
+			name:    "merged save to the project file",
+			project: `{"enabled":true,"DISABLE_SESSION_INTENT":true}`,
+			save:    Save,
+			load:    Load,
+		},
+		{
+			name:    "merged save to the local file",
+			project: `{"enabled":true}`,
+			local:   `{"Disable_Session_Intent":true}`,
+			save:    SaveLocal,
+			load:    Load,
+		},
+		{
+			name:    "option save to the local file",
+			project: `{"enabled":true}`,
+			local:   `{"Disable_Session_Intent":true}`,
+			save: func(ctx context.Context, s *EntireSettings) error {
+				return SaveOptionsToFile(ctx, s, EntireSettingsLocalFile)
+			},
+			load: func(ctx context.Context) (*EntireSettings, error) {
+				path, err := entiredir.PathTo(ctx, EntireSettingsLocalFile)
+				if err != nil {
+					return nil, err
+				}
+				return LoadFromFile(path)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := sessionIntentRepo(t, tt.project, tt.local)
+			t.Chdir(root)
+			paths.ClearWorktreeRootCache()
+			t.Cleanup(paths.ClearWorktreeRootCache)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			ctx := WithWorktreeRoot(context.Background(), root)
+			if IsSessionIntentEnabled(ctx) {
+				t.Fatal("premise: the case-variant opt-out turns intent off")
+			}
+			s, err := tt.load(ctx)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+
+			if err := tt.save(ctx, s); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+
+			if IsSessionIntentEnabled(ctx) {
+				t.Error("the save dropped the case-variant opt-out")
+			}
+		})
 	}
 }

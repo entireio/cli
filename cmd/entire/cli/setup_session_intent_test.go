@@ -431,3 +431,16 @@ func TestConfigureCmd_LocalOptInSurvivesOtherUpdates(t *testing.T) {
 	assert.Equal(t, "false", rawDisable(t, settings.LoadLocalRaw))
 	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
 }
+
+// The settings decoder reads the key in any case, so turning intent on in a
+// file removes every spelling of it.
+func TestConfigureCmd_SessionIntentOnRemovesCaseVariant(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "DISABLE_SESSION_INTENT": true}`)
+	require.False(t, settings.IsSessionIntentEnabled(context.Background()), "premise")
+
+	runConfigure(t, "--project", "--session-intent")
+
+	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
+	assert.NotContains(t, rawSettings(t, settings.LoadProjectRaw), "DISABLE_SESSION_INTENT")
+}
