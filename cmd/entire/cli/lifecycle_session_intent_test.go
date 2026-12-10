@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -184,4 +186,60 @@ func TestSessionIntent_BannerAndRequestAgree(t *testing.T) {
 			require.Equal(t, tt.want, asked, "injected: %q", *ag.injected)
 		})
 	}
+}
+
+// mockIntentHookReportingAgent is a banner-writing context injector that
+// reports missing hooks from the repo's real Claude Code settings, as Claude
+// Code does.
+type mockIntentHookReportingAgent struct {
+	*mockIntentBannerAgent
+}
+
+var _ agent.RequiredHooksReporter = (*mockIntentHookReportingAgent)(nil)
+
+func (a *mockIntentHookReportingAgent) MissingRequiredHooks(ctx context.Context) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(ctx)
+}
+
+func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Context) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx)
+}
+
+// A repo whose Claude Code hooks predate the one that catches the intent echo
+// sends no intent. The banner must say so and point at the fix instead of
+// claiming intent is shared, and prompts must stop asking for an echo nothing
+// catches. Once the hook is back, both return to normal.
+func TestSessionIntent_IntentHookMissing(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir().
+	ctx := context.Background()
+	sessionID := "test-intent-hook-missing"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(ctx, false))
+	writeSessionIntentSetting(t, true)
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, wd), "Bash")
+	ag := &mockIntentHookReportingAgent{newMockIntentBannerAgent(agent.AgentNameClaudeCode)}
+
+	sessionStartBanner(t, ag, sessionID, "")
+	require.Contains(t, ag.lastMessage, "Session intent is on, but Claude Code can't send it until the missing hooks are added.")
+	require.Contains(t, ag.lastMessage, "Run 'entire doctor' to add them.")
+	require.NotContains(t, ag.lastMessage, sessionIntentOptOutCommand, "nothing is shared, so there is nothing to opt out of yet")
+
+	runIntentTurn := func() []string {
+		*ag.injected = nil
+		contextInjectionTurns++
+		require.NoError(t, handleLifecycleTurnStart(ctx, ag, &agent.Event{
+			Type: agent.TurnStart, SessionID: sessionID, Prompt: fmt.Sprintf("hello %d", contextInjectionTurns), Timestamp: time.Now(),
+		}))
+		return *ag.injected
+	}
+	for _, text := range append(runIntentTurn(), runIntentTurn()...) {
+		require.NotContains(t, text, transcriptlib.SessionIntentMarker, "no prompt may ask for an intent the hooks cannot catch")
+	}
+
+	installCurrentClaudeHooks(t, wd)
+	injected := runIntentTurn()
+	require.Len(t, injected, 1)
+	require.Contains(t, injected[0], transcriptlib.SessionIntentMarker, "with the hook back, prompts ask again")
 }

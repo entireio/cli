@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1247,4 +1248,44 @@ func TestSessionIntents_ListEdgeCases(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, out, "entire login")
 	})
+}
+
+// claudeHooksWithoutIntentHook is a Claude Code config an older CLI wrote:
+// Entire's hooks are installed, but none catches the intent echo.
+const claudeHooksWithoutIntentHook = `{
+  "hooks": {
+    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}],
+    "PreToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code pre-task"}]}],
+    "PostToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code post-task"}]}]
+  }
+}`
+
+// Through the real binary: with hooks that cannot catch the intent echo, the
+// banner says intent is not sent and points at `entire doctor`, and no prompt
+// asks for the echo. After `entire doctor --force` adds the hooks, prompts
+// ask again.
+func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
+	t.Parallel()
+	env := NewRepoWithCommit(t)
+	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
+	sess := env.NewSession()
+
+	start := env.SimulateSessionStartWithOutput(sess.ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	var banner struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	require.NoError(t, json.Unmarshal(start.Stdout, &banner), "stdout: %s", start.Stdout)
+	require.Contains(t, banner.SystemMessage, "Session intent is on, but Claude Code can't send it until the missing hooks are added.")
+	require.Contains(t, banner.SystemMessage, "Run 'entire doctor' to add them.")
+
+	prompt := func(text string) string {
+		input := map[string]any{"session_id": sess.ID, "transcript_path": "", "prompt": text}
+		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input))
+	}
+	require.NotContains(t, prompt("first"), transcriptlib.SessionIntentMarker)
+	require.NotContains(t, prompt("second"), transcriptlib.SessionIntentMarker)
+
+	env.RunCLI("doctor", "--force")
+	require.Contains(t, prompt("third"), transcriptlib.SessionIntentMarker, "with the hooks added, prompts ask for the intent again")
 }

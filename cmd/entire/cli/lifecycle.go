@@ -166,8 +166,10 @@ const retiredDenyRuleWarning = "\n  A retired Entire permission rule in this rep
 // when the repo's Entire hooks lack one this CLI needs, so whatever a newer
 // CLI added hooks for silently records nothing. Like retiredDenyRuleWarning,
 // it reports and points at the fix; it never rewrites the tracked config.
+// The fix is doctor, which offers to add them: the user already set up Claude
+// Code, so telling them to add it again reads as setup they have done.
 const missingHooksWarning = "\n  Entire's Claude Code hooks in this repo are missing hooks this CLI needs," +
-	"\n  so some activity isn't recorded. Run 'entire agent add claude-code' to add them."
+	"\n  so some activity isn't recorded. Run 'entire doctor' to add them."
 
 // missingHooksBannerSuffix returns missingHooksWarning when it applies to ag.
 // Only agents that implement agent.RequiredHooksReporter (Claude Code), and
@@ -182,6 +184,14 @@ func missingHooksBannerSuffix(ctx context.Context, ag agent.Agent) string {
 		return ""
 	}
 	return missingHooksWarning
+}
+
+// sessionIntentHookMissing reports whether ag's hooks in this repo lack the
+// one that catches the session intent echo, so an intent the agent states is
+// never sent. Only agent.RequiredHooksReporter agents (Claude Code) can tell.
+func sessionIntentHookMissing(ctx context.Context, ag agent.Agent) bool {
+	reporter, ok := agent.AsRequiredHooksReporter(ag)
+	return ok && reporter.MissingSessionIntentHook(ctx)
 }
 
 // handleLifecycleSessionStart handles session start: shows banner, checks concurrent sessions,
@@ -449,13 +459,18 @@ var sessionIntentBannerLines = []string{
 
 // sessionIntentBannerSuffix says session intent is on, for sessions that are
 // asked for one: only context injectors get the request, and only in normal
-// sessions.
+// sessions. When the repo's hooks cannot catch the intent echo, it says the
+// intent is not sent instead, so the banner never claims an intent is shared
+// that nothing sends; missingHooksWarning names the fix.
 func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
 	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
 		return ""
 	}
 	if !isNormalSessionAtStart(ctx, ag, sessionID) {
 		return ""
+	}
+	if sessionIntentHookMissing(ctx, ag) {
+		return bannerSuffix(ag.Name(), "Session intent is on, but "+agentDisplayName(ag.Name())+" can't send it until the missing hooks are added.")
 	}
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
 }
@@ -933,9 +948,11 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 // of every session; the trails paragraph joins it once the clone-local cache
 // says trails are enabled for the repo, which may be a later turn (the
 // SessionStart refresh is detached). With session_intent on, the session intent
-// request joins every turn of a normal session. Review/investigate sessions get
-// none. The decision is persisted before the text is returned, so a failed save
-// leaves a later turn free to retry rather than injecting twice.
+// request joins every turn of a normal session, unless the repo's hooks cannot
+// catch the intent echo, which would make every echo a wasted tool call.
+// Review/investigate sessions get none. The decision is persisted before the
+// text is returned, so a failed save leaves a later turn free to retry rather
+// than injecting twice.
 func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
 	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
@@ -982,7 +999,8 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	if mutErr != nil {
 		return ""
 	}
-	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
+	askIntent := normalSession && settings.IsSessionIntentEnabled(ctx) && !sessionIntentHookMissing(ctx, ag)
+	return contextInjectionText(scope, injectBase, injectTrails, askIntent)
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the

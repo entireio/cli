@@ -127,7 +127,8 @@ func TestHandleLifecycleSessionStart_MissingHooksWarning(t *testing.T) {
 	require.NoError(t, handleLifecycleSessionStart(context.Background(), ag, &agent.Event{
 		Type: agent.SessionStart, SessionID: "test-missing-hooks-warning", Timestamp: time.Now(),
 	}))
-	require.Contains(t, ag.lastMessage, "Run 'entire agent add claude-code' to add them.")
+	require.Contains(t, ag.lastMessage, "Run 'entire doctor' to add them.")
+	require.NotContains(t, ag.lastMessage, "entire agent add", "the fix is doctor, not re-adding an agent already set up")
 }
 
 // requiredHooksReportingAgent is a hook-response mock that answers
