@@ -345,3 +345,148 @@ func TestBareRoot_ExplicitBareRepositoryPolicy(t *testing.T) {
 	assert.Empty(t, string(out.Stderr))
 	b.AssertTurnEndRecorded(sess.ID, "f.txt")
 }
+
+// A session with no home marker (state from a release before markers) is not
+// followed from the bare root: git gives a removed worktree's path and ID to
+// the next one added there, so the worktree now at the recorded path may not
+// be the home. The hook records nothing, anywhere, and stays silent.
+func TestBareRoot_UnmarkedSessionIsNotFollowed(t *testing.T) {
+	t.Parallel()
+	b := newBareRootEnv(t)
+	sess := b.startTurnAtHome()
+	transcript := copyTranscript(t, sess)
+
+	statePath := filepath.Join(b.root, ".bare", "entire-sessions", sess.ID+".json")
+	data, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	var state map[string]any
+	require.NoError(t, json.Unmarshal(data, &state))
+	require.Contains(t, state, "worktree_incarnation", "the session was not marked at home")
+	delete(state, "worktree_incarnation")
+	data, err = json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(statePath, data, 0o600))
+
+	testutil.RunGit(t, b.root, "worktree", "remove", "--force", b.RepoDir)
+	testutil.RunGit(t, b.root, "worktree", "add", "-b", "feature/newcomer", b.RepoDir)
+	before := b.rootSnapshot()
+
+	out := b.userHook(b.root, agentClaudeCode, "stop", map[string]string{
+		"session_id": sess.ID, "transcript_path": transcript,
+	})
+	require.NoError(t, out.Err, "stop from the bare root: %s", out.Stderr)
+	assert.Empty(t, string(out.Stderr))
+	assert.Equal(t, before, b.rootSnapshot(), "the bare root was written to")
+	_, err = os.Stat(filepath.Join(b.RepoDir, ".entire", "metadata"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "the turn was recorded into the worktree re-added at the home's path")
+}
+
+// Repository selectors a hook inherits can make git describe the bare root
+// (or .bare) as a work tree: with GIT_COMMON_DIR alone, git reports the root
+// as the top level of a non-bare repository. The directory is still the bare
+// repository, so the hook acts as one fired there: it follows the session
+// home and writes nothing into the root.
+func TestBareRoot_InheritedRepoSelectorsDoNotMakeTheRootAWorkTree(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		sub       string
+		selectors func(root string) []string
+	}{
+		"common dir": {"", func(root string) []string {
+			return []string{"GIT_COMMON_DIR=" + filepath.Join(root, ".bare")}
+		}},
+		"work tree": {"", func(root string) []string {
+			return []string{"GIT_WORK_TREE=" + root}
+		}},
+		"worktree git dir": {"", func(root string) []string {
+			return []string{"GIT_DIR=" + filepath.Join(root, ".bare", "worktrees", "work")}
+		}},
+		"git dir in .bare": {".bare", func(root string) []string {
+			bare := filepath.Join(root, ".bare")
+			return []string{"GIT_DIR=" + bare, "GIT_COMMON_DIR=" + bare}
+		}},
+		"git dir alone naming .bare": {"", func(root string) []string {
+			return []string{"GIT_DIR=" + filepath.Join(root, ".bare")}
+		}},
+		"git dir alone in .bare": {".bare", func(root string) []string {
+			return []string{"GIT_DIR=" + filepath.Join(root, ".bare")}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBareRootEnv(t)
+			sess := b.startTurnAtHome()
+			before := b.rootSnapshot()
+
+			out := b.userHook(filepath.Join(b.root, tc.sub), agentClaudeCode, "stop", map[string]string{
+				"session_id": sess.ID, "transcript_path": sess.TranscriptPath,
+			}, tc.selectors(b.root)...)
+			require.NoError(t, out.Err, "stop from the bare root: %s", out.Stderr)
+			assert.Empty(t, string(out.Stderr))
+			assert.Equal(t, before, b.rootSnapshot(), "the bare root was written to")
+			_, err := os.Lstat(filepath.Join(b.root, ".bare", ".entire"))
+			require.ErrorIs(t, err, os.ErrNotExist, "the hook wrote .entire into the bare repository")
+			b.AssertTurnEndRecorded(sess.ID, "f.txt")
+		})
+	}
+}
+
+// Under safe.bareRepository=explicit git refuses .bare as a bare repository,
+// and with an inherited GIT_DIR naming it, plus GIT_COMMON_DIR or
+// GIT_WORK_TREE, git takes .bare itself, or whatever GIT_WORK_TREE names, as
+// the work tree. The refusal still identifies a bare repository, so the
+// selectors are dropped: the hook then fails closed, as it does there without
+// them, and writes nothing into .bare or the root.
+func TestBareRoot_InheritedSelectorsInsideBareUnderExplicitPolicy(t *testing.T) {
+	t.Parallel()
+	for name, selectors := range map[string]func(root string) []string{
+		"git dir": func(root string) []string {
+			bare := filepath.Join(root, ".bare")
+			return []string{"GIT_DIR=" + bare, "GIT_COMMON_DIR=" + bare}
+		},
+		"git dir and the root as work tree": func(root string) []string {
+			return []string{"GIT_DIR=" + filepath.Join(root, ".bare"), "GIT_WORK_TREE=" + root}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBareRootEnv(t)
+			sess := b.startTurnAtHome()
+			global := filepath.Join(t.TempDir(), "gitconfig")
+			require.NoError(t, os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600))
+			bare := filepath.Join(b.root, ".bare")
+			before := b.rootSnapshot()
+
+			out := b.userHook(bare, agentClaudeCode, "stop", map[string]string{
+				"session_id": sess.ID, "transcript_path": sess.TranscriptPath,
+			}, append(selectors(b.root), "GIT_CONFIG_GLOBAL="+global)...)
+			require.Error(t, out.Err, "a hook git refuses to place must fail closed")
+			assert.Contains(t, string(out.Stderr), "bareRepository")
+			assert.Equal(t, before, b.rootSnapshot(), "the bare root was written to")
+			_, err := os.Lstat(filepath.Join(bare, ".entire"))
+			require.ErrorIs(t, err, os.ErrNotExist, "the hook wrote .entire into the bare repository")
+		})
+	}
+}
+
+// GIT_DIR alone, naming .bare, is explicit enough for git under
+// safe.bareRepository=explicit: git already reports a bare repository with no
+// work tree. The selector misdescribes nothing, so it is kept, and the hook
+// records nothing and succeeds rather than failing on git's refusal of .bare.
+func TestBareRoot_InheritedGitDirInsideBareUnderExplicitPolicy(t *testing.T) {
+	t.Parallel()
+	b := newBareRootEnv(t)
+	sess := b.startTurnAtHome()
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600))
+	bare := filepath.Join(b.root, ".bare")
+	before := b.rootSnapshot()
+
+	out := b.userHook(bare, agentClaudeCode, "stop", map[string]string{
+		"session_id": sess.ID, "transcript_path": sess.TranscriptPath,
+	}, "GIT_DIR="+bare, "GIT_CONFIG_GLOBAL="+global)
+	require.NoError(t, out.Err, "stop with GIT_DIR naming .bare: %s", out.Stderr)
+	assert.Equal(t, before, b.rootSnapshot(), "the bare root was written to")
+	_, err := os.Lstat(filepath.Join(bare, ".entire"))
+	require.ErrorIs(t, err, os.ErrNotExist, "the hook wrote .entire into the bare repository")
+}
