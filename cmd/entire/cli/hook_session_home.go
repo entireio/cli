@@ -115,19 +115,24 @@ func followSessionHome(cmd *cobra.Command) error {
 // Selectors can make git describe a bare repository as a work tree: with only
 // GIT_COMMON_DIR set to a bare-clone root's own .bare, git reports the root as
 // the top level of a non-bare repository, and the hook would write `.entire`
-// into it. Only a bare repository drops them, as git says without them
-// (paths.IsBareRepository, which reads the explicit policy's refusal as a
-// yes), so selectors that name a work tree for any other directory (a
-// home-directory dotfiles repository, a hook git itself runs) are honoured as
-// before. Once dropped,
-// the hook is one fired in the bare repository: it follows the session home or
-// records nothing. They are removed from this hook's process, rather than from
+// into it. They are dropped only when git, asked without them, says the
+// directory is a bare repository (paths.IsBareRepository, which reads the
+// explicit policy's refusal as a yes) and, asked with them, does not: selectors
+// that name a work tree for any other directory (a home-directory dotfiles
+// repository, a hook git itself runs) are honoured as before, and so are ones
+// that already describe the bare repository, such as GIT_DIR alone naming it,
+// which git accepts under the explicit policy. Once dropped, the hook is one
+// fired in the bare repository: it follows the session home or records
+// nothing. They are removed from this hook's process, rather than from
 // one subprocess, because every later git call in the hook would otherwise
 // inherit them; the agent and the next hook it runs keep them.
 func dropSelectorsInBareRepository(ctx context.Context) error {
 	selectorFree := gitrepo.EnvWithoutRepoOverrides()
 	inherited := os.Environ()
 	if len(selectorFree) == len(inherited) || !paths.IsBareRepository(ctx, selectorFree) {
+		return nil
+	}
+	if paths.IsBareRepository(ctx, inherited) {
 		return nil
 	}
 	for _, kv := range inherited {

@@ -426,10 +426,11 @@ func TestBareRoot_InheritedRepoSelectorsDoNotMakeTheRootAWorkTree(t *testing.T) 
 }
 
 // Under safe.bareRepository=explicit git refuses .bare as a bare repository,
-// and with an inherited GIT_DIR naming it git takes .bare itself, or whatever
-// GIT_WORK_TREE names, as the work tree. The refusal still identifies a bare
-// repository, so the selectors are dropped: the hook then fails closed, as it
-// does there without them, and writes nothing into .bare or the root.
+// and with an inherited GIT_DIR naming it, plus GIT_COMMON_DIR or
+// GIT_WORK_TREE, git takes .bare itself, or whatever GIT_WORK_TREE names, as
+// the work tree. The refusal still identifies a bare repository, so the
+// selectors are dropped: the hook then fails closed, as it does there without
+// them, and writes nothing into .bare or the root.
 func TestBareRoot_InheritedSelectorsInsideBareUnderExplicitPolicy(t *testing.T) {
 	t.Parallel()
 	for name, selectors := range map[string]func(root string) []string{
@@ -460,4 +461,26 @@ func TestBareRoot_InheritedSelectorsInsideBareUnderExplicitPolicy(t *testing.T) 
 			require.ErrorIs(t, err, os.ErrNotExist, "the hook wrote .entire into the bare repository")
 		})
 	}
+}
+
+// GIT_DIR alone, naming .bare, is explicit enough for git under
+// safe.bareRepository=explicit: git already reports a bare repository with no
+// work tree. The selector misdescribes nothing, so it is kept, and the hook
+// records nothing and succeeds rather than failing on git's refusal of .bare.
+func TestBareRoot_InheritedGitDirInsideBareUnderExplicitPolicy(t *testing.T) {
+	t.Parallel()
+	b := newBareRootEnv(t)
+	sess := b.startTurnAtHome()
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600))
+	bare := filepath.Join(b.root, ".bare")
+	before := b.rootSnapshot()
+
+	out := b.userHook(bare, agentClaudeCode, "stop", map[string]string{
+		"session_id": sess.ID, "transcript_path": sess.TranscriptPath,
+	}, "GIT_DIR="+bare, "GIT_CONFIG_GLOBAL="+global)
+	require.NoError(t, out.Err, "stop with GIT_DIR naming .bare: %s", out.Stderr)
+	assert.Equal(t, before, b.rootSnapshot(), "the bare root was written to")
+	_, err := os.Lstat(filepath.Join(bare, ".entire"))
+	require.ErrorIs(t, err, os.ErrNotExist, "the hook wrote .entire into the bare repository")
 }
