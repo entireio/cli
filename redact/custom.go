@@ -36,6 +36,14 @@ type CustomRulesConfig struct {
 	Logger *slog.Logger
 }
 
+// ValidatePattern reports why a user-supplied pattern would be skipped by
+// ConfigureCustomRules or ConfigurePII (it fails to compile or can match the
+// empty string), or nil when it would be used.
+func ValidatePattern(pattern string) error {
+	_, err := compileUserPattern(pattern)
+	return err
+}
+
 // LabeledPattern is one user-supplied regex and the label that names it.
 type LabeledPattern struct {
 	Label   string

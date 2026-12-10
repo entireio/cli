@@ -228,6 +228,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, effectiveSettings)
+	writeEffectiveRedaction(w, effectiveSettings, loadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
 	writeUncoveredAgents(ctx, w, effectiveSettings)

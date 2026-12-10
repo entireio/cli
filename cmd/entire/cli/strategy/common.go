@@ -513,8 +513,10 @@ func RedactionRulesUnloaded() error {
 // A rule set already configured is not reloaded, so the first caller's
 // context wins for it.
 func EnsureRedactionConfigured(ctx context.Context) error {
+	// A canceled ctx must not make a repository read as "no repository" and
+	// select the user-only set for the rest of the process.
 	ruleSet := userOnlyRuleSet
-	if root, err := paths.WorktreeRoot(ctx); err == nil {
+	if root, err := paths.WorktreeRoot(context.WithoutCancel(ctx)); err == nil {
 		ruleSet = root
 	}
 	return ensureRedactionRuleSet(ctx, ruleSet)
@@ -660,45 +662,9 @@ func configureRedaction(ctx context.Context, ruleSet string) {
 			slog.String("error", lerr.Error()),
 		)
 	}
-	if len(inline) > 0 || len(packs) > 0 || len(userRules) > 0 {
-		redact.ConfigureCustomRules(redact.CustomRulesConfig{
-			Inline: inline,
-			Packs:  packs,
-			User:   userRules,
-			Logger: logger,
-		})
-		configured := len(inline) + len(userRules)
-		for _, p := range packs {
-			configured += len(p.Rules)
-		}
-		if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
-			errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
-		}
-	}
+	configureCustomRedactions(inline, packs, userRules, logger)
 
-	// OpenAI Privacy Filter (opt-in 9th layer).
-	if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
-		opf := s.Redaction.OpenAIPrivacyFilter //nolint:staticcheck // OPF is deprecated but still honored until it is removed
-		// The loader records rather than logs (see
-		// settings.enforceOPFCommandTrust); surface it here or a user
-		// whose configured binary is ignored gets no signal.
-		if cmd, reason, rejected := opf.CommandRejection(); rejected {
-			warnUser(ctx, "redaction",
-				"ignoring openai_privacy_filter.command; falling back to \"opf\" on $PATH",
-				fmt.Sprintf("ignoring openai_privacy_filter.command (%s); using \"opf\" from $PATH.", reason),
-				slog.String("reason", reason),
-				slog.String("ignored_command", cmd),
-				slog.String("remediation", "set redaction.openai_privacy_filter.command in .entire/settings.local.json, and keep that file out of version control"),
-			)
-		}
-		redact.ConfigurePrivacyFilter(redact.OPFConfig{
-			Enabled:    opf.Enabled,
-			Categories: opf.Categories,
-			Command:    opf.Command,
-			Timeout:    opf.TimeoutSeconds,
-			Logger:     logger,
-		})
-	}
+	configureOPF(ctx, s, logger)
 
 	// Load-time summary so "are my rules active?" is answerable from the
 	// log alone.
@@ -726,6 +692,54 @@ func configureRedaction(ctx context.Context, ruleSet string) {
 			slog.Bool("pii", repoPII || user.PIIEnabled()),
 			slog.Bool("opf", redact.OPFEnabled()),
 		)
+	}
+}
+
+// configureCustomRedactions installs the custom rules of every set, recording
+// in errRedactionRulesUnloaded any that failed to compile. Called with
+// redactionMu held.
+func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, userRules []redact.LabeledPattern, logger *slog.Logger) {
+	if len(inline) > 0 || len(packs) > 0 || len(userRules) > 0 {
+		redact.ConfigureCustomRules(redact.CustomRulesConfig{
+			Inline: inline,
+			Packs:  packs,
+			User:   userRules,
+			Logger: logger,
+		})
+		configured := len(inline) + len(userRules)
+		for _, p := range packs {
+			configured += len(p.Rules)
+		}
+		if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
+			errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
+		}
+	}
+}
+
+// configureOPF installs the repository's OpenAI Privacy Filter setting, if any.
+func configureOPF(ctx context.Context, s *settings.EntireSettings, logger *slog.Logger) {
+	// OpenAI Privacy Filter (opt-in 9th layer).
+	if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
+		opf := s.Redaction.OpenAIPrivacyFilter //nolint:staticcheck // OPF is deprecated but still honored until it is removed
+		// The loader records rather than logs (see
+		// settings.enforceOPFCommandTrust); surface it here or a user
+		// whose configured binary is ignored gets no signal.
+		if cmd, reason, rejected := opf.CommandRejection(); rejected {
+			warnUser(ctx, "redaction",
+				"ignoring openai_privacy_filter.command; falling back to \"opf\" on $PATH",
+				fmt.Sprintf("ignoring openai_privacy_filter.command (%s); using \"opf\" from $PATH.", reason),
+				slog.String("reason", reason),
+				slog.String("ignored_command", cmd),
+				slog.String("remediation", "set redaction.openai_privacy_filter.command in .entire/settings.local.json, and keep that file out of version control"),
+			)
+		}
+		redact.ConfigurePrivacyFilter(redact.OPFConfig{
+			Enabled:    opf.Enabled,
+			Categories: opf.Categories,
+			Command:    opf.Command,
+			Timeout:    opf.TimeoutSeconds,
+			Logger:     logger,
+		})
 	}
 }
 

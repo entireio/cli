@@ -73,6 +73,8 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 		"wrong type":            `{"all": {"custom_redactions": ["a+"]}}`,
 		"privacy filter":        `{"all": {"openai_privacy_filter": {"enabled": true, "command": "/tmp/x"}}}`,
 		"images not redaction":  `{"all": {"images": "drop"}}`,
+		"invalid PII regex":     `{"all": {"pii": {"enabled": true, "custom_patterns": {"EMP": "E[0-9"}}}}`,
+		"empty-matching custom": `{"all": {"custom_redactions": {"A": "a*"}}}`,
 		"bad outer shape":       `{"everywhere": {}}`,
 		"bad repo entry":        `{"repos": {"/": {"pii": {"enabled": "yes"}}}}`,
 		"one bad of two (all)":  `{"all": {"pii": {"enabled": true, "emial": true}}, "repos": {"/": {"custom_redactions": {"A": "a+"}}}}`,
@@ -153,5 +155,5 @@ func TestUserRedaction_Summary(t *testing.T) {
 
 	ur := LoadUserRedaction(t.Context(), "")
 	assert.Equal(t, []string{"user:all: 2 custom pattern(s), PII (email, ip) + 1 PII pattern(s), goredact on"}, ur.Summary())
-	assert.Equal(t, "repo: built-in rules only", (&EntireSettings{}).RepoRedactionSummary())
+	assert.Equal(t, "repo settings: built-in rules only (rule packs in .entire/redactors/ not listed)", (&EntireSettings{}).RepoRedactionSummary())
 }

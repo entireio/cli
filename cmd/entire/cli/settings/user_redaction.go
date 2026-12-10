@@ -13,6 +13,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+	"github.com/entireio/cli/redact"
 )
 
 // UserRedactionBlock is the top-level user settings block holding the
@@ -192,6 +193,22 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 	if err := decoder.Decode(&rules); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	// A pattern redact would skip is a rule of the developer's not in
+	// effect, so the entry fails closed rather than applying the rest.
+	var pii map[string]string
+	if rules.PII != nil {
+		pii = rules.PII.CustomPatterns
+	}
+	for _, group := range []struct {
+		key      string
+		patterns map[string]string
+	}{{"custom_redactions", rules.CustomRedactions}, {"pii.custom_patterns", pii}} {
+		for _, label := range sortedLabels(group.patterns) {
+			if err := redact.ValidatePattern(group.patterns[label]); err != nil {
+				return nil, fmt.Errorf("%s: %s[%q]: %w", name, group.key, label, err)
+			}
+		}
+	}
 	for _, sc := range []struct {
 		label string
 		field **ScannerSettings
@@ -317,14 +334,18 @@ func (ur *UserRedaction) Summary() []string {
 	return lines
 }
 
-// RepoRedactionSummary describes the repository's own rules in the same form
+// RepoRedactionSummary describes the repository's settings-file rules in the same form
 // as UserRedaction.Summary.
 func (s *EntireSettings) RepoRedactionSummary() string {
 	if s == nil || s.Redaction == nil {
-		return "repo: " + describeRedactionRules(nil, nil, nil, nil)
+		return "repo settings: " + describeRedactionRules(nil, nil, nil, nil) + " (rule packs in .entire/redactors/ not listed)"
 	}
 	r := s.Redaction
-	return "repo: " + describeRedactionRules(r.CustomRedactions, r.PII, nil, nil)
+	desc := describeRedactionRules(r.CustomRedactions, r.PII, r.Betterleaks, r.Goredact)
+	if !s.BetterleaksEnabled() {
+		desc += ", betterleaks off"
+	}
+	return "repo settings: " + desc + " (rule packs in .entire/redactors/ not listed)"
 }
 
 func describeRedactionRules(custom map[string]string, pii *PIISettings, betterleaks, goredact *ScannerSettings) string {
@@ -367,12 +388,17 @@ func describeRedactionRules(custom map[string]string, pii *PIISettings, betterle
 	return strings.Join(parts, ", ")
 }
 
-func sortedPatterns(source string, m map[string]string) []UserRedactionPattern {
+func sortedLabels(m map[string]string) []string {
 	labels := make([]string, 0, len(m))
 	for label := range m {
 		labels = append(labels, label)
 	}
 	sort.Strings(labels)
+	return labels
+}
+
+func sortedPatterns(source string, m map[string]string) []UserRedactionPattern {
+	labels := sortedLabels(m)
 	out := make([]UserRedactionPattern, 0, len(labels))
 	for _, label := range labels {
 		out = append(out, UserRedactionPattern{Source: source, Label: label, Pattern: m[label]})
