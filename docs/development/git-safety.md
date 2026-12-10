@@ -403,6 +403,18 @@ Windows is deliberately outside that invariant rather than an exception to it:
 `realRunInstaller` is unimplemented there, so the string is only ever printed
 for the user to paste.
 
+#### User-level hooks run a pinned binary
+
+Project hooks name a bare `entire`, because they are committed and shared across machines. The user-level hooks `entire enable --global` installs (Claude Code, Codex, OpenCode, Pi) name one absolute path instead: global enable reaches every repository, so a bare name would be looked up on PATH on every agent event in every one of them, and whichever `entire` came first in the agent's environment would run with the hook payload. That is an older install that rejects the hooks' `--scope` flag (Claude Code started from the Dock or an IDE often gets a shorter PATH than the terminal), or a binary a repository's direnv or mise environment puts first.
+
+- **Which binary.** `selectHookBinary` (`cli/global_enable_binary.go`) pins the `entire` on PATH that resolves to the running binary, so the hooks name the stable entry point (`~/.local/bin/entire`, Homebrew's `bin/entire` rather than the versioned Caskroom or Cellar file, a Nix profile's `bin/entire`), else `os.Executable()` as the OS reports it (a dev build run by path). It refuses a temporary build (the temp directory, Go's build cache, any `go-build*` directory) and a binary in a version manager's install directory (`$MISE_INSTALLS_DIR`, else mise's data directory's `installs`; `$ASDF_DATA_DIR/installs`; `/nix/store` when no profile points at it), passing over a refused PATH entry for a later one: their only stable entry point is a shim that picks the binary per directory, and their real path changes with every version. A shim first on PATH is not refused when it falls through to the running binary. A path a git repository tracks, or one reaching the binary through any tracked symlink (a repository's `bin/entire` that its direnv or mise environment puts first on PATH, or a committed directory symlink behind one of the user's own), is passed over, and a running binary that is tracked is refused: a later checkout or pull could retarget it. `gitTracksPath` resolves the path one component at a time and asks git about every symlink it meets and the file it ends at, never a real directory: Homebrew's prefix is a git work tree whose `bin` holds the tracked `brew`. On Windows, when Codex would write its cmd.exe form, that form's limits are checked here too, so no agent is left half pinned.
+- **Where it is kept.** `agent.SetUserHookBinary` records it in `user-hooks-binary.json` beside `user-hooks.json`, under the same lock. `entire enable --global` writes the flag before the pin, and `entire disable --global` clears the pin with `agent.ClearUserHookBinary` only while the flag is still off, so a concurrent enable keeps its pin; `MergedUserFile.Merge` and `GeneratedUserFile.Render` render with it. No record means hooks an earlier global enable wrote, which keep the bare form until `entire enable --global` is run again; status and doctor say so.
+- **Reports.** `entire status` reports a missing, unpinned or version-manager binary without starting anything; `entire doctor` also probes a pinned binary that is not the running one with `--version` (cobra answers the flag before any pre-run, so the probed binary does not rewrite the hooks) and asks git whether a repository tracks it.
+- **Who rewrites them.** `ensureGlobalEnableHooks` runs on every foreground command, but only the pinned binary (`isRunningBinary`) rewrites pinned hooks, so another install or a dev build never points them at itself or writes a format the pinned binary does not understand. The install re-checks, under its lock, that the pin has not changed since it was read.
+- **Quoting.** The path goes into the hook line without quote characters, because the agent's hook shell may be POSIX sh, Git Bash, PowerShell or cmd.exe, and they quote differently. The sh form (`agent.WrapSilentHookCommand`, `WrapJSONWarningHookCommand`, `SilentHookScript`) writes it as one backslash-escaped word, with forward slashes on Windows, and checks it with `[ -x … ]` instead of `command -v entire`. A single quote or a control character cannot be carried, and `agent.ValidateHookBinary` refuses them. OpenCode's plugin and Pi's extension embed the same word in their template literal and string.
+- **Codex's Windows cmd.exe form** (`agent.WrapWindowsSilentHookCommand`) cannot name a path with spaces: quotes inside its `cmd.exe /d /s /c "…"` block break under PowerShell. It adds `set PATH=<dir>;%PATH%& ` to the existing wrapper instead, which takes spaces and parentheses unquoted, and keeps the `where.exe entire` guard and the bare `entire`. The pinned binary therefore wins over every other `entire` while it exists; if it is removed, the next `entire` on PATH runs, as with a bare hook. It pins only a file named `entire.exe` in a directory without `& | < > ^ % " $ ;` or a backtick: `;` would split the directory into two PATH entries. `TestWindowsPinnedWrapper_RunsThePinnedDirectoryFirst` runs it under both Codex hook shells.
+- **Recognition.** `agent.IsManagedHookCommand` accepts the pinned forms (the Windows one already matched `windowsHookWrapperShape`), so an install replaces a bare set with a pinned one and back, and `entire disable --global` removes either. `agent.PinnedHookBinary` names the binary a command runs. Releases before this change do not recognize the pinned forms: one run with global enable on adds a bare set beside them, which the pinned binary's next command removes.
+
 #### Background Workers on Windows - A Headless Console, Not No Console
 
 `execx.SpawnDetached` starts its workers with `CREATE_NO_WINDOW`
@@ -421,3 +433,54 @@ probes to fail. Never route one helper through the other. Windows ignores
 `TestWindowsDetachHelpersSetDistinctConsoleFlags` pins each helper's flags.
 Unix workers start a new session, which already leaves their descendants
 without a terminal.
+
+#### Configured remote identity and SSH aliases
+
+Keep `gitremote.ParseURL` deterministic. Configured-remote identity uses
+`ResolveInfo(ctx, dir, env, rawURL)` to discover an unknown direct SSH host
+through OpenSSH `ssh -G`. Known forges, HTTPS, `entire://`, remote helpers,
+and explicit user reference parsers do not need discovery.
+
+Discovery enriches **only `Forge`**. Preserve `Host`, `Port`, the original
+remote, and Git's authentication/key selection. Never use enrichment to rewrite
+a transport URL or authorize a checkpoint destination; token/transport
+constructors and dedicated-store ownership votes continue using `ParseURL`.
+`ResolveRepository` additionally applies the normalized, known-forge
+checkpoint-matching contract.
+
+Honor `GIT_SSH_COMMAND > core.sshCommand > GIT_SSH > ssh`, but run only the exact
+plain `ssh` command. Never execute configured wrappers or interpret shell
+strings. Pass validated user/port values as separate arguments and set the
+target worktree directory. `ssh -G` evaluates Host/Match rules, including
+**Match exec**, which can execute local commands: discovery is not guaranteed
+to be side-effect-free or network-free.
+
+Bound Git-config and SSH discovery together; shorter caller deadlines win.
+Cancellation uses `execx.TerminateOnCancel` with bounded pipe cleanup. Unix
+kills the process group; Windows currently kills only the direct child.
+Escaped descendants and helpers surviving a successful parent exit may remain.
+Keep the full resolver budget for checkpoint push matching to avoid silently
+suppressing synchronization. Wizard discovery logs when its total scan budget
+expires; unsupported origins are normal skips, and lookup failures are debug
+information.
+
+A parsed `Info` plus an error does not establish identity. Never persist that
+as unsupported or disabled. Successful unknown hosts, unavailable plain SSH,
+and unsupported custom commands return an empty Forge without an error.
+Best-effort callers may preserve parsed coordinates on optional failure, but
+must propagate caller cancellation/deadlines; persistent decisions use strict
+resolution. Forge-qualified cache keys must not match old unqualified keys.
+
+Cache discovery only within one operation, keyed by host/user/port, directory,
+and the complete child environment. Start a new operation after configuration
+or CWD changes. Do not retain context failures or make healthy concurrent
+waiters inherit another caller's cancellation. Targeted repository queries use
+`gitrepo.EnvWithoutRepoOverrides()`; ambient queries honor the caller's selectors.
+Search defaults retain command flags, discard removed inline filters, and
+resolve the current repo lazily when no explicit scope remains.
+
+Tests use `testutil.InstallFakeSSH` (or `InstallFakeSSHWithCalls`) with isolated
+Git configuration. HOME isolation alone is insufficient for real OpenSSH,
+which may use the passwd entry's home. Explicit `ssh -F <temporary-config>`
+probes are component measurements, not end-to-end benchmarks; do not weaken
+the production custom-command guard to inject `-F`.

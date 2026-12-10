@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/entireio/cli/internal/entireclient/netcause"
 )
 
 // countingSource hands out tok-1, tok-2, ... and records 401 reports.
@@ -35,6 +37,20 @@ func (s *countingSource) Unauthorized(token string) {
 	s.unauthorized = append(s.unauthorized, token)
 }
 
+// newTokenSourceTestClient builds the client through NewClientWithTokenSource,
+// so its bearer wiring stays under test, then points the bearer at srv's own
+// transport instead of http.DefaultTransport (see client_test.go).
+func newTokenSourceTestClient(t *testing.T, source TokenSource, srv *httptest.Server) *Client {
+	t.Helper()
+	c := NewClientWithTokenSource(source, srv.URL)
+	bearer, ok := c.httpClient.Transport.(*bearerTransport)
+	if !ok {
+		t.Fatalf("transport is %T, want *bearerTransport", c.httpClient.Transport)
+	}
+	bearer.base = netcause.Transport(srv.Client().Transport)
+	return c
+}
+
 func TestTokenSourceClient_AsksPerRequestAndReports401(t *testing.T) {
 	t.Parallel()
 
@@ -54,7 +70,7 @@ func TestTokenSourceClient_AsksPerRequestAndReports401(t *testing.T) {
 	defer server.Close()
 
 	source := &countingSource{}
-	client := NewClientWithTokenSource(source, server.URL)
+	client := newTokenSourceTestClient(t, source, server)
 	for range 3 {
 		resp, err := client.Get(context.Background(), "/x")
 		if err != nil {
@@ -84,7 +100,7 @@ func TestTokenSourceClient_SourceErrorSendsNothing(t *testing.T) {
 	defer server.Close()
 
 	errExchange := errors.New("exchange refused")
-	client := NewClientWithTokenSource(&countingSource{err: errExchange}, server.URL)
+	client := newTokenSourceTestClient(t, &countingSource{err: errExchange}, server)
 	resp, err := client.Get(context.Background(), "/x")
 	if resp != nil {
 		resp.Body.Close()

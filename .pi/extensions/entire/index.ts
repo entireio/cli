@@ -56,6 +56,11 @@ function findOnPath(name: string): string | null {
   return null;
 }
 
+// A bash call whose command holds this marker may publish the session intent
+// (`echo "Entire-Session-Intent: <goal>"`). Only such calls go to the
+// session_intent hook, which parses the command itself.
+const SESSION_INTENT_MARKER = "Entire-Session-Intent:";
+
 // isFixedDir reports whether a PATH entry names a directory independent of
 // the working directory. A Windows entry rooted without a drive ("\bin")
 // follows the current drive, so only drive-letter and UNC roots count there.
@@ -167,9 +172,18 @@ export default function (pi: ExtensionAPI) {
   // while still inheriting the parent's TTY, and Entire's git hooks live in
   // .git/hooks independently of this extension, so a nested subagent that commits
   // needs this hardening at least as much as the parent does.
+  // Session intent echoes by tool call id, noted before the hardening below
+  // rewrites the command and published from tool_result once the echo ran:
+  // a call can still be blocked or denied after tool_call. Only the top-level
+  // Pi publishes: a nested Pi is a subagent.
+  const intentEchoes = new Map<string, string>();
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
     const input = event.input as { command?: string };
+    if (!nested && typeof event.toolCallId === "string" && typeof input.command === "string" &&
+        input.command.includes(SESSION_INTENT_MARKER)) {
+      intentEchoes.set(event.toolCallId, input.command);
+    }
     if (typeof input.command !== "string" || input.command.includes("GIT_TERMINAL_PROMPT=")) {
       return;
     }
@@ -179,6 +193,19 @@ export default function (pi: ExtensionAPI) {
   // Everything below forwards session lifecycle to Entire, which only the
   // top-level Pi may do.
   if (nested) return;
+
+  pi.on("tool_result", async (event, ctx) => {
+    const command = intentEchoes.get(event.toolCallId);
+    if (command === undefined) return;
+    intentEchoes.delete(event.toolCallId);
+    if (event.isError) return;
+    // Not awaited: the hook records the intent and starts a detached sender.
+    void fireHook("session_intent", {
+      type: "session_intent",
+      session_file: ctx?.sessionManager?.getSessionFile?.(),
+      command,
+    });
+  });
 
   pi.on("input", async (event) => {
     const skill = parseSkillInvocation(event.text);

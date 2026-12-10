@@ -1426,7 +1426,7 @@ func TestSaveProjectRaw_CreatesMissingParentDir(t *testing.T) {
 	path := filepath.Join(tmpDir, ".entire", "settings.json")
 
 	raw := map[string]json.RawMessage{"enabled": json.RawMessage("false")}
-	if err := SaveProjectRaw(path, raw); err != nil {
+	if err := SaveProjectRaw(WithWorktreeRoot(context.Background(), tmpDir), path, raw); err != nil {
 		t.Fatalf("SaveProjectRaw() into a missing .entire dir should succeed, got: %v", err)
 	}
 
@@ -1446,7 +1446,7 @@ func TestSaveLocalRaw_CreatesMissingParentDir(t *testing.T) {
 	path := filepath.Join(tmpDir, ".entire", "settings.local.json")
 
 	raw := map[string]json.RawMessage{"enabled": json.RawMessage("false")}
-	if err := SaveLocalRaw(path, raw); err != nil {
+	if err := SaveLocalRaw(WithWorktreeRoot(context.Background(), tmpDir), path, raw); err != nil {
 		t.Fatalf("SaveLocalRaw() into a missing .entire dir should succeed, got: %v", err)
 	}
 
@@ -1643,10 +1643,10 @@ func TestLoad_RefusesContentAfterFirstJSONValue(t *testing.T) {
 		local   string // empty: no local file
 		wantErr string
 	}{
-		{"project second object", `{"enabled":true,"session_intent":true}` + "\n" + `{"session_intent":false}`, "", "multiple JSON values"},
-		{"project trailing garbage", `{"enabled":true,"session_intent":true}x`, "", "trailing data"},
-		{"local second object", `{"enabled":true}`, `{"session_intent":true}` + "\n" + `{"session_intent":false}`, "multiple JSON values"},
-		{"local trailing garbage", `{"enabled":true}`, `{"session_intent":true}}`, "trailing data"},
+		{"project second object", `{"enabled":true}` + "\n" + `{"disable_session_intent":true}`, "", "multiple JSON values"},
+		{"project trailing garbage", `{"enabled":true}x`, "", "trailing data"},
+		{"local second object", `{"enabled":true}`, `{"enabled":true}` + "\n" + `{"disable_session_intent":true}`, "multiple JSON values"},
+		{"local trailing garbage", `{"enabled":true}`, `{"disable_session_intent":false}}`, "trailing data"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1673,8 +1673,8 @@ func TestLoadFromFileAndBytes_RefuseContentAfterFirstJSONValue(t *testing.T) {
 		content string
 		wantErr string
 	}{
-		{"second object", `{"session_intent":true}` + "\n" + `{"session_intent":false}`, "multiple JSON values"},
-		{"trailing garbage", `{"session_intent":true}x`, "trailing data"},
+		{"second object", `{"enabled":true}` + "\n" + `{"disable_session_intent":true}`, "multiple JSON values"},
+		{"trailing garbage", `{"enabled":true}x`, "trailing data"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1698,13 +1698,13 @@ func TestLoadFromFileAndBytes_RefuseContentAfterFirstJSONValue(t *testing.T) {
 func TestLoad_AcceptsTrailingWhitespace(t *testing.T) {
 	t.Parallel()
 
-	ctx := trailingContentRepo(t, "{\"enabled\":true}\n\n  \t\n", "{\"session_intent\":true}\r\n")
+	ctx := trailingContentRepo(t, "{\"enabled\":true}\n\n  \t\n", "{\"disable_session_intent\":true}\r\n")
 	got, err := Load(ctx)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !got.SessionIntent {
-		t.Error("SessionIntent = false, want true")
+	if got.IsSessionIntentEnabled() {
+		t.Error("IsSessionIntentEnabled() = true, want false: the local opt-out was not read")
 	}
 	if _, err := LoadFromBytes([]byte("{\"enabled\":true}\n")); err != nil {
 		t.Errorf("LoadFromBytes with trailing newline: %v", err)

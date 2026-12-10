@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +34,9 @@ type fakeProjectTrailCore struct {
 	resolutionJSON string
 	clusters       []coreapi.Cluster
 	resolveErr     error
+	// project answers GetProject (a --project ID); getCalls counts them.
+	project  *coreapi.Project
+	getCalls int
 }
 
 func (f *fakeProjectTrailCore) ResolveProject(_ context.Context, params coreapi.ResolveProjectParams) (*coreapi.ResolveProjectOutputBody, error) {
@@ -69,6 +74,14 @@ func (f *fakeProjectTrailCore) ResolveProject(_ context.Context, params coreapi.
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeProjectTrailCore) GetProject(_ context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error) {
+	f.getCalls++
+	if f.project == nil || !strings.EqualFold(params.ProjectId, f.project.ID) {
+		return nil, &coreapi.ErrorModelStatusCode{StatusCode: http.StatusNotFound}
+	}
+	return f.project, nil
 }
 
 func (f *fakeProjectTrailCore) ListClusters(context.Context) (*coreapi.ListClustersOutputBody, error) {
@@ -573,4 +586,84 @@ func TestProjectTrailProjectResolveOtherErrorsKeepCause(t *testing.T) {
 	require.ErrorIs(t, err, cause)
 	require.NotErrorIs(t, err, errProjectTrailProjectNotFound)
 	assert.Equal(t, "resolve project gh/acme: boom detail (HTTP 500)", err.Error())
+}
+
+// --project takes a project ID too: it is looked up once for its reference,
+// which routes the request, and output names the project by that reference.
+func TestProjectTrailProjectFlag_AcceptsID(t *testing.T) {
+	core, _ := setupProjectTrailTest(t, func(w http.ResponseWriter, _ *http.Request) {
+		item := projectTrailTestResource()
+		item.Project = &api.TrailProject{ID: projectTrailTestProject}
+		item.Project.Reference.Forge, item.Project.Reference.Project = "gh", "acme"
+		assert.NoError(t, json.NewEncoder(w).Encode(item))
+	})
+	core.project = &coreapi.Project{ID: projectTrailTestProject, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
+	out, _, err := executeProjectTrailTest(t, "show", "42", "--project", strings.ToLower(projectTrailTestProject))
+	require.NoError(t, err)
+	require.Regexp(t, `(?m)^  Project: +gh/acme$`, out)
+	require.NotContains(t, out, projectTrailTestProject)
+	require.Equal(t, 1, core.getCalls)
+	require.Equal(t, 1, core.resolveCalls)
+
+	_, _, err = executeProjectTrailTest(t, "show", "42", "--project", "01ARZ3NDEKTSV4RRFFQ69G5FAX")
+	require.ErrorContains(t, err, "does not exist or is not visible to your login")
+}
+
+// A path that reaches the project through a repository checks the
+// repository's owning project against the pin; with no pin it asks nothing.
+//
+// Not parallel: withFakeCellCore swaps the package-level core client.
+func TestCheckTrailProjectPinForRepo(t *testing.T) {
+	const pinned = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+	withFakeCellCore(t, &fakeCellCore{repoErr: errors.New("no request expected")})
+	require.NoError(t, checkTrailProjectPinForRepo(t.Context(), "repo-id"), "no pin, no request")
+
+	pinCtx := context.WithValue(t.Context(), trailProjectPinKey{}, pinned)
+	withFakeCellCore(t, &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: strings.ToLower(pinned)}})
+	require.NoError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"))
+
+	withFakeCellCore(t, &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: projectTrailTestProject}})
+	require.EqualError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"), "--project "+pinned+" no longer resolves to that project; nothing was done")
+
+	// The ownership lookup is bounded: the command's context has no
+	// deadline, and the coreapi client bounds only connection setup.
+	deadlined := &deadlineRecordingCellCore{fakeCellCore: &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", OwningProjectId: pinned}}}
+	prevCore := newCellCoreClient
+	newCellCoreClient = func() (cellCoreClient, error) { return deadlined, nil }
+	t.Cleanup(func() { newCellCoreClient = prevCore })
+	require.NoError(t, checkTrailProjectPinForRepo(pinCtx, "repo-id"))
+	require.True(t, deadlined.hadDeadline, "GetRepo must run under a deadline")
+	require.LessOrEqual(t, deadlined.remaining, requiredCellResolveTimeout)
+}
+
+// deadlineRecordingCellCore records whether GetRepo ran under a deadline.
+type deadlineRecordingCellCore struct {
+	*fakeCellCore
+
+	hadDeadline bool
+	remaining   time.Duration
+}
+
+func (c *deadlineRecordingCellCore) GetRepo(ctx context.Context, params coreapi.GetRepoParams) (*coreapi.RepoHeaders, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		c.hadDeadline, c.remaining = true, time.Until(deadline)
+	}
+	return c.fakeCellCore.GetRepo(ctx, params)
+}
+
+// A project ID pins the project: if its reference resolves to a different
+// project by the time the command routes (the reference was reassigned in
+// between), the command stops before reading or writing anything.
+func TestProjectTrailProjectFlag_IDPinsTheProject(t *testing.T) {
+	core, _ := setupProjectTrailTest(t, func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("no request may reach the project cell, got %s %s", r.Method, r.URL.Path)
+	})
+	const requested = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+	core.project = &coreapi.Project{ID: requested, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
+	// ResolveProject answers gh/acme with projectTrailTestProject, another project.
+	_, _, err := executeProjectTrailTest(t, "show", "42", "--project", requested)
+	require.EqualError(t, err, "--project "+requested+" no longer resolves to that project; nothing was done")
+
+	_, _, err = executeProjectTrailTest(t, "list", "--project", requested)
+	require.ErrorContains(t, err, "no longer resolves to that project")
 }

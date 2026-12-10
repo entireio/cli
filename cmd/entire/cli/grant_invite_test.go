@@ -25,9 +25,9 @@ import (
 
 const (
 	inviteID       = "01M7BDT64K8BTHRT2996R6XNG2"
-	invitedBody    = `{"$schema":"https://us.console.entire.io/api/v1/schemas/AccountInvited.json","status":"invited","invitation_id":"` + inviteID + `","expires_at":"2026-11-20T21:42:56.403044Z"}`
-	membershipBody = `{"$schema":"https://us.console.entire.io/api/v1/schemas/Membership.json","id":"01HZX7QABCDEFGHJKMNPQRSTM1","accountId":"` + wiringGranteeULID + `","orgId":"` + wiringOrgULID + `","role":"member","status":"active","provider":"github","handle":"alice","createdAt":"2026-11-01T10:00:00Z"}`
-	grantedBody    = `{"$schema":"https://us.console.entire.io/api/v1/schemas/GrantProjectAccessOutputBody.json","status":"granted"}`
+	invitedBody    = `{"$schema":"https://us.auth.entire.io/api/v1/schemas/AccountInvited.json","status":"invited","invitation_id":"` + inviteID + `","expires_at":"2026-11-20T21:42:56.403044Z"}`
+	membershipBody = `{"$schema":"https://us.auth.entire.io/api/v1/schemas/Membership.json","id":"01HZX7QABCDEFGHJKMNPQRSTM1","accountId":"` + wiringGranteeULID + `","orgId":"` + wiringOrgULID + `","role":"member","status":"active","provider":"github","handle":"alice","createdAt":"2026-11-01T10:00:00Z"}`
+	grantedBody    = `{"$schema":"https://us.auth.entire.io/api/v1/schemas/GrantProjectAccessOutputBody.json","status":"granted"}`
 )
 
 // addReply is one canned answer to an add: status, content type and body.

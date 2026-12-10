@@ -27,6 +27,15 @@ import type { Plugin } from "@opencode-ai/plugin"
 // This process's own environment is left as it is.
 let shPath: string | null | undefined
 
+// A bash call whose command holds this marker may publish the session intent
+// (`echo "Entire-Session-Intent: <goal>"`). Only such calls go to the
+// session-intent hook, which parses the command itself.
+const SESSION_INTENT_MARKER = "Entire-Session-Intent:"
+
+function publishesSessionIntent(tool: unknown, command: unknown): command is string {
+  return tool === "bash" && typeof command === "string" && command.includes(SESSION_INTENT_MARKER)
+}
+
 // hookShell returns the program the hooks start as `sh`: the bare name off
 // Windows, where lookup already uses PATH only; on Windows the full path of
 // the first sh on PATH, or null when there is none, in which case the hook is
@@ -467,6 +476,14 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     // killed before it finished.
     "tool.execute.after": async (input, output) => {
       try {
+        // Session intent: only the user's own session's echo, never a
+        // subagent's. Not awaited; the hook records the intent and starts a
+        // detached sender.
+        const command = (input as any).args?.command
+        if (publishesSessionIntent(input.tool, command)) {
+          if (!childSessions.has(input.sessionID)) void callHook("session-intent", { session_id: input.sessionID, command })
+          return
+        }
         if (input.tool !== "task") return
         const key = callKey(input.sessionID, input.callID)
         const announced = takeLiveTask(key)
@@ -1095,6 +1112,13 @@ async function entireSetup(ctx: any) {
   // child's execution ends.
   await ctx.tool.hook("execute.after", async (e: any) => {
     try {
+      // Session intent: only a top-level session this instance owns, never a
+      // child's, and only an echo that ran (a denied or failed call has status
+      // "error"). Not awaited, so the shared service never waits on it.
+      if (publishesSessionIntent(e?.tool, e?.input?.command)) {
+        if (e.status !== "error" && sessions.has(e.sessionID)) void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
+        return
+      }
       if (e?.tool !== "subagent" && e?.tool !== "task") return
       if (!tracked(e.sessionID) || !e.id) return
       const key = callKey(e.sessionID, e.id)
