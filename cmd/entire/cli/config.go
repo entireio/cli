@@ -286,6 +286,22 @@ func OutdatedHookAgents(ctx context.Context) []types.AgentName {
 	return outdated
 }
 
+// sessionIntentUnsentAgents returns the agents whose Entire hooks in this repo
+// cannot catch the session intent echo, so they send no intent while it is on.
+func sessionIntentUnsentAgents(ctx context.Context) []types.AgentName {
+	var unsent []types.AgentName
+	for _, name := range agent.List() {
+		ag, err := agent.Get(name)
+		if err != nil {
+			continue
+		}
+		if sessionIntentHookMissing(ctx, ag) {
+			unsent = append(unsent, name)
+		}
+	}
+	return unsent
+}
+
 // agentDisplayNames maps agent names to their user-facing display names,
 // skipping names that aren't registered.
 func agentDisplayNames(names []types.AgentName) []string {

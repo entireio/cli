@@ -32,6 +32,7 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveWorktreeBranch_RegularRepo(t *testing.T) {
@@ -1510,6 +1511,58 @@ func TestRunStatusJSON_SessionIntent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With intent on but the repo's Claude Code hooks lacking the one that
+// catches the intent echo, status must not just say "on": nothing is sent
+// from Claude Code. Text and JSON both name the agent.
+func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		wantText string
+		wantJSON string // session_intent_unsent_agents; empty: key absent
+	}{
+		{name: "on", settings: testSettingsEnabled, wantText: "Session intent · on, not sent from Claude Code (hooks out of date)", wantJSON: `["claude-code"]`},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, wantText: "Session intent · off"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setupTestRepo(t)
+			writeSettings(t, tc.settings)
+			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "Bash")
+
+			var text bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &text, false, false))
+			require.Contains(t, text.String(), tc.wantText)
+			if tc.wantJSON == "" {
+				require.NotContains(t, text.String(), "not sent from")
+			}
+
+			var out bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &out, false, true))
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out.String())
+			require.Equal(t, tc.wantJSON, string(got["session_intent_unsent_agents"]))
+		})
+	}
+}
+
+// Current hooks send intents, so status says plain "on" and the JSON has no
+// unsent agents.
+func TestRunStatus_SessionIntentCurrentHooks(t *testing.T) {
+	dir := setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	installCurrentClaudeHooks(t, dir)
+
+	var text bytes.Buffer
+	require.NoError(t, runStatus(context.Background(), &text, false, false))
+	require.Contains(t, text.String(), "Session intent · on")
+	require.NotContains(t, text.String(), "not sent from")
+
+	var out bytes.Buffer
+	require.NoError(t, runStatus(context.Background(), &out, false, true))
+	require.NotContains(t, out.String(), "session_intent_unsent_agents")
 }
 
 func TestRunStatus_EnabledNoAgentsHidesHooksLine(t *testing.T) {
