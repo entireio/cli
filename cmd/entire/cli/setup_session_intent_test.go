@@ -81,17 +81,17 @@ func TestConfigureCmd_SessionIntentOffLocal(t *testing.T) {
 	}
 }
 
-// Turning it back on removes the opt-out rather than storing a false, so no
-// later save can drop it.
-func TestConfigureCmd_SessionIntentOnRemovesLocalOptOut(t *testing.T) {
+// Turning it back on locally stores a false, the most specific personal
+// choice, rather than only removing the opt-out.
+func TestConfigureCmd_SessionIntentOnLocalStoresFalse(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)
 	runConfigure(t, "--local", "--session-intent=false")
 
 	out := runConfigure(t, "--local", "--session-intent")
 
-	if _, ok := rawSettings(t, settings.LoadLocalRaw)["disable_session_intent"]; ok {
-		t.Error("local file still has disable_session_intent")
+	if got := rawDisable(t, settings.LoadLocalRaw); got != "false" {
+		t.Errorf("local disable_session_intent = %q, want false", got)
 	}
 	if !settings.IsSessionIntentEnabled(context.Background()) {
 		t.Error("session intent still off after turning it on")
@@ -305,6 +305,20 @@ func TestConfigureCmd_SessionIntentOnForRepoOverGlobalOff(t *testing.T) {
 	assert.NotContains(t, out, "stays off")
 }
 
+// Turning it on for this worktree wins over an opt-out in the user settings
+// file, which covers every worktree.
+func TestConfigureCmd_SessionIntentOnLocalOverGlobalOff(t *testing.T) {
+	sessionIntentUserRepo(t)
+	runConfigure(t, "--global", "--session-intent=false")
+
+	out := runConfigure(t, "--local", "--session-intent")
+
+	assert.Equal(t, "false", rawDisable(t, settings.LoadLocalRaw))
+	assert.Equal(t, true, userPreferences(t)["disable_session_intent"], "global opt-out changed")
+	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
+	assert.NotContains(t, out, "stays off")
+}
+
 // When another layer still keeps intent off, turning it on says which one.
 func TestConfigureCmd_SessionIntentOnNamesTheLayerKeepingItOff(t *testing.T) {
 	tests := []struct {
@@ -409,7 +423,7 @@ func TestConfigureCmd_SessionIntentOffNamesTheLayerKeepingItOn(t *testing.T) {
 func TestConfigureCmd_LocalOptInSurvivesOtherUpdates(t *testing.T) {
 	sessionIntentUserRepo(t)
 	runConfigure(t, "--global", "--session-intent=false")
-	writeLocalSettings(t, `{"disable_session_intent": false}`)
+	runConfigure(t, "--local", "--session-intent")
 	require.True(t, settings.IsSessionIntentEnabled(context.Background()), "premise")
 
 	runConfigure(t, "--local", "--summarize-timeout-seconds", "60")

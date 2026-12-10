@@ -405,9 +405,9 @@ func onOff(on bool) string {
 }
 
 // updateSessionIntentFile writes disable_session_intent: true to the file
-// --local or --project selects to turn session intent off, and removes the
-// key to turn it on, so no false is ever stored for a later save to drop. It
-// touches only that key: a typed save would also write "enabled", which turns
+// --local or --project selects to turn session intent off. To turn it on,
+// --local stores false, so this worktree wins over an opt-out in the user
+// settings file, and --project removes the key. It touches only that key: a typed save would also write "enabled", which turns
 // Entire on in a disabled repository and claims a globally enabled one for
 // this person.
 func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
@@ -427,10 +427,15 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
-	if enabled {
-		delete(raw, settings.UserPreferenceDisableSessionIntent)
-	} else {
+	switch {
+	case !enabled:
 		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("true")
+	case targetFile == settings.EntireSettingsLocalFile:
+		// An explicit false is the most specific personal choice, so it wins
+		// over an opt-out in the user settings file. A project true still wins.
+		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("false")
+	default:
+		delete(raw, settings.UserPreferenceDisableSessionIntent)
 	}
 	if err := save(ctx, path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
