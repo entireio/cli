@@ -89,6 +89,11 @@ const (
 // DefaultLimit is the default number of results to fetch per request, matching the UI.
 const DefaultLimit = 100
 
+// MatchTypeExact is the matchType of a known-item row: a pasted Trail or
+// Change id, commit SHA or checkpoint id the search service looked up
+// exactly. Such rows carry no relevance score.
+const MatchTypeExact = "exact"
+
 // Meta contains search ranking metadata for a result.
 type Meta struct {
 	MatchType string  `json:"matchType"`
@@ -169,10 +174,36 @@ type TrailRef struct {
 	ID     string `json:"id"`
 	Number int    `json:"number"`
 	// Status is the Trail's own status, open or closed; see TrailStatuses.
-	Status        string `json:"status,omitempty"`
-	Title         string `json:"title"`
-	Body          string `json:"body"`
-	BodyTruncated bool   `json:"bodyTruncated"`
+	Status string `json:"status,omitempty"`
+	Title  string `json:"title"`
+	// Intent is the Trail's narrative, named intent as on every other Trail
+	// surface. The search service sends it as body and bodyTruncated;
+	// UnmarshalJSON reads either name.
+	Intent          string `json:"intent"`
+	IntentTruncated bool   `json:"intentTruncated"`
+}
+
+// UnmarshalJSON reads the narrative from intent/intentTruncated or from the
+// search service's body/bodyTruncated.
+func (t *TrailRef) UnmarshalJSON(b []byte) error {
+	type plain TrailRef
+	var w struct {
+		plain
+
+		Body          *string `json:"body"`
+		BodyTruncated *bool   `json:"bodyTruncated"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return fmt.Errorf("decoding trail: %w", err)
+	}
+	*t = TrailRef(w.plain)
+	if t.Intent == "" && w.Body != nil {
+		t.Intent = *w.Body
+	}
+	if !t.IntentTruncated && w.BodyTruncated != nil {
+		t.IntentTruncated = *w.BodyTruncated
+	}
+	return nil
 }
 
 // TrailAuthor is a Change's author.

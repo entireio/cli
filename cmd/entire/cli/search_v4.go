@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -466,7 +467,8 @@ type tier0Row struct {
 
 // rankSemanticResults buckets every page's rows and applies the SAME ordering
 // the BFF's cross-cell merge uses (see the ordering contract on
-// mergeSemanticV4Responses): repos first by retrieval score desc, then tier 0
+// mergeSemanticV4Responses): repos first by retrieval score desc, then the
+// tier-0 exact matches in cell-response order, then the rest of tier 0
 // (sortTier0Rows), then tier 1 by rerank desc with retrieval Score tiebreak.
 // Every other non-repo row — tier 2 (the retired ANN-only fallback, still
 // emitted by un-redeployed cells) and rows with no tier at all — is DROPPED,
@@ -475,7 +477,7 @@ type tier0Row struct {
 // web: query-serve documents that Score "is not the field results are ordered
 // by … sorting by it undoes reranking."
 func rankSemanticResults(pages []semanticCellPage) (merged []search.Result) {
-	var repos, tier1 []search.Result
+	var repos, exact, tier1 []search.Result
 	var tier0 []tier0Row
 	for _, p := range pages {
 		cellRank := 0
@@ -483,6 +485,11 @@ func rankSemanticResults(pages []semanticCellPage) (merged []search.Result) {
 			switch {
 			case r.Type == search.TypeRepo:
 				repos = append(repos, r)
+			case tierOf(r) == 0 && r.Meta.MatchType == search.MatchTypeExact:
+				// A pasted ID, SHA or checkpoint id: carries no rerank score,
+				// so it is kept out of sortTier0Rows (where it would turn off
+				// rerank ordering for the whole band) and placed first.
+				exact = append(exact, r)
 			case tierOf(r) == 0:
 				tier0 = append(tier0, tier0Row{r: r, cellRank: cellRank})
 				cellRank++
@@ -493,6 +500,7 @@ func rankSemanticResults(pages []semanticCellPage) (merged []search.Result) {
 	}
 	sort.SliceStable(repos, func(i, j int) bool { return repos[i].Meta.Score > repos[j].Meta.Score })
 	merged = append(merged, repos...)
+	merged = append(merged, exact...)
 	sortTier0Rows(tier0)
 	// Tier 1: rerank score decides, retrieval Score breaks ties. Rows whose
 	// cell fell back (no rerank score) sort last, matching the BFF.
@@ -571,6 +579,78 @@ func dedupSemanticResults(merged []search.Result) []search.Result {
 		deduped = append(deduped, r)
 	}
 	return deduped
+}
+
+// joinTrailResults joins trail rows for the same Trail into the first
+// (highest-ranked) one. A Trail whose Changes sit in repos homed in different
+// cells arrives once from each cell; a Change with no parent Trail is keyed by
+// its own id. The joined row lists each Change once, best first.
+func joinTrailResults(merged []search.Result) []search.Result {
+	first := make(map[string]int)
+	out := merged[:0]
+	for _, r := range merged {
+		key := trailJoinKey(r)
+		if key == "" {
+			out = append(out, r)
+			continue
+		}
+		i, seen := first[key]
+		if !seen {
+			first[key] = len(out)
+			out = append(out, r)
+			continue
+		}
+		out[i] = withJoinedChanges(out[i], r.Trail.Changes)
+	}
+	return out
+}
+
+// trailJoinKey is the parent Trail id, or the Change id for a Change with no
+// parent; "" for rows that are not trails or carry no id.
+func trailJoinKey(r search.Result) string {
+	if r.Type != search.TypeTrail || r.Trail == nil {
+		return ""
+	}
+	if p := r.Trail.ProjectTrail; p != nil && p.ID != "" {
+		return "trail\x00" + p.ID
+	}
+	if len(r.Trail.Changes) > 0 && r.Trail.Changes[0].ID != "" {
+		return "change\x00" + r.Trail.Changes[0].ID
+	}
+	return ""
+}
+
+// withJoinedChanges returns r with more Changes added, each Change id once,
+// ordered by the Changes' own rerank score, then retrieval score. The payload
+// is copied so the cell's response is left as it was.
+func withJoinedChanges(r search.Result, more []search.TrailChange) search.Result {
+	t := *r.Trail
+	seen := make(map[string]bool, len(t.Changes)+len(more))
+	changes := make([]search.TrailChange, 0, len(t.Changes)+len(more))
+	for _, c := range append(slices.Clone(t.Changes), more...) {
+		if c.ID != "" && seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		changes = append(changes, c)
+	}
+	sort.SliceStable(changes, func(i, j int) bool {
+		ri, rj := changeRerank(changes[i]), changeRerank(changes[j])
+		if ri != rj {
+			return ri > rj
+		}
+		return changes[i].SearchMeta.Score > changes[j].SearchMeta.Score
+	})
+	t.Changes = changes
+	r.Trail = &t
+	return r
+}
+
+func changeRerank(c search.TrailChange) float64 {
+	if c.SearchMeta.RerankScore != nil {
+		return *c.SearchMeta.RerankScore
+	}
+	return 0
 }
 
 // Facet names for the wire maps (truncated_types / counts_lower_bound) — the
@@ -669,19 +749,22 @@ func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *sear
 // implementations must stay byte-identical (ENT-1777); change one, change
 // both, and update this block:
 //
-//  1. Band order: repo rows first (retrieval score desc), then tier 0, then
-//     tier 1. Tier 2 and tier-less non-repo rows are dropped — the ANN-only
+//  1. Band order: repo rows first (retrieval score desc), then tier-0 exact
+//     matches (matchType "exact": a pasted ID or SHA) in cell-response order,
+//     then the rest of tier 0, then tier 1. Tier 2 and tier-less non-repo rows are dropped — the ANN-only
 //     fallback tier is retired and only un-redeployed cells still emit it.
 //     Band order deliberately overrides each cell's own post-fold final
 //     order (entire-search#181 folds after ranking): the clients match each
 //     other, not the leaf.
-//  2. Tier 0: when every row carries a rerank score, rerank desc with BM25
+//  2. Tier 0 (exact matches aside): when every row carries a rerank score, rerank desc with BM25
 //     tiebreak; when any cell predates tier-0 reranking, positional
 //     interleave by in-cell rank with BM25 tiebreak (sortTier0Rows). Tier 1:
 //     rerank desc, retrieval Score tiebreak. All sorts are STABLE — equal
 //     keys keep cell-response order.
-//  3. Dedupe AFTER ordering, BEFORE the per-type cap, sessions only, first
-//     (highest-ranked) copy wins (dedupSemanticResults).
+//  3. Dedupe AFTER ordering, BEFORE the per-type cap, first (highest-ranked)
+//     copy wins: sessions by id (dedupSemanticResults), and trails by parent
+//     Trail, or by Change for a Change with no parent, with the later copies'
+//     Changes joined in (joinTrailResults).
 //  4. Per-type window: at most `limit` rows of each facet, overflow recorded
 //     in truncated_types, unioned with the cells' own truncated_types
 //     (capSemanticPerType). No global cut.
@@ -725,6 +808,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 
 	merged := rankSemanticResults(pages)
 	merged = dedupSemanticResults(merged)
+	merged = joinTrailResults(merged)
 	merged, truncatedTypes := capSemanticPerType(merged, limit)
 	for _, p := range pages {
 		for facet, v := range p.body.TruncatedTypes {

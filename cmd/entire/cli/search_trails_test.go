@@ -23,7 +23,7 @@ func trailRow(t *testing.T) search.Result {
 	    "author":{"accountId":"acct1","login":"alice"},"org":"entireio","repo":"cli","provider":"github","repoId":"01JREPO",
 	    "createdAt":"2026-11-30T10:00:00Z","filesTouched":["internal/auth/token.go"],"filesTouchedComplete":true,
 	    "commitShas":["abc123"],"checkpointIds":["a1b2c3d4e5f6"],"linksComplete":true,
-	    "matchedSections":[{"section":"decisions","snippet":"refresh at\n80% of lifetime","score":0.9}],
+	    "matchedSections":[{"section":"discussion","snippet":"refresh at\n80% of lifetime","score":0.9}],
 	    "searchMeta":{"matchType":"both","score":0.8,"tier":1}}],
 	  "changesComplete":false},
 	  "searchMeta":{"matchType":"both","score":0.8,"tier":1}}`
@@ -99,8 +99,8 @@ func TestWriteSearchCompactJSON_TrailHit(t *testing.T) {
 	if c.Number != 7 || c.Status != "open" || c.Repo != "entireio/cli" || c.URL != "https://entire.io/t/42/7" {
 		t.Errorf("change = %+v", c)
 	}
-	if len(c.MatchedSections) != 1 || c.MatchedSections[0].Section != "decisions" || c.MatchedSections[0].Snippet != "refresh at 80% of lifetime" {
-		t.Errorf("matched sections = %+v, want decisions with a one-line snippet", c.MatchedSections)
+	if len(c.MatchedSections) != 1 || c.MatchedSections[0].Section != "discussion" || c.MatchedSections[0].Snippet != "refresh at 80% of lifetime" {
+		t.Errorf("matched sections = %+v, want discussion with a one-line snippet", c.MatchedSections)
 	}
 	if len(c.FilesTouched) != 1 || c.FilesTouched[0] != "internal/auth/token.go" {
 		t.Errorf("files touched = %v", c.FilesTouched)
@@ -124,12 +124,14 @@ func TestWriteSearchJSON_TrailHitKeepsGroupedShape(t *testing.T) {
 		`"grouping": "page"`,
 		`"type": "trail"`,
 		`"projectTrail": {`,
+		`"intent": "long body"`,
+		`"intentTruncated": false`,
 		`"number": 42`,
 		`"status": "closed"`,
 		`"changesComplete": false`,
 		`"commitShas": [`,
 		`"checkpointIds": [`,
-		`"section": "decisions"`,
+		`"section": "discussion"`,
 		`"internal/auth/token.go"`,
 	} {
 		if !strings.Contains(buf.String(), want) {
@@ -143,7 +145,7 @@ func TestWriteSearchJSON_TrailHitKeepsGroupedShape(t *testing.T) {
 func TestMergeSemanticV4Responses_TrailsFacet(t *testing.T) {
 	t.Parallel()
 	page := &search.Response{
-		Results:  []search.Result{trailRow(t), trailRow(t), v4Ckpt("c1", 1, search.Meta{Score: 0.5})},
+		Results:  []search.Result{trailRow(t), trailHit("T2", 0.5, "C2"), v4Ckpt("c1", 1, search.Meta{Score: 0.5})},
 		Grouping: "page",
 	}
 	resp, err := mergeSemanticV4Responses(context.Background(), 1, 1, []cellCallResult[*search.Response]{v4CellOK(page)})
@@ -286,5 +288,99 @@ func TestWriteSearch_TrailWithoutStatusOmitsIt(t *testing.T) {
 	}
 	if _, has := f.Results[0].Data.ProjectTrail["status"]; has {
 		t.Errorf("--json projectTrail has a status key for a Trail with none: %s", full.String())
+	}
+}
+
+// TestWriteSearchJSON_TrailIntentNotBody: the Trail's narrative is named
+// intent in --json, though the search service sends it as body.
+func TestWriteSearchJSON_TrailIntentNotBody(t *testing.T) {
+	t.Parallel()
+	resp := &search.Response{Results: []search.Result{trailRow(t)}, Total: 1, Grouping: "page"}
+	var buf bytes.Buffer
+	if err := writeSearchJSON(&buf, resp, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), `"body"`) || strings.Contains(buf.String(), `"bodyTruncated"`) {
+		t.Errorf("--json names the Trail narrative body:\n%s", buf.String())
+	}
+}
+
+// trailHit builds a trail row for merge tests: parent Trail parent (or none
+// when parent is ""), one Change per id, with the row and each Change scored
+// rerank.
+func trailHit(parent string, rerank float64, changeIDs ...string) search.Result {
+	tr := &search.TrailResult{}
+	if parent != "" {
+		tr.ProjectTrail = &search.TrailRef{ID: parent, Title: parent}
+	}
+	for _, id := range changeIDs {
+		tr.Changes = append(tr.Changes, search.TrailChange{ID: id, SearchMeta: search.Meta{RerankScore: fptr(rerank)}})
+	}
+	return search.Result{Type: search.TypeTrail, Meta: search.Meta{Tier: iptr(1), RerankScore: fptr(rerank)}, Trail: tr}
+}
+
+func changeIDs(r search.Result) []string {
+	var ids []string
+	for _, c := range r.Trail.Changes {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+// TestMergeSemanticV4Responses_JoinsTrailAcrossCells: a Trail from two cells
+// becomes one result at the better copy's place, its Changes listed once each,
+// best first, and counted once.
+func TestMergeSemanticV4Responses_JoinsTrailAcrossCells(t *testing.T) {
+	t.Parallel()
+	a := &search.Response{Grouping: "page", Results: []search.Result{
+		trailHit("T1", 0.4, "C1", "C2"),
+		trailHit("", 0.3, "LONE"),
+	}}
+	b := &search.Response{Grouping: "page", Results: []search.Result{
+		trailHit("T1", 0.9, "C3", "C2"),
+		trailHit("", 0.2, "LONE"),
+		trailHit("T2", 0.5, "C4"),
+	}}
+	resp, err := mergeSemanticV4Responses(context.Background(), 10, 1, []cellCallResult[*search.Response]{v4CellOK(a), v4CellOK(b)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v4ResultIDs(t, resp.Results); !slices.Equal(got, []string{"T1", "T2", "LONE"}) {
+		t.Fatalf("results = %v, want T1, T2, LONE (each once)", got)
+	}
+	// C3 and C2 (0.9) from the better copy outrank C1 (0.4); C2 is listed once.
+	if got := changeIDs(resp.Results[0]); !slices.Equal(got, []string{"C3", "C2", "C1"}) {
+		t.Errorf("T1 changes = %v, want C3, C2, C1", got)
+	}
+	if resp.Counts.Trails == nil || *resp.Counts.Trails != 3 {
+		t.Errorf("counts.trails = %v, want 3", resp.Counts.Trails)
+	}
+	// The cell's own response is left as it was.
+	if got := changeIDs(a.Results[0]); !slices.Equal(got, []string{"C1", "C2"}) {
+		t.Errorf("cell response changed: %v", got)
+	}
+}
+
+// TestMergeSemanticV4Responses_ExactMatchesFirst: a pasted-ID row (exact, tier
+// 0, no rerank score) comes first, and the rest of tier 0 keeps rerank order
+// instead of falling back to positional interleave.
+func TestMergeSemanticV4Responses_ExactMatchesFirst(t *testing.T) {
+	t.Parallel()
+	exact := trailHit("PINNED", 0, "C9")
+	exact.Meta = search.Meta{MatchType: search.MatchTypeExact, Tier: iptr(0)}
+	a := &search.Response{Grouping: "page", Results: []search.Result{
+		v4Ckpt("a-hi", 0, search.Meta{BM25Score: fptr(1), RerankScore: fptr(0.9)}),
+		v4Ckpt("a-lo", 0, search.Meta{BM25Score: fptr(1), RerankScore: fptr(0.1)}),
+	}}
+	b := &search.Response{Grouping: "page", Results: []search.Result{
+		exact,
+		v4Ckpt("b-mid", 0, search.Meta{BM25Score: fptr(1), RerankScore: fptr(0.5)}),
+	}}
+	resp, err := mergeSemanticV4Responses(context.Background(), 10, 1, []cellCallResult[*search.Response]{v4CellOK(a), v4CellOK(b)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v4ResultIDs(t, resp.Results); !slices.Equal(got, []string{"PINNED", "a-hi", "b-mid", "a-lo"}) {
+		t.Errorf("order = %v, want PINNED first, then tier 0 by rerank", got)
 	}
 }

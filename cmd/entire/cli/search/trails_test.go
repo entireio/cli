@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
@@ -26,7 +27,7 @@ const trailRowJSON = `{
       "org": "entireio", "repo": "cli", "provider": "github", "repoId": "01JREPO", "createdAt": "2026-11-30T10:00:00Z",
       "filesTouched": ["internal/auth/token.go"], "filesTouchedComplete": true,
       "commitShas": ["abc123"], "checkpointIds": ["a1b2c3d4e5f6"], "linksComplete": true,
-      "matchedSections": [{"section": "decisions", "snippet": "refresh at 80% of lifetime", "score": 0.9}],
+      "matchedSections": [{"section": "discussion", "snippet": "refresh at 80% of lifetime", "score": 0.9}],
       "searchMeta": {"matchType": "both", "score": 0.8, "tier": 1}
     }],
     "changesComplete": false
@@ -188,8 +189,11 @@ func TestResult_TrailRoundTripAndAccessors(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := back.Trail.Changes[0]
+	if strings.Contains(string(out), `"body"`) || !strings.Contains(string(out), `"intent":""`) {
+		t.Errorf("re-encoded Trail should name its narrative intent, not body: %s", out)
+	}
 	if back.Trail.ProjectTrail.Number != 42 || back.Trail.ProjectTrail.Status != "closed" || c.Number != 7 || c.Status != "open" ||
-		c.MatchedSections[0].Section != "decisions" || !slices.Equal(c.CheckpointIDs, []string{"a1b2c3d4e5f6"}) {
+		c.MatchedSections[0].Section != "discussion" || !slices.Equal(c.CheckpointIDs, []string{"a1b2c3d4e5f6"}) {
 		t.Errorf("round trip lost the grouped shape: %s", out)
 	}
 }
@@ -215,5 +219,23 @@ func TestNormalizeTypes(t *testing.T) {
 	}
 	if _, err := NormalizeTypes([]string{"trail"}); err == nil {
 		t.Error("unknown type accepted")
+	}
+}
+
+// TestTrailRef_ReadsBodyOrIntent: the search service's body/bodyTruncated and
+// the intent names both decode into Intent.
+func TestTrailRef_ReadsBodyOrIntent(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{"id":"T","body":"why we did it","bodyTruncated":true}`,
+		`{"id":"T","intent":"why we did it","intentTruncated":true}`,
+	} {
+		var r TrailRef
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Intent != "why we did it" || !r.IntentTruncated {
+			t.Errorf("%s decoded to %+v", raw, r)
+		}
 	}
 }
