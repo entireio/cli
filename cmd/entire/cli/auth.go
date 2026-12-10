@@ -175,8 +175,8 @@ func newAuthTokenCmd() *cobra.Command {
 			"The output is a live credential — treat it as a secret. Only the token is\n" +
 			"printed to stdout; errors and the not-logged-in hint go to stderr so command\n" +
 			"substitution stays clean.",
-		Example: "  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://us.console.entire.io/api/v1/clusters\"\n" +
-			"  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://aws-us-east-2.api.entire.io/api/v1/me/activity\"",
+		Example: "  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://us.auth.entire.io/api/v1/clusters\"\n" +
+			"  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://aws-us-east-2.api.entire.io/api/v1/me/activity?timezone=UTC\"",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("jurisdiction") {

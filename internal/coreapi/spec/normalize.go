@@ -57,7 +57,7 @@
 // Run via `go generate ./internal/coreapi/...` (the first generate step in
 // gen.go), or by hand after refreshing the spec:
 //
-//	curl -fsSL https://us.console.entire.io/api/v1/openapi.json \
+//	curl -fsSL https://us.auth.entire.io/api/v1/openapi.json \
 //	    | jq . > internal/coreapi/spec/core.openapi.json
 //	go run spec/normalize.go
 package main
