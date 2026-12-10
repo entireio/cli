@@ -626,6 +626,94 @@ func TestSessionIntent_SessionEndBeforeFirstSendIsKept(t *testing.T) {
 	require.Equal(t, "ship it", si.SentText)
 }
 
+func optOutOfSessionIntent(t *testing.T, env *TestEnv) {
+	t.Helper()
+	out, err := env.RunCLIWithError("configure", "--local", "--session-intent=false")
+	require.NoError(t, err, "output: %s", out)
+}
+
+// Opting out leaves an intent already sent listed, but a session that then
+// ends still reports the end, so the list does not keep showing it for a day.
+// Nothing else goes out once opted out: no new intent, no "still here", and
+// no end for an intent entire-api never had.
+func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sent intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		endedAt := sessionIntentState(t, env, sessionID).EndedAt
+		require.NotNil(t, endedAt, "the end of a session whose intent was sent must be kept")
+		require.True(t, spawnedRecently(t, env, sessionID), "session end must start a sender for the end")
+
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out")
+		sentEnd, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "ended_at"))
+		require.NoError(t, err)
+		require.True(t, endedAt.Equal(sentEnd))
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	t.Run("newer intent pending", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it and the docs"))
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "the newer intent is not sent after opting out")
+		require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
+	})
+
+	t.Run("intent never sent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		require.Nil(t, sessionIntentState(t, env, sessionID).EndedAt, "no end for an intent entire-api never had")
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts())
+	})
+
+	t.Run("no still here", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		optOutOfSessionIntent(t, env)
+
+		state, err := env.GetSessionState(sessionID)
+		require.NoError(t, err)
+		old := time.Now().Add(-20 * time.Minute)
+		state.SessionIntent.SeenAt = &old
+		state.SessionIntent.SpawnedAt = &old
+		require.NoError(t, env.WriteSessionState(sessionID, state))
+
+		require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "next"))
+		require.False(t, spawnedRecently(t, env, sessionID), "an opted-out session says no still here")
+		runSender(t, env, sessionID)
+		require.Len(t, server.recordedPosts(), 1)
+	})
+}
+
 // Claude's intent hook runs asynchronously, so an echo can land after the
 // session ended. It must not undo the end or revive the session; only a new
 // turn resumes it.
