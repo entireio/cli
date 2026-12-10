@@ -275,12 +275,17 @@ func newAuthStatusCmd() *cobra.Command {
 // authProfile is the subset of the core API's GET /me that `entire auth
 // status` renders.
 type authProfile struct {
-	AccountID      string
-	Handle         string
-	DisplayName    string
-	Email          string
-	Provider       string
-	ProviderUserID string
+	AccountID string
+	// Kind is /me's global.kind: user, service_account, or a value this build
+	// does not know. Empty when the login server sends none.
+	Kind string
+	// ServiceAccountName is set only for a service account.
+	ServiceAccountName string
+	Handle             string
+	DisplayName        string
+	Email              string
+	Provider           string
+	ProviderUserID     string
 	// Jurisdiction is the caller's home jurisdiction slug (e.g. "eu"), used to
 	// pick the default mirror cluster for that jurisdiction. May be empty.
 	//
@@ -463,6 +468,10 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 		Provider:       me.Auth.Provider,
 		ProviderUserID: me.Auth.ProviderUserId,
 	}
+	p.Kind, _ = me.Global.Kind.Get()
+	if sa, ok := me.Global.ServiceAccount.Get(); ok {
+		p.ServiceAccountName = sa.Name
+	}
 	p.Handle, _ = me.Global.Handle.Get()
 	if p.Handle == "" {
 		// global.handle is optional; global.handles is not. Take the handle of
@@ -515,9 +524,7 @@ type authStatusData struct {
 	loggedIn bool
 	invalid  bool
 	profile  *authProfile
-	// serviceAccount is the bearer's svc_ ID, or "" for a person's login.
-	serviceAccount string
-	sessions       []api.AuthSession
+	sessions []api.AuthSession
 	// sessionErr is non-fatal: the token is already known good, so a listing
 	// failure is reported rather than raised.
 	sessionErr error
@@ -566,10 +573,6 @@ func resolveAuthStatus(ctx context.Context, fetchProfile profileFetcher, listSes
 	}
 	d.loggedIn = true
 	d.profile = profile
-	// Read only after /me accepted this bearer. That vouches for the sub only
-	// as far as the server does: a raw ENTIRE_TOKEN picks its own server via
-	// its unverified aud, so a reader must also check `server`.
-	d.serviceAccount = auth.ServiceAccountID(t.token)
 
 	// ENTIRE_TOKEN mode: the bearer is the env var itself, with no stored
 	// context, keychain slot, or revocable session family behind it. There is
@@ -686,12 +689,7 @@ func writeAuthStatusText(w io.Writer, d authStatusData, opts authStatusOptions) 
 	if t.envToken {
 		fmt.Fprintln(w, sty.render(sty.green, "●")+" "+sty.render(sty.bold, "Logged in"))
 		fmt.Fprintln(w)
-		var rows []explainRow
-		// A service account only ever arrives through ENTIRE_TOKEN.
-		if d.serviceAccount != "" {
-			rows = append(rows, explainRow{Label: "service account", Value: d.serviceAccount})
-		}
-		rows = append(rows, authProfileRows(d.profile)...)
+		rows := authProfileRows(d.profile)
 		// With no context to name the server, say it outright — otherwise
 		// env-token mode names no server anywhere.
 		rows = append(rows,
@@ -788,10 +786,11 @@ type authStatusJSON struct {
 	// Server is the login server's bare host; Context is the local name for it.
 	Server  string `json:"server,omitempty"`
 	Context string `json:"context,omitempty"`
-	// AccountType is service_account or user. AccountID is the svc_ ID for a
-	// service account and /me's accountId for a user. Both are present only
-	// once Server has accepted the bearer, and are only as trustworthy as
-	// Server: a raw ENTIRE_TOKEN names its own server.
+	// AccountType and AccountID are /me's global.kind and global.accountId.
+	// AccountType is user or service_account today and may grow; it is absent
+	// when Server sends no kind. Both are only as trustworthy as Server: a raw
+	// ENTIRE_TOKEN names its own server through its unverified aud, so a
+	// reader that checks identity must check Server too.
 	AccountType string `json:"account_type,omitempty"`
 	AccountID   string `json:"account_id,omitempty"`
 	// User is the provider-qualified handle. The bare handle and provider are
@@ -844,10 +843,8 @@ type authStatusJSON struct {
 	AvailableContexts *int `json:"available_contexts,omitempty"`
 }
 
-const (
-	accountTypeServiceAccount = "service_account"
-	accountTypeUser           = "user"
-)
+// accountKindServiceAccount is /me's global.kind for a service account.
+const accountKindServiceAccount = "service_account"
 
 // authSessionJSON is one login session (an OAuth refresh-token family).
 type authSessionJSON struct {
@@ -899,13 +896,8 @@ func buildAuthStatusJSON(d authStatusData, opts authStatusOptions) authStatusJSO
 		return out
 	}
 
-	if d.serviceAccount != "" {
-		out.AccountType = accountTypeServiceAccount
-		out.AccountID = d.serviceAccount
-	} else {
-		out.AccountType = accountTypeUser
-		out.AccountID = d.profile.AccountID
-	}
+	out.AccountType = d.profile.Kind
+	out.AccountID = d.profile.AccountID
 	out.ForeignRegion = d.profile.ForeignRegion
 	out.Jurisdiction = d.profile.Jurisdiction
 	if d.profile.Handle != "" {
@@ -975,6 +967,15 @@ func authIdentityLabel(p *authProfile) string {
 	return displayQualifiedHandle(p.Provider, p.Handle)
 }
 
+// serviceAccountLabel names a service account as "name (svc_…)", or by its ID
+// alone when /me sends no name.
+func serviceAccountLabel(p *authProfile) string {
+	if p.ServiceAccountName == "" {
+		return p.AccountID
+	}
+	return p.ServiceAccountName + " (" + p.AccountID + ")"
+}
+
 // authProfileRows renders the user identity from GET /me, omitting any field
 // the server didn't populate.
 //
@@ -990,6 +991,9 @@ func authIdentityLabel(p *authProfile) string {
 // readers as the JSON `foreign_region` flag.
 func authProfileRows(p *authProfile) []explainRow {
 	var rows []explainRow
+	if p.Kind == accountKindServiceAccount {
+		rows = append(rows, explainRow{Label: "service account", Value: serviceAccountLabel(p)})
+	}
 	if user := authIdentityLabel(p); user != "" {
 		rows = append(rows, explainRow{Label: "user", Value: user})
 	}

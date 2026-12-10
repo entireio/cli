@@ -3788,7 +3788,17 @@
             "type": "array"
           },
           "homeJurisdiction": {
+            "description": "The account's home jurisdiction. For a service account it is the jurisdiction of the owning project, and absent when no project owns it.",
             "type": "string"
+          },
+          "kind": {
+            "description": "The kind of account that the credential authenticates.",
+            "type": "string",
+            "x-open-enum": true
+          },
+          "service_account": {
+            "$ref": "#/components/schemas/MeServiceAccount",
+            "description": "Present only for a service account."
           }
         },
         "required": [
@@ -3877,6 +3887,23 @@
           "jurisdiction",
           "homeCoreUrl",
           "message"
+        ],
+        "type": "object"
+      },
+      "MeServiceAccount": {
+        "additionalProperties": true,
+        "properties": {
+          "name": {
+            "description": "The name of the service account.",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "The project that owns the service account. Absent for one that Entire operates.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },

@@ -154,26 +154,11 @@ func serviceAccountIdentityKey(core, accountID string) string {
 	return strings.Join([]string{"env-sa", core, accountID}, "|")
 }
 
-// ServiceAccountIDPrefix starts every service account ID, which is also the
-// sub of every service account token.
-const ServiceAccountIDPrefix = "svc_"
-
-// ServiceAccountID returns a service account token's sub, or "" for any other
-// token. The claims are unverified: trust the result only for a bearer the
-// server has just accepted.
-func ServiceAccountID(token string) string {
-	claims, err := tokens.ParseClaims(token)
-	if err != nil || !strings.HasPrefix(claims.Subject, ServiceAccountIDPrefix) {
-		return ""
-	}
-	return claims.Subject
-}
-
 // exchangedServiceAccountKey is serviceAccountSecretCacheKey for a token
 // exchanged from a secret, so both forms of one account share local state.
 // It mirrors checkExchangedToken: a svc_ subject and exactly one URL audience.
 func exchangedServiceAccountKey(claims *tokens.UnverifiedClaims) (string, bool) {
-	if !strings.HasPrefix(claims.Subject, ServiceAccountIDPrefix) {
+	if !strings.HasPrefix(claims.Subject, "svc_") {
 		return "", false
 	}
 	var cores []string

@@ -76,7 +76,7 @@ func parseServiceAccountSecret(secret string) (serviceAccountSecret, error) {
 	if check != secretChecksum(secret[:len(secret)-secretCheckLen]) {
 		return serviceAccountSecret{}, malformed("checksum mismatch; the secret is probably mistyped or truncated")
 	}
-	return serviceAccountSecret{jurisdiction: juri, accountID: ServiceAccountIDPrefix + account}, nil
+	return serviceAccountSecret{jurisdiction: juri, accountID: "svc_" + account}, nil
 }
 
 // isCanonicalULID reports whether s is a ULID as ulid.String prints it.
