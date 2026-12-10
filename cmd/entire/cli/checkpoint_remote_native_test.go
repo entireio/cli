@@ -1,0 +1,257 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/coreapi"
+	"github.com/stretchr/testify/require"
+)
+
+func placement(id, cell, jurisdiction, slug string) coreapi.RepoPlacement {
+	return coreapi.RepoPlacement{ID: id, Cell: cell, Jurisdiction: jurisdiction, ClusterSlug: slug}
+}
+
+func resolution(provider, requested, fullName string, status coreapi.RepoResolutionStatus, primary string, placements ...coreapi.RepoPlacement) coreapi.RepoResolution {
+	r := coreapi.RepoResolution{Provider: provider, RequestedFullName: requested, Status: status, Placements: placements}
+	if fullName != "" {
+		r.FullName = coreapi.NewOptString(fullName)
+	}
+	if primary != "" {
+		r.Primaries = coreapi.NewOptRepoPrimaries(coreapi.RepoPrimaries{Processing: primary})
+	}
+	return r
+}
+
+var nativeTestHosts = map[string]string{
+	"use2": "aws-us-east-2.entire.io",
+	"euc1": "aws-eu-central-1.entire.io",
+}
+
+func TestAnalyzeNativeStore(t *testing.T) {
+	t.Parallel()
+	github := codeRepoReference("https://github.com/org/app.git")
+	native := codeRepoReference("entire://aws-us-east-2.entire.io/et/proj/app")
+	storeUS := resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1",
+		placement("s1", "us-1", "us", "use2"))
+	storeEU := resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1",
+		placement("s1", "eu-1", "eu", "euc1"))
+	storeUS2 := resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1",
+		placement("s1", "us-2", "us", "use2"))
+	codeUS := resolution("github", "org/app", "org/app", coreapi.RepoResolutionStatusReady, "c1",
+		placement("c1", "us-1", "us", "use2"))
+
+	tests := []struct {
+		name        string
+		code        nativeCodeRef
+		resolutions []coreapi.RepoResolution
+		wantSev     []nativeStoreSeverity
+		wantText    string
+		wantPushURL string
+		wantRepo    string
+	}{
+		{
+			name:        "1 store unavailable blocks",
+			code:        github,
+			resolutions: []coreapi.RepoResolution{resolution("entire", "proj/checkpoints", "", coreapi.RepoResolutionStatusUnavailable, ""), codeUS},
+			wantSev:     []nativeStoreSeverity{nativeStoreBlock},
+			wantText:    "doesn't exist or you don't have access",
+		},
+		{
+			name:        "1 store missing from the answer blocks",
+			code:        github,
+			resolutions: []coreapi.RepoResolution{codeUS},
+			wantSev:     []nativeStoreSeverity{nativeStoreBlock},
+			wantText:    "et/proj/checkpoints doesn't exist",
+		},
+		{
+			name:        "2 code repo not connected warns",
+			code:        github,
+			resolutions: []coreapi.RepoResolution{storeUS, resolution("github", "org/app", "", coreapi.RepoResolutionStatusNoMirror, "")},
+			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
+			wantText:    "org/app isn't connected to Entire",
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+			wantRepo:    "proj/checkpoints",
+		},
+		{
+			name:        "3 different cell same jurisdiction warns with the cell to use",
+			code:        github,
+			resolutions: []coreapi.RepoResolution{storeUS2, codeUS},
+			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
+			wantText:    "Use a checkpoint repository created in us-1",
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		},
+		{
+			name:        "4 different jurisdiction names the data-residency boundary",
+			code:        github,
+			resolutions: []coreapi.RepoResolution{storeEU, codeUS},
+			wantSev:     []nativeStoreSeverity{nativeStoreWarn},
+			wantText:    "data stays in the US, but et/proj/checkpoints is in the EU. This is a data-residency boundary",
+			wantPushURL: "entire://aws-eu-central-1.entire.io/et/proj/checkpoints",
+		},
+		{
+			name:        "5 co-located passes silently and pushes next to the code",
+			code:        github,
+			resolutions: []coreapi.RepoResolution{storeUS, codeUS},
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+			wantRepo:    "proj/checkpoints",
+		},
+		{
+			name: "5 a multi-placement store pushes to the placement next to the code",
+			code: github,
+			resolutions: []coreapi.RepoResolution{
+				resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1",
+					placement("s1", "eu-1", "eu", "euc1"), placement("s2", "us-1", "us", "use2")),
+				codeUS,
+			},
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		},
+		{
+			name: "5 native code repo in the same cell",
+			code: native,
+			resolutions: []coreapi.RepoResolution{storeUS,
+				resolution("entire", "proj/app", "proj/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2"))},
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		},
+		{
+			name: "6 processing primary not visible is a note",
+			code: github,
+			resolutions: []coreapi.RepoResolution{storeUS,
+				resolution("github", "org/app", "org/app", coreapi.RepoResolutionStatusReady, "hidden", placement("c2", "eu-1", "eu", "euc1"))},
+			wantSev:     []nativeStoreSeverity{nativeStoreNote},
+			wantText:    "Couldn't verify where org/app is processed",
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		},
+		{
+			name: "requested name matches case-insensitively and the server spelling wins",
+			code: github,
+			resolutions: []coreapi.RepoResolution{
+				resolution("entire", "PROJ/Checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2")),
+				resolution("github", "ORG/App", "org/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+			},
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+			wantRepo:    "proj/checkpoints",
+		},
+		{
+			name:        "origin Entire cannot know about is a note",
+			code:        codeRepoReference("https://git.corp.example/org/app.git"),
+			resolutions: []coreapi.RepoResolution{storeUS},
+			wantSev:     []nativeStoreSeverity{nativeStoreNote},
+			wantText:    "origin is not a GitHub or Entire repository",
+			wantPushURL: "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rep := analyzeNativeStore(tt.code, "proj/checkpoints", tt.resolutions, nativeTestHosts)
+			var sevs []nativeStoreSeverity
+			var text strings.Builder
+			for _, f := range rep.findings {
+				sevs = append(sevs, f.severity)
+				text.WriteString(f.message)
+				text.WriteString("\n")
+			}
+			require.Equal(t, tt.wantSev, sevs, text.String())
+			if tt.wantText != "" {
+				require.Contains(t, text.String(), tt.wantText)
+			}
+			for _, internal := range []string{"placement", "primary", "processing primary"} {
+				require.NotContains(t, strings.ToLower(text.String()), internal, "messages must not use internal terms")
+			}
+			require.Equal(t, tt.wantPushURL, rep.pushURL)
+			if tt.wantRepo != "" {
+				require.Equal(t, tt.wantRepo, rep.canonicalRepo)
+			}
+		})
+	}
+}
+
+type fakeNativeStoreClient struct {
+	resolutions []coreapi.RepoResolution
+	resolveErr  error
+	requested   []coreapi.RepoReference
+}
+
+func (f *fakeNativeStoreClient) ResolveRepos(_ context.Context, req *coreapi.ResolveReposInputBody) (*coreapi.ResolveReposResponse, error) {
+	f.requested = req.Repositories
+	if f.resolveErr != nil {
+		return nil, f.resolveErr
+	}
+	return &coreapi.ResolveReposResponse{Resolutions: f.resolutions}, nil
+}
+
+func (f *fakeNativeStoreClient) ListClusters(context.Context) (*coreapi.ListClustersOutputBody, error) {
+	return &coreapi.ListClustersOutputBody{Clusters: []coreapi.Cluster{
+		{Slug: "use2", PublicUrl: "https://aws-us-east-2.entire.io"},
+	}}, nil
+}
+
+func TestCheckNativeCheckpointStore_SendsBothReposAndSkipsOnFailure(t *testing.T) {
+	t.Parallel()
+	c := &fakeNativeStoreClient{resolveErr: errors.New("dial tcp: timeout")}
+	rep := checkNativeCheckpointStore(context.Background(), c, codeRepoReference("git@github.com:org/app.git"), "proj/checkpoints")
+	require.Equal(t, []coreapi.RepoReference{
+		{Provider: "entire", FullName: "proj/checkpoints"},
+		{Provider: "github", FullName: "org/app"},
+	}, c.requested)
+	_, blocked := rep.blocked()
+	require.False(t, blocked, "a control-plane failure must never block configure")
+	require.Len(t, rep.findings, 1)
+	require.Contains(t, rep.findings[0].message, "the check was skipped")
+}
+
+// Not parallel: t.Chdir and swapped package-level seams.
+func TestPreflightNativeCheckpointRemote(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/org/app.git")
+	t.Chdir(dir)
+
+	fake := &fakeNativeStoreClient{resolutions: []coreapi.RepoResolution{
+		resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2")),
+		resolution("github", "org/app", "org/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+	}}
+	origClient, origDry := newNativeStoreClient, nativeStoreDryRunPush
+	t.Cleanup(func() { newNativeStoreClient, nativeStoreDryRunPush = origClient, origDry })
+	newNativeStoreClient = func() (nativeStoreClient, error) { return fake, nil }
+	var probed string
+	nativeStoreDryRunPush = func(_ context.Context, url string) error {
+		probed = url
+		return errors.New("you do not have access to et/proj/checkpoints")
+	}
+
+	opts := EnableOptions{CheckpointRemote: "entire:PROJ/checkpoints"}
+	var out bytes.Buffer
+	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+
+	const want = "entire://aws-us-east-2.entire.io/et/proj/checkpoints"
+	require.Equal(t, "entire:proj/checkpoints", opts.CheckpointRemote, "the server's spelling is what gets saved")
+	require.Equal(t, want, strings.TrimSpace(testutil.RunGit(t, dir, "remote", "get-url", nativeCheckpointRemoteName)))
+	require.Equal(t, want, probed)
+	require.Contains(t, out.String(), "couldn't confirm you can push")
+
+	// Second run in the same invocation is a no-op.
+	out.Reset()
+	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+	require.Empty(t, out.String())
+
+	// A store that does not exist refuses the configure.
+	fake.resolutions = []coreapi.RepoResolution{resolution("entire", "proj/nope", "", coreapi.RepoResolutionStatusUnavailable, "")}
+	opts = EnableOptions{CheckpointRemote: "entire:proj/nope"}
+	err := opts.preflightNativeCheckpointRemote(context.Background(), &out)
+	require.ErrorContains(t, err, "et/proj/nope doesn't exist or you don't have access to it")
+}
+
+func TestPreflightNativeCheckpointRemote_IgnoresOtherProviders(t *testing.T) {
+	t.Parallel()
+	opts := EnableOptions{CheckpointRemote: "github:org/checkpoints"}
+	var out bytes.Buffer
+	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+	require.Empty(t, out.String())
+	require.False(t, opts.nativeCheckpointRemoteChecked)
+}

@@ -64,13 +64,14 @@ const (
 	flagImportHistory        = "import-history"
 	checkpointProviderGitHub = "github"
 	checkpointProviderGitLab = "gitlab"
+	checkpointProviderEntire = "entire"
 )
 
 // checkpointRemoteFlagUsage is the shared --checkpoint-remote help text. Both
 // `enable` and `configure` register the flag, so it lives here rather than being
 // spelled twice, for the same reason as checkpointBackendFlagUsage.
 const checkpointRemoteFlagUsage = "Checkpoint remote in provider:owner/repo format; providers: " +
-	checkpointProviderGitHub + ", " + checkpointProviderGitLab + " (e.g., github:org/checkpoints-repo)"
+	checkpointProviderGitHub + ", " + checkpointProviderGitLab + ", " + checkpointProviderEntire + " (e.g., github:org/checkpoints-repo, entire:project/checkpoints-repo)"
 
 // externalAgentsAutoEnabledNotice is printed when picking an external summary
 // provider implicitly turns the external_agents setting on. It tells the user
@@ -116,6 +117,9 @@ type EnableOptions struct {
 	// configCleanBefore is the shared config files that had no uncommitted
 	// changes before setup wrote anything; see snapshotCleanConfig.
 	configCleanBefore map[string]struct{}
+	// nativeCheckpointRemoteChecked records that the Entire-native
+	// checkpoint_remote preflight already ran for this invocation.
+	nativeCheckpointRemoteChecked bool
 }
 
 // promptErrOut is the error stream prompts render on: the command's, when the
@@ -149,6 +153,16 @@ func (opts *EnableOptions) applyStrategyOptions(settings *EntireSettings) {
 			}
 		}
 	}
+}
+
+// applyStrategyAndBackend runs the Entire-native checkpoint_remote preflight,
+// then applies the strategy flags and the checkpoint backend to settings.
+func (opts *EnableOptions) applyStrategyAndBackend(ctx context.Context, settings *EntireSettings, backend string) error {
+	if err := opts.preflightNativeCheckpointRemote(ctx, opts.promptErrOut()); err != nil {
+		return err
+	}
+	opts.applyStrategyOptions(settings)
+	return applyCheckpointBackendFlag(settings, backend)
 }
 
 func hasStrategyFlags(cmd *cobra.Command) bool {
@@ -207,6 +221,9 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 	if opts.CheckpointRemote != "" {
 		if _, _, err := parseCheckpointRemoteFlag(opts.CheckpointRemote); err != nil {
 			return fmt.Errorf("invalid --checkpoint-remote: %w", err)
+		}
+		if err := opts.preflightNativeCheckpointRemote(ctx, opts.promptErrOut()); err != nil {
+			return err
 		}
 	}
 
@@ -540,7 +557,8 @@ func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile str
 }
 
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
-// Supported providers: "github", "gitlab". The provider is normalized the same way
+// Supported providers: "github", "gitlab", "entire" (an Entire-native
+// project/repo, validated with the native name grammar). The provider is normalized the same way
 // the resolver (remote.providerHost) reads it, so the flag cannot reject a spelling
 // the settings file would accept.
 func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) {
@@ -555,8 +573,14 @@ func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) 
 	switch provider {
 	case checkpointProviderGitHub, checkpointProviderGitLab:
 		// valid
+	case checkpointProviderEntire:
+		project, name, err := parseNativeCloneRef(nativeCloneForge + "/" + repo)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid entire checkpoint repo %q: %w", repo, err)
+		}
+		return provider, project + "/" + name, nil
 	default:
-		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab)
+		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab, checkpointProviderEntire)
 	}
 
 	if !settings.ValidCheckpointRepo(repo) {
@@ -1696,9 +1720,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		}
 	}
 
-	opts.applyStrategyOptions(settings)
-
-	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+	if err := opts.applyStrategyAndBackend(ctx, settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
@@ -2556,6 +2578,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		targetSettings.AbsoluteGitHookPath = true
 	}
 
+	if err := opts.preflightNativeCheckpointRemote(ctx, opts.promptErrOut()); err != nil {
+		return err
+	}
 	opts.applyStrategyOptions(targetSettings)
 
 	// Checkpoint storage backend: an explicit --checkpoint-backend wins;

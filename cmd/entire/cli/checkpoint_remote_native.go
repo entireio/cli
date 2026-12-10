@@ -1,0 +1,402 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/internal/coreapi"
+)
+
+// Preflight for an Entire-native checkpoint_remote (entire:<project>/<repo>).
+//
+// entire-api links a code repository to its checkpoint repository only when
+// the checkpoint repository is hosted in the same cell as the place the code
+// repository is processed; otherwise checkpoints are stored but never shown on
+// entire.io for the code. Users do not know about cells or placements, so this
+// check runs once, when the destination is configured, and explains a problem
+// in terms of where each repository is hosted. It never runs on the hook path.
+
+// nativeStoreCheckTimeout bounds the control-plane lookups. The check is
+// advisory except for a store that does not exist, so a slow core degrades to
+// "skipped" rather than holding the command.
+const nativeStoreCheckTimeout = 15 * time.Second
+
+// nativeStoreDryRunTimeout bounds the write-access probe.
+const nativeStoreDryRunTimeout = 30 * time.Second
+
+// nativeCheckpointRemoteName is the git remote configure adds so the hook can
+// derive the store's URL without calling the API.
+const nativeCheckpointRemoteName = "entire-checkpoints"
+
+// nativeStoreClient is the control-plane surface the preflight needs;
+// *coreapi.Client satisfies it.
+type nativeStoreClient interface {
+	ResolveRepos(ctx context.Context, request *coreapi.ResolveReposInputBody) (*coreapi.ResolveReposResponse, error)
+	ListClusters(ctx context.Context) (*coreapi.ListClustersOutputBody, error)
+}
+
+// newNativeStoreClient builds the control-plane client. Swapped in tests.
+var newNativeStoreClient = func() (nativeStoreClient, error) { return coreapi.New() }
+
+// nativeStoreDryRunPush probes write access to the store. Swapped in tests.
+var nativeStoreDryRunPush = dryRunPushToStore
+
+type nativeStoreSeverity int
+
+const (
+	nativeStoreNote nativeStoreSeverity = iota
+	nativeStoreWarn
+	nativeStoreBlock
+)
+
+type nativeStoreFinding struct {
+	severity nativeStoreSeverity
+	message  string
+}
+
+// nativeStoreReport is the outcome of the hosting check.
+type nativeStoreReport struct {
+	findings []nativeStoreFinding
+	// canonicalRepo is the store's project/repo as the server spells it, so the
+	// committed setting matches what entire-api looks up. Empty when unknown.
+	canonicalRepo string
+	// pushURL is the entire:// URL on the cluster checkpoints should be pushed
+	// to. Empty when no placement's cluster could be resolved.
+	pushURL string
+}
+
+func (r *nativeStoreReport) add(sev nativeStoreSeverity, format string, args ...any) {
+	r.findings = append(r.findings, nativeStoreFinding{severity: sev, message: fmt.Sprintf(format, args...)})
+}
+
+func (r *nativeStoreReport) blocked() (string, bool) {
+	for _, f := range r.findings {
+		if f.severity == nativeStoreBlock {
+			return f.message, true
+		}
+	}
+	return "", false
+}
+
+// nativeCodeRef names the code repository for the hosting check, derived from
+// origin. ref is nil when origin is not a repository Entire can know about.
+type nativeCodeRef struct {
+	ref     *coreapi.RepoReference
+	display string
+}
+
+// codeRepoReference maps origin to the repository reference Core resolves: a
+// GitHub repository (direct or through an Entire mirror) or an Entire-native
+// one. Anything else (self-hosted git, GitLab, a path) yields no reference.
+func codeRepoReference(originURL string) nativeCodeRef {
+	info, err := gitremote.ParseURL(originURL)
+	if err != nil || info.Owner == "" || info.Repo == "" {
+		return nativeCodeRef{}
+	}
+	fullName := info.Owner + "/" + info.Repo
+	if info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative {
+		return nativeCodeRef{
+			ref:     &coreapi.RepoReference{Provider: repoProviderEntire, FullName: fullName},
+			display: gitremote.ForgeNative + "/" + fullName,
+		}
+	}
+	if repo, ok := info.Repository(); ok && repo.Forge == gitremote.ForgeGitHub {
+		return nativeCodeRef{
+			ref:     &coreapi.RepoReference{Provider: repoProviderGitHub, FullName: fullName},
+			display: fullName,
+		}
+	}
+	return nativeCodeRef{}
+}
+
+// findResolution returns the resolution answering ref, matching the requested
+// name case-insensitively as resolveNativeRepoByPath does.
+func findResolution(resolutions []coreapi.RepoResolution, ref coreapi.RepoReference) (coreapi.RepoResolution, bool) {
+	for _, r := range resolutions {
+		if strings.EqualFold(r.Provider, ref.Provider) && strings.EqualFold(r.RequestedFullName, ref.FullName) {
+			return r, true
+		}
+	}
+	return coreapi.RepoResolution{}, false
+}
+
+// processingPlacement returns the placement named by primaries.processing.
+// ok is false when the primary is unknown or not among the placements the
+// caller can see (placements is filtered to what the caller can pull).
+func processingPlacement(r coreapi.RepoResolution) (coreapi.RepoPlacement, bool) {
+	prim, ok := r.Primaries.Get()
+	if !ok || strings.TrimSpace(prim.Processing) == "" {
+		return coreapi.RepoPlacement{}, false
+	}
+	for _, p := range r.Placements {
+		if p.ID == prim.Processing {
+			return p, true
+		}
+	}
+	return coreapi.RepoPlacement{}, false
+}
+
+// hostedIn renders where a set of placements lives, for messages.
+func hostedIn(placements []coreapi.RepoPlacement) string {
+	var cells []string
+	for _, p := range placements {
+		if p.Cell != "" && !slices.Contains(cells, p.Cell) {
+			cells = append(cells, p.Cell)
+		}
+	}
+	if len(cells) == 0 {
+		return "an unknown location"
+	}
+	return strings.Join(cells, ", ")
+}
+
+func jurisdictionLabel(j string) string {
+	if j = strings.TrimSpace(j); j == "" {
+		return "another region"
+	}
+	return "the " + strings.ToUpper(j)
+}
+
+// analyzeNativeStore applies the hosting rules to a ResolveRepos answer. It is
+// pure so every case is table-testable; hostBySlug maps a placement's cluster
+// slug to its git host (nil or missing entries leave pushURL empty).
+func analyzeNativeStore(code nativeCodeRef, storeRepo string, resolutions []coreapi.RepoResolution, hostBySlug map[string]string) nativeStoreReport {
+	var rep nativeStoreReport
+	storeDisplay := gitremote.ForgeNative + "/" + storeRepo
+	store, ok := findResolution(resolutions, coreapi.RepoReference{Provider: repoProviderEntire, FullName: storeRepo})
+	if !ok || store.Status == coreapi.RepoResolutionStatusUnavailable || store.Status == coreapi.RepoResolutionStatusNoMirror {
+		rep.add(nativeStoreBlock, "%s doesn't exist or you don't have access to it. Create it with `entire repo create`, or ask its owner for access", storeDisplay)
+		return rep
+	}
+	if store.Status == coreapi.RepoResolutionStatusMoved {
+		if to, ok := store.MovedTo.Get(); ok && to.FullName != "" {
+			rep.add(nativeStoreBlock, "%s has moved to %s; use that name instead", storeDisplay, to.FullName)
+		} else {
+			rep.add(nativeStoreBlock, "%s has moved; use its new name instead", storeDisplay)
+		}
+		return rep
+	}
+	if name := strings.TrimSpace(store.FullName.Or("")); name != "" {
+		rep.canonicalRepo = name
+		storeDisplay = gitremote.ForgeNative + "/" + name
+	}
+	if store.Status == coreapi.RepoResolutionStatusProcessing {
+		rep.add(nativeStoreNote, "%s is still being set up; checkpoints pushed before it is ready may fail and are retried on a later push", storeDisplay)
+	}
+
+	// The placement to push to: the one next to the code's processing place
+	// when there is one, else the store's own processing primary, else the
+	// first placement with a known host.
+	pushPlacement, havePush := processingPlacement(store)
+	if code.ref != nil {
+		analyzeCodeHosting(&rep, code, storeDisplay, store, resolutions, &pushPlacement, &havePush)
+	} else {
+		rep.add(nativeStoreNote, "origin is not a GitHub or Entire repository, so whether its checkpoints will appear on entire.io was not checked")
+	}
+	if !havePush || hostBySlug[pushPlacement.ClusterSlug] == "" {
+		havePush = false
+		for _, p := range store.Placements {
+			if hostBySlug[p.ClusterSlug] != "" {
+				pushPlacement, havePush = p, true
+				break
+			}
+		}
+	}
+	if havePush {
+		if host := hostBySlug[pushPlacement.ClusterSlug]; host != "" {
+			name := rep.canonicalRepo
+			if name == "" {
+				name = storeRepo
+			}
+			rep.pushURL = "entire://" + host + "/" + gitremote.ForgeNative + "/" + name
+		}
+	}
+	return rep
+}
+
+// analyzeCodeHosting adds the findings that compare where the code repository
+// is processed with where the store is hosted, and steers pushPlacement to the
+// store placement next to the code when one exists.
+func analyzeCodeHosting(rep *nativeStoreReport, code nativeCodeRef, storeDisplay string, store coreapi.RepoResolution, resolutions []coreapi.RepoResolution, pushPlacement *coreapi.RepoPlacement, havePush *bool) {
+	codeRes, ok := findResolution(resolutions, *code.ref)
+	if !ok || codeRes.Status == coreapi.RepoResolutionStatusNoMirror || codeRes.Status == coreapi.RepoResolutionStatusUnavailable {
+		rep.add(nativeStoreWarn, "%s isn't connected to Entire, so its checkpoints won't appear on entire.io. They will still be saved to %s", code.display, storeDisplay)
+		return
+	}
+	primary, ok := processingPlacement(codeRes)
+	if !ok {
+		rep.add(nativeStoreNote, "Couldn't verify where %s is processed, so whether its checkpoints will appear on entire.io was not checked", code.display)
+		return
+	}
+	for _, p := range store.Placements {
+		if strings.EqualFold(p.Cell, primary.Cell) {
+			*pushPlacement, *havePush = p, true
+			return
+		}
+	}
+	sameJurisdiction := false
+	for _, p := range store.Placements {
+		if strings.EqualFold(p.Jurisdiction, primary.Jurisdiction) {
+			sameJurisdiction = true
+			break
+		}
+	}
+	if sameJurisdiction {
+		rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: %s is hosted in %s, but %s is hosted in %s. Use a checkpoint repository created in %s",
+			code.display, code.display, primary.Cell, storeDisplay, hostedIn(store.Placements), primary.Cell)
+	} else {
+		storeJ := ""
+		if len(store.Placements) > 0 {
+			storeJ = store.Placements[0].Jurisdiction
+		}
+		rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: %s's data stays in %s, but %s is in %s. This is a data-residency boundary, so moving either repository is not a simple fix; use a checkpoint repository created in %s",
+			code.display, code.display, jurisdictionLabel(primary.Jurisdiction), storeDisplay, jurisdictionLabel(storeJ), jurisdictionLabel(primary.Jurisdiction))
+	}
+}
+
+// checkNativeCheckpointStore resolves the store (and the code repository) and
+// analyzes the answer. A control-plane failure is reported as a skipped check,
+// never as a block.
+func checkNativeCheckpointStore(ctx context.Context, c nativeStoreClient, code nativeCodeRef, storeRepo string) nativeStoreReport {
+	ctx, cancel := context.WithTimeout(ctx, nativeStoreCheckTimeout)
+	defer cancel()
+	refs := []coreapi.RepoReference{{Provider: repoProviderEntire, FullName: storeRepo}}
+	if code.ref != nil {
+		refs = append(refs, *code.ref)
+	}
+	out, err := c.ResolveRepos(ctx, &coreapi.ResolveReposInputBody{Repositories: refs})
+	if err != nil {
+		logging.Debug(ctx, "native checkpoint store check: resolve failed", "error", err.Error())
+		var rep nativeStoreReport
+		rep.add(nativeStoreNote, "Couldn't reach Entire to check %s/%s, so the check was skipped", gitremote.ForgeNative, storeRepo)
+		return rep
+	}
+	var hostBySlug map[string]string
+	if clusters, err := c.ListClusters(ctx); err == nil {
+		hostBySlug = clusterHostBySlug(clusters.Clusters)
+	} else {
+		logging.Debug(ctx, "native checkpoint store check: list clusters failed", "error", err.Error())
+	}
+	return analyzeNativeStore(code, storeRepo, out.Resolutions, hostBySlug)
+}
+
+// preflightNativeCheckpointRemote runs the hosting check for an
+// entire:<project>/<repo> --checkpoint-remote, prints its findings, refuses a
+// store that does not exist, rewrites the flag to the server's spelling, adds
+// the entire-checkpoints remote the hook derives the push URL from, and probes
+// write access. A no-op for other providers and when already run.
+func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, w io.Writer) error {
+	if opts.CheckpointRemote == "" || opts.nativeCheckpointRemoteChecked {
+		return nil
+	}
+	provider, repo, err := parseCheckpointRemoteFlag(opts.CheckpointRemote)
+	if err != nil || provider != checkpointProviderEntire {
+		return nil //nolint:nilerr // the caller reports an invalid flag its own way
+	}
+	opts.nativeCheckpointRemoteChecked = true
+
+	var code nativeCodeRef
+	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {
+		code = codeRepoReference(originURL)
+	}
+	var rep nativeStoreReport
+	if c, err := newNativeStoreClient(); err != nil {
+		rep.add(nativeStoreNote, "Couldn't reach Entire to check %s/%s (%v), so the check was skipped", gitremote.ForgeNative, repo, err)
+	} else {
+		rep = checkNativeCheckpointStore(ctx, c, code, repo)
+	}
+	if msg, blocked := rep.blocked(); blocked {
+		return fmt.Errorf("checkpoint remote: %s", msg)
+	}
+	printNativeStoreFindings(w, rep.findings)
+	if rep.canonicalRepo != "" {
+		opts.CheckpointRemote = checkpointProviderEntire + ":" + rep.canonicalRepo
+	}
+	if rep.pushURL == "" {
+		return nil
+	}
+	if note := ensureNativeCheckpointGitRemote(ctx, rep.pushURL); note != "" {
+		fmt.Fprintln(w, note)
+	}
+	if err := nativeStoreDryRunPush(ctx, rep.pushURL); err != nil {
+		fmt.Fprintf(w, "Warning: couldn't confirm you can push to %s: %v\n", remote.RedactURL(rep.pushURL), err)
+	}
+	return nil
+}
+
+func printNativeStoreFindings(w io.Writer, findings []nativeStoreFinding) {
+	for _, f := range findings {
+		prefix := "Note: "
+		if f.severity == nativeStoreWarn {
+			prefix = "Warning: "
+		}
+		fmt.Fprintln(w, prefix+f.message)
+	}
+}
+
+// ensureNativeCheckpointGitRemote makes sure some git remote points at the
+// store's URL, adding entire-checkpoints when none does, so the pre-push hook
+// can derive the push URL without the API. Returns a line to print, or "".
+func ensureNativeCheckpointGitRemote(ctx context.Context, pushURL string) string {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return ""
+	}
+	names, err := gitRunner(ctx, root, "remote")
+	if err != nil {
+		return ""
+	}
+	for name := range strings.FieldsSeq(names) {
+		u, err := gitRunner(ctx, root, "config", "--get", "remote."+name+".url")
+		if err == nil && strings.EqualFold(strings.TrimSpace(u), pushURL) {
+			return ""
+		}
+		if name == nativeCheckpointRemoteName {
+			return fmt.Sprintf("Note: remote %q already exists with another URL; checkpoints may use a different cluster than %s", nativeCheckpointRemoteName, pushURL)
+		}
+	}
+	if _, err := gitRunner(ctx, root, "remote", "add", nativeCheckpointRemoteName, pushURL); err != nil {
+		return fmt.Sprintf("Warning: couldn't add remote %q for %s: %v", nativeCheckpointRemoteName, pushURL, err)
+	}
+	return fmt.Sprintf("Added git remote %q (%s) so checkpoints reach their repository", nativeCheckpointRemoteName, pushURL)
+}
+
+// dryRunPushToStore runs a dry-run push to the store through
+// git-remote-entire, which asks the server for push access without sending
+// objects. --no-verify keeps our own pre-push hook out of it.
+func dryRunPushToStore(ctx context.Context, pushURL string) error {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		// No repository to probe from; nothing to report.
+		return nil
+	}
+	if _, err := gitRunner(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		// No commit to name in the refspec yet (fresh repo).
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, nativeStoreDryRunTimeout)
+	defer cancel()
+	cmd := execx.NonInteractive(ctx, "git", "push", "--dry-run", "--no-verify", "--quiet", pushURL, "HEAD:refs/entire/checkpoints/preflight")
+	cmd.Dir = root
+	cmd.WaitDelay = execx.KillWaitDelay
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	stderr := &limitedWriter{limit: maxGitStderr}
+	cmd.Stdout, cmd.Stderr = io.Discard, stderr
+	if err := cmd.Run(); err != nil {
+		if detail := redactGitStderr(stderr.buf.String()); detail != "" {
+			return fmt.Errorf("%s", detail)
+		}
+		return fmt.Errorf("git push --dry-run: %w", err)
+	}
+	return nil
+}
