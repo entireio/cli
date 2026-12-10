@@ -428,3 +428,37 @@ func TestPreflightNativeCheckpointRemote_UnknownClusterSaysHowToRoute(t *testing
 	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
 	require.Contains(t, out.String(), "git remote add entire-checkpoints entire://<cluster>/et/proj/checkpoints")
 }
+
+// Not parallel: t.Chdir and swapped package-level seams.
+func TestPreflightNativeCheckpointRemote_OwnerMismatchAddsNoRemote(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
+	t.Chdir(dir)
+	withFakeNativeStore(t, &fakeNativeStoreClient{resolutions: []coreapi.RepoResolution{
+		resolution("entire", "other/checkpoints", "other/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2")),
+		resolution("entire", "acme/app", "acme/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+	}})
+
+	opts := EnableOptions{CheckpointRemote: "entire:other/checkpoints"}
+	var out bytes.Buffer
+	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+	require.Contains(t, out.String(), "must match")
+	require.NotContains(t, testutil.RunGit(t, dir, "remote"), nativeCheckpointRemoteName, "no remote for a store the vote refuses")
+
+	// A clone confirming the store for itself gets the remote.
+	opts = EnableOptions{CheckpointRemote: "entire:other/checkpoints", UseLocalSettings: true}
+	out.Reset()
+	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+	require.Contains(t, testutil.RunGit(t, dir, "remote"), nativeCheckpointRemoteName)
+}
+
+// Not parallel: t.Chdir.
+func TestPrivateCheckpointRepoExample(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	require.Equal(t, "github:<owner>/<repo>", privateCheckpointRepoExample(context.Background()))
+	testutil.RunGit(t, dir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
+	require.Equal(t, "entire:<project>/<repo>", privateCheckpointRepoExample(context.Background()))
+}

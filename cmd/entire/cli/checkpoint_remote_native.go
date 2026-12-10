@@ -76,6 +76,9 @@ type nativeStoreReport struct {
 	// pushURL is the entire:// URL on the cluster checkpoints should be pushed
 	// to. Empty when no placement's cluster could be resolved.
 	pushURL string
+	// ownerMismatch: the store's project differs from origin's owner, so the
+	// ownership vote refuses a committed store and checkpoints go to origin.
+	ownerMismatch bool
 }
 
 func (r *nativeStoreReport) add(sev nativeStoreSeverity, format string, args ...any) {
@@ -212,6 +215,7 @@ func analyzeNativeStore(code nativeCodeRef, storeRepo string, resolutions []core
 			storeName = storeRepo
 		}
 		if codeOwner, storeProject := firstSegment(code.ref.FullName), firstSegment(storeName); !strings.EqualFold(codeOwner, storeProject) {
+			rep.ownerMismatch = true
 			rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: the checkpoint repository's project (%s) must match %s's owner (%s). Until they match, clones that haven't confirmed %s/%s for themselves (entire configure --local) push checkpoints to %s instead",
 				code.display, storeProject, code.display, codeOwner, gitremote.ForgeNative, storeName, code.display)
 		}
@@ -440,6 +444,12 @@ func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, 
 	printNativeStoreFindings(w, rep.findings)
 	if rep.canonicalRepo != "" {
 		opts.CheckpointRemote = checkpointProviderEntire + ":" + rep.canonicalRepo
+	}
+	if rep.ownerMismatch && !opts.UseLocalSettings {
+		// Checkpoints go to origin until the owners match or this clone
+		// confirms the store; a remote for the store would only make origin
+		// one of two candidate destinations.
+		return nil
 	}
 	if rep.pushURL == "" {
 		if !hasEntireRemote(ctx) {

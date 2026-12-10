@@ -352,7 +352,7 @@ func (c *enableCheckpointRemoteChoice) report(ctx context.Context, w io.Writer, 
 			fmt.Fprintln(w, uploadPromise(policyErr,
 				fmt.Sprintf("Cannot resolve checkpoint remote selection: %v. Dedicated checkpoint uploads can still proceed.", err),
 				fmt.Sprintf("Cannot resolve checkpoint remote selection: %v. Checkpoints go to the dedicated destination", err)))
-			printCheckpointPrivacyNotice(w, false, policy, policyErr)
+			printCheckpointPrivacyNotice(w, "", policy, policyErr)
 			return
 		}
 		fmt.Fprintf(w, "Checkpoint sync remains disabled: %v\n", err)
@@ -369,7 +369,7 @@ func (c *enableCheckpointRemoteChoice) report(ctx context.Context, w io.Writer, 
 				"No Git remotes configured. Once you add one, checkpoints will be uploaded when you push to it.",
 				"No Git remotes configured. Once you add one, checkpoints go to it"))
 		}
-		printCheckpointPrivacyNotice(w, true, policy, policyErr)
+		printCheckpointPrivacyNotice(w, privateCheckpointRepoExample(ctx), policy, policyErr)
 		return
 	}
 	// Resolve a possible local claim before computing the destination summary.
@@ -439,7 +439,16 @@ func (c *enableCheckpointRemoteChoice) report(ctx context.Context, w io.Writer, 
 			fmt.Sprintf("Checkpoints will be uploaded when you push to %s.", resolved.Name),
 			"Checkpoints go to "+resolved.Name))
 	}
-	printCheckpointPrivacyNotice(w, !dedicated, policy, policyErr)
+	printCheckpointPrivacyNotice(w, privateCheckpointRepoOffer(ctx, dedicated), policy, policyErr)
+}
+
+// privateCheckpointRepoOffer is privateCheckpointRepoExample, or "" when
+// checkpoints already go to a dedicated repo.
+func privateCheckpointRepoOffer(ctx context.Context, dedicated bool) string {
+	if dedicated {
+		return ""
+	}
+	return privateCheckpointRepoExample(ctx)
 }
 
 // enableCheckpointPushPolicy is the clone's checkpoint push policy where it
@@ -476,10 +485,12 @@ const checkpointRedactionNotice = "  Secret redaction is best effort, not bullet
 
 // printCheckpointPrivacyNotice must directly follow the line saying where
 // checkpoints go, which its first line refers back to.
-// offerPrivateRepo is false when checkpoints already go to a dedicated repo.
+// privateRepoExample is the --checkpoint-remote value to suggest for a separate
+// private repo (see privateCheckpointRepoExample), "" when checkpoints already
+// go to a dedicated repo.
 // policy is the clone's checkpoint push policy, empty where it does not apply;
 // policyErr says why it cannot be read.
-func printCheckpointPrivacyNotice(w io.Writer, offerPrivateRepo bool, policy settings.CheckpointPushPolicy, policyErr error) {
+func printCheckpointPrivacyNotice(w io.Writer, privateRepoExample string, policy settings.CheckpointPushPolicy, policyErr error) {
 	fmt.Fprintln(w, "  They contain your agent transcripts. If that repo is public, anyone can read them.")
 	fmt.Fprintln(w, checkpointRedactionNotice)
 	// Clone-local, because the project file can lose: a local push_sessions
@@ -493,9 +504,21 @@ func printCheckpointPrivacyNotice(w io.Writer, offerPrivateRepo bool, policy set
 	if policy == settings.CheckpointPushPolicyAutomatic {
 		fmt.Fprintf(w, "  To upload only the checkpoints you choose: `entire configure --%s %s`\n", flagCheckpointPushPolicy, settings.CheckpointPushPolicyManual)
 	}
-	if offerPrivateRepo {
-		fmt.Fprintf(w, "  To use a separate private repo: `entire configure --local --%s github:<owner>/<repo>`\n", flagCheckpointRemote)
+	if privateRepoExample != "" {
+		fmt.Fprintf(w, "  To use a separate private repo: `entire configure --local --%s %s`\n", flagCheckpointRemote, privateRepoExample)
 	}
+}
+
+// privateCheckpointRepoExample is the --checkpoint-remote placeholder matching
+// where origin lives: an Entire-native origin is offered an Entire checkpoint
+// repository, anything else a GitHub one.
+func privateCheckpointRepoExample(ctx context.Context) string {
+	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {
+		if info, err := gitremote.ParseURL(originURL); err == nil && info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative {
+			return checkpointProviderEntire + ":<project>/<repo>"
+		}
+	}
+	return "github:<owner>/<repo>"
 }
 
 // printSetupCheckpointDestinationNote drops the multi-remote ambiguity note
