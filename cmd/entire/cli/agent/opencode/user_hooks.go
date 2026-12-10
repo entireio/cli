@@ -71,3 +71,8 @@ func (a *OpenCodeAgent) ProjectCopySupersedes(ctx context.Context) bool {
 	data, err := cfg.Read()
 	return err == nil && agent.IsEntireProjectCopy(string(data), entireMarker, true)
 }
+
+// HookSessionID returns the session_id a hook payload names.
+func (*OpenCodeAgent) HookSessionID(raw []byte) string {
+	return agent.PayloadSessionIDField(raw)
+}

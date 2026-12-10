@@ -331,10 +331,9 @@ func payloadSessionID(payload piHookPayload) string {
 	return extractSessionIDFromPath(payload.SessionFile)
 }
 
-// HookPayloadSessionID returns the session a raw hook payload names, by the
-// rule ParseHookEvent uses, without handling the event. "" when the payload
-// does not parse or names none.
-func HookPayloadSessionID(raw []byte) string {
+// HookSessionID returns the session a raw hook payload names: its
+// session_id, else the one in its session file's name.
+func (*PiAgent) HookSessionID(raw []byte) string {
 	var payload piHookPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return ""

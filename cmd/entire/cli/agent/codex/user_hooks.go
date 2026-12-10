@@ -255,3 +255,8 @@ func (c *CodexAgent) ProjectHooksSupersede(ctx context.Context) bool {
 	// event is not enough: it must cover the hook as currently written.
 	return entireHooksApprovedAsDeclared(projectPath, document)
 }
+
+// HookSessionID returns the session_id a hook payload names.
+func (*CodexAgent) HookSessionID(raw []byte) string {
+	return agent.PayloadSessionIDField(raw)
+}

@@ -95,13 +95,16 @@ const noWorkTreeMessage = "This repository has no work tree; run it from a workt
 // or says why there is nothing to do. Every other command refuses there with
 // noWorkTreeMessage. Every marked command needs an entry in the ledger in
 // entiredir_guard_test.go.
-const runsWithoutWorkTreeAnnotation = "entire_runs_without_work_tree"
+const (
+	runsWithoutWorkTreeAnnotation = "entire_runs_without_work_tree"
+	runsWithoutWorkTreeEnabled    = "true"
+)
 
 // runsWithoutWorkTree reports whether cmd or any ancestor carries
 // runsWithoutWorkTreeAnnotation.
 func runsWithoutWorkTree(cmd *cobra.Command) bool {
 	for c := cmd; c != nil; c = c.Parent() {
-		if c.Annotations[runsWithoutWorkTreeAnnotation] == annotationTrue {
+		if c.Annotations[runsWithoutWorkTreeAnnotation] == runsWithoutWorkTreeEnabled {
 			return true
 		}
 	}
@@ -114,7 +117,7 @@ func allowWithoutWorkTree(cmd *cobra.Command) *cobra.Command {
 	if cmd.Annotations == nil {
 		cmd.Annotations = map[string]string{}
 	}
-	cmd.Annotations[runsWithoutWorkTreeAnnotation] = annotationTrue
+	cmd.Annotations[runsWithoutWorkTreeAnnotation] = runsWithoutWorkTreeEnabled
 	return cmd
 }
 

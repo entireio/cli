@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
-	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -21,7 +19,10 @@ import (
 
 // agentHookAnnotation marks the lifecycle verbs under `entire hooks <agent>`,
 // the commands followSessionHome may move.
-const agentHookAnnotation = "entire_agent_hook"
+const (
+	agentHookAnnotation = "entire_agent_hook"
+	agentHookEnabled    = "true"
+)
 
 // followSessionHome moves an agent hook that fired in a bare repository into
 // its session's home worktree, so the hook runs exactly as if it had fired
@@ -48,7 +49,7 @@ const agentHookAnnotation = "entire_agent_hook"
 // failing to return from a move that did not hold: the hook must not then run
 // in a directory it just rejected.
 func followSessionHome(cmd *cobra.Command) error {
-	if cmd.Annotations[agentHookAnnotation] != annotationTrue {
+	if cmd.Annotations[agentHookAnnotation] != agentHookEnabled {
 		return nil
 	}
 	ctx := cmd.Context()
@@ -62,7 +63,15 @@ func followSessionHome(cmd *cobra.Command) error {
 	if err != nil {
 		return nil //nolint:nilerr // no payload names a session to follow; the handler reports it
 	}
-	sessionID := hookPayloadSessionID(types.AgentName(cmd.Parent().Name()), raw)
+	ag, err := agent.Get(types.AgentName(cmd.Parent().Name()))
+	if err != nil {
+		return nil //nolint:nilerr // not a built-in agent: nothing to follow
+	}
+	installer, ok := agent.AsUserHookInstaller(ag)
+	if !ok {
+		return nil // no user-level hooks, so none fire outside a worktree's own config
+	}
+	sessionID := installer.HookSessionID(raw)
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return nil //nolint:nilerr // no valid session to follow; the handler reports the payload
 	}
@@ -95,27 +104,6 @@ func followSessionHome(cmd *cobra.Command) error {
 	}
 	return nil
 }
-
-// hookPayloadSessionID returns the session an agent's hook payload names, by
-// the agent's own rule, without handling the event: handling it here, before
-// the move, would resolve paths from the bare repository. Every agent with
-// user-level hooks sends session_id, except Pi, whose extension sends only
-// the session file.
-func hookPayloadSessionID(agentName types.AgentName, raw []byte) string {
-	if agentName == agent.AgentNamePi {
-		return pi.HookPayloadSessionID(raw)
-	}
-	var payload struct {
-		SessionID string `json:"session_id"`
-	}
-	if json.Unmarshal(raw, &payload) != nil {
-		return ""
-	}
-	return payload.SessionID
-}
-
-// annotationTrue is the value boolean command annotations carry.
-const annotationTrue = "true"
 
 // moveTo changes the process directory, keeping PWD in step for the
 // subprocesses Go starts without setting it.

@@ -777,7 +777,7 @@ func TestRunsWithoutWorkTreeLedger(t *testing.T) {
 	var got []string
 	var walk func(*cobra.Command)
 	walk = func(c *cobra.Command) {
-		if c.Annotations[runsWithoutWorkTreeAnnotation] == annotationTrue {
+		if c.Annotations[runsWithoutWorkTreeAnnotation] == runsWithoutWorkTreeEnabled {
 			path := c.CommandPath()
 			if c.Parent() != nil && c.Parent().Name() == "hooks" && c.Name() != "git" {
 				path = "entire hooks <agent>"

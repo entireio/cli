@@ -244,7 +244,7 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 		Use:         hookName,
 		Hidden:      true,
 		Short:       "Called on " + hookName,
-		Annotations: map[string]string{agentHookAnnotation: annotationTrue},
+		Annotations: map[string]string{agentHookAnnotation: agentHookEnabled},
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			// On the verb rather than the shared agent command, so only
 			// lifecycle verbs pay for it. withHookSession scans session state
