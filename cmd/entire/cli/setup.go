@@ -117,9 +117,9 @@ type EnableOptions struct {
 	// configCleanBefore is the shared config files that had no uncommitted
 	// changes before setup wrote anything; see snapshotCleanConfig.
 	configCleanBefore map[string]struct{}
-	// nativeCheckpointRemoteChecked records that the Entire-native
-	// checkpoint_remote preflight already ran for this invocation.
-	nativeCheckpointRemoteChecked bool
+	// checkpointRemoteChecked records that checkCheckpointRemoteChange
+	// already ran for this invocation.
+	checkpointRemoteChecked bool
 }
 
 // promptErrOut is the error stream prompts render on: the command's, when the
@@ -158,7 +158,7 @@ func (opts *EnableOptions) applyStrategyOptions(settings *EntireSettings) {
 // applyStrategyAndBackend runs the Entire-native checkpoint_remote preflight,
 // then applies the strategy flags and the checkpoint backend to settings.
 func (opts *EnableOptions) applyStrategyAndBackend(ctx context.Context, settings *EntireSettings, backend string) error {
-	if err := opts.preflightNativeCheckpointRemote(ctx, opts.promptErrOut()); err != nil {
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), backend); err != nil {
 		return err
 	}
 	opts.applyStrategyOptions(settings)
@@ -222,7 +222,7 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 		if _, _, err := parseCheckpointRemoteFlag(opts.CheckpointRemote); err != nil {
 			return fmt.Errorf("invalid --checkpoint-remote: %w", err)
 		}
-		if err := opts.preflightNativeCheckpointRemote(ctx, opts.promptErrOut()); err != nil {
+		if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), opts.CheckpointBackend); err != nil {
 			return err
 		}
 	}
@@ -251,6 +251,22 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
+	return reportCommittedEntireCheckpointRemote(ctx, w, s, targetFile)
+}
+
+// reportCommittedEntireCheckpointRemote mirrors an Entire-native
+// checkpoint_remote saved to local settings into settings.json and says so.
+func reportCommittedEntireCheckpointRemote(ctx context.Context, w io.Writer, s *EntireSettings, targetFile string) error {
+	if targetFile != settings.EntireSettingsLocalFile {
+		return nil
+	}
+	wrote, err := commitEntireCheckpointRemote(ctx, s)
+	if err != nil {
+		return fmt.Errorf("save checkpoint_remote to .entire/settings.json: %w", err)
+	}
+	if wrote {
+		fmt.Fprintln(w, committedEntireCheckpointRemoteNote)
+	}
 	return nil
 }
 
@@ -548,7 +564,10 @@ func settingsTargetFile(ctx context.Context, useLocal, useProject bool) (string,
 func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
-		return SaveEntireSettingsLocal(ctx, s)
+		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
+			return err
+		}
+		return reportCommittedEntireCheckpointRemote(ctx, os.Stderr, s, targetFile)
 	case settings.EntireSettingsFile:
 		return SaveEntireSettings(ctx, s)
 	default:
@@ -2578,7 +2597,7 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		targetSettings.AbsoluteGitHookPath = true
 	}
 
-	if err := opts.preflightNativeCheckpointRemote(ctx, opts.promptErrOut()); err != nil {
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), opts.CheckpointBackend); err != nil {
 		return err
 	}
 	opts.applyStrategyOptions(targetSettings)
@@ -2599,6 +2618,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
+	}
+	if err := reportCommittedEntireCheckpointRemote(ctx, opts.promptErrOut(), targetSettings, targetFile); err != nil {
+		return err
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
 		return err

@@ -9,11 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/internal/coreapi"
 )
 
@@ -306,20 +309,115 @@ func checkNativeCheckpointStore(ctx context.Context, c nativeStoreClient, code n
 	return analyzeNativeStore(code, storeRepo, out.Resolutions, hostBySlug)
 }
 
+// checkCheckpointRemoteChange runs, once per invocation, everything that
+// belongs to setting --checkpoint-remote before it is saved: the notice that
+// switching stores hides the old store's history on entire.io, the
+// Entire-native hosting preflight, and the git-refs backend requirement for an
+// Entire-native store. backend is the checkpoint backend this invocation will
+// apply ("" when it leaves the current one in place).
+func (opts *EnableOptions) checkCheckpointRemoteChange(ctx context.Context, w io.Writer, backend string) error {
+	if opts.CheckpointRemote == "" || opts.checkpointRemoteChecked {
+		return nil
+	}
+	opts.checkpointRemoteChecked = true
+	warnCheckpointRemoteSwitch(ctx, w, opts.CheckpointRemote)
+	if err := opts.preflightNativeCheckpointRemote(ctx, w); err != nil {
+		return err
+	}
+	warnEntireStoreBackend(ctx, w, opts.CheckpointRemote, backend)
+	return nil
+}
+
+// warnCheckpointRemoteSwitch tells the user that replacing a configured
+// checkpoint_remote leaves the old store's checkpoints behind: entire.io shows
+// a repository's checkpoints from its current store only.
+func warnCheckpointRemoteSwitch(ctx context.Context, w io.Writer, next string) {
+	provider, repo, err := parseCheckpointRemoteFlag(next)
+	if err != nil {
+		return
+	}
+	s, err := settings.Load(ctx)
+	if err != nil {
+		return
+	}
+	old := s.GetCheckpointRemote()
+	if old == nil || (strings.EqualFold(strings.TrimSpace(old.Provider), provider) && strings.EqualFold(strings.TrimSpace(old.Repo), repo)) {
+		return
+	}
+	fmt.Fprintf(w, "Note: checkpoints already saved to %s:%s stay there, and entire.io will stop showing them for this repository. New checkpoints go to %s:%s.\n",
+		tuiutil.SanitizeDisplayText(strings.TrimSpace(old.Provider)), tuiutil.SanitizeDisplayText(strings.TrimSpace(old.Repo)), provider, repo)
+}
+
+// warnEntireStoreBackend warns when an Entire-native store would receive the
+// legacy entire/checkpoints/v1 branch: Entire repositories apply branch
+// protection to it, and entire.io reads native stores through the git-refs
+// backend's refs/entire/checkpoints/* refs.
+func warnEntireStoreBackend(ctx context.Context, w io.Writer, flagValue, backend string) {
+	provider, repo, err := parseCheckpointRemoteFlag(flagValue)
+	if err != nil || provider != checkpointProviderEntire {
+		return
+	}
+	if backend == "" {
+		cfg, err := settings.LoadCheckpointsConfig(ctx)
+		if err != nil || cfg == nil || checkpoint.PrimaryIsRefs(cfg) {
+			return
+		}
+		backend = cfg.Primary.Type
+	}
+	if backend == checkpoint.BackendTypeGitRefs {
+		return
+	}
+	fmt.Fprintf(w, "Warning: %s/%s needs the git-refs checkpoint backend, but this repository uses the entire/checkpoints/v1 branch, which an Entire repository's branch protection can refuse. Switch with `entire configure --checkpoint-backend %s`.\n",
+		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs)
+}
+
+// commitEntireCheckpointRemote copies an Entire-native checkpoint_remote held
+// in local settings into the committed settings.json, the only file entire-api
+// reads when it links a repository to its checkpoint store. Reports whether it
+// wrote. A no-op for other providers and when settings.json already agrees.
+func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (bool, error) {
+	cr := local.GetCheckpointRemote()
+	if cr == nil || !strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
+		return false, nil
+	}
+	abs, err := paths.AbsPath(ctx, settings.EntireSettingsFile)
+	if err != nil {
+		return false, fmt.Errorf("resolve %s: %w", settings.EntireSettingsFile, err)
+	}
+	project, err := settings.LoadFromFile(abs)
+	if err != nil {
+		return false, fmt.Errorf("load %s: %w", settings.EntireSettingsFile, err)
+	}
+	if existing := project.GetCheckpointRemote(); existing != nil &&
+		strings.EqualFold(existing.Provider, cr.Provider) && strings.EqualFold(existing.Repo, cr.Repo) {
+		return false, nil
+	}
+	if project.StrategyOptions == nil {
+		project.StrategyOptions = map[string]any{}
+	}
+	project.StrategyOptions["checkpoint_remote"] = map[string]any{"provider": checkpointProviderEntire, "repo": cr.Repo}
+	if err := settings.SaveOptionsToFile(ctx, project, settings.EntireSettingsFile); err != nil {
+		return false, fmt.Errorf("save %s: %w", settings.EntireSettingsFile, err)
+	}
+	return true, nil
+}
+
+// committedEntireCheckpointRemoteNote is printed after commitEntireCheckpointRemote wrote.
+const committedEntireCheckpointRemoteNote = "Also saved checkpoint_remote to .entire/settings.json: entire.io reads the committed settings to find this repository's checkpoints. Commit it."
+
 // preflightNativeCheckpointRemote runs the hosting check for an
 // entire:<project>/<repo> --checkpoint-remote, prints its findings, refuses a
 // store that does not exist, rewrites the flag to the server's spelling, adds
 // the entire-checkpoints remote the hook derives the push URL from, and probes
-// write access. A no-op for other providers and when already run.
+// write access. A no-op for other providers.
 func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, w io.Writer) error {
-	if opts.CheckpointRemote == "" || opts.nativeCheckpointRemoteChecked {
+	if opts.CheckpointRemote == "" {
 		return nil
 	}
 	provider, repo, err := parseCheckpointRemoteFlag(opts.CheckpointRemote)
 	if err != nil || provider != checkpointProviderEntire {
 		return nil //nolint:nilerr // the caller reports an invalid flag its own way
 	}
-	opts.nativeCheckpointRemoteChecked = true
 
 	var code nativeCodeRef
 	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {

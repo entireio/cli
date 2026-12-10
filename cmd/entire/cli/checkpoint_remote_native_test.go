@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/stretchr/testify/require"
@@ -244,9 +247,12 @@ func TestPreflightNativeCheckpointRemote(t *testing.T) {
 	require.Equal(t, want, probed)
 	require.Contains(t, out.String(), "couldn't confirm you can push")
 
-	// Second run in the same invocation is a no-op.
+	// The combined check runs once per invocation.
 	out.Reset()
-	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+	opts.CheckpointRemote = "entire:proj/checkpoints"
+	require.NoError(t, opts.checkCheckpointRemoteChange(context.Background(), &out, checkpoint.BackendTypeGitRefs))
+	out.Reset()
+	require.NoError(t, opts.checkCheckpointRemoteChange(context.Background(), &out, checkpoint.BackendTypeGitRefs))
 	require.Empty(t, out.String())
 
 	// A store that does not exist refuses the configure.
@@ -262,7 +268,60 @@ func TestPreflightNativeCheckpointRemote_IgnoresOtherProviders(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
 	require.Empty(t, out.String())
-	require.False(t, opts.nativeCheckpointRemoteChecked)
+}
+
+// Not parallel: t.Chdir.
+func TestCheckpointRemoteChangeWarnings(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".entire", "settings.json"),
+		[]byte(`{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"proj/old-checkpoints"}}}`), 0o600))
+	t.Chdir(dir)
+
+	var out bytes.Buffer
+	warnCheckpointRemoteSwitch(context.Background(), &out, "entire:proj/checkpoints")
+	require.Contains(t, out.String(), "checkpoints already saved to github:proj/old-checkpoints stay there, and entire.io will stop showing them")
+
+	out.Reset()
+	warnCheckpointRemoteSwitch(context.Background(), &out, "github:PROJ/old-checkpoints")
+	require.Empty(t, out.String(), "re-setting the same store is not a switch")
+
+	out.Reset()
+	warnEntireStoreBackend(context.Background(), &out, "entire:proj/checkpoints", checkpoint.BackendTypeGitBranch)
+	require.Contains(t, out.String(), "needs the git-refs checkpoint backend")
+	out.Reset()
+	warnEntireStoreBackend(context.Background(), &out, "entire:proj/checkpoints", checkpoint.BackendTypeGitRefs)
+	warnEntireStoreBackend(context.Background(), &out, "github:proj/checkpoints", checkpoint.BackendTypeGitBranch)
+	require.Empty(t, out.String())
+}
+
+// Not parallel: t.Chdir.
+func TestCommitEntireCheckpointRemote(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".entire", "settings.json"), []byte(`{"enabled":true,"log_level":"debug"}`), 0o600))
+	t.Chdir(dir)
+
+	local := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "entire", "repo": "proj/checkpoints"}}}
+	wrote, err := commitEntireCheckpointRemote(context.Background(), local)
+	require.NoError(t, err)
+	require.True(t, wrote)
+	raw, err := os.ReadFile(filepath.Join(dir, ".entire", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"provider": "entire"`)
+	require.Contains(t, string(raw), `"repo": "proj/checkpoints"`)
+	require.Contains(t, string(raw), `"log_level": "debug"`, "other project settings are preserved")
+
+	wrote, err = commitEntireCheckpointRemote(context.Background(), local)
+	require.NoError(t, err)
+	require.False(t, wrote, "already committed")
+
+	github := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "github", "repo": "proj/checkpoints"}}}
+	wrote, err = commitEntireCheckpointRemote(context.Background(), github)
+	require.NoError(t, err)
+	require.False(t, wrote, "only an Entire-native store is mirrored")
 }
 
 // Not parallel: t.Chdir and a swapped package-level seam.
