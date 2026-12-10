@@ -75,7 +75,11 @@ var sasSignaturePattern = regexp.MustCompile(`(?:^|[?&=\s"'])sig=([A-Za-z0-9%+/=
 // optional `_word`/`-word` segments + `password`/`passwd`/`pwd`). Used to
 // compose both the env-var assignment regex and the JSON-key regex so the
 // vendor list stays in one place.
-const dbPasswordKeyShape = `(?:db|database|pg|postgres|postgresql|mysql|mariadb|redis|mongo|mongodb|sqlserver|mssql|jdbc)(?:[_-]+[a-z0-9]+)*[_-]*(?:password|passwd|pwd)` //nolint:gosec // regex literal, not a credential
+//
+// `pass` is accepted only as a whole trailing segment (DB_PASS,
+// MYSQL_ROOT_PASS) or glued directly to the vendor prefix (MYSQLPASS), which
+// keeps DB_BYPASS, REDIS_COMPASS, DB_PASSES and DB_PASS_FILE ordinary keys.
+const dbPasswordKeyShape = `(?:db|database|pg|postgres|postgresql|mysql|mariadb|redis|mongo|mongodb|sqlserver|mssql|jdbc)(?:(?:[_-]+[a-z0-9]+)*[_-]*(?:password|passwd|pwd)|(?:[_-]+[a-z0-9]+)*[_-]+pass|pass)` //nolint:gosec // regex literal, not a credential
 // secretValueKeyShape matches credential-style key names. Two alternation
 // branches:
 //  1. Explicit shapes (api_key, auth_token, client_secret, …) with an
@@ -90,7 +94,7 @@ const dbPasswordKeyShape = `(?:db|database|pg|postgres|postgresql|mysql|mariadb|
 // only shape credentialCodeCallPattern accepts in callee and argument position.
 const codeIdentRef = `[A-Za-z_]+(?:\.[A-Za-z_]+)*`
 
-const secretValueKeyShape = `(?:(?:[a-z0-9]+[_-]+)*(?:api[_-]*key|auth[_-]*token|access[_-]*token|refresh[_-]*token|client[_-]*secret|consumer[_-]*secret|secret[_-]*key|secret[_-]*access[_-]*key|private[_-]*key|ssh[_-]*key)|(?:[a-z0-9]+[_-]+)+(?:secret|token))` //nolint:gosec // regex literal, not a credential
+const secretValueKeyShape = `(?:(?:[a-z0-9]+[_-]+)*(?:api[_-]*key|auth[_-]*token|access[_-]*token|refresh[_-]*token|client[_-]*secret|consumer[_-]*secret|secret[_-]*key|secret[_-]*access[_-]*key|private[_-]*key|ssh[_-]*key|passphrase)|(?:[a-z0-9]+[_-]+)+(?:secret|token))` //nolint:gosec // regex literal, not a credential
 
 // semicolonConnValue is one value of an ODBC or ADO.NET connection string.
 // Unquoted values run to the next ';' and may contain spaces, but never a
