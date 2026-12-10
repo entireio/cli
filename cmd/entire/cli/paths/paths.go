@@ -130,7 +130,7 @@ func resolveWorktreeRoot(ctx context.Context) (string, error) {
 	// appending, because a duplicate key in the environment resolves to the
 	// first match on Unix, not the last. Everything else is inherited, so the
 	// GIT_DIR/GIT_WORK_TREE a hook exports still selects the worktree.
-	cmd.Env = EnvWithCMessages(os.Environ())
+	cmd.Env = envWithCMessages(os.Environ())
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -195,7 +195,7 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 		// Inside a non-bare repository's .git git prints the same fatal, so
 		// the text alone does not identify a bare repository; git's own
 		// answer to --is-bare-repository does.
-		if bytes.Contains(exitErr.Stderr, []byte("must be run in a work tree")) && isBareRepository(ctx) {
+		if bytes.Contains(exitErr.Stderr, []byte("must be run in a work tree")) && IsBareRepository(ctx, os.Environ()) {
 			return fmt.Errorf("%w: %s", ErrNoWorkTree, firstLine(exitErr.Stderr))
 		}
 		// Git's own fatal, not just the exit status. "exit status 128" names no
@@ -210,13 +210,20 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 	return fmt.Errorf("failed to get git worktree root: %w", err)
 }
 
-// isBareRepository reports whether git positively says the working directory
-// is in a bare repository. Any failure to get that answer is "no".
-func isBareRepository(ctx context.Context) bool {
+// IsBareRepository reports whether git, run with env, positively says the
+// working directory is in a bare repository. Under safe.bareRepository=explicit
+// git refuses discovery inside one, and its refusal ("cannot use bare
+// repository", read in C messages) is itself a yes. Any other failure to get
+// an answer is "no".
+func IsBareRepository(ctx context.Context, env []string) bool {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-bare-repository")
-	cmd.Env = EnvWithCMessages(os.Environ())
+	cmd.Env = envWithCMessages(env)
 	out, err := cmd.Output()
-	return err == nil && strings.TrimSpace(string(out)) == "true"
+	if err == nil {
+		return strings.TrimSpace(string(out)) == "true"
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && bytes.Contains(exitErr.Stderr, []byte("cannot use bare repository"))
 }
 
 // firstLine trims git's stderr to its opening line, which carries the fatal.
@@ -227,10 +234,9 @@ func firstLine(b []byte) string {
 	return strings.TrimSpace(string(b))
 }
 
-// EnvWithCMessages returns env with the locale variables git consults for
-// message translation replaced by C, leaving everything else untouched, for
-// callers that recognise one of git's fatals by its text.
-func EnvWithCMessages(env []string) []string {
+// envWithCMessages returns env with the locale variables git consults for
+// message translation replaced by C, leaving everything else untouched.
+func envWithCMessages(env []string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		switch {

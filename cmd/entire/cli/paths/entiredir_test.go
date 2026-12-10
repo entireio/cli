@@ -826,3 +826,49 @@ func TestWorktreeRoot_BareCloneLayout(t *testing.T) {
 		}
 	})
 }
+
+// IsBareRepository asks git, in the environment it is given, whether the
+// working directory is in a bare repository. Under safe.bareRepository=explicit
+// git refuses discovery inside one, and that refusal is itself a yes.
+// Uses t.Chdir and t.Setenv — do NOT add t.Parallel().
+func TestIsBareRepository(t *testing.T) {
+	gitenv.IsolateRepository(t)
+	root := t.TempDir()
+	bare := filepath.Join(root, ".bare")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: ./.bare\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain := t.TempDir()
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "-q", plain).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	explicit := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(explicit, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		dir    string
+		global string
+		want   bool
+	}{
+		"bare-clone root":        {dir: root, want: true},
+		".bare":                  {dir: bare, want: true},
+		".bare, explicit policy": {dir: bare, global: explicit, want: true},
+		"root, explicit policy":  {dir: root, global: explicit, want: true},
+		"non-bare repository":    {dir: plain},
+		"outside any repository": {dir: t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.global != "" {
+				t.Setenv("GIT_CONFIG_GLOBAL", tc.global)
+			}
+			t.Chdir(tc.dir)
+			if got := IsBareRepository(context.Background(), os.Environ()); got != tc.want {
+				t.Fatalf("IsBareRepository in %s = %v, want %v", tc.dir, got, tc.want)
+			}
+		})
+	}
+}

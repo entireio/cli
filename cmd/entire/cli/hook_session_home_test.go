@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,6 +90,38 @@ func TestLandedAtHome(t *testing.T) {
 
 	testutil.RunGit(t, root, "worktree", "add", home, "-b", "feature/replacement")
 	assert.False(t, landed(home, home), "a worktree git added at the home's old path")
+}
+
+// followSessionHome moves an agent hook fired in the bare root into its
+// session's confirmed home. Uses t.Chdir — do NOT add t.Parallel().
+func TestFollowSessionHome_MovesIntoTheHome(t *testing.T) {
+	gitenv.IsolateRepository(t)
+	root, home, sessionID := newBareCloneWithSession(t)
+	t.Chdir(root)
+	paths.ClearWorktreeRootCache()
+
+	require.NoError(t, followSessionHome(agentHookCmdForTest(t, `{"session_id":"`+sessionID+`"}`)))
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.True(t, sameDirectory(cwd, home), "the hook did not move into its home %s (cwd %s)", home, cwd)
+}
+
+// A home the lookup confirms but that git does not resolve once the hook is
+// there (here core.worktree in its own config sends git elsewhere) is
+// rejected on landing, and the hook goes back to the directory it fired in:
+// it never runs in a home it rejected. Uses t.Chdir — do NOT add t.Parallel().
+func TestFollowSessionHome_ReturnsWhenTheMoveDoesNotHold(t *testing.T) {
+	gitenv.IsolateRepository(t)
+	root, home, sessionID := newBareCloneWithSession(t)
+	testutil.RunGit(t, root, "config", "extensions.worktreeConfig", "true")
+	testutil.RunGit(t, home, "config", "--worktree", "core.worktree", t.TempDir())
+	t.Chdir(root)
+	paths.ClearWorktreeRootCache()
+
+	require.NoError(t, followSessionHome(agentHookCmdForTest(t, `{"session_id":"`+sessionID+`"}`)))
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.True(t, sameDirectory(cwd, root), "the hook stayed in %s, a home it rejected (cwd %s)", home, cwd)
 }
 
 // newBareCloneWithSession lays out a bare clone (root/.bare, a .git file, and
@@ -191,4 +226,16 @@ func TestDropSelectorsInBareRepository(t *testing.T) {
 			}
 		})
 	}
+}
+
+// agentHookCmdForTest is a Claude Code hook verb as the hooks command tree
+// builds it, reading payload on stdin.
+func agentHookCmdForTest(t *testing.T, payload string) *cobra.Command {
+	t.Helper()
+	parent := &cobra.Command{Use: string(agent.AgentNameClaudeCode)}
+	cmd := &cobra.Command{Use: "stop", Annotations: map[string]string{agentHookAnnotation: agentHookEnabled}}
+	parent.AddCommand(cmd)
+	cmd.SetIn(bytes.NewBufferString(payload))
+	cmd.SetContext(context.Background())
+	return cmd
 }

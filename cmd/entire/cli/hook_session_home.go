@@ -6,17 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
-	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -118,9 +115,11 @@ func followSessionHome(cmd *cobra.Command) error {
 // Selectors can make git describe a bare repository as a work tree: with only
 // GIT_COMMON_DIR set to a bare-clone root's own .bare, git reports the root as
 // the top level of a non-bare repository, and the hook would write `.entire`
-// into it. Only a bare repository drops them (inBareRepository), so selectors
-// that name a work tree for any other directory (a home-directory dotfiles
-// repository, a hook git itself runs) are honoured as before. Once dropped,
+// into it. Only a bare repository drops them, as git says without them
+// (paths.IsBareRepository, which reads the explicit policy's refusal as a
+// yes), so selectors that name a work tree for any other directory (a
+// home-directory dotfiles repository, a hook git itself runs) are honoured as
+// before. Once dropped,
 // the hook is one fired in the bare repository: it follows the session home or
 // records nothing. They are removed from this hook's process, rather than from
 // one subprocess, because every later git call in the hook would otherwise
@@ -128,7 +127,7 @@ func followSessionHome(cmd *cobra.Command) error {
 func dropSelectorsInBareRepository(ctx context.Context) error {
 	selectorFree := gitrepo.EnvWithoutRepoOverrides()
 	inherited := os.Environ()
-	if len(selectorFree) == len(inherited) || !inBareRepository(ctx, selectorFree) {
+	if len(selectorFree) == len(inherited) || !paths.IsBareRepository(ctx, selectorFree) {
 		return nil
 	}
 	for _, kv := range inherited {
@@ -143,24 +142,6 @@ func dropSelectorsInBareRepository(ctx context.Context) error {
 	paths.ClearWorktreeRootCache()
 	gitdir.ClearCache()
 	return nil
-}
-
-// inBareRepository reports whether the hook's directory is in a bare
-// repository, whatever the inherited selectors say, by asking git without
-// them. Under safe.bareRepository=explicit git refuses to answer inside one,
-// and its refusal ("cannot use bare repository") is itself the answer: it is
-// recognised by its text, in C messages. Any other failure to find out is
-// "no", and the selectors are honoured.
-func inBareRepository(ctx context.Context, selectorFree []string) bool {
-	probe := execx.NonInteractive(ctx, "git", "rev-parse", "--is-bare-repository")
-	probe.Env = paths.EnvWithCMessages(selectorFree)
-	out, err := probe.Output()
-	if err == nil {
-		bare, perr := strconv.ParseBool(strings.TrimSpace(string(out)))
-		return perr == nil && bare
-	}
-	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && bytes.Contains(exitErr.Stderr, []byte("cannot use bare repository"))
 }
 
 // landedAtHome reports whether the hook, just moved to home, is in sessionID's
