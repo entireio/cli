@@ -247,7 +247,33 @@ func newSessionIntentEnvWithOrigin(t *testing.T, originURL string) (*TestEnv, *s
 	}
 	server := newSessionIntentServer(t)
 	configureTrailResumeIntegrationAuth(t, env, server.URL)
+	// Registered after the env's temp dirs, so it runs before they are removed.
+	t.Cleanup(func() { waitForDetachedSenders(env) })
 	return env, server
+}
+
+// waitForDetachedSenders waits until the senders the hooks started detached
+// have stopped writing. They outlive the hook that starts them and log their
+// refusal to .entire/logs a moment later, so a test that ends first races
+// that write against its temp dir's removal ("directory not empty"). The log
+// is the only place they write; once it has been quiet for a while they are
+// done.
+func waitForDetachedSenders(env *TestEnv) {
+	const quiet, limit = 1500 * time.Millisecond, 30 * time.Second
+	logPath := filepath.Join(env.RepoDir, ".entire", "logs", "entire.log")
+	size := func() int64 {
+		if fi, err := os.Stat(logPath); err == nil {
+			return fi.Size()
+		}
+		return -1
+	}
+	last, lastChange, deadline := size(), time.Now(), time.Now().Add(limit)
+	for time.Since(lastChange) < quiet && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if cur := size(); cur != last {
+			last, lastChange = cur, time.Now()
+		}
+	}
 }
 
 func intentEchoCommand(intent string) string {
