@@ -364,3 +364,19 @@ rules:
 		}
 	}
 }
+
+func TestConfigureCustomRules_UserRulesApplyAlongsideSameLabel(t *testing.T) {
+	resetCustomRulesForTest(t)
+
+	ConfigureCustomRules(CustomRulesConfig{
+		Inline: map[string]string{"token": `repo_[0-9]{6}`},
+		User:   []LabeledPattern{{Label: "token", Pattern: `mine_[0-9]{6}`}},
+	})
+	if got := ActiveCustomRules(); got != 2 {
+		t.Fatalf("ActiveCustomRules() = %d, want 2", got)
+	}
+	got := String("a repo_123456 b mine_654321 c")
+	if strings.Contains(got, "repo_123456") || strings.Contains(got, "mine_654321") {
+		t.Fatalf("both same-label rules must redact, got %q", got)
+	}
+}

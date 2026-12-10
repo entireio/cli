@@ -124,6 +124,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, s)
+	writeEffectiveRedaction(w, s, loadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
 	writeUncoveredAgents(ctx, w, s)

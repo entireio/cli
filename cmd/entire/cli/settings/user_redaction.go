@@ -1,0 +1,381 @@
+package settings
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+)
+
+// UserRedactionBlock is the top-level user settings block holding the
+// developer's own redaction rules:
+//
+//	"user_redaction": {
+//	  "all":   {<rules>},              every repository, and outside any repository
+//	  "repos": {"<repos key>": {<rules>}}
+//	}
+//
+// It is top level, not inside `preferences` or a `repos` entry, because
+// releases up to v0.13.7 decode those strictly and would drop the whole block
+// (telemetry, review profiles and all) on an unknown key. Unknown top-level
+// blocks are kept and ignored by every release.
+//
+// The rules are a rule set of their own, applied in addition to the
+// repository's: they can add patterns, PII categories and scanners, and can
+// never remove or replace anything the repository configures.
+const UserRedactionBlock = "user_redaction"
+
+// Sources of user redaction rules, as status and doctor show them.
+const (
+	UserRedactionSourceAll  = "user:all"
+	userRedactionSourceRepo = "user:repo"
+)
+
+// Scanner names, as the settings keys spell them.
+const (
+	scannerBetterleaks = "betterleaks"
+	scannerGoredact    = "goredact"
+)
+
+// UserRedactionRules is what one user_redaction entry may set: the additive
+// subset of RedactionSettings. openai_privacy_filter runs a program and is
+// refused; image handling is not redaction and stays per repository.
+type UserRedactionRules struct {
+	PII              *PIISettings      `json:"pii,omitempty"`
+	CustomRedactions map[string]string `json:"custom_redactions,omitempty"`
+	Betterleaks      *ScannerSettings  `json:"betterleaks,omitempty"`
+	Goredact         *ScannerSettings  `json:"goredact,omitempty"`
+}
+
+// UserRedactionEntry is one applied entry and where it came from.
+type UserRedactionEntry struct {
+	// Source is UserRedactionSourceAll, or "user:repo <key>".
+	Source string
+	Rules  *UserRedactionRules
+}
+
+// UserRedactionPattern is one user pattern, labeled with its source.
+type UserRedactionPattern struct {
+	Source  string
+	Label   string
+	Pattern string
+}
+
+// UserRedaction is the developer's rule set for one repository (or for no
+// repository), resolved from the user settings file.
+type UserRedaction struct {
+	Entries []UserRedactionEntry
+	// Rejections are the parts of user_redaction that were not applied, one
+	// human-readable line each.
+	Rejections []string
+	// Unloaded is non-nil when a rule the developer wrote is not in effect:
+	// a malformed entry, or a user settings file that may declare
+	// user_redaction but could not be read. Redaction consumers treat it as
+	// they treat a repository's unloadable rules, failing closed where output
+	// leaves the machine.
+	Unloaded error
+}
+
+// userRedactionBlock is the outer shape of the block, decoded strictly.
+type userRedactionBlock struct {
+	All   json.RawMessage            `json:"all,omitempty"`
+	Repos map[string]json.RawMessage `json:"repos,omitempty"`
+}
+
+// LoadUserRedaction resolves the user rule set for worktreeRoot: the `all`
+// entry, then every `repos` entry naming this repository (keys matched as the
+// `repos` block matches them). An empty worktreeRoot is "outside any
+// repository" and yields `all` alone, which is also the repository-independent
+// rule set. Never fails: problems are recorded in Rejections and Unloaded.
+func LoadUserRedaction(ctx context.Context, worktreeRoot string) *UserRedaction {
+	ur := &UserRedaction{}
+	us, err := usersettings.Load(ctx)
+	if err != nil {
+		if usersettings.DeclaresBlock(UserRedactionBlock) {
+			ur.Unloaded = fmt.Errorf("user settings unreadable: %w", err)
+			ur.Rejections = append(ur.Rejections, fmt.Sprintf("%s: %v", UserRedactionBlock, err))
+		}
+		return ur
+	}
+	raw, ok := us.Block(UserRedactionBlock)
+	if !ok || usersettings.IsJSONNull(raw) {
+		return ur
+	}
+	var block userRedactionBlock
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&block); err != nil {
+		ur.fail(ctx, fmt.Sprintf("%s: must be an object with \"all\" and \"repos\": %v", UserRedactionBlock, err))
+		return ur
+	}
+
+	if rules, err := ur.decodeEntry(ctx, UserRedactionBlock+".all", block.All); err != nil {
+		ur.fail(ctx, err.Error())
+	} else if rules != nil {
+		ur.Entries = append(ur.Entries, UserRedactionEntry{Source: UserRedactionSourceAll, Rules: rules})
+	}
+
+	for _, key := range userRedactionRepoKeys(ctx, block.Repos, worktreeRoot) {
+		name := fmt.Sprintf("%s.repos[%q]", UserRedactionBlock, key)
+		rules, err := ur.decodeEntry(ctx, name, block.Repos[key])
+		if err != nil {
+			ur.fail(ctx, err.Error())
+			continue
+		}
+		if rules != nil {
+			ur.Entries = append(ur.Entries, UserRedactionEntry{Source: userRedactionSourceRepo + " " + DisplayKey(key), Rules: rules})
+		}
+	}
+	return ur
+}
+
+// userRedactionRepoKeys returns the keys of repos that name worktreeRoot, in a
+// stable order. A folder key covers the repositories beneath it. Unlike
+// `repos`, a folder covering only a sibling worktree does not count: that rule
+// exists to switch recording off, and these rules only ever add.
+func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage, worktreeRoot string) []string {
+	if len(repos) == 0 || worktreeRoot == "" {
+		return nil
+	}
+	originKeys, err := originKeysCached(ctx, worktreeRoot)
+	if err != nil {
+		logging.Debug(ctx, "user_redaction: origin keys unavailable; matching by path only",
+			slog.String("error", err.Error()))
+		originKeys = nil
+	}
+	var matched []repoMatch
+	for key := range repos {
+		if usersettings.IsFolderKey(key) && !usersettings.NamesWorktreeOfClone(ctx, key, worktreeRoot) {
+			if depth, ok := usersettings.FolderCovers(key, worktreeRoot); ok {
+				matched = append(matched, repoMatch{key: key, group: repoKeyFolder, depth: depth})
+			}
+			continue
+		}
+		if group, ok := repoKeyMatchGroup(ctx, key, originKeys, worktreeRoot); ok {
+			matched = append(matched, repoMatch{key: key, group: group})
+		}
+	}
+	slices.SortFunc(matched, compareRepoMatches)
+	keys := make([]string, 0, len(matched))
+	for _, m := range matched {
+		keys = append(keys, m.key)
+	}
+	return keys
+}
+
+// decodeEntry strictly decodes one entry. An error means the entry is not
+// applied at all and redaction must fail closed. A scanner the entry tries to
+// turn off is dropped from it with a recorded reason, and the rest applies:
+// refusing to narrow coverage loses none of the developer's rules.
+func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.RawMessage) (*UserRedactionRules, error) {
+	if len(raw) == 0 || usersettings.IsJSONNull(raw) {
+		return nil, nil //nolint:nilnil // nil is the documented "entry unset" value
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return nil, fmt.Errorf("%s: must be an object: %w", name, err)
+	}
+	if _, ok := keys["openai_privacy_filter"]; ok {
+		return nil, fmt.Errorf("%s: openai_privacy_filter is not allowed here, because its command runs a program; set it in .entire/settings.local.json", name)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var rules UserRedactionRules
+	if err := decoder.Decode(&rules); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	for _, sc := range []struct {
+		label string
+		field **ScannerSettings
+	}{{scannerBetterleaks, &rules.Betterleaks}, {scannerGoredact, &rules.Goredact}} {
+		if s := *sc.field; s != nil && s.Enabled != nil && !*s.Enabled {
+			ur.reject(ctx, fmt.Sprintf("%s: %s.enabled=false is ignored; user settings can turn a scanner on but never off", name, sc.label))
+			*sc.field = nil
+		}
+	}
+	return &rules, nil
+}
+
+func (ur *UserRedaction) reject(ctx context.Context, reason string) {
+	ur.Rejections = append(ur.Rejections, reason)
+	logging.Debug(ctx, "user_redaction entry partly ignored", slog.String("reason", reason))
+}
+
+// fail records a rejected entry and makes the rule set fail closed.
+func (ur *UserRedaction) fail(ctx context.Context, reason string) {
+	ur.reject(ctx, reason)
+	ur.Unloaded = errors.Join(ur.Unloaded, errors.New(reason))
+}
+
+// Empty reports whether no user rule applies.
+func (ur *UserRedaction) Empty() bool {
+	return ur == nil || len(ur.Entries) == 0
+}
+
+// CustomRedactions returns every user custom_redactions pattern, sorted by
+// source then label.
+func (ur *UserRedaction) CustomRedactions() []UserRedactionPattern {
+	if ur == nil {
+		return nil
+	}
+	var out []UserRedactionPattern
+	for _, e := range ur.Entries {
+		out = append(out, sortedPatterns(e.Source, e.Rules.CustomRedactions)...)
+	}
+	return out
+}
+
+// PIIEnabled reports whether any applied entry turns PII detection on.
+func (ur *UserRedaction) PIIEnabled() bool {
+	if ur == nil {
+		return false
+	}
+	for _, e := range ur.Entries {
+		if e.Rules.PII != nil && e.Rules.PII.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// PIICategories ORs the effective categories of every entry that turns PII on,
+// with the same defaults as the repository's settings: email, phone and ip on
+// unless set false, address off unless set true.
+func (ur *UserRedaction) PIICategories() (email, phone, address, ip bool) {
+	if ur == nil {
+		return false, false, false, false
+	}
+	for _, e := range ur.Entries {
+		p := e.Rules.PII
+		if p == nil || !p.Enabled {
+			continue
+		}
+		email = email || p.Email == nil || *p.Email
+		phone = phone || p.Phone == nil || *p.Phone
+		address = address || (p.Address != nil && *p.Address)
+		ip = ip || p.IP == nil || *p.IP
+	}
+	return email, phone, address, ip
+}
+
+// PIIPatterns returns the custom PII patterns of every entry that turns PII
+// on, sorted by source then label.
+func (ur *UserRedaction) PIIPatterns() []UserRedactionPattern {
+	if ur == nil {
+		return nil
+	}
+	var out []UserRedactionPattern
+	for _, e := range ur.Entries {
+		if p := e.Rules.PII; p != nil && p.Enabled {
+			out = append(out, sortedPatterns(e.Source, p.CustomPatterns)...)
+		}
+	}
+	return out
+}
+
+// EnablesBetterleaks and EnablesGoredact report whether any entry turns that
+// scanner on. A user entry can only add a scanner; see decodeEntry.
+func (ur *UserRedaction) EnablesBetterleaks() bool {
+	return ur.enablesScanner(func(r *UserRedactionRules) *ScannerSettings { return r.Betterleaks })
+}
+
+// EnablesGoredact: see EnablesBetterleaks.
+func (ur *UserRedaction) EnablesGoredact() bool {
+	return ur.enablesScanner(func(r *UserRedactionRules) *ScannerSettings { return r.Goredact })
+}
+
+func (ur *UserRedaction) enablesScanner(field func(*UserRedactionRules) *ScannerSettings) bool {
+	if ur == nil {
+		return false
+	}
+	for _, e := range ur.Entries {
+		if s := field(e.Rules); s != nil && s.Enabled != nil && *s.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// Summary describes each applied entry on one line, "<source>: <what it
+// adds>", for status and doctor. Patterns are counted, never printed.
+func (ur *UserRedaction) Summary() []string {
+	if ur == nil {
+		return nil
+	}
+	lines := make([]string, 0, len(ur.Entries))
+	for _, e := range ur.Entries {
+		lines = append(lines, e.Source+": "+describeRedactionRules(e.Rules.CustomRedactions, e.Rules.PII, e.Rules.Betterleaks, e.Rules.Goredact))
+	}
+	return lines
+}
+
+// RepoRedactionSummary describes the repository's own rules in the same form
+// as UserRedaction.Summary.
+func (s *EntireSettings) RepoRedactionSummary() string {
+	if s == nil || s.Redaction == nil {
+		return "repo: " + describeRedactionRules(nil, nil, nil, nil)
+	}
+	r := s.Redaction
+	return "repo: " + describeRedactionRules(r.CustomRedactions, r.PII, nil, nil)
+}
+
+func describeRedactionRules(custom map[string]string, pii *PIISettings, betterleaks, goredact *ScannerSettings) string {
+	var parts []string
+	if n := len(custom); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d custom pattern(s)", n))
+	}
+	if pii != nil && pii.Enabled {
+		var cats []string
+		for _, c := range []struct {
+			name string
+			on   bool
+		}{
+			{"email", pii.Email == nil || *pii.Email},
+			{"phone", pii.Phone == nil || *pii.Phone},
+			{"address", pii.Address != nil && *pii.Address},
+			{"ip", pii.IP == nil || *pii.IP},
+		} {
+			if c.on {
+				cats = append(cats, c.name)
+			}
+		}
+		desc := "PII (" + strings.Join(cats, ", ") + ")"
+		if n := len(pii.CustomPatterns); n > 0 {
+			desc += fmt.Sprintf(" + %d PII pattern(s)", n)
+		}
+		parts = append(parts, desc)
+	}
+	for _, sc := range []struct {
+		name string
+		s    *ScannerSettings
+	}{{scannerBetterleaks, betterleaks}, {scannerGoredact, goredact}} {
+		if sc.s != nil && sc.s.Enabled != nil && *sc.s.Enabled {
+			parts = append(parts, sc.name+" on")
+		}
+	}
+	if len(parts) == 0 {
+		return "built-in rules only"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func sortedPatterns(source string, m map[string]string) []UserRedactionPattern {
+	labels := make([]string, 0, len(m))
+	for label := range m {
+		labels = append(labels, label)
+	}
+	sort.Strings(labels)
+	out := make([]UserRedactionPattern, 0, len(labels))
+	for _, label := range labels {
+		out = append(out, UserRedactionPattern{Source: source, Label: label, Pattern: m[label]})
+	}
+	return out
+}

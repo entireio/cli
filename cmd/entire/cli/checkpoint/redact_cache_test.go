@@ -503,3 +503,19 @@ func TestRedactCacheMinBytes_ProductionDefault(t *testing.T) {
 	require.Equal(t, 1<<20, redactCacheMinBytes,
 		"production default must stay 1MiB; tests override it via withSmallRedactCacheThreshold")
 }
+
+// Cached prefixes are reused only under the same fingerprint, so a user rule
+// (user_redaction) must change it. Mutates process-wide redact config, so not
+// parallel.
+func TestRedactionFingerprint_ChangesWithUserRules(t *testing.T) {
+	t.Cleanup(func() { redact.ConfigureCustomRules(redact.CustomRulesConfig{}) })
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{})
+	before := redactionFingerprint()
+
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{
+		User: []redact.LabeledPattern{{Label: "user:all/MINE", Pattern: `minetok_[0-9]{6}`}},
+	})
+	if redactionFingerprint() == before {
+		t.Fatal("a user redaction rule did not change redactionFingerprint")
+	}
+}

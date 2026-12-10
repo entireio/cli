@@ -237,6 +237,10 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// checks: it breaks three commands, not capture, so it is the milder fault.
 	checkSummaryProvider(cmd)
 
+	// The developer's own redaction rules, with where each came from and any
+	// entry that could not be applied.
+	checkUserRedaction(cmd)
+
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
 	// not about where the next ones go.
