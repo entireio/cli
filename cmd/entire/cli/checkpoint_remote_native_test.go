@@ -305,21 +305,22 @@ func TestCommitEntireCheckpointRemote(t *testing.T) {
 	t.Chdir(dir)
 
 	local := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "entire", "repo": "proj/checkpoints"}}}
-	wrote, err := commitEntireCheckpointRemote(context.Background(), local)
+	wrote, replaced, err := commitEntireCheckpointRemote(context.Background(), local)
 	require.NoError(t, err)
 	require.True(t, wrote)
+	require.Empty(t, replaced)
 	raw, err := os.ReadFile(filepath.Join(dir, ".entire", "settings.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"provider": "entire"`)
 	require.Contains(t, string(raw), `"repo": "proj/checkpoints"`)
 	require.Contains(t, string(raw), `"log_level": "debug"`, "other project settings are preserved")
 
-	wrote, err = commitEntireCheckpointRemote(context.Background(), local)
+	wrote, _, err = commitEntireCheckpointRemote(context.Background(), local)
 	require.NoError(t, err)
 	require.False(t, wrote, "already committed")
 
 	github := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "github", "repo": "proj/checkpoints"}}}
-	wrote, err = commitEntireCheckpointRemote(context.Background(), github)
+	wrote, _, err = commitEntireCheckpointRemote(context.Background(), github)
 	require.NoError(t, err)
 	require.False(t, wrote, "only an Entire-native store is mirrored")
 }
@@ -346,4 +347,83 @@ func TestNativeStoreStatusFindings(t *testing.T) {
 
 	github := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "github", "repo": "proj/checkpoints"}}}
 	require.Nil(t, nativeStoreStatusFindings(context.Background(), github), "only an Entire-native store is checked")
+}
+
+// withFakeNativeStore swaps the control-plane client and the dry-run probe.
+// Callers are not parallel.
+func withFakeNativeStore(t *testing.T, fake *fakeNativeStoreClient) {
+	t.Helper()
+	origClient, origDry := newNativeStoreClient, nativeStoreDryRunPush
+	t.Cleanup(func() { newNativeStoreClient, nativeStoreDryRunPush = origClient, origDry })
+	newNativeStoreClient = func() (nativeStoreClient, error) { return fake, nil }
+	nativeStoreDryRunPush = func(context.Context, string) error { return nil }
+}
+
+// Not parallel: t.Chdir and swapped package-level seams.
+func TestUpdateStrategyOptions_EntireStoreSavedLocally(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/proj/app.git")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".entire", "settings.json"),
+		[]byte(`{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"proj/team-checkpoints"}}}`), 0o600))
+	t.Chdir(dir)
+	withFakeNativeStore(t, &fakeNativeStoreClient{resolutions: []coreapi.RepoResolution{
+		resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2")),
+		resolution("github", "proj/app", "proj/app", coreapi.RepoResolutionStatusReady, "c1", placement("c1", "us-1", "us", "use2")),
+	}})
+
+	var out bytes.Buffer
+	require.NoError(t, updateStrategyOptions(context.Background(), &out, EnableOptions{
+		UseLocalSettings: true,
+		CheckpointRemote: "entire:proj/checkpoints",
+		errOut:           &out,
+	}))
+
+	for _, name := range []string{"settings.json", "settings.local.json"} {
+		raw, err := os.ReadFile(filepath.Join(dir, ".entire", name))
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"provider": "entire"`, name)
+		require.Contains(t, string(raw), `"repo": "proj/checkpoints"`, name)
+	}
+	require.Equal(t, "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
+		strings.TrimSpace(testutil.RunGit(t, dir, "remote", "get-url", nativeCheckpointRemoteName)))
+	require.Contains(t, out.String(), "github:proj/team-checkpoints stay there")
+	require.Contains(t, out.String(), "Also saved checkpoint_remote to .entire/settings.json")
+	require.Contains(t, out.String(), "It replaces github:proj/team-checkpoints")
+}
+
+// Not parallel: t.Chdir.
+func TestEnsureNativeCheckpointGitRemote_RepointsPreviousStore(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", nativeCheckpointRemoteName, "entire://aws-us-east-2.entire.io/et/proj/old")
+	t.Chdir(dir)
+
+	const next = "entire://aws-eu-central-1.entire.io/et/proj/new"
+	note := ensureNativeCheckpointGitRemote(context.Background(), next)
+	require.Contains(t, note, "Pointed git remote")
+	require.Equal(t, next, strings.TrimSpace(testutil.RunGit(t, dir, "remote", "get-url", nativeCheckpointRemoteName)))
+
+	// A remote of the user's own under that name is left alone.
+	testutil.RunGit(t, dir, "remote", "set-url", nativeCheckpointRemoteName, "https://github.com/proj/mine.git")
+	note = ensureNativeCheckpointGitRemote(context.Background(), next)
+	require.Contains(t, note, "already exists with another URL")
+	require.Equal(t, "https://github.com/proj/mine.git", strings.TrimSpace(testutil.RunGit(t, dir, "remote", "get-url", nativeCheckpointRemoteName)))
+}
+
+// Not parallel: t.Chdir and swapped package-level seams.
+func TestPreflightNativeCheckpointRemote_UnknownClusterSaysHowToRoute(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/proj/app.git")
+	t.Chdir(dir)
+	withFakeNativeStore(t, &fakeNativeStoreClient{resolutions: []coreapi.RepoResolution{
+		resolution("entire", "proj/checkpoints", "proj/checkpoints", coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "unknown-slug")),
+	}})
+
+	opts := EnableOptions{CheckpointRemote: "entire:proj/checkpoints"}
+	var out bytes.Buffer
+	require.NoError(t, opts.preflightNativeCheckpointRemote(context.Background(), &out))
+	require.Contains(t, out.String(), "git remote add entire-checkpoints entire://<cluster>/et/proj/checkpoints")
 }

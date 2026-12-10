@@ -906,11 +906,10 @@ func nonInteractiveSSHAuthFailure(ctx context.Context, err error) bool {
 	return err != nil && remote.IsNonInteractiveSSH(ctx) && remote.LooksLikeSSHAuthFailure(err.Error())
 }
 
-// printCheckpointRemoteHint prints a hint when a push to a checkpoint URL fails.
-// Only prints when the target is a URL (not the user's default remote).
 // nativeStoreAccessDenied reports a push to an Entire-native checkpoint store
 // (entire://<cluster>/et/...) that git-remote-entire refused for lack of
-// access: the helper's own sentences for a 401/403.
+// access: the helper's own sentences for a 401/403, and its 404, which the
+// server also answers for a repository the caller can't see.
 func nativeStoreAccessDenied(target string, err error) bool {
 	if err == nil {
 		return false
@@ -920,7 +919,7 @@ func nativeStoreAccessDenied(target string, err error) bool {
 		return false
 	}
 	msg := err.Error()
-	for _, signal := range []string{"you do not have access to", "rejected " + auth.EnvTokenVar, "rejected your login"} {
+	for _, signal := range []string{"you do not have access to", "rejected " + auth.EnvTokenVar, "rejected your login", "not found on"} {
 		if strings.Contains(msg, signal) {
 			return true
 		}
@@ -937,7 +936,7 @@ func printNativeStoreAccessHint(target string, queued int) {
 	if info, err := gitremote.ParseURL(target); err == nil {
 		store = gitremote.ForgeNative + "/" + info.Owner + "/" + info.Repo
 	}
-	fmt.Fprintf(os.Stderr, "[entire] Couldn't push checkpoints to %s: these credentials can't write to it.\n", store)
+	fmt.Fprintf(os.Stderr, "[entire] Couldn't push checkpoints to %s: it doesn't exist or these credentials can't write to it.\n", store)
 	if _, ci := os.LookupEnv(auth.EnvTokenVar); ci {
 		fmt.Fprintf(os.Stderr, "[entire] %s has no write access to %s. A CI token issued for the code repository can't push to an Entire checkpoint repository; use a service-account or user token with write access to %s.\n", auth.EnvTokenVar, store, store)
 	} else {
@@ -946,6 +945,8 @@ func printNativeStoreAccessHint(target string, queued int) {
 	fmt.Fprintf(os.Stderr, "[entire] %d checkpoint ref(s) stay queued for the next push.\n", queued)
 }
 
+// printCheckpointRemoteHint prints a hint when a push to a checkpoint URL fails.
+// Only prints when the target is a URL (not the user's default remote).
 func printCheckpointRemoteHint(target string) {
 	if !remote.IsURL(target) {
 		return

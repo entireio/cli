@@ -1600,7 +1600,7 @@ func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) 
 		// A self-managed host is the user's own installation and is trusted to
 		// serve whatever provider they configured.
 		{"self-managed host", "gitlab", "https://git.acme.io/alice/app.git", OwnershipOurs},
-		// An Entire project namespace is global: only a native identity vouches.
+		// An Entire store: owner names are compared across forges (below).
 		{"entire store, native origin, same project", "entire", "entire://aws-us-east-2.entire.io/et/alice/app", OwnershipOurs},
 		{"entire store, native origin, other project", "entire", "entire://aws-us-east-2.entire.io/et/bob/app", OwnershipDisproved},
 		// Matches entire-api's link rule: the store's project must equal the

@@ -212,8 +212,8 @@ func analyzeNativeStore(code nativeCodeRef, storeRepo string, resolutions []core
 			storeName = storeRepo
 		}
 		if codeOwner, storeProject := firstSegment(code.ref.FullName), firstSegment(storeName); !strings.EqualFold(codeOwner, storeProject) {
-			rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: the checkpoint repository's project (%s) must match %s's owner (%s)",
-				code.display, storeProject, code.display, codeOwner)
+			rep.add(nativeStoreWarn, "Checkpoints for %s won't appear on entire.io: the checkpoint repository's project (%s) must match %s's owner (%s). Until they match, pushes send checkpoints to %s instead of %s/%s",
+				code.display, storeProject, code.display, codeOwner, code.display, gitremote.ForgeNative, storeName)
 		}
 		analyzeCodeHosting(&rep, code, storeDisplay, store, resolutions, &pushPlacement, &havePush)
 	} else {
@@ -375,31 +375,33 @@ func warnEntireStoreBackend(ctx context.Context, w io.Writer, flagValue, backend
 // in local settings into the committed settings.json, the only file entire-api
 // reads when it links a repository to its checkpoint store. Reports whether it
 // wrote. A no-op for other providers and when settings.json already agrees.
-func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (bool, error) {
+func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (wrote bool, replaced string, err error) {
 	cr := local.GetCheckpointRemote()
 	if cr == nil || !strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
-		return false, nil
+		return false, "", nil
 	}
 	abs, err := paths.AbsPath(ctx, settings.EntireSettingsFile)
 	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", settings.EntireSettingsFile, err)
+		return false, "", fmt.Errorf("resolve %s: %w", settings.EntireSettingsFile, err)
 	}
 	project, err := settings.LoadFromFile(abs)
 	if err != nil {
-		return false, fmt.Errorf("load %s: %w", settings.EntireSettingsFile, err)
+		return false, "", fmt.Errorf("load %s: %w", settings.EntireSettingsFile, err)
 	}
-	if existing := project.GetCheckpointRemote(); existing != nil &&
-		strings.EqualFold(existing.Provider, cr.Provider) && strings.EqualFold(existing.Repo, cr.Repo) {
-		return false, nil
+	if existing := project.GetCheckpointRemote(); existing != nil {
+		if strings.EqualFold(existing.Provider, cr.Provider) && strings.EqualFold(existing.Repo, cr.Repo) {
+			return false, "", nil
+		}
+		replaced = tuiutil.SanitizeDisplayText(strings.TrimSpace(existing.Provider) + ":" + strings.TrimSpace(existing.Repo))
 	}
 	if project.StrategyOptions == nil {
 		project.StrategyOptions = map[string]any{}
 	}
 	project.StrategyOptions["checkpoint_remote"] = map[string]any{"provider": checkpointProviderEntire, "repo": cr.Repo}
 	if err := settings.SaveOptionsToFile(ctx, project, settings.EntireSettingsFile); err != nil {
-		return false, fmt.Errorf("save %s: %w", settings.EntireSettingsFile, err)
+		return false, "", fmt.Errorf("save %s: %w", settings.EntireSettingsFile, err)
 	}
-	return true, nil
+	return true, replaced, nil
 }
 
 // committedEntireCheckpointRemoteNote is printed after commitEntireCheckpointRemote wrote.
@@ -437,6 +439,10 @@ func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, 
 		opts.CheckpointRemote = checkpointProviderEntire + ":" + rep.canonicalRepo
 	}
 	if rep.pushURL == "" {
+		if !hasNativeStoreRemote(ctx, repo) {
+			fmt.Fprintf(w, "Warning: couldn't find which Entire cluster hosts %s/%s, so no git remote was added and pushes will fail until one points at it: git remote add %s entire://<cluster>/%s/%s\n",
+				gitremote.ForgeNative, repo, nativeCheckpointRemoteName, gitremote.ForgeNative, repo)
+		}
 		return nil
 	}
 	if note := ensureNativeCheckpointGitRemote(ctx, rep.pushURL); note != "" {
@@ -512,19 +518,59 @@ func ensureNativeCheckpointGitRemote(ctx context.Context, pushURL string) string
 	if err != nil {
 		return ""
 	}
+	existing := ""
 	for name := range strings.FieldsSeq(names) {
 		u, err := gitRunner(ctx, root, "config", "--get", "remote."+name+".url")
-		if err == nil && strings.EqualFold(strings.TrimSpace(u), pushURL) {
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(u), pushURL) {
 			return ""
 		}
 		if name == nativeCheckpointRemoteName {
-			return fmt.Sprintf("Note: remote %q already exists with another URL; checkpoints may use a different cluster than %s", nativeCheckpointRemoteName, pushURL)
+			existing = strings.TrimSpace(u)
 		}
+	}
+	if existing != "" {
+		// Ours when it names a native store: repoint it, or the hook keeps
+		// pushing to the previous store or cluster.
+		if info, err := gitremote.ParseURL(existing); err == nil && info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative {
+			if _, err := gitRunner(ctx, root, "remote", "set-url", nativeCheckpointRemoteName, pushURL); err != nil {
+				return fmt.Sprintf("Warning: couldn't point remote %q at %s: %v", nativeCheckpointRemoteName, pushURL, err)
+			}
+			return fmt.Sprintf("Pointed git remote %q at %s (was %s)", nativeCheckpointRemoteName, pushURL, existing)
+		}
+		return fmt.Sprintf("Warning: remote %q already exists with another URL; add a remote for %s so checkpoints reach their repository", nativeCheckpointRemoteName, pushURL)
 	}
 	if _, err := gitRunner(ctx, root, "remote", "add", nativeCheckpointRemoteName, pushURL); err != nil {
 		return fmt.Sprintf("Warning: couldn't add remote %q for %s: %v", nativeCheckpointRemoteName, pushURL, err)
 	}
 	return fmt.Sprintf("Added git remote %q (%s) so checkpoints reach their repository", nativeCheckpointRemoteName, pushURL)
+}
+
+// hasNativeStoreRemote reports whether some git remote already points at the
+// Entire-native store repo (on any cluster).
+func hasNativeStoreRemote(ctx context.Context, repo string) bool {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return false
+	}
+	names, err := gitRunner(ctx, root, "remote")
+	if err != nil {
+		return false
+	}
+	for name := range strings.FieldsSeq(names) {
+		u, err := gitRunner(ctx, root, "config", "--get", "remote."+name+".url")
+		if err != nil {
+			continue
+		}
+		info, err := gitremote.ParseURL(strings.TrimSpace(u))
+		if err == nil && info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative &&
+			strings.EqualFold(info.Owner+"/"+info.Repo, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // dryRunPushToStore runs a dry-run push to the store through

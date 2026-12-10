@@ -133,6 +133,11 @@ func updateCheckpointBackend(ctx context.Context, w io.Writer, opts EnableOption
 	}
 
 	fmt.Fprintf(w, "✓ Checkpoint backend set to %s (%s)\n", typ, configDisplay)
+	if merged, err := settings.Load(ctx); err == nil {
+		if cr := merged.GetCheckpointRemote(); cr != nil {
+			warnEntireStoreBackend(ctx, w, strings.TrimSpace(cr.Provider)+":"+strings.TrimSpace(cr.Repo), typ)
+		}
+	}
 	return nil
 }
 
