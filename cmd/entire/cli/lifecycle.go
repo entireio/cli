@@ -1050,6 +1050,9 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 		initSpan.End()
 		return nil
 	}
+	// Commits this agent makes in other repositories find the session
+	// through this pointer (global enable only).
+	strategy.RecordCrossRepoOwner(ctx, sessionID)
 
 	// Append prompt to prompt.txt on filesystem so it's available for
 	// mid-turn commits and condensation. After InitializeSessionForPrompt, so

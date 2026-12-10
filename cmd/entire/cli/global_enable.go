@@ -22,6 +22,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
@@ -484,6 +485,9 @@ func runDisableGlobal(cmd *cobra.Command) error {
 		case removed:
 			fmt.Fprintf(w, "Removed Entire's hooks from %s's user-level config: %s\n", installer.Type(), hooksPath)
 		}
+	}
+	if err := strategy.ClearCrossRepoPointers(); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Could not remove the cross-repository session pointers: %v\n", err)
 	}
 	stillOff := func(ctx context.Context) bool { return !settings.UserTierEnablesEverywhere(ctx) }
 	if err := agent.ClearUserHookBinary(ctx, stillOff); err != nil {

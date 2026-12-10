@@ -1989,6 +1989,7 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	scopedPrompts := extractPromptsFromTranscript(scopedTranscript, meta.Agent)
 
 	sb.WriteString(formatCheckpointHeader(summary, meta, checkpointID, associatedCommits, author, styles))
+	sb.WriteString(formatCrossRepoLine(meta))
 	sb.WriteString(styles.horizontalRule(styles.width))
 	sb.WriteString("\n")
 
@@ -2046,6 +2047,19 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	}
 
 	return sb.String()
+}
+
+// formatCrossRepoLine describes a cross-repository marker (global enable):
+// the commit here was made by a session whose log is in another repository.
+// Every field comes from checkpoint metadata a remote can supply, so all are
+// sanitized for the terminal.
+func formatCrossRepoLine(meta checkpoint.Metadata) string {
+	m := meta.CrossRepo
+	if m == nil {
+		return ""
+	}
+	return fmt.Sprintf("Linked commit %s; session %s's log is in another repository (id %s)\n",
+		tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), tuiutil.SanitizeDisplayText(m.HomeRepoID))
 }
 
 // appendTranscriptSection appends the appropriate transcript section to the builder
