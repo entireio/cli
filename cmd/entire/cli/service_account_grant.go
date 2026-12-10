@@ -26,8 +26,8 @@ type saTarget struct {
 
 // addSATargetFlags wires --repo and --project.
 func addSATargetFlags(cmd *cobra.Command, repo, project *string) {
-	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its /et/<project>/<repo> path")
-	cmd.Flags().StringVar(project, "project", "", "The service account's own project (name or ULID)")
+	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its et/<project>/<repo> path or entire.com URL")
+	cmd.Flags().StringVar(project, "project", "", "The service account's own project: et/<name> or gh/<owner>")
 	cmd.MarkFlagsOneRequired("repo", "project")
 	cmd.MarkFlagsMutuallyExclusive("repo", "project")
 }
@@ -42,11 +42,15 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		return saTarget{kind: saResourceProject, id: p.ID, label: "project " + resolvedRefLabel(project, p)}, nil
 	}
 	var r resolvedRef
+	labelRef := repo
 	var err error
 	if strings.Contains(repo, "/") {
 		// A path names its own project. A forgeless <project>/<repo> gets the
 		// /et/ suggestion.
-		r, err = resolveRepoRefResolved(ctx, c, repo, "")
+		tr := newTypedRef(repo)
+		labelRef = trimRefPrefix(redactRefForError(tr.canon))
+		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
+		err = tr.wrapErr(err)
 	} else {
 		// Bare values are names in the account's project, never IDs: like
 		// `repo grant`, access management does not read a ULID-shaped name as
@@ -57,13 +61,13 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		r, err = resolveRepoInProject(ctx, c, repo, sa.ProjectID)
 		// The generic miss says "or pass a ULID", which is what they did.
 		if looksLikeULID(repo) && errors.Is(err, errNamedRefNotFound) {
-			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its /%s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
+			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
 		}
 	}
 	if err != nil {
 		return saTarget{}, err
 	}
-	return saTarget{kind: saResourceRepo, id: r.ID, label: "repo " + resolvedRefLabel(repo, r)}, nil
+	return saTarget{kind: saResourceRepo, id: r.ID, label: "repo " + resolvedRefLabel(labelRef, r)}, nil
 }
 
 func newSAGrantCmd() *cobra.Command {
@@ -74,8 +78,8 @@ func newSAGrantCmd() *cobra.Command {
 		Long: "Grants the service account a role on one repo or on its own project. " +
 			"Core refuses a repo or project outside the service account's project. " +
 			"Granting again changes the role.",
-		Example: "  entire service-account grant acme/ci --repo web --role writer\n" +
-			"  entire service-account grant acme/ci --project acme --role reader",
+		Example: "  entire service-account grant et/acme/ci --repo web --role writer\n" +
+			"  entire service-account grant et/acme/ci --project et/acme --role reader",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true

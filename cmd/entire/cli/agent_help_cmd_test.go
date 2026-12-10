@@ -758,7 +758,7 @@ func TestRenderAgentHelpTop_ListsCuratedSubsetWithInlineAudience(t *testing.T) {
 	if readOnlyIdx < 0 || userOwnedIdx < 0 {
 		t.Fatalf("footer is missing an audience bucket:\n%s", out)
 	}
-	for _, safe := range []string{"activity", "blame", "experts"} {
+	for _, safe := range []string{"activity", "blame"} {
 		idx := strings.Index(out, safe)
 		if idx < readOnlyIdx || idx > userOwnedIdx {
 			t.Errorf("read-only command %q must not sit under the do-not-run caption:\n%s", safe, out)
@@ -1078,5 +1078,15 @@ func TestAgentHelpGuidance_InheritedByLeafCommands(t *testing.T) {
 	}
 	if got := agentHelpGuidanceFor(del); got != agentHelpGuidance["checkpoint delete"] {
 		t.Errorf("checkpoint delete guidance = %q, want only its own", got)
+	}
+}
+
+// `entire agent-help status` documents the JSON fields global enable added.
+func TestAgentHelpStatus_DocumentsGlobalEnableFields(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"enabled_by", "user_hooks", "user_hooks_shadowed", "uncovered_agents", "checkpoint_backend", "checkpoint_backend_source", "user_settings_error", "user_settings_ignored"} {
+		if !strings.Contains(agentHelpGuidance["status"], field) {
+			t.Errorf("agent-help status does not document %s", field)
+		}
 	}
 }

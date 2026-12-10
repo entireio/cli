@@ -58,10 +58,23 @@ func TestTokenLedger_EveryCallCountedOnce(t *testing.T) {
 		stored := storedTokensBySession(t, s.Dir)
 		checked := 0
 		for _, state := range sessionStates(t, s.Dir) {
-			ledger := state.TokenLedger
-			if !ledger.IsActive() {
+			if !state.TokenLedger.IsActive() {
 				continue
 			}
+			// Copilot can append its last call's usage after the session's
+			// final hook returns. Take the session's next reading (a resume's
+			// turn start) so that one call counts as pending, not missing.
+			// Other agents must have counted everything at their hooks.
+			if ag.Name() == agent.AgentNameCopilotCLI {
+				hooked := apiCalls(state.TokenLedger.Total())
+				if !strategy.ObserveTokenLedger(ctx, state) {
+					t.Fatalf("%s: the next reading dropped the ledger", state.SessionID)
+				}
+				if late := apiCalls(state.TokenLedger.Total()) - hooked; late > 1 {
+					t.Errorf("%s: hooks missed %d calls; only the last may land after them", state.SessionID, late)
+				}
+			}
+			ledger := state.TokenLedger
 			checked++
 			// Child sessions (Droid Workers, OpenCode children) are credited
 			// beside the ledger and stored with it.
@@ -167,6 +180,13 @@ func toUsage(u *testutil.TokenUsage) *agent.TokenUsage {
 		InputTokens: u.InputTokens, CacheCreationTokens: u.CacheCreationTokens, CacheReadTokens: u.CacheReadTokens,
 		OutputTokens: u.OutputTokens, APICallCount: u.APICallCount, SubagentTokens: toUsage(u.SubagentTokens),
 	}
+}
+
+func apiCalls(u *agent.TokenUsage) int {
+	if u == nil {
+		return 0
+	}
+	return u.APICallCount
 }
 
 func assertSameTokens(t *testing.T, label string, want, got *agent.TokenUsage) {

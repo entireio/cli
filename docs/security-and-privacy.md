@@ -45,7 +45,7 @@ An agent's session file holds more than the conversation. It also records text t
 
 Entire blanks that text in the copy it stores, before redaction runs and with no setting to turn it off. Each record stays in place with its type, ids, hashes and file paths, so the transcript keeps its line numbering and its links. Only the text is emptied. The agent's own session file is never changed.
 
-- **Claude Code:** the request log (`api-request-blob` message content, `api-request-shape` system prompt and tool definitions), the system prompt snapshot (`prompt_snapshot`, also renamed so that a resumed session builds a fresh system prompt rather than reusing the empty one), the bodies of loaded instruction and memory files (`instructions` attachments), and the text of every other attachment except what you shared in the conversation: prompts you queued while it worked, files you @-mentioned, IDE selections, and edits Claude Code reports back. That covers session context such as your email address and git status, skill, agent, tool and MCP listings, and hook output, and also attachment kinds Claude Code adds later.
+- **Claude Code:** the request log (`api-request-blob` message content, `api-request-shape` system prompt and tool definitions), the system prompt snapshot (`prompt_snapshot`, also renamed so that a resumed session builds a fresh system prompt rather than reusing the empty one), the bodies of loaded instruction and memory files (`instructions` attachments), and the text of every other attachment except what you shared in the conversation: prompts you queued while it worked, files you @-mentioned, IDE selections, and edits Claude Code reports back. That covers session context such as your email address and git status, skill, agent, tool and MCP listings, and hook output, and also attachment kinds Claude Code adds later. Of hook output, only the turn anchor Entire injects at each prompt is kept: one line naming the session and turn by ID (see [turn anchors](architecture/sessions-and-checkpoints.md#turn-anchors)), with everything after it blanked.
 - **Codex:** the base instructions in `session_meta` and the developer message that repeats them, the `AGENTS.md` text in `world_state`, the user instructions in `turn_context` (Codex 0.132 and older), and the `AGENTS.md` dumps in user messages and compacted history.
 - **Pi:** the `project_context` section of its system messages, which holds the instruction files it loaded, including the copy a compaction record keeps.
 
@@ -68,7 +68,7 @@ What that means for an image you paste is **not uniform across agents**, because
 | Agent | Default | With `redaction.externalize_images` on | With `redaction.drop_images` on |
 | --- | --- | --- | --- |
 | Claude Code | **Stored unredacted**, inline in the transcript as base64. The text scanner skips it (the `type: image` / `type: base64` skip rule below) rather than scanning it. | **Stored unredacted** as a raw binary blob under the checkpoint's `assets/` folder. | **Not stored.** Replaced with a 1x1 placeholder image. |
-| Codex | **Stored unredacted**, inline in the transcript as base64. Codex writes images as `data:image/…;base64,` URIs (in `input_image` items, tool output, and metadata such as browser screenshots), which the data URI skip rule below matches. Sessions captured before that rule existed have the image destroyed instead: the entropy layer spliced `REDACTED` into the base64, and that cannot be undone. A data URI embedded inside a longer string is still scanned and still destroyed. | **Stored unredacted** under `assets/`. | **Not stored.** Replaced with a 1x1 placeholder image, including a data URI embedded inside a longer string and an image Codex generated. |
+| Codex | **Stored unredacted**, inline in the transcript as base64. Codex writes images as `data:image/…;base64,` URIs (in `input_image` items, tool output, and metadata such as browser screenshots), which the data URI skip rule below matches. Sessions captured before that rule existed have the image destroyed instead: the entropy layer spliced `REDACTED` into the base64, and that cannot be undone. A data URI embedded inside a longer string is still scanned and still destroyed. An image Codex generates is stored as bare base64 in the `result` field of an `image_generation_call` item. Redaction skips that field and scans the rest of the item, such as `revised_prompt`. | **Stored unredacted** under `assets/`, generated images included. | **Not stored.** Replaced with a 1x1 placeholder image, including a data URI embedded inside a longer string and an image Codex generated. |
 | Cursor | **Not stored in the repository at all.** Cursor keeps images in its own per-session SQLite store, never in the transcript Entire reads. | **Stored unredacted** under `assets/`, captured from that store. | **Not stored.** The images in Cursor's store are not captured. |
 | Pi | **Stored unredacted**, inline in the transcript as base64. Pi writes images as `{"type": "image", "data": …}` items, which the same skip rule matches. | **Stored unredacted** under `assets/`. | **Not stored.** Replaced with a 1x1 placeholder image. |
 | OpenCode, Copilot CLI, Factory Droid | Depends on the agent's own transcript shape; Entire has no image handling for these. Assume the Claude Code row unless you have checked. | Unchanged — the setting only affects the four agents above. | **Not stored** when the agent writes images in one of the shapes listed under [Dropping images](#dropping-images). Those cover an image attached in OpenCode 1 and OpenCode 2. Any other shape is stored as in the Default column. |
@@ -102,7 +102,8 @@ When it is on, every image Entire finds in a transcript is replaced with a 1x1 p
 - **Which images.** Six shapes, looked for in every agent's transcript: an object with `"type": "image"` and base64 under `source.data` (Claude Code), an object with `"type": "image"` and base64 under `file.base64` (Claude Code's record of reading an image file), an object with `"type": "image"` and base64 under `data` (Pi), an object with `"type": "file"`, an `image/` type under `mime` and base64 under `data` (OpenCode 2), an object with `"type": "image_generation_call"` and base64 under `result` (an image Codex generated), and any `data:image/<type>;base64,` URI, on its own or inside a longer string (Codex, OpenCode 1). An image is dropped whatever its size or type, however its JSON is escaped, and whether or not its base64 decodes. An agent that writes images in any other shape is not covered, and a transcript line that is not valid JSON is left as it is. Cursor's images, which live outside its transcript, are not captured.
 - **What else changes.** Only the image. It is replaced in the slot that holds it, so text elsewhere that repeats the same characters is kept. A transcript line that held an image is stored as compact JSON with its keys sorted, and so is a transcript that is one JSON document, as OpenCode's is. Their content is otherwise the same.
 - **Which file.** It is on when either `.entire/settings.json` or `.entire/settings.local.json` sets it to `true`. A `false` in the local file does not turn off a `true` in the committed file.
-- **With `externalize_images`.** `drop_images` wins: images are dropped, nothing is stored under `assets/`, and Entire logs a warning that `externalize_images` is ignored.
+- **With `externalize_images`.** `drop_images` wins: images are dropped and nothing is stored under `assets/`. It also wins over `ENTIRE_EXTERNALIZE_IMAGES=1`, and Entire logs a warning that the variable is ignored.
+- **The `images` key.** This CLI also reads `redaction.images`, one setting for all three choices: `"inline"` (the default when unset), `"externalize"` or `"drop"`. Any other value is a settings error. A file that sets both `images` and an older key takes the stricter of the two, in the order inline, externalize, drop. Across files the rules above still apply: `drop` in either file wins, and otherwise the local file overrides the committed one. A settings file with an invalid value fails to load, and images are then dropped, as for any unloadable settings file with a `redaction` block. Keep using `drop_images` and `externalize_images` for now: CLIs released before `images` reject a settings file that contains it, in the way described in the next bullet.
 - **Not retroactive.** Checkpoints written before the setting was on keep their images, locally and on the remote. To remove one, delete that checkpoint (see **Deleting a checkpoint is not a full purge** under [Recommendations](#recommendations)). If the setting is turned on in the middle of a turn, the turn-end rewrite replaces that turn's checkpoints, and assets already stored for them are removed when their transcript changes.
 - **Local copies keep the image.** The agent's own transcript and `.entire/metadata/<session>/full.jsonl` are not changed (see [Local copies of transcript content](#local-copies-of-transcript-content)). Neither reaches git.
 - **Resuming a session.** A session restored from a checkpoint shows the agent the 1x1 placeholder, not the original image. Claude Code and Codex accept a 1x1 PNG as a new image; resuming a restored session that contains placeholders has not been tested with either agent.
@@ -147,13 +148,29 @@ Built-in categories (when `enabled` is `true`):
 | Category | Default | Replacement token |
 |---|---|---|
 | `email` | on | `[REDACTED_EMAIL]` |
-| `phone` (North American / NANP formats) | on | `[REDACTED_PHONE]` |
-| `address` (US street addresses) | off (more false-positive prone) | `[REDACTED_ADDRESS]` |
+| `phone` (North American formats, and international numbers written with `+`, see below) | on | `[REDACTED_PHONE]` |
+| `address` (US, Italian, Spanish, French and German street lines, see below) | off (more false-positive prone) | `[REDACTED_ADDRESS]` |
 | `ip` (IPv4 and IPv6 addresses, see below) | on | `[REDACTED_IP]` |
 
 Common bot/CI email addresses are not redacted (`noreply@*`, `actions@*`, `*@users.noreply.github.com`, `*@noreply.github.com`), and neither is the `git@` login of a git remote: a remote URL (`ssh://git@host/org/repo`), an scp-style remote whose path contains `/` or ends in `.git` (`git@host:org/repo.git`), or a bare `git@` on GitHub, GitLab, Bitbucket, Codeberg, or Azure DevOps (`ssh -T git@github.com`). Any other `git@` address, such as `git@company.com` in prose or `ssh -T git@gitlab.company.com`, is redacted like any other email.
 
 Phone and address matches must stand on their own: digits that are part of a longer number (`2024-123-4567890`) are not a phone number, and a street suffix must be a whole word, so `Plan` or `Started` does not end an address.
+
+An underscore counts as part of a word, so a value joined to an identifier (`file_10.0.0.5`, `id_555-123-4567`) is not matched. Underscores that mark markdown emphasis are the exception: a value in `_…_` or `__…__` is redacted and keeps its underscores (`_10.0.0.5_` becomes `_[REDACTED_IP]_`). An opening run must follow the start of the text, a space or an opening mark, its closing run must have the same length on the same line, and a run inside an email's local part does not close one, so `__init__@example.com` and `_john_.smith@corp.com` stay one email address. When only part of a value is emphasized, the match runs on across the closing underscores and replaces them too (`_12_ Main Street` becomes `_[REDACTED_ADDRESS]`). Custom patterns see the underscores as written.
+
+Outside North America, `phone` matches numbers in international format: a `+` and a country code other than `1`, then the national number, 9 to 15 digits in all, separated by spaces (one or more, tabs and no-break spaces included), dashes, dots, one slash or one parenthesized group, with spaces allowed on either side of a slash or dash (`+44 20 7946 0958`, `+44  20 7946 0958`, `+54 9 11 0000-0001`, `+33.1.99.00.12.34`, `+44 (0)20 7946 0958`, `(+39) 347 000 0001`, `+49 30/23125678`, `+49 (0) 30 / 2312 5678`, `+49 (0) 89 / 1234 - 5678`, `+442079460958`, `tel://+442079460958`). As with North American numbers, an attached extension stays visible (`[REDACTED_PHONE]x123`, `[REDACTED_PHONE]ext123`). A national number without the `+` (`020 7946 0958`) is not matched, because in code it has the shape of counts, IDs and dates. Neither is a `+` that continues a word, a version or a path (`1.2.3+20241029`, `ab/+2345678901`), a decimal (`+48.8566140`), a dotted IPv4 address, a date whose first group is the year (`+2026-11-06 19:24`), a date with slashes (`+31/12/2024`), or a number glued to a word (`+442079460958x1f`).
+
+Some text that is not a phone number has the same shape and is redacted: digits written one by one after a `+` (`+2 0 0 0 1 0 0 0 1`), a date with dashes followed by a time (`+29-10-2024 12:30:00` becomes `[REDACTED_PHONE]:30:00`), a signed integer of 9 to 15 digits (`+2147483647`) or a fraction with a spaced slash (`+20 / 300000000`), and numbers in aligned columns after a `+` (`+4     3  0123456789`). A number written after a phone number can go with it when the phone number is dotted (`+33 1.99.00.12.34 2026` becomes `[REDACTED_PHONE]`), since one of its groups may belong to the number, and so can a date with slashes (`+44 20 7946 0958 1/2/3` becomes `[REDACTED_PHONE]`).
+
+Besides the US shape (`123 Main St`), `address` matches European street lines built on a fixed list of street types, with a house number:
+
+- Italian and Spanish: the street type, a title-case name, then the number (`Via Roma 12`, `Piazza del Duomo 1`, `Calle de Alcalá, 42`, `C/ Mayor 5`, `Calle Mayor n.º 1`). Types: `Via`, `Viale`, `Piazza`, `Piazzale`, `Corso`, `Largo`, `Vicolo`, `Strada`, `Calle`, `C/`, `Avenida`, `Avda.`, `Plaza`, `Paseo`, `Camino`, `Ronda`, `Rambla`.
+- French: the number, the street type, then the name (`12 rue de la Paix`, `8 bis boulevard Saint-Germain`, `12 B rue de la Paix`, `5 rue Pierre et Marie Curie`). Types: `rue`, `avenue`, `boulevard`, `place`, `chemin`, `allée`, `impasse`, `quai`, `route`, `cours`, `passage`, `square`, `villa`, `cité`, `faubourg`, `esplanade`, `promenade`, `chaussée`, `sentier`, `parvis`, `montée`, `hameau`, `rond-point`, `ruelle`, `voie`, with or without their accent, and the abbreviations `bd`, `bld`, `bvd`, `av`, `ave`, `fg`, `fbg`, `rte`, `imp`, `crs` (with or without a period) and `pl.`, `ch.`, `all.`, `sq.` (with it). A type in lowercase or capitalized takes a title-case name (`12 Rue de la Paix`, `12 bd Haussmann`); a type in capitals takes a name in capitals, the form La Poste asks for on mail (`12 RUE DE LA PAIX`).
+- German: a street word ending in `straße`, `strasse`, `str.`, `weg`, `platz`, `allee` or `gasse`, or one of those as its own word after another (`Hauptstraße 12`, `Karl-Marx-Straße 5`, `Berliner Str. 5`), then the number. An adjective such as `Alte` or `Große` may come first (`Alte Jakobstraße 5`, `Große Hamburger Straße 7`).
+
+A name may start with a date, the day in digits or roman numerals followed by a month (`Via XX Settembre 20`, `12 rue du 8 Mai 1945`, `Avenida 9 de Julio 1000`). A house number may be a range (`Via Roma 12-14`, `12-14 rue de la Paix`), the parts of a street line may be separated by a no-break space as well as a space or tab (`12\u00a0rue de la Paix`), and an abbreviated German type may run straight into the number (`Hauptstr.5`).
+
+As with US addresses only the street line is replaced, so `Via Roma 12, 20121 Milano` becomes `[REDACTED_ADDRESS], 20121 Milano`. A French name has no house number after it to end it, so words of the same case that follow it on the same line are replaced with it (`12 rue de la Paix Paris France` and `12 RUE DE LA PAIX PARIS` are replaced whole); a comma, a postcode or a word in the other case ends it (`12 rue de la Paix, 75002 Paris`, `12 rue de la Paix VERSAILLES`, `12 RUE DE LA PAIX Paris`). A name in capitals (`Via SSH 22`), a number that continues as a decimal (`Via Node 18.2`), and an Italian or Spanish street type written in lowercase (`in via Roma 12`) are not matched, so English prose such as `installed via Python 3` stays. `C/` right after a slash is part of a path and is not matched (`docs/C/Readme 2`), but in prose before a title-case word and a number it is (`written in C/Python 3`), as is a capitalized street type before a title-case word and a number (`Via Node 20`, `Corso Python 3`). A French street type that is also an English word (`place`, `avenue`, `ave`, `boulevard`, `route`, `passage`, `square`, `villa`, `promenade`, `esplanade`, `impasse`), capitalized or in capitals, with a name that has no particle, elision, accent or date in it, is not matched when its number follows a word in plain ASCII that starts with a capital, as in an English heading or log line (`Step 1 Place Your Order`, `ERROR 404 ROUTE NOT FOUND`). So `Jean Dupont 12 Rue Lecourbe`, `Mairie 2 Place de l'Hôtel de Ville` and `Société Générale 29 Boulevard Haussmann` are matched, but `Jean Dupont 12 Avenue Foch` is not; a comma or a line break after the name makes it match (`Jean Dupont, 12 Avenue Foch`). The same shape is matched at the start of a line or after punctuation (`1 Place Order`, `404 Route Not Found`, `- 1 Route Table`). In text that is still raw JSON, such as a file that failed to parse as JSONL, an accented letter written as a `\u` escape (`Hauptstra\u00dfe 12`) is not a letter to these patterns, so that street line may be missed or only partly replaced.
 
 IP addresses are redacted when they look like an address in use, because version numbers (`1.17.2.3`) and user agents (`Chrome/154.0.0.0`) share the dotted-quad shape. An address is redacted when any of these hold:
 
@@ -192,6 +209,18 @@ Teams can add their own regex patterns via `custom_patterns`. Each key is a labe
 ```
 
 If a custom pattern itself reveals sensitive structure (e.g. an internal ID format), put it in `.entire/settings.local.json` (gitignored) instead of `.entire/settings.json`.
+
+### Session intent (on by default)
+
+Unless `"disable_session_intent": true` is set, Entire adds a short instruction to every prompt of a normal agent session, through the same context injection that carries the `entire agent-help` pointer. The intent states what the whole session is working toward, not what the latest prompt asks. The instruction asks the agent to run `echo "Entire-Session-Intent: <session goal>"` as a separate tool call, never chained, in the same step as its first other tool call (or by itself on a turn that calls no other tool), when the session has no intent yet, or when its direction changes or widens, folding the new direction into the earlier goal: plain words, at most 200 characters, no secrets. Follow-up steps such as fixes, tests, reviews and commits need no new intent. Review and investigate sessions are not asked. Only agents with context injection (Claude Code, Codex, OpenCode, Pi) receive the instruction.
+
+With this on, your agent runs that echo when the session's goal changes, and the command shows in its terminal like any other. Entire records the line in the session's transcript, so anyone who can read the session can read it. `entire status` shows `Session intent · on` or `Session intent · off`, and `entire status --json` gives the same answer as `session_intent`. Claude Code and Codex also say it is on in the banner at the start of each session, with the command to turn it off. OpenCode and Pi show no session-start banner, so for them `entire status` is the only place it shows.
+
+To turn it off for yourself, run `entire configure --local --session-intent=false`. It writes `"disable_session_intent": true` to `.entire/settings.local.json` and changes no other setting; without `--local` the flag still writes the local file, because the opt-out is a personal choice. A team turns it off for everyone with `entire configure --project --session-intent=false`, which writes the key to `.entire/settings.json`. `entire configure --local --session-intent` removes your own opt-out rather than storing `false`, so it cannot turn intent on over the team's, and says so. Releases up to v0.13.6 do not know the key and refuse to load a settings file that has it, so committing it to `.entire/settings.json` stops Entire working for teammates on those releases until they upgrade. The `session_intent` key from earlier nightlies is still accepted in settings files and ignored. The local file belongs to one worktree, so the opt-out covers that worktree only, and there is no user-wide opt-out: with global enable, turn it off in each worktree. A tracked `settings.local.json` is ignored like the rest of that layer, so the command refuses to write the opt-out there. Turning it off stops the instruction from the next prompt; an echo already in a transcript stays there. When settings cannot be read, no agent is asked for an intent.
+
+The echo is an ordinary tool call, so the intent is stored in the transcript and redacted like the rest of it. When Entire converts a transcript, it adds a `session_intent` block after that call (see the [transcript format](../transcript/README.md)), so the intent reaches checkpoints and live session streams without a separate upload. The parser accepts only words that appear whole in the command, so a value split across quotes (`ACME-""1234`) is not recorded. The block still collapses runs of whitespace, which can join pieces that redaction saw apart, so in a checkpoint's compact transcript each line that holds an intent is redacted again after the block is added. That second pass covers checkpoints only: a service that converts an already redacted live stream has to redact the block itself. The instruction text is fixed by the CLI; settings cannot change it.
+
+With the setting on, Entire also sends the intent to Entire as soon as the agent states it, so teammates can see what is in flight with `entire session intents`. A tool hook catches the echo: a Claude Code `PostToolUse` hook limited to `Bash(echo *)` that runs asynchronously, Codex's existing `PostToolUse` hook, and the OpenCode plugin and Pi extension in process. Echoes from subagents are ignored. The hook redacts the intent with the same in-process rules as checkpoints and records nothing if redaction is not fully configured. It stores the redacted text in the session's state file under the git common directory (never on a command line) and starts a detached `entire __send_session_intent <session-id>`. That process also runs the privacy filter, when you have it on; if the filter fails, it sends nothing and the next turn tries again. It then sends the intent over HTTPS to the repository's cell with the agent name, the agent's session ID, the time the intent was set, and the branch. Nothing is sent for a repository that is not on Entire (including one with no `origin`, or an `origin` on a forge Entire does not host, such as GitLab), or when you are not logged in; Entire then waits an hour before trying again. Turning Entire off in the repository (`entire disable`) or turning intent off stops new intents from the next hook on: no intent is recorded, no sender starts, and no "still here" or "ended" is sent. It does not stop a send already under way, which may still post an intent stated before you turned it off; the session then stays on the list until Entire has not heard from it for a day, instead of leaving it when it ends. The start and end of each turn also send a "still here" at most every 15 minutes, and session end sends an "ended". Tool calls do not, so the time the list shows a session as last seen can lag through a long turn, and a turn longer than a day leaves the list until the next turn. Pi has no session end hook, so a Pi session leaves the list once Entire has not heard from it for 24 hours. An intent is at most 200 characters after redaction.
 
 ### Local copies of transcript content
 
@@ -376,10 +405,10 @@ File an issue when the rule would benefit every Entire user (e.g., a major SaaS 
 
 - **Best-effort.** Novel or low-entropy secrets (short passwords, predictable tokens) may not be caught.
 - **Filenames and binary data.** Secrets in filenames, binary files, or deeply nested structures may not be detected.
-- **JSONL skip rules.** Entire skips scanning the string values of fields whose name *ends in* `signature` (so `thinkingSignature` too), fields ending in `id`/`ids`, and structural-path fields (`filepath`, `file_path`, `cwd`, `root`, `directory`, `dir`, `path`) to avoid false positives. That includes strings in an array under such a field; objects nested under one are still scanned. Because the rule matches by suffix, a string directly under an unrelated name such as `valid` or `android` is skipped too. Objects whose `type` starts with `image` or equals `base64` are also skipped, as is any string that is exactly a `data:image/<png|jpeg|jpg|gif|webp>;base64,` URI (subtype case-insensitive) whose decoded bytes start with a PNG, JPEG, GIF or WebP signature, unless it sits under a credential key (the string only, not its siblings) — and those skips are what leave a pasted image unredacted rather than merely unflagged. It matches some agents' image shapes and not others, which is why the outcome differs per agent: see [What Entire does NOT understand: pasted images and screenshots](#what-entire-does-not-understand-pasted-images-and-screenshots) above.
+- **JSONL skip rules.** Entire skips scanning the string values of fields whose name *ends in* `signature` (so `thinkingSignature` too), fields ending in `id`/`ids`, and structural-path fields (`filepath`, `file_path`, `cwd`, `root`, `directory`, `dir`, `path`) to avoid false positives. That includes strings in an array under such a field; objects nested under one are still scanned. Because the rule matches by suffix, a string directly under an unrelated name such as `valid` or `android` is skipped too. Objects whose `type` starts with `image` or equals `base64` are also skipped, except Codex's `image_generation_call`, where only the `result` field holding the generated image is skipped. Also skipped is any string that is exactly a `data:image/<png|jpeg|jpg|gif|webp>;base64,` URI (subtype case-insensitive) whose decoded bytes start with a PNG, JPEG, GIF or WebP signature, unless it sits under a credential key (the string only, not its siblings) — and those skips are what leave a pasted image unredacted rather than merely unflagged. It matches some agents' image shapes and not others, which is why the outcome differs per agent: see [What Entire does NOT understand: pasted images and screenshots](#what-entire-does-not-understand-pasted-images-and-screenshots) above.
 - **JSON keys are not scanned.** Only values are. A secret used as an object key, such as a token as a header name, is stored as written.
 - **A secret recognized only by its key is redacted only there.** A value such as a hex string under `api_key` is replaced where it sits. The same value elsewhere, in another field, in prose, or on another line, is redacted only if a detector flags it there on its own.
-- **Built-in PII patterns are US-centric.** `phone` matches North American (NANP) formats only — international formats, including E.164 numbers outside `+1`, are not detected. `address` matches the street line only; city, state, and ZIP/postcode are preserved. If you handle personal data from other regions, add `custom_patterns` for your locale rather than relying on the built-in categories alone.
+- **Built-in PII patterns are US-centric.** `phone` matches North American formats, and other countries' numbers only when written in international format with `+`; national formats such as `020 7946 0958` are not detected. `address` matches US, Italian, Spanish, French and German street lines only, and only the street line; city, state, and ZIP/postcode are preserved, except that a French street line also takes words of the same case that follow it on the same line. If you handle personal data from other regions, add `custom_patterns` for your locale rather than relying on the built-in categories alone.
 - **Custom PII patterns are user-authored.** Teams own the correctness of their `custom_patterns`. An invalid regex, or one that can match the empty string, is logged and skipped, not enforced.
 - **Users are ultimately responsible** for reviewing what they commit and push. Redaction is a safety net, not a guarantee.
 
@@ -394,6 +423,8 @@ Opt out via any one of:
 - `--telemetry=false` on a command that accepts it.
 - `"telemetry": false` in `.entire/settings.json` or `.entire/settings.local.json`.
 - `ENTIRE_TELEMETRY_OPTOUT=1` in the environment.
+
+In a repository enabled only through [global enable](#global-enable-entire-enable---global), a committed `"telemetry": true` is ignored; a committed `false` still applies.
 
 ## Why `external_agents` is local-only
 
@@ -466,6 +497,229 @@ against the locally installed set before spawning, so free text there fails the
 run rather than reaching an agent), `agent` and `model` (registry keys and
 routing hints, not instruction text), and `review_default_profile` (it only
 selects among profiles whose instruction content is itself gated).
+
+## Global enable (`entire enable --global`)
+
+`entire enable --global` sets `global_enable: true` in your user settings
+file (`~/.config/entire/settings.json`) and adds Entire's hooks to the
+user-level config of every supported agent you use: Claude Code
+(`$CLAUDE_CONFIG_DIR/settings.json`), Codex (`$CODEX_HOME/hooks.json`), Pi
+(`$PI_CODING_AGENT_DIR/extensions/entire/index.ts`) and OpenCode
+(`$XDG_CONFIG_HOME/opencode/plugin/entire.ts`). An agent whose config directory
+does not exist is skipped, and picked up by the next `entire` command after it
+does. From then on, Entire records those agents' sessions in every git
+repository you work in, not only the ones you ran `entire enable` in. Recorded
+sessions and checkpoints may leave the machine as your settings allow: today
+with your git pushes, later possibly without a commit.
+A session start in any such repository also asks the Entire API, in the
+background, whether the repository uses Trails, sending its forge, owner and
+name (the same lookup an enabled repository makes); the answer is cached.
+Codex runs user-level hooks only after you approve them in `/hooks`; `entire
+enable --global`, the Codex session-start notice and `entire doctor` say so.
+Outside any git repository the hooks do nothing. In a bare repository, such as
+the root of a bare-clone layout, there is no work tree to record against: a
+session that started in one of the repository's worktrees and whose agent then
+moved there keeps recording to that worktree, and any other session there is not
+recorded.
+
+**The binary the hooks run.** User-level hooks name the `entire` that ran `entire enable --global` by absolute path, rather than the first `entire` on the agent's PATH: that lookup would happen on every agent event in every repository, so an older install, or one a repository's environment puts first, would run with the hook payload (session IDs, transcript paths, prompts). The path is the `entire` on PATH that resolves to the running binary (the stable entry point, such as Homebrew's `bin/entire`), else the running binary itself. `entire enable --global` refuses a temporary build (`go run`), a binary inside a mise, asdf or Nix store install directory, whose path changes with every version, and a file a git repository tracks, which a pull could replace; an `entire` first on PATH that a repository tracks (a committed `bin/entire` symlink) is passed over. `entire enable` in one repository works from any install. Rerunning `entire enable --global` from another binary moves the hooks to it. Only the pinned binary rewrites the hooks; `entire status` and `entire doctor` name it and flag one that is missing or inside a version manager's directory, and hooks from before pinning, which still run the first `entire` on PATH; `entire doctor` also flags one that is another version or tracked by git. Codex's Windows cmd.exe hooks put the pinned directory first on PATH instead of naming the file, so a missing pinned binary falls back to the next `entire` there. Repository hooks keep the bare `entire`: they are shared across machines.
+
+**Agents global enable does not cover.** Only those four agents have
+user-level hooks. Antigravity, Copilot CLI, Cursor, Factory AI Droid and
+external agents are recorded only in repositories where `entire enable --agent
+<name>` installed their project hooks. `entire enable --global` says so, and in
+a repository on only through global enable, `entire status` (`uncovered_agents`
+in `--json`) names such agents it detects there without project hooks. Detection
+is per repository: Cursor and Factory AI Droid by a `.cursor` or `.factory`
+directory; Copilot CLI and Antigravity are detected only by their project hooks,
+so they are never named; external agents only where `external_agents` is on.
+
+**Project overrides global.** Where a repository has its own Entire install for
+an agent, that install and the repository's settings decide; the user-level
+copy does nothing there. Every agent loads both copies, so the user-level one
+steps aside: Claude Code's hook command carries `--scope=user/v<N>` and exits,
+per event, when the project's `.claude/settings.json` or
+`.claude/settings.local.json` has an Entire hook (any CLI version) for that
+event; Codex's hook
+command carries `--scope=user/v<N>` and exits when the hooks file Codex
+discovers for the checkout is Entire's and approved (unapproved project hooks
+do not run, so the user-level ones must); Pi's extension does nothing when
+`<cwd>/.pi/extensions/entire/index.ts` is an Entire extension of any CLI
+version; OpenCode's plugin does nothing when an Entire plugin of any CLI
+version is in `.opencode/plugin` (or, under OpenCode 1, `.opencode/plugins`)
+between the directory it serves and the repository root. Under OpenCode 2 the
+project plugin must also export `setup`: an older copy without it does not run
+there, so the user-level plugin does. An older project copy otherwise wins, and
+`doctor` and `status` report it (see Versions). Each check is fresh,
+per event or per load. A prompt that still reaches Entire twice is recorded
+once where a second install can fire it (a user-level `--scope=user` hook, an
+agent that sends a turn ID, or Claude Code with user-level hooks from before
+`--scope` and project prompt hooks whose command differs from them): the second
+turn-start for the same session, prompt and agent turn ID, while that turn is
+running and within a minute, is skipped. Otherwise Claude Code is not
+deduplicated this way, so the same prompt again is the developer's.
+
+**Versions.** Each user-level entry point records an Entire hook version (Codex, Pi and OpenCode in the file itself; Claude Code in its commands' `--scope` and in Entire's record of its user-level files, `user-hooks.json` under the user config directory). Every command of the pinned `entire` run with global enable on rewrites an outdated user-level copy (with no pinned binary, every `entire` command does). `entire doctor` reports each agent's user-level hooks; a repository's own hooks that are out of date are reported as before, with `entire agent add <agent>` to update them. The first prompt in such a repository installs Entire's git hooks there, and every hook of a session tracked there makes sure `.entire/` has a `.gitignore` that keeps its local files, and itself, out of git. Hooks of a session Entire has no state for there (one started outside the repository whose agent then moved into it) write nothing in it. The self-ignore goes once a settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the way it does from any enabled one. A user settings file Entire cannot read (it does not parse, or is a symlink) turns global enable off everywhere; the next agent session start says so in the session banner (on stderr for agents without one), and `entire status` (`user_settings_error` in `--json`) and `entire doctor` name it.
+
+**Checkpoint backend.** A repository on only through global enable has no
+settings file to choose a backend, so the first time Entire prepares a
+checkpoint there (the first prompt's setup, or the first checkpoint ID) it
+decides once for the clone from its local refs, with no network access: the
+legacy `entire/checkpoints/v1` branch if the clone has it locally or as a
+remote-tracking ref, `git-refs` otherwise. The answer is recorded in the git
+common directory (`entire-checkpoint-backend.json`), reused by every worktree,
+and never changed afterwards on its own. Only refs already fetched count, so a
+fresh clone that has not fetched `entire/checkpoints/v1` yet, including a
+shallow or `--single-branch` clone that never fetches it, is recorded as
+`git-refs` (intended; no remote is asked, so hooks stay offline; a team on the legacy branch pins it in
+`.entire/settings.json`). If the ref lookup fails, the write uses `git-refs`,
+records nothing, and decides again next time; it never creates the v1 branch
+on a guess. An explicit setting is how a user pins where checkpoints go. `entire enable --global --checkpoint-backend refs|branch` sets
+`preferences.checkpoints` in the user settings file, which outranks the
+per-clone decision in a repository with no settings file (and is then recorded
+as that decision); without the flag an existing preference is kept and none
+is written. Precedence, highest first: `ENTIRE_CHECKPOINTS_PRIMARY`,
+`.entire/settings.local.json`, `.entire/settings.json` (a file pinning the v1
+branch keeps it); then, with no settings file, `preferences.checkpoints` and
+the per-clone decision; with a settings file but no `checkpoints` block, the
+recorded per-clone decision, else the legacy branch. In a repository on only
+through global enable, the decision is recorded before the first settings
+file is written (`entire configure`, `entire disable`, a review profile), so
+that file never moves the clone off the backend it was using. A repository
+that already has a settings file and no recorded decision keeps the legacy
+branch default: an older CLI set it up that way, whatever refs this clone has
+fetched. `entire status` shows the backend in effect and its source
+(`checkpoint_backend`, `checkpoint_backend_source` in `--json`).
+
+**Consent.** The command explains this and asks you to confirm. `--yes` accepts
+without asking and prints what was accepted; without a terminal and without
+`--yes` it refuses and writes nothing. It refuses outright from a detected agent
+session (the same detection `entire trail comment` uses), `--yes` or not, and
+agents are told never to run it. Editing the user settings file by hand
+bypasses the prompt.
+
+**Pushes.** Once a repository is on, its session checkpoints push with your
+`git push` like any enabled repository's, following the same checkpoint
+remote routing and push policy. Run `entire disable` in a repository to stop
+recording there. Agents that show a session banner say, when a session is
+about to install the git hooks there, that global enable is the reason and
+that checkpoints push with your git pushes. The first push from a clone that
+delivers checkpoints prints a one-time notice naming the remote (never a URL)
+and pointing at `entire disable`; it does not hold or prompt.
+
+**Precedence.**
+
+- A committed `"enabled": false` in `.entire/settings.json` keeps Entire off.
+  Global enable turns on repositories nobody configured, not ones whose team
+  turned it off.
+- `entire disable` in a repository on only through global enable writes
+  `"enabled": false` to that repository's `repos` entry in the user settings
+  file, so every clone and worktree of it stays off; so does `entire disable`
+  in a repository claimed there (a `repos` entry with `"enabled": true`). Elsewhere it writes
+  `.entire/settings.local.json` as before. `entire disable --global` turns the
+  flag off everywhere and then removes Entire's user-level hooks from every
+  agent (Claude Code, Codex, Pi, OpenCode), under the lock each install takes
+  (the install re-checks the flag under it, so a concurrent command cannot put
+  them back). Repositories you enabled yourself stay enabled through their
+  project hooks; one enabled only by a hand-written `repos` entry needs `entire
+  enable` there to record agent sessions again. Committed project files are
+  never touched. Repositories set up only through global enable keep Entire's
+  git hooks, which do nothing once the repository is not set up; `status` and
+  `doctor` say so, and `entire disable --uninstall` there removes them (Entire
+  does not track which repositories it set up, so it cannot remove them all).
+- A `repos` entry for the repository in the user settings file applies to every
+  worktree of the clone, and one that sets `enabled` is the clone-wide way to
+  turn one repository on or off.
+- When several `repos` entries name one repository, they apply field by field
+  from least to most specific: origin keys (`gh/owner/repo`) first, then the
+  path of another worktree of the same clone, then this worktree's own path;
+  `.entire/settings.local.json` still applies last. Within each group keys
+  apply in sorted order. Neither the order of keys in the file nor how a path
+  is spelled (`~/src/x` or `/home/me/src/x`) changes the result. `entire
+  status` warns, naming both keys, when an origin entry and a path entry
+  disagree on `enabled`.
+- In a repository enabled only through global enable (no `repos` entry that
+  sets `enabled`, and no `enabled` key in an untracked
+  `.entire/settings.local.json`), the committed `strategy_options.summarize`,
+  `summary_generation`, `summary_timeout_seconds` and `"telemetry": true` are
+  ignored: you never opted into them there, and summarization sends
+  transcripts to a model provider. `entire status` names what was ignored.
+  Redaction settings are always honored.
+- Running `entire enable` in such a repository claims it: it writes
+  `"enabled": true` to the repository's `repos` entry (keyed by origin, or by
+  the main worktree's path when there is no usable origin), after which the
+  committed settings apply in full, in every clone and worktree, and the
+  global-enable notices stop. The same entry is how `entire enable` turns a
+  repository back on while global enable is on, after `entire disable` or in a
+  repository whose committed settings say `"enabled": false`: the team's
+  committed file is never edited for it. An agent session cannot claim or
+  re-enable a repository: in one on only through global enable `entire enable`
+  still succeeds but leaves it so, and in one that is off it changes nothing.
+
+**Owner decisions, by design.**
+
+- Committed redaction settings are honored in a repository on only through
+  global enable. A secret scanner always runs whatever they say, so the most a
+  repository can do is choose how transcripts are scrubbed, not turn scrubbing
+  off.
+- The refusal of `entire enable --global` from an agent session is a soft
+  guard: it detects agents through the environment variables they set, so an
+  agent that clears them is not detected. The consent is the user's, and agents
+  are told never to run it.
+- Installing takes one lock, `user-hooks.lock` in Entire's user config directory, beside `user-hooks.json`, its record of the files and directories it created in agents' config (only those are removed) and of Claude Code's hook version, and `user-hooks-binary.json`, the pinned binary. Nothing of Entire's own goes in an agent's directory, `user-hooks.json` and the lock are deleted once no record is left, and `entire disable --global` deletes the pin.
+- `entire disable --global` removes every Entire-shaped hook from Claude
+  Code's user settings, including one the user added by hand with the same
+  command.
+- Two `entire` versions on one machine with global enable on do not rewrite each other's user-level copies: only the pinned one does. A release from before pinning does not recognize pinned hooks and adds a bare set beside them when it runs; the pinned binary's next command removes it.
+
+### Which repositories global enable records
+
+Global enable, `repos` entries, folder rules and the org rule (2, 3, 5 and 6
+below) live only in the user settings file, which a repository cannot write
+to; 1 and 4 are files in the repository. The first tier that sets `enabled`
+decides, and within a tier the most specific entry wins:
+
+1. this worktree's `.entire/settings.local.json` `enabled`;
+2. a `repos` entry naming this repository (this worktree's path, then a
+   sibling worktree's path, then the origin key);
+3. the closest folder rule: a `repos` key ending in `/` (absolute or `~/`)
+   covers every repository at or under that folder, with `"enabled": true` or
+   `false`. A folder rule turning recording off also covers the other worktrees
+   of a clone it covers (its main checkout or a linked worktree), so a
+   worktree created outside the folder (`~/.codex/worktrees`, for example)
+   stays off; a folder covering the worktree itself still ranks first. Matching is on a
+   separator boundary (`~/a/` does not cover
+   `~/ab`), on raw and symlink-resolved paths, case-folded on macOS and
+   Windows. Folder rules are written by hand; commands never write them, and
+   `entire enable`/`entire disable` inside a covered repository write that
+   repository's own entry, which beats the folder;
+4. the committed `.entire/settings.json` `"enabled": false`;
+5. the org rule, `record_orgs` (a list such as `["gh/entireio"]`): with it
+   set, a repository on only through global enable is recorded only when any
+   of its remotes (origin, upstream, ...) is in one of the orgs. The match is
+   on any remote, not where checkpoints go: they follow your `git push`, so a
+   fork whose `upstream` is in the org but whose `origin` is personal is
+   recorded, and its checkpoints are pushed to the personal fork. An invalid
+   `record_orgs` records none of them;
+6. otherwise global enable records it.
+
+Only 1 and 2 claim a repository as yours. In a repository covered only by a
+folder rule, the org rule or global enable, the committed keys that act on
+your behalf (`telemetry: true` and summarization settings) are ignored until
+you run `entire enable` there. A committed `checkpoint_remote` is not among
+them: it passes the same ownership check as in any repository, so a store
+owned by the repository's own owner is used and one owned by anybody else is
+ignored in favour of your push remote. One
+resolver (`settings.RepoRule`) decides all of this for every consumer.
+
+`entire enable --global` asks once, after consent, whether to record all
+repositories or only those in your organizations; `--org <host/org>`
+(repeatable) and `--all` set the rule without asking, and `--yes` records all
+on a first run and keeps the rule on a re-run. It ends by counting what is
+turned off and pointing to `entire status --global`, which lists it.
+`entire status --global [--json]` shows the same from settings
+alone; `entire status` in a repository shows only that repository, as `Not
+recorded (<reason>)` when your settings leave it out.
 
 ## Reporting a vulnerability
 

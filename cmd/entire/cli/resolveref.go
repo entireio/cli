@@ -53,14 +53,9 @@ const (
 // callers resolve a native /et/<project>/<repo> identity with the same client
 // they use to locate its home cell.
 type projectRefClient interface {
+	projectGetter
 	ListProjects(ctx context.Context, params coreapi.ListProjectsParams) (*coreapi.ListProjectsOutputBody, error)
-}
-
-// projectNameClient adds the ULID→name lookup that resolveProjectRefNamed needs
-// and nothing else does; the by-name path answers with a name already.
-type projectNameClient interface {
-	projectRefClient
-	GetProject(ctx context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error)
+	ResolveProject(ctx context.Context, params coreapi.ResolveProjectParams) (*coreapi.ResolveProjectOutputBody, error)
 }
 
 type repoRefClient interface {
@@ -182,27 +177,27 @@ func resolveAccountRef(ctx context.Context, c *coreapi.Client, ref string) (stri
 // account→provider-id lookup. No caller takes one either — the grant commands
 // refuse a typed ULID outright, and the one path that revokes by ULID reads it
 // off a listing row and goes straight to the typed-id route.
-func resolveGranteeProvider(ctx context.Context, c *coreapi.Client, ref string) (provider, providerUserID string, err error) {
+func resolveGranteeProvider(ctx context.Context, c *coreapi.Client, ref string, takesTeams bool) (provider, providerUserID string, err error) {
 	// A ULID is a tempting paste from `grant … list` (which prints the grantee
 	// ID), but the by-provider routes can't be addressed by ULID. Reject it with
 	// a message that points at the form this command actually wants, rather than
 	// letting parseQualifiedHandle dangle a "(or a ULID)" hint that doesn't apply.
 	if err := ensureGranteeIsHandle(ref); err != nil {
-		return "", "", err
+		return "", "", &granteeUnresolvedError{err}
 	}
 	p, handle, err := parseGranteeHandle(ref)
 	if err != nil {
-		return "", "", err
+		return "", "", &granteeUnresolvedError{err}
 	}
 	id, err := c.ResolveHandle(ctx, coreapi.ResolveHandleParams{Provider: p, Handle: handle})
 	if err != nil {
 		if isCoreNotFound(err) {
-			return "", "", fmt.Errorf("no %s identity for handle %q", p, identityFor(p).displayHandle(handle))
+			return "", "", &granteeUnresolvedError{fmt.Errorf("no %s identity for handle %q; %s", p, identityFor(p).displayHandle(handle), granteeFormsHint("grantee", takesTeams))}
 		}
 		return "", "", err
 	}
 	if id.ProviderUserId == "" {
-		return "", "", fmt.Errorf("handle %q resolved to no provider user id", ref)
+		return "", "", &granteeUnresolvedError{fmt.Errorf("handle %q resolved to no provider user id", ref)}
 	}
 	// Prefer the server-normalized provider over the raw prefix, falling back to
 	// the input when the response omits it.
@@ -211,6 +206,25 @@ func resolveGranteeProvider(ctx context.Context, c *coreapi.Client, ref string) 
 	}
 	return p, id.ProviderUserId, nil
 }
+
+// granteeFormsHint lists the forms a grantee takes, for a lookup that found no
+// identity. The list is examples only and never gates a request: a provider
+// Core adds later resolves without it.
+func granteeFormsHint(subject string, takesTeams bool) string {
+	const handles = "a handle like github:alice, google:<id>, workos:<id>"
+	if takesTeams {
+		return fmt.Sprintf("a %s is team:<name> or %s", subject, handles)
+	}
+	return fmt.Sprintf("a %s is %s", subject, handles)
+}
+
+// granteeUnresolvedError is a grantee handle that names no usable provider
+// identity. It is a fact about that grantee, not about the request, which is
+// what lets a batch of grants move on to the next one (grantFailureIsFatal).
+type granteeUnresolvedError struct{ err error }
+
+func (e *granteeUnresolvedError) Error() string { return e.err.Error() }
+func (e *granteeUnresolvedError) Unwrap() error { return e.err }
 
 // ensureGranteeIsHandle rejects an account ULID as a grantee. A grantee is a
 // provider-qualified handle and nothing else: the by-provider routes cannot be
@@ -257,44 +271,178 @@ func formatQualifiedHandle(provider, handle string) string {
 	return provider + ":" + handle
 }
 
-// resolveProjectRefResolved is resolveProjectRef plus the server's name.
-func resolveProjectRefResolved(ctx context.Context, c projectRefClient, ref string) (resolvedRef, error) {
-	if looksLikeULID(ref) {
-		return resolvedRef{ID: ref}, nil
-	}
-	return resolveProjectByName(ctx, c, ref)
+// controlPlaneProject is a project reference as typed (raw) and as looked up
+// (value). forge is et for et/<name>, gh for gh/<owner>, and empty for the
+// older forms, a bare name or a project ULID, which still resolve but are no
+// longer shown anywhere. An et/<name> reference is always a name, even one
+// shaped like a ULID: project names may be 26 base32 characters, and reading
+// such a name as an ID is what the prefix rules out.
+type controlPlaneProject struct {
+	raw, value, forge string
 }
 
-// resolveProjectRef turns a project reference (ULID or name) into its ULID. A
-// ULID is returned unchanged; a name is resolved via the server's
-// case-insensitive by-name lookup (the same call `entire project list --name`
-// uses). Project names are globally unique, so a name maps to at most one project.
+// isID reports whether the reference is a project ULID rather than a name.
+func (p controlPlaneProject) isID() bool { return p.forge == "" && looksLikeULID(p.value) }
+
+// isMirror reports whether the reference is gh/<owner>, a GitHub owner's
+// mirror project.
+func (p controlPlaneProject) isMirror() bool { return p.forge == mirrorCloneForge }
+
+// parseControlPlaneProject reads a project reference: et/<name> or
+// gh/<owner> (parseTrailProjectRef's grammar), or a bare name or ULID as
+// older scripts pass. The value keeps the case typed: the server matches
+// names as it was given them.
+func parseControlPlaneProject(ref string) (controlPlaneProject, error) {
+	forge, value, ok := strings.Cut(trimForgeSlash(ref), "/")
+	if !ok {
+		return controlPlaneProject{raw: ref, value: ref}, nil
+	}
+	if _, _, err := parseTrailProjectRef(ref); err != nil {
+		return controlPlaneProject{}, err
+	}
+	return controlPlaneProject{raw: ref, value: value, forge: forge}, nil
+}
+
+// projectRefsWhere is where a user finds every project's reference.
+const projectRefsWhere = "the REF column of 'entire project list'"
+
+func invalidProjectRefError(ref string) error {
+	return fmt.Errorf("invalid project %q: use %s/<name> or %s/<owner> (%s)", ref, nativeCloneForge, mirrorCloneForge, projectRefsWhere)
+}
+
+// validBareProjectName reports whether name is a valid et/ or gh/ value.
+func validBareProjectName(name string) bool {
+	_, _, err := parseTrailProjectRef(nativeCloneForge + "/" + name)
+	return err == nil
+}
+
+// resolveProjectRefResolved resolves a project reference to its ULID, with
+// the server's name, the project's et/ or gh/ reference (Ref, which output
+// names it by), and whether it is a GitHub owner's project. A ULID passes
+// through with none of them: the caller typed the ID, and the command's own
+// request answers for it.
+func resolveProjectRefResolved(ctx context.Context, c projectRefClient, ref string) (resolvedRef, error) {
+	return resolveProjectRefAs(ctx, c, ref, false)
+}
+
+// resolveProjectRefNamed is resolveProjectRefResolved for callers that need
+// to know what the project is whatever form it came in: commands that refuse
+// a GitHub owner's project, and output that names it. A ULID costs one
+// GetProject.
+func resolveProjectRefNamed(ctx context.Context, c projectRefClient, ref string) (resolvedRef, error) {
+	return resolveProjectRefAs(ctx, c, ref, true)
+}
+
+func resolveProjectRefAs(ctx context.Context, c projectRefClient, ref string, lookUpID bool) (resolvedRef, error) {
+	p, err := parseControlPlaneProject(ref)
+	if err != nil {
+		return resolvedRef{}, err
+	}
+	if p.isID() && !lookUpID {
+		return resolvedRef{ID: p.value}, nil
+	}
+	project, err := resolveParsedProject(ctx, c, p)
+	if err != nil {
+		return resolvedRef{}, err
+	}
+	r := projectResolved(project)
+	if r.Ref == "" && p.forge != "" {
+		// Core named no owner for a GitHub project: the reference typed is
+		// the one it matched.
+		r.Ref = strings.ToLower(p.forge + "/" + p.value)
+	}
+	return r, nil
+}
+
+// resolveProjectRef turns a project reference into its ULID; see
+// resolveProjectRefResolved.
 func resolveProjectRef(ctx context.Context, c projectRefClient, ref string) (string, error) {
 	r, err := resolveProjectRefResolved(ctx, c, ref)
 	return r.ID, err
 }
 
-// resolveProjectRefNamed resolves a project ref to its id AND its name, for
-// callers that must print a /et/<project>/<repo> path: the repo records carry
-// only the owning project's ULID, and a path built from a ULID is not a ref
-// anything accepts.
-//
-// A name costs nothing — it IS the answer, and resolveProjectByName returns the
-// id for it. Only a ULID needs the extra GetProject, which is the price of one
-// column that a reader can act on; a path that appears for some inputs and not
-// others would be worse than none.
-func resolveProjectRefNamed(ctx context.Context, c projectNameClient, ref string) (id, name string, err error) {
-	if !looksLikeULID(ref) {
-		// The by-name lookup already answers with the server's own spelling,
-		// which is what belongs in a printed path — not the caller's casing.
-		resolved, rerr := resolveProjectByName(ctx, c, ref)
-		return resolved.ID, resolved.Name, rerr
-	}
-	project, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: ref})
+// resolveProject looks a project reference up, a ULID included, and returns
+// the server's record.
+func resolveProject(ctx context.Context, c projectRefClient, ref string) (coreapi.Project, error) {
+	p, err := parseControlPlaneProject(ref)
 	if err != nil {
-		return "", "", fmt.Errorf("get project %s: %w", ref, err)
+		return coreapi.Project{}, err
 	}
-	return project.ID, project.Name, nil
+	return resolveParsedProject(ctx, c, p)
+}
+
+func resolveParsedProject(ctx context.Context, c projectRefClient, p controlPlaneProject) (coreapi.Project, error) {
+	switch {
+	case p.isMirror():
+		return resolveMirrorProject(ctx, c, p)
+	case p.isID():
+		// The ID is not echoed: some callers resolve IDs the user never typed.
+		return resolveProjectByID(ctx, c, p.value, "that project")
+	}
+	project, err := resolveProjectByName(ctx, c, p.value)
+	if p.forge == "" && errors.Is(err, errNamedRefNotFound) {
+		return coreapi.Project{}, bareProjectMissError(p.value)
+	}
+	return project, err
+}
+
+// bareProjectMissError is a bare name that names no Entire project: it may be
+// a GitHub owner, which is gh/<owner>, so both references are offered.
+func bareProjectMissError(name string) error {
+	if !validBareProjectName(name) {
+		return noProjectNamedErr(name)
+	}
+	return &namedRefNotFoundError{message: fmt.Sprintf(
+		"no Entire project named %q; for the GitHub owner %s use %s/%s (%s shows every reference)",
+		name, name, mirrorCloneForge, name, projectRefsWhere)}
+}
+
+// projectResolved names a project the server returned.
+func projectResolved(p coreapi.Project) resolvedRef {
+	return resolvedRef{ID: p.ID, Name: p.Name, Ref: projectRef(p), Mirror: isMirrorProjectName(p.Name)}
+}
+
+// projectGetter is the one lookup resolveProjectByID needs, which the
+// control-plane and trail core clients both have.
+type projectGetter interface {
+	GetProject(ctx context.Context, params coreapi.GetProjectParams) (*coreapi.Project, error)
+}
+
+// resolveProjectByID reads a project by ID; label names it in errors.
+func resolveProjectByID(ctx context.Context, c projectGetter, id, label string) (coreapi.Project, error) {
+	project, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: id})
+	switch {
+	case err == nil:
+		return *project, nil
+	case isCoreNotFound(err):
+		return coreapi.Project{}, &namedRefNotFoundError{message: label + " does not exist or is not visible to your login"}
+	case coreapi.APIErrorStatus(err) == http.StatusForbidden:
+		return coreapi.Project{}, errors.New("your login does not have access to " + label)
+	}
+	return coreapi.Project{}, fmt.Errorf("get project: %w", err)
+}
+
+// resolveMirrorProject resolves gh/<owner> through Core's project resolver,
+// the lookup trail commands use for the same reference. It fails closed
+// unless Core answers with that owner's GitHub project.
+func resolveMirrorProject(ctx context.Context, c projectRefClient, p controlPlaneProject) (coreapi.Project, error) {
+	out, err := c.ResolveProject(ctx, coreapi.ResolveProjectParams{ForgePrefix: coreapi.ResolveProjectForgePrefix(p.forge), Project: p.value})
+	// Plain errors for 404 and 403: control-plane commands render a wrapped
+	// Core error as Core's own detail, which would drop the reference.
+	switch coreapi.APIErrorStatus(err) {
+	case http.StatusNotFound:
+		return coreapi.Project{}, &namedRefNotFoundError{message: fmt.Sprintf("project %s does not exist or is not visible to your login; check that the GitHub owner is connected to Entire", p.raw)}
+	case http.StatusForbidden:
+		return coreapi.Project{}, fmt.Errorf("your login does not have access to project %s", p.raw)
+	}
+	if err != nil {
+		return coreapi.Project{}, fmt.Errorf("resolve project %s: %w", p.raw, err)
+	}
+	if string(out.Reference.Host) != p.forge || !strings.EqualFold(out.Reference.Project, p.value) ||
+		!looksLikeULID(out.Project.ID) || !isMirrorProjectName(out.Project.Name) {
+		return coreapi.Project{}, fmt.Errorf("core resolved %s to a project that is not that GitHub owner's", p.raw)
+	}
+	return out.Project, nil
 }
 
 // resolveProjectByName is the by-name half of resolveProjectRef, for callers
@@ -302,26 +450,26 @@ func resolveProjectRefNamed(ctx context.Context, c projectNameClient, ref string
 // and a project can legitimately be NAMED like a ULID (the server's rules admit
 // 26 base32 characters), so sending it through the ULID passthrough would
 // silently read a name as an id.
-func resolveProjectByName(ctx context.Context, c projectRefClient, name string) (resolvedRef, error) {
+func resolveProjectByName(ctx context.Context, c projectRefClient, name string) (coreapi.Project, error) {
 	out, err := c.ListProjects(ctx, coreapi.ListProjectsParams{Name: coreapi.NewOptString(name)})
 	if err != nil {
 		if isCoreNotFound(err) {
-			return resolvedRef{}, noProjectNamedErr(name)
+			return coreapi.Project{}, noProjectNamedErr(name)
 		}
-		return resolvedRef{}, fmt.Errorf("list projects: %w", err)
+		return coreapi.Project{}, fmt.Errorf("list projects: %w", err)
 	}
 	project, ok := out.Project.Get()
 	if !ok {
-		return resolvedRef{}, noProjectNamedErr(name)
+		return coreapi.Project{}, noProjectNamedErr(name)
 	}
-	return resolvedRef{ID: project.ID, Name: project.Name}, nil
+	return project, nil
 }
 
 // resolveRepoRefResolved turns a repo reference into its ULID, plus the
 // server's name for whatever it resolved to. A ULID passes through. A native
 // path ref (`/et/<project>/<repo>`, the `path` the API returns and
 // `repo clone` accepts) carries its own project scope. A bare name requires a
-// project scope (projectRef, itself a name or ULID) because repo names are
+// project scope (projectRef, et/<name>, or an older bare name or ULID) because repo names are
 // unique only within a project. Either way the repo is resolved via the
 // server's case-insensitive by-name lookup, scoped to that project.
 //
@@ -334,22 +482,37 @@ func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRe
 	if looksLikeULID(ref) {
 		return resolvedRef{ID: ref}, nil
 	}
+	// After the ULID passthrough: a repo ULID ignores --project (with a warning,
+	// see warnRedundantProjectFlag), so even an unusable one must not fail it.
+	var project controlPlaneProject
+	if projectRef != "" {
+		var err error
+		if project, err = parseControlPlaneProject(projectRef); err != nil {
+			return resolvedRef{}, err
+		}
+		// A mirror repo has no name route here (its /gh/ path is refused
+		// below too); reading gh/<owner> as a project name would resolve
+		// /et/<owner>/<repo>, someone else's repo.
+		if project.isMirror() {
+			return resolvedRef{}, fmt.Errorf("--project %s is a GitHub owner's project; this command takes an Entire repo, as a name with --project %s/<name> or its %s/<project>/<repo> path", project.raw, nativeCloneForge, nativeCloneForge)
+		}
+	}
 	// Dispatch on the ref as given, not on trimRefPrefix's output: trimming
 	// first would let `/web` (leading slash, one segment) slip through to the
 	// by-name lookup with the slash still in it — a guaranteed server 404,
 	// since names can never contain '/'.
 	if strings.Contains(strings.TrimSpace(ref), "/") {
-		return resolveRepoPathRef(ctx, c, ref, projectRef)
+		return resolveRepoPathRef(ctx, c, ref, project)
 	}
 	if projectRef == "" {
-		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project <name|ULID> to resolve it, use its /%s/<project>/<repo> path, or a repo ULID", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> to resolve it, use its %s/<project>/<repo> path, or a repo ULID", ref, nativeCloneForge, nativeCloneForge)
 	}
 	// The path lookup takes names only. A project ULID has no name route, so
 	// it stays on the project-scoped listing.
-	if !looksLikeULID(projectRef) {
-		return resolveNativeRepoByPath(ctx, c, projectRef, ref)
+	if !project.isID() {
+		return resolveNativeRepoByPath(ctx, c, project.value, ref)
 	}
-	return resolveRepoInProject(ctx, c, ref, projectRef)
+	return resolveRepoInProject(ctx, c, ref, project.value)
 }
 
 // resolveNativeRepoByPath resolves <project>/<repo> through POST /repos/resolve,
@@ -394,11 +557,11 @@ func resolveNativeRepoByPath(ctx context.Context, c repoRefClient, project, repo
 // nativeRepoPath spells a <project>/<repo> full name the way the user addresses
 // it, so the echoed identifier is a ref they could paste back.
 func nativeRepoPath(fullName string) string {
-	trimmed := strings.TrimSpace(fullName)
+	trimmed := strings.Trim(strings.TrimSpace(fullName), "/")
 	if trimmed == "" {
 		return ""
 	}
-	return "/" + nativeCloneForge + "/" + strings.TrimPrefix(trimmed, "/")
+	return qualifyRepoRef(nativeCloneForge, trimmed)
 }
 
 // resolveRepoRef turns a repo reference into its ULID; see
@@ -415,7 +578,7 @@ func resolveRepoRef(ctx context.Context, c repoRefClient, ref, projectRef string
 // ignored: a name compares case-insensitively (the server matches lower(name)
 // and project names are globally unique) before any request; a ULID compares
 // against the resolved repo's owning project, which costs one GetRepo.
-func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref, projectRef string) (resolvedRef, error) {
+func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projectFlag controlPlaneProject) (resolvedRef, error) {
 	// The refusal is about the ref SHAPE, not about the command. Several
 	// commands sharing this resolver DO address mirror repos by ULID — `repo
 	// protection list` has a purpose-built mirror branch (protectionMirrorNote)
@@ -427,7 +590,7 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref, projectRef st
 	// lookup below: it resolves a project and then a repo inside it, and a
 	// mirror is in no project. So name the way through — the ULID.
 	if declaresForge(ref, mirrorCloneForge) {
-		return resolvedRef{}, fmt.Errorf("repo %q is a GitHub mirror ref; only the native /%s/<project>/<repo> path resolves by name here — pass the repo's ULID instead, or see `entire repo mirror` for the mirror-specific commands", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q is a GitHub mirror ref; only the native %s/<project>/<repo> path resolves by name here — pass the repo's ULID instead, or see `entire repo mirror` for the mirror-specific commands", ref, nativeCloneForge)
 	}
 	project, repoName, parseErr := parseNativeCloneRef(ref)
 	if parseErr != nil {
@@ -442,33 +605,33 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref, projectRef st
 		// for `repo clone`: it also offers the /gh/ reading, and this resolver
 		// refuses /gh/ refs outright (see above). A suggestion that fails on the
 		// next run is worse than none.
-		native := "/" + nativeCloneForge + "/" + trimRefPrefix(ref)
+		native := qualifyRepoRef(nativeCloneForge, trimRefPrefix(ref))
 		if _, _, err := parseNativeCloneRef(native); err == nil {
 			// The suggested path names its own project, so a --project already
 			// on the command line would fail the agreement check below on the
 			// very next run. Say so here rather than making them find out.
 			drop := ""
-			if projectRef != "" {
-				drop = fmt.Sprintf(" (and drop --project %q, which the path supplies)", projectRef)
+			if projectFlag.raw != "" {
+				drop = fmt.Sprintf(" (and drop --project %q, which the path supplies)", projectFlag.raw)
 			}
 			return resolvedRef{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?%s", ref, native, drop)
 		}
-		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected /%s/<project>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected %s/<project>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge)
 	}
-	if projectRef != "" && !looksLikeULID(projectRef) && !strings.EqualFold(projectRef, project) {
-		return resolvedRef{}, projectMismatchErr(projectRef, project, ref)
+	if projectFlag.raw != "" && !projectFlag.isID() && !strings.EqualFold(projectFlag.value, project) {
+		return resolvedRef{}, projectMismatchErr(projectFlag.raw, project, ref)
 	}
 	resolved, err := resolveNativeRepoByPath(ctx, c, project, repoName)
 	if err != nil {
 		return resolvedRef{}, err
 	}
-	if projectRef != "" && looksLikeULID(projectRef) {
+	if projectFlag.isID() {
 		repo, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: resolved.ID})
 		if err != nil {
 			return resolvedRef{}, fmt.Errorf("get repo: %w", err)
 		}
-		if !strings.EqualFold(projectRef, repo.Response.OwningProjectId) {
-			return resolvedRef{}, projectMismatchErr(projectRef, project, ref)
+		if !strings.EqualFold(projectFlag.value, repo.Response.OwningProjectId) {
+			return resolvedRef{}, projectMismatchErr(projectFlag.raw, project, ref)
 		}
 	}
 	return resolved, nil
@@ -491,7 +654,7 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref, projectRef st
 // resolveRepoPathRef does.
 func resolveRepoPathResolved(ctx context.Context, c repoRefClient, ref string) (resolvedRef, error) {
 	if !declaresForge(ref, nativeCloneForge) {
-		return resolvedRef{}, fmt.Errorf("repo %q must be a /%s/<project>/<repo> path", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q must be an %s/<project>/<repo> path", ref, nativeCloneForge)
 	}
 	project, repoName, err := parseNativeCloneRef(ref)
 	if err != nil {
@@ -568,11 +731,11 @@ func (e *namedRefNotFoundError) Error() string { return e.message }
 func (e *namedRefNotFoundError) Unwrap() error { return errNamedRefNotFound }
 
 func noProjectNamedErr(name string) error {
-	return &namedRefNotFoundError{message: fmt.Sprintf("no project named %q (run `entire project list` to see names, or pass a ULID)", name)}
+	return &namedRefNotFoundError{message: fmt.Sprintf("no project named %q (run `entire project list` to see references)", name)}
 }
 
 func noRepoNamedErr(name string) error {
-	msg := fmt.Sprintf("no repo named %q in that project (run `entire repo list --project <project>` to see names, or pass a ULID)", name)
+	msg := fmt.Sprintf("no repo named %q in that project (run `entire repo list --project et/<project>` to see names)", name)
 	return &namedRefNotFoundError{message: msg + gitSuffixMissHint(name)}
 }
 
@@ -582,7 +745,7 @@ func noRepoNamedErr(name string) error {
 // as sent, so `widgets.git --project acme` misses exactly as it does with a
 // project ULID and needs the same explanation.
 func noRepoAtPathErr(project, repoName string) error {
-	msg := fmt.Sprintf("repo /%s/%s/%s not found or not shared with you", nativeCloneForge, project, repoName)
+	msg := fmt.Sprintf("repo %s/%s/%s not found or not shared with you", nativeCloneForge, project, repoName)
 	return &namedRefNotFoundError{message: msg + gitSuffixMissHint(repoName)}
 }
 
@@ -609,6 +772,11 @@ func gitSuffixMissHint(name string) string {
 type resolvedRef struct {
 	ID   string
 	Name string
+	// Ref is a project's et/<name> or gh/<owner> reference. When set, output
+	// names the project by it alone: project IDs are not shown.
+	Ref string
+	// Mirror is set for a GitHub owner's mirror project.
+	Mirror bool
 }
 
 // repoDisplayName picks the most specific identifier a repo response carries.
@@ -627,6 +795,9 @@ func repoDisplayName(r coreapi.Repo) string {
 // beside a different repository's ULID and reads as success; see COR-1892. A
 // ULID ref returns the id alone: nothing was looked up.
 func resolvedRefLabel(ref string, r resolvedRef) string {
+	if r.Ref != "" {
+		return r.Ref
+	}
 	if r.Name != "" {
 		return fmt.Sprintf("%s (%s)", r.Name, r.ID)
 	}

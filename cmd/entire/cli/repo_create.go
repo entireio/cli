@@ -214,9 +214,9 @@ func finishRepoCreate(ctx context.Context, cmd *cobra.Command, c *coreapi.Client
 			finish, req.visibility)
 	}
 	if visErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "The repository was created, but setting its visibility to %s failed: %v\nSet it with: entire repo edit %s --visibility %s\n",
+		return printSilentErrorf(cmd.ErrOrStderr(), errors.Join(visErr, reportErr),
+			"The repository was created, but setting its visibility to %s failed: %v\nSet it with: entire repo edit %s --visibility %s\n",
 			req.visibility, renderCoreError(visErr), finish, req.visibility)
-		return NewSilentError(errors.Join(visErr, reportErr))
 	}
 	if reportErr == nil && !jsonRequested(cmd) {
 		printRepoCreateNextSteps(cmd.OutOrStdout(), ref)
@@ -260,7 +260,7 @@ func applyRepoVisibility(ctx context.Context, c *coreapi.Client, created *coreap
 	return nil
 }
 
-// repoCreateRef is the /et/<project>/<repo> ref the output names the new repo
+// repoCreateRef is the et/<project>/<repo> ref the output names the new repo
 // by. The server's own spellings win: its full name, else its /et/ path (see
 // repoViewRef) — which is how a project given as a ULID still gets named,
 // with no extra lookup. Otherwise it is composed from the project name the
@@ -271,12 +271,12 @@ func repoCreateRef(r *coreapi.Repo, projectName string) string {
 		return ref
 	}
 	if path := repoViewRef(r); strings.HasPrefix(path, "/"+nativeCloneForge+"/") {
-		return path
+		return trimRefPrefix(path)
 	}
 	if projectName == "" || r.Name == "" {
 		return ""
 	}
-	return "/" + nativeCloneForge + "/" + projectName + "/" + r.Name
+	return nativeRepoPath(projectName + "/" + r.Name)
 }
 
 // printRepoCreateNextSteps prints the commands that put a new repo to use:

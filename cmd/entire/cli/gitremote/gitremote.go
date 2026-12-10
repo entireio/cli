@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -39,6 +40,7 @@ const (
 // URLs (entire://host/<forge>/owner/repo) and from a hostname lookup on
 // direct git URLs (github.com → "gh"). It is empty for direct git URLs to
 // unrecognized hosts, and for entire:// URLs without a forge segment.
+// ResolveInfo may additionally identify an SSH alias by enriching Forge only.
 type Info struct {
 	Protocol string
 	Host     string
@@ -170,7 +172,9 @@ func ForgePathLabels(forge string) string {
 
 // CanonicalHost returns the canonical public host of the upstream forge.
 //
-// For direct git URLs this is just Host. For entire:// remotes — whose Host is
+// For direct git URLs parsed by ParseURL this is Host. After ResolveInfo it
+// may name the identified forge rather than the SSH alias: this is identity,
+// not a transport endpoint. For entire:// remotes — whose Host is
 // the Entire cluster (e.g. aws-us-east-2.entire.io) rather than the forge — it
 // maps the forge prefix back to the forge's host (gh → github.com). Falls back
 // to Host when the forge is unknown (e.g. a self-hosted GitHub Enterprise),
@@ -230,6 +234,9 @@ func GetRemoteURLInDirEnv(ctx context.Context, dir string, env []string, remoteN
 		cmd.Env = env
 	}
 	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("get remote URL: %w", ctx.Err())
+	}
 	if err != nil {
 		return "", fmt.Errorf("remote %q not found", remoteName)
 	}
@@ -308,7 +315,7 @@ func ParseURL(rawURL string) (*Info, error) {
 			return nil, err
 		}
 
-		return &Info{Protocol: ProtocolSSH, Host: host, Forge: hostToForge[host], Owner: owner, Repo: repo}, nil
+		return &Info{Protocol: ProtocolSSH, Host: host, Forge: hostToForge[strings.ToLower(host)], Owner: owner, Repo: repo}, nil
 	}
 
 	u, err := url.Parse(rawURL)
@@ -320,7 +327,7 @@ func ParseURL(rawURL string) (*Info, error) {
 	}
 
 	pathPart := strings.TrimPrefix(u.Path, "/")
-	forge := hostToForge[u.Hostname()]
+	forge := hostToForge[strings.ToLower(u.Hostname())]
 	if u.Scheme == ProtocolEntire {
 		// entire:// URLs encode the forge as the first path segment.
 		forge, pathPart = splitForgePrefix(pathPart)
@@ -411,15 +418,17 @@ func RedactURLOrPath(remote string) string {
 // given git remote. The forge is the short id used by the trails API ("gh",
 // "et", ...); it is derived from the hostname for direct git URLs or from the
 // path prefix on entire:// URLs. It is empty for unrecognized hosts.
+// Unknown direct SSH hosts also get optional alias discovery (ResolveInfo).
+// Discovery failures retain the parsed identity; caller cancellation is returned.
 // For example, git@github.com:org/my-repo.git returns ("gh", "org", "my-repo").
 func ResolveRemoteRepo(ctx context.Context, remoteName string) (forge, owner, repo string, err error) {
 	rawURL, err := GetRemoteURL(ctx, remoteName)
 	if err != nil {
 		return "", "", "", fmt.Errorf("get remote URL for %q: %w", remoteName, err)
 	}
-	info, err := ParseURL(rawURL)
+	info, err := ResolveInfoBestEffort(ctx, "", nil, rawURL)
 	if err != nil {
-		return "", "", "", fmt.Errorf("parse remote URL: %w", err)
+		return "", "", "", fmt.Errorf("resolve remote URL: %w", err)
 	}
 	return info.Forge, info.Owner, info.Repo, nil
 }
@@ -484,4 +493,105 @@ func splitOwnerRepo(path string, entireServed bool) (string, string, error) {
 // isDotOnly reports whether s is non-empty and made only of '.' characters.
 func isDotOnly(s string) bool {
 	return s != "" && strings.Trim(s, ".") == ""
+}
+
+// gitNoSuchRemoteExitCode is what `git remote get-url` exits with when the
+// remote is not configured. Every other non-zero exit means git could not
+// answer the question at all — not a repository, no git on $PATH, an
+// unreadable config — which is a different fact and must not read as absence.
+const gitNoSuchRemoteExitCode = 2
+
+// GetRemoteURLsInDirIfSet returns every FETCH URL configured for remoteName in
+// dir, reporting found=false when the remote simply is not configured.
+//
+// The distinction from GetRemoteURLInDir is the point: that function collapses
+// "no such remote" and "git could not run" into one error, which is right for
+// a caller that needs a URL and cannot proceed without one. A caller deciding
+// whether a per-repository configuration entry applies needs them apart — an
+// unreadable config must not read as "this repository has no origin" and
+// silently drop the entry.
+// env, when non-nil, replaces the child's environment. Pass
+// gitrepo.EnvWithoutRepoOverrides() when dir names the target and the caller
+// can run inside a git hook: git exports GIT_DIR and GIT_WORK_TREE to its
+// hooks and they OUTRANK cmd.Dir, so an unscrubbed child reads the hook's
+// repository instead of the one named here — which for a per-repository
+// settings lookup means applying another repository's configuration.
+func GetRemoteURLsInDirIfSet(ctx context.Context, dir string, env []string, remoteName string) (urls []string, found bool, err error) {
+	return remoteURLsIfSet(ctx, dir, env, remoteName, false)
+}
+
+// GetRemotePushURLsInDirIfSet is GetRemoteURLsInDirIfSet for push URLs, which
+// are remote.<name>.pushurl when any is set and remote.<name>.url otherwise.
+func GetRemotePushURLsInDirIfSet(ctx context.Context, dir string, env []string, remoteName string) (urls []string, found bool, err error) {
+	return remoteURLsIfSet(ctx, dir, env, remoteName, true)
+}
+
+func remoteURLsIfSet(ctx context.Context, dir string, env []string, remoteName string, push bool) (urls []string, found bool, err error) {
+	args := []string{"remote", "get-url", "--all"}
+	if push {
+		args = append(args, "--push")
+	}
+	args = append(args, remoteName)
+
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if env != nil {
+		cmd.Env = env
+	}
+	output, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == gitNoSuchRemoteExitCode {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("reading remote %q in %q: %w", remoteName, dir, err)
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			urls = append(urls, trimmed)
+		}
+	}
+	// git exited 0, so the remote exists. No URL is a malformed config rather
+	// than an absent remote, and reporting it as absent would hide it.
+	if len(urls) == 0 {
+		return nil, true, fmt.Errorf("remote %q has no URL", remoteName)
+	}
+	return urls, true, nil
+}
+
+// RemoteURLsAllScopesInDir returns every fetch and push URL of every remote
+// git recognizes in dir, as `git remote -v` prints them: remotes from any
+// config scope (system, global and its includes, local, config.worktree),
+// with url.<base>.insteadOf and pushInsteadOf applied under git's own
+// precedence (an explicit pushurl is not push-rewritten). One subprocess. A
+// remote with no URL contributes nothing; a failed git call is an error.
+// env, when non-nil, replaces the child's environment, as for
+// GetRemoteURLsInDirIfSet.
+func RemoteURLsAllScopesInDir(ctx context.Context, dir string, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "remote", "-v")
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if env != nil {
+		cmd.Env = env
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list remotes: %w", err)
+	}
+	var urls []string
+	for _, line := range strings.Split(string(out), "\n") {
+		// line: "<name>\t<url> (fetch)" or "... (push)"
+		_, rest, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if !ok {
+			continue
+		}
+		url := strings.TrimSuffix(strings.TrimSuffix(rest, " (fetch)"), " (push)")
+		if url = strings.TrimSpace(url); url != "" && !slices.Contains(urls, url) {
+			urls = append(urls, url)
+		}
+	}
+	return urls, nil
 }

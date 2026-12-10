@@ -243,7 +243,7 @@ func (s *repoCreateState) summary() string {
 	rows := []wizardRow{
 		{"Project", req.projectName},
 		{"Name", req.name},
-		{"Path", "/" + nativeCloneForge + "/" + req.projectName + "/" + req.name},
+		{"Path", nativeRepoPath(req.projectName + "/" + req.name)},
 		{"Visibility", string(req.visibility)},
 		{"Object format", s.objectFormatDisplay()},
 		{"Command", s.command()},
@@ -330,10 +330,11 @@ func runRepoCreateWizard(cmd *cobra.Command, name string, opts repoCreateOptions
 // name cannot become one. It only fills the field; what is created stays the
 // server's to judge.
 func repoCreateFolderName(ctx context.Context) string {
-	// Spaces and underscores, common in folder names, are not allowed in a
-	// repo name: they become hyphens before the suggestion is shape-checked.
+	// Spaces, common in folder names, are not allowed in a repo name: they
+	// become hyphens before the suggestion is shape-checked. Underscores are
+	// kept, since the server accepts them (GitHub repo-name parity).
 	folder := strings.Trim(strings.Map(func(r rune) rune {
-		if r == '_' || unicode.IsSpace(r) {
+		if unicode.IsSpace(r) {
 			return '-'
 		}
 		return r

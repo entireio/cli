@@ -2351,25 +2351,21 @@ func TestCheckpointTokensReport_UsesRootSummaryWhenNoSessionMetadataReadable(t *
 	}
 }
 
+// cancelingCheckpointMetadataReader cancels the context partway through the
+// read and still returns what it read before then.
 type cancelingCheckpointMetadataReader struct {
 	cancel context.CancelFunc
-	calls  int
 }
 
-func (r *cancelingCheckpointMetadataReader) ReadSessionMetadata(
+func (r *cancelingCheckpointMetadataReader) ReadSessionsMetadata(
 	_ context.Context,
 	_ id.CheckpointID,
-	_ int,
-) (*checkpoint.Metadata, error) {
-	r.calls++
-	if r.calls == 1 {
-		r.cancel()
-		return &checkpoint.Metadata{SessionID: "read-before-cancel"}, nil
-	}
-	return &checkpoint.Metadata{SessionID: "read-after-cancel"}, nil
+) ([]checkpoint.SessionMetadataResult, error) {
+	r.cancel()
+	return []checkpoint.SessionMetadataResult{{Metadata: &checkpoint.Metadata{SessionID: "read-before-cancel"}}}, nil
 }
 
-func TestReadCheckpointTokenSessionMetadataStopsBetweenReadsWhenContextCanceled(t *testing.T) {
+func TestReadCheckpointTokenSessionMetadataReturnsNoPartialResultsWhenContextCanceled(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2379,11 +2375,32 @@ func TestReadCheckpointTokenSessionMetadataStopsBetweenReadsWhenContextCanceled(
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got metas=%+v warnings=%d err=%v", metas, warnings, err)
 	}
-	if reader.calls != 1 {
-		t.Fatalf("expected one metadata read before cancellation, got %d", reader.calls)
-	}
 	if metas != nil || warnings != 0 {
 		t.Fatalf("expected canceled read to return no partial results, got metas=%+v warnings=%d", metas, warnings)
+	}
+}
+
+// failingCheckpointMetadataReader fails the whole read, as when the
+// checkpoint's metadata.json cannot be read.
+type failingCheckpointMetadataReader struct{}
+
+func (failingCheckpointMetadataReader) ReadSessionsMetadata(
+	_ context.Context,
+	_ id.CheckpointID,
+) ([]checkpoint.SessionMetadataResult, error) {
+	return nil, errors.New("metadata.json unreadable")
+}
+
+func TestReadCheckpointTokenSessionMetadataCountsEverySessionWhenTheReadFails(t *testing.T) {
+	t.Parallel()
+
+	metas, warnings, err := readCheckpointTokenSessionMetadata(
+		context.Background(), failingCheckpointMetadataReader{}, id.MustCheckpointID("abc123abc123"), 3)
+	if err != nil {
+		t.Fatalf("expected the failure as warnings, got err=%v", err)
+	}
+	if len(metas) != 0 || warnings != 3 {
+		t.Fatalf("expected no metadata and one warning per listed session, got metas=%+v warnings=%d", metas, warnings)
 	}
 }
 

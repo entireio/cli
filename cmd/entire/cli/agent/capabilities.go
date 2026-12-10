@@ -28,11 +28,13 @@ type CapabilityDeclarer interface {
 //   - ChildSessionSubagents
 //   - ContextInjector
 //   - EffectiveHookDiagnostics
+//   - EventHookSuperseder
 //   - HomeLayoutProvider
 //   - HomeScopedInventoryExtractor
 //   - HookConfigLocator
 //   - HookFreshness
 //   - HookTimeoutRepairer
+//   - IDEHostedAgent
 //   - InventoryAwareExtractor
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
@@ -40,7 +42,10 @@ type CapabilityDeclarer interface {
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
 //   - PermissionConfigOwner
+//   - ProjectCopySuperseder
+//   - PromptRepeatReporter
 //   - ProtectedFilesProvider
+//   - RequiredHooksReporter
 //   - RestoredSessionPathResolver
 //   - SessionBaseDirProvider
 //   - SessionEndBudgeter
@@ -55,8 +60,10 @@ type CapabilityDeclarer interface {
 //   - ToolInvocationScanner
 //   - TranscriptFetcher
 //   - TranscriptSanitizer
+//   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
 //   - UsageCounterSource (refuses CapabilityDeclarer agents)
+//   - UserHookInstaller
 //
 // Their As* helpers resolve through builtinCapability, or through
 // nonDeclarerCapability for the entries marked as refusing CapabilityDeclarer

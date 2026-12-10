@@ -13,6 +13,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
@@ -86,11 +87,11 @@ func TestInitializeSession_MarksALinkedHome(t *testing.T) {
 	s := &ManualCommitStrategy{}
 
 	chdirWorktree(t, linkedDir)
-	require.NoError(t, s.InitializeSession(t.Context(), "init-linked", agent.AgentTypeClaudeCode, "", "prompt", ""))
+	require.NoError(t, s.startTurn(t.Context(), "init-linked", agent.AgentTypeClaudeCode, "", "prompt", ""))
 	assert.Equal(t, mark(t, linkedDir), mustLoad(t, s, "init-linked").WorktreeIncarnation)
 
 	chdirWorktree(t, mainDir)
-	require.NoError(t, s.InitializeSession(t.Context(), "init-main", agent.AgentTypeClaudeCode, "", "prompt", ""))
+	require.NoError(t, s.startTurn(t.Context(), "init-main", agent.AgentTypeClaudeCode, "", "prompt", ""))
 	assert.Empty(t, mustLoad(t, s, "init-main").WorktreeIncarnation, "the main worktree has no marker")
 }
 
@@ -104,7 +105,7 @@ func TestTurnStart_MarksALegacyLinkedHome(t *testing.T) {
 	require.NoError(t, s.saveSessionState(t.Context(), state))
 
 	chdirWorktree(t, linkedDir)
-	require.NoError(t, s.InitializeSession(t.Context(), "legacy-home", agent.AgentTypeClaudeCode, "", "prompt", ""))
+	require.NoError(t, s.startTurn(t.Context(), "legacy-home", agent.AgentTypeClaudeCode, "", "prompt", ""))
 	assert.Equal(t, mark(t, linkedDir), mustLoad(t, s, "legacy-home").WorktreeIncarnation)
 }
 
@@ -214,7 +215,7 @@ func TestTurnStart_RehomesInAReaddedHome(t *testing.T) {
 	require.NotEqual(t, oldBase, testutil.GetHeadHash(t, linkedDir))
 
 	chdirWorktree(t, linkedDir)
-	require.NoError(t, s.InitializeSession(t.Context(), "rehome", agent.AgentTypeClaudeCode, transcript, "prompt", ""))
+	require.NoError(t, s.startTurn(t.Context(), "rehome", agent.AgentTypeClaudeCode, transcript, "prompt", ""))
 
 	after := mustLoad(t, s, "rehome")
 	assert.Empty(t, after.FilesTouched)
@@ -339,4 +340,141 @@ func TestHomeAt_MovedHomeWhoseOldPathWasReused(t *testing.T) {
 
 	assert.Equal(t, homeMovedHere, homeAt(ctx, state, moved), "a reused old path orphaned the moved home")
 	assert.Equal(t, homeUnknown, homeAt(ctx, state, linkedDir), "the worktree at the old path has another ID")
+}
+
+// ResolveSessionHomeWorktree finds a session's home only where git lists it as
+// a worktree of this repository and its marker does not say it was replaced.
+// A path in the state file is data: one git does not list, or a relative one,
+// is not followed.
+func TestResolveSessionHomeWorktree(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	ctx := context.Background()
+	linkedHomeState(t, s, "home-linked", linkedDir)
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+
+	home, ok := ResolveSessionHomeWorktree(ctx, "home-linked")
+	require.True(t, ok)
+	assert.True(t, paths.SameDir(linkedDir, home), "home %s, want %s", home, linkedDir)
+
+	_, ok = ResolveSessionHomeWorktree(ctx, "never-seen")
+	assert.False(t, ok, "a session with no state has no home")
+
+	// An unregistered recorded path is never followed; the marker still
+	// finds the worktree that holds it.
+	unregistered := linkedHomeState(t, s, "home-unregistered", linkedDir)
+	unregistered.WorktreePath = resolvedTempDir(t)
+	saveSessionMatchState(ctx, t, s, mainDir, unregistered)
+	t.Chdir(mainDir)
+	home, ok = ResolveSessionHomeWorktree(ctx, "home-unregistered")
+	require.True(t, ok)
+	assert.True(t, paths.SameDir(linkedDir, home), "the unregistered recorded path must not be followed: home %s", home)
+
+	relative := linkedHomeState(t, s, "home-relative", linkedDir)
+	relative.WorktreePath = "linked"
+	saveSessionMatchState(ctx, t, s, mainDir, relative)
+	t.Chdir(mainDir)
+	_, ok = ResolveSessionHomeWorktree(ctx, "home-relative")
+	assert.False(t, ok, "a relative recorded path must not be followed")
+
+	readded := linkedHomeState(t, s, "home-readded", linkedDir)
+	removeSessionMatchWorktree(mainDir, linkedDir)
+	createSessionMatchWorktree(t, mainDir, linkedDir, "readded")
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	_, ok = ResolveSessionHomeWorktree(ctx, readded.SessionID)
+	assert.False(t, ok, "a worktree git added at a removed home's path is not the home")
+}
+
+// A home moved by `git worktree move` is found where it went, by its marker,
+// even when another worktree has since been added at its old path.
+func TestResolveSessionHomeWorktree_FollowsAMovedHome(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	ctx := context.Background()
+	linkedHomeState(t, s, "home-moved", linkedDir)
+	moved := moveLinked(t, mainDir, linkedDir)
+	createSessionMatchWorktree(t, mainDir, linkedDir, "reused")
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+
+	home, ok := ResolveSessionHomeWorktree(ctx, "home-moved")
+	require.True(t, ok)
+	assert.True(t, paths.SameDir(moved, home), "the worktree now at the old path is not the home: home %s", home)
+}
+
+// Looking a home up is read-only: a stale session is treated as absent and
+// its state is left for the cleanup that owns it.
+func TestResolveSessionHomeWorktree_LeavesStaleStateAlone(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	ctx := context.Background()
+	state := linkedHomeState(t, s, "home-stale", linkedDir)
+	old := time.Now().Add(-2 * session.StaleSessionThreshold)
+	state.Phase = session.PhaseEnded
+	state.EndedAt = &old
+	state.LastInteractionTime = &old
+	require.NoError(t, s.saveSessionState(ctx, state))
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+
+	_, ok := ResolveSessionHomeWorktree(ctx, "home-stale")
+	assert.False(t, ok, "a stale session has no home to follow")
+	commonDir := strings.TrimSpace(testutil.RunGit(t, mainDir, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	_, err := os.Stat(filepath.Join(commonDir, session.SessionStateDirName, "home-stale.json"))
+	assert.NoError(t, err, "the lookup deleted the stale session's state")
+}
+
+// A session with no marker (saved by a release before markers, or whose
+// marking failed) is never followed: git gives a removed worktree's path and
+// ID to the next one added there, so path and ID cannot tell the home from
+// its replacement.
+func TestResolveSessionHomeWorktree_IgnoresAnUnmarkedSession(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	ctx := context.Background()
+	state := linkedHomeState(t, s, "home-unmarked", linkedDir)
+	state.WorktreeIncarnation = ""
+	saveSessionMatchState(ctx, t, s, mainDir, state)
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+
+	_, ok := ResolveSessionHomeWorktree(ctx, "home-unmarked")
+	assert.False(t, ok, "an unmarked session was followed to its recorded path")
+
+	removeSessionMatchWorktree(mainDir, linkedDir)
+	createSessionMatchWorktree(t, mainDir, linkedDir, "readded-unmarked")
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	_, ok = ResolveSessionHomeWorktree(ctx, "home-unmarked")
+	assert.False(t, ok, "an unmarked session was followed into a worktree re-added at its path")
+}
+
+// SessionHomeAt confirms, by the marker, that a directory a hook landed in is
+// the session's home: the home itself or where `git worktree move` took it,
+// never a worktree git added at the old path, and never for a session with no
+// marker or no state.
+func TestSessionHomeAt(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	ctx := context.Background()
+	linkedHomeState(t, s, "home-confirm", linkedDir)
+	unmarked := linkedHomeState(t, s, "home-confirm-unmarked", linkedDir)
+	unmarked.WorktreeIncarnation = ""
+	saveSessionMatchState(ctx, t, s, mainDir, unmarked)
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+
+	assert.True(t, SessionHomeAt(ctx, "home-confirm", linkedDir), "the home itself")
+	assert.False(t, SessionHomeAt(ctx, "home-confirm", mainDir), "a worktree with another ID")
+	assert.False(t, SessionHomeAt(ctx, "home-confirm-unmarked", linkedDir), "a session with no marker")
+	assert.False(t, SessionHomeAt(ctx, "never-seen", linkedDir), "a session with no state")
+
+	moved := moveLinked(t, mainDir, linkedDir)
+	createSessionMatchWorktree(t, mainDir, linkedDir, "replacement")
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	assert.True(t, SessionHomeAt(ctx, "home-confirm", moved), "the home where git worktree move took it")
+	assert.False(t, SessionHomeAt(ctx, "home-confirm", linkedDir), "a worktree added at the home's old path")
 }
