@@ -375,3 +375,25 @@ func TestStoredSessionRoot_UnreadableMarkerKeepsTheHome(t *testing.T) { //nolint
 	clearStagedFilesIn(t.Context(), storedSessionRootOrNil(t.Context(), loaded), state.SessionID, linkedDir)
 	assertStoredCopyReleased(t, linkedDir, state.SessionID)
 }
+
+// A state written before WorktreeID was recorded has a linked home path and
+// no ID, and nothing in it tells that home from a worktree git re-added at
+// its path. Its home is not confirmed, so its stored copy is read from and
+// written to the current worktree, never the recorded one.
+func TestStoredSessionRoot_StateWithoutWorktreeIDUsesTheCurrentWorktree(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	sessionID := "state-without-worktree-id"
+	saveSessionMatchState(t.Context(), t, s, mainDir, &SessionState{SessionID: sessionID, WorktreePath: linkedDir})
+	state := mustLoad(t, s, sessionID)
+	state.WorktreeID = ""
+	require.NoError(t, s.saveSessionState(t.Context(), state))
+	writeStoredCopy(t, linkedDir, sessionID, "linked-worktree")
+	writeStoredCopy(t, mainDir, sessionID, "main-worktree")
+
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	loaded := mustLoad(t, s, sessionID)
+	require.Empty(t, loaded.WorktreeID)
+	assertStoredCopyIn(t, loaded, "main-worktree", mainDir)
+}
