@@ -1487,8 +1487,9 @@ func (s *StateStore) Load(ctx context.Context, sessionID string) (*State, error)
 	return s.load(ctx, sessionID, true)
 }
 
-// LoadReadOnly is Load for a store this process does not own (another
-// repository's): a stale record is returned as-is, never deleted.
+// LoadReadOnly is Load for a caller that must not change what it reads: a
+// store this process does not own (another repository's), or a passive
+// lookup. A stale record is returned as-is, with IsStale true, never deleted.
 func (s *StateStore) LoadReadOnly(ctx context.Context, sessionID string) (*State, error) {
 	return s.load(ctx, sessionID, false)
 }

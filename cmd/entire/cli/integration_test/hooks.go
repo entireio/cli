@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -671,7 +672,9 @@ func (env *TestEnv) SimulateSessionStartWithOutput(sessionID string) HookOutput 
 func (env *TestEnv) GetSessionState(sessionID string) (*strategy.SessionState, error) {
 	env.T.Helper()
 
-	stateFile := filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".json")
+	// The common dir, not RepoDir/.git: in a linked worktree .git is a file.
+	commonDir := strings.TrimSpace(testutil.RunGit(env.T, env.RepoDir, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	stateFile := filepath.Join(commonDir, "entire-sessions", sessionID+".json")
 
 	data, err := os.ReadFile(stateFile)
 	if os.IsNotExist(err) {

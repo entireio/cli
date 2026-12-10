@@ -285,6 +285,20 @@ they rely on turn start having followed or re-homed first. A sibling
 worktree's hook that runs between a move and the moved home's next hook
 still reads the stored transcript copy from the hook's own worktree.
 
+**A hook from a bare repository runs from the session's home.** Agents run
+hooks in the session's current directory, so an agent that cds to a bare-clone
+root (or into `.bare`) fires hooks where git has no work tree. Before the
+`.entire` check, such a hook reads the session ID from its payload, finds the
+session's home among the worktrees `git worktree list` reports, and moves the
+process there (`followSessionHome`); from then on it is a hook fired at home.
+The home must be confirmed: for a session with a marker, the worktree holding
+it (found even after `git worktree move`, never one added at the old path);
+for one without, its recorded path and worktree ID. The lookup is read-only. A
+session with no state, a stale one, or one whose home can't be confirmed
+records nothing from there. Each agent with user-level hooks reads its own
+payload's session (`UserHookInstaller.HookSessionID`); other agents' hooks
+live in a worktree's project config, so they do not fire from a bare root.
+
 **Only the final trailer block links a saved commit** (`LinkedCheckpoints` in
 post-commit, attach and `explain --generate`). The message's last paragraph,
 after trailing blank and comment lines, links the commit when git's trailer
