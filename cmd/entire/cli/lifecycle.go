@@ -1773,6 +1773,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 		return nil
 	}
 
+	endSubagentSessionTurn(ctx, ag, event)
 	completeLiveTaskRecords(ctx, ag, event.SessionID, event.SessionRef)
 	pruneRemovedWorktreesAtEnd(ctx, event.SessionID)
 
@@ -1782,6 +1783,30 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	}
 
 	return nil
+}
+
+// endSubagentSessionTurn ends a subagent session's still-active turn before
+// the session itself ends. A Droid Worker running in the background fires
+// SessionEnd without a Stop, and only its turn end records its work on the
+// parent's task and finalizes its turn's checkpoints.
+func endSubagentSessionTurn(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if event.SessionRef == "" {
+		return
+	}
+	if _, isSubagent := resolveSubagentSessionLink(ctx, ag, event.SessionRef); !isSubagent {
+		return
+	}
+	state, err := strategy.LoadSessionState(ctx, event.SessionID)
+	if err != nil || state == nil || !state.Phase.IsActive() {
+		return
+	}
+	turnEnd := *event
+	turnEnd.Type = agent.TurnEnd
+	if err := handleLifecycleTurnEnd(ctx, ag, &turnEnd); err != nil {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "failed to end subagent session turn",
+			slog.String("session_id", event.SessionID),
+			slog.String("error", err.Error()))
+	}
 }
 
 // pruneRemovedWorktreesAtEnd drops the ending session's records of worktrees
