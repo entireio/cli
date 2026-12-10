@@ -446,9 +446,15 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 	return nil
 }
 
-// checkSessionIntentScope refuses --global outside its one use, before any
-// flag has changed anything.
+// checkSessionIntentScope refuses --global outside its one use, and
+// --session-intent with both --local and --project, before any flag has
+// changed anything.
 func checkSessionIntentScope(cmd *cobra.Command, opts EnableOptions, global bool) error {
+	if hasSessionIntentFlag(cmd) {
+		if err := validateSetupFlags(opts.UseLocalSettings, opts.UseProjectSettings); err != nil {
+			return err
+		}
+	}
 	if !global {
 		return nil
 	}
@@ -1000,6 +1006,14 @@ func newSetupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "configure",
 		Short: "Update Entire settings in the current repository",
+		// A stray argument usually means a boolean value written after a
+		// space, as in "--session-intent false", which sets the flag to true.
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf("unexpected argument %q; give a flag's value with =, as in --session-intent=false", args[0])
+			}
+			return nil
+		},
 		Long: `Update non-agent Entire settings in the current repository.
 
 Manages telemetry, git-hook installation mode, strategy options, summary

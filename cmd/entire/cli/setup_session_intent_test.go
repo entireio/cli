@@ -432,6 +432,32 @@ func TestConfigureCmd_LocalOptInSurvivesOtherUpdates(t *testing.T) {
 	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
 }
 
+// "--session-intent false" sets the flag to true and leaves "false" as an
+// argument. Configure refuses the argument rather than turning intent on.
+func TestConfigureCmd_SessionIntentRefusesSeparatedValue(t *testing.T) {
+	sessionIntentUserRepo(t)
+	runConfigure(t, "--global", "--session-intent=false")
+
+	_, err := runConfigureErr(t, "--global", "--session-intent", "false")
+
+	require.ErrorContains(t, err, "--session-intent=false")
+	assert.Equal(t, true, userPreferences(t)["disable_session_intent"], "global opt-out changed")
+	assert.False(t, settings.IsSessionIntentEnabled(context.Background()))
+}
+
+// --local and --project name different files; configure refuses the pair
+// before writing either.
+func TestConfigureCmd_SessionIntentRefusesLocalAndProject(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	_, err := runConfigureErr(t, "--local", "--project", "--session-intent=false")
+
+	require.Error(t, err)
+	assert.Empty(t, rawDisable(t, settings.LoadLocalRaw), "local file written")
+	assert.Empty(t, rawDisable(t, settings.LoadProjectRaw), "project file written")
+}
+
 // The settings decoder reads the key in any case, so turning intent on in a
 // file removes every spelling of it.
 func TestConfigureCmd_SessionIntentOnRemovesCaseVariant(t *testing.T) {
