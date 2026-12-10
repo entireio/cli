@@ -466,7 +466,7 @@ func pickRepos(ctx context.Context, w io.Writer, repos []coreapi.AvailableMirror
 	for i, m := range repos {
 		key := m.Owner + "/" + m.Repo
 		repoByKey[key] = m
-		options[i] = huh.NewOption("/"+mirrorCloneForge+"/"+key, key)
+		options[i] = huh.NewOption(qualifyRepoRef(mirrorCloneForge, key), key)
 	}
 
 	var selected []string

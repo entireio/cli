@@ -1067,7 +1067,7 @@ func TestRepoDelete_GitSuffixResolvesToTheSuffixFreeRepo(t *testing.T) {
 
 	require.Equal(t, victimName, askedName, "the suffix must be dropped before the server is asked")
 	require.Equal(t, victimID, deletedID, "the ULID deleted must be the suffix-free repo's")
-	require.Contains(t, stdout, victimPath, "the confirmation names what the server resolved")
+	require.Contains(t, stdout, strings.TrimPrefix(victimPath, "/"), "the confirmation names what the server resolved")
 	require.NotContains(t, stdout, victimID, "the path names the repo; its ULID stays internal")
 	require.NotContains(t, stdout, strangerID)
 }
@@ -1087,7 +1087,7 @@ func TestRepoList_NoProjectListsEverything(t *testing.T) {
 	require.NoError(t, err)
 	rec := <-recCh
 	require.Equal(t, "all", rec.query.Get("scope"))
-	require.Contains(t, stdout, "/gh/acme/web")
+	require.Contains(t, stdout, "gh/acme/web")
 	require.NotContains(t, stdout, "acme/marketing", "a candidate is not a repository yet")
 	require.NotContains(t, stdout, "ACCESS")
 }
@@ -1107,8 +1107,8 @@ func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
 	serveRepoList(t, entries(), clusters, false)
 	stdout, _, err := execRepoListRaw(t)
 	require.NoError(t, err)
-	require.Contains(t, stdout, "/et/acme/web")
-	require.Regexp(t, `(?m)^/et/acme/pending +- +Public +-$`, stdout)
+	require.Contains(t, stdout, "et/acme/web")
+	require.Regexp(t, `(?m)^et/acme/pending +- +Public +-$`, stdout)
 
 	serveRepoList(t, entries(), clusters, false)
 	stdout, _, err = execRepoListRaw(t, "--json")
@@ -1116,12 +1116,12 @@ func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
 	var rows []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
 	require.Len(t, rows, 2)
-	require.Contains(t, []any{rows[0]["repo"], rows[1]["repo"]}, "/et/acme/pending")
+	require.Contains(t, []any{rows[0]["repo"], rows[1]["repo"]}, "et/acme/pending")
 
 	serveRepoList(t, entries(), clusters, false)
 	stdout, _, err = execRepoListRaw(t, "--page-size", "10")
 	require.NoError(t, err)
-	require.Contains(t, stdout, "/et/acme/pending", "page mode keeps it too")
+	require.Contains(t, stdout, "et/acme/pending", "page mode keeps it too")
 
 	serveRepoList(t, entries(), clusters, false)
 	stdout, _ = runMirrorList(t)
@@ -1140,12 +1140,12 @@ func TestRepoList_NoProjectPageKeepsServerOrder(t *testing.T) {
 	serveRepoList(t, entries(), clusters, false)
 	stdout, _, err := execRepoListRaw(t, "--page-size", "10")
 	require.NoError(t, err)
-	require.Less(t, strings.Index(stdout, "/gh/zeta/web"), strings.Index(stdout, "/gh/alpha/web"))
+	require.Less(t, strings.Index(stdout, "gh/zeta/web"), strings.Index(stdout, "gh/alpha/web"))
 
 	serveRepoList(t, entries(), clusters, false)
 	stdout, _, err = execRepoListRaw(t)
 	require.NoError(t, err)
-	require.Less(t, strings.Index(stdout, "/gh/alpha/web"), strings.Index(stdout, "/gh/zeta/web"))
+	require.Less(t, strings.Index(stdout, "gh/alpha/web"), strings.Index(stdout, "gh/zeta/web"))
 }
 
 // A page that holds only onboarding candidates is not the end of the list:

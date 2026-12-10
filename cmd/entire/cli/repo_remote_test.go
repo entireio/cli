@@ -709,7 +709,7 @@ func TestResolveRemoteMirrorURL_DetachedAddress(t *testing.T) {
 		var detached *detachedAddressError
 		require.ErrorAs(t, err, &detached)
 		require.False(t, detached.otherCore)
-		require.Equal(t, "/et/acme/repo", detached.nativeRef)
+		require.Equal(t, "et/acme/repo", detached.nativeRef)
 	})
 	t.Run("core fronting --cluster", func(t *testing.T) {
 		stubCoreClients(t, nil, detachedCore(t))
@@ -801,6 +801,6 @@ func TestRepoRemoteAdd_DetachedAddressLeavesTheRemote(t *testing.T) {
 	cmd.SetArgs([]string{"origin", "--override"})
 	err = cmd.Execute()
 
-	require.EqualError(t, err, "gh/owner/repo was detached: it is now et/acme/repo, an Entire repo that no longer mirrors GitHub.\nTo point origin at it:\n  entire repo remote add origin /et/acme/repo --override")
+	require.EqualError(t, err, "gh/owner/repo was detached: it is now et/acme/repo, an Entire repo that no longer mirrors GitHub.\nTo point origin at it:\n  entire repo remote add origin et/acme/repo --override")
 	require.Equal(t, oldURL, remoteURL(t, dir, "origin"))
 }

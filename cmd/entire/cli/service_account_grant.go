@@ -26,7 +26,7 @@ type saTarget struct {
 
 // addSATargetFlags wires --repo and --project.
 func addSATargetFlags(cmd *cobra.Command, repo, project *string) {
-	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its /et/<project>/<repo> path or entire.com URL")
+	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its et/<project>/<repo> path or entire.com URL")
 	cmd.Flags().StringVar(project, "project", "", "The service account's own project: et/<name> or gh/<owner>")
 	cmd.MarkFlagsOneRequired("repo", "project")
 	cmd.MarkFlagsMutuallyExclusive("repo", "project")
@@ -61,7 +61,7 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		r, err = resolveRepoInProject(ctx, c, repo, sa.ProjectID)
 		// The generic miss says "or pass a ULID", which is what they did.
 		if looksLikeULID(repo) && errors.Is(err, errNamedRefNotFound) {
-			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its /%s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
+			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
 		}
 	}
 	if err != nil {

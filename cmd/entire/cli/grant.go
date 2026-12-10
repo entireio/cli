@@ -1111,7 +1111,7 @@ func grantProject(ctx context.Context, c *coreapi.Client, id, role string, body 
 var repoGrantTarget = grantTarget[coreapi.RepoGrant]{
 	noun:          cmdRepo,
 	refUsage:      "its /" + nativeCloneForge + "/<project>/<repo> path or entire.com URL",
-	exampleRef:    "/" + nativeCloneForge + "/acme/web",
+	exampleRef:    nativeCloneForge + "/acme/web",
 	roles:         accessRoles,
 	leastRole:     leastAccessRole,
 	outsider:      "neither a member of the owning org nor granted on the repo or its project",

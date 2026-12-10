@@ -290,7 +290,7 @@ func repoViewRef(r *coreapi.Repo) string {
 func reportRepoCreation(cmd *cobra.Command, result *coreapi.Repo, ref string, noWait bool, waitErr error) error {
 	// Quoted: the ref is server-derived and goes into commands the user pastes
 	// into a shell.
-	viewRef := cmp.Or(ref, repoViewRef(result))
+	viewRef := cmp.Or(ref, trimRefPrefix(repoViewRef(result)))
 	if viewRef != "" {
 		viewRef = shellArg(viewRef)
 	}

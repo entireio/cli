@@ -271,12 +271,12 @@ func repoCreateRef(r *coreapi.Repo, projectName string) string {
 		return ref
 	}
 	if path := repoViewRef(r); strings.HasPrefix(path, "/"+nativeCloneForge+"/") {
-		return path
+		return trimRefPrefix(path)
 	}
 	if projectName == "" || r.Name == "" {
 		return ""
 	}
-	return "/" + nativeCloneForge + "/" + projectName + "/" + r.Name
+	return nativeRepoPath(projectName + "/" + r.Name)
 }
 
 // printRepoCreateNextSteps prints the commands that put a new repo to use:

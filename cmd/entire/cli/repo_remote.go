@@ -359,7 +359,7 @@ func resolveRemoteRepoRef(ctx context.Context, dir, remote, arg string) (mirrorR
 			tried = append(tried, name+" (not an Entire or GitHub repo)")
 		}
 	}
-	return mirrorRepoRef{}, fmt.Errorf("cannot tell which repo to act on from the git remotes (tried %s); pass a repository reference explicitly (for example, /gh/owner/repo or /et/project/repo)", strings.Join(tried, ", "))
+	return mirrorRepoRef{}, fmt.Errorf("cannot tell which repo to act on from the git remotes (tried %s); pass a repository reference explicitly (for example, gh/owner/repo or et/project/repo)", strings.Join(tried, ", "))
 }
 
 // occupiedRemoteError is the refusal `remote add` gives for a name that is
@@ -668,7 +668,7 @@ func newRepoRemoteAddCmd() *cobra.Command {
 			"changed.\n\n" + mirrorRepoRefHelp,
 		Example: "  entire repo remote add entire\n" +
 			"  entire repo remote add entire --cluster aws-us-east-2.entire.io\n" +
-			"  entire repo remote add entire /gh/octocat/hello-world\n" +
+			"  entire repo remote add entire gh/octocat/hello-world\n" +
 			"  entire repo remote add origin --override",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {

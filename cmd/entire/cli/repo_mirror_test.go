@@ -329,19 +329,19 @@ func TestMirrorVerbs_AcceptEntireComURLs(t *testing.T) {
 			name:       "detach",
 			path:       []string{"detach", "/gh/o/r", "--into", "/et/proj/repo"},
 			url:        []string{"detach", "https://entire.com/gh/o/r", "--into", "https://entire.com/et/proj/repo"},
-			wantSubstr: "refusing to detach /gh/o/r without confirmation",
+			wantSubstr: "refusing to detach gh/o/r without confirmation",
 		},
 		{
 			name:       "detach url repo only",
 			path:       []string{"detach", "/gh/o/r", "--into", "/et/proj/repo"},
 			url:        []string{"detach", "https://entire.com/gh/o/r", "--into", "/et/proj/repo"},
-			wantSubstr: "refusing to detach /gh/o/r without confirmation",
+			wantSubstr: "refusing to detach gh/o/r without confirmation",
 		},
 		{
 			name:       "detach url into only",
 			path:       []string{"detach", "/gh/o/r", "--into", "/et/proj/repo"},
 			url:        []string{"detach", "/gh/o/r", "--into", "entire.com/et/proj/repo"},
-			wantSubstr: "refusing to detach /gh/o/r without confirmation",
+			wantSubstr: "refusing to detach gh/o/r without confirmation",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -814,7 +814,7 @@ func TestRepoMirrorList_Merged(t *testing.T) {
 		require.Contains(t, stdout, "alice/dotfiles")
 		require.Contains(t, stdout, "owner-only")
 		// The NAME cell is the handle into the detail view.
-		require.Contains(t, stderr, "entire repo view /gh/<owner>/<repo>")
+		require.Contains(t, stderr, "entire repo view gh/<owner>/<repo>")
 	})
 
 	t.Run("a multi-cluster repo lists once, clusters joined in one cell", func(t *testing.T) {
@@ -1269,7 +1269,7 @@ func TestRepoMirrorList_FilterSort(t *testing.T) {
 	t.Run("--name applies to --json and keeps [] not null", func(t *testing.T) {
 		serveRepoList(t, repos(), clusters, false)
 		stdout, _ := runMirrorList(t, "--name", "cli", "--json")
-		require.Contains(t, stdout, `"repo": "/gh/acme/cli"`, "--json carries the same ref the verbs accept")
+		require.Contains(t, stdout, `"repo": "gh/acme/cli"`, "--json carries the same ref the verbs accept")
 		require.NotContains(t, stdout, `"repo": "acme/web"`)
 
 		serveRepoList(t, repos(), clusters, false)
@@ -1608,7 +1608,7 @@ func TestRepoView_Routing(t *testing.T) {
 		require.NoError(t, err)
 		var row repoDirRow
 		require.NoError(t, json.Unmarshal([]byte(out), &row))
-		require.Equal(t, repoDirRow{Repo: "/gh/entirehq/entiredb", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
+		require.Equal(t, repoDirRow{Repo: "gh/entirehq/entiredb", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
 			{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Jurisdiction: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/entirehq/entiredb"},
 		}}, row)
 	})
@@ -1715,7 +1715,7 @@ func TestRepoView_NativeCloneURL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, clusterHost, gotHost, "must resolve on the clone URL's cluster")
 	requireOrder(t, out,
-		"Name:", "/et/acme/web",
+		"Name:", "et/acme/web",
 		"Visibility:", "Private",
 		"CLUSTER", "ROLE", "CLONE URL", "STATUS",
 		clusterHost, "primary", "entire://"+clusterHost+"/et/acme/web", "ready",
@@ -1910,11 +1910,11 @@ func TestBuildRepoDir(t *testing.T) {
 			candidateEntry("alice/x", "private", coreapi.RepoCandidateAccessRead, false),
 		}, hosts, mirrorCloneForge)
 		require.Equal(t, []repoDirRow{
-			{Repo: "/gh/acme/web", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
+			{Repo: "gh/acme/web", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
-			{Repo: "/gh/acme/mkt", Private: visibilityOf("public"), Status: "available", Access: "admin", candidate: true},
-			{Repo: "/gh/alice/x", Private: visibilityOf("private"), Status: "owner-only", Access: "read", candidate: true},
+			{Repo: "gh/acme/mkt", Private: visibilityOf("public"), Status: "available", Access: "admin", candidate: true},
+			{Repo: "gh/alice/x", Private: visibilityOf("private"), Status: "owner-only", Access: "read", candidate: true},
 		}, rows)
 	})
 
@@ -1964,7 +1964,7 @@ func TestBuildRepoDir(t *testing.T) {
 			onboardedEntry("acme/web", "public", "us"),
 		}, hosts, mirrorCloneForge)
 		require.Equal(t, []repoDirRow{
-			{Repo: "/gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
+			{Repo: "gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
 		}, rows, "only the mirror row survives; the native repo is dropped")
@@ -1979,7 +1979,7 @@ func TestBuildRepoDir(t *testing.T) {
 			}},
 		}, hosts, mirrorCloneForge)
 		require.Equal(t, []repoDirRow{
-			{Repo: "/gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
+			{Repo: "gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
 		}, rows)
@@ -2312,7 +2312,7 @@ func TestRepoMirrorList_PageMode(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
 		require.Len(t, envelope.Items, 1, "the client-side --status filter applies to the fetched page")
-		require.Equal(t, "/gh/acme/marketing", envelope.Items[0].Repo)
+		require.Equal(t, "gh/acme/marketing", envelope.Items[0].Repo)
 		require.Equal(t, "p2", envelope.NextPageToken, "the cursor survives local filtering")
 	})
 
@@ -2591,8 +2591,8 @@ func TestRepoView_NamesARepoOneWay(t *testing.T) {
 	t.Run("a bare pair is refused and offered both forges", func(t *testing.T) {
 		err := run("octocat/hello-world")
 		require.ErrorContains(t, err, "must name its forge")
-		require.ErrorContains(t, err, "/gh/octocat/hello-world")
-		require.ErrorContains(t, err, "/et/octocat/hello-world")
+		require.ErrorContains(t, err, "gh/octocat/hello-world")
+		require.ErrorContains(t, err, "et/octocat/hello-world")
 		require.Empty(t, filters, "it must not reach the control plane")
 	})
 
@@ -2617,4 +2617,33 @@ func regionSlugs(regions []regionChoice) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// Repos print without a leading slash, as projects and service accounts do,
+// and what prints is a reference every command takes back.
+func TestRepoRefsPrintWithoutLeadingSlash(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "gh/acme/web", qualifyRepoRef(mirrorCloneForge, "acme/web"))
+	assert.Equal(t, "et/acme/web", nativeRepoPath("acme/web"))
+	assert.Equal(t, "et/acme/web", nativeRepoPath("/acme/web/"))
+	assert.Equal(t, "gh/acme/web", mirrorRepoRef{forge: mirrorCloneForge, owner: "acme", repo: "web"}.qualified())
+	for _, printed := range []string{"gh/acme/web", "et/acme/web"} {
+		ref, err := parseMirrorRepoRef(printed)
+		require.NoError(t, err, printed)
+		assert.Equal(t, printed, ref.qualified(), "a printed ref parses back to itself")
+	}
+}
+
+// --name matches the NAME column, which no longer has a leading slash; a
+// filter typed in the older /gh/... form still matches.
+//
+// Not parallel: serveRepoList swaps the package-level core client.
+func TestRepoMirrorList_NameFilterTakesEitherForm(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	for _, name := range []string{"gh/acme", "/gh/acme"} {
+		serveRepoList(t, []coreapi.RepoIndexEntry{onboardedEntry("acme/web", "private", "us"), onboardedEntry("other/web", "private", "us")}, clusters, false)
+		stdout, _ := runMirrorList(t, "--name", name)
+		assert.Contains(t, stdout, "gh/acme/web", name)
+		assert.NotContains(t, stdout, "other/web", name)
+	}
 }

@@ -484,7 +484,7 @@ func sortRepoDir(rows []repoDirRow, spec string) error {
 // accepts. A value copied from the NAME column, or read out of --json, is then
 // a reference rather than something to prepend a forge to by hand.
 func qualifyRepoRef(forge, ownerRepo string) string {
-	return "/" + forge + "/" + ownerRepo
+	return forge + "/" + ownerRepo
 }
 
 // forgeOfEntry reads which forge backs a directory entry. `provider` is the
@@ -691,7 +691,7 @@ func newRepoMirrorAddCmd() *cobra.Command {
 			"When --cluster is omitted, an interactive terminal offers the " +
 			"available clusters as a multi-select; non-interactive runs default to " +
 			defaultClusterHost + ".\n\n" +
-			"With an /et/ ref, places replicas of an Entire-native repo and waits " +
+			"With an et/ ref, places replicas of an Entire-native repo and waits " +
 			"for each to be seeded. A native mirror goes in a region other than the " +
 			"repo's own, so only those clusters are offered and --cluster has no " +
 			"default there: non-interactive runs must name one.\n\n" +
@@ -701,10 +701,10 @@ func newRepoMirrorAddCmd() *cobra.Command {
 			"is reported as still syncing, not as a failure: the clone carries on " +
 			"in the background, and `entire repo view <repo>` shows when it lands.\n\n" + mirrorRepoRefHelp,
 		Example: "  entire repo mirror add\n" +
-			"  entire repo mirror add /gh/octocat/hello-world\n" +
-			"  entire repo mirror add /gh/octocat/hello-world --cluster aws-us-east-2.entire.io\n" +
-			"  entire repo mirror add /gh/octocat/hello-world --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io\n" +
-			"  entire repo mirror add /et/acme/web --cluster aws-eu-central-1.entire.io",
+			"  entire repo mirror add gh/octocat/hello-world\n" +
+			"  entire repo mirror add gh/octocat/hello-world --cluster aws-us-east-2.entire.io\n" +
+			"  entire repo mirror add gh/octocat/hello-world --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io\n" +
+			"  entire repo mirror add et/acme/web --cluster aws-eu-central-1.entire.io",
 		Args: cobra.MaximumNArgs(1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			// Preserve zero as an unbounded wait for existing callers.
@@ -717,7 +717,7 @@ func newRepoMirrorAddCmd() *cobra.Command {
 			if len(args) == 0 {
 				if cmd.Flags().Changed("cluster") {
 					cmd.SilenceUsage = true
-					return errors.New("--cluster requires <repo>; for example: entire repo mirror add /gh/owner/repo --cluster aws-us-east-2.entire.io")
+					return errors.New("--cluster requires <repo>; for example: entire repo mirror add gh/owner/repo --cluster aws-us-east-2.entire.io")
 				}
 				return runMirrorAddWizard(cmd, opts)
 			}
@@ -949,7 +949,9 @@ func applyRepoDirLocal(f repoDirLocalFilters, rows []repoDirRow) ([]repoDirRow, 
 	if f.availableOnly {
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return !r.candidate })
 	}
-	rows = filterByName(rows, func(r repoDirRow) string { return r.Repo }, f.name)
+	// NAME prints without a leading slash; a --name copied in the older
+	// /gh/... form still matches.
+	rows = filterByName(rows, func(r repoDirRow) string { return r.Repo }, trimRefPrefix(f.name))
 	if f.owner != "" {
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool {
 			return !strings.EqualFold(mirrorRefOwner(r.Repo), f.owner)
@@ -1133,10 +1135,10 @@ func runRepoMirrorList(cmd *cobra.Command, o repoMirrorListOpts) error {
 	// The hint names the shape of the refs in the table it follows, so copying
 	// a NAME cell into it actually works. Under --forge all both shapes are
 	// present, so it names the column instead of picking one.
-	detailRef := "/" + o.forge + "/<owner>/<repo>"
+	detailRef := o.forge + "/<owner>/<repo>"
 	switch o.forge {
 	case nativeCloneForge:
-		detailRef = "/" + nativeCloneForge + "/<project>/<repo>"
+		detailRef = nativeCloneForge + "/<project>/<repo>"
 	case forgeFilterAll:
 		detailRef = "<name from the NAME column>"
 	}
@@ -1288,7 +1290,7 @@ func newRepoMirrorListCmd() *cobra.Command {
 			"(one row per repo, with the clusters it is mirrored on and the clone " +
 			"status) and GitHub repos you could onboard (access, availability). " +
 			"Sparse cells show '-'. Per-cluster detail and clone URLs: " +
-			"`entire repo view /gh/<owner>/<repo>`.\n\n" +
+			"`entire repo view gh/<owner>/<repo>`.\n\n" +
 			"GitHub is the default view. Pass --forge " + nativeCloneForge + " for " +
 			"Entire-native repos and where each is placed, or --forge " + forgeFilterAll +
 			" for both in one table; the NAME column always prints the " +
@@ -1336,7 +1338,7 @@ func newRepoMirrorListCmd() *cobra.Command {
 	// server-side implementation must leave the group.
 	cmd.Flags().StringVar(&cluster, "cluster", "", "Keep only repos mirrored on this cluster, by public host as `entire cluster list` prints it (drops onboardable candidates)")
 	cmd.Flags().StringVar(&owner, "owner", "", "Filter by upstream owner login")
-	cmd.Flags().StringVar(&name, "name", "", "Filter by substring of the NAME column, e.g. acme/web or /gh/acme (case-insensitive)")
+	cmd.Flags().StringVar(&name, "name", "", "Filter by substring of the NAME column, e.g. acme/web or gh/acme (case-insensitive)")
 	cmd.Flags().StringVar(&status, "status", "", "Filter by exact STATUS (mirrors: ready/processing/failed/suspended, matching any of a repo's placements; candidates: available/owner-only)")
 	cmd.Flags().StringVar(&access, "access", "", "Filter by exact ACCESS (candidates only: read/write/admin)")
 	cmd.Flags().BoolVar(&private, "private", false, "Filter by visibility: --private for private only, --private=false for public only (omit for all)")
@@ -1639,7 +1641,7 @@ func parseEntireCloneURL(raw string) (clusterHost string, ref mirrorRepoRef, err
 // accepted — the parser reports what was wrong inside the URL and this says
 // what the verb takes.
 func badRepoRefErr(err error) error {
-	return fmt.Errorf("%w; pass /%s/<project>/<repo>, /%s/<owner>/<repo>, or a clone URL (entire://<cluster>/<forge>/<a>/<b>)",
+	return fmt.Errorf("%w; pass %s/<project>/<repo>, %s/<owner>/<repo>, or a clone URL (entire://<cluster>/<forge>/<a>/<b>)",
 		err, nativeCloneForge, mirrorCloneForge)
 }
 
@@ -1658,12 +1660,12 @@ func newRepoMirrorRemoveCmd() *cobra.Command {
 			"There is no default: which clusters a repo is on is a property of the " +
 			"repo, so guessing one would delete a copy you never named. " +
 			"Non-interactive runs must name them.\n\n" +
-			"An /et/ repo's own primary cluster is listed but never removable: " +
+			"An et/ repo's own primary cluster is listed but never removable: " +
 			"dropping that is `entire repo delete`. Native teardown is " +
 			"asynchronous, so the command waits for each placement to disappear.\n\n" + mirrorRepoRefHelp,
-		Example: "  entire repo mirror remove /gh/octocat/hello-world\n" +
-			"  entire repo mirror remove /gh/octocat/hello-world --cluster aws-eu-central-1.entire.io\n" +
-			"  entire repo mirror remove /et/acme/web --cluster aws-eu-central-1.entire.io,aws-ap-south-1.entire.io",
+		Example: "  entire repo mirror remove gh/octocat/hello-world\n" +
+			"  entire repo mirror remove gh/octocat/hello-world --cluster aws-eu-central-1.entire.io\n" +
+			"  entire repo mirror remove et/acme/web --cluster aws-eu-central-1.entire.io,aws-ap-south-1.entire.io",
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			// Zero is an unbounded wait, matching `add`.
