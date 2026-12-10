@@ -58,10 +58,16 @@ func TestTokenLedger_EveryCallCountedOnce(t *testing.T) {
 		stored := storedTokensBySession(t, s.Dir)
 		checked := 0
 		for _, state := range sessionStates(t, s.Dir) {
-			ledger := state.TokenLedger
-			if !ledger.IsActive() {
+			if !state.TokenLedger.IsActive() {
 				continue
 			}
+			// Copilot can append its last call's usage after the session's
+			// final hook returns. Take the session's next reading (a resume's
+			// turn start) so that call counts as pending, not missing.
+			if !strategy.ObserveTokenLedger(ctx, state) {
+				t.Fatalf("%s: the next reading dropped the ledger", state.SessionID)
+			}
+			ledger := state.TokenLedger
 			checked++
 			// Child sessions (Droid Workers, OpenCode children) are credited
 			// beside the ledger and stored with it.
