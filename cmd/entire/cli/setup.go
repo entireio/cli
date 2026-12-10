@@ -1040,17 +1040,9 @@ Examples:
 			// Checked first, so an invalid value is refused before any other
 			// flag has changed anything, and saved last, so a failed step
 			// cannot leave manual on a backend it does not support.
-			var pushPolicy settings.CheckpointPushPolicy
-			if cmd.Flags().Changed(flagCheckpointPushPolicy) {
-				var backend string
-				if hasCheckpointBackendFlag(cmd) {
-					backend = opts.CheckpointBackend
-				}
-				policy, err := checkCheckpointPushPolicy(ctx, checkpointPushPolicy, backend)
-				if err != nil {
-					return err
-				}
-				pushPolicy = policy
+			pushPolicy, err := checkPushPolicyFlag(cmd, checkpointPushPolicy, opts)
+			if err != nil {
+				return err
 			}
 			if err := updateConfigureFileSettings(ctx, cmd, values, opts); err != nil {
 				return err
@@ -3732,6 +3724,19 @@ func removeAllShadowBranches(ctx context.Context) (deleted int, refused, bare []
 	}
 	deletedBranches, failed := strategy.DeleteLegacyShadowBranches(ctx, strict)
 	return len(deletedBranches), failed, bare, nil
+}
+
+// checkPushPolicyFlag checks configure's --checkpoint-push-policy against this
+// run's --checkpoint-backend. It returns "" when the flag was not given.
+func checkPushPolicyFlag(cmd *cobra.Command, value string, opts EnableOptions) (settings.CheckpointPushPolicy, error) {
+	if !cmd.Flags().Changed(flagCheckpointPushPolicy) {
+		return "", nil
+	}
+	var backend string
+	if hasCheckpointBackendFlag(cmd) {
+		backend = opts.CheckpointBackend
+	}
+	return checkCheckpointPushPolicy(cmd.Context(), value, backend)
 }
 
 // checkCheckpointPushPolicy parses a --checkpoint-push-policy value. backend
