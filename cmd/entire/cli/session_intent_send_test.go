@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -29,4 +31,28 @@ func TestTrimSessionIntent(t *testing.T) {
 			require.True(t, strings.HasPrefix(tc.in, got))
 		})
 	}
+}
+
+// A deadline or cancellation while resolving origin is retried on the next
+// turn, not treated as an origin Entire can never post for.
+func TestOpenSessionIntentRepoClient_CanceledIsNotNoRepo(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := openSessionIntentRepoClient(ctx, false)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, errSessionIntentNoRepo)
+}
+
+// A git command that cannot answer (here: not a repository) is not a missing
+// origin, so it does not hold the intent back.
+func TestOpenSessionIntentRepoClient_GitFailureIsNotNoRepo(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+	t.Chdir(dir)
+
+	_, _, err := openSessionIntentRepoClient(t.Context(), false)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errSessionIntentNoRepo)
 }
