@@ -260,7 +260,7 @@ func applyRepoVisibility(ctx context.Context, c *coreapi.Client, created *coreap
 	return nil
 }
 
-// repoCreateRef is the /et/<project>/<repo> ref the output names the new repo
+// repoCreateRef is the et/<project>/<repo> ref the output names the new repo
 // by. The server's own spellings win: its full name, else its /et/ path (see
 // repoViewRef) — which is how a project given as a ULID still gets named,
 // with no extra lookup. Otherwise it is composed from the project name the

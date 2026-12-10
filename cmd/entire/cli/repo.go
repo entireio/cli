@@ -49,7 +49,7 @@ func newRepoCmd() *cobra.Command {
 // repoColumns is the human table for `repo list`, headed the way `repo mirror
 // list` heads the same facts so the two directories read alike.
 //
-// NAME is the /et/<project>/<repo> path, NOT the bare name: a name is unique
+// NAME is the et/<project>/<repo> reference, NOT the bare name: a name is unique
 // only inside its project, so the old column printed a string no verb accepts
 // on its own — and `repo view` now takes the path and nothing else, which left
 // the table with no cell a reader could act on. The ULID and project columns
@@ -96,8 +96,8 @@ func repoListTable(st statusStyles, project *resolvedRef, showObjectFormat bool)
 
 // repoRow renders one row against the project the listing was scoped to. The
 // repo records carry only the project's ULID, so the path comes from
-// resolving the caller's ref once: /et/<project>/<repo> for an Entire project,
-// /gh/<owner>/<repo> (the record's fullName) for a GitHub owner's.
+// resolving the caller's ref once: et/<project>/<repo> for an Entire project,
+// gh/<owner>/<repo> (the record's fullName) for a GitHub owner's.
 func repoRow(project resolvedRef, r coreapi.Repo) []string {
 	name := r.Name
 	switch fullName := r.FullName.Or(""); {
@@ -166,7 +166,7 @@ func repoRemoteURL(r coreapi.Repo) string {
 // is omitted when the clone coordinates aren't resolvable yet rather than
 // emitted half-formed.
 //
-// ref is the repo's /et/<project>/<repo> path when known, from which the
+// ref is the repo's et/<project>/<repo> reference when known, from which the
 // project's et/ reference is added as projectRef.
 func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 	if r == nil {

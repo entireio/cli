@@ -113,7 +113,7 @@ func clusterSlugs(clusters []coreapi.Cluster) []string {
 	return out
 }
 
-// nativeRefOf renders a parsed native ref back into the /et/<project>/<repo>
+// nativeRefOf renders a parsed native ref back into the et/<project>/<repo>
 // spelling, so every message names the repo the way the user must type it.
 func nativeRefOf(ref mirrorRepoRef) string {
 	return qualifyRepoRef(nativeCloneForge, ref.owner+"/"+ref.repo)
