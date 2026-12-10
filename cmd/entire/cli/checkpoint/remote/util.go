@@ -764,14 +764,12 @@ func identityForgeHost(info *Info) (host string, known bool) {
 // belong to one provider; an enterprise or self-managed host is the user's own
 // installation and is trusted to serve whatever provider they configured.
 //
-// An Entire project namespace is global, so only an Entire-native identity can
-// vouch for an Entire store: a GitHub org, a GitLab group or a self-hosted
-// owner of the same name says nothing about it.
+// An Entire store is the exception: entire-api links a code repository to an
+// Entire-native checkpoint repository exactly when the code repository's owner
+// (GitHub org or Entire project) equals the store's project, so the CLI votes
+// the same way and any parseable identity compares by name.
 func crossProviderIdentity(info *Info, source, provider string) (string, bool) {
 	if isEntireProvider(provider) {
-		if info.Protocol != ProtocolEntire || info.Forge != gitremote.ForgeNative {
-			return fmt.Sprintf("%s is not an Entire-native repository, which cannot establish ownership of an %q store", source, provider), true
-		}
 		return "", false
 	}
 	host, known := identityForgeHost(info)

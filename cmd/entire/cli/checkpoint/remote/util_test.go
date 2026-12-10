@@ -1603,9 +1603,12 @@ func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) 
 		// An Entire project namespace is global: only a native identity vouches.
 		{"entire store, native origin, same project", "entire", "entire://aws-us-east-2.entire.io/et/alice/app", OwnershipOurs},
 		{"entire store, native origin, other project", "entire", "entire://aws-us-east-2.entire.io/et/bob/app", OwnershipDisproved},
-		{"entire store, github origin", "entire", "https://github.com/alice/app.git", OwnershipUnprovable},
-		{"entire store, github mirror origin", "entire", "entire://aws-us-east-2.entire.io/gh/alice/app", OwnershipUnprovable},
-		{"entire store, self-managed host", "entire", "https://git.acme.io/alice/app.git", OwnershipUnprovable},
+		// Matches entire-api's link rule: the store's project must equal the
+		// code repository's owner, whatever forge hosts the code.
+		{"entire store, github origin, same owner", "entire", "https://github.com/alice/app.git", OwnershipOurs},
+		{"entire store, github origin, other owner", "entire", "https://github.com/bob/app.git", OwnershipDisproved},
+		{"entire store, github mirror origin", "entire", "entire://aws-us-east-2.entire.io/gh/alice/app", OwnershipOurs},
+		{"entire store, self-managed host", "entire", "https://git.acme.io/alice/app.git", OwnershipOurs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "alice/checkpoints"}
@@ -1864,10 +1867,17 @@ func TestPushURL_EntireProvider(t *testing.T) {
 			wantErr:     ErrCheckpointRemoteUnroutable,
 		},
 		{
-			name:        "committed native store is not vouched for by a github origin",
+			name:        "committed native store is ours when the github owner matches the project",
 			originURL:   "https://github.com/acme/app.git",
 			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
-			wantURL:     "https://github.com/acme/app.git",
+			wantURL:     "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "committed native store of another project is refused",
+			originURL:   "https://github.com/other/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantURL:     "https://github.com/other/app.git",
 			wantEnabled: false,
 		},
 	}
