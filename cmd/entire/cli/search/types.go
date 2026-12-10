@@ -6,12 +6,12 @@ import (
 	"strings"
 )
 
-// TypesTrails is the types value that opts a search in to trail results.
+// TypesTrails is the types value for trail results.
 const TypesTrails = "trails"
 
-// searchTypes are the values the search service accepts in types. The server
-// drops unknown entries silently, so the cli refuses them rather than send a
-// list that quietly narrows to less than the caller asked for.
+// searchTypes are the types the search service accepts, sent in full when the
+// caller names none. The service drops unknown entries silently, so
+// NormalizeTypes refuses them: a quietly narrowed list would read as no match.
 var searchTypes = []string{"repos", "checkpoints", "commits", "prs", "sessions", TypesTrails}
 
 // TrailStatuses are the trail_status values the search service accepts: the

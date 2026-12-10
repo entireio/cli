@@ -103,14 +103,11 @@ func TestWriteSearchCompactJSON_TrailHit(t *testing.T) {
 	if len(c.FilesTouched) != 1 || c.FilesTouched[0] != "internal/auth/token.go" {
 		t.Errorf("files touched = %v", c.FilesTouched)
 	}
-	// The parent body is detail, not a compact field.
 	if strings.Contains(buf.String(), "long body") {
 		t.Errorf("compact output carries the parent body:\n%s", buf.String())
 	}
 }
 
-// TestWriteSearchJSON_TrailHitKeepsGroupedShape: full --json passes the
-// grouped payload through, with linked commits and checkpoints as references.
 func TestWriteSearchJSON_TrailHitKeepsGroupedShape(t *testing.T) {
 	t.Parallel()
 	resp := &search.Response{Results: []search.Result{trailRow(t)}, Total: 1, Grouping: "page"}
@@ -138,8 +135,6 @@ func TestWriteSearchJSON_TrailHitKeepsGroupedShape(t *testing.T) {
 	}
 }
 
-// TestMergeSemanticV4Responses_TrailsFacet: trail rows are a capped, counted
-// facet, and a served trails page marks grouping and a lower-bound count.
 func TestMergeSemanticV4Responses_TrailsFacet(t *testing.T) {
 	t.Parallel()
 	page := &search.Response{
@@ -161,9 +156,6 @@ func TestMergeSemanticV4Responses_TrailsFacet(t *testing.T) {
 	}
 }
 
-// TestMergeSemanticV4Responses_TrailsOff: a server with trail search off is a
-// clear error when trails was all that was asked, and a warning plus partial
-// when other types still came back. No trails count is invented.
 func TestMergeSemanticV4Responses_TrailsOff(t *testing.T) {
 	t.Parallel()
 
@@ -196,9 +188,7 @@ func TestMergeSemanticV4Responses_TrailsOff(t *testing.T) {
 	})
 }
 
-// TestSearchCmd_TrailFlagValidation: trail-only flags need --types trails,
-// --types values are checked, and none of them mix with --code. All fail
-// before any auth or network call.
+// Every case fails before any auth or network call, so it needs no stub.
 func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -285,8 +275,6 @@ func TestWriteSearch_TrailWithoutStatusOmitsIt(t *testing.T) {
 	}
 }
 
-// TestWriteSearchJSON_TrailIntentNotBody: the Trail's narrative is named
-// intent in --json, though the search service sends it as body.
 func TestWriteSearchJSON_TrailIntentNotBody(t *testing.T) {
 	t.Parallel()
 	resp := &search.Response{Results: []search.Result{trailRow(t)}, Total: 1, Grouping: "page"}
@@ -321,9 +309,6 @@ func changeIDs(r search.Result) []string {
 	return ids
 }
 
-// TestMergeSemanticV4Responses_JoinsTrailAcrossCells: a Trail from two cells
-// becomes one result at the better copy's place, its Changes listed once each,
-// best first, and counted once.
 func TestMergeSemanticV4Responses_JoinsTrailAcrossCells(t *testing.T) {
 	t.Parallel()
 	a := &search.Response{Grouping: "page", Results: []search.Result{
@@ -349,15 +334,13 @@ func TestMergeSemanticV4Responses_JoinsTrailAcrossCells(t *testing.T) {
 	if resp.Counts.Trails == nil || *resp.Counts.Trails != 3 {
 		t.Errorf("counts.trails = %v, want 3", resp.Counts.Trails)
 	}
-	// The cell's own response is left as it was.
 	if got := changeIDs(a.Results[0]); !slices.Equal(got, []string{"C1", "C2"}) {
 		t.Errorf("cell response changed: %v", got)
 	}
 }
 
-// TestMergeSemanticV4Responses_ExactMatchesFirst: a pasted-ID row (exact, tier
-// 0, no rerank score) comes first, and the rest of tier 0 keeps rerank order
-// instead of falling back to positional interleave.
+// Were the unscored exact row sorted inside tier 0, it would switch the band to
+// positional interleave: a-hi, PINNED, a-lo, b-mid.
 func TestMergeSemanticV4Responses_ExactMatchesFirst(t *testing.T) {
 	t.Parallel()
 	exact := trailHit("PINNED", 0, "C9")

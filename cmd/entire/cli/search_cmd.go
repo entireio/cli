@@ -1099,9 +1099,7 @@ func writeSearchJSON(w io.Writer, resp *search.Response, limit, page int) error 
 		TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
 		CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
 		Reranked           *bool           `json:"reranked,omitempty"`
-		// Grouping is "page" when trail results were served: a Trail's
-		// Changes are grouped under it within the returned page only.
-		Grouping string `json:"grouping,omitempty"`
+		Grouping           string          `json:"grouping,omitempty"`
 	}{
 		Results:            pageResults,
 		Total:              total,
@@ -1293,9 +1291,7 @@ func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int)
 		TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
 		CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
 		Reranked           *bool           `json:"reranked,omitempty"`
-		// Grouping is "page" when trail results were served: a Trail's
-		// Changes are grouped under it within the returned page only.
-		Grouping string `json:"grouping,omitempty"`
+		Grouping           string          `json:"grouping,omitempty"`
 	}{
 		Results:            hits,
 		Total:              total,

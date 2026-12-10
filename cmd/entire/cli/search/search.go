@@ -81,8 +81,8 @@ const (
 	TypeRepo = "repo"
 	TypePR   = "pr"
 	// TypeTrail is a Trail result: the matched Changes of one parent Trail on
-	// the page, or one Change with no parent. Returned only when types names
-	// trails and the server has trail search on.
+	// the page, or one Change with no parent. Returned when the types sent
+	// include trails and the server has trail search on.
 	TypeTrail = "trail"
 )
 
@@ -179,15 +179,14 @@ type TrailRef struct {
 	// Status is the Trail's own status, open or closed; see TrailStatuses.
 	Status string `json:"status,omitempty"`
 	Title  string `json:"title"`
-	// Intent is the Trail's narrative, named intent as on every other Trail
-	// surface. The search service sends it as body and bodyTruncated;
-	// UnmarshalJSON reads either name.
+	// Intent is the Trail's narrative, called intent on every Trail surface;
+	// the search service sends it as body (see UnmarshalJSON).
 	Intent          string `json:"intent"`
 	IntentTruncated bool   `json:"intentTruncated"`
 }
 
-// UnmarshalJSON reads the narrative from intent/intentTruncated or from the
-// search service's body/bodyTruncated.
+// UnmarshalJSON reads the narrative from intent or from the search service's
+// body.
 func (t *TrailRef) UnmarshalJSON(b []byte) error {
 	type plain TrailRef
 	var w struct {
@@ -980,12 +979,9 @@ func CellV4(ctx context.Context, client *api.Client, cfg Config, repoIDs []strin
 // request named trails.
 var ErrTrailSearchUnavailable = errors.New("trail search is not enabled on the search service")
 
-// classifyTrailsOff recognises the two answers a server with trail search off
-// gives a request naming trails: a 400 refusing the types list when trails
-// was its only known entry (the cli validated every other entry, so an
-// "invalid types" refusal can only mean trails is unknown), and a 200 that
-// silently dropped trails, which is told apart by the missing grouping a
-// trail-serving response always carries.
+// classifyTrailsOff recognises a server with trail search off: a 400 "invalid
+// types" (the cli validated every other entry, so only trails can be unknown),
+// or a 200 without the grouping every trail-serving response carries.
 func classifyTrailsOff(resp *Response, err error) (*Response, error) {
 	var statusErr *HTTPStatusError
 	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusBadRequest &&

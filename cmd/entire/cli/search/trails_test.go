@@ -80,9 +80,7 @@ func TestCellV4_TrailParams(t *testing.T) {
 	}
 }
 
-// TestCellV4_DefaultAsksForEveryTypeWithTrails: a search with no types asks
-// for every type, trails included (the server's own default leaves trails
-// out), and sends no trail filter.
+// The search service's own default (no types) leaves trails out.
 func TestCellV4_DefaultAsksForEveryTypeWithTrails(t *testing.T) {
 	t.Parallel()
 	got, _, err := captureQuery(t, Config{Query: "q"}, http.StatusOK, `{"results":[],"total":0,"page":1}`)
@@ -97,7 +95,6 @@ func TestCellV4_DefaultAsksForEveryTypeWithTrails(t *testing.T) {
 	}
 }
 
-// TestCellV4_TrailsOff covers both answers of a server with trail search off.
 func TestCellV4_TrailsOff(t *testing.T) {
 	t.Parallel()
 
@@ -155,9 +152,6 @@ func TestCellV4_TrailsOff(t *testing.T) {
 	})
 }
 
-// TestResult_TrailRoundTripAndAccessors decodes a trail row into its typed
-// payload, re-encodes it unchanged in shape, and reads it through the shared
-// accessors.
 func TestResult_TrailRoundTripAndAccessors(t *testing.T) {
 	t.Parallel()
 	var r Result
@@ -198,7 +192,6 @@ func TestResult_TrailRoundTripAndAccessors(t *testing.T) {
 	}
 }
 
-// TestResult_OrphanChangeTitledByChange covers a Change with no parent Trail.
 func TestResult_OrphanChangeTitledByChange(t *testing.T) {
 	t.Parallel()
 	raw := `{"type":"trail","data":{"projectTrail":null,"changes":[{"id":"01JCHANGE000000000000000BB","number":3,"title":"lone change","status":"draft"}]},"searchMeta":{"tier":1}}`
@@ -222,8 +215,6 @@ func TestNormalizeTypes(t *testing.T) {
 	}
 }
 
-// TestTrailRef_ReadsBodyOrIntent: the search service's body/bodyTruncated and
-// the intent names both decode into Intent.
 func TestTrailRef_ReadsBodyOrIntent(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{

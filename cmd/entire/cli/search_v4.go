@@ -582,9 +582,8 @@ func dedupSemanticResults(merged []search.Result) []search.Result {
 }
 
 // joinTrailResults joins trail rows for the same Trail into the first
-// (highest-ranked) one. A Trail whose Changes sit in repos homed in different
-// cells arrives once from each cell; a Change with no parent Trail is keyed by
-// its own id. The joined row lists each Change once, best first.
+// (highest-ranked) one: a Trail with Changes in repos homed in different cells
+// arrives once per cell and would otherwise be listed and counted twice.
 func joinTrailResults(merged []search.Result) []search.Result {
 	first := make(map[string]int)
 	out := merged[:0]
@@ -746,14 +745,16 @@ func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *sear
 //
 //  1. Band order: repo rows first (retrieval score desc), then tier-0 exact
 //     matches (matchType "exact": a pasted ID or SHA) in cell-response order,
-//     then the rest of tier 0, then tier 1. Tier 2 and tier-less non-repo rows are dropped — the ANN-only
-//     fallback tier is retired and only un-redeployed cells still emit it.
+//     then the rest of tier 0, then tier 1. Tier 2 and tier-less non-repo
+//     rows are dropped — the ANN-only fallback tier is retired and only
+//     un-redeployed cells still emit it.
 //     Band order deliberately overrides each cell's own post-fold final
 //     order (entire-search#181 folds after ranking): the clients match each
 //     other, not the leaf.
-//  2. Tier 0 (exact matches aside): when every row carries a rerank score, rerank desc with BM25
-//     tiebreak; when any cell predates tier-0 reranking, positional
-//     interleave by in-cell rank with BM25 tiebreak (sortTier0Rows). Tier 1:
+//  2. Tier 0 (exact matches aside): when every row carries a rerank score,
+//     rerank desc with BM25 tiebreak; when any cell predates tier-0
+//     reranking, positional interleave by in-cell rank with BM25 tiebreak
+//     (sortTier0Rows). Tier 1:
 //     rerank desc, retrieval Score tiebreak. All sorts are STABLE — equal
 //     keys keep cell-response order.
 //  3. Dedupe AFTER ordering, BEFORE the per-type cap, first (highest-ranked)
