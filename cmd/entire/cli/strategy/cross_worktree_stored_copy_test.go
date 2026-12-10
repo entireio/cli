@@ -340,7 +340,8 @@ func TestStoredSessionRoot_ReplacedHomeFallsBackToTheCurrentWorktree(t *testing.
 // A marker check that fails says nothing, so a marked home at its recorded
 // path and ID keeps its stored copy: readers, the writer, and the release
 // all use it while the marker is unreadable and after it recovers, so no copy
-// is left where a later read won't look.
+// is left where a later read won't look. A hook from a bare root runs only in
+// a home its marker confirms, so it does not follow the session there.
 func TestStoredSessionRoot_UnreadableMarkerKeepsTheHome(t *testing.T) { //nolint:paralleltest // uses t.Chdir
 	mainDir, linkedDir := twoWorktrees(t)
 	s := &ManualCommitStrategy{}
@@ -363,13 +364,15 @@ func TestStoredSessionRoot_UnreadableMarkerKeepsTheHome(t *testing.T) { //nolint
 	}
 	t.Chdir(mainDir)
 	clearSessionMatchCaches()
-	home, ok := ResolveSessionHomeWorktree(t.Context(), state.SessionID)
-	require.True(t, ok, "a failed marker check refused the home")
-	assert.Equal(t, linkedDir, home)
+	_, ok := ResolveSessionHomeWorktree(t.Context(), state.SessionID)
+	assert.False(t, ok, "a bare-root hook followed a home its marker did not confirm")
 
 	require.NoError(t, os.Remove(markerFile))
 	require.NoError(t, os.WriteFile(markerFile, original, 0o600))
 	clearSessionMatchCaches()
+	home, ok := ResolveSessionHomeWorktree(t.Context(), state.SessionID)
+	require.True(t, ok, "the recovered marker did not confirm the home")
+	assert.Equal(t, linkedDir, home)
 	loaded := mustLoad(t, s, state.SessionID)
 	assertStoredCopyIn(t, loaded, "linked-home", linkedDir)
 	clearStagedFilesIn(t.Context(), storedSessionRootOrNil(t.Context(), loaded), state.SessionID, linkedDir)

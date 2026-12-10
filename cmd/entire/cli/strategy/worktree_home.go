@@ -254,7 +254,8 @@ func HomeReplaced(ctx context.Context, state *SessionState) bool {
 // next one added there, so nothing else tells the home from its replacement.
 // A bare repository has no main worktree, so every home reached from one is a
 // linked worktree, and a session saved before markers gets one at its next
-// turn at home (stampLinkedHome). The list is judged by confirmedHome.
+// turn at home (stampLinkedHome). The list is judged by confirmedHome, and
+// only a home its marker confirms (homeByMarker) is followed.
 //
 // Read-only: it neither locks nor changes session state, and a stale session
 // counts as absent rather than being cleaned up here. ok is false whenever the
@@ -277,8 +278,28 @@ func ResolveSessionHomeWorktree(ctx context.Context, sessionID string) (string, 
 		logging.Debug(logCtx, "session home: git worktree list failed", slog.String("error", err.Error()))
 		return "", false
 	}
-	return confirmedHome(ctx, state, registered)
+	home, proof := confirmedHome(ctx, state, registered)
+	if proof != homeByMarker {
+		return "", false
+	}
+	return home, true
 }
+
+// homeProof is how confirmedHome confirmed a session's home.
+type homeProof int
+
+const (
+	// homeNotConfirmed: no registered worktree is the home.
+	homeNotConfirmed homeProof = iota
+	// homeByPath: the worktree at the recorded path has the home's ID, but
+	// its marker could not say: the session has none, or the check failed.
+	// git gives a removed worktree's path and ID to the next one added
+	// there, so this cannot tell the home from such a replacement.
+	homeByPath
+	// homeByMarker: the worktree holds the home's marker, at the recorded
+	// path or moved from it.
+	homeByMarker
+)
 
 // homeAtPath reports whether the worktree at root, state's recorded home path,
 // is its home, given its marker verdict (homeAt). The marker decides when it
@@ -309,11 +330,16 @@ func homeAtPath(state *SessionState, root string, verdict homeVerdict) bool {
 // the home. A home `git worktree move` took elsewhere is found by its marker
 // instead. A session with no marker (the main worktree, or one homed before
 // markers), or one whose marker check fails, is confirmed by its path and
-// worktree ID alone (homeAtPath). ok is false whenever the home cannot be
-// confirmed.
-func confirmedHome(ctx context.Context, state *SessionState, registered []string) (string, bool) {
+// worktree ID alone (homeAtPath).
+//
+// proof says how. A caller that runs a hook in the home (the bare-root lookup)
+// needs homeByMarker, since a worktree git re-added at the home's path passes
+// homeByPath. The stored transcript copy takes either: refusing a home whose
+// marker can't be read would put the copy where later reads, once the marker
+// reads again, never look.
+func confirmedHome(ctx context.Context, state *SessionState, registered []string) (string, homeProof) {
 	if !filepath.IsAbs(state.WorktreePath) {
-		return "", false
+		return "", homeNotConfirmed
 	}
 	want := filepath.Clean(state.WorktreePath)
 	var moved []string
@@ -329,14 +355,18 @@ func confirmedHome(ctx context.Context, state *SessionState, registered []string
 			moved = append(moved, p)
 			continue
 		}
-		if filepath.Clean(p) == want && homeAtPath(state, p, verdict) {
-			return p, true
+		if filepath.Clean(p) != want || !homeAtPath(state, p, verdict) {
+			continue
 		}
+		if verdict == homeHere {
+			return p, homeByMarker
+		}
+		return p, homeByPath
 	}
 	if len(moved) == 1 {
-		return moved[0], true
+		return moved[0], homeByMarker
 	}
-	return "", false
+	return "", homeNotConfirmed
 }
 
 // SessionHomeAt reports whether root, the worktree a hook moved into, is

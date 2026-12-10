@@ -2183,8 +2183,8 @@ func homeEntireRoot(ctx context.Context, state *SessionState, open func(worktree
 	if err != nil {
 		return refuse("git worktree list failed", slog.String("error", err.Error()))
 	}
-	home, ok := confirmedHome(ctx, state, registered)
-	if !ok {
+	home, proof := confirmedHome(ctx, state, registered)
+	if proof == homeNotConfirmed {
 		return refuse("session's home worktree could not be confirmed for this repository")
 	}
 	if paths.SameDir(home, current) {
