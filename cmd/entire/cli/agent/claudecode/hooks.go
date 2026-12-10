@@ -762,7 +762,8 @@ const (
 	// HooksCurrent means the installed hooks match the current config.
 	HooksCurrent = agent.HooksCurrent
 	// HooksOutdated means the installed hooks are stale.
-	// Fix: `entire agent add claude-code`; add --force if that does not fix it.
+	// Fix: `entire doctor`, which offers to add missing hooks; otherwise
+	// `entire agent add claude-code`, with --force if that does not fix it.
 	HooksOutdated = agent.HooksOutdated
 )
 
@@ -814,12 +815,42 @@ func (c *ClaudeCodeAgent) MissingRequiredHooks(ctx context.Context) bool {
 	return err == nil && hasEntireHook(settings.Hooks.Stop) && missingRequiredHooks(settings)
 }
 
+// MissingSessionIntentHook implements agent.RequiredHooksReporter: it reports
+// whether Entire is installed in this repo's Claude Code settings without a
+// PostToolUse hook that catches the session intent echo, so no intent is sent
+// however often the agent echoes one. Read-only; an unreadable file reports
+// false.
+func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context) bool {
+	settings, err := loadClaudeSettings(ctx)
+	return err == nil && hasEntireHook(settings.Hooks.Stop) && !hasSessionIntentHook(settings.Hooks.PostToolUse)
+}
+
+// hasSessionIntentHook reports whether a hook catches the intent echo:
+// Entire's session-intent command under a matcher that covers Bash. An empty
+// or "*" matcher runs for every tool, so it covers Bash too. Another Entire
+// command under Bash does not count: only the session-intent verb parses the
+// echo. Every command shape Entire writes names the verb after the agent.
+func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
+	for _, matcher := range matchers {
+		if matcher.Matcher != "" && matcher.Matcher != "*" &&
+			!slices.Contains(splitMatcherTools(matcher.Matcher), sessionIntentToolMatcher) {
+			continue
+		}
+		for _, hook := range matcher.Hooks {
+			if isEntireHook(hook.Command) && strings.Contains(hook.Command, "claude-code "+HookNameSessionIntent) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func missingRequiredHooks(settings ClaudeSettings) bool {
 	subagentTools := splitMatcherTools(subagentToolMatcher)
 	return !hasEntireHookCoveringTools(settings.Hooks.PreToolUse, subagentTools) ||
 		!hasEntireHookCoveringTools(settings.Hooks.PostToolUse, subagentTools) ||
 		!hasEntireHookCoveringTools(settings.Hooks.PostToolUse, []string{skillToolMatcher}) ||
-		!hasEntireHookCoveringTools(settings.Hooks.PostToolUse, []string{sessionIntentToolMatcher}) ||
+		!hasSessionIntentHook(settings.Hooks.PostToolUse) ||
 		!hasEntireHookCoveringTools(settings.Hooks.SubagentStart, []string{workflowAgentMatcher}) ||
 		!hasEntireHook(settings.Hooks.SubagentStop) ||
 		!hasEntireHook(settings.Hooks.StopFailure)

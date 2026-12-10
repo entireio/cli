@@ -132,3 +132,7 @@ type requiredHooksReportingAgent struct {
 func (a *requiredHooksReportingAgent) MissingRequiredHooks(ctx context.Context) bool {
 	return (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(ctx)
 }
+
+func (a *requiredHooksReportingAgent) MissingSessionIntentHook(ctx context.Context) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx)
+}

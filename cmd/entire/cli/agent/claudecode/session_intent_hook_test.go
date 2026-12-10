@@ -87,7 +87,109 @@ func TestCheckHookConfig_Outdated_MissingSessionIntentHook(t *testing.T) {
 	a := &ClaudeCodeAgent{}
 	_, err := a.InstallHooks(context.Background(), false)
 	require.NoError(t, err)
+	removePostToolUseMatcher(t, tempDir, "Bash")
 
+	require.Equal(t, HooksOutdated, CheckHookConfig(context.Background()))
+	_, err = a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, HooksCurrent, CheckHookConfig(context.Background()))
+}
+
+// The banner, the intent request and status ask whether a hook will catch the
+// intent echo: Entire's session-intent command under a matcher that covers
+// Bash. Another missing hook leaves intent working, another Entire command
+// under Bash catches nothing, a working hook under a wider matcher is not
+// missing, and a repo where Entire's Claude Code hooks are not installed says
+// nothing. The missing-required-hooks check, which the banner's fix pointer
+// and doctor's repair use, agrees on the intent hook.
+func TestMissingSessionIntentHook(t *testing.T) {
+	postTask := ""
+	tests := []struct {
+		name         string
+		install      bool
+		edit         func([]ClaudeHookMatcher) []ClaudeHookMatcher
+		want         bool
+		wantRequired bool
+	}{
+		{name: "current hooks", install: true},
+		{name: "intent hook missing", install: true, edit: dropMatcher("Bash"), want: true, wantRequired: true},
+		{name: "another hook missing", install: true, edit: dropMatcher("Skill"), wantRequired: true},
+		{name: "intent hook under a matcher for every tool", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+			for i := range ms {
+				if ms[i].Matcher == "Bash" {
+					ms[i].Matcher = ""
+				}
+			}
+			return ms
+		}},
+		{name: "another Entire command under Bash", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+			for i := range ms {
+				if ms[i].Matcher == "Bash" {
+					for j := range ms[i].Hooks {
+						ms[i].Hooks[j].Command = postTask
+					}
+				}
+			}
+			return ms
+		}, want: true, wantRequired: true},
+		{name: "not installed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir.
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			if tt.install {
+				_, err := a.InstallHooks(context.Background(), false)
+				require.NoError(t, err)
+				postTask = postTaskHookCommand(t, tempDir)
+			}
+			if tt.edit != nil {
+				editPostToolUse(t, tempDir, tt.edit)
+			}
+			ctx := context.Background()
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx))
+			require.Equal(t, tt.wantRequired, a.MissingRequiredHooks(ctx))
+		})
+	}
+}
+
+// dropMatcher returns an edit that drops every PostToolUse entry under
+// matcher, as a config from an older CLI would lack it.
+func dropMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		return slices.DeleteFunc(ms, func(m ClaudeHookMatcher) bool { return m.Matcher == matcher })
+	}
+}
+
+// postTaskHookCommand returns the post-task command the install wrote, so a
+// fixture can put another Entire command where the intent hook was.
+func postTaskHookCommand(t *testing.T, tempDir string) string {
+	t.Helper()
+	settings := readClaudeSettings(t, tempDir)
+	for _, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == skillToolMatcher {
+			require.NotEmpty(t, m.Hooks)
+			return m.Hooks[0].Command
+		}
+	}
+	t.Fatal("install wrote no Skill hook")
+	return ""
+}
+
+// removePostToolUseMatcher drops every PostToolUse entry under matcher from
+// the repo's Claude Code settings.
+func removePostToolUseMatcher(t *testing.T, tempDir, matcher string) {
+	t.Helper()
+	editPostToolUse(t, tempDir, dropMatcher(matcher))
+}
+
+// editPostToolUse rewrites the PostToolUse entries in the repo's Claude Code
+// settings with edit, keeping every other key as it was, and fails if edit
+// changed nothing.
+func editPostToolUse(t *testing.T, tempDir string, edit func([]ClaudeHookMatcher) []ClaudeHookMatcher) {
+	t.Helper()
 	settingsPath := filepath.Join(tempDir, ".claude", ClaudeSettingsFileName)
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
@@ -96,19 +198,15 @@ func TestCheckHookConfig_Outdated_MissingSessionIntentHook(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &settings))
 	require.NoError(t, json.Unmarshal(settings["hooks"], &hooks))
 	require.NoError(t, json.Unmarshal(hooks["PostToolUse"], &postToolUse))
-	postToolUse = slices.DeleteFunc(postToolUse, func(m ClaudeHookMatcher) bool { return m.Matcher == "Bash" })
-	hooks["PostToolUse"], err = json.Marshal(postToolUse)
+	before := string(hooks["PostToolUse"])
+	hooks["PostToolUse"], err = json.Marshal(edit(postToolUse))
 	require.NoError(t, err)
+	require.NotEqual(t, before, string(hooks["PostToolUse"]), "fixture edit should have changed PostToolUse")
 	settings["hooks"], err = json.Marshal(hooks)
 	require.NoError(t, err)
 	data, err = json.Marshal(settings)
 	require.NoError(t, err)
 	writeSettingsFile(t, tempDir, string(data))
-
-	require.Equal(t, HooksOutdated, CheckHookConfig(context.Background()))
-	_, err = a.InstallHooks(context.Background(), false)
-	require.NoError(t, err)
-	require.Equal(t, HooksCurrent, CheckHookConfig(context.Background()))
 }
 
 func TestParseHookEvent_SessionIntent(t *testing.T) {

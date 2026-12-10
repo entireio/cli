@@ -149,9 +149,13 @@ func AsPromptRepeatReporter(ag Agent) (PromptRepeatReporter, bool) {
 
 // RequiredHooksReporter is implemented by agents that can report, without
 // misfiring across teammates' CLI versions, that the repository's Entire
-// hooks lack ones this CLI needs; the session-start banner then says so.
+// hooks lack ones this CLI needs; the session-start banner then says so, and
+// `entire doctor` offers to add them. MissingSessionIntentHook narrows that to
+// the hook that catches the session intent echo, so the agent is not asked for
+// an intent nothing would send.
 type RequiredHooksReporter interface {
 	MissingRequiredHooks(ctx context.Context) bool
+	MissingSessionIntentHook(ctx context.Context) bool
 }
 
 // AsRequiredHooksReporter returns the agent as RequiredHooksReporter if it
