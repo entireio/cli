@@ -90,6 +90,19 @@ func TestGetCheckpointRemote_RejectsRepoThatDodgesOwnership(t *testing.T) {
 	}
 }
 
+// Surrounding whitespace is a typo: trimmed rather than rejected, so it does
+// not silently send checkpoints to the code remote.
+func TestGetCheckpointRemote_TrimsRepoWhitespace(t *testing.T) {
+	t.Parallel()
+	s := &EntireSettings{StrategyOptions: map[string]any{
+		"checkpoint_remote": map[string]any{"provider": "github", "repo": " org/checkpoints \n"},
+	}}
+	config := s.GetCheckpointRemote()
+	require.NotNil(t, config)
+	assert.Equal(t, "org/checkpoints", config.Repo)
+	assert.Empty(t, s.MalformedCheckpointRemote())
+}
+
 func TestMalformedCheckpointRemote(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

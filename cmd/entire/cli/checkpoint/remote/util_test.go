@@ -1013,9 +1013,8 @@ func TestPushURL(t *testing.T) {
 // Entire cluster host. A gitlab store with the same owner name is an unrelated
 // account, so it must be refused, never routed to gitlab.com; a github store
 // on the same origin is still ours. An entire:// forge that maps to no known
-// host proves nothing and is refused too. With global enable on, the committed
-// store must not reach gitlab.com either way (withheld, or refused once the
-// committed key is honored).
+// host proves nothing and is refused too. Global enable honors the committed
+// key, so the same refusal applies there.
 //
 // Not parallel: t.Setenv and t.Chdir.
 func TestPushURL_EntireOriginCrossForgeStoreIsRefused(t *testing.T) {
@@ -1054,12 +1053,9 @@ func TestPushURL_EntireOriginCrossForgeStoreIsRefused(t *testing.T) {
 				t.Fatalf("PushURL() = %q: a same-named owner on another forge was vouched for", gotURL)
 			}
 			if tc.globalEnable {
-				// Withheld on main; refused (origin fallback) once the
-				// committed key is honored. Never a dedicated store.
-				if gotEnabled || (err == nil && gotURL != ghOrigin) {
-					t.Fatalf("PushURL() = (%q, %v, %v), want no dedicated store", gotURL, gotEnabled, err)
-				}
-				return
+				// The committed key is honored under global enable, so the
+				// store goes through the same refusal: origin fallback.
+				tc.wantURL = ghOrigin
 			}
 			if err != nil {
 				t.Fatalf("PushURL() error = %v", err)
@@ -1637,8 +1633,9 @@ func TestCheckpointRemoteIsInherited_EmptyOwnerIsUnprovable(t *testing.T) {
 
 // TestPushURL_GlobalEnableNeverRoutesMalformedCommittedRemote: in a repository
 // on only through global enable, a committed checkpoint_remote whose repo
-// would dodge the ownership check must not become the push URL, whether
-// settings withhold the committed value or read it and reject it.
+// would dodge the ownership check must not become the push URL: the committed
+// key is honored under global enable, so it is rejected and checkpoints fall
+// back to origin.
 //
 // Not parallel: t.Setenv and t.Chdir.
 func TestPushURL_GlobalEnableNeverRoutesMalformedCommittedRemote(t *testing.T) {
@@ -1656,11 +1653,8 @@ func TestPushURL_GlobalEnableNeverRoutesMalformedCommittedRemote(t *testing.T) {
 			t.Chdir(repoDir)
 
 			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
-			if gotEnabled || strings.Contains(gotURL, "attacker") {
-				t.Fatalf("PushURL() = (%q, %v, %v), want no dedicated store", gotURL, gotEnabled, err)
-			}
-			if err == nil && gotURL != "https://github.com/myorg/app.git" {
-				t.Fatalf("PushURL() = %q, want the origin fallback", gotURL)
+			if err != nil || gotEnabled || gotURL != "https://github.com/myorg/app.git" {
+				t.Fatalf("PushURL() = (%q, %v, %v), want the origin fallback", gotURL, gotEnabled, err)
 			}
 		})
 	}

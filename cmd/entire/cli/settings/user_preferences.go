@@ -557,7 +557,10 @@ func (s *EntireSettings) UserTierSuppliesCheckpointRemote(config *CheckpointRemo
 	if s == nil || s.userCheckpointRemote == nil || config == nil {
 		return false
 	}
-	return *s.userCheckpointRemote == *config
+	// Compared as GetCheckpointRemote reads it (repo trimmed), so a padded
+	// user-tier entry still vouches for the destination it names.
+	return s.userCheckpointRemote.Provider == config.Provider &&
+		strings.TrimSpace(s.userCheckpointRemote.Repo) == config.Repo
 }
 
 // UserSettingsReadError reports why the user settings file cannot be read,

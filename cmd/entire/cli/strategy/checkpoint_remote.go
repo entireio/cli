@@ -91,6 +91,10 @@ type pushSettings struct {
 	// either "none configured" or "configured and refused", and only the second
 	// is worth telling the user about.
 	checkpointRemoteConfigured bool
+	// malformedCheckpointRemote describes a checkpoint_remote entry settings
+	// rejected (settings.MalformedCheckpointRemote), so checkpoints go to the
+	// push remote as if none were configured. Empty when absent or usable.
+	malformedCheckpointRemote string
 	// withheld is set when the configured checkpoint_remote is this
 	// developer's but no URL can be built for it. Checkpoints must then stay
 	// local: the push remote is not where they asked for them to go.
@@ -146,6 +150,7 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		ps.malformedCheckpointRemote = s.MalformedCheckpointRemote()
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true
