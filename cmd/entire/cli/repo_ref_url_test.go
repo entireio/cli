@@ -77,7 +77,7 @@ func TestRepoRefCommands_AcceptEntireURLs(t *testing.T) {
 	t.Run("--project disagreeing with the URL is a mismatch, echoing the typed ref", func(t *testing.T) {
 		srv, _ := urlRefCore(t)
 		_, _, err := runCoreCmd(t, newRepoVisibilityGetCmd, srv.URL, url, "--project", "other")
-		require.EqualError(t, err, `supplied --project "other" does not match the project "acme" named in "`+url+`"`)
+		require.EqualError(t, err, `supplied --project "other" does not match the project "et/acme" named in "`+url+`"`)
 	})
 
 	t.Run("bare host fails locally with no request", func(t *testing.T) {

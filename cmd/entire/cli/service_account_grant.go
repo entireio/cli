@@ -49,6 +49,11 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		// /et/ suggestion.
 		tr := newTypedRef(repo)
 		labelRef = redactRefForError(tr.canon)
+		if declaresForge(tr.canon, mirrorCloneForge) {
+			// Core refuses service-account access to a GitHub mirror, whose
+			// access follows GitHub; say so before asking.
+			return saTarget{}, fmt.Errorf("repo %s is a GitHub mirror; service accounts can be granted Entire repos only", labelRef)
+		}
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
 	} else {
