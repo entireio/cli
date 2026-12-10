@@ -24,7 +24,7 @@ func TestSAGrant(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", "/et/acme/web", "--role", "reader")
 		require.NoError(t, err)
-		require.Contains(t, out, "to acme/ci ("+saTestID+")")
+		require.Contains(t, out, "to et/acme/ci ("+saTestID+")")
 		require.JSONEq(t, `{"resourceType":"repo","resourceId":"`+saTestRepoID+`","role":"reader"}`, f.body(route))
 	})
 
@@ -55,7 +55,8 @@ func TestSAGrant(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "grant", "acme/ci", "--project", "acme", "--role", "admin")
 		require.NoError(t, err)
-		require.Contains(t, out, "✓ Granted admin on project acme ("+saTestProjectID+")")
+		require.Contains(t, out, "✓ Granted admin on project et/acme to")
+		require.NotContains(t, out, saTestProjectID, "project IDs are internal")
 		require.JSONEq(t, `{"resourceType":"project","resourceId":"`+saTestProjectID+`","role":"admin"}`, f.body(route))
 	})
 
@@ -95,7 +96,7 @@ func TestSARevoke(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "revoke", "acme/ci", "--repo", "web")
 		require.NoError(t, err)
-		require.Contains(t, out, "✓ Revoked repo /et/acme/web ("+saTestRepoID+") from acme/ci ("+saTestID+")")
+		require.Contains(t, out, "✓ Revoked repo /et/acme/web ("+saTestRepoID+") from et/acme/ci ("+saTestID+")")
 		require.Contains(t, f.callList(), route)
 	})
 

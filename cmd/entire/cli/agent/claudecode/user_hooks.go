@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -41,6 +42,17 @@ func userHookCommandPrefix() string {
 	return projectHookCommandPrefix + "--scope=" + UserScopePrefix + strconv.Itoa(userHooksVersion) + " "
 }
 
+// userHookCommands builds the user-level hook commands, running binary (see
+// agent.UserHookBinary; "" for the first `entire` on PATH).
+func userHookCommands(binary string) (hookCommands, error) {
+	if binary != "" {
+		if err := agent.ValidateHookBinary(binary, false); err != nil {
+			return hookCommands{}, fmt.Errorf("cannot pin the entire binary in Claude Code's hooks: %w", err)
+		}
+	}
+	return hookCommands{prefix: userHookCommandPrefix(), binary: binary}, nil
+}
+
 // userSettingsFile is the user-level Claude Code settings
 // ($CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json), which
 // Claude Code reads in every project. The merge is the one `entire enable`
@@ -57,9 +69,13 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 		Perm:      0o600,
 		Stamp:     userHooksVersion,
 		HasEntire: settingsHaveEntireHooks,
-		Merge: func(data []byte, exists bool) ([]byte, int, error) {
+		Merge: func(data []byte, exists bool, binary string) ([]byte, int, error) {
+			cmds, err := userHookCommands(binary)
+			if err != nil {
+				return nil, 0, err
+			}
 			f := &memSettingsFile{path: path, data: data, exists: exists}
-			n, err := installHooksIn(f, false, userHookCommandPrefix(), false)
+			n, err := installHooksIn(f, false, cmds, false)
 			if err != nil || f.out == nil {
 				return nil, 0, err
 			}

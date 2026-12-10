@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -74,18 +75,18 @@ var repoColumns = []string{
 const repoListFlagShowObjectFormat = "show-object-format"
 
 // repoListTable builds the `repo list` table's styled headers and row func.
-// projectName is read at render time, after the project ref is resolved.
+// project is read at render time, after the project ref is resolved.
 //
 // With showObjectFormat the table gains an OBJECT FORMAT column. A format the
 // server did not send prints as a dash. It is unknown, and assuming sha1 for
 // it would be the one wrong guess (COR-1631).
-func repoListTable(st statusStyles, projectName *string, showObjectFormat bool) ([]string, func(coreapi.Repo) []string) {
+func repoListTable(st statusStyles, project *resolvedRef, showObjectFormat bool) ([]string, func(coreapi.Repo) []string) {
 	columns := repoColumns
 	if showObjectFormat {
 		columns = append(slices.Clone(repoColumns), colHeaderObjectFormat)
 	}
 	return styledHeaders(st, columns), func(r coreapi.Repo) []string {
-		cells := repoRowStyled(st, *projectName)(r)
+		cells := repoRowStyled(st, project)(r)
 		if showObjectFormat {
 			cells = append(cells, orDash(r.ObjectFormat.Or("")))
 		}
@@ -94,12 +95,16 @@ func repoListTable(st statusStyles, projectName *string, showObjectFormat bool) 
 }
 
 // repoRow renders one row against the project the listing was scoped to. The
-// project's NAME comes from resolving the caller's ref once: the repo records
-// carry only its ULID, and a path built from a ULID is not a ref.
-func repoRow(projectName string, r coreapi.Repo) []string {
+// repo records carry only the project's ULID, so the path comes from
+// resolving the caller's ref once: /et/<project>/<repo> for an Entire project,
+// /gh/<owner>/<repo> (the record's fullName) for a GitHub owner's.
+func repoRow(project resolvedRef, r coreapi.Repo) []string {
 	name := r.Name
-	if projectName != "" {
-		name = nativeRepoPath(projectName + "/" + r.Name)
+	switch fullName := r.FullName.Or(""); {
+	case project.Mirror && fullName != "":
+		name = "/" + mirrorCloneForge + "/" + fullName
+	case !project.Mirror && project.Name != "":
+		name = nativeRepoPath(project.Name + "/" + r.Name)
 	}
 	return []string{
 		name,
@@ -113,9 +118,9 @@ func repoRow(projectName string, r coreapi.Repo) []string {
 // cluster cyan, the visibility by what it says, and the status by its lifecycle
 // (repoDirCellsStyled). One directory should not paint a private or a failed
 // repo one way and the other another.
-func repoRowStyled(st statusStyles, projectName string) func(coreapi.Repo) []string {
+func repoRowStyled(st statusStyles, project *resolvedRef) func(coreapi.Repo) []string {
 	return func(r coreapi.Repo) []string {
-		cells := repoRow(projectName, r)
+		cells := repoRow(*project, r)
 		if !st.colorEnabled {
 			return cells
 		}
@@ -128,6 +133,12 @@ func repoRowStyled(st statusStyles, projectName string) func(coreapi.Repo) []str
 		}
 		return cells
 	}
+}
+
+// repoListJSON is repos' --json: each wire object plus its owning project's
+// reference as projectRef.
+func repoListJSON(repos []coreapi.Repo, projectRef string) ([]map[string]json.RawMessage, error) {
+	return mergeSynthesizedEach(repos, "projectRef", func(coreapi.Repo) string { return projectRef })
 }
 
 // repoRemoteURL synthesizes the entire:// clone/remote URL for a repo from
@@ -154,11 +165,34 @@ func repoRemoteURL(r coreapi.Repo) string {
 // `git remote add` (see mergeSynthesizedField for the merge rules). The field
 // is omitted when the clone coordinates aren't resolvable yet rather than
 // emitted half-formed.
-func repoCreateOutput(r *coreapi.Repo) (any, error) {
+//
+// ref is the repo's /et/<project>/<repo> path when known, from which the
+// project's et/ reference is added as projectRef.
+func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 	if r == nil {
 		return nil, errors.New("nil repo")
 	}
-	return mergeSynthesizedField(r, "remote", func() string { return repoRemoteURL(*r) })
+	projectRef := ""
+	if project, _, err := parseNativeCloneRef(ref); err == nil {
+		projectRef = nativeCloneForge + "/" + strings.ToLower(project)
+	}
+	obj, err := mergeSynthesizedField(r, "projectRef", func() string { return projectRef })
+	if err != nil {
+		return nil, err
+	}
+	return mergeSynthesizedField(obj, "remote", func() string { return repoRemoteURL(*r) })
+}
+
+// resolveRepoCreateProject resolves repo create's --project. A GitHub
+// owner's project holds its mirrors only; Entire repositories go in an
+// Entire project. A project ULID is not looked up here (the create would pay
+// a request for it): Core refuses a create in a mirror project itself.
+func resolveRepoCreateProject(ctx context.Context, c *coreapi.Client, ref string) (resolvedRef, error) {
+	project, err := resolveProjectRefResolved(ctx, c, ref)
+	if err == nil && project.Mirror {
+		return resolvedRef{}, fmt.Errorf("%s is a GitHub owner's project; create the repository in an Entire project (--project %s/<name>)", project.Ref, nativeCloneForge)
+	}
+	return project, err
 }
 
 // parseObjectFormat maps the CLI flag value to the wire enum, rejecting
@@ -328,7 +362,7 @@ and recovery instructions go to stderr.`,
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				ctx, cancel := context.WithTimeout(ctx, waitTimeout)
 				defer cancel()
-				project, err := resolveProjectRefResolved(ctx, c, projectRef)
+				project, err := resolveRepoCreateProject(ctx, c, projectRef)
 				if err != nil {
 					return err
 				}
@@ -346,7 +380,7 @@ and recovery instructions go to stderr.`,
 	// "(required)" stays in the text although the flag is not cobra-required
 	// (the wizard asks for it): agents read this list and never have a
 	// terminal, so it is the only place they learn it.
-	cmd.Flags().StringVar(&projectRef, projectFlagName, "", "Owning project (by name) (required; run in a terminal without --project, --visibility or --object-format to be asked instead)")
+	cmd.Flags().StringVar(&projectRef, projectFlagName, "", "Owning project, as et/<name> (required; run in a terminal without --project, --visibility or --object-format to be asked instead)")
 	cmd.Flags().StringVar(&objectFormat, repoCreateFlagObjectFormat, "", "Git object format for the repository: sha1 or sha256 (defaults to the server default)")
 	cmd.Flags().StringVar(&visibility, repoCreateFlagVisibility, "", "Visibility to set after creation: public or private (new repositories are private)")
 	addJSONFlag(cmd)
@@ -359,18 +393,24 @@ func newRepoListCmd() *cobra.Command {
 	var pageToken, project string
 	cmd := &cobra.Command{
 		Use:   cmdList,
-		Short: "List repositories in a project",
-		Long: "List repositories in the project named by --project (name or ULID).\n\n" +
-			"By default at most " + strconv.Itoa(coreListFetchBudget) + " repositories are fetched; when the project " +
-			"has more, a note on stderr says so — pass --all to fetch everything, or " +
-			"--limit N for exactly the first N (rows come in server order; this list " +
-			"has no local filters or sort).\n\n" +
+		Short: "List repositories: every one you can see, or one project's",
+		Long: "Without --project, list every repository your login can see: Entire " +
+			"repositories and GitHub mirrors, in one table (GitHub repos you could " +
+			"still mirror are in `entire repo mirror list --available`). With " +
+			"--project, list one project's repositories: et/<name> for an Entire " +
+			"project, gh/<owner> for a GitHub owner's mirrors.\n\n" +
+			"By default at most " + strconv.Itoa(coreListFetchBudget) + " repositories are fetched; when there " +
+			"are more, a note on stderr says so — pass --all to fetch everything, or " +
+			"--limit N for exactly the first N.\n\n" +
 			"For manual paging, --page-size/--page-token fetch exactly one page and " +
 			"report the cursor to resume from (--json wraps rows in an {items, " +
 			"nextPageToken} envelope).\n\n" +
 			"--" + repoListFlagShowObjectFormat + " adds an OBJECT FORMAT column (sha1 or " +
 			"sha256, a dash when the server did not say). --json always carries " +
 			"objectFormat when the server sends it.",
+		Example: "  entire repo list\n" +
+			"  entire repo list --project et/widgets\n" +
+			"  entire repo list --project gh/acme",
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			if limit < 0 {
@@ -379,88 +419,22 @@ func newRepoListCmd() *cobra.Command {
 			return validatePageSize(cmd, pageSize)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// The project's name is known only once the ref is resolved, which
-			// happens inside the core call below — but the row func has to be
-			// built out here, where the real writer decides color. The closure
-			// reads it at render time, which is always after the resolve.
-			// Styled the way `repo mirror list` styles the same table: yellow
-			// headers via styledHeaders, cells via this view's own styler. The
-			// two directories show the same facts and should not look unalike.
-			var projectName string
-			headers, row := repoListTable(newStatusStyles(cmd.OutOrStdout()), &projectName, showObjectFormat)
-			if pageModeRequested(cmd) {
-				return flushThroughPager(cmd, noPager, func() error {
-					return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
-						projID, name, err := resolveProjectRefNamed(ctx, c, project)
-						if err != nil {
-							return err
-						}
-						projectName = name
-						params := coreapi.ListProjectReposParams{ProjectId: projID}
-						if pageToken != "" {
-							params.PageToken = coreapi.NewOptString(pageToken)
-						}
-						if pageSize > 0 {
-							params.PageSize = coreapi.NewOptInt32(int32(pageSize)) //nolint:gosec // G115: validatePageSize bounds it
-						}
-						out, err := c.ListProjectRepos(ctx, params)
-						if err != nil {
-							return err
-						}
-						return renderCoreListPage(cmd, "No repositories found in this project.", headers, row, out.Repos, out.NextPageToken.Or(""))
-					})
-				})
+			o := repoMirrorListOpts{limit: limit, pageSize: pageSize, pageToken: pageToken, noPager: noPager, all: all}
+			if project != "" {
+				return runRepoListProject(cmd, project, o, showObjectFormat)
 			}
-			return flushThroughPager(cmd, noPager, func() error {
-				return runCoreList(cmd, "No repositories found in this project.", headers, row, func(ctx context.Context, c *coreapi.Client) ([]coreapi.Repo, error) {
-					projID, name, err := resolveProjectRefNamed(ctx, c, project)
-					if err != nil {
-						return nil, err
-					}
-					projectName = name
-					// Rows render in server order with no local filters or
-					// sort, so --limit bounds the fetch directly; without it
-					// the default budget bounds the walk instead.
-					budget := coreListFetchBudget
-					switch {
-					case all:
-						budget = 0 // unbounded
-					case limit > 0:
-						budget = limit
-					}
-					repos, partial, err := fetchPagesBounded(ctx, budget, func(ctx context.Context, cursor string) ([]coreapi.Repo, string, error) {
-						params := coreapi.ListProjectReposParams{ProjectId: projID}
-						if cursor != "" {
-							params.PageToken = coreapi.NewOptString(cursor)
-						}
-						out, err := c.ListProjectRepos(ctx, params)
-						if err != nil {
-							return nil, "", err
-						}
-						return out.Repos, out.NextPageToken.Or(""), nil
-					})
-					if err != nil {
-						return nil, err
-					}
-					// An explicit --limit is not a surprise, so only the
-					// default budget's stop is disclosed. Printed for --json
-					// too: a script acting on silently partial data is the
-					// worst outcome, and stderr never corrupts the stdout JSON.
-					if partial && limit == 0 {
-						fmt.Fprintf(cmd.ErrOrStderr(),
-							"Note: the project has more repositories; showing the first %d fetched — pass --all to fetch everything.\n",
-							len(repos))
-					}
-					if limit > 0 && len(repos) > limit {
-						repos = repos[:limit] // trim a page overshoot
-					}
-					return repos, nil
-				})
-			})
+			if showObjectFormat {
+				// The repo directory does not report object formats, so the column
+				// would dash on every row; say so instead of ignoring the flag.
+				return fmt.Errorf("--%s needs --project: the list of every repository does not report object formats", repoListFlagShowObjectFormat)
+			}
+			// The repo directory already merges both forges; drop the
+			// onboarding candidates, which are not repositories yet.
+			o.filters, o.forge, o.repoList = repoDirLocalFilters{mirroredOnly: true, serverOrder: pageModeRequested(cmd)}, forgeFilterAll, true
+			return runRepoMirrorList(cmd, o)
 		},
 	}
-	cmd.Flags().StringVar(&project, projectFlagName, "", "Project to list (name or ULID) (required)")
-	markRequired(cmd, projectFlagName)
+	cmd.Flags().StringVar(&project, projectFlagName, "", "Project to list: et/<name> or gh/<owner> (default: every repository you can see)")
 	cmd.Flags().IntVar(&limit, "limit", 0, "Fetch and show only the first N repositories (0 uses the default fetch budget)")
 	cmd.Flags().BoolVar(&all, "all", false, "Fetch every repository instead of the first "+strconv.Itoa(coreListFetchBudget)+" (slower on large projects)")
 	cmd.Flags().BoolVar(&noPager, "no-pager", false, "Print directly to stdout instead of a pager for long output")
@@ -724,7 +698,7 @@ const projectFlagName = "project"
 // wrong project was accepted in silence; warnRedundantProjectFlag is what ends
 // that.
 func bindRepoProjectFlag(cmd *cobra.Command, project *string) {
-	cmd.Flags().StringVar(project, projectFlagName, "", "Owning project (name or ULID); required when <repo> is a bare name, redundant with a /"+nativeCloneForge+"/<project>/<repo> path or a ULID")
+	cmd.Flags().StringVar(project, projectFlagName, "", "Owning project, as et/<name>; required when <repo> is a bare name, redundant with a /"+nativeCloneForge+"/<project>/<repo> path or a ULID")
 	warnRedundantProjectFlag(cmd, project)
 }
 

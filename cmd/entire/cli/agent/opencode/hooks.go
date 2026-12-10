@@ -150,6 +150,34 @@ var (
 	})
 )
 
+// pluginHookCommand is the start of the sh script the plugin runs for every
+// hook (hookCmd in entire_plugin.ts), before the hook name.
+const pluginHookCommand = "entire hooks opencode"
+
+// userPluginRenderFor is the user-level plugin with its hooks running binary
+// (see agent.UserHookBinary): the bare render when binary is "", else one whose
+// hook script checks for and runs the pinned file instead of the first
+// `entire` on PATH.
+func userPluginRenderFor(binary string) (string, error) {
+	render := userPluginRender()
+	if binary == "" {
+		return render, nil
+	}
+	if err := agent.ValidateHookBinary(binary, false); err != nil {
+		return "", fmt.Errorf("cannot pin the entire binary in OpenCode's plugin: %w", err)
+	}
+	bare := agent.SilentHookScript("", pluginHookCommand)
+	if strings.Count(render, bare) != 1 {
+		return "", errors.New("OpenCode plugin template: hook script not found")
+	}
+	return strings.Replace(render, bare, jsTemplateLiteralText(agent.SilentHookScript(binary, pluginHookCommand)), 1), nil
+}
+
+// jsTemplateLiteralText escapes s for a JavaScript template literal.
+func jsTemplateLiteralText(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "`", "\\`", "$", `\$`).Replace(s)
+}
+
 // userLevelPluginPrelude is the user-level code before the plugin's own. Any
 // project Entire plugin this OpenCode runs counts (see agent.ProjectCopyCheck):
 // OpenCode 2 loads only the plugin directory, not the legacy plugins one, and

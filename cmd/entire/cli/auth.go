@@ -175,8 +175,8 @@ func newAuthTokenCmd() *cobra.Command {
 			"The output is a live credential — treat it as a secret. Only the token is\n" +
 			"printed to stdout; errors and the not-logged-in hint go to stderr so command\n" +
 			"substitution stays clean.",
-		Example: "  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://us.console.entire.io/api/v1/clusters\"\n" +
-			"  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://aws-us-east-2.api.entire.io/api/v1/me/activity\"",
+		Example: "  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://us.auth.entire.io/api/v1/clusters\"\n" +
+			"  curl -H \"Authorization: Bearer $(entire auth token)\" \"https://aws-us-east-2.api.entire.io/api/v1/me/activity?timezone=UTC\"",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("jurisdiction") {
@@ -275,11 +275,17 @@ func newAuthStatusCmd() *cobra.Command {
 // authProfile is the subset of the core API's GET /me that `entire auth
 // status` renders.
 type authProfile struct {
-	Handle         string
-	DisplayName    string
-	Email          string
-	Provider       string
-	ProviderUserID string
+	AccountID string
+	// Kind is /me's global.kind: user, service_account, or a value this build
+	// does not know. Empty when the login server sends none.
+	Kind string
+	// ServiceAccountName is set only for a service account.
+	ServiceAccountName string
+	Handle             string
+	DisplayName        string
+	Email              string
+	Provider           string
+	ProviderUserID     string
 	// Jurisdiction is the caller's home jurisdiction slug (e.g. "eu"), used to
 	// pick the default mirror cluster for that jurisdiction. May be empty.
 	//
@@ -458,8 +464,13 @@ func defaultFetchProfile(ctx context.Context, coreURL, token string) (*authProfi
 // profileFromMe reads the caller's identity out of a GET /me response.
 func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 	p := &authProfile{
+		AccountID:      me.Global.AccountId,
 		Provider:       me.Auth.Provider,
 		ProviderUserID: me.Auth.ProviderUserId,
+	}
+	p.Kind, _ = me.Global.Kind.Get()
+	if sa, ok := me.Global.ServiceAccount.Get(); ok {
+		p.ServiceAccountName = sa.Name
 	}
 	p.Handle, _ = me.Global.Handle.Get()
 	if p.Handle == "" {
@@ -475,17 +486,9 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 			}
 		}
 	}
-	// global.homeJurisdiction is the account's own home region. The top-level
-	// me.Jurisdiction field is the serving node's region — reading that one is
-	// what used to make a geo-routed login report the wrong slug.
 	p.Jurisdiction, _ = me.Global.HomeJurisdiction.Get()
 	if ru, ok := me.RegionalUnavailable.Get(); ok {
 		p.ForeignRegion = true
-		// The block also carries a homeCoreUrl and a ready-made message, both
-		// deliberately ignored: that URL points at a console SPA that was
-		// retired (a bare "/" now redirects by role, so it lands on the admin
-		// bundle or the marketing site, never a profile page), and the message
-		// tells the user to open it. Take only the slug, which is sound.
 		if home := strings.TrimSpace(ru.Jurisdiction); home != "" && p.Jurisdiction == "" {
 			p.Jurisdiction = home
 		}
@@ -783,6 +786,13 @@ type authStatusJSON struct {
 	// Server is the login server's bare host; Context is the local name for it.
 	Server  string `json:"server,omitempty"`
 	Context string `json:"context,omitempty"`
+	// AccountType and AccountID are /me's global.kind and global.accountId.
+	// AccountType is user or service_account today and may grow; it is absent
+	// when Server sends no kind. Both are only as trustworthy as Server: a raw
+	// ENTIRE_TOKEN names its own server through its unverified aud, so a
+	// reader that checks identity must check Server too.
+	AccountType string `json:"account_type,omitempty"`
+	AccountID   string `json:"account_id,omitempty"`
 	// User is the provider-qualified handle. The bare handle and provider are
 	// deliberately not split out: one field beats two a caller has to rejoin.
 	//
@@ -832,6 +842,9 @@ type authStatusJSON struct {
 	// never reads contexts.json) must be absent.
 	AvailableContexts *int `json:"available_contexts,omitempty"`
 }
+
+// accountKindServiceAccount is /me's global.kind for a service account.
+const accountKindServiceAccount = "service_account"
 
 // authSessionJSON is one login session (an OAuth refresh-token family).
 type authSessionJSON struct {
@@ -883,6 +896,8 @@ func buildAuthStatusJSON(d authStatusData, opts authStatusOptions) authStatusJSO
 		return out
 	}
 
+	out.AccountType = d.profile.Kind
+	out.AccountID = d.profile.AccountID
 	out.ForeignRegion = d.profile.ForeignRegion
 	out.Jurisdiction = d.profile.Jurisdiction
 	if d.profile.Handle != "" {
@@ -952,6 +967,15 @@ func authIdentityLabel(p *authProfile) string {
 	return displayQualifiedHandle(p.Provider, p.Handle)
 }
 
+// serviceAccountLabel names a service account as "name (svc_…)", or by its ID
+// alone when /me sends no name.
+func serviceAccountLabel(p *authProfile) string {
+	if p.ServiceAccountName == "" {
+		return p.AccountID
+	}
+	return p.ServiceAccountName + " (" + p.AccountID + ")"
+}
+
 // authProfileRows renders the user identity from GET /me, omitting any field
 // the server didn't populate.
 //
@@ -967,6 +991,9 @@ func authIdentityLabel(p *authProfile) string {
 // readers as the JSON `foreign_region` flag.
 func authProfileRows(p *authProfile) []explainRow {
 	var rows []explainRow
+	if p.Kind == accountKindServiceAccount {
+		rows = append(rows, explainRow{Label: "service account", Value: serviceAccountLabel(p)})
+	}
 	if user := authIdentityLabel(p); user != "" {
 		rows = append(rows, explainRow{Label: "user", Value: user})
 	}

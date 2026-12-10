@@ -16,24 +16,27 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-const hybridKeyType = "ssh-mldsa44-ed25519"
+// unknownKeyType stands in for an SSH key type x/crypto cannot parse. It is
+// not a real type, so no x/crypto release will start accepting it. A real one
+// such as ssh-mldsa44-ed25519 parses in some builds and not in others.
+const unknownKeyType = "ssh-unknown-test@example.com"
 
-// hybridKeyLiteral returns "<type> <base64>" for a public key blob labelled
-// as OpenSSH 10.6's hybrid type. x/crypto rejects it on the type name, so the
-// bytes after it do not need to be a real key.
-func hybridKeyLiteral(t *testing.T) string {
+// unknownKeyLiteral returns "<type> <base64>" for a public key blob labelled
+// as unknownKeyType. x/crypto rejects it on the type name, so the bytes after
+// it do not need to be a real key.
+func unknownKeyLiteral(t *testing.T) string {
 	t.Helper()
 
-	pk := make([]byte, 1312+ed25519.PublicKeySize)
+	pk := make([]byte, 32)
 	if _, err := rand.Read(pk); err != nil {
 		t.Fatal(err)
 	}
 	blob := gossh.Marshal(struct {
 		Name string
 		Key  []byte
-	}{hybridKeyType, pk})
+	}{unknownKeyType, pk})
 
-	return hybridKeyType + " " + base64.StdEncoding.EncodeToString(blob)
+	return unknownKeyType + " " + base64.StdEncoding.EncodeToString(blob)
 }
 
 func ed25519KeyLiteral(t *testing.T) string {
@@ -62,17 +65,17 @@ func writeTestFile(t *testing.T, path, content string) {
 func TestAgentKeyLiteral(t *testing.T) {
 	t.Parallel()
 
-	hybrid := hybridKeyLiteral(t)
+	unknown := unknownKeyLiteral(t)
 	dir := t.TempDir()
-	pubPath := filepath.Join(dir, "id_mldsa44_ed25519.pub")
-	writeTestFile(t, pubPath, hybrid+" me@laptop\n")
-	privPath := filepath.Join(dir, "id_mldsa44_ed25519")
+	pubPath := filepath.Join(dir, "id_unknown.pub")
+	writeTestFile(t, pubPath, unknown+" me@laptop\n")
+	privPath := filepath.Join(dir, "id_unknown")
 	writeTestFile(t, privPath, "-----BEGIN OPENSSH PRIVATE KEY-----\n")
 	// A comment that runs past the read cap: only the key line is needed.
 	longCommentPath := filepath.Join(dir, "long_comment.pub")
-	writeTestFile(t, longCommentPath, hybrid+strings.Repeat(" w", maxPublicKeyFileRead)+"\n")
+	writeTestFile(t, longCommentPath, unknown+strings.Repeat(" w", maxPublicKeyFileRead)+"\n")
 
-	typeName, b64, _ := strings.Cut(hybrid, " ")
+	typeName, b64, _ := strings.Cut(unknown, " ")
 	mislabelled := "ssh-ed25519 " + b64
 
 	tests := []struct {
@@ -80,11 +83,11 @@ func TestAgentKeyLiteral(t *testing.T) {
 		signingKey string
 		want       string
 	}{
-		{"key:: literal with comment", "key::" + hybrid + " me@laptop", hybrid},
-		{"bare ssh- literal", hybrid + " me@laptop", hybrid},
-		{".pub path", pubPath, hybrid},
-		{".pub with a comment longer than the read cap", longCommentPath, hybrid},
-		{"tab-separated key:: literal", "key::\t" + typeName + "\t" + b64 + "\tme@laptop", hybrid},
+		{"key:: literal with comment", "key::" + unknown + " me@laptop", unknown},
+		{"bare ssh- literal", unknown + " me@laptop", unknown},
+		{".pub path", pubPath, unknown},
+		{".pub with a comment longer than the read cap", longCommentPath, unknown},
+		{"tab-separated key:: literal", "key::\t" + typeName + "\t" + b64 + "\tme@laptop", unknown},
 		{"private key path", privPath, ""},
 		{"missing .pub file", filepath.Join(dir, "missing.pub"), ""},
 		{"empty", "", ""},
@@ -178,15 +181,15 @@ func sshSigningConfig(t *testing.T, signingKey string) *config.Config {
 }
 
 func TestLoadObjectSignerFromConfigs_UnparsableSSHKeySignsThroughAgent(t *testing.T) { //nolint:paralleltest // t.Setenv requires non-parallel
-	hybrid := hybridKeyLiteral(t)
-	pubPath := filepath.Join(t.TempDir(), "id_mldsa44_ed25519.pub")
-	writeTestFile(t, pubPath, hybrid+" me@laptop\n")
+	unknown := unknownKeyLiteral(t)
+	pubPath := filepath.Join(t.TempDir(), "id_unknown.pub")
+	writeTestFile(t, pubPath, unknown+" me@laptop\n")
 
 	tests := []struct {
 		name       string
 		signingKey string
 	}{
-		{"key:: literal", "key::" + hybrid},
+		{"key:: literal", "key::" + unknown},
 		{".pub path", pubPath},
 	}
 	for _, tc := range tests {
@@ -217,8 +220,8 @@ func TestLoadObjectSignerFromConfigs_UnparsableSSHKeySignsThroughAgent(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.TrimSpace(string(key)) != hybrid {
-				t.Errorf("ssh-keygen key file = %q, want %q", key, hybrid)
+			if strings.TrimSpace(string(key)) != unknown {
+				t.Errorf("ssh-keygen key file = %q, want %q", key, unknown)
 			}
 		})
 	}
@@ -228,8 +231,8 @@ func TestLoadObjectSignerFromConfigs_NoKeygenFallback(t *testing.T) { //nolint:p
 	dir := t.TempDir()
 	edPub := filepath.Join(dir, "id_ed25519.pub")
 	writeTestFile(t, edPub, ed25519KeyLiteral(t)+"\n")
-	hybridPriv := filepath.Join(dir, "id_mldsa44_ed25519")
-	writeTestFile(t, hybridPriv, "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+	unknownPriv := filepath.Join(dir, "id_unknown")
+	writeTestFile(t, unknownPriv, "-----BEGIN OPENSSH PRIVATE KEY-----\n")
 
 	tests := []struct {
 		name       string
@@ -238,7 +241,7 @@ func TestLoadObjectSignerFromConfigs_NoKeygenFallback(t *testing.T) { //nolint:p
 		// x/crypto parses it, so its in-process failure (no agent) stands.
 		{"parsable key without agent", edPub},
 		// Only public keys can be forced through the agent.
-		{"private key path", hybridPriv},
+		{"private key path", unknownPriv},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,7 +261,7 @@ func TestLoadObjectSignerFromConfigs_UnparsableSSHKeyWithoutKeygen(t *testing.T)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("SSH_AUTH_SOCK", "")
 
-	signingKey := "key::" + hybridKeyLiteral(t)
+	signingKey := "key::" + unknownKeyLiteral(t)
 	if signer, ok := loadObjectSignerFromConfigs(context.Background(), config.NewConfig(), sshSigningConfig(t, signingKey)); ok {
 		t.Fatalf("loadObjectSignerFromConfigs() = %v, true; want no signer without ssh-keygen", signer)
 	}

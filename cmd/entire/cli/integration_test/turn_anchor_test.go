@@ -83,6 +83,17 @@ func requireAnchorThenPointer(t *testing.T, text, anchor string) {
 	require.Contains(t, rest, "entire agent-help")
 }
 
+// requireAnchorThenIntent checks a later prompt's text: its anchor, then the
+// session intent request, which is on by default.
+func requireAnchorThenIntent(t *testing.T, text, anchor string) {
+	t.Helper()
+	first, rest, ok := strings.Cut(text, "\n\n")
+	require.True(t, ok, "later prompts carry the anchor and the intent request: %q", text)
+	require.Equal(t, anchor, first)
+	require.Contains(t, rest, transcriptlib.SessionIntentMarker)
+	require.NotContains(t, rest, "entire agent-help", "the pointer text goes out once")
+}
+
 func TestTurnAnchor_ClaudeCodeEveryPrompt(t *testing.T) {
 	t.Parallel()
 	env := NewRepoWithCommit(t)
@@ -96,7 +107,7 @@ func TestTurnAnchor_ClaudeCodeEveryPrompt(t *testing.T) {
 	second := additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input))
 	secondAnchor := wantTurnAnchor(t, env, agentClaudeCode, sessionID)
 	require.NotEqual(t, firstAnchor, secondAnchor, "each prompt carries its own turn ID")
-	require.Equal(t, secondAnchor, second, "later prompts carry the anchor alone")
+	requireAnchorThenIntent(t, second, secondAnchor)
 }
 
 func TestTurnAnchor_Codex(t *testing.T) {
@@ -118,7 +129,7 @@ func TestTurnAnchor_Codex(t *testing.T) {
 
 	input["turn_id"] = "codex-turn-2"
 	second := additionalContextFrom(t, runTurnStartHookOutput(t, env, "codex", "user-prompt-submit", input))
-	require.Equal(t, wantTurnAnchor(t, env, "codex", sessionID), second)
+	requireAnchorThenIntent(t, second, wantTurnAnchor(t, env, "codex", sessionID))
 }
 
 func TestTurnAnchor_Pi(t *testing.T) {
@@ -131,7 +142,7 @@ func TestTurnAnchor_Pi(t *testing.T) {
 	requireAnchorThenPointer(t, first, wantTurnAnchor(t, env, "pi", sessionID))
 
 	second := piInjectedContextFrom(t, runTurnStartHookOutput(t, env, "pi", "before_agent_start", input))
-	require.Equal(t, wantTurnAnchor(t, env, "pi", sessionID), second)
+	requireAnchorThenIntent(t, second, wantTurnAnchor(t, env, "pi", sessionID))
 }
 
 // A review session skips Entire's pointer text but still gets the anchor on

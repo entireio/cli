@@ -227,14 +227,14 @@ func (s *sessionIntentServer) set(fn func(*sessionIntentServer)) {
 }
 
 // newSessionIntentEnv is a repo on a feature branch with origin
-// entireio/cli, logged in to a fake core, with session_intent on. Every API
-// URL, including ENTIRE_API_BASE_URL, names the fake server, so a sender the
-// hooks start detached reaches nothing else: it is refused there before any
-// request, because it runs without --insecure-http-auth.
+// entireio/cli, logged in to a fake core, with session intent on (the
+// default). Every API URL, including ENTIRE_API_BASE_URL, names the fake
+// server, so a sender the hooks start detached reaches nothing else: it is
+// refused there before any request, because it runs without
+// --insecure-http-auth.
 func newSessionIntentEnv(t *testing.T) (*TestEnv, *sessionIntentServer) {
 	t.Helper()
 	env := NewFeatureBranchEnv(t)
-	env.PatchSettings(map[string]any{"session_intent": true})
 	addTrailResumeIntegrationOrigin(t, env, "https://github.com/entireio/cli.git")
 	server := newSessionIntentServer(t)
 	configureTrailResumeIntegrationAuth(t, env, server.URL)
@@ -373,7 +373,7 @@ func TestSessionIntent_HookRecordsNothing(t *testing.T) {
 	t.Run("setting off", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newSessionIntentEnv(t)
-		env.PatchSettings(map[string]any{"session_intent": false})
+		env.PatchSettings(map[string]any{"disable_session_intent": true})
 		sessionID := startClaudeSession(t, env)
 		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
 		require.Nil(t, sessionIntentState(t, env, sessionID))
@@ -418,7 +418,6 @@ func TestSessionIntent_HookRecordsNothing(t *testing.T) {
 		env, _ := newSessionIntentEnv(t)
 		sessionID := startClaudeSession(t, env)
 		env.PatchSettings(map[string]any{
-			"session_intent": true,
 			"redaction": map[string]any{
 				"betterleaks": map[string]any{"enabled": false},
 				"goredact":    map[string]any{"enabled": false},

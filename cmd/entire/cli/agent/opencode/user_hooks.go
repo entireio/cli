@@ -53,7 +53,7 @@ func (userPluginSource) UserFile() (agent.GeneratedUserFile, error) {
 		Home:    home,
 		Path:    filepath.Join(home, pluginDirName, pluginFileName),
 		Marker:  agent.UserLevelMarker,
-		Content: renderPluginFor(true),
+		Render:  userPluginRenderFor,
 		Version: userVersionPattern,
 	}, nil
 }

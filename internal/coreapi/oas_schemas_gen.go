@@ -11812,11 +11812,17 @@ type MeGlobal struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// The account-level Display Name: provider-asserted, not user-editable. Null until seeded. Distinct
 	// from regional.displayName, the free-editable provider-login mirror.
-	DisplayName      OptString          `json:"displayName"`
-	Handle           OptString          `json:"handle"`
-	Handles          []MeIdentityHandle `json:"handles"`
-	HomeJurisdiction OptString          `json:"homeJurisdiction"`
-	AdditionalProps  MeGlobalAdditional
+	DisplayName OptString          `json:"displayName"`
+	Handle      OptString          `json:"handle"`
+	Handles     []MeIdentityHandle `json:"handles"`
+	// The account's home jurisdiction. For a service account it is the jurisdiction of the owning
+	// project, and absent when no project owns it.
+	HomeJurisdiction OptString `json:"homeJurisdiction"`
+	// The kind of account that the credential authenticates.
+	Kind OptString `json:"kind"`
+	// Present only for a service account.
+	ServiceAccount  OptMeServiceAccount `json:"service_account"`
+	AdditionalProps MeGlobalAdditional
 }
 
 // GetAccountId returns the value of AccountId.
@@ -11852,6 +11858,16 @@ func (s *MeGlobal) GetHandles() []MeIdentityHandle {
 // GetHomeJurisdiction returns the value of HomeJurisdiction.
 func (s *MeGlobal) GetHomeJurisdiction() OptString {
 	return s.HomeJurisdiction
+}
+
+// GetKind returns the value of Kind.
+func (s *MeGlobal) GetKind() OptString {
+	return s.Kind
+}
+
+// GetServiceAccount returns the value of ServiceAccount.
+func (s *MeGlobal) GetServiceAccount() OptMeServiceAccount {
+	return s.ServiceAccount
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -11892,6 +11908,16 @@ func (s *MeGlobal) SetHandles(val []MeIdentityHandle) {
 // SetHomeJurisdiction sets the value of HomeJurisdiction.
 func (s *MeGlobal) SetHomeJurisdiction(val OptString) {
 	s.HomeJurisdiction = val
+}
+
+// SetKind sets the value of Kind.
+func (s *MeGlobal) SetKind(val OptString) {
+	s.Kind = val
+}
+
+// SetServiceAccount sets the value of ServiceAccount.
+func (s *MeGlobal) SetServiceAccount(val OptMeServiceAccount) {
+	s.ServiceAccount = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -12193,6 +12219,56 @@ func (s *MeRegionalUnavailableError) UnmarshalText(data []byte) error {
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
+}
+
+// Ref: #/components/schemas/MeServiceAccount
+type MeServiceAccount struct {
+	// The name of the service account.
+	Name string `json:"name"`
+	// The project that owns the service account. Absent for one that Entire operates.
+	ProjectID       OptString `json:"project_id"`
+	AdditionalProps MeServiceAccountAdditional
+}
+
+// GetName returns the value of Name.
+func (s *MeServiceAccount) GetName() string {
+	return s.Name
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *MeServiceAccount) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MeServiceAccount) GetAdditionalProps() MeServiceAccountAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *MeServiceAccount) SetName(val string) {
+	s.Name = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *MeServiceAccount) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MeServiceAccount) SetAdditionalProps(val MeServiceAccountAdditional) {
+	s.AdditionalProps = val
+}
+
+type MeServiceAccountAdditional map[string]jx.Raw
+
+func (s *MeServiceAccountAdditional) init() MeServiceAccountAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/Membership
@@ -15809,6 +15885,52 @@ func (o OptMeRegionalUnavailable) Get() (v MeRegionalUnavailable, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptMeRegionalUnavailable) Or(d MeRegionalUnavailable) MeRegionalUnavailable {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMeServiceAccount returns new OptMeServiceAccount with value set to v.
+func NewOptMeServiceAccount(v MeServiceAccount) OptMeServiceAccount {
+	return OptMeServiceAccount{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMeServiceAccount is optional MeServiceAccount.
+type OptMeServiceAccount struct {
+	Value MeServiceAccount
+	Set   bool
+}
+
+// IsSet returns true if OptMeServiceAccount was set.
+func (o OptMeServiceAccount) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMeServiceAccount) Reset() {
+	var v MeServiceAccount
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMeServiceAccount) SetTo(v MeServiceAccount) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMeServiceAccount) Get() (v MeServiceAccount, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMeServiceAccount) Or(d MeServiceAccount) MeServiceAccount {
 	if v, ok := o.Get(); ok {
 		return v
 	}

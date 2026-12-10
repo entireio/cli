@@ -22,8 +22,8 @@ func newSessionIntentsCmd() *cobra.Command {
 within the last day, as their agents stated them. Each line shows the agent,
 session, branch and owner, when the session was last seen (it reports in at
 most every 15 minutes, at the start and end of a turn) and when it stated its
-intent. Ended sessions are not listed. Sessions publish an intent only when
-the session_intent setting is on.`,
+intent. Ended sessions are not listed. Sessions publish an intent unless it is
+turned off (entire configure --session-intent=false).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
