@@ -151,6 +151,16 @@ type mockInventoryAgent struct {
 
 var _ agent.InventoryAwareExtractor = (*mockInventoryAgent)(nil)
 
+// mockBudgetedInventoryAgent is a mockInventoryAgent whose host, like Codex's,
+// kills the session-end hook once its budget runs out.
+type mockBudgetedInventoryAgent struct {
+	*mockInventoryAgent
+}
+
+var _ agent.SessionEndBudgeter = (*mockBudgetedInventoryAgent)(nil)
+
+func (m *mockBudgetedInventoryAgent) SessionEndBudget() time.Duration { return time.Hour }
+
 func (m *mockInventoryAgent) ExtractWithSubagentInventory(_ context.Context, _ []byte, _ int, _ []agent.SubagentReference) (agent.InventoryExtraction, error) {
 	if m.beforeReturn != nil {
 		m.beforeReturn()
@@ -5031,46 +5041,47 @@ func TestCodexSessionEndRecordsIntentEndBeforeInventoryRead(t *testing.T) {
 		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
 	}))
 	read := false
-	ag := &mockInventoryAgent{mockLifecycleAgent: newMockAgent(), beforeReturn: func() {
+	ag := &mockBudgetedInventoryAgent{&mockInventoryAgent{mockLifecycleAgent: newMockAgent(), beforeReturn: func() {
 		read = true
 		state, err := strategy.LoadSessionState(ctx, id)
 		require.NoError(t, err)
 		require.NotNil(t, state.SessionIntent.EndedAt, "the host may kill the process during child reads")
-	}}
+	}}}
 	ag.agentType = agent.AgentTypeCodex
 	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
 	require.True(t, read, "the child reads ran")
 }
 
-// An intent can be recorded after session end's first look at it: Claude's
-// echo hook runs asynchronously while the end is still finishing. Session end
-// looks again when it is done, so that intent is ended too.
-func TestSessionEndEndsIntentRecordedDuringEnd(t *testing.T) {
+// A host without a session-end budget, like Claude Code's, has an async echo
+// hook that can state a new intent while session end is still running. The old
+// intent must not look ended before the session does, or the new one is
+// refused and a later resume restates the old one.
+func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
 	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
 	setupStopTestRepo(t)
 	writeSessionIntentSetting(t, true)
-	spawn := sessionIntentSpawn
-	sessionIntentSpawn = func(string, string) {}
-	t.Cleanup(func() { sessionIntentSpawn = spawn })
 	ctx := t.Context()
-	const id = "intent-recorded-during-end"
-	complete := true
+	const id = "intent-ended-after-session"
+	var phasesAtEnd []session.Phase
+	spawn := sessionIntentSpawn
+	sessionIntentSpawn = func(string, string) {
+		state, err := strategy.LoadSessionState(ctx, id)
+		require.NoError(t, err)
+		phasesAtEnd = append(phasesAtEnd, state.Phase)
+	}
+	t.Cleanup(func() { sessionIntentSpawn = spawn })
 	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
-		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, SubagentInventoryComplete: &complete,
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive,
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
 	}))
-	ag := &mockInventoryAgent{mockLifecycleAgent: newMockAgent(), beforeReturn: func() {
-		require.NoError(t, strategy.MutateSessionState(ctx, id, func(st *strategy.SessionState) error {
-			st.SessionIntent = &session.IntentState{Text: "ship it", SetAt: time.Now()}
-			return nil
-		}))
-	}}
-	ag.agentType = agent.AgentTypeCodex
+	ag := newMockAgent()
+	ag.agentType = agent.AgentTypeClaudeCode
 	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
 
+	require.Equal(t, []session.Phase{session.PhaseEnded}, phasesAtEnd, "the intent's end is recorded once, after the session ended")
 	state, err := strategy.LoadSessionState(ctx, id)
 	require.NoError(t, err)
-	require.NotNil(t, state.SessionIntent)
-	require.NotNil(t, state.SessionIntent.EndedAt, "an intent recorded during session end must not outlive it")
+	require.NotNil(t, state.SessionIntent.EndedAt)
 }
 
 // TestHandleLifecycleSubagentEnd_SubagentStop_RecordsSubagentTokenUsage pins
