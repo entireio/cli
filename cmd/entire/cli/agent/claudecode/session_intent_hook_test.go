@@ -208,13 +208,81 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 
 // setBashMatcher returns an edit that moves the entries under Bash to matcher.
 func setBashMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return setMatcher("Bash", matcher)
+}
+
+// setMatcher returns an edit that moves the entries under from to matcher.
+func setMatcher(from, matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
 	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
 		for i := range ms {
-			if ms[i].Matcher == "Bash" {
+			if ms[i].Matcher == from {
 				ms[i].Matcher = matcher
 			}
 		}
 		return ms
+	}
+}
+
+// Claude Code reads a matcher of letters, digits, underscores, hyphens, | and ,
+// as a list of exact tool names, "" and "*" as every tool, and anything else
+// as a JavaScript regular expression. A pattern Go cannot compile, such as a
+// lookahead, counts as covering the tool: reporting a working hook missing
+// would lead doctor to add a second one.
+func TestMatcherCoversTool(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		matcher string
+		want    bool
+	}{
+		{matcher: "", want: true},
+		{matcher: "*", want: true},
+		{matcher: "Bash", want: true},
+		{matcher: "Read|Bash", want: true},
+		{matcher: "Read, Bash", want: true},
+		{matcher: "Bash,my-tool", want: true},
+		{matcher: "Bash2"},
+		{matcher: "Read|Edit"},
+		{matcher: "my-Bash-tool"},
+		{matcher: "^Bash$", want: true},
+		{matcher: ".*", want: true},
+		{matcher: "Ba.h", want: true},
+		{matcher: "Notebook.*"},
+		{matcher: "^(?!Read$).*", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.matcher, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, matcherCoversTool(tt.matcher, "Bash"))
+		})
+	}
+}
+
+// Every required hook reads its matcher the way Claude Code does, so a working
+// Agent or Skill hook under a wider or anchored matcher is not reported
+// missing, and doctor does not offer to rewrite a config that already works.
+func TestMissingRequiredHooks_MatcherShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func([]ClaudeHookMatcher) []ClaudeHookMatcher
+		want bool
+	}{
+		{name: "Agent hook under every tool", edit: setMatcher(subagentToolMatcher, "*")},
+		{name: "Agent hook under an anchored pattern", edit: setMatcher(subagentToolMatcher, "^Agent$")},
+		{name: "Skill hook in a hyphenated list", edit: setMatcher(skillToolMatcher, "Skill,my-tool")},
+		{name: "Skill hook under a pattern that misses it", edit: setMatcher(skillToolMatcher, "^Read$"), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			editPostToolUse(t, tempDir, tt.edit)
+			require.Equal(t, tt.want, a.MissingRequiredHooks(context.Background()))
+		})
 	}
 }
 

@@ -907,40 +907,34 @@ func splitMatcherTools(matcher string) []string {
 
 // matcherCoversTool reports whether a Claude Code tool matcher runs its hooks
 // for tool. An empty or "*" matcher runs for every tool, and a list of tool
-// names (letters, digits and underscores, separated by | or ,) matches its
-// names exactly. Anything else is a regular expression; it counts when it
-// matches anywhere in the name, so an unclear pattern leans toward covering
-// the tool rather than reporting a working hook missing.
+// names (letters, digits, underscores and hyphens, separated by | or ,)
+// matches its names exactly. Anything else is a JavaScript regular expression;
+// it counts when it matches anywhere in the name. One Go cannot compile, such
+// as a lookahead, counts as covering the tool: reporting a working hook
+// missing would lead doctor to add a second one.
 func matcherCoversTool(matcher, tool string) bool {
 	if matcher == "" || matcher == "*" {
 		return true
 	}
 	isList := strings.IndexFunc(matcher, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_|, ", r)
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-|, ", r)
 	}) < 0
 	if isList {
 		return slices.Contains(splitMatcherTools(matcher), tool)
 	}
 	re, err := regexp.Compile(matcher)
-	return err == nil && re.MatchString(tool)
+	return err != nil || re.MatchString(tool)
 }
 
 // hasEntireHookCoveringTools reports whether an Entire hook is installed under a
-// matcher that covers every tool in want. A widened matcher still counts: a
-// matcher of "TaskCreate|TaskUpdate|TaskGet" covers {TaskCreate, TaskUpdate},
-// so users who broaden a matcher aren't falsely flagged as outdated. The same
-// exact-string rules apply to SubagentStart's agent-type matchers.
+// matcher that covers every tool in want, read as matcherCoversTool reads it.
+// A widened matcher still counts: "TaskCreate|TaskUpdate|TaskGet" or "*"
+// covers {TaskCreate, TaskUpdate}, so users who broaden a matcher aren't
+// falsely flagged as outdated. SubagentStart's agent-type matchers follow the
+// same rules.
 func hasEntireHookCoveringTools(matchers []ClaudeHookMatcher, want []string) bool {
 	for _, matcher := range matchers {
-		have := splitMatcherTools(matcher.Matcher)
-		coversAll := true
-		for _, w := range want {
-			if !slices.Contains(have, w) {
-				coversAll = false
-				break
-			}
-		}
-		if !coversAll {
+		if slices.ContainsFunc(want, func(w string) bool { return !matcherCoversTool(matcher.Matcher, w) }) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {
