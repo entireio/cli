@@ -487,7 +487,7 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	bypass := !m.Mergeable
 	if bypass {
 		if !opts.Force || bypassable == 0 {
-			return trailMergeBlockedError(ref, v, gates)
+			return withAutoMergeHint(trailMergeBlockedError(ref, v, gates), found, ref, gates)
 		}
 		if !v.allowed {
 			return fmt.Errorf("cannot merge %s with --force: %s", ref.Label, v.denial)
@@ -978,6 +978,9 @@ func printTrailMergeReadiness(w io.Writer, t *api.TrailResource, ref trailMergeR
 	}
 	if branchPlan != "" {
 		fmt.Fprintf(w, "  %s%s\n", label("Branch:    "), branchPlan)
+	}
+	if line := autoMergeShowLine(t.AutoMerge.Project()); line != "" {
+		fmt.Fprintf(w, "  %s%s\n", label("Auto-merge: "), line)
 	}
 }
 

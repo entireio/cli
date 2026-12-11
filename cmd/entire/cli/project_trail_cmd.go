@@ -341,6 +341,9 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 			}
 			fmt.Fprintf(&block, "  %s%s\n", label("Review:    "), review)
 		}
+		if line := autoMergeShowLine(c.AutoMerge); line != "" {
+			fmt.Fprintf(&block, "  %s%s\n", label("Auto-merge: "), line)
+		}
 		printTrailMergeability(&block, styles, label, c.gates)
 		for line := range strings.Lines(block.String()) {
 			fmt.Fprint(w, "  "+line)
@@ -614,7 +617,7 @@ func projectTrailChangeLabel(trail api.ProjectTrail, change *projectTrailCurrent
 func newProjectTrailCreateCmd() *cobra.Command {
 	var fields projectTrailFields
 	var branch, base, action, key string
-	var noBranch, checkout bool
+	var noBranch, checkout, autoMerge, noAutoMerge bool
 	var addAssignees []string
 	cmd := &cobra.Command{
 		Use: cmdCreate, Short: "Create a trail and publish its branch",
@@ -626,6 +629,9 @@ func newProjectTrailCreateCmd() *cobra.Command {
 			}
 			if noBranch && (cmd.Flags().Changed("branch") || cmd.Flags().Changed("base") || cmd.Flags().Changed("branch-action")) {
 				return errors.New("--no-branch cannot be combined with --branch, --base, or --branch-action")
+			}
+			if noBranch && (autoMerge || noAutoMerge) {
+				return errors.New("--no-branch creates no change, so --auto-merge and --no-auto-merge do not apply")
 			}
 			if err := validateProjectTrailCreateCheckout(cmd, checkout, noBranch, action); err != nil {
 				return err
@@ -647,6 +653,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 			}
 			if !noBranch || trailRepoFlag(cmd) != "" || projectTrailProjectFlag(cmd) == "" {
 				change := projectTrailChangeRequest(fields.Status, "", branch, base, action)
+				change.AutoMerge = declineAutoMerge(noAutoMerge)
 				return createAndPrintRepositoryScopedProjectTrail(cmd, request, change, key, current, checkout)
 			}
 			return createUnscopedProjectTrail(cmd, request, key)
@@ -661,6 +668,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 		panic(fmt.Sprintf("hide add-assignee flag: %v", err))
 	}
 	addProjectTrailCreationFlags(cmd, &branch, &base, &action, &key)
+	addAutoMergeCreationFlags(cmd, &autoMerge, &noAutoMerge)
 	addJSONFlag(cmd)
 	return cmd
 }
