@@ -124,7 +124,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, s)
-	writeEffectiveRedaction(w, s, loadUserRedactionHere(ctx), "  ")
+	writeEffectiveRedaction(w, s, settings.LoadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
 	writeUncoveredAgents(ctx, w, s)
@@ -228,7 +228,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, effectiveSettings)
-	writeEffectiveRedaction(w, effectiveSettings, loadUserRedactionHere(ctx), "  ")
+	writeEffectiveRedaction(w, effectiveSettings, settings.LoadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
 	writeUncoveredAgents(ctx, w, effectiveSettings)
@@ -1509,7 +1509,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		UserSettingsIgnored: s.UserLayerRejections(),
 		UserSettingsError:   userSettingsErr,
 		NotRecordedReason:   s.NotRecordedReason(),
-		Redaction:           effectiveRedaction(s, loadUserRedactionHere(ctx)),
+		Redaction:           effectiveRedaction(s, settings.LoadUserRedactionHere(ctx)),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
