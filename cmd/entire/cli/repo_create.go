@@ -11,10 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-git/go-git/v6/config"
+	format "github.com/go-git/go-git/v6/plumbing/format/config"
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/internal/coreapi"
 )
 
@@ -101,6 +105,31 @@ var repoCreateFlags = []string{projectFlagName, repoCreateFlagVisibility, repoCr
 // an empty value.
 func repoCreateFlagsGiven(cmd *cobra.Command) bool {
 	return slices.ContainsFunc(repoCreateFlags, cmd.Flags().Changed)
+}
+
+// localRepoObjectFormat reports the object format of the git repository the
+// command runs in, so a new repo can take the history pushed from it. It
+// returns "" only when git reports no repository here. A repository it cannot
+// read is an error: guessing sha1 for a sha256 repository creates a repo that
+// refuses its pushes.
+func localRepoObjectFormat(ctx context.Context) (coreapi.CreateRepoInputBodyObjectFormat, error) {
+	repo, err := gitrepo.OpenCurrent(ctx)
+	if errors.Is(err, paths.ErrNotARepository) {
+		return "", nil
+	}
+	var cfg *config.Config
+	if err == nil {
+		defer repo.Close()
+		cfg, err = repo.Config()
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the local repository's object format (pass --%s to choose one): %w", repoCreateFlagObjectFormat, err)
+	}
+	// A repository without the objectformat extension is sha1.
+	if cfg.Extensions.ObjectFormat == format.SHA256 {
+		return coreapi.CreateRepoInputBodyObjectFormatSHA256, nil
+	}
+	return coreapi.CreateRepoInputBodyObjectFormatSHA1, nil
 }
 
 // createRepo sends the create request and returns the created repo in the

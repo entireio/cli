@@ -276,6 +276,11 @@ object.
 --project, --visibility and --object-format are the flag form: give any
 of them and both a name and --project are required.
 
+Without --object-format, a run inside a git repository creates the
+repository with that repository's object format (sha1 or sha256) and
+says so on stderr. The wizard starts from it too. Outside a git
+repository the server's default applies.
+
 --visibility is set once the repository is ready, or straight after
 creation with --no-wait: public grants read-only (pull) access to any
 authenticated Entire user, private restricts it to explicit grantees.
@@ -359,6 +364,17 @@ and recovery instructions go to stderr.`,
 				}
 				return runRepoCreateWizard(cmd, req.name, opts)
 			}
+			if req.objectFormat == "" {
+				local, err := localRepoObjectFormat(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				if local != "" {
+					req.objectFormat = local
+					fmt.Fprintf(cmd.ErrOrStderr(), "Using object format %s from the local repository.\n", local)
+				}
+			}
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				ctx, cancel := context.WithTimeout(ctx, waitTimeout)
 				defer cancel()
@@ -381,7 +397,7 @@ and recovery instructions go to stderr.`,
 	// (the wizard asks for it): agents read this list and never have a
 	// terminal, so it is the only place they learn it.
 	cmd.Flags().StringVar(&projectRef, projectFlagName, "", "Owning project, as et/<name> (required; run in a terminal without --project, --visibility or --object-format to be asked instead)")
-	cmd.Flags().StringVar(&objectFormat, repoCreateFlagObjectFormat, "", "Git object format for the repository: sha1 or sha256 (defaults to the server default)")
+	cmd.Flags().StringVar(&objectFormat, repoCreateFlagObjectFormat, "", "Git object format for the repository: sha1 or sha256 (defaults to the current git repository's format, else the server default)")
 	cmd.Flags().StringVar(&visibility, repoCreateFlagVisibility, "", "Visibility to set after creation: public or private (new repositories are private)")
 	addJSONFlag(cmd)
 	return cmd

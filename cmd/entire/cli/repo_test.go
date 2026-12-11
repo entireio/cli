@@ -270,6 +270,9 @@ func serveRepoCreate(t *testing.T) <-chan []byte {
 // serveRepoCreateWith is serveRepoCreate answering with the given created repo.
 func serveRepoCreateWith(t *testing.T, created *coreapi.Repo) <-chan []byte {
 	t.Helper()
+	// create reads the current repository's object format: keep it off the
+	// developer's checkout.
+	t.Chdir(t.TempDir())
 	bodyCh := make(chan []byte, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

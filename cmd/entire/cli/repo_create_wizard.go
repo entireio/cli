@@ -99,6 +99,10 @@ type repoCreateState struct {
 	// pickedProject is the accessible project select's binding; see
 	// projectGroup.
 	pickedProject string
+	// localObjectFormat is the format of the git repository the wizard runs
+	// in, or "" outside one. It replaces the server default when the
+	// advanced step is declined.
+	localObjectFormat coreapi.CreateRepoInputBodyObjectFormat
 
 	// The live pages whose headings recap earlier answers; nil outside the
 	// paged form.
@@ -210,19 +214,35 @@ func (s *repoCreateState) request() repoCreateRequest {
 		name:        strings.TrimSpace(s.answers.Name),
 		visibility:  s.answers.Visibility,
 	}
-	// A declined advanced step leaves the format to the server.
+	// A declined advanced step keeps the local repository's format, or
+	// leaves the format to the server outside a repository.
 	if s.answers.Advanced {
 		req.objectFormat = s.answers.ObjectFormat
+	} else {
+		req.objectFormat = s.localObjectFormat
 	}
 	return req
 }
 
+// useLocalObjectFormat seeds the editable answer and keeps a separate copy.
+// An answer edited on the advanced step does not apply once that step is
+// declined. The create then uses the local format.
+func (s *repoCreateState) useLocalObjectFormat(f coreapi.CreateRepoInputBodyObjectFormat) {
+	s.localObjectFormat = f
+	s.answers.ObjectFormat = f
+}
+
 // objectFormatDisplay is the object format the create will use.
 func (s *repoCreateState) objectFormatDisplay() string {
-	if f := s.request().objectFormat; f != "" {
+	f := s.request().objectFormat
+	switch {
+	case f == "":
+		return string(repoCreateDefaultObjectFormat) + " (server default)"
+	case !s.answers.Advanced:
+		return string(f) + " (local repository)"
+	default:
 		return string(f)
 	}
-	return string(repoCreateDefaultObjectFormat) + " (server default)"
 }
 
 // command is the flag form of the answers, so the summary teaches the
@@ -283,6 +303,13 @@ func runRepoCreateWizard(cmd *cobra.Command, name string, opts repoCreateOptions
 		s, err := newRepoCreateState(projects, name, repoCreateFolderName(ctx))
 		if err != nil {
 			return err
+		}
+		local, err := localRepoObjectFormat(ctx)
+		if err != nil {
+			return err
+		}
+		if local != "" {
+			s.useLocalObjectFormat(local)
 		}
 		// The name index outlives no wizard: its loads stop with this call.
 		namesCtx, cancelNames := context.WithCancel(ctx)

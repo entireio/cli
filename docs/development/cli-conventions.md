@@ -368,7 +368,11 @@ always runnable in every build.
   form: `--project`, `--visibility` or `--object-format` with an input
   missing is refused before any request, even in a terminal, and so is any
   missing input without a terminal (`--json` still prompts, as `grant add` does:
-  stdout carries only the result). Projects reporting
+  stdout carries only the result). Without `--object-format`, a run inside a
+  git repository sends that repository's object format and says so on stderr;
+  the wizard starts from it and keeps it when the advanced step is declined.
+  Outside a repository nothing is sent and the server's default applies. A
+  repository whose format cannot be read is an error, not a guess. Projects reporting
   `canCreateRepository: false` are hidden (one reporting no capabilities is
   offered and the server decides, as with `project create`'s orgs). The
   duplicate-name check reads each project's repo

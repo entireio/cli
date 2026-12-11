@@ -20,6 +20,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/go-git/go-git/v6"
+	format "github.com/go-git/go-git/v6/plumbing/format/config"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
@@ -101,6 +103,9 @@ func defaultCreateProjects() []fakeCreateProject {
 // Callers must not be parallel.
 func (f *fakeRepoCreateCore) serve() {
 	f.t.Helper()
+	// create reads the current repository's object format: keep it off the
+	// developer's checkout.
+	f.t.Chdir(f.t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(f.handle))
 	f.t.Cleanup(srv.Close)
 	prev := activeCoreClient
@@ -1256,4 +1261,143 @@ func TestRepoCreate_NoWaitSetsTheVisibility(t *testing.T) {
 	_, _, err = execRepoCreateArgs(t, "web", "--no-wait")
 	require.NoError(t, err, "the wizard runs with --no-wait")
 	require.Equal(t, []string{`{"visibility":"public"}`}, f.visBodies)
+}
+
+func initRepoWithObjectFormat(t *testing.T, of format.ObjectFormat) string {
+	t.Helper()
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false, git.WithObjectFormat(of))
+	require.NoError(t, err)
+	require.NoError(t, repo.Close())
+	return dir
+}
+
+// Without --object-format, a create run inside a git repository asks for
+// that repository's format, so its history can be pushed to the new repo.
+// Outside a repository the request still leaves the format to the server.
+//
+// Not parallel: changes the working directory and swaps package-level seams.
+func TestRepoCreate_DefaultsToTheLocalObjectFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dir        func(t *testing.T) string
+		args       []string
+		wantFormat string
+		wantNotice string
+	}{
+		{
+			name:       "sha256 repository",
+			dir:        func(t *testing.T) string { return initRepoWithObjectFormat(t, format.SHA256) },
+			wantFormat: "sha256",
+			wantNotice: "Using object format sha256 from the local repository.\n",
+		},
+		{
+			name:       "sha1 repository",
+			dir:        func(t *testing.T) string { return initRepoWithObjectFormat(t, format.SHA1) },
+			wantFormat: "sha1",
+			wantNotice: "Using object format sha1 from the local repository.\n",
+		},
+		{
+			name: "outside a repository",
+			dir:  func(t *testing.T) string { return t.TempDir() },
+		},
+		{
+			name:       "explicit flag wins",
+			dir:        func(t *testing.T) string { return initRepoWithObjectFormat(t, format.SHA256) },
+			args:       []string{"--object-format", "sha1"},
+			wantFormat: "sha1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRepoCreateCore{t: t, projects: defaultCreateProjects()}
+			f.serve()
+			t.Chdir(tc.dir(t))
+			_, stderr, err := execRepoCreateArgs(t, append([]string{"web", "--project", "acme"}, tc.args...)...)
+			require.NoError(t, err)
+			require.Len(t, f.createBodies, 1)
+			if tc.wantFormat == "" {
+				require.NotContains(t, f.createBodies[0], "objectFormat")
+			} else {
+				require.Equal(t, tc.wantFormat, f.createBodies[0]["objectFormat"])
+			}
+			if tc.wantNotice == "" {
+				require.NotContains(t, stderr, "from the local repository")
+			} else {
+				require.Contains(t, stderr, tc.wantNotice)
+			}
+		})
+	}
+}
+
+// The wizard run inside a sha256 repository starts from that format and
+// sends it even when the advanced step is declined.
+//
+// Not parallel: changes the working directory and swaps package-level seams.
+func TestRepoCreateWizard_DefaultsToTheLocalObjectFormat(t *testing.T) {
+	f := &fakeRepoCreateCore{t: t, projects: defaultCreateProjects()}
+	f.serve()
+	terminal := answerRepoCreatePrompts(t,
+		"",        // project: keep the first (acme)
+		"web\n\n", // name, visibility (private), advanced (no)
+		"",        // create (default)
+	)
+	t.Chdir(initRepoWithObjectFormat(t, format.SHA256))
+	_, _, err := execRepoCreateArgs(t)
+	require.NoError(t, err)
+	require.Len(t, f.createBodies, 1)
+	require.Equal(t, "sha256", f.createBodies[0]["objectFormat"])
+	require.Contains(t, terminal.String(), "sha256 (local repository)")
+}
+
+func TestRepoCreateState_LocalObjectFormat(t *testing.T) {
+	t.Parallel()
+	s, err := newRepoCreateState(wizardTestProjects(), "web", "")
+	require.NoError(t, err)
+	s.useLocalObjectFormat(coreapi.CreateRepoInputBodyObjectFormatSHA256)
+	require.Equal(t, coreapi.CreateRepoInputBodyObjectFormatSHA256, s.answers.ObjectFormat, "the advanced step starts from the local format")
+	require.Equal(t, coreapi.CreateRepoInputBodyObjectFormatSHA256, s.request().objectFormat, "a declined advanced step keeps the local format")
+	require.Contains(t, s.summary(), "sha256 (local repository)")
+	require.Contains(t, s.command(), "--object-format sha256")
+
+	s.answers.Advanced = true
+	s.answers.ObjectFormat = coreapi.CreateRepoInputBodyObjectFormatSHA1
+	require.Equal(t, coreapi.CreateRepoInputBodyObjectFormatSHA1, s.request().objectFormat, "an answered advanced step wins")
+	require.NotContains(t, s.summary(), "local repository")
+}
+
+// A repository whose format cannot be read must stop the create. Falling
+// back to the server default would create a sha1 repo for sha256 history.
+//
+// Not parallel: changes the working directory and swaps package-level seams.
+func TestRepoCreate_UnreadableLocalRepositoryStopsTheCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dir  func(t *testing.T) string
+	}{
+		{
+			name: "bare repository",
+			dir: func(t *testing.T) string {
+				dir := t.TempDir()
+				testutil.RunGit(t, dir, "init", "--bare", "--object-format=sha256")
+				return dir
+			},
+		},
+		{
+			name: "malformed config",
+			dir: func(t *testing.T) string {
+				dir := initRepoWithObjectFormat(t, format.SHA256)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[core\n"), 0o600))
+				return dir
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRepoCreateCore{t: t, projects: defaultCreateProjects()}
+			f.serve()
+			t.Chdir(tc.dir(t))
+			_, _, err := execRepoCreateArgs(t, "web", "--project", "acme")
+			require.ErrorContains(t, err, "--object-format")
+			require.Empty(t, f.createBodies)
+		})
+	}
 }
