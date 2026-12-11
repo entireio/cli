@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -183,5 +185,62 @@ func TestSessionIntent_BannerAndRequestAgree(t *testing.T) {
 			require.Equal(t, tt.want, bannered, "banner: %q", ag.lastMessage)
 			require.Equal(t, tt.want, asked, "injected: %q", *ag.injected)
 		})
+	}
+}
+
+// mockIntentHookReportingAgent is a banner-writing context injector that
+// reports missing hooks from the repo's real Claude Code settings, as Claude
+// Code does.
+type mockIntentHookReportingAgent struct {
+	*mockIntentBannerAgent
+}
+
+var _ agent.RequiredHooksReporter = (*mockIntentHookReportingAgent)(nil)
+
+func (a *mockIntentHookReportingAgent) MissingRequiredHooks(ctx context.Context) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(ctx)
+}
+
+func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Context, inSession bool) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx, inSession)
+}
+
+// A repo whose Claude Code hooks predate the one that catches the intent echo
+// does not send the intent live. The banner keeps its usual lines, since
+// checkpoints still record the echo from the transcript, adds that teammates
+// won't see it live, and points at the fix. Prompts keep asking for the intent.
+func TestSessionIntent_IntentHookMissing(t *testing.T) {
+	// Cannot use t.Parallel() because we use t.Chdir() and t.Setenv().
+	ctx := context.Background()
+	sessionID := "test-intent-hook-missing"
+	setupContextInjectionRepo(t, sessionID, true)
+	require.NoError(t, saveTrailsEnabledForRepo(ctx, false))
+	writeSessionIntentSetting(t, true)
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	// Claude Code tells its hooks the launch directory; this session started
+	// at the repository root.
+	t.Setenv("CLAUDE_PROJECT_DIR", wd)
+	removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, wd), "Bash")
+	ag := &mockIntentHookReportingAgent{newMockIntentBannerAgent(agent.AgentNameClaudeCode)}
+
+	sessionStartBanner(t, ag, sessionID, "")
+	require.Contains(t, ag.lastMessage, sessionIntentBannerLines[0], "checkpoints still record the intent, so the banner still says it is on")
+	require.Contains(t, ag.lastMessage, sessionIntentOptOutCommand)
+	require.Contains(t, ag.lastMessage, "Teammates won't see it live in 'entire session intents' until the missing hooks are added.")
+	require.Contains(t, ag.lastMessage, "Run 'entire doctor' to add them.")
+
+	runIntentTurn := func() []string {
+		*ag.injected = nil
+		contextInjectionTurns++
+		require.NoError(t, handleLifecycleTurnStart(ctx, ag, &agent.Event{
+			Type: agent.TurnStart, SessionID: sessionID, Prompt: fmt.Sprintf("hello %d", contextInjectionTurns), Timestamp: time.Now(),
+		}))
+		return *ag.injected
+	}
+	for range 2 {
+		injected := runIntentTurn()
+		require.Len(t, injected, 1)
+		require.Contains(t, injected[0], transcriptlib.SessionIntentMarker, "checkpoints record the echo without the hook, so prompts still ask")
 	}
 }

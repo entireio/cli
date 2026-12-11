@@ -396,7 +396,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
-		writeSessionIntentLine(&b, s, sty)
+		writeSessionIntentLine(ctx, &b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -470,14 +470,18 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 
 // writeSessionIntentLine says whether session intent is on, so users who see
 // their agent echo an Entire-Session-Intent line can find out why, and users
-// who turned it off can confirm it.
-func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+// who turned it off can confirm it. "On" also names any agent whose hooks
+// here cannot send it; the hooks-out-of-date line names the fix.
+func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSettings, sty statusStyles) {
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  Session intent · "))
-	if s.IsSessionIntentEnabled() {
-		b.WriteString("on")
-	} else {
+	if !s.IsSessionIntentEnabled() {
 		b.WriteString("off")
+		return
+	}
+	b.WriteString("on")
+	if unsent := sessionIntentUnsentAgents(ctx); len(unsent) > 0 {
+		b.WriteString(", not sent live from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
 	}
 }
 
@@ -1421,8 +1425,11 @@ type statusJSON struct {
 	SecretScanners []string `json:"secret_scanners,omitempty"`
 	// SessionIntent is whether agents are asked for a session intent; set
 	// whenever Entire is enabled, so an explicit false shows an opt-out took.
-	SessionIntent *bool  `json:"session_intent,omitempty"`
-	Error         string `json:"error,omitempty"`
+	SessionIntent *bool `json:"session_intent,omitempty"`
+	// SessionIntentUnsentAgents lists agents whose hooks here cannot send the
+	// intent, set only while it is on; `entire doctor` adds the missing hooks.
+	SessionIntentUnsentAgents []string `json:"session_intent_unsent_agents,omitempty"`
+	Error                     string   `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1512,6 +1519,11 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		fillStatusAgentsJSON(ctx, s, &result)
 		sessionIntent := s.IsSessionIntentEnabled()
 		result.SessionIntent = &sessionIntent
+		if sessionIntent {
+			for _, name := range sessionIntentUnsentAgents(ctx) {
+				result.SessionIntentUnsentAgents = append(result.SessionIntentUnsentAgents, string(name))
+			}
+		}
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
 			result.CheckpointBackend = backend

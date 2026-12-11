@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1247,4 +1248,50 @@ func TestSessionIntents_ListEdgeCases(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, out, "entire login")
 	})
+}
+
+// claudeHooksWithoutIntentHook is a Claude Code config an older CLI wrote:
+// Entire's hooks are installed, but none catches the intent echo.
+const claudeHooksWithoutIntentHook = `{
+  "hooks": {
+    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}],
+    "PreToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code pre-task"}]}],
+    "PostToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code post-task"}]}]
+  }
+}`
+
+// Through the real binary: with hooks that cannot catch the intent echo, the
+// banner says the intent is not sent live and points at `entire doctor`, and
+// prompts still ask for it, since checkpoints record the echo from the
+// transcript. After `entire doctor --force` adds the hooks, the banner drops
+// the warning.
+func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
+	t.Parallel()
+	env := NewRepoWithCommit(t)
+	// Claude Code runs hooks with its launch directory set; launched here,
+	// it loads this repo's .claude/settings.json.
+	launchDir := "CLAUDE_PROJECT_DIR=" + env.RepoDir
+	env.ExtraEnv = append(env.ExtraEnv, launchDir)
+	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
+	sess := env.NewSession()
+
+	start := env.SimulateSessionStartWithOutput(sess.ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	var banner struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	require.NoError(t, json.Unmarshal(start.Stdout, &banner), "stdout: %s", start.Stdout)
+	require.Contains(t, banner.SystemMessage, "Teammates won't see it live in 'entire session intents' until the missing hooks are added.")
+	require.Contains(t, banner.SystemMessage, "Run 'entire doctor' to add them.")
+
+	prompt := func(text string) string {
+		input := map[string]any{"session_id": sess.ID, "transcript_path": "", "prompt": text}
+		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input, launchDir))
+	}
+	require.Contains(t, prompt("first"), transcriptlib.SessionIntentMarker, "checkpoints record the echo without the hook, so prompts still ask")
+
+	env.RunCLI("doctor", "--force")
+	start = env.SimulateSessionStartWithOutput(env.NewSession().ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	require.NotContains(t, string(start.Stdout), "won't see it live", "with the hooks added, the banner drops the warning")
 }
