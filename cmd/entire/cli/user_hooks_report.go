@@ -42,7 +42,7 @@ func checkUserLevelHooks(cmd *cobra.Command) {
 	w := cmd.OutOrStdout()
 	if err := settings.UserSettingsReadError(ctx); err != nil {
 		fmt.Fprintf(w, "Entire user settings: UNREADABLE: %v\n", err)
-		fmt.Fprintln(w, "  global_enable, repos and user_redaction entries there are ignored until the file is fixed.")
+		fmt.Fprintln(w, "  global_enable and repos entries there are ignored, and its user_redaction rules are not applied, until the file is fixed.")
 		return
 	}
 	if !settings.UserTierEnablesEverywhere(ctx) {
