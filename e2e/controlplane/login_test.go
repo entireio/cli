@@ -280,12 +280,13 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		a.submitted = true
 		return a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubSignIn}).Click()
 	}
-	// OAuth consent for the Entire app: the first-time grant, and the
-	// reauthorization GitHub demands once an app signs the same user in ten
-	// times within an hour. Every control-plane run signs the shared test user
-	// in, so busy CI hours reach that limit. Both pages submit the grant with
-	// the form's name="authorize" value="1" button, whose label names the
-	// app's owner rather than the app. Only the OAuth page is answered.
+	// OAuth consent for the Entire app: the first-time grant, and possibly the
+	// page some CI runs stall on. Those stalls cluster in busy CI hours, which
+	// suggests GitHub's reauthorization after ten OAuth sign-ins in an hour,
+	// but twelve sign-ins in an hour did not reproduce it, so the stalled page
+	// is unknown; describePage names it in the failure. A consent form submits
+	// the grant with its name="authorize" value="1" button, whose label names
+	// the app's owner rather than the app. Only the OAuth page is answered.
 	if current.Path != "/login/oauth/authorize" {
 		return nil
 	}
