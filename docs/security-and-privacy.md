@@ -380,13 +380,14 @@ Rules that are yours rather than a repository's (your employee ID, your clients'
       "goredact": {"enabled": true}
     },
     "repos": {
-      "github.com/acme/app": {"pii": {"enabled": true, "address": true}}
+      "gh/acme/app": {"pii": {"enabled": true, "address": true}}
     }
   }
 }
 ```
 
 - `all` applies in every repository and outside any repository. Each `repos` entry applies where it names the repository, with the same keys as the `repos` block: a normalized origin, an absolute worktree path, or a folder (a path ending in `/`) covering the repositories beneath it.
+- When Entire cannot tell which repository it is in (git missing, dubious ownership, an unreadable origin while an origin-keyed entry exists), `all` and matching path entries still apply but the rule set counts as not loaded, so commands that send redacted content off this machine refuse to run.
 - An entry may set `custom_redactions`, `pii` and the `betterleaks`/`goredact` scanners, with the same meaning as under `redaction` in `.entire/settings.json`.
 - **Your rules only add.** They are a separate rule set applied on top of the repository's: both sets' patterns run, and a label both define keeps both patterns, with its name unchanged. PII detection is on when either side turns it on, and each category is on when either side turns it on. A repository's settings cannot switch off anything you turned on here, and this block cannot switch off anything the repository turns on: a scanner set to `"enabled": false` here is ignored with a reason, and the rest of the entry still applies.
 - `openai_privacy_filter` is refused here, because its `command` runs a program; set it in `.entire/settings.local.json`. Image settings (`drop_images`, `externalize_images`) are not redaction rules and stay per repository; an entry that sets one is rejected like any unknown key.

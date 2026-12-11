@@ -1846,11 +1846,7 @@ func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, u
 // repository, or user_redaction.all alone outside one, and warns when part of
 // it cannot be applied.
 func loadUserRedactionForRedaction(ctx context.Context) *settings.UserRedaction {
-	root, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		root = ""
-	}
-	user := settings.LoadUserRedaction(ctx, root)
+	user := settings.LoadUserRedactionHere(ctx)
 	if user.Unloaded != nil {
 		warnUser(ctx, "redaction",
 			"user_redaction rules not applied",

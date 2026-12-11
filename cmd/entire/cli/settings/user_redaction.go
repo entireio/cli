@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/redact"
 )
@@ -96,6 +97,26 @@ type userRedactionBlock struct {
 // `repos` block matches them). An empty worktreeRoot is "outside any
 // repository" and yields `all` alone. Never fails: problems are recorded in Rejections and Unloaded.
 func LoadUserRedaction(ctx context.Context, worktreeRoot string) *UserRedaction {
+	return loadUserRedaction(ctx, worktreeRoot, nil)
+}
+
+// LoadUserRedactionHere is LoadUserRedaction for the current worktree. Only
+// "not a git repository" means outside any repository; any other failure to
+// resolve the worktree (missing git, dubious ownership, a bare repository)
+// leaves `all` applied but fails closed when `repos` entries exist, since
+// one of them may name this repository.
+func LoadUserRedactionHere(ctx context.Context) *UserRedaction {
+	root, err := paths.WorktreeRoot(context.WithoutCancel(ctx))
+	if err != nil {
+		root = ""
+		if errors.Is(err, paths.ErrNotARepository) {
+			err = nil
+		}
+	}
+	return loadUserRedaction(ctx, root, err)
+}
+
+func loadUserRedaction(ctx context.Context, worktreeRoot string, rootErr error) *UserRedaction {
 	ur := &UserRedaction{}
 	us, err := usersettings.Load(ctx)
 	if err != nil {
@@ -123,7 +144,14 @@ func LoadUserRedaction(ctx context.Context, worktreeRoot string) *UserRedaction 
 		ur.Entries = append(ur.Entries, UserRedactionEntry{Source: UserRedactionSourceAll, Rules: rules})
 	}
 
-	for _, key := range userRedactionRepoKeys(ctx, block.Repos, worktreeRoot) {
+	if rootErr != nil && len(block.Repos) > 0 {
+		ur.fail(ctx, fmt.Sprintf("%s.repos: cannot tell which repository this is: %v", UserRedactionBlock, rootErr))
+	}
+	repoKeys, originErr := userRedactionRepoKeys(ctx, block.Repos, worktreeRoot)
+	if originErr != nil {
+		ur.fail(ctx, fmt.Sprintf("%s.repos: origin-keyed entries not applied, the origin could not be read: %v", UserRedactionBlock, originErr))
+	}
+	for _, key := range repoKeys {
 		name := fmt.Sprintf("%s.repos[%q]", UserRedactionBlock, key)
 		rules, err := ur.decodeEntry(ctx, name, block.Repos[key])
 		if err != nil {
@@ -138,18 +166,24 @@ func LoadUserRedaction(ctx context.Context, worktreeRoot string) *UserRedaction 
 }
 
 // userRedactionRepoKeys returns the keys of repos that name worktreeRoot, in a
-// stable order. A folder key covers the repositories beneath it. Unlike
+// stable order, and an error when the origin could not be read while an
+// origin key might name this repository (path keys still match). A folder key covers the repositories beneath it. Unlike
 // `repos`, a folder covering only a sibling worktree does not count: that rule
 // exists to switch recording off, and these rules only ever add.
-func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage, worktreeRoot string) []string {
+func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage, worktreeRoot string) ([]string, error) {
 	if len(repos) == 0 || worktreeRoot == "" {
-		return nil
+		return nil, nil
 	}
 	originKeys, err := originKeysCached(ctx, worktreeRoot)
+	var originErr error
 	if err != nil {
-		logging.Debug(ctx, "user_redaction: origin keys unavailable; matching by path only",
-			slog.String("error", err.Error()))
 		originKeys = nil
+		for key := range repos {
+			if !usersettings.IsFolderKey(key) && !IsPathKey(key) {
+				originErr = err
+				break
+			}
+		}
 	}
 	var matched []repoMatch
 	for key := range repos {
@@ -168,7 +202,7 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 	for _, m := range matched {
 		keys = append(keys, m.key)
 	}
-	return keys
+	return keys, originErr
 }
 
 // decodeEntry strictly decodes one entry. An error means the entry is not
