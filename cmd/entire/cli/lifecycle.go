@@ -1734,6 +1734,13 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
+	// A host that kills the session-end hook, as Codex does, may stop the work
+	// below, so the end is recorded ahead of it. Other hosts record it only at
+	// the end: Claude's echo hook runs asynchronously, and an intent stated
+	// meanwhile would be refused once the old one was marked ended.
+	if _, killsHook := agent.AsSessionEndBudgeter(ag); killsHook {
+		markSessionIntentEnded(ctx, event.SessionID)
+	}
 	defer markSessionIntentEnded(ctx, event.SessionID)
 
 	// Note: We intentionally don't clean up cached transcripts here.

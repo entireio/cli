@@ -3126,11 +3126,11 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	}
 }
 
-// TestRunStatus_CheckpointSyncWithheldCommittedStore: in a repository on only
-// through global enable, the committed checkpoint_remote is withheld and
-// pre-push keeps checkpoints local, so status must not name origin as their
-// destination.
-func TestRunStatus_CheckpointSyncWithheldCommittedStore(t *testing.T) {
+// TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable: in a repository
+// on only through global enable, a committed checkpoint_remote owned by the
+// repository's own owner passes the ownership gate and is reported as the
+// destination, the same as in a repository the developer enabled.
+func TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
 	configDir := t.TempDir()
 	t.Setenv(userdirs.EnvConfigDir, configDir)
@@ -3147,11 +3147,11 @@ func TestRunStatus_CheckpointSyncWithheldCommittedStore(t *testing.T) {
 	}
 
 	out := stdout.String()
-	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, "entire enable") {
-		t.Errorf("expected not-syncing line naming the remedy, got:\n%s", out)
+	if !strings.Contains(out, "Checkpoints sync to: dedicated checkpoint remote (myorg/app-checkpoints)") {
+		t.Errorf("expected the committed store as destination, got:\n%s", out)
 	}
-	if strings.Contains(out, "Checkpoints sync to:") {
-		t.Errorf("a withheld store must not report a destination, got:\n%s", out)
+	if strings.Contains(out, "Checkpoints NOT syncing:") || strings.Contains(out, "strategy_options.checkpoint_remote") {
+		t.Errorf("the committed store must not be reported as withheld, got:\n%s", out)
 	}
 }
 

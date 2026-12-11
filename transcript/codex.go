@@ -19,6 +19,9 @@ const (
 	codexTypeCustomToolCallOutput = "custom_tool_call_output"
 	codexTypeReasoning            = "reasoning"
 	codexTypeTurnContext          = "turn_context"
+	codexTypeInputText            = "input_text"
+	codexTypeOutputText           = "output_text"
+	codexTypeAgentMessage         = "agent_message"
 )
 
 // isCodexFormat checks whether JSONL content uses the Codex format.
@@ -67,6 +70,9 @@ func (cl codexLine) ts() string {
 
 // codexPayload captures the common fields across Codex payload types.
 type codexPayload struct {
+	Author struct {
+		Role string `json:"role"`
+	} `json:"author"`
 	Type      string          `json:"type"`
 	Role      string          `json:"role"`
 	Content   json.RawMessage `json:"content"`
@@ -277,7 +283,8 @@ func (c *codexConverter) responseItem(cl codexLine) {
 		}
 	case p.Type == transcriptTypeMessage && p.Role == TypeUser:
 		c.user(cl.ts(), codexUserText(p.Content))
-	case p.Type == transcriptTypeMessage && p.Role == TypeAssistant:
+	case (p.Type == transcriptTypeMessage && p.Role == TypeAssistant) ||
+		(p.Type == codexTypeAgentMessage && p.Author.Role == TypeAssistant):
 		text := codexAssistantText(p.Content)
 		if text == "" {
 			return
@@ -452,7 +459,7 @@ func codexTurnAnchor(payload json.RawMessage) (TurnAnchor, string, bool) {
 		return TurnAnchor{}, "", false
 	}
 	for _, part := range p.Content {
-		if part.Type != "input_text" {
+		if part.Type != codexTypeInputText {
 			continue
 		}
 		if a, ok := ParseTurnAnchor(part.Text); ok {
@@ -476,7 +483,7 @@ func codexUserText(raw json.RawMessage) string {
 
 	var parts []string
 	for _, b := range blocks {
-		if b.Type == "input_text" {
+		if b.Type == codexTypeInputText {
 			parts = append(parts, b.Text)
 		}
 	}
@@ -517,7 +524,7 @@ func codexAssistantText(raw json.RawMessage) string {
 	}
 	var texts []string
 	for _, b := range blocks {
-		if b.Type == "output_text" && b.Text != "" {
+		if (b.Type == codexTypeOutputText || b.Type == codexTypeInputText) && b.Text != "" {
 			texts = append(texts, b.Text)
 		}
 	}
@@ -630,7 +637,7 @@ func codexCustomToolUseBlock(p codexPayload) map[string]json.RawMessage {
 }
 
 // codexCustomOutputText extracts the output text from a custom_tool_call_output payload.
-// The output field is an object {"type":"text","text":"..."} rather than a plain string.
+// The output field may be a string, a text block, or an array of text blocks.
 func codexCustomOutputText(payload json.RawMessage) string {
 	var p struct {
 		Output json.RawMessage `json:"output"`
@@ -645,10 +652,27 @@ func codexCustomOutputText(payload json.RawMessage) string {
 	}
 	// Try as object with "text" field.
 	var obj struct {
+		Type string `json:"type"`
 		Text string `json:"text"`
 	}
 	if json.Unmarshal(p.Output, &obj) == nil {
-		return obj.Text
+		if obj.Type == "text" {
+			return obj.Text
+		}
+		return ""
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(p.Output, &blocks) == nil {
+		var texts []string
+		for _, block := range blocks {
+			if block.Type == "text" && block.Text != "" {
+				texts = append(texts, block.Text)
+			}
+		}
+		return strings.Join(texts, "\n\n")
 	}
 	return ""
 }

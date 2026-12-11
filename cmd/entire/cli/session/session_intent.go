@@ -15,9 +15,12 @@ type IntentState struct {
 	Text  string    `json:"text"`
 	SetAt time.Time `json:"set_at"`
 
-	// SentText is the intent entire-api last accepted; it differs from Text
-	// while a send is pending or failed.
-	SentText string `json:"sent_text,omitempty"`
+	// SentText and SentSetAt are the intent and intent_at entire-api last
+	// accepted; they differ from Text and SetAt while a send is pending or
+	// failed. A resumed session keeps its text under a new SetAt. State from
+	// a release that kept only SentText has no SentSetAt.
+	SentText  string     `json:"sent_text,omitempty"`
+	SentSetAt *time.Time `json:"sent_set_at,omitempty"`
 	// SeenAt is when entire-api last accepted any send for the session.
 	SeenAt *time.Time `json:"seen_at,omitempty"`
 
@@ -64,7 +67,10 @@ func sameTime(a, b *time.Time) bool {
 
 // Pending reports whether the latest intent has not been accepted yet.
 func (s *IntentState) Pending() bool {
-	return s.Text != "" && s.Text != s.SentText
+	if s.Text == "" || s.Text != s.SentText {
+		return s.Text != ""
+	}
+	return s.SentSetAt != nil && !s.SetAt.Equal(*s.SentSetAt)
 }
 
 // MayBeSent reports whether entire-api may hold the intent: it accepted one,

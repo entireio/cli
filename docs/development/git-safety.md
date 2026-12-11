@@ -175,6 +175,17 @@ Hook queries reading only the hook's own refs or reflog may strip selectors and
 resolve from `paths.WorktreeRoot`. User-invoked commands acting on the current
 repository also honor the user's repository selectors.
 
+One agent-hook exception drops inherited selectors from the whole process:
+when the hook's directory is a bare repository (`dropSelectorsInBareRepository`):
+git, asked without them, says so, or refuses it as one under
+`safe.bareRepository=explicit` ("cannot use bare repository", read in C
+messages). The one exception: when git refuses the directory without them
+under the explicit policy but accepts it as bare with them (`GIT_DIR` alone
+naming it), they are kept.
+Selectors can otherwise make git report a bare-clone root as a work tree, and
+the hook would write `.entire` there. Selectors in any other directory are
+honored.
+
 #### go-git v5 Bugs - Use CLI Instead
 
 **Do NOT use go-git v5 for `checkout` or `reset --hard` operations.**

@@ -49,7 +49,7 @@ func newRepoCmd() *cobra.Command {
 // repoColumns is the human table for `repo list`, headed the way `repo mirror
 // list` heads the same facts so the two directories read alike.
 //
-// NAME is the /et/<project>/<repo> path, NOT the bare name: a name is unique
+// NAME is the et/<project>/<repo> reference, NOT the bare name: a name is unique
 // only inside its project, so the old column printed a string no verb accepts
 // on its own — and `repo view` now takes the path and nothing else, which left
 // the table with no cell a reader could act on. The ULID and project columns
@@ -96,13 +96,13 @@ func repoListTable(st statusStyles, project *resolvedRef, showObjectFormat bool)
 
 // repoRow renders one row against the project the listing was scoped to. The
 // repo records carry only the project's ULID, so the path comes from
-// resolving the caller's ref once: /et/<project>/<repo> for an Entire project,
-// /gh/<owner>/<repo> (the record's fullName) for a GitHub owner's.
+// resolving the caller's ref once: et/<project>/<repo> for an Entire project,
+// gh/<owner>/<repo> (the record's fullName) for a GitHub owner's.
 func repoRow(project resolvedRef, r coreapi.Repo) []string {
 	name := r.Name
 	switch fullName := r.FullName.Or(""); {
 	case project.Mirror && fullName != "":
-		name = "/" + mirrorCloneForge + "/" + fullName
+		name = qualifyRepoRef(mirrorCloneForge, fullName)
 	case !project.Mirror && project.Name != "":
 		name = nativeRepoPath(project.Name + "/" + r.Name)
 	}
@@ -166,7 +166,7 @@ func repoRemoteURL(r coreapi.Repo) string {
 // is omitted when the clone coordinates aren't resolvable yet rather than
 // emitted half-formed.
 //
-// ref is the repo's /et/<project>/<repo> path when known, from which the
+// ref is the repo's et/<project>/<repo> reference when known, from which the
 // project's et/ reference is added as projectRef.
 func repoCreateOutput(r *coreapi.Repo, ref string) (any, error) {
 	if r == nil {
@@ -469,10 +469,10 @@ func newRepoViewCmd() *cobra.Command {
 			"the text view prints a note and --json sets syncStatus to \"unavailable\", " +
 			"so a missing syncBlock means not blocked only when syncStatus is absent.\n\n" +
 			"An explicit <repo> names its forge:\n\n" +
-			"  - /et/<project>/<repo> — an Entire-native repo, shown with its\n" +
+			"  - et/<project>/<repo> — an Entire-native repo, shown with its\n" +
 			"    primary cluster and each mirror of it, plus how far a seed in\n" +
 			"    progress has got\n" +
-			"  - /gh/<owner>/<repo> — a GitHub upstream, shown with its mirror on\n" +
+			"  - gh/<owner>/<repo> — a GitHub upstream, shown with its mirror on\n" +
 			"    every cluster\n" +
 			"  - an entire:// clone URL, as `git clone` takes it. A trailing .git\n" +
 			"    is decoration on either forge — pasting one from `git remote -v`\n" +
@@ -485,9 +485,9 @@ func newRepoViewCmd() *cobra.Command {
 			"says whether it is usable. Pass --authoritative to fail rather than " +
 			"dash that cell when the server cannot answer.",
 		Example: "  entire repo view --json\n" +
-			"  entire repo view /et/acme/web\n" +
-			"  entire repo view /gh/octocat/hello-world\n" +
-			"  entire repo view /et/acme/web --json\n" +
+			"  entire repo view et/acme/web\n" +
+			"  entire repo view gh/octocat/hello-world\n" +
+			"  entire repo view et/acme/web --json\n" +
 			"  entire repo view entire://aws-us-east-2.entire.io/et/acme/web",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -548,13 +548,13 @@ func newRepoViewCmd() *cobra.Command {
 func currentRepoViewRef(ctx context.Context) (string, error) {
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
 		if errors.Is(err, paths.ErrNotARepository) {
-			return "", fmt.Errorf("not in a git repository; pass /gh/<owner>/<repo> or /et/<project>/<repo> explicitly: %w", err)
+			return "", fmt.Errorf("not in a git repository; pass gh/<owner>/<repo> or et/<project>/<repo> explicitly: %w", err)
 		}
 		return "", fmt.Errorf("resolve current git repository: %w", err)
 	}
 	remoteURL, err := gitremote.GetRemoteURL(ctx, "origin")
 	if err != nil {
-		return "", fmt.Errorf("%w; pass /gh/<owner>/<repo> or /et/<project>/<repo> explicitly", err)
+		return "", fmt.Errorf("%w; pass gh/<owner>/<repo> or et/<project>/<repo> explicitly", err)
 	}
 	if strings.HasPrefix(strings.ToLower(remoteURL), entireCloneURLScheme) {
 		return remoteURL, nil
@@ -564,9 +564,9 @@ func currentRepoViewRef(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("resolve origin remote: %w", err)
 	}
 	if forge != mirrorCloneForge {
-		return "", errors.New("origin must name a GitHub or Entire repository; pass a /gh/ or /et/ repository reference explicitly")
+		return "", errors.New("origin must name a GitHub or Entire repository; pass a gh/ or et/ repository reference explicitly")
 	}
-	return "/gh/" + owner + "/" + repo, nil
+	return "gh/" + owner + "/" + repo, nil
 }
 
 // repoVisibility is the field/JSON view shared by `visibility get` and
@@ -649,7 +649,7 @@ func newRepoEditCmd() *cobra.Command {
 			"--visibility public grants read-only (pull) access to any authenticated Entire user; " +
 			"push and management stay restricted to grantees. --visibility private restricts the repo " +
 			"to explicit grantees. Requires manage permission on the repo.",
-		Example: "  entire repo edit /et/my-project/my-repo --visibility private",
+		Example: "  entire repo edit et/my-project/my-repo --visibility private",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vis, err := parseVisibility(visibility)
@@ -698,7 +698,7 @@ const projectFlagName = "project"
 // wrong project was accepted in silence; warnRedundantProjectFlag is what ends
 // that.
 func bindRepoProjectFlag(cmd *cobra.Command, project *string) {
-	cmd.Flags().StringVar(project, projectFlagName, "", "Owning project, as et/<name>; required when <repo> is a bare name, redundant with a /"+nativeCloneForge+"/<project>/<repo> path or a ULID")
+	cmd.Flags().StringVar(project, projectFlagName, "", "Owning project, as et/<name> or gh/<owner>; required when <repo> is a bare name, redundant with a /"+nativeCloneForge+"/<project>/<repo> or /"+mirrorCloneForge+"/<owner>/<repo> path or a ULID")
 	warnRedundantProjectFlag(cmd, project)
 }
 

@@ -190,22 +190,30 @@ func TestResolveRepoRef_ProjectEtReference(t *testing.T) {
 		var full string
 		c, calls := resolveTestClient(t, nativePathHandler(t, &full))
 		_, err := resolveRepoRef(context.Background(), c, "/et/widgets/web", "et/gadgets")
-		require.EqualError(t, err, `supplied --project "et/gadgets" does not match the project "widgets" named in "/et/widgets/web"`)
+		require.EqualError(t, err, `supplied --project "et/gadgets" does not match the project "et/widgets" named in "/et/widgets/web"`)
 		assert.Zero(t, calls.Load())
 	})
-	// gh/<owner> must not be read as the Entire project <owner>: a bare
-	// name would resolve /et/acme/web, and a path would pass the agreement
-	// check against it.
-	for _, ref := range []string{"web", "/et/acme/web"} {
-		t.Run("mirror project refused for "+ref, func(t *testing.T) {
-			t.Parallel()
-			var full string
-			c, calls := resolveTestClient(t, nativePathHandler(t, &full))
-			_, err := resolveRepoRef(context.Background(), c, ref, "gh/acme")
-			require.ErrorContains(t, err, "--project gh/acme is a GitHub owner's project")
-			assert.Zero(t, calls.Load())
-		})
-	}
+	// gh/<owner> is never read as the Entire project <owner>: a bare name
+	// with it is looked up as the GitHub repo, and an /et/ path disagrees
+	// with it before any request.
+	t.Run("a name with --project gh/ is the GitHub repo", func(t *testing.T) {
+		t.Parallel()
+		var provider, full string
+		c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+		r, err := resolveRepoRefResolved(context.Background(), c, "web", "gh/acme")
+		require.NoError(t, err)
+		assert.Equal(t, repoProviderGitHub, provider, "never the entire provider")
+		assert.Equal(t, "acme/web", full)
+		assert.Equal(t, "gh/acme/web", r.Name)
+	})
+	t.Run("an /et/ path disagrees with --project gh/", func(t *testing.T) {
+		t.Parallel()
+		var provider, full string
+		c, calls := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+		_, err := resolveRepoRef(context.Background(), c, "/et/acme/web", "gh/acme")
+		require.EqualError(t, err, `supplied --project "gh/acme" does not match the project "et/acme" named in "/et/acme/web"`)
+		assert.Zero(t, calls.Load())
+	})
 	t.Run("repo ULID ignores --project", func(t *testing.T) {
 		t.Parallel()
 		var full string
@@ -380,7 +388,7 @@ func TestRepoList_MirrorProject(t *testing.T) {
 	srv := mirrorProjectServer(t)
 	out, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "gh/acme")
 	require.NoError(t, err)
-	assert.Contains(t, out, "/gh/acme/web")
+	assert.Contains(t, out, "gh/acme/web")
 	assertNoInternalIDs(t, out)
 
 	for _, args := range [][]string{
@@ -494,9 +502,125 @@ func TestProjectReference_LeadingSlash(t *testing.T) {
 
 	out, _, err = runCoreCmd(t, newRepoCmd, srv.URL, "list", "--project", "/gh/acme")
 	require.NoError(t, err)
-	assert.Contains(t, out, "/gh/acme/web")
+	assert.Contains(t, out, "gh/acme/web")
 
 	host, project, err := parseTrailProjectRef("/gh/acme")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"gh", "acme"}, []string{host, project})
+}
+
+// forgePathHandler answers POST /repos/resolve for either provider, echoing
+// the request with the given status, and records what was asked.
+func forgePathHandler(t *testing.T, gotProvider, gotFullName *string, status coreapi.RepoResolutionStatus) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/repos/"+ulidRepoWeb) {
+			// The --project ULID agreement check: the repo's owning project.
+			writeJSONResponse(t, w, http.StatusOK, &coreapi.Repo{ID: ulidRepoWeb, Name: "web", OwningProjectId: ulidProjectWidgets})
+			return
+		}
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/repos/resolve") {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		var in coreapi.ResolveReposInputBody
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Repositories) != 1 {
+			t.Errorf("resolve body = %+v (%v), want one reference", in.Repositories, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		ref := in.Repositories[0]
+		*gotProvider, *gotFullName = ref.Provider, ref.FullName
+		res := coreapi.RepoResolution{Provider: ref.Provider, RequestedFullName: ref.FullName, Status: status}
+		if status == coreapi.RepoResolutionStatusReady {
+			res.FullName, res.RepoId = coreapi.NewOptString(ref.FullName), coreapi.NewOptString(ulidRepoWeb)
+		}
+		if status == coreapi.RepoResolutionStatusMoved {
+			res.MovedTo = coreapi.NewOptRepoReference(coreapi.RepoReference{Provider: repoProviderEntire, FullName: "widgets/web"})
+		}
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ResolveReposResponse{Resolutions: []coreapi.RepoResolution{res}})
+	}
+}
+
+// /gh/<owner>/<repo> resolves as the GitHub repo, in every spelling repo
+// refs take; --project must be that owner's gh/ project; a detached address
+// names its new path, and a miss is the plain not-found.
+func TestResolveRepoRef_GitHubPath(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"/gh/acme/web", "gh/acme/web", "/gh/Acme/web.git"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			var provider, full string
+			c, calls := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+			r, err := resolveRepoRefResolved(context.Background(), c, ref, "")
+			require.NoError(t, err)
+			assert.Equal(t, ulidRepoWeb, r.ID)
+			assert.Equal(t, "gh/acme/web", r.Name)
+			assert.Equal(t, repoProviderGitHub, provider)
+			assert.Equal(t, "acme/web", full)
+			assert.Equal(t, int64(1), calls.Load())
+		})
+	}
+	t.Run("--project gh/<same owner> agrees", func(t *testing.T) {
+		t.Parallel()
+		var provider, full string
+		c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+		_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", "gh/ACME")
+		require.NoError(t, err)
+	})
+	t.Run("--project as its owner project's ULID agrees", func(t *testing.T) {
+		t.Parallel()
+		var provider, full string
+		c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+		_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", ulidProjectWidgets)
+		require.NoError(t, err)
+		_, err = resolveRepoRef(context.Background(), c, "/gh/acme/web", ulidOrgGlobex)
+		require.EqualError(t, err, `supplied --project "`+ulidOrgGlobex+`" does not match the project "gh/acme" named in "/gh/acme/web"`)
+	})
+	for _, project := range []string{"gh/other", "et/acme", "acme"} {
+		t.Run("--project "+project+" disagrees", func(t *testing.T) {
+			t.Parallel()
+			var provider, full string
+			c, calls := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady))
+			_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", project)
+			require.EqualError(t, err, `supplied --project "`+project+`" does not match the project "gh/acme" named in "/gh/acme/web"`)
+			assert.Zero(t, calls.Load())
+		})
+	}
+	t.Run("a detached address names its new path", func(t *testing.T) {
+		t.Parallel()
+		var provider, full string
+		c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusMoved))
+		_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", "")
+		require.EqualError(t, err, "repo gh/acme/web was detached and moved to et/widgets/web; use that path")
+	})
+	for _, status := range []coreapi.RepoResolutionStatus{coreapi.RepoResolutionStatusUnavailable, coreapi.RepoResolutionStatusNoMirror} {
+		t.Run(string(status)+" is not found", func(t *testing.T) {
+			t.Parallel()
+			var provider, full string
+			c, _ := resolveTestClient(t, forgePathHandler(t, &provider, &full, status))
+			_, err := resolveRepoRef(context.Background(), c, "/gh/acme/web", "")
+			require.EqualError(t, err, "repo gh/acme/web not found or not shared with you")
+			require.ErrorIs(t, err, errNamedRefNotFound)
+		})
+	}
+}
+
+// Not parallel: runCoreCmd swaps the package-level core client.
+// A write Core refuses on a mirror reaches the user as Core's own reason.
+func TestRepoVisibilityEdit_MirrorShowsCoresRefusal(t *testing.T) {
+	var provider, full string
+	resolve := forgePathHandler(t, &provider, &full, coreapi.RepoResolutionStatusReady)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/repos/"+ulidRepoWeb+"/visibility") {
+			writeCoreProblem(t, w, http.StatusConflict, "visibility is governed by the GitHub upstream")
+			return
+		}
+		resolve(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := runCoreCmd(t, newRepoCmd, srv.URL, "edit", "/gh/acme/web", "--visibility", "public")
+	require.ErrorContains(t, err, "visibility is governed by the GitHub upstream")
+	assert.Equal(t, repoProviderGitHub, provider)
 }

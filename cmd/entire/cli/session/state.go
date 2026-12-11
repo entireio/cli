@@ -307,13 +307,15 @@ type State struct {
 	LinkedByWorktreeEntry bool `json:"-"`
 
 	// InWorktreeView is set in memory, never stored, while the home fields
-	// (FilesTouched, TouchedFileHashes, BaseCommit, WorktreePath) hold another
+	// (FilesTouched, TouchedFileHashes, BaseCommit, WorktreePath, WorktreeID) hold another
 	// worktree's entry instead of the home's, for a commit in that worktree.
 	InWorktreeView bool `json:"-"`
 
-	// ViewHomePath is the home's WorktreePath while InWorktreeView, in memory
-	// only: the stored transcript and prompt copy stays in the home's .entire.
+	// ViewHomePath and ViewHomeID are the home's WorktreePath and WorktreeID
+	// while InWorktreeView, in memory only: the stored transcript and prompt
+	// copy stays in the home's .entire, which is found by the home's marker.
 	ViewHomePath string `json:"-"`
+	ViewHomeID   string `json:"-"`
 
 	// HomeNotHere is set in memory, never stored, while a commit is processed
 	// in a worktree at the session's recorded home path that its home marker
@@ -1487,8 +1489,9 @@ func (s *StateStore) Load(ctx context.Context, sessionID string) (*State, error)
 	return s.load(ctx, sessionID, true)
 }
 
-// LoadReadOnly is Load for a store this process does not own (another
-// repository's): a stale record is returned as-is, never deleted.
+// LoadReadOnly is Load for a caller that must not change what it reads: a
+// store this process does not own (another repository's), or a passive
+// lookup. A stale record is returned as-is, with IsStale true, never deleted.
 func (s *StateStore) LoadReadOnly(ctx context.Context, sessionID string) (*State, error) {
 	return s.load(ctx, sessionID, false)
 }

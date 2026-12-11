@@ -151,6 +151,16 @@ type mockInventoryAgent struct {
 
 var _ agent.InventoryAwareExtractor = (*mockInventoryAgent)(nil)
 
+// mockBudgetedInventoryAgent is a mockInventoryAgent whose host, like Codex's,
+// kills the session-end hook once its budget runs out.
+type mockBudgetedInventoryAgent struct {
+	*mockInventoryAgent
+}
+
+var _ agent.SessionEndBudgeter = (*mockBudgetedInventoryAgent)(nil)
+
+func (m *mockBudgetedInventoryAgent) SessionEndBudget() time.Duration { return time.Hour }
+
 func (m *mockInventoryAgent) ExtractWithSubagentInventory(_ context.Context, _ []byte, _ int, _ []agent.SubagentReference) (agent.InventoryExtraction, error) {
 	if m.beforeReturn != nil {
 		m.beforeReturn()
@@ -1484,8 +1494,8 @@ func TestHandleClaudeCodePostTodo_IsANoOp(t *testing.T) {
 
 	input := `{"session_id":"sess-posttodo","transcript_path":"","tool_name":"TodoWrite",` +
 		`"tool_use_id":"toolu-todowrite-01","tool_input":{"todos":[{"content":"do work","status":"completed"}]}}`
-	require.NoError(t, handleClaudeCodePostTodoFromReader(ctx, strings.NewReader(input)))
-	require.Error(t, handleClaudeCodePostTodoFromReader(ctx, strings.NewReader("{not json")))
+	require.NoError(t, handleClaudeCodePostTodo(ctx, strings.NewReader(input)))
+	require.Error(t, handleClaudeCodePostTodo(ctx, strings.NewReader("{not json")))
 }
 
 // --- handleLifecycleCompaction tests ---
@@ -5012,6 +5022,66 @@ func TestCodexSessionEndPersistsEndedBeforeInventoryRead(t *testing.T) {
 	}}
 	ag.agentType = agent.AgentTypeCodex
 	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
+}
+
+// Codex kills the session-end hook after a few seconds, so the session intent's
+// end is recorded before the child reads and condensation that may outlast it.
+func TestCodexSessionEndRecordsIntentEndBeforeInventoryRead(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawn := sessionIntentSpawn
+	sessionIntentSpawn = func(string, string) {}
+	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	ctx := t.Context()
+	const id = "intent-end-before-child-read"
+	complete := true
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, SubagentInventoryComplete: &complete,
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
+	}))
+	read := false
+	ag := &mockBudgetedInventoryAgent{&mockInventoryAgent{mockLifecycleAgent: newMockAgent(), beforeReturn: func() {
+		read = true
+		state, err := strategy.LoadSessionState(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, state.SessionIntent.EndedAt, "the host may kill the process during child reads")
+	}}}
+	ag.agentType = agent.AgentTypeCodex
+	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
+	require.True(t, read, "the child reads ran")
+}
+
+// A host without a session-end budget, like Claude Code's, has an async echo
+// hook that can state a new intent while session end is still running. The old
+// intent must not look ended before the session does, or the new one is
+// refused and a later resume restates the old one.
+func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	ctx := t.Context()
+	const id = "intent-ended-after-session"
+	var phasesAtEnd []session.Phase
+	spawn := sessionIntentSpawn
+	sessionIntentSpawn = func(string, string) {
+		state, err := strategy.LoadSessionState(ctx, id)
+		require.NoError(t, err)
+		phasesAtEnd = append(phasesAtEnd, state.Phase)
+	}
+	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive,
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
+	}))
+	ag := newMockAgent()
+	ag.agentType = agent.AgentTypeClaudeCode
+	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
+
+	require.Equal(t, []session.Phase{session.PhaseEnded}, phasesAtEnd, "the intent's end is recorded once, after the session ended")
+	state, err := strategy.LoadSessionState(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, state.SessionIntent.EndedAt)
 }
 
 // TestHandleLifecycleSubagentEnd_SubagentStop_RecordsSubagentTokenUsage pins

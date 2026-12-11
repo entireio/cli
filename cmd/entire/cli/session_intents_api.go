@@ -58,26 +58,73 @@ type sessionIntentRow struct {
 	Branch     string              `json:"branch,omitempty"`
 	LastSeenAt time.Time           `json:"last_seen_at"`
 	// Status is "active" (seen within the hour) or "idle"; an older server
-	// sends none.
+	// sends none. Only --json shows it.
 	Status string `json:"status,omitempty"`
 }
 
 // sessionIntentOwner is the part of entire-api's contributor identity the
-// list shows.
+// list shows. Username is the Entire username, set once the account claims
+// one.
 type sessionIntentOwner struct {
-	Username    string `json:"username,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
+	Username    string                     `json:"username,omitempty"`
+	DisplayName string                     `json:"display_name,omitempty"`
+	Handles     []sessionIntentOwnerHandle `json:"handles,omitempty"`
 }
 
-func (o *sessionIntentOwner) name() string {
-	switch {
-	case o == nil:
-		return ""
-	case o.Username != "":
-		return o.Username
-	default:
-		return o.DisplayName
+type sessionIntentOwnerHandle struct {
+	Provider  string `json:"provider"`
+	Handle    string `json:"handle"`
+	IsPrimary bool   `json:"is_primary"`
+}
+
+// MarshalJSON leaves the handles out of --json: an SSO account's handle is
+// its email address.
+func (o *sessionIntentOwner) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(struct {
+		Username    string `json:"username,omitempty"`
+		DisplayName string `json:"display_name,omitempty"`
+	}{o.Username, o.DisplayName})
+	if err != nil {
+		return nil, fmt.Errorf("marshal session intent owner: %w", err)
 	}
+	return data, nil
+}
+
+// name follows the web console: the display name, then an @handle that is
+// the Entire username or else the GitHub login. Other providers' handles are
+// never shown: Google's is a made-up ID and an SSO account's is an email.
+func (o *sessionIntentOwner) name() string {
+	if o == nil {
+		return ""
+	}
+	handle := o.Username
+	if handle == "" {
+		handle = o.githubLogin()
+	}
+	switch {
+	case handle == "":
+		return o.DisplayName
+	case o.DisplayName == "" || strings.EqualFold(o.DisplayName, handle):
+		return "@" + handle
+	default:
+		return o.DisplayName + " (@" + handle + ")"
+	}
+}
+
+func (o *sessionIntentOwner) githubLogin() string {
+	login := ""
+	for _, h := range o.Handles {
+		if h.Provider != providerGitHub || h.Handle == "" {
+			continue
+		}
+		if h.IsPrimary {
+			return h.Handle
+		}
+		if login == "" {
+			login = h.Handle
+		}
+	}
+	return login
 }
 
 type sessionIntentList struct {

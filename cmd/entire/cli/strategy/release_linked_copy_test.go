@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -33,7 +34,9 @@ func TestClearStagedFiles_ReleasesLinkedWorktreeCopy(t *testing.T) { //nolint:pa
 
 	t.Chdir(mainDir) // the commit (and its PostCommit) happens in the main worktree
 	paths.ClearWorktreeRootCache()
-	state := &SessionState{SessionID: sessionID, WorktreePath: worktreeDir}
+	worktreeID, err := paths.GetWorktreeID(worktreeDir)
+	require.NoError(t, err)
+	state := &SessionState{SessionID: sessionID, WorktreePath: worktreeDir, WorktreeID: worktreeID}
 	clearStagedFilesIn(t.Context(), storedSessionRootOrNil(t.Context(), state), sessionID, worktreeDir)
 
 	metadataDir := filepath.Join(worktreeDir, paths.SessionMetadataDirFromSessionID(sessionID))
