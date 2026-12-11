@@ -922,6 +922,29 @@ func UserPreferenceSet(ctx context.Context, key string) bool {
 	return ok && !usersettings.IsJSONNull(value)
 }
 
+// replaceKey sets key in a settings block, first removing every other
+// spelling of it: the settings decoder matches field names in any case, so a
+// spelling left behind could still decide the value.
+func replaceKey(block map[string]json.RawMessage, key string, value json.RawMessage) {
+	for k := range block {
+		if strings.EqualFold(k, key) {
+			delete(block, k)
+		}
+	}
+	block[key] = value
+}
+
+// hasKeyValue reports whether a settings block sets key, in any spelling, to
+// something other than null.
+func hasKeyValue(block map[string]json.RawMessage, key string) bool {
+	for k, v := range block {
+		if strings.EqualFold(k, key) && !usersettings.IsJSONNull(v) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetUserPreference writes key into the user settings file's preferences
 // block, keeping every other key and block, and returns the file's path. With
 // overwrite false an existing value is kept and written reports false: only
@@ -939,10 +962,10 @@ func SetUserPreference(ctx context.Context, key string, value any, overwrite boo
 				return fmt.Errorf("%s: %w", userPreferencesBlock, err)
 			}
 		}
-		if existing, ok := prefs[key]; ok && !usersettings.IsJSONNull(existing) && !overwrite {
+		if !overwrite && hasKeyValue(prefs, key) {
 			return nil
 		}
-		prefs[key] = encoded
+		replaceKey(prefs, key, encoded)
 		out, err := json.Marshal(prefs)
 		if err != nil {
 			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)

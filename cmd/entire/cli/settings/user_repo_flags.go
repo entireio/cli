@@ -132,7 +132,7 @@ func setRepoEntryField(repos map[string]json.RawMessage, name, field string, val
 			return fmt.Errorf("%s[%q] is not an object; not changing it", userReposBlock, name)
 		}
 	}
-	entry[field] = value
+	replaceKey(entry, field, value)
 	out, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("encoding %s[%q]: %w", userReposBlock, name, err)

@@ -518,3 +518,33 @@ func TestConfigureCmd_SessionIntentOnRemovesCaseVariant(t *testing.T) {
 	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
 	assert.NotContains(t, rawSettings(t, settings.LoadProjectRaw), "DISABLE_SESSION_INTENT")
 }
+
+// Every spelling of the opt-out counts when read, so turning intent on in the
+// user settings file replaces each of them, in preferences and in a repos
+// entry alike.
+func TestConfigureCmd_SessionIntentOnReplacesUserCaseVariant(t *testing.T) {
+	tests := []struct {
+		name string
+		file string
+		args []string
+	}{
+		{name: "preferences", file: `{"preferences":{"DISABLE_SESSION_INTENT":true}}`, args: []string{"--global", "--session-intent"}},
+		{name: "repos entry", file: `{"repos":{"gh/acme/widgets":{"Disable_Session_Intent":true}}}`, args: []string{"--session-intent"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sessionIntentUserRepo(t)
+			path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			require.NoError(t, os.WriteFile(path, []byte(tt.file), 0o600))
+			settings.ClearOriginKeyCache()
+			require.False(t, settings.IsSessionIntentEnabled(context.Background()), "premise")
+
+			runConfigure(t, tt.args...)
+
+			assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotContains(t, strings.ToLower(string(data)), `"disable_session_intent":true`)
+		})
+	}
+}
