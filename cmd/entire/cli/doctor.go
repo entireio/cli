@@ -186,6 +186,11 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// makes fail: the cause should be on screen before the failure it explains.
 	checkGitHookSymlinks(cmd)
 
+	// Also ahead of checkGitHooks: in a jj workspace the hooks can be
+	// perfectly installed and still never run, and "Git hooks: OK" alone
+	// would read as capture working.
+	checkJujutsuWorkspace(cmd)
+
 	// The git hook surface. Checked before the agent hook checks because it is
 	// the more fundamental one: if git hooks are broken, commits are not captured
 	// at all and agent-config drift is noise by comparison.
@@ -670,6 +675,29 @@ func confirmDoctorFix(ctx context.Context, w io.Writer, title string) (bool, err
 // leftoverGitHooksHint explains Entire's git hooks in a repository that is
 // not set up, typically installed by global enable that is now off.
 const leftoverGitHooksHint = "Entire's git hooks are still installed here (left by global enable or an earlier setup); they do nothing. Remove them with `entire disable --uninstall`."
+
+// checkJujutsuWorkspace reports a Jujutsu workspace, where Entire's git hooks
+// never run: jj does not invoke them. Capture and checkpoint push are both
+// hook-driven (post-commit, pre-push), so without this the only word on the
+// subject is "Git hooks: OK", which is true of the installation and false of
+// the outcome. Names the manual command instead.
+func checkJujutsuWorkspace(cmd *cobra.Command) {
+	ctx := cmd.Context()
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil || !paths.IsJujutsuWorkspace(root) {
+		return
+	}
+	// Same rule as checkGitHooks: doctor runs in any repository, and a repo
+	// that never opted in to Entire has nothing to be warned about.
+	if !settings.IsSetUpAny(ctx) {
+		return
+	}
+	w := cmd.OutOrStdout()
+	fmt.Fprintln(w, "Jujutsu workspace: git hooks do not run")
+	fmt.Fprintln(w, "  jj does not invoke git hooks, so Entire's post-commit and pre-push hooks never fire here;")
+	fmt.Fprintln(w, "  commits made with jj are not captured as checkpoints automatically.")
+	fmt.Fprintln(w, "  Checkpoint manually after committing: entire checkpoint create --commit <commit>")
+}
 
 // checkGitHooks reports whether Entire's git hooks are installed and current,
 // and offers to reinstall them when they are not.

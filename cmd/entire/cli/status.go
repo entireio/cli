@@ -122,6 +122,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	}
 
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
+	writeJujutsuWorkspaceNotice(ctx, w, sty, s)
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, s)
 	writeRepoEnabledConflict(ctx, w)
@@ -210,6 +211,32 @@ func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
 // either output.
 const agentHelpCommand = "entire agent-help"
 
+// jujutsuWorkspaceStatusHint explains the one fact a jj user needs from
+// status: Entire's capture and checkpoint push run from git hooks, and jj
+// never runs them. The manual step is spelled out because it is the whole
+// workaround.
+const (
+	jujutsuWorkspaceStatusHint = "Jujutsu workspace: jj does not run git hooks, so Entire cannot capture commits automatically"
+	jujutsuWorkspaceManualHint = "checkpoint manually after committing: entire checkpoint create --commit <commit>"
+)
+
+// writeJujutsuWorkspaceNotice names the jj workspace and the manual capture
+// path. Only the .jj probe is read; nothing is resolved beneath it. Gated on
+// Entire being enabled: a disabled repository captures nothing whatever the VCS
+// is, and saying "jj does not run hooks" beside "Disabled" would blame jj for a
+// setting.
+func writeJujutsuWorkspaceNotice(ctx context.Context, w io.Writer, sty statusStyles, s *EntireSettings) {
+	if !s.Enabled {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil || !paths.IsJujutsuWorkspace(root) {
+		return
+	}
+	fmt.Fprintln(w, sty.render(sty.yellow, "  ! "+jujutsuWorkspaceStatusHint))
+	fmt.Fprintln(w, sty.render(sty.dim, "    "+jujutsuWorkspaceManualHint))
+}
+
 // writeAgentHelpHint prints a one-line pointer at `entire agent-help` for coding
 // agents that have no context-injection channel (Cursor, Copilot CLI, Factory
 // Droid) and so discover entire's surface only by reading command output.
@@ -225,6 +252,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
+	writeJujutsuWorkspaceNotice(ctx, w, sty, effectiveSettings)
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, effectiveSettings)
 	writeRepoEnabledConflict(ctx, w)
@@ -1305,9 +1333,13 @@ func normalizeWorktreePath(path string) string {
 
 // statusJSON is the JSON output for `entire status --json`.
 type statusJSON struct {
-	Enabled        bool               `json:"enabled"`
-	Agents         []string           `json:"agents"`
-	ActiveSessions []sessionBriefJSON `json:"active_sessions"`
+	Enabled bool     `json:"enabled"`
+	Agents  []string `json:"agents"`
+	// JujutsuWorkspace reports that this worktree is a Jujutsu workspace,
+	// where jj never runs git hooks: commits are not captured automatically
+	// and need the manual path the text output names.
+	JujutsuWorkspace bool               `json:"jujutsu_workspace,omitempty"`
+	ActiveSessions   []sessionBriefJSON `json:"active_sessions"`
 	// AgentHelp is the machine-readable pointer for no-channel agents that parse
 	// `entire status --json` instead of the human footer. Set only on the
 	// success path (mirrors writeAgentHelpHint, which only renders when set up).
@@ -1471,7 +1503,8 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		return json.NewEncoder(w).Encode(v)
 	}
 
-	if _, err := paths.WorktreeRoot(ctx); err != nil {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
 		if errors.Is(err, paths.ErrNoWorkTree) {
 			return writeJSON(statusJSON{Error: noWorkTreeStatus})
 		}
@@ -1494,10 +1527,11 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 	}
 
 	result := statusJSON{
-		Enabled:        s.Enabled,
-		Agents:         []string{},
-		ActiveSessions: []sessionBriefJSON{},
-		AgentHelp:      agentHelpCommand,
+		Enabled:          s.Enabled,
+		Agents:           []string{},
+		JujutsuWorkspace: paths.IsJujutsuWorkspace(root),
+		ActiveSessions:   []sessionBriefJSON{},
+		AgentHelp:        agentHelpCommand,
 		// Before the Enabled gate: a dropped `enabled` is one of the
 		// things a user would need to see.
 		UserSettingsIgnored: s.UserLayerRejections(),

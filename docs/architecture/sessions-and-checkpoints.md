@@ -1314,6 +1314,30 @@ Strategies determine checkpoint timing and type:
 | On Task Complete | Task record on session state → materialized at condensation |
 | On User Commit | Condense → Committed |
 
+## Jujutsu Workspaces
+
+Jujutsu (jj) keeps its metadata in `.jj` at the workspace root and does not run
+git hooks. Entire's commit capture and checkpoint push are git hooks
+(`post-commit`, `pre-push`), so in a jj workspace nothing is captured when jj
+commits and nothing is pushed when jj pushes.
+
+`entire status` and `entire doctor` detect the workspace (a `.jj` directory at
+the git worktree root) and say that hooks do not run there. The supported
+capture path is explicit:
+
+```bash
+# after jj committed the session's work
+entire checkpoint create --commit "$(jj log -r @- --no-graph -T 'commit_id')"
+```
+
+`--commit` links the snapshot to that commit as a trailer-less link
+(`CheckpointSummary.LinkedCommits`, the same record `entire session attach
+--commit` writes for an already-pushed commit) and treats files the commit
+changed as committed rather than pending. Session state is not rewritten, so
+repeated runs produce overlapping snapshots, exactly like the unlinked
+snapshot. Native jj support (automatic capture, change-id keyed checkpoints)
+is not implemented.
+
 ## Pending Checkpoints
 
 Each `PendingCheckpoint` includes `SessionID` and `SessionPrompt` to help identify which checkpoint belongs to which session when multiple sessions are interleaved.
