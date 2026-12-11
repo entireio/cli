@@ -324,6 +324,8 @@ type chunkPushResult struct {
 	// reached at all; set only when no chunk had landed. See
 	// remote.UnreachableRemoteLine.
 	unreachable string
+	// formatMismatch is git refusing the destination for its object format.
+	formatMismatch bool
 }
 
 // pushRefChunks batch-pushes refs size at a time (see
@@ -368,6 +370,12 @@ func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush,
 			res.firstErr = err
 		}
 		res.failed = append(res.failed, chunk...)
+		if remote.IsObjectFormatMismatch(err) {
+			res.formatMismatch = true
+			res.stopReason = "the remote uses another object format"
+			res.untried = refs[start+len(chunk):]
+			return res
+		}
 		if nonInteractiveSSHAuthFailure(ctx, err) {
 			res.sshAuthFailed = true
 			res.untried = refs[start+len(chunk):]
@@ -810,6 +818,12 @@ func doPushRef(ctx context.Context, target string, ref plumbing.ReferenceName) (
 	ctx, cancel := context.WithTimeout(ctx, checkpointPushBudget)
 	defer cancel()
 
+	if formatMismatchRecorded(ctx, target) {
+		logging.Debug(ctx, "skipping checkpoint push: the destination uses another object format",
+			slog.String("ref", ref.String()))
+		return false, nil
+	}
+
 	displayTarget := displayPushTarget(target)
 	refLabel := refDisplayName(ref)
 
@@ -823,6 +837,12 @@ func doPushRef(ctx context.Context, target string, ref plumbing.ReferenceName) (
 		return true, nil
 	}
 	stop("")
+
+	// Neither can a destination in another object format.
+	if remote.IsObjectFormatMismatch(err) {
+		reportFormatMismatch(ctx, target)
+		return false, nil
+	}
 
 	// Protected refs cannot be fixed by syncing and retrying.
 	var protectedErr *protectedRefError

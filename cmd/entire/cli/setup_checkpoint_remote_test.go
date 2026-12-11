@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	"charm.land/huh/v2"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
@@ -676,4 +678,93 @@ func TestIgnoredCheckpointRemoteWording_SanitizesRepoControlledParts(t *testing.
 	if !strings.Contains(sentence, "owned by evil") {
 		t.Errorf("the reason's text must survive sanitizing: %q", sentence)
 	}
+}
+
+func TestEnableCheckpointPushRemote_RefusesAnotherObjectFormat(t *testing.T) {
+	dir := setupTestRepo(t)
+	useRealDestinationObjectFormat(t)
+	bare := t.TempDir()
+	testutil.RunGit(t, bare, "init", "--bare", "--object-format=sha256")
+	testutil.RunGit(t, dir, "remote", "add", "fork", bare)
+	config, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	require.NoError(t, err)
+
+	cmd := newEnableCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--checkpoint-push-remote", "fork"})
+	err = cmd.Execute()
+
+	require.EqualError(t, err, "checkpoint remote fork uses sha256, this repository uses sha1. Git cannot push between them.")
+	after, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	require.NoError(t, err)
+	require.Equal(t, config, after)
+	require.NoFileExists(t, filepath.Join(dir, EntireSettingsLocalFile))
+}
+
+func TestCheckCheckpointRemoteFlagFormat(t *testing.T) {
+	const mismatch = "checkpoint remote github:org/checkpoints uses %s, this repository uses %s. Git cannot push between them."
+	for _, tc := range []struct {
+		local, remote string
+		want          string
+	}{
+		{"sha1", "sha1", ""},
+		{"sha256", "sha256", ""},
+		{"sha256", "sha1", fmt.Sprintf(mismatch, "sha1", "sha256")},
+		{"sha1", "sha256", fmt.Sprintf(mismatch, "sha256", "sha1")},
+	} {
+		t.Run(tc.local+" to "+tc.remote, func(t *testing.T) {
+			dir := setupTestDir(t)
+			testutil.RunGit(t, dir, "init", "--object-format="+tc.local)
+			testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/org/app.git")
+			redirectGitHubCheckpoints(t, dir, tc.remote)
+
+			err := checkCheckpointRemoteFlagFormat(t.Context(), "github:org/checkpoints")
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+func TestEnableCheckpointRemote_ProbesTheDestinationOnce(t *testing.T) {
+	dir := setupTestRepo(t)
+	writeSettings(t, testSettingsDisabled)
+	writeClaudeHooksFixture(t)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/org/app.git")
+	redirectGitHubCheckpoints(t, dir, "sha1")
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+
+	cmd := newEnableCmd()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--checkpoint-remote", "github:org/checkpoints", "--skip-push-sessions"})
+	require.NoError(t, cmd.Execute(), "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+
+	data, err := os.ReadFile(trace)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(data), "git ls-remote"), "one enable asks the destination once")
+}
+
+// useRealDestinationObjectFormat undoes the TestMain stub for one test. The
+// caller must not be parallel.
+func useRealDestinationObjectFormat(t *testing.T) {
+	t.Helper()
+	stub := checkpointDestinationObjectFormat
+	checkpointDestinationObjectFormat = remote.DestinationObjectFormat
+	t.Cleanup(func() { checkpointDestinationObjectFormat = stub })
+}
+
+// redirectGitHubCheckpoints points the URL that github:org/checkpoints derives
+// from an https github.com origin at a local bare in format.
+func redirectGitHubCheckpoints(t *testing.T, dir, format string) {
+	t.Helper()
+	useRealDestinationObjectFormat(t)
+	bare := t.TempDir()
+	testutil.RunGit(t, bare, "init", "--bare", "--object-format="+format)
+	testutil.RunGit(t, dir, "config", "url."+bare+".insteadOf", "https://github.com/org/checkpoints.git")
 }
