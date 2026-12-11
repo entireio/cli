@@ -177,6 +177,13 @@ func TestToolUse_NoStillHere(t *testing.T) {
 		}},
 		{name: "blocked", mutate: func(st *strategy.SessionState) { ageStillHere(st); st.SessionIntent.BlockedUntil = &future }},
 		{name: "unknown session", mutate: ageStillHere, session: "no-such-session"},
+		// `entire session stop` ends the session without ending its intent;
+		// a late tool hook must not report the stopped session still here.
+		{name: "session stopped", mutate: func(st *strategy.SessionState) {
+			ageStillHere(st)
+			st.Phase = session.PhaseEnded
+			st.EndedAt = &ended
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -194,6 +201,22 @@ func TestToolUse_NoStillHere(t *testing.T) {
 			require.Zero(t, spawns.Load())
 		})
 	}
+}
+
+// An ended session whose end is not yet sent still gets it sent: that is not
+// a still-here.
+func TestToolUse_EndedSessionStillSendsItsEnd(t *testing.T) {
+	ended := time.Now().Add(-time.Minute)
+	spawns := setupStillHereRepo(t, func(st *strategy.SessionState) {
+		ageStillHere(st)
+		st.Phase = session.PhaseEnded
+		st.EndedAt = &ended
+		st.SessionIntent.EndedAt = &ended
+	})
+
+	runToolUse(t, toolActivityEvent())
+
+	require.Equal(t, int32(1), spawns.Load())
 }
 
 func sessionStateFilePath(t *testing.T) string {
