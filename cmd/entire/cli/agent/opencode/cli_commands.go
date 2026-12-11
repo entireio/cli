@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/redact"
 
 	"github.com/charmbracelet/x/ansi"
@@ -35,6 +37,15 @@ func (e *openCodeExportError) Unwrap() error { return e.cause }
 // (`opencode export <id>` on 1.x, `opencode session export --standalone <id>`
 // on 2.x; see detectOpenCodeCLI) and redirects stdout to outputPath. This
 // avoids pipe/stdout capture truncation bugs in some opencode versions.
+//
+// The export runs the first of openCodeInstalls. When that fails with a
+// schema error (reportsSchemaMismatch), the machine's other installs are
+// tried, newest first: an OpenCode 1 left on PATH cannot read a database an
+// OpenCode 2 elsewhere (the desktop app's bundled CLI) has migrated. Any other
+// failure (a missing session, a locked database, a crash, a timeout) stays on
+// the first install: every install reads the same database, and an OpenCode 2
+// run after a transient failure would migrate one the first install, an
+// OpenCode 1, still reads. The returned error is the first install's.
 //
 // outputName is relative to root, the shared .entire root, and must be a staging
 // name, never a live transcript: `opencode export` can fail after writing a
@@ -64,17 +75,24 @@ func runOpenCodeExportToFile(ctx context.Context, root *os.Root, sessionID, outp
 		}
 	}()
 
-	cli := detectOpenCodeCLI(ctx)
-	stderr, runErr := runOpenCodeExport(ctx, file, cli.exportArgs(sessionID))
-	if runErr != nil && cli.guessed && ctx.Err() == nil {
-		// The version could not be read, so the command was a guess; the
-		// other OpenCode's command may be the one this binary accepts.
-		if _, seekErr := file.Seek(0, 0); seekErr == nil && file.Truncate(0) == nil {
-			other := openCodeCLI{legacy: !cli.legacy}
-			if retryStderr, retryErr := runOpenCodeExport(ctx, file, other.exportArgs(sessionID)); retryErr == nil {
+	installs := openCodeInstalls()
+	bin := openCodeBinary
+	if len(installs) > 0 {
+		bin = installs[0]
+	}
+	stderr, runErr := exportWithInstall(ctx, file, bin, sessionID)
+	if runErr != nil && len(installs) > 1 && ctx.Err() == nil && reportsSchemaMismatch(stderr) {
+		for _, other := range newestOpenCodeFirst(ctx, installs[1:]) {
+			if resetExportFile(file) != nil || ctx.Err() != nil {
+				break
+			}
+			if _, err := exportWithInstall(ctx, file, other, sessionID); err == nil {
+				logging.Info(logging.WithComponent(ctx, "opencode"),
+					"opencode export failed with the first install; exported with another",
+					slog.String("first", bin),
+					slog.String("used", other))
 				runErr = nil
-			} else {
-				stderr, runErr = retryStderr, retryErr
+				break
 			}
 		}
 	}
@@ -89,10 +107,35 @@ func runOpenCodeExportToFile(ctx context.Context, root *os.Root, sessionID, outp
 	return nil
 }
 
-// runOpenCodeExport runs one `opencode` export command with stdout to file
+// exportWithInstall exports the session with one OpenCode binary, using the
+// commands its version selects. When the version could not be read, the
+// command was a guess, and a failure is retried with the other OpenCode's
+// command.
+func exportWithInstall(ctx context.Context, file *os.File, bin, sessionID string) (string, error) {
+	cli := detectOpenCodeCLI(ctx, bin)
+	stderr, err := runOpenCodeExport(ctx, file, bin, cli.exportArgs(sessionID))
+	if err == nil || !cli.guessed || ctx.Err() != nil || resetExportFile(file) != nil {
+		return stderr, err
+	}
+	other := openCodeCLI{legacy: !cli.legacy}
+	return runOpenCodeExport(ctx, file, bin, other.exportArgs(sessionID))
+}
+
+// resetExportFile empties the export file before another attempt writes it.
+func resetExportFile(file *os.File) error {
+	if _, err := file.Seek(0, 0); err != nil {
+		return fmt.Errorf("rewind export file: %w", err)
+	}
+	if err := file.Truncate(0); err != nil {
+		return fmt.Errorf("truncate export file: %w", err)
+	}
+	return nil
+}
+
+// runOpenCodeExport runs one OpenCode export command with stdout to file
 // and returns its stderr and error.
-func runOpenCodeExport(ctx context.Context, file *os.File, args []string) (string, error) {
-	cmd := exec.CommandContext(ctx, "opencode", args...)
+func runOpenCodeExport(ctx context.Context, file *os.File, bin string, args []string) (string, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
 	// The npm launcher runs the real binary as a child that inherits stderr;
 	// killing only the launcher would leave Run waiting on that pipe past the
 	// deadline, and a commit's fetch budget depends on this cut-off. The new
@@ -125,7 +168,7 @@ func classifyOpenCodeExportError(ctx context.Context, err error, stderr, session
 	var execErr *exec.Error
 	if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
 		return &openCodeExportError{
-			message: "OpenCode is not installed or is not available in PATH.",
+			message: "OpenCode is not installed: no opencode on PATH or in OpenCode's own install locations.",
 			cause:   err,
 		}
 	}
@@ -139,7 +182,7 @@ func classifyOpenCodeExportError(ctx context.Context, err error, stderr, session
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		detail := formatOpenCodeErrorDetail(stderr)
-		if strings.HasPrefix(strings.ToLower(detail), "session not found") || reportsSessionNotFound(stderr) {
+		if reportsSessionNotFound(stderr) {
 			return &openCodeExportError{
 				message: fmt.Sprintf("OpenCode session %q was not found. Check the session ID and try again.", sessionID),
 				cause:   err,
@@ -160,9 +203,23 @@ func classifyOpenCodeExportError(ctx context.Context, err error, stderr, session
 	return &openCodeExportError{message: "OpenCode export could not be started.", cause: err}
 }
 
-// reportsSessionNotFound reports OpenCode 2's missing-session line, which
-// carries no "Error:" prefix ("Session not found: ses_…").
+// reportsSchemaMismatch reports whether OpenCode could not read the session
+// database's schema, as an OpenCode 1 cannot read one an OpenCode 2 has
+// migrated ("no such column: project_id"). That error shows the database is
+// already newer than the install that failed, so a newer install cannot
+// migrate a database the failed one could still read.
+func reportsSchemaMismatch(stderr string) bool {
+	lower := strings.ToLower(ansi.Strip(stderr))
+	return strings.Contains(lower, "no such column") || strings.Contains(lower, "no such table")
+}
+
+// reportsSessionNotFound reports OpenCode's missing-session line: OpenCode 1
+// writes "Error: Session not found: ses_…", OpenCode 2 the same without the
+// "Error:" prefix.
 func reportsSessionNotFound(stderr string) bool {
+	if strings.HasPrefix(strings.ToLower(formatOpenCodeErrorDetail(stderr)), "session not found") {
+		return true
+	}
 	for _, line := range strings.Split(stderr, "\n") {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ansi.Strip(line))), "session not found") {
 			return true
@@ -201,7 +258,7 @@ func runOpenCodeSessionDelete(ctx context.Context, sessionID string) error {
 	ctx, cancel := context.WithTimeout(ctx, openCodeCommandTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "opencode", "session", "delete", sessionID)
+	cmd := exec.CommandContext(ctx, openCodeExecutable(), "session", "delete", sessionID)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("opencode session delete timed out after %s", openCodeCommandTimeout)
@@ -223,7 +280,7 @@ func runOpenCodeImport(ctx context.Context, exportFilePath string) error {
 	ctx, cancel := context.WithTimeout(ctx, openCodeCommandTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "opencode", "import", exportFilePath)
+	cmd := exec.CommandContext(ctx, openCodeExecutable(), "import", exportFilePath)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("opencode import timed out after %s", openCodeCommandTimeout)
@@ -240,7 +297,8 @@ func openCodeSessionExists(ctx context.Context, sessionID string) (bool, error) 
 	ctx, cancel := context.WithTimeout(ctx, openCodeCommandTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "opencode", detectOpenCodeCLI(ctx).exportArgs(sessionID)...)
+	bin := openCodeExecutable()
+	cmd := exec.CommandContext(ctx, bin, detectOpenCodeCLI(ctx, bin).exportArgs(sessionID)...)
 	execx.TerminateOnCancel(cmd)
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	var stderr bytes.Buffer
@@ -263,7 +321,7 @@ func runOpenCodeSessionImport(ctx context.Context, exportFilePath, dir string) e
 	ctx, cancel := context.WithTimeout(ctx, openCodeCommandTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "opencode", "session", "import", "--standalone", exportFilePath)
+	cmd := exec.CommandContext(ctx, openCodeExecutable(), "session", "import", "--standalone", exportFilePath)
 	execx.TerminateOnCancel(cmd)
 	cmd.Dir = dir
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()

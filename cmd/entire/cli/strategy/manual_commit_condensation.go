@@ -1317,12 +1317,13 @@ func buildSummaryGenerator(ctx context.Context) summarize.Generator {
 		return nil
 	}
 
-	// Check binary on PATH, not DetectPresence — a repo can use one agent
+	// Check the binary is installed (agent.SummaryCLIPath: on PATH or in the
+	// agent's own install locations), not DetectPresence — a repo can use one agent
 	// for development while a different agent generates summaries. Fall back
 	// silently (Warn log) because this runs in the post-commit hook and a
 	// hard error would block the commit.
 	if !external.IsExternal(ag) && !isSummaryProviderCLIAvailable(providerName) {
-		logging.Warn(ctx, "configured summary provider CLI binary not on PATH, using default",
+		logging.Warn(ctx, "configured summary provider CLI binary not installed, using default",
 			"provider", s.SummaryGeneration.Provider)
 		return nil
 	}
