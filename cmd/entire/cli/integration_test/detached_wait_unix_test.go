@@ -3,9 +3,9 @@
 package integration
 
 import (
+	"bytes"
 	"os"
 	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -22,7 +22,7 @@ func processAlive(pid int) bool {
 		return true
 	}
 	// The state field follows the parenthesised command name.
-	if i := strings.LastIndexByte(string(stat), ')'); i >= 0 && i+2 < len(stat) {
+	if i := bytes.LastIndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
 		return stat[i+2] != 'Z'
 	}
 	return true
