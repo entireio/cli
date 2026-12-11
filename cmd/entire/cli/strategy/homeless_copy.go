@@ -3,6 +3,8 @@ package strategy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,12 +14,14 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -32,13 +36,21 @@ import (
 // The local copy of a homeless session's transcript. A session started
 // outside any repository has nowhere to keep its transcript: its markers in
 // the repositories it committed to carry none. So at each marker the
-// post-commit hook writes a redacted copy of the transcript so far under the
-// per-user config directory, for a future session store to upload. It is
-// never pushed and never expires; `entire clean --all` removes it.
+// post-commit hook starts a detached child that brings a redacted copy of the
+// transcript under the per-user config directory up to date, for a future
+// session store to upload. It is never pushed and never expires;
+// `entire clean --all` removes it.
 //
-// Layout: <config>/homeless-transcripts/<session ID>/<revision>.jsonl, one
-// file per marker, and meta.json describing them. Directories 0700, files
-// 0600, every write atomic.
+// Why a child process: the redact package holds one configuration per
+// process, and the committing process's is the repository's, which must
+// neither apply to the transcript nor be switched away from. A per-call
+// redaction API would let this run in-process.
+//
+// Layout: <config>/homeless-transcripts/<session ID>/<revision>.jsonl and
+// meta.json. Each marker appends the transcript lines added since the last
+// one to the current revision; a new revision starts when the agent rewrote
+// the copied part of the transcript or the redaction rules changed, and old
+// revisions are kept. Directories 0700, files 0600, every write atomic.
 
 // homelessCopiesDir is the local copies' directory under the user config root.
 // Not the cache root: the OS may purge caches, and these copies are the only
@@ -54,8 +66,11 @@ const homelessCopyLockName = "copies.lock"
 // homelessCopyRuleSet names the rule set the copies are redacted with.
 const homelessCopyRuleSet = "builtin+user_redaction.all"
 
-// homelessCopyMeta is meta.json, schema 1. CheckpointIDs is stable; the
-// revision records are provisional.
+// homelessCopySchema is meta.json's schema version.
+const homelessCopySchema = 1
+
+// homelessCopyMeta is meta.json. CheckpointIDs is stable; the revision
+// records are provisional.
 type homelessCopyMeta struct {
 	Schema          int             `json:"schema"`
 	EntireSessionID string          `json:"entire_session_id"`
@@ -65,50 +80,54 @@ type homelessCopyMeta struct {
 	Revisions     []homelessCopyRevision `json:"revisions"`
 }
 
-// homelessCopyRevision describes one copy. Provisional.
+// homelessCopyRevision describes one copy file. Provisional.
 type homelessCopyRevision struct {
 	LogRevision int    `json:"log_revision"`
 	File        string `json:"file"`
-	// TranscriptLines is the copy's half-open line range of the transcript.
-	TranscriptLines      [2]int    `json:"transcript_lines"`
-	CheckpointID         string    `json:"checkpoint_id"`
+	// TranscriptLines is the half-open line range of the transcript the file
+	// holds. A revision always starts at line 0.
+	TranscriptLines [2]int `json:"transcript_lines"`
+	// TranscriptBytes and TranscriptPrefixSHA256 cover the transcript bytes
+	// copied so far; a later marker appends only if they still match.
+	TranscriptBytes        int64  `json:"transcript_bytes"`
+	TranscriptPrefixSHA256 string `json:"transcript_prefix_sha256"`
+	// CopyBytes is the length of the file's content this record vouches for.
+	// An interrupted update can leave the file longer; the next one truncates
+	// it back before appending.
+	CopyBytes            int64     `json:"copy_bytes"`
+	CheckpointIDs        []string  `json:"checkpoint_ids"`
 	RedactionRuleSet     string    `json:"redaction_rule_set"`
 	RedactionFingerprint string    `json:"redaction_fingerprint"`
 	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
-// homelessCopyTimeout bounds the child process that writes one copy.
-const homelessCopyTimeout = time.Minute
+// homelessCopyLogCap caps an error message the child logs.
+const homelessCopyLogCap = 4 << 10
 
-// HomelessCopyCommand is the hidden command that writes one local copy
-// (WriteHomelessCopy) in a child process.
+// HomelessCopyCommand is the hidden command that updates one session's local
+// copy (WriteHomelessCopy) in a detached child process.
 const HomelessCopyCommand = "__homeless_copy"
 
-// writeHomelessLocalCopy writes the redacted local copy of src's transcript
-// for the marker cpID. It runs in a child process started outside any
+// writeHomelessLocalCopy starts the detached child that updates the redacted
+// local copy of src's transcript for the marker cpID. It runs outside any
 // repository, so redaction uses the repository-independent rule set (the
-// built-ins plus user_redaction.all): the redact package holds one
-// configuration per process, and this process's is the committing
-// repository's, which must neither apply to the transcript nor be switched
-// away from. Best effort: errors are logged.
+// built-ins plus user_redaction.all). Best effort and non-blocking: the
+// child logs its own errors to the user cache log.
 func writeHomelessLocalCopy(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) {
 	if err := spawnHomelessCopy(ctx, src, cpID); err != nil {
-		logging.Debug(logging.WithComponent(ctx, "cross-repo"), "no local transcript copy written",
+		logging.Debug(logging.WithComponent(ctx, "cross-repo"), "no local transcript copy started",
 			slog.String("session_id", src.SessionID), slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
 }
 
-// spawnHomelessCopy runs HomelessCopyCommand for src and cpID in the local
-// copies' directory, without the hook's repository selectors. Swappable in
-// tests.
-var spawnHomelessCopy = func(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
+// spawnHomelessCopy starts HomelessCopyCommand for src and cpID, detached, in
+// the local copies' directory and without the hook's repository selectors.
+// Swappable in tests.
+var spawnHomelessCopy = func(_ context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
 	if src.TranscriptPath == "" {
 		return errors.New("no transcript recorded")
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("find the entire binary: %w", err)
 	}
 	root, err := openHomelessCopies(true)
 	if err != nil {
@@ -116,47 +135,74 @@ var spawnHomelessCopy = func(ctx context.Context, src *crossRepoSource, cpID id.
 	}
 	dir := root.Name()
 	_ = root.Close()
-	ctx, cancel := context.WithTimeout(ctx, homelessCopyTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, HomelessCopyCommand,
+	execx.SpawnDetachedEnv(dir, gitrepo.EnvWithoutRepoOverrides(), HomelessCopyCommand,
 		"--session", src.SessionID, "--agent", string(src.Agent), "--transcript", src.TranscriptPath, "--checkpoint", cpID.String())
-	cmd.Dir = dir
+	return nil
+}
+
+// HomelessCopyLogError truncates err's message to the cap the child logs.
+func HomelessCopyLogError(err error) string {
+	msg := err.Error()
+	if len(msg) > homelessCopyLogCap {
+		msg = msg[:homelessCopyLogCap] + "…(truncated)"
+	}
+	return msg
+}
+
+// ErrHomelessCopiesInRepo reports that the local copies' directory is inside
+// a git repository, whose redaction rules would apply to a process there.
+var ErrHomelessCopiesInRepo = errors.New("inside a git repository")
+
+// HomelessCopiesRefusal reports why the child would refuse to write copies:
+// a repository selector in its environment, or the copies' directory (the
+// config directory when that does not exist yet) inside a git repository.
+// Nil means copies can be written.
+func HomelessCopiesRefusal(ctx context.Context) error {
+	if len(gitrepo.EnvWithoutRepoOverrides()) != len(os.Environ()) {
+		return errors.New("a git repository selector (GIT_DIR or similar) is set")
+	}
+	dir, err := homelessCopiesPath()
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: %w: %s", HomelessCopyCommand, err, bytes.TrimSpace(out))
+	if out, err := cmd.Output(); err == nil {
+		return fmt.Errorf("%s is %w (%s)", dir, ErrHomelessCopiesInRepo, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// WriteHomelessCopy is HomelessCopyCommand's work: it redacts the transcript
-// at transcriptPath with the redact package as configured (the caller has
-// configured the repository-independent set and checked it loaded) and
-// stores it as the session's next revision. Any error writes nothing.
+// homelessCopiesPath is the copies' directory, or the config directory when
+// the copies' does not exist yet.
+func homelessCopiesPath() (string, error) {
+	root, err := openHomelessCopies(false)
+	if err == nil {
+		defer root.Close()
+		return root.Name(), nil
+	}
+	parent, perr := userdirs.ConfigRootForRead()
+	if perr != nil {
+		return "", perr //nolint:wrapcheck // userdirs names the directory
+	}
+	// Shared root: not ours to close.
+	return parent.Name(), nil
+}
+
+// homelessCopyBeforeMeta runs between writing a copy file and its meta.json.
+// Tests use it to interrupt an update there.
+var homelessCopyBeforeMeta = func() error { return nil }
+
+// WriteHomelessCopy is HomelessCopyCommand's work: under the copies' lock it
+// redacts the transcript lines added since the last copy, with the redact
+// package as configured (the caller has configured the repository-independent
+// set and checked it loaded), and appends them to the session's current
+// revision, or starts a new revision (see the package comment). Any error
+// leaves meta.json as it was.
 func WriteHomelessCopy(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, cpID id.CheckpointID) error {
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return err //nolint:wrapcheck // names the session ID
 	}
-	raw, err := agent.ReadTranscriptFile(transcriptPath)
-	if err != nil {
-		return fmt.Errorf("read the transcript: %w", err)
-	}
-	// Sanitize, then drop images (redaction cannot see into them), then
-	// redact. No prefix cache: it would live in some repository's .git.
-	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(agentType, raw))
-	redacted, err := redactSessionJSONLBytes(ctx, content)
-	if err != nil {
-		return fmt.Errorf("redact the transcript: %w", err)
-	}
-	if len(redacted.Bytes()) == 0 {
-		return errors.New("empty transcript")
-	}
-	src := &crossRepoSource{SessionID: sessionID, Agent: agentType}
-	return storeHomelessCopy(src, cpID, redacted.Bytes(), redact.ConfigFingerprint(), time.Now().UTC())
-}
-
-// storeHomelessCopy writes redacted as the session's next revision and
-// records it in meta.json.
-func storeHomelessCopy(src *crossRepoSource, cpID id.CheckpointID, redacted []byte, fingerprint string, now time.Time) error {
 	root, err := openHomelessCopies(true)
 	if err != nil {
 		return err
@@ -167,37 +213,147 @@ func storeHomelessCopy(src *crossRepoSource, cpID id.CheckpointID, redacted []by
 		return fmt.Errorf("lock the local copies: %w", err)
 	}
 	defer release()
-	if err := osroot.MkdirAllNoSymlink(root, src.SessionID, 0o700); err != nil {
-		return fmt.Errorf("create the session's copy directory: %w", err)
+	raw, err := agent.ReadTranscriptFile(transcriptPath)
+	if err != nil {
+		return fmt.Errorf("read the transcript: %w", err)
 	}
-	metaName := src.SessionID + "/" + homelessCopyMetaName
-	meta := homelessCopyMeta{Schema: 1, EntireSessionID: src.SessionID}
-	if data, err := osroot.ReadFileNoFollow(root, metaName); err == nil {
-		if err := json.Unmarshal(data, &meta); err != nil {
-			return fmt.Errorf("read %s: %w", homelessCopyMetaName, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	s := &homelessCopyStore{root: root, sessionID: sessionID, agent: agentType}
+	if err := s.load(); err != nil {
+		return err
+	}
+	return s.update(ctx, raw, cpID, redact.ConfigFingerprint(), time.Now().UTC())
+}
+
+// homelessCopyStore is one session's copies, opened under the lock.
+type homelessCopyStore struct {
+	root      *os.Root
+	sessionID string
+	agent     types.AgentType
+	meta      homelessCopyMeta
+}
+
+func (s *homelessCopyStore) metaName() string { return s.sessionID + "/" + homelessCopyMetaName }
+
+func (s *homelessCopyStore) load() error {
+	s.meta = homelessCopyMeta{Schema: homelessCopySchema, EntireSessionID: s.sessionID}
+	data, err := osroot.ReadFileNoFollow(s.root, s.metaName())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("read %s: %w", homelessCopyMetaName, err)
 	}
-	rev := homelessCopyRevision{
-		LogRevision: len(meta.Revisions) + 1, CheckpointID: cpID.String(),
-		TranscriptLines:  [2]int{0, bytes.Count(redacted, []byte("\n"))},
-		RedactionRuleSet: homelessCopyRuleSet, RedactionFingerprint: fingerprint, CreatedAt: now,
+	if err := json.Unmarshal(data, &s.meta); err != nil {
+		return fmt.Errorf("read %s: %w", homelessCopyMetaName, err)
 	}
-	rev.File = strconv.Itoa(rev.LogRevision) + ".jsonl"
-	if err := jsonutil.WriteFileAtomicIn(root, src.SessionID+"/"+rev.File, redacted, 0o600); err != nil {
-		return fmt.Errorf("write the copy: %w", err)
+	if s.meta.Schema != homelessCopySchema {
+		return fmt.Errorf("%s has schema %d; want %d", homelessCopyMetaName, s.meta.Schema, homelessCopySchema)
 	}
-	meta.Agent = src.Agent
-	meta.Revisions = append(meta.Revisions, rev)
-	if !slices.Contains(meta.CheckpointIDs, rev.CheckpointID) {
-		meta.CheckpointIDs = append(meta.CheckpointIDs, rev.CheckpointID)
+	return nil
+}
+
+// update brings the copy up to date with raw, the whole transcript.
+func (s *homelessCopyStore) update(ctx context.Context, raw []byte, cpID id.CheckpointID, fingerprint string, now time.Time) error {
+	// Copy whole lines only: the agent may be writing the last one. A
+	// transcript with no newline at all is one document, copied whole.
+	upTo := bytes.LastIndexByte(raw, '\n') + 1
+	if upTo == 0 {
+		upTo = len(raw)
 	}
-	data, err := json.MarshalIndent(meta, "", "  ")
+	raw = raw[:upTo]
+	if len(raw) == 0 {
+		return errors.New("empty transcript")
+	}
+	cur := s.current(raw, fingerprint)
+	var from int64
+	var prior []byte
+	if cur != nil {
+		from = cur.TranscriptBytes
+		data, err := osroot.ReadFileNoFollow(s.root, s.sessionID+"/"+cur.File)
+		if err != nil || int64(len(data)) < cur.CopyBytes {
+			return fmt.Errorf("read the current copy %s: %w", cur.File, errors.Join(err, errors.New("shorter than recorded")))
+		}
+		prior = data[:cur.CopyBytes]
+	}
+	var added []byte
+	if from < int64(len(raw)) {
+		// Sanitize, then drop images (redaction cannot see into them), then
+		// redact. No prefix cache: it would live in some repository's .git.
+		content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(s.agent, raw[from:]))
+		redacted, err := redactSessionJSONLBytes(ctx, content)
+		if err != nil {
+			return fmt.Errorf("redact the transcript: %w", err)
+		}
+		added = redacted.Bytes()
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("copy interrupted: %w", err)
+	}
+	if err := osroot.MkdirAllNoSymlink(s.root, s.sessionID, 0o700); err != nil {
+		return fmt.Errorf("create the session's copy directory: %w", err)
+	}
+	if cur == nil {
+		if len(added) == 0 {
+			return errors.New("empty transcript")
+		}
+		n := len(s.meta.Revisions) + 1
+		s.meta.Revisions = append(s.meta.Revisions, homelessCopyRevision{
+			LogRevision: n, File: strconv.Itoa(n) + ".jsonl",
+			RedactionRuleSet: homelessCopyRuleSet, RedactionFingerprint: fingerprint, CreatedAt: now,
+		})
+		cur = &s.meta.Revisions[len(s.meta.Revisions)-1]
+	}
+	if len(added) > 0 {
+		data := append(slices.Clip(prior), added...)
+		if err := jsonutil.WriteFileAtomicIn(s.root, s.sessionID+"/"+cur.File, data, 0o600); err != nil {
+			return fmt.Errorf("write the copy: %w", err)
+		}
+		cur.CopyBytes = int64(len(data))
+	}
+	cur.TranscriptLines = [2]int{0, cur.TranscriptLines[1] + bytes.Count(raw[from:], []byte("\n"))}
+	cur.TranscriptBytes = int64(len(raw))
+	cur.TranscriptPrefixSHA256 = sha256Hex(raw)
+	cur.UpdatedAt = now
+	cur.CheckpointIDs = appendUnique(cur.CheckpointIDs, cpID.String())
+	s.meta.Agent = s.agent
+	s.meta.CheckpointIDs = appendUnique(s.meta.CheckpointIDs, cpID.String())
+	if err := homelessCopyBeforeMeta(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.meta, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", homelessCopyMetaName, err)
 	}
-	return jsonutil.WriteFileAtomicIn(root, metaName, data, 0o600) //nolint:wrapcheck // names the file
+	return jsonutil.WriteFileAtomicIn(s.root, s.metaName(), data, 0o600) //nolint:wrapcheck // names the file
+}
+
+// current returns the revision raw extends, or nil when a new one must start:
+// none yet, the rules changed, or the copied part of the transcript was
+// rewritten.
+func (s *homelessCopyStore) current(raw []byte, fingerprint string) *homelessCopyRevision {
+	if len(s.meta.Revisions) == 0 {
+		return nil
+	}
+	cur := &s.meta.Revisions[len(s.meta.Revisions)-1]
+	if cur.RedactionFingerprint != fingerprint || cur.TranscriptBytes > int64(len(raw)) {
+		return nil
+	}
+	if sha256Hex(raw[:cur.TranscriptBytes]) != cur.TranscriptPrefixSHA256 {
+		return nil
+	}
+	return cur
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func appendUnique(list []string, v string) []string {
+	if slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
 }
 
 // openHomelessCopies opens the local copies' directory, creating it when

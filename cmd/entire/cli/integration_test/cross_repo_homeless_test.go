@@ -31,6 +31,7 @@ type homelessEnv struct {
 	configDir, claudeDir, startDir string
 	extra                          []string
 	a, b                           *TestEnv
+	waitA, waitB                   func()
 }
 
 func newHomelessEnv(t *testing.T) *homelessEnv {
@@ -55,6 +56,9 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 	}
 	h.a = crossRepoEnv(t, filepath.Join(root, "a"), h.extra)
 	h.b = crossRepoEnv(t, filepath.Join(root, "b"), h.extra)
+	// The copy child runs detached: wait for it before asserting on copies,
+	// and before the temp directories it writes are removed.
+	h.waitA, h.waitB = trackDetachedChildren(t, h.a), trackDetachedChildren(t, h.b)
 	// B's own rule must not reach the local copy.
 	h.b.WriteFile(".entire/settings.local.json", `{"enabled": true, "redaction": {"custom_redactions": {"REPO": "repoonly_[0-9]{6}"}}}`)
 	return h
@@ -105,6 +109,8 @@ func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, c
 }
 
 func (h *homelessEnv) copyDir(sessionID string) string {
+	h.waitA()
+	h.waitB()
 	return filepath.Join(h.configDir, "homeless-transcripts", sessionID)
 }
 
@@ -137,7 +143,7 @@ func assertHomelessMarker(t *testing.T, env *TestEnv, cpID, sha, sessionID strin
 }
 
 // Commits in A and B during one turn: two markers, no transcript in either
-// repository, two local copies redacted with the user's rules and not B's,
+// repository, one local copy redacted with the user's rules and not B's,
 // and both checkpoint IDs in the session's pointer and meta.json.
 func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	t.Parallel()
@@ -157,8 +163,8 @@ func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	assertHomelessMarker(t, h.b, cpB, shaB, sess)
 
 	copies, err := filepath.Glob(filepath.Join(h.copyDir(sess), "*.jsonl"))
-	if err != nil || len(copies) != 2 {
-		t.Fatalf("local copies = %v, %v; want 2", copies, err)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("local copies = %v, %v; want one, updated by both markers", copies, err)
 	}
 	for _, c := range copies {
 		data, err := os.ReadFile(c)

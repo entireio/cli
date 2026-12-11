@@ -597,10 +597,12 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   write the checkpoint ID is appended to the pointer's `checkpoint_ids`, which
   is never cleared. `entire checkpoint explain` prints "session started
   outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
-- **Local copy** (`homeless_copy.go`): after the marker, post-commit writes the
-  redacted transcript so far to
-  `userdirs.ConfigRoot()/homeless-transcripts/<session>/<revision>.jsonl` with
-  a versioned `meta.json`. See [Security and privacy](../security-and-privacy.md).
+- **Local copy** (`homeless_copy.go`): after the marker, post-commit starts a
+  detached `entire __homeless_copy` child that appends the redacted transcript
+  lines added since the last marker to
+  `userdirs.ConfigRoot()/homeless-transcripts/<session>/<revision>.jsonl` and
+  updates a versioned `meta.json`; a transcript rewrite or a rule change starts
+  a new revision. See [Security and privacy](../security-and-privacy.md).
 
 ### Turn-End State
 

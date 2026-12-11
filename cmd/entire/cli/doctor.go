@@ -1979,8 +1979,17 @@ func writeCodexTrackedHooksRemedy(w io.Writer) {
 // sessions started outside a repository take, when there are any. They are
 // kept until `entire clean --all` removes them.
 func reportHomelessCopies(cmd *cobra.Command) {
-	sessions, size, err := strategy.HomelessCopiesUsage()
 	w := cmd.OutOrStdout()
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := strategy.HomelessCopiesRefusal(ctx); errors.Is(err, strategy.ErrHomelessCopiesInRepo) {
+		fmt.Fprintf(w, "Local copies of sessions started outside a repository are disabled: %v\n", err)
+		fmt.Fprintln(w, "  Move the Entire config directory (ENTIRE_CONFIG_DIR) out of that repository to enable them.")
+		fmt.Fprintln(w)
+	}
+	sessions, size, err := strategy.HomelessCopiesUsage()
 	if err != nil {
 		fmt.Fprintf(w, "Local transcript copies: could not measure (%v)\n\n", err)
 		return

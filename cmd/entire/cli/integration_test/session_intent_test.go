@@ -251,7 +251,6 @@ func newSessionIntentEnvWithOrigin(t *testing.T, originURL string) (*TestEnv, *s
 	return env, server
 }
 
-
 func intentEchoCommand(intent string) string {
 	return `echo "Entire-Session-Intent: ` + intent + `"`
 }
