@@ -220,7 +220,8 @@ type Event struct {
 
 	// EndsSessionIntent marks a ToolUse event that ends the session's intent
 	// without ending the session: an agent whose close signal cannot safely
-	// be a SessionEnd still removes its session from the intents list.
+	// be a SessionEnd still removes its session from the intents list. The
+	// handler then ignores every other ToolUse field.
 	EndsSessionIntent bool
 
 	// SubagentType is the kind of subagent (for SubagentStart/SubagentEnd events).
