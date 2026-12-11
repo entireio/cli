@@ -163,7 +163,7 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 
 // markSessionIntentEnded records that a session with an intent has ended, sent
 // or not, and starts a sender to report it. With session intent off, it does
-// so only for an intent entire-api already holds: opting out leaves that
+// so only for an intent entire-api may hold: opting out leaves that
 // intent listed, and only its end takes it off the list.
 func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	if sessionID == "" {
@@ -180,7 +180,7 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 		// The end is kept even before the intent is confirmed sent: a send may
 		// still be in flight, and the next one then carries the end with it.
 		si := st.SessionIntent
-		if si == nil || si.Text == "" || si.EndedAt != nil || (!enabled && si.SentText == "") {
+		if si == nil || si.Text == "" || si.EndedAt != nil || (!enabled && !si.MayBeSent()) {
 			return strategy.ErrMutationSkip
 		}
 		si.EndedAt = &now
@@ -255,8 +255,8 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return nil
 	}
 	// With session intent off, the only send is the end of an intent
-	// entire-api already holds: no new intent and no "still here".
-	if !enabled && (!st.SessionIntent.EndedDue() || st.SessionIntent.SentText == "") {
+	// entire-api may hold: no new intent and no "still here".
+	if !enabled && (!st.SessionIntent.EndedDue() || !st.SessionIntent.MayBeSent()) {
 		return nil
 	}
 	ag, err := agent.GetByAgentType(st.AgentType)

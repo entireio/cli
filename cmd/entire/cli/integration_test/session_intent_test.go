@@ -680,6 +680,57 @@ func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
 		require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
 	})
 
+	// The person opts out and the session ends while the first send is in
+	// flight. entire-api accepts it, so its end must still go out.
+	t.Run("send in flight", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		var optOutOut string
+		var optOutErr, endErr error
+		server.set(func(s *sessionIntentServer) {
+			s.onPost = func() {
+				server.set(func(s *sessionIntentServer) { s.onPost = nil })
+				optOutOut, optOutErr = env.RunCLIWithError("configure", "--local", "--session-intent=false")
+				endErr = env.SimulateSessionEnd(sessionID)
+			}
+		})
+		runSender(t, env, sessionID)
+		require.NoError(t, optOutErr, "output: %s", optOutOut)
+		require.NoError(t, endErr)
+		si := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "ship it", si.SentText)
+		require.NotNil(t, si.EndedAt, "an end during the send must be kept")
+
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body))
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	// The first send may have landed even though no answer came back, so its
+	// end still goes out.
+	t.Run("send unanswered", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err)
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		require.NotNil(t, sessionIntentState(t, env, sessionID).EndedAt)
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out, never the intent")
+	})
+
 	t.Run("intent never sent", func(t *testing.T) {
 		t.Parallel()
 		env, server := newSessionIntentEnv(t)
