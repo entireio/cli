@@ -712,3 +712,37 @@ func TestProjectHookSupersedesVerb_SessionIntentNeedsEveryTool(t *testing.T) {
 		t.Error("ProjectHooksSupersede() = true while the user-level session-intent hook still runs")
 	}
 }
+
+// Only the session-intent command on every tool call covers it: another
+// Entire hook under a match-all matcher neither satisfies the required-hook
+// check nor makes the user-level session-intent hook step aside.
+func TestSessionIntentCoverage_NeedsTheSessionIntentCommand(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	settings := readClaudeSettings(t, repo)
+	postTask := agent.WrapProductionSilentHookCommand("entire hooks claude-code " + HookNamePostTask)
+	for i, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == "" {
+			settings.Hooks.PostToolUse[i].Hooks[0].Command = postTask
+		}
+	}
+	writeClaudeHooks(t, repo, settings.Hooks)
+
+	if ag.ProjectHookSupersedesVerb(context.Background(), HookNameSessionIntent) {
+		t.Error("a match-all post-task hook must not take over session-intent")
+	}
+	loaded, err := loadClaudeSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !missingRequiredHooks(loaded) {
+		t.Error("a match-all post-task hook must not count as the session-intent hook")
+	}
+}

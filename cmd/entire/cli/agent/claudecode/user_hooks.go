@@ -229,7 +229,7 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (projectH
 				continue
 			}
 			hooks.events[event] = true
-			if event == postToolUseEvent && hasEntireEveryToolHook(matchers) {
+			if event == postToolUseEvent && hasEveryToolSessionIntentHook(matchers) {
 				hooks.sessionIntentEveryTool = true
 			}
 		}
@@ -237,15 +237,16 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (projectH
 	return hooks, true
 }
 
-// hasEntireEveryToolHook reports whether an Entire hook in matchers runs on
-// every tool call: under a match-all matcher, with no if to narrow it.
-func hasEntireEveryToolHook(matchers []ClaudeHookMatcher) bool {
+// hasEveryToolSessionIntentHook reports whether Entire's session-intent hook
+// (any command version) in matchers runs on every tool call: under a match-all
+// matcher, with no if to narrow it.
+func hasEveryToolSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 	for _, m := range matchers {
 		if m.Matcher != "" && m.Matcher != "*" {
 			continue
 		}
 		for _, h := range m.Hooks {
-			if h.If == "" && isEntireHook(h.Command) {
+			if h.If == "" && isSessionIntentCommand(h.Command) {
 				return true
 			}
 		}
