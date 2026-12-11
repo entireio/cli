@@ -123,6 +123,7 @@ func linkTestServer(t *testing.T, autoMerge *api.ChangeAutoMerge, patch func(w h
 			w.WriteHeader(http.StatusCreated)
 			assert.NoError(t, json.NewEncoder(w).Encode(api.ChangeCreateResponse{ID: projectTrailTestChange, TrailID: projectTrailTestID, RepositoryID: projectTrailTestChange, AutoMerge: autoMerge}))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange+"/changes/7":
+			assert.Equal(t, "Bearer repo-token", r.Header.Get("Authorization"), "the switch-on goes to the repository's cell")
 			var body map[string]any
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			patches = append(patches, body)
@@ -167,7 +168,10 @@ func TestProjectTrailLink_AutoMergeRefusalKeepsTheChange(t *testing.T) {
 	_, patches := linkTestServer(t, nil, func(w http.ResponseWriter, _ map[string]any) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, err := w.Write([]byte(`{"title":"Unprocessable Entity","detail":"Core registers an auto-merge delegation only for the person's own sign-in","code":"auto_merge_needs_session"}`))
+		// entire-api's problem document for this refusal (autoMergeUnavailable).
+		_, err := w.Write([]byte(`{"type":"https://entire.com/errors/auto_merge_needs_session","title":"Unprocessable Entity","status":422,` +
+			`"detail":"Auto-merge can only be switched on with your own sign-in to Entire, not a plugin, connector or API token",` +
+			`"code":"auto_merge_needs_session","request_id":"req-1"}`))
 		assert.NoError(t, err)
 	})
 	out, errOut, err := executeProjectTrailTest(t, linkArgs("--auto-merge", "--json")...)
@@ -175,6 +179,7 @@ func TestProjectTrailLink_AutoMergeRefusalKeepsTheChange(t *testing.T) {
 	require.Len(t, *patches, 1)
 	assert.Contains(t, out, projectTrailTestID)
 	assert.Contains(t, errOut, "Warning: the change was created, but entire refused auto-merge (auto_merge_needs_session)")
+	assert.Contains(t, errOut, "with your own sign-in to Entire")
 	assert.Contains(t, errOut, "switch it on on entire.com")
 	assert.NotContains(t, errOut, "Auto-merge is on")
 }

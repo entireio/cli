@@ -180,7 +180,7 @@ func quoteHintArg(value string) string {
 
 // addAutoMergeCreationFlags registers the auto-merge choice for a new change.
 func addAutoMergeCreationFlags(cmd *cobra.Command, on, off *bool) {
-	cmd.Flags().BoolVar(on, flagAutoMerge, false, "Switch auto-merge on for the new change, so Entire merges it once its blocking gates pass; use only when asked")
+	cmd.Flags().BoolVar(on, flagAutoMerge, false, "Switch auto-merge on for the new change, so Entire merges it as you once its blocking gates pass")
 	cmd.Flags().BoolVar(off, flagNoAutoMerge, false, "Create the change with auto-merge off, even where the repository switches it on by default")
 	cmd.MarkFlagsMutuallyExclusive(flagAutoMerge, flagNoAutoMerge)
 }
