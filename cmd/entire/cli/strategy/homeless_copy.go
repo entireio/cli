@@ -21,7 +21,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
-	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -51,6 +50,13 @@ import (
 // one to the current revision; a new revision starts when the agent rewrote
 // the copied part of the transcript or the redaction rules changed, and old
 // revisions are kept. Directories 0700, files 0600, every write atomic.
+//
+// Interim format: with no repository there is no checkpoint Store to write
+// to, so this layout stands in until the session store exists. Its uploader
+// will read and migrate these copies; nothing else should depend on the
+// layout. The content pipeline is condensation's, not a copy of it: the same
+// sanitize (checkpoint.SanitizeTranscriptForAgentType), image drop
+// (imageextract.DropImages) and redaction (redactSessionJSONLBytes) helpers.
 
 // homelessCopiesDir is the local copies' directory under the user config root.
 // Not the cache root: the OS may purge caches, and these copies are the only
@@ -105,9 +111,27 @@ type homelessCopyRevision struct {
 // homelessCopyLogCap caps an error message the child logs.
 const homelessCopyLogCap = 4 << 10
 
-// HomelessCopyCommand is the hidden command that updates one session's local
-// copy (WriteHomelessCopy) in a detached child process.
-const HomelessCopyCommand = "__homeless_copy"
+// HomelessCopyRequest is what the detached child needs to update one
+// session's local copy (WriteHomelessCopy).
+type HomelessCopyRequest struct {
+	SessionID      string
+	Agent          types.AgentType
+	TranscriptPath string
+	CheckpointID   id.CheckpointID
+	// Dir is the local copies' directory, created; the child runs there.
+	Dir string
+}
+
+// homelessCopySpawner starts the detached child for a request. The cli
+// package owns the command and registers it; see SetHomelessCopySpawner.
+var homelessCopySpawner func(ctx context.Context, req HomelessCopyRequest)
+
+// SetHomelessCopySpawner registers the function post-commit calls to start
+// the detached child that writes a homeless session's local copy. Unset, no
+// copy is written.
+func SetHomelessCopySpawner(fn func(ctx context.Context, req HomelessCopyRequest)) {
+	homelessCopySpawner = fn
+}
 
 // writeHomelessLocalCopy starts the detached child that updates the redacted
 // local copy of src's transcript for the marker cpID. It runs outside any
@@ -115,17 +139,18 @@ const HomelessCopyCommand = "__homeless_copy"
 // built-ins plus user_redaction.all). Best effort and non-blocking: the
 // child logs its own errors to the user cache log.
 func writeHomelessLocalCopy(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) {
-	if err := spawnHomelessCopy(ctx, src, cpID); err != nil {
+	if err := startHomelessCopy(ctx, src, cpID); err != nil {
 		logging.Debug(logging.WithComponent(ctx, "cross-repo"), "no local transcript copy started",
 			slog.String("session_id", src.SessionID), slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
 }
 
-// spawnHomelessCopy starts HomelessCopyCommand for src and cpID, detached, in
-// the local copies' directory and without the hook's repository selectors.
-// Swappable in tests.
-var spawnHomelessCopy = func(_ context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
+func startHomelessCopy(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
+	spawn := homelessCopySpawner
+	if spawn == nil {
+		return errors.New("no copy command registered")
+	}
 	if src.TranscriptPath == "" {
 		return errors.New("no transcript recorded")
 	}
@@ -135,8 +160,9 @@ var spawnHomelessCopy = func(_ context.Context, src *crossRepoSource, cpID id.Ch
 	}
 	dir := root.Name()
 	_ = root.Close()
-	execx.SpawnDetachedEnv(dir, gitrepo.EnvWithoutRepoOverrides(), HomelessCopyCommand,
-		"--session", src.SessionID, "--agent", string(src.Agent), "--transcript", src.TranscriptPath, "--checkpoint", cpID.String())
+	spawn(ctx, HomelessCopyRequest{
+		SessionID: src.SessionID, Agent: src.Agent, TranscriptPath: src.TranscriptPath, CheckpointID: cpID, Dir: dir,
+	})
 	return nil
 }
 
@@ -193,7 +219,7 @@ func homelessCopiesPath() (string, error) {
 // Tests use it to interrupt an update there.
 var homelessCopyBeforeMeta = func() error { return nil }
 
-// WriteHomelessCopy is HomelessCopyCommand's work: under the copies' lock it
+// WriteHomelessCopy is the detached child's work: under the copies' lock it
 // redacts the transcript lines added since the last copy, with the redact
 // package as configured (the caller has configured the repository-independent
 // set and checked it loaded), and appends them to the session's current

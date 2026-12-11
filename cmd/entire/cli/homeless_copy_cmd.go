@@ -9,6 +9,8 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -27,7 +29,7 @@ import (
 func newHomelessCopyCmd() *cobra.Command {
 	var sessionID, agentType, transcript, checkpoint string
 	cmd := &cobra.Command{
-		Use:    strategy.HomelessCopyCommand,
+		Use:    homelessCopyCmdName,
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -48,6 +50,18 @@ func newHomelessCopyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&transcript, "transcript", "", "transcript path")
 	cmd.Flags().StringVar(&checkpoint, "checkpoint", "", "marker checkpoint ID")
 	return cmd
+}
+
+// homelessCopyCmdName names the hidden command.
+const homelessCopyCmdName = "__homeless_copy"
+
+// spawnHomelessCopy starts homelessCopyCmdName for req, detached, in the local
+// copies' directory and without the hook's repository selectors. Post-commit
+// registers it with strategy.SetHomelessCopySpawner.
+func spawnHomelessCopy(_ context.Context, req strategy.HomelessCopyRequest) {
+	execx.SpawnDetachedEnv(req.Dir, gitrepo.EnvWithoutRepoOverrides(), homelessCopyCmdName,
+		"--session", req.SessionID, "--agent", string(req.Agent), "--transcript", req.TranscriptPath,
+		"--checkpoint", req.CheckpointID.String())
 }
 
 // homelessCopyTimeout bounds the detached child's work.

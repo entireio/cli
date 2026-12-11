@@ -22,7 +22,7 @@ import (
 // These tests set the user config directory, chdir, and reconfigure the
 // process-wide redact package, so none of them call t.Parallel. Which rules
 // the copy is redacted with is decided by the child process
-// (HomelessCopyCommand) and covered by the integration tests.
+// (the cli package's __homeless_copy) and covered by the integration tests.
 
 const copyRepoSecret = "repoonly_123456"
 
@@ -107,13 +107,12 @@ func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
 	}
 	before := redact.ConfigFingerprint()
 	started, release := make(chan struct{}), make(chan struct{})
-	orig := spawnHomelessCopy
-	spawnHomelessCopy = func(context.Context, *crossRepoSource, id.CheckpointID) error {
+	orig := homelessCopySpawner
+	SetHomelessCopySpawner(func(context.Context, HomelessCopyRequest) {
 		close(started)
 		<-release
-		return nil
-	}
-	t.Cleanup(func() { spawnHomelessCopy = orig })
+	})
+	t.Cleanup(func() { homelessCopySpawner = orig })
 
 	var wg sync.WaitGroup
 	wg.Go(func() { writeHomelessLocalCopy(context.Background(), src, id.MustCheckpointID("aaaaaaaaaaaa")) })

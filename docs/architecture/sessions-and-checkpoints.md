@@ -602,7 +602,11 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   lines added since the last marker to
   `userdirs.ConfigRoot()/homeless-transcripts/<session>/<revision>.jsonl` and
   updates a versioned `meta.json`; a transcript rewrite or a rule change starts
-  a new revision. See [Security and privacy](../security-and-privacy.md).
+  a new revision. This is an interim local format, used because there is no
+  repository and so no checkpoint Store: the session-store uploader will
+  migrate these copies, and nothing else should depend on the layout. The
+  content goes through condensation's own sanitize, image-drop and redaction
+  helpers. See [Security and privacy](../security-and-privacy.md).
 
 ### Turn-End State
 

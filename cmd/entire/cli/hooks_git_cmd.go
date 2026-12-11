@@ -199,6 +199,7 @@ func newHooksGitPostCommitCmd() *cobra.Command {
 			g.logInvoked()
 
 			strategy.SetBeforeCondense(refreshCodexInventoriesBeforeCondense)
+			strategy.SetHomelessCopySpawner(spawnHomelessCopy)
 			hookErr := g.strategy.PostCommit(g.ctx)
 			g.logCompleted(hookErr)
 
