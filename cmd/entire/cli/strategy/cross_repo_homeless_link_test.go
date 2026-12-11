@@ -2,6 +2,9 @@ package strategy
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -175,5 +178,28 @@ func TestAppendHomelessCheckpointID_SelectedPointerOnly(t *testing.T) {
 		if slices.Contains(p.CheckpointIDs, "aaaaaaaaaaaa") != want {
 			t.Errorf("pointer of %+v: checkpoint IDs %v", p.Owner, p.CheckpointIDs)
 		}
+	}
+}
+
+// firstDirNames stops at its limit across batches and lists a small
+// directory whole.
+func TestFirstDirNames_Bounded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for i := range crossRepoGCMaxFiles + 10 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("p%d.json", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if got := len(firstDirNames(root, crossRepoGCMaxFiles+5)); got != crossRepoGCMaxFiles+5 {
+		t.Errorf("limited listing = %d names", got)
+	}
+	if got := len(firstDirNames(root, 4*crossRepoGCMaxFiles)); got != crossRepoGCMaxFiles+10 {
+		t.Errorf("full listing = %d names", got)
 	}
 }

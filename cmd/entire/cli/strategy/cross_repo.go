@@ -242,6 +242,28 @@ func sampleDirNames(root *os.Root, limit int) []string {
 	}
 }
 
+// firstDirNames returns at most limit entry names of root itself, listed in
+// batches so no full listing is materialized. Each file is later read with
+// ReadFileNoFollow, so a symlinked entry is skipped there.
+func firstDirNames(root *os.Root, limit int) []string {
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	names := make([]string, 0, min(limit, crossRepoGCMaxFiles))
+	for len(names) < limit {
+		batch, err := dir.ReadDir(min(limit-len(names), crossRepoGCMaxFiles))
+		for _, entry := range batch {
+			names = append(names, entry.Name())
+		}
+		if err != nil || len(batch) == 0 {
+			break
+		}
+	}
+	return names
+}
+
 func readCrossRepoPointerIn(root *os.Root, name string) (crossRepoPointer, bool) {
 	var p crossRepoPointer
 	data, err := osroot.ReadFileNoFollow(root, name)

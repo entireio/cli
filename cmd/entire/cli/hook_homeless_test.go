@@ -331,6 +331,47 @@ func TestHomelessGate_HookSequence(t *testing.T) {
 	}
 }
 
+// Claude's prompt hook carries no turn ID: the real parser's event leaves it
+// empty, so turn start generates one, and turn end and session end keep it
+// for the marker of a commit made in that turn.
+func TestHomelessGate_ClaudeTurnIDGeneratedAndKept(t *testing.T) {
+	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+	turnID := func(hook string) string {
+		t.Helper()
+		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, hook, stubEnv(t, start, false))
+		files := dirEntries(t, filepath.Join(cfg, homelessPointersDir))
+		if len(files) != 1 {
+			t.Fatalf("%s: pointers = %v", hook, files)
+		}
+		raw, err := os.ReadFile(filepath.Join(cfg, homelessPointersDir, files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p struct {
+			TurnID string `json:"turn_id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p.TurnID
+	}
+	handler, _ := agent.AsHookSupport(claudecode.NewClaudeCodeAgent())
+	ev, err := handler.ParseHookEvent(context.Background(), claudecode.HookNameUserPromptSubmit, newReadSpy())
+	if err != nil || ev == nil || ev.TurnID != "" {
+		t.Fatalf("premise: Claude's prompt event has a turn ID or failed: %+v, %v", ev, err)
+	}
+	turnID(claudecode.HookNameSessionStart)
+	started := turnID(claudecode.HookNameUserPromptSubmit)
+	if started == "" {
+		t.Fatal("turn start recorded no turn ID")
+	}
+	for _, hook := range []string{claudecode.HookNameStop, claudecode.HookNameSessionEnd} {
+		if got := turnID(hook); got != started {
+			t.Errorf("%s: turn_id = %q, want %q", hook, got, started)
+		}
+	}
+}
+
 // Pi's turn end stages its transcript under <repo>/.entire/tmp in a
 // repository; outside one its parse must not copy it into the start
 // directory.

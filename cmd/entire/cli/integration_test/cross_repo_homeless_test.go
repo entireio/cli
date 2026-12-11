@@ -203,6 +203,17 @@ func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"checkpoint_ids":["`+cpA+`","`+cpB+`"]`) {
 		t.Errorf("pointer does not list both checkpoints: %s", raw)
 	}
+	// Claude's prompt hook sends no turn ID; the generated one reaches both
+	// the pointer and the marker.
+	var p struct {
+		TurnID string `json:"turn_id"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.TurnID == "" {
+		t.Fatalf("pointer has no turn_id: %s", raw)
+	}
+	if got := readSessionMetadata(t, h.a, cpA).CrossRepo.TurnID; got != p.TurnID {
+		t.Errorf("marker turn_id = %q, pointer turn_id = %q", got, p.TurnID)
+	}
 }
 
 // After the turn ends, a commit from the same process tree (a watcher, a

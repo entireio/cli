@@ -38,6 +38,9 @@ const (
 	// crossRepoGCMaxFiles bounds the pointers one GC pass examines, so a
 	// hook never pays for an arbitrarily large directory.
 	crossRepoGCMaxFiles = 256
+	// homelessReadMaxFiles bounds the homeless pointers one commit-time
+	// selection reads.
+	homelessReadMaxFiles = 4 * crossRepoGCMaxFiles
 	// homelessTurnMaxAge bounds how long a turn counts as in progress
 	// without a turn end, so a missed turn end does not keep linking
 	// commits.
@@ -152,14 +155,23 @@ func updateHomelessPointer(root *os.Root, p crossRepoPointer, change func(*cross
 	return writeCrossRepoPointerIn(root, p)
 }
 
-// readHomelessPointers returns every readable homeless pointer.
+// readHomelessPointers returns the readable homeless pointers, reading at
+// most homelessReadMaxFiles entries in batches so a commit hook never lists
+// an arbitrarily large directory (GC keeps it far smaller in practice).
 func readHomelessPointers() []crossRepoPointer {
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, false)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
-	return readCrossRepoPointersIn(root)
+	names := firstDirNames(root, homelessReadMaxFiles)
+	pointers := make([]crossRepoPointer, 0, len(names))
+	for _, name := range names {
+		if p, ok := readCrossRepoPointerIn(root, name); ok {
+			pointers = append(pointers, p)
+		}
+	}
+	return pointers
 }
 
 // homelessLinkable reports whether a commit may link to the homeless pointer
