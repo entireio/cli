@@ -394,8 +394,9 @@ func warnEntireStoreBackend(ctx context.Context, w io.Writer, flagValue, backend
 // reads when it links a repository to its checkpoint store. It never replaces
 // a different committed checkpoint_remote (the team's store: changing it for
 // everyone takes --project) and never commits a store whose project differs
-// from origin's owner (teammates' ownership vote would refuse it and send
-// their checkpoints to origin). note says why nothing was mirrored, "" when
+// from origin's owner or for an origin that is neither GitHub nor Entire
+// (teammates' ownership vote would refuse it and send their checkpoints to
+// origin; see entireStoreCommitBlocker). note says why nothing was mirrored, "" when
 // there is nothing to say. A no-op for other providers and when settings.json
 // already agrees.
 func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (wrote bool, note string, err error) {
@@ -404,11 +405,8 @@ func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (w
 		return false, "", nil
 	}
 	repo := strings.TrimSpace(cr.Repo)
-	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {
-		if code := codeRepoReference(originURL); code.ref != nil && !strings.EqualFold(firstSegment(code.ref.FullName), firstSegment(repo)) {
-			return false, tuiutil.SanitizeDisplayText(fmt.Sprintf("Didn't save checkpoint_remote to .entire/settings.json: %s/%s belongs to project %s, not to %s's owner %s, so entire.io won't link it. The setting applies to this clone only.",
-				gitremote.ForgeNative, repo, firstSegment(repo), code.display, firstSegment(code.ref.FullName))), nil
-		}
+	if note := entireStoreCommitBlocker(ctx, repo); note != "" {
+		return false, note, nil
 	}
 	abs, err := paths.AbsPath(ctx, settings.EntireSettingsFile)
 	if err != nil {
@@ -433,6 +431,27 @@ func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (w
 		return false, "", fmt.Errorf("save %s: %w", settings.EntireSettingsFile, err)
 	}
 	return true, "", nil
+}
+
+// entireStoreCommitBlocker says why an Entire store must not be committed for
+// this repository, "" when it may be: only a GitHub or Entire-native origin of
+// the store's owner can have entire-api link it, and only then does a
+// teammate's ownership vote accept it instead of sending checkpoints to origin.
+func entireStoreCommitBlocker(ctx context.Context, repo string) string {
+	const cloneOnly = " The setting applies to this clone only."
+	originURL, err := remote.GetRemoteURL(ctx, "origin")
+	if err != nil {
+		return "Didn't save checkpoint_remote to .entire/settings.json: this repository has no origin for entire.io to link the store to." + cloneOnly
+	}
+	code := codeRepoReference(originURL)
+	if code.ref == nil {
+		return "Didn't save checkpoint_remote to .entire/settings.json: origin isn't a GitHub or Entire repository, so entire.io won't link the store." + cloneOnly
+	}
+	if owner := firstSegment(code.ref.FullName); !strings.EqualFold(owner, firstSegment(repo)) {
+		return tuiutil.SanitizeDisplayText(fmt.Sprintf("Didn't save checkpoint_remote to .entire/settings.json: %s/%s belongs to project %s, not to %s's owner %s, so entire.io won't link it.",
+			gitremote.ForgeNative, repo, firstSegment(repo), code.display, owner)) + cloneOnly
+	}
+	return ""
 }
 
 // committedEntireCheckpointRemoteNote is printed after commitEntireCheckpointRemote wrote.

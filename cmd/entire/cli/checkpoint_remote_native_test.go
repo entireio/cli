@@ -301,6 +301,7 @@ func TestCheckpointRemoteChangeWarnings(t *testing.T) {
 func TestCommitEntireCheckpointRemote(t *testing.T) {
 	dir := t.TempDir()
 	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/proj/app.git")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".entire", "settings.json"), []byte(`{"enabled":true,"log_level":"debug"}`), 0o600))
 	t.Chdir(dir)
@@ -487,4 +488,18 @@ func TestAnalyzeNativeStore_IgnoresUnexpectedCanonicalName(t *testing.T) {
 		require.Empty(t, rep.canonicalRepo, name)
 		require.Equal(t, "entire://aws-us-east-2.entire.io/et/proj/checkpoints", rep.pushURL, name)
 	}
+}
+
+// Not parallel: t.Chdir.
+func TestEntireStoreCommitBlocker(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	require.Contains(t, entireStoreCommitBlocker(context.Background(), "acme/checkpoints"), "has no origin")
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://gitlab.com/acme/app.git")
+	require.Contains(t, entireStoreCommitBlocker(context.Background(), "acme/checkpoints"), "origin isn't a GitHub or Entire repository")
+	testutil.RunGit(t, dir, "remote", "set-url", "origin", "https://github.com/ACME/app.git")
+	require.Empty(t, entireStoreCommitBlocker(context.Background(), "acme/checkpoints"))
+	testutil.RunGit(t, dir, "remote", "set-url", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
+	require.Empty(t, entireStoreCommitBlocker(context.Background(), "acme/checkpoints"))
 }
