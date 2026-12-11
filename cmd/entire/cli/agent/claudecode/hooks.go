@@ -839,20 +839,31 @@ func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context) bool {
 // hasSessionIntentHook reports whether a hook catches the intent echo:
 // Entire's session-intent command under a matcher that covers Bash. Another
 // Entire command under Bash does not count: only the session-intent verb
-// parses the echo. Every command shape Entire writes names the verb after the
-// agent.
+// parses the echo.
 func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 	for _, matcher := range matchers {
 		if !matcherCoversTool(matcher.Matcher, sessionIntentToolMatcher) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {
-			if isEntireHook(hook.Command) && strings.Contains(hook.Command, "claude-code "+HookNameSessionIntent) {
+			if isSessionIntentCommand(hook.Command) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// sessionIntentVerb matches the session-intent verb after the agent and before
+// whatever ends it in each command shape Entire writes: the end of the command,
+// a space, the sh wrapper's closing quote or the Windows wrapper's parenthesis.
+// A longer verb that starts with the same words does not match.
+var sessionIntentVerb = regexp.MustCompile(`claude-code ` + HookNameSessionIntent + `(?:$|[\s'")])`)
+
+// isSessionIntentCommand reports whether command is Entire's session-intent
+// hook for Claude Code.
+func isSessionIntentCommand(command string) bool {
+	return isEntireHook(command) && sessionIntentVerb.MatchString(command)
 }
 
 func missingRequiredHooks(settings ClaudeSettings) bool {

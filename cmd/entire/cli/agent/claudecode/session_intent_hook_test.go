@@ -132,6 +132,16 @@ func TestMissingSessionIntentHook(t *testing.T) {
 			}
 			return ms
 		}, want: true, wantRequired: true},
+		{name: "a longer verb that starts with session-intent", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+			for i := range ms {
+				if ms[i].Matcher == "Bash" {
+					for j := range ms[i].Hooks {
+						ms[i].Hooks[j].Command = strings.Replace(ms[i].Hooks[j].Command, HookNameSessionIntent, HookNameSessionIntent+"-old", 1)
+					}
+				}
+			}
+			return ms
+		}, want: true, wantRequired: true},
 		{name: "intent hook under an anchored pattern", install: true, edit: setBashMatcher("^Bash$")},
 		{name: "intent hook under a pattern for every tool", install: true, edit: setBashMatcher(".*")},
 		{name: "intent hook under a pattern that misses Bash", install: true, edit: setBashMatcher("Notebook.*"), want: true, wantRequired: true},
@@ -228,6 +238,31 @@ func setMatcher(from, matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatc
 // as a JavaScript regular expression. A pattern Go cannot compile, such as a
 // lookahead, counts as covering the tool: reporting a working hook missing
 // would lead doctor to add a second one.
+// The intent hook is recognized in every command shape Entire writes, and
+// only for the session-intent verb itself.
+func TestIsSessionIntentCommand(t *testing.T) {
+	t.Parallel()
+	verb := "entire hooks claude-code " + HookNameSessionIntent
+	tests := []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{name: "bare", command: verb, want: true},
+		{name: "sh wrapper", command: agentpkg.WrapProductionSilentHookCommand(verb), want: true},
+		{name: "windows wrapper", command: agentpkg.WrapProductionSilentHookCommandForOS(verb, true), want: true},
+		{name: "longer verb", command: agentpkg.WrapProductionSilentHookCommand(verb + "-old")},
+		{name: "another verb", command: agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code post-task")},
+		{name: "not Entire's", command: "echo claude-code " + HookNameSessionIntent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, isSessionIntentCommand(tt.command), tt.command)
+		})
+	}
+}
+
 func TestMatcherCoversTool(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
