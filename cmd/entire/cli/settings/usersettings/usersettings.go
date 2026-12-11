@@ -163,6 +163,18 @@ func Load(_ context.Context) (*UserSettings, error) {
 	return us, nil
 }
 
+// DeclaresBlock reports whether the user settings file may hold a top-level
+// block named key, read raw for callers whose typed read just failed. A file
+// that cannot be read counts as declaring it: it could. A missing file does
+// not.
+func DeclaresBlock(key string) bool {
+	data, err := readFile()
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return bytes.Contains(data, []byte(`"`+key+`"`))
+}
+
 // decode parses the file's contents. A second value after the first means the
 // file is not one JSON object — concatenated writes, or an editor that
 // appended. Reading only the first would silently honor half a configuration,

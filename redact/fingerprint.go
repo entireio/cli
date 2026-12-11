@@ -73,6 +73,16 @@ func ConfigFingerprint() string {
 		for _, label := range slices.Sorted(maps.Keys(cfg.CustomPatterns)) {
 			fmt.Fprintf(h, "piipat:%s\x00%s\n", label, cfg.CustomPatterns[label])
 		}
+		// Written only when present, so configs without user patterns keep
+		// the fingerprint they had before UserPatterns existed.
+		user := make([]string, 0, len(cfg.UserPatterns))
+		for _, p := range cfg.UserPatterns {
+			user = append(user, p.Label+"\x00"+p.Pattern)
+		}
+		sort.Strings(user)
+		for _, e := range user {
+			fmt.Fprintf(h, "userpiipat:%s\n", e)
+		}
 	} else {
 		h.Write([]byte("pii:none\n"))
 	}
