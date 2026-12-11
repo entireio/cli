@@ -22,6 +22,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/factoryaidroid"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -1167,6 +1168,7 @@ func writeClaudeHooksMissingIntentHook(t *testing.T, dir string) string {
 // It says intents are not sent, because the missing hook is the intent one.
 func TestCheckHookDrift_ClaudeCodeMissingHooksWithoutForce(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	t.Setenv(interactive.EnvTestTTY, "0")
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
@@ -1246,6 +1248,12 @@ func TestRunSessionsFix_MissingHooksAndRetiredDenyRule(t *testing.T) {
 // A failed install is doctor's error: it reports no fix, and the settings file
 // is left as it was.
 func TestCheckHookDrift_ClaudeCodeMissingHooksInstallFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not honor the permission bits this test removes")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permission bits this test removes")
+	}
 	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
@@ -1311,6 +1319,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+			t.Setenv(interactive.EnvTestTTY, "0")
 			dir := setupGitRepoForPhaseTest(t)
 			t.Chdir(dir)
 			if tt.intentOff {
