@@ -128,9 +128,13 @@ func ensureGitHookGitignore(ctx context.Context) {
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
 	// Outside a git repository only global enable records anything (the
 	// session's homeless pointer); otherwise skip silently - hooks shouldn't
-	// prevent the agent from working.
+	// prevent the agent from working. Only git's positive "not a repository"
+	// verdict means outside: a bare repository, dubious ownership, a missing
+	// git or a canceled context records nothing.
 	if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
-		recordHomelessHook(cmd, agentName, hookName, defaultHomelessHookEnv)
+		if errors.Is(err, paths.ErrNotARepository) {
+			recordHomelessHook(cmd, agentName, hookName, defaultHomelessHookEnv)
+		}
 		return nil
 	}
 

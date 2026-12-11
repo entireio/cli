@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -156,4 +158,57 @@ func TestUserRedaction_Summary(t *testing.T) {
 	ur := LoadUserRedaction(t.Context(), "")
 	assert.Equal(t, []RedactionRuleSetSummary{{Source: "user:all", Rules: "2 custom pattern(s), PII (email, ip) + 1 PII pattern(s), goredact on"}}, ur.Summary())
 	assert.Equal(t, RedactionRuleSetSummary{Source: "repo", Rules: "built-in rules only (rule packs in .entire/redactors/ not listed)"}, (&EntireSettings{}).RepoRedactionSummary())
+}
+
+func TestUserRedaction_UnresolvedRepoFailsClosedOnlyWithRepos(t *testing.T) {
+	newUserTierRepo(t)
+	rootErr := errors.New("detected dubious ownership")
+	writeUserSettings(t, `{"user_redaction": {
+		"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}},
+		"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}
+	}}`)
+	ur := loadUserRedaction(t.Context(), "", rootErr)
+	require.ErrorContains(t, ur.Unloaded, "dubious ownership")
+	require.Len(t, ur.Entries, 1, "all still applies")
+
+	writeUserSettings(t, `{"user_redaction": {"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}}}}`)
+	require.NoError(t, loadUserRedaction(t.Context(), "", rootErr).Unloaded)
+}
+
+func TestUserRedactionHere_OutsideRepoIsNotAFailure(t *testing.T) {
+	newUserTierRepo(t)
+	t.Chdir(t.TempDir())
+	writeUserSettings(t, `{"user_redaction": {
+		"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}},
+		"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}
+	}}`)
+	ur := LoadUserRedactionHere(t.Context())
+	require.NoError(t, ur.Unloaded)
+	require.Len(t, ur.Entries, 1)
+}
+
+func TestUserRedaction_OriginFailureFailsClosedButKeepsPathRules(t *testing.T) {
+	notRepo, _, _ := newUserTierRepo(t) // not a git repository: no origin to read
+	writeUserSettings(t, fmt.Sprintf(`{"user_redaction": {"repos": {
+		%q: {"custom_redactions": {"PATH": "path_[0-9]{4}"}},
+		"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}
+	}}}`, notRepo))
+	ur := LoadUserRedaction(t.Context(), notRepo)
+	require.ErrorContains(t, ur.Unloaded, "origin")
+	require.Len(t, ur.Entries, 1, "path rule still applies")
+
+	// Path keys alone need no origin.
+	writeUserSettings(t, fmt.Sprintf(`{"user_redaction": {"repos": {%q: {"custom_redactions": {"PATH": "path_[0-9]{4}"}}}}}`, notRepo))
+	ClearOriginKeyCache()
+	require.NoError(t, LoadUserRedaction(t.Context(), notRepo).Unloaded)
+}
+
+func TestUserRedaction_UnnormalizableOriginIsNotAFailure(t *testing.T) {
+	root, _, _ := newUserTierRepo(t)
+	testutil.InitRepo(t, root)
+	testutil.RunGit(t, root, "remote", "add", "origin", t.TempDir())
+	writeUserSettings(t, `{"user_redaction": {"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}}}`)
+	ur := LoadUserRedaction(t.Context(), root)
+	require.NoError(t, ur.Unloaded)
+	require.Empty(t, ur.Entries)
 }

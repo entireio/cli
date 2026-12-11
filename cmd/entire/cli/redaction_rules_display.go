@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/spf13/cobra"
 )
@@ -13,11 +12,7 @@ import (
 // loadUserRedactionHere resolves the user redaction rule set for the current
 // repository, or for no repository when there is none.
 func loadUserRedactionHere(ctx context.Context) *settings.UserRedaction {
-	root, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		root = ""
-	}
-	return settings.LoadUserRedaction(ctx, root)
+	return settings.LoadUserRedactionHere(ctx)
 }
 
 // writeEffectiveRedaction lists the redaction rule sets in effect here with

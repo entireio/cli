@@ -351,10 +351,14 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 		}
 	}
 	if len(keys) == 0 {
-		return nil, true, errors.New("origin remote cannot be normalized")
+		return nil, true, ErrOriginNotNormalizable
 	}
 	return keys, true, nil
 }
+
+// ErrOriginNotNormalizable is OriginKeys' error for an origin that was read
+// but names no forge repository (a local path or file:// URL).
+var ErrOriginNotNormalizable = errors.New("origin remote cannot be normalized")
 
 // RemoteKeys returns the normalized keys of every fetch and push URL of every
 // remote git recognizes in the worktree (origin, upstream, a fork's
