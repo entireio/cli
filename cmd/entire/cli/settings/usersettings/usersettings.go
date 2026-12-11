@@ -43,6 +43,12 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
+// ErrOriginNotNormalizable is OriginKeys' error for an origin that exists and
+// was read, but none of whose URLs names a repository. Unlike a read failure,
+// it is a stable fact: a `repos` entry for this repository is then keyed by
+// path.
+var ErrOriginNotNormalizable = errors.New("origin remote cannot be normalized")
+
 // FileName is the basename of the user-global settings file.
 const FileName = "settings.json"
 
@@ -355,10 +361,6 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	}
 	return keys, true, nil
 }
-
-// ErrOriginNotNormalizable is OriginKeys' error for an origin that was read
-// but names no forge repository (a local path or file:// URL).
-var ErrOriginNotNormalizable = errors.New("origin remote cannot be normalized")
 
 // RemoteKeys returns the normalized keys of every fetch and push URL of every
 // remote git recognizes in the worktree (origin, upstream, a fork's

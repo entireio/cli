@@ -1,6 +1,8 @@
 package strategy
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +134,51 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 	requireRedacted(t, "repotok_123456", "repotok_123456")
 }
 
+// A symlinked user settings file is skipped, as for every other user setting:
+// its user_redaction is not applied, but doctor bundle and session intent are
+// not blocked and the repository's rules still redact.
+func TestUserRedaction_SymlinkedUserFileDoesNotFailClosed(t *testing.T) {
+	setupUserRedaction(t,
+		`{"enabled":true,"redaction":{"custom_redactions":{"REPO":"repotok_[0-9]{6}"}}}`,
+		`{}`)
+	link := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	target := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(target, []byte(`{"user_redaction":{"all":{"custom_redactions":{"MINE":"minetok_[0-9]{6}"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := RedactionRulesUnloaded(); err != nil {
+		t.Fatalf("RedactionRulesUnloaded() = %v, want nil for a symlinked user settings file", err)
+	}
+	requireRedacted(t, "repotok_123456", "repotok_123456")
+	requireKept(t, "minetok_123456", "minetok_123456")
+}
+
+// An invalid pattern fails closed without taking its entry's valid patterns
+// with it: those still redact checkpoint content.
+func TestUserRedaction_InvalidPatternKeepsRestOfEntry(t *testing.T) {
+	setupUserRedaction(t, `{"enabled":true}`,
+		`{"user_redaction":{"all":{"custom_redactions":{"BAD":"a*","MINE":"minetok_[0-9]{6}"}}}}`)
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	err := RedactionRulesUnloaded()
+	if err == nil || !strings.Contains(err.Error(), `custom_redactions["BAD"]`) {
+		t.Fatalf("RedactionRulesUnloaded() = %v, want the invalid pattern reported", err)
+	}
+	requireRedacted(t, "minetok_654321", "minetok_654321")
+}
+
 func TestUserRedaction_ScannerDisableIgnored(t *testing.T) {
 	setupUserRedaction(t, `{"enabled":true}`,
 		`{"user_redaction":{"all":{"betterleaks":{"enabled":false}}}}`)
@@ -145,6 +192,30 @@ func TestUserRedaction_ScannerDisableIgnored(t *testing.T) {
 	// Built from parts so the literal never sits in source as a secret.
 	key := "ghp_" + strings.Repeat("aB3dE5fG7h", 3) + "J9kL0m"
 	requireRedacted(t, "token="+key, key)
+}
+
+// A user entry that turns betterleaks back on restores the coverage the
+// repository narrowed, so no narrowed-coverage notice is written.
+func TestUserRedaction_BetterleaksBackOnSkipsNarrowedNotice(t *testing.T) {
+	setupUserRedaction(t,
+		`{"enabled":true,"redaction":{"betterleaks":{"enabled":false},"goredact":{"enabled":true}}}`,
+		`{"user_redaction":{"all":{"betterleaks":{"enabled":true}}}}`)
+	t.Cleanup(func() {
+		if err := redact.ConfigureScanners(redact.ScannersConfig{Betterleaks: true}); err != nil {
+			t.Errorf("restore default scanners: %v", err)
+		}
+	})
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	root, err := paths.WorktreeRoot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".entire", "tmp", "scanner-notice")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("narrowed-coverage marker stat = %v, want not exist", err)
+	}
 }
 
 // Outside a repository the rule set is the built-ins plus user_redaction.all;

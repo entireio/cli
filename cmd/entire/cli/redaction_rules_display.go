@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/spf13/cobra"
 )
 
@@ -14,15 +15,22 @@ import (
 // user_redaction, so output for everyone else is unchanged. Patterns are
 // counted, never printed.
 func writeEffectiveRedaction(w io.Writer, s *settings.EntireSettings, user *settings.UserRedaction, indent string) {
+	writeRedactionRuleSets(w, s.RepoRedactionSummary(), user, indent)
+}
+
+// writeRedactionRuleSets is writeEffectiveRedaction with the repository's
+// line given, so doctor can report repository settings that failed to load
+// instead of describing them as built-in rules only.
+func writeRedactionRuleSets(w io.Writer, repo settings.RedactionRuleSetSummary, user *settings.UserRedaction, indent string) {
 	if user.Empty() && len(user.Rejections) == 0 {
 		return
 	}
 	fmt.Fprintf(w, "%sRedaction rules (each set applies in addition to the others):\n", indent)
-	for _, set := range effectiveRedaction(s, user).RuleSets {
+	for _, set := range append([]settings.RedactionRuleSetSummary{repo}, user.Summary()...) {
 		fmt.Fprintf(w, "%s  %s: %s\n", indent, set.Source, set.Rules)
 	}
 	for _, reason := range user.Rejections {
-		fmt.Fprintf(w, "%s  ignoring user redaction: %s\n", indent, reason)
+		fmt.Fprintf(w, "%s  ignoring user redaction: %s\n", indent, tuiutil.SanitizeDisplayText(reason))
 	}
 	if user.Unloaded != nil {
 		fmt.Fprintf(w, "%s  ! commands that send redacted content off this machine (doctor bundle, session intent) refuse to run until this is fixed\n", indent)
@@ -64,16 +72,21 @@ func checkUserRedaction(cmd *cobra.Command) {
 	if user.Empty() && len(user.Rejections) == 0 {
 		return
 	}
-	s, err := settings.Load(ctx)
-	if err != nil {
-		s = &settings.EntireSettings{}
+	repo := settings.RedactionRuleSetSummary{Source: settings.RedactionRuleSetSourceRepo}
+	if s, err := settings.Load(ctx); err != nil {
+		repo.Rules = fmt.Sprintf("not listed, repository settings failed to load (%v)", err)
+	} else {
+		repo = s.RepoRedactionSummary()
 	}
 	w := cmd.OutOrStdout()
-	if user.Unloaded != nil {
+	switch {
+	case user.Unloaded != nil:
 		fmt.Fprintln(w, "User redaction rules: NOT ALL APPLIED")
-	} else {
+	case user.Ignored != nil:
+		fmt.Fprintln(w, "User redaction rules: NOT APPLIED (user settings file is a symlink)")
+	default:
 		fmt.Fprintln(w, "User redaction rules: OK")
 	}
-	writeEffectiveRedaction(w, s, user, "  ")
+	writeRedactionRuleSets(w, repo, user, "  ")
 	fmt.Fprintln(w)
 }
