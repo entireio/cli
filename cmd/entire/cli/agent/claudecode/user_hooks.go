@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -196,24 +197,12 @@ const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
 // cwdIsLaunchDir stands the process working directory in for an unset
 // $CLAUDE_PROJECT_DIR; only reports outside a session pass it.
 func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[string]bool, bool) {
-	repoRoot, err := resolveInstallRepoRoot(ctx)
-	if err != nil {
+	files, ok := loadedProjectSettings(ctx, cwdIsLaunchDir)
+	if !ok {
 		return nil, false
 	}
-	userPath, userErr := userClaudeSettingsPath()
 	events := map[string]bool{}
-	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
-		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
-		if err != nil {
-			continue
-		}
-		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
-			continue
-		}
-		data, err := cfg.Read()
-		if err != nil {
-			continue
-		}
+	for _, data := range files {
 		var settings struct {
 			Hooks map[string]json.RawMessage `json:"hooks"`
 		}
@@ -228,6 +217,90 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 		}
 	}
 	return events, true
+}
+
+// loadedSettingsCatchSessionIntent reports whether a hook catches the session
+// intent echo in this session, judged by the project settings Claude Code
+// loads (see projectEntireHookEvents): one of them carries Entire's
+// session-intent hook, or none carries an Entire PostToolUse hook and the
+// user-level hooks, which run for that event instead, carry it. An
+// unresolved repository or an unknown launch directory answers true: not
+// knowing must never report the intent unsent.
+//
+// inSession is true in the agent's own hooks, which know the launch directory
+// only from $CLAUDE_PROJECT_DIR, as the user-level hooks do; a command run by
+// hand takes the working directory as the launch directory.
+func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return true
+	}
+	if _, known := claudeLaunchDirRel(repoRoot, !inSession); !known {
+		// The shared file Claude Code loaded is unknown and may carry the hook.
+		return true
+	}
+	files, ok := loadedProjectSettings(ctx, !inSession)
+	if !ok {
+		return true
+	}
+	projectPostToolUse := false
+	for _, data := range files {
+		var settings ClaudeSettings
+		if json.Unmarshal(data, &settings) != nil {
+			continue
+		}
+		if hasSessionIntentHook(settings.Hooks.PostToolUse) {
+			return true
+		}
+		projectPostToolUse = projectPostToolUse || hasEntireHook(settings.Hooks.PostToolUse)
+	}
+	return !projectPostToolUse && userSettingsCatchSessionIntent()
+}
+
+// userSettingsCatchSessionIntent reports whether the user-level Claude Code
+// settings carry Entire's session-intent hook. An absent file, or one without
+// the hook, answers false; one that cannot be located, read, or parsed
+// answers true, so not knowing never reports the intent unsent.
+func userSettingsCatchSessionIntent() bool {
+	path, err := userClaudeSettingsPath()
+	if err != nil {
+		return true
+	}
+	data, err := agent.UserConfigFile{Path: path}.Read()
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	var settings ClaudeSettings
+	if json.Unmarshal(data, &settings) != nil {
+		return true
+	}
+	return hasSessionIntentHook(settings.Hooks.PostToolUse)
+}
+
+// loadedProjectSettings returns the contents of the project settings files
+// Claude Code loads for this session (see projectEntireHookEvents), skipping
+// one that is the user-level file or cannot be read. ok is false only when
+// the repository root cannot be resolved.
+func loadedProjectSettings(ctx context.Context, cwdIsLaunchDir bool) ([][]byte, bool) {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return nil, false
+	}
+	userPath, userErr := userClaudeSettingsPath()
+	var files [][]byte
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
+		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
+		if err != nil {
+			continue
+		}
+		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
+			continue
+		}
+		if data, err := cfg.Read(); err == nil {
+			files = append(files, data)
+		}
+	}
+	return files, true
 }
 
 // projectSettingsLocation is one project settings file, as a root and a path

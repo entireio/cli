@@ -168,11 +168,14 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 }
 
 // markSessionIntentEnded records that a session with an intent has ended, sent
-// or not, and starts a sender to report it.
+// or not, and starts a sender to report it. With session intent off, it does
+// so only for an intent entire-api may hold: opting out leaves that
+// intent listed, and only its end takes it off the list.
 func markSessionIntentEnded(ctx context.Context, sessionID string) {
-	if sessionID == "" || !settings.IsSessionIntentEnabled(ctx) {
+	if sessionID == "" {
 		return
 	}
+	enabled := settings.IsSessionIntentEnabled(ctx)
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		return
@@ -183,7 +186,7 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 		// The end is kept even before the intent is confirmed sent: a send may
 		// still be in flight, and the next one then carries the end with it.
 		si := st.SessionIntent
-		if si == nil || si.Text == "" || si.EndedAt != nil {
+		if si == nil || si.Text == "" || si.EndedAt != nil || (!enabled && !si.MayBeSent()) {
 			return strategy.ErrMutationSkip
 		}
 		si.EndedAt = &now
@@ -231,9 +234,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return fmt.Errorf("invalid session id: %w", err)
 	}
-	if !settings.IsSessionIntentEnabled(ctx) {
-		return nil
-	}
+	enabled := settings.IsSessionIntentEnabled(ctx)
 	if !insecureHTTP {
 		if err := requireSecureDataOverride(); err != nil {
 			logging.Warn(ctx, "session intent send refused", slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -256,7 +257,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("load session state: %w", err)
 	}
 	now := time.Now()
-	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDue(now) {
+	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDueFor(now, enabled) {
 		return nil
 	}
 	ag, err := agent.GetByAgentType(st.AgentType)
@@ -265,7 +266,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	}
 	si := *st.SessionIntent
 	var body sessionIntentSet
-	if si.Pending() {
+	if enabled && si.Pending() {
 		// The hook stored the intent with the in-process rules applied; the
 		// privacy filter runs here, off the agent's path, before it is sent.
 		if err := ensureSessionIntentRedaction(ctx); err != nil {
