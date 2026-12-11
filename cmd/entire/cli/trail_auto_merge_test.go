@@ -289,3 +289,22 @@ func TestPrintProjectTrailChangeGates_ShowsAutoMerge(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(out.String(), "Auto-merge: "), out.String())
 	assert.Contains(t, out.String(), "Auto-merge: off")
 }
+
+func TestPrintReviewStreamEvent_AutoMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ev   reviewStreamEvent
+		want string
+	}{
+		{reviewStreamEvent{EventType: "auto_merge.enabled", ActorID: "01ACCOUNT", Payload: map[string]any{"source": "requested", "delegation_id": "d"}},
+			"auto-merge on by 01ACCOUNT\n"},
+		{reviewStreamEvent{EventType: "auto_merge.disabled", Payload: map[string]any{"reason": "token_expired"}},
+			"auto-merge off: the 7-day permission to merge ran out (by Entire)\n"},
+		{reviewStreamEvent{EventType: "auto_merge.disabled", ActorID: "01ACCOUNT", Payload: map[string]any{"reason": "requested"}},
+			"auto-merge off: someone switched it off (by 01ACCOUNT)\n"},
+	} {
+		var out bytes.Buffer
+		printReviewStreamEvent(&out, tc.ev)
+		assert.Equal(t, tc.want, out.String())
+	}
+}

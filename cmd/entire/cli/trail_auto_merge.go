@@ -297,23 +297,48 @@ var autoMergeOffReasons = map[string]string{ //nolint:gosec // reason codes and 
 func autoMergeTimelineSummary(item trailTimelineItem) string {
 	switch item.Kind {
 	case "auto_merge_enabled":
-		if item.Source == autoMergeSourceRepoDefault {
-			return "auto-merge on (repository default)"
-		}
-		return "auto-merge on"
+		return autoMergeOnLine(item.Source)
 	case "auto_merge_disabled":
-		reason, ok := autoMergeOffReasons[item.Reason]
-		if !ok {
-			reason = item.Reason
-		}
-		line := "auto-merge off"
-		if reason != "" {
-			line += ": " + reason
-		}
-		if item.Detail != "" {
-			line += " (" + item.Detail + ")"
-		}
-		return tuiutil.SanitizeTerminalLabel(line)
+		return autoMergeOffLine(item.Reason, item.Detail)
 	}
 	return ""
+}
+
+func autoMergeOnLine(source string) string {
+	if source == autoMergeSourceRepoDefault {
+		return "auto-merge on (repository default)"
+	}
+	return "auto-merge on"
+}
+
+func autoMergeOffLine(reasonCode, detail string) string {
+	reason, ok := autoMergeOffReasons[reasonCode]
+	if !ok {
+		reason = reasonCode
+	}
+	line := "auto-merge off"
+	if reason != "" {
+		line += ": " + reason
+	}
+	if detail != "" {
+		line += " (" + detail + ")"
+	}
+	return tuiutil.SanitizeTerminalLabel(line)
+}
+
+// autoMergeWatchLine is a trail watch line for entire-api's auto_merge.enabled
+// and auto_merge.disabled events. A switch-off with no actor is Entire's own.
+func autoMergeWatchLine(ev reviewStreamEvent) string {
+	if ev.EventType == "auto_merge.enabled" {
+		line := autoMergeOnLine(payloadString(ev.Payload, "source"))
+		if ev.ActorID != "" {
+			line += " by " + tuiutil.SanitizeTerminalLabel(ev.ActorID)
+		}
+		return line
+	}
+	line := autoMergeOffLine(payloadString(ev.Payload, "reason"), payloadString(ev.Payload, "detail"))
+	if ev.ActorID == "" {
+		return line + " (by Entire)"
+	}
+	return line + " (by " + tuiutil.SanitizeTerminalLabel(ev.ActorID) + ")"
 }
