@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -178,6 +179,11 @@ func rehome(ctx context.Context, state *SessionState, root string) {
 	state.FilesTouched, state.TouchedFileHashes = nil, nil
 	state.LastCheckpointID = ""
 	state.StepCount = 0
+	// A turn that ended here before this one found no confirmed home and
+	// left the session's stored copy here; it holds the removed home's turns.
+	if entireRoot, err := entiredir.OpenAtForRead(root); err == nil {
+		clearStagedFilesIn(ctx, entireRoot, state.SessionID, root)
+	}
 	if pos, ok := currentTranscriptPosition(state); ok {
 		state.AdvanceDisplayWindow(pos)
 	} else {
