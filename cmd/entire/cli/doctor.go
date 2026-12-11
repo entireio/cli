@@ -241,6 +241,10 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// entry that could not be applied.
 	checkUserRedaction(cmd)
 
+	// Disk used by local transcript copies of sessions started outside a
+	// repository, which never expire.
+	reportHomelessCopies(cmd)
+
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
 	// not about where the next ones go.
@@ -1969,4 +1973,22 @@ func writeCodexPrimaryCheckoutRemedy(w io.Writer) {
 func writeCodexTrackedHooksRemedy(w io.Writer) {
 	fmt.Fprintln(w, "  .codex/hooks.json is tracked — commit it and make sure the root worktree has it")
 	fmt.Fprintln(w, "  (merge to the default branch, or check that branch out there).")
+}
+
+// reportHomelessCopies reports the disk the local transcript copies of
+// sessions started outside a repository take, when there are any. They are
+// kept until `entire clean --all` removes them.
+func reportHomelessCopies(cmd *cobra.Command) {
+	sessions, size, err := strategy.HomelessCopiesUsage()
+	w := cmd.OutOrStdout()
+	if err != nil {
+		fmt.Fprintf(w, "Local transcript copies: could not measure (%v)\n\n", err)
+		return
+	}
+	if sessions == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Local transcript copies: %d %s started outside a repository, %s on disk\n", sessions, pluralize("session", sessions), humanizeBytes(int(size)))
+	fmt.Fprintln(w, "  Kept until removed: run 'entire clean --all' to delete them.")
+	fmt.Fprintln(w)
 }

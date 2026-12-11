@@ -541,6 +541,8 @@ type checkpointSessionJSON struct {
 	// CrossRepo marks a commit made here by a session homed in another
 	// repository (global enable).
 	CrossRepo *checkpoint.CrossRepoMarker `json:"cross_repo,omitempty"`
+	// CrossRepoNote is homelessMarkerNote when CrossRepo has no home.
+	CrossRepoNote string `json:"cross_repo_note,omitempty"`
 
 	// Error is set when this session's metadata could not be read. The Index
 	// field remains valid; all other content fields are zero. Consumers can
@@ -750,6 +752,9 @@ func sessionMetadataToJSON(idx int, meta *checkpoint.Metadata) checkpointSession
 		FilesTouched:     meta.FilesTouched,
 		InvestigateRunID: meta.InvestigateRunID,
 		InvestigateTopic: meta.InvestigateTopic,
+	}
+	if meta.CrossRepo != nil && meta.CrossRepo.HomeRepoID == "" {
+		out.CrossRepoNote = homelessMarkerNote
 	}
 	if !meta.CreatedAt.IsZero() {
 		ts := meta.CreatedAt

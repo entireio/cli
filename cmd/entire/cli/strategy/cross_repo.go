@@ -58,9 +58,22 @@ type crossRepoPointer struct {
 	Owner     proclive.Identity `json:"owner"`
 	Worktree  string            `json:"worktree"`
 
-	// UpdatedAt and Ended are set on homeless pointers only.
+	// The fields below are set on homeless pointers only. All but
+	// CheckpointIDs are provisional: they may change shape before a session
+	// store reads them.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	Ended     bool      `json:"ended,omitempty"`
+	// TurnID, TurnState and TurnStartedAt describe the latest turn: a commit
+	// links only while it is in progress (homelessLinkable).
+	TurnID        string    `json:"turn_id,omitempty"`
+	TurnState     string    `json:"turn_state,omitempty"`
+	TurnStartedAt time.Time `json:"turn_started_at,omitzero"`
+	// TranscriptPath is the agent's live transcript, copied redacted to the
+	// local store at each linked commit (homeless_copy.go).
+	TranscriptPath string `json:"transcript_path,omitempty"`
+	// CheckpointIDs lists every marker checkpoint linked to the session, in
+	// order. Appended after each marker write and never cleared.
+	CheckpointIDs []string `json:"checkpoint_ids,omitempty"`
 }
 
 // crossRepoPointerName is the pointer file name for a session and its owner: a
@@ -146,7 +159,7 @@ func writeCrossRepoPointerIn(root *os.Root, p crossRepoPointer) error {
 }
 
 // readCrossRepoPointers returns every readable pointer of a session homed in
-// a repository. Homeless pointers are not read: nothing links them yet.
+// a repository (readHomelessPointers reads the others).
 func readCrossRepoPointers() []crossRepoPointer {
 	root, err := openCrossRepoPointers(crossRepoPointersDir, false)
 	if err != nil {
@@ -268,13 +281,14 @@ func ClearCrossRepoPointers() error {
 
 // crossRepoEvidence is what identifies the session behind a commit: the
 // caller-session IDs agents published in the environment, the owner's position
-// in the committing process's ancestry (-1 when it is not an ancestor), and,
+// in the committing process's ancestry (-1 when it is not an ancestor),
 // consulted only when one owner hosts several sessions, whether a session is
-// active.
+// active, and whether a homeless pointer may be linked (homelessLinkable).
 type crossRepoEvidence struct {
 	envSessionIDs []string
 	depth         func(proclive.Identity) int
 	active        func(crossRepoPointer) bool
+	linkable      func(crossRepoPointer) bool
 }
 
 // selectCrossRepoPointer picks the pointer of the session making this commit,
@@ -294,6 +308,11 @@ type crossRepoEvidence struct {
 // the user's terminals (an IDE) proves nothing by ancestry, so its pointers do
 // not count. When one owner hosts several sessions (OpenCode), only its active
 // sessions count, and more than one leaves the commit unlinked.
+//
+// A homeless pointer (its session started outside any repository) is only
+// ever claimed, never picked by ancestry alone, and only when linkable says
+// so. Unclaimed, it still competes, so it leaves the commit unlinked rather
+// than let another session take it.
 func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *crossRepoPointer {
 	var ancestors []crossRepoPointer
 	for _, p := range pointers {
@@ -303,7 +322,10 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 	}
 	if len(ev.envSessionIDs) > 0 {
 		claimed := uniqueSession(ancestors, func(p crossRepoPointer) bool {
-			return slices.Contains(ev.envSessionIDs, p.SessionID)
+			if !slices.Contains(ev.envSessionIDs, p.SessionID) {
+				return false
+			}
+			return p.Worktree != "" || (ev.linkable != nil && ev.linkable(p))
 		})
 		if claimed == nil || nearerOwner(ancestors, claimed, ev.depth) {
 			return nil
@@ -314,6 +336,9 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 		return ownerHostsUserTerminals(p.AgentType)
 	})
 	if found := uniqueSession(unclaimed, func(crossRepoPointer) bool { return true }); found != nil {
+		if found.Worktree == "" {
+			return nil
+		}
 		return found
 	}
 	if !oneOwner(unclaimed) || ev.active == nil {
@@ -368,6 +393,9 @@ func commitEvidence(ctx context.Context) crossRepoEvidence {
 		depth = ancestry.Depth
 	}
 	active := func(p crossRepoPointer) bool {
+		if p.Worktree == "" {
+			return false
+		}
 		state := loadPointerHome(ctx, &p)
 		return state != nil && state.Phase.IsActive()
 	}
@@ -413,18 +441,48 @@ func loadCrossRepoHome(ctx context.Context, sessionID, homeWorktree string) (*Se
 	return state, nil
 }
 
-// crossRepoCommitSession returns the home of the session whose agent is
-// making this commit in a repository other than its home, or nil. Only with
-// global enable on and this repository recorded.
-func crossRepoCommitSession(ctx context.Context) *SessionState {
+// crossRepoSource is the session a commit is linked to from another
+// repository: one homed in another repository, or one started outside any
+// (HomeWorktree "").
+type crossRepoSource struct {
+	SessionID    string
+	Agent        types.AgentType
+	TurnID       string
+	HomeWorktree string
+	// TranscriptPath is the live transcript of a homeless session, copied
+	// redacted to the local store (homeless_copy.go); empty when homed.
+	TranscriptPath string
+}
+
+// crossRepoCommitSession returns the session whose agent is making this
+// commit when it lives outside this repository (homed in another one or in
+// none), or nil. Only with global enable on and this repository recorded.
+func crossRepoCommitSession(ctx context.Context) *crossRepoSource {
 	if !settings.UserTierEnablesEverywhere(ctx) || !settings.IsSetUpAndEnabled(ctx) {
 		return nil
 	}
-	p := selectCrossRepoPointer(readCrossRepoPointers(), commitEvidence(ctx))
+	pointers := append(readCrossRepoPointers(), readHomelessPointers()...)
+	ev := commitEvidence(ctx)
+	now, check := time.Now(), proclive.NewChecker()
+	ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, pointers, now, check) }
+	p := selectCrossRepoPointer(pointers, ev)
 	if p == nil {
 		return nil
 	}
-	return loadPointerHome(ctx, p)
+	return pointerSource(ctx, p)
+}
+
+// pointerSource is the session p names: read from its home, or from p itself
+// when it is homeless.
+func pointerSource(ctx context.Context, p *crossRepoPointer) *crossRepoSource {
+	if p.Worktree == "" {
+		return &crossRepoSource{SessionID: p.SessionID, Agent: p.AgentType, TurnID: p.TurnID, TranscriptPath: p.TranscriptPath}
+	}
+	home := loadPointerHome(ctx, p)
+	if home == nil {
+		return nil
+	}
+	return &crossRepoSource{SessionID: home.SessionID, Agent: home.AgentType, TurnID: home.TurnID, HomeWorktree: home.WorktreePath}
 }
 
 // loadPointerHome is loadCrossRepoHome for p, logging what is not errNotCrossRepo.
@@ -464,8 +522,8 @@ func (s *ManualCommitStrategy) prepareCrossRepoCommitMsg(ctx context.Context, co
 	if ownedByRepoSession(ctx, sessions) {
 		return false
 	}
-	home := crossRepoCommitSession(ctx)
-	if home == nil {
+	src := crossRepoCommitSession(ctx)
+	if src == nil {
 		return false
 	}
 	content, err := os.ReadFile(commitMsgFile) //nolint:gosec // path from the git hook
@@ -478,36 +536,48 @@ func (s *ManualCommitStrategy) prepareCrossRepoCommitMsg(ctx context.Context, co
 		return true
 	}
 	cpID, err := id.Generate()
-	if err != nil || !recordStampedTrailer(withLinkedSessions(ctx, []string{home.SessionID}), cpID) {
+	if err != nil || !recordStampedTrailer(withLinkedSessions(ctx, []string{src.SessionID}), cpID) {
 		return true
 	}
 	message = addCheckpointTrailerAboveComments(message, cpID, rules)
 	if err := os.WriteFile(commitMsgFile, []byte(message), 0o600); err != nil { //nolint:gosec // path from the git hook
 		return true
 	}
-	logging.Info(logging.WithComponent(ctx, "cross-repo"), "prepare-commit-msg: trailer added for a session homed in another repository",
-		slog.String("session_id", home.SessionID), slog.String("checkpoint_id", cpID.String()))
+	logging.Info(logging.WithComponent(ctx, "cross-repo"), "prepare-commit-msg: trailer added for a session from outside this repository",
+		slog.String("session_id", src.SessionID), slog.String("checkpoint_id", cpID.String()))
 	return true
 }
 
-// stampedCrossRepoHome returns the home of the session prepare-commit-msg
-// stamped the commit for as homed in another repository, from the sessions it
+// stampedCrossRepoSource returns the session prepare-commit-msg stamped the
+// commit for as one from outside this repository, from the sessions it
 // recorded with the stamp, or nil. A session with state in this repository
 // was stamped by the normal path (its pointer may name another repository
 // only because a later turn started there), so it is not cross-repo here.
-func stampedCrossRepoHome(ctx context.Context, stampedSessionIDs []string) *SessionState {
+func stampedCrossRepoSource(ctx context.Context, stampedSessionIDs []string) *crossRepoSource {
 	if len(stampedSessionIDs) != 1 || !settings.UserTierEnablesEverywhere(ctx) {
 		return nil
 	}
-	if hasLiveLocalSession(ctx, stampedSessionIDs[0]) {
+	sessionID := stampedSessionIDs[0]
+	if hasLiveLocalSession(ctx, sessionID) {
 		return nil
 	}
 	for _, p := range readCrossRepoPointers() {
-		if p.SessionID == stampedSessionIDs[0] {
-			return loadPointerHome(ctx, &p)
+		if p.SessionID == sessionID {
+			return pointerSource(ctx, &p)
 		}
 	}
-	return nil
+	// Several owners may have recorded the session (a resumed session); the
+	// latest record has its current turn.
+	var latest *crossRepoPointer
+	for _, p := range readHomelessPointers() {
+		if p.SessionID == sessionID && (latest == nil || p.UpdatedAt.After(latest.UpdatedAt)) {
+			latest = &p
+		}
+	}
+	if latest == nil {
+		return nil
+	}
+	return pointerSource(ctx, latest)
 }
 
 // hasLiveLocalSession reports whether this repository holds a live (not
@@ -526,25 +596,40 @@ func hasLiveLocalSession(ctx context.Context, sessionID string) bool {
 }
 
 // postCommitCrossRepo writes the marker for the session prepareCrossRepoCommitMsg
-// stamped the commit for, and reports whether it handled the commit.
+// stamped the commit for, and reports whether it handled the commit. A
+// marker that cannot be written leaves the trailer, which readers treat as a
+// commit with no checkpoint. For a homeless session it also records the
+// marker in the session's pointer and writes the local transcript copy.
 func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, stampedSessionIDs []string) bool {
-	home := stampedCrossRepoHome(ctx, stampedSessionIDs)
-	if home == nil {
+	src := stampedCrossRepoSource(ctx, stampedSessionIDs)
+	if src == nil {
 		return false
 	}
-	if err := s.writeCrossRepoMarker(ctx, repo, cpID, home, commit, worktreePath); err != nil {
-		logging.Warn(logging.WithComponent(ctx, "cross-repo"), "post-commit: could not link a session homed in another repository",
-			slog.String("session_id", home.SessionID), slog.String("error", err.Error()))
+	logCtx := logging.WithComponent(ctx, "cross-repo")
+	if err := s.writeCrossRepoMarker(ctx, repo, cpID, src, commit, worktreePath); err != nil {
+		logging.Warn(logCtx, "post-commit: could not link a session from outside this repository",
+			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
+		return true
 	}
+	if src.HomeWorktree != "" {
+		return true
+	}
+	if err := appendHomelessCheckpointID(src.SessionID, cpID.String()); err != nil {
+		logging.Warn(logCtx, "post-commit: could not record the checkpoint in the session's pointer",
+			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
+	}
+	writeHomelessLocalCopy(ctx, repo, src, cpID)
 	return true
 }
 
 // writeCrossRepoMarker stores, on this repository's checkpoint ref, a marker
-// checkpoint saying the home session made commit here: no transcript, prompts
-// or tokens, which stay with the session's home.
-func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *git.Repository, cpID id.CheckpointID, home *SessionState, commit *object.Commit, worktreePath string) error {
+// checkpoint saying src's session made commit here: no transcript, prompts
+// or tokens, which stay with the session's home (or, for a session started
+// outside any repository, are not pushed at all).
+func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *git.Repository, cpID id.CheckpointID, src *crossRepoSource, commit *object.Commit, worktreePath string) error {
 	repoKey := publicRepoKey(ctx, worktreePath)
-	homeID := crossRepoHomeID(publicRepoKey(ctx, home.WorktreePath))
+	// Empty for a homeless session: publicRepoKey("") is "".
+	homeID := crossRepoHomeID(publicRepoKey(ctx, src.HomeWorktree))
 	store, err := s.getPersistentStore(ctx, repo)
 	if err != nil {
 		return err
@@ -552,19 +637,19 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 	authorName, authorEmail := GetGitAuthorFromRepo(repo)
 	headTree, parentTree := commitAndParentTrees(commit)
 	opts := cpkg.WriteOptions{
-		CheckpointID: cpID, SessionID: home.SessionID, Strategy: StrategyNameManualCommit,
+		CheckpointID: cpID, SessionID: src.SessionID, Strategy: StrategyNameManualCommit,
 		Branch: GetCurrentBranchName(repo), FilesTouched: committedFilesExcludingMetadata(filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)),
-		Agent: home.AgentType, AuthorName: authorName, AuthorEmail: authorEmail,
+		Agent: src.Agent, AuthorName: authorName, AuthorEmail: authorEmail,
 		CrossRepo: &cpkg.CrossRepoMarker{
 			CommitSHA: commit.Hash.String(), Repo: repoKey, HomeRepoID: homeID,
-			SessionID: home.SessionID, Agent: home.AgentType,
+			SessionID: src.SessionID, Agent: src.Agent, TurnID: src.TurnID,
 		},
 	}
 	if err := store.Write(ctx, condensationSessionWriteRequest(opts)); err != nil {
 		return fmt.Errorf("write the marker checkpoint: %w", err)
 	}
-	logging.Info(logging.WithComponent(ctx, "cross-repo"), "linked a commit to a session homed in another repository",
-		slog.String("session_id", home.SessionID), slog.String("checkpoint_id", cpID.String()),
+	logging.Info(logging.WithComponent(ctx, "cross-repo"), "linked a commit to a session from outside this repository",
+		slog.String("session_id", src.SessionID), slog.String("checkpoint_id", cpID.String()),
 		slog.String("home_repo_id", homeID))
 	return nil
 }

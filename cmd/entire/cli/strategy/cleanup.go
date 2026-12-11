@@ -37,6 +37,10 @@ const (
 	// Purely derived data -- it is rebuilt on the next checkpoint -- so it is
 	// removed wholesale rather than per entry.
 	CleanupTypeRedactCache CleanupType = "redact-cache"
+	// CleanupTypeHomelessCopy is the local transcript copy of a session
+	// started outside any repository (see homeless_copy.go), one item per
+	// session. Per-user, not per-repository.
+	CleanupTypeHomelessCopy CleanupType = "homeless-copy"
 )
 
 // cleanAllReason marks an item discovered by the unfiltered sweep, as opposed
@@ -52,14 +56,16 @@ type CleanupItem struct {
 
 // CleanupResult contains the results of a cleanup operation.
 type CleanupResult struct {
-	RedactCaches      []string // Deleted redaction prefix cache directories
-	ShadowBranches    []string // Deleted legacy shadow branches
-	SessionStates     []string // Deleted session state files
-	Checkpoints       []string // Deleted checkpoint metadata
-	FailedBranches    []string // Legacy shadow branches that failed to delete
-	FailedStates      []string // Session states that failed to delete
-	FailedCheckpoints []string // Checkpoints that failed to delete
-	FailedRedactCache []string // Redaction caches that failed to delete
+	RedactCaches         []string // Deleted redaction prefix cache directories
+	ShadowBranches       []string // Deleted legacy shadow branches
+	SessionStates        []string // Deleted session state files
+	Checkpoints          []string // Deleted checkpoint metadata
+	FailedBranches       []string // Legacy shadow branches that failed to delete
+	FailedStates         []string // Session states that failed to delete
+	FailedCheckpoints    []string // Checkpoints that failed to delete
+	FailedRedactCache    []string // Redaction caches that failed to delete
+	HomelessCopies       []string // Sessions whose local transcript copies were deleted
+	FailedHomelessCopies []string // Sessions whose local transcript copies failed to delete
 }
 
 // legacyShadowBranchPattern matches the shadow branch names older CLIs wrote,
@@ -353,6 +359,8 @@ func ListAllItems(ctx context.Context) ([]CleanupItem, error) {
 		}
 	}
 
+	cleanupItems = append(cleanupItems, listHomelessCopyItems()...)
+
 	return cleanupItems, nil
 }
 
@@ -379,9 +387,11 @@ func DeleteAllCleanupItems(ctx context.Context, items []CleanupItem) (*CleanupRe
 	}
 
 	// Group items by type
-	var branches, states, checkpoints, redactCaches []string
+	var branches, states, checkpoints, redactCaches, homelessCopies []string
 	for _, item := range items {
 		switch item.Type {
+		case CleanupTypeHomelessCopy:
+			homelessCopies = append(homelessCopies, item.ID)
 		case CleanupTypeShadowBranch:
 			branches = append(branches, item.ID)
 		case CleanupTypeSessionState:
@@ -407,6 +417,8 @@ func DeleteAllCleanupItems(ctx context.Context, items []CleanupItem) (*CleanupRe
 				slog.String("type", string(CleanupTypeRedactCache)))
 		}
 	}
+
+	result.HomelessCopies, result.FailedHomelessCopies = deleteHomelessCopies(logCtx, homelessCopies)
 
 	// Delete legacy shadow branches
 	if len(branches) > 0 {

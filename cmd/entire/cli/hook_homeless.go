@@ -89,6 +89,7 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	}
 	strategy.RecordHomelessOwner(ctx, event.SessionID, strategy.HomelessEvent{
 		Kind: kind, AgentType: ag.Type(), Owner: owner,
+		TurnID: event.TurnID, TranscriptPath: event.SessionRef,
 	})
 	logging.Debug(ctx, "recorded a session event outside any repository",
 		slog.String("session_id", event.SessionID), slog.String("hook", hookName))
