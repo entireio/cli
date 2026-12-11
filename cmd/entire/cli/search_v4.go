@@ -603,6 +603,7 @@ func dedupSemanticResults(merged []search.Result) []search.Result {
 // arrives once per cell and would otherwise be listed and counted twice.
 func joinTrailResults(merged []search.Result) []search.Result {
 	first := make(map[string]int)
+	later := make(map[string][]*search.TrailResult)
 	out := merged[:0]
 	for _, r := range merged {
 		key := trailJoinKey(r)
@@ -610,13 +611,16 @@ func joinTrailResults(merged []search.Result) []search.Result {
 			out = append(out, r)
 			continue
 		}
-		i, seen := first[key]
-		if !seen {
+		if _, seen := first[key]; !seen {
 			first[key] = len(out)
 			out = append(out, r)
 			continue
 		}
-		out[i] = withJoinedChanges(out[i], r.Trail)
+		later[key] = append(later[key], r.Trail)
+	}
+	for key, copies := range later {
+		i := first[key]
+		out[i] = withJoinedChanges(out[i], copies...)
 	}
 	return out
 }
@@ -636,19 +640,24 @@ func trailJoinKey(r search.Result) string {
 	return ""
 }
 
-// withJoinedChanges returns r with other's Changes added, each Change id once.
-// Exact-match Changes lead, as in the merge's band order. The rest sort like
-// tier 0 (sortTier0Rows): by rerank score when every one has it, else by
-// position in its copy with BM25 tiebreak, since a fallback cell's Changes
-// carry no rerank score and a 0 would sink them whatever their rank. The
-// joined row is complete only if every copy was. The payload is copied so the
-// cell's response is left as it was.
-func withJoinedChanges(r search.Result, other *search.TrailResult) search.Result {
+// withJoinedChanges returns r with the later copies' Changes added, each
+// Change id once. Exact-match Changes lead, as in the merge's band order. The
+// rest sort like tier 0 (sortTier0Rows): by rerank score when every one has
+// it, else by position in its own copy with BM25 tiebreak, since a fallback
+// cell's Changes carry no rerank score and a 0 would sink them whatever their
+// rank. Every copy joins in this one call: joined pairwise, a third copy's
+// positions would be compared with the already-interleaved list's. The joined
+// row is complete only if every copy was. The payload is copied so the cell's
+// response is left as it was.
+func withJoinedChanges(r search.Result, later ...*search.TrailResult) search.Result {
 	t := *r.Trail
-	seen := make(map[string]bool, len(t.Changes)+len(other.Changes))
-	changes := make([]rankedChange, 0, len(t.Changes)+len(other.Changes))
+	copies := append([]*search.TrailResult{r.Trail}, later...)
+	var changes []rankedChange
+	seen := make(map[string]bool)
 	allReranked := true
-	for _, src := range [][]search.TrailChange{t.Changes, other.Changes} {
+	for _, cp := range copies {
+		t.ChangesComplete = t.ChangesComplete && cp.ChangesComplete
+		src := cp.Changes
 		for i := range src {
 			if id := src[i].ID; id != "" && seen[id] {
 				continue
@@ -667,7 +676,6 @@ func withJoinedChanges(r search.Result, other *search.TrailResult) search.Result
 	for i := range changes {
 		t.Changes[i] = changes[i].c
 	}
-	t.ChangesComplete = t.ChangesComplete && other.ChangesComplete
 	r.Trail = &t
 	return r
 }

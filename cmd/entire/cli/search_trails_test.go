@@ -627,3 +627,22 @@ func TestMergeSemanticV4Responses_JoinedTrailAtCapBoundary(t *testing.T) {
 		t.Error("trails marked truncated though the joined Trail fits the limit")
 	}
 }
+
+func TestMergeSemanticV4Responses_ThreeCopiesInterleaveByPosition(t *testing.T) {
+	t.Parallel()
+	a := &search.Response{Grouping: "page", Results: []search.Result{trailHit("T1", 0, "A0", "A1")}}
+	b := &search.Response{Grouping: "page", Results: []search.Result{trailHit("T1", 0, "B0")}}
+	c := &search.Response{Grouping: "page", Results: []search.Result{trailHit("T1", 0, "C0")}}
+	for _, r := range []*search.Response{a, b, c} {
+		for i := range r.Results[0].Trail.Changes {
+			r.Results[0].Trail.Changes[i].SearchMeta = search.Meta{}
+		}
+	}
+	resp, err := mergeSemanticV4Responses(context.Background(), 10, 1, []cellCallResult[*search.Response]{v4CellOK(a), v4CellOK(b), v4CellOK(c)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := changeIDs(resp.Results[0]); !slices.Equal(ids, []string{"A0", "B0", "C0", "A1"}) {
+		t.Errorf("changes = %v, want each copy's first Change before any second: A0, B0, C0, A1", ids)
+	}
+}
