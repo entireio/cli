@@ -26,8 +26,8 @@ type saTarget struct {
 
 // addSATargetFlags wires --repo and --project.
 func addSATargetFlags(cmd *cobra.Command, repo, project *string) {
-	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its /et/<project>/<repo> path or entire.com URL")
-	cmd.Flags().StringVar(project, "project", "", "The service account's own project (name or ULID)")
+	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its et/<project>/<repo> path or entire.com URL")
+	cmd.Flags().StringVar(project, "project", "", "The service account's own project: et/<name> or gh/<owner>")
 	cmd.MarkFlagsOneRequired("repo", "project")
 	cmd.MarkFlagsMutuallyExclusive("repo", "project")
 }
@@ -48,7 +48,21 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		// A path names its own project. A forgeless <project>/<repo> gets the
 		// /et/ suggestion.
 		tr := newTypedRef(repo)
-		labelRef = redactRefForError(tr.canon)
+		labelRef = trimRefPrefix(redactRefForError(tr.canon))
+		if declaresForge(tr.canon, mirrorCloneForge) {
+			// Core refuses service-account access to a GitHub mirror, whose
+			// access follows GitHub; say so before asking.
+			return saTarget{}, fmt.Errorf("repo %s is a GitHub mirror; service accounts can be granted Entire repos only", labelRef)
+		}
+		if !declaresForge(tr.canon, nativeCloneForge) {
+			// Only the /et/ reading can work here, so only it is suggested.
+			// With no valid et/ reading there is nothing to suggest: the
+			// gh/ reading would be refused above.
+			if s := bareRefSuggestions(tr.canon, nativeCloneForge); len(s) > 0 {
+				return saTarget{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?", labelRef, s[0])
+			}
+			return saTarget{}, fmt.Errorf("invalid repo ref %q: expected a repo name or its %s/<project>/<repo> path", labelRef, nativeCloneForge)
+		}
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
 	} else {
@@ -61,7 +75,7 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		r, err = resolveRepoInProject(ctx, c, repo, sa.ProjectID)
 		// The generic miss says "or pass a ULID", which is what they did.
 		if looksLikeULID(repo) && errors.Is(err, errNamedRefNotFound) {
-			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its /%s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
+			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
 		}
 	}
 	if err != nil {
@@ -78,8 +92,8 @@ func newSAGrantCmd() *cobra.Command {
 		Long: "Grants the service account a role on one repo or on its own project. " +
 			"Core refuses a repo or project outside the service account's project. " +
 			"Granting again changes the role.",
-		Example: "  entire service-account grant acme/ci --repo web --role writer\n" +
-			"  entire service-account grant acme/ci --project acme --role reader",
+		Example: "  entire service-account grant et/acme/ci --repo web --role writer\n" +
+			"  entire service-account grant et/acme/ci --project et/acme --role reader",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true

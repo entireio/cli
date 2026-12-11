@@ -381,7 +381,7 @@ always runnable in every build.
   the create — after the readiness wait, or straight away with `--no-wait`,
   which core accepts on a provisioning repo — skipped when the create already
   reports it; its failure keeps the repo and prints the `repo edit` that
-  finishes the job. Output names the repo by its path, `/et/<project>/<repo>`:
+  finishes the job. Output names the repo by its reference, `et/<project>/<repo>`:
   from the server's full name or `/et/`
   path, else the resolved project name, else (a ULID `--project` with neither)
   one project lookup, made only then and only when the output would use it.
@@ -657,16 +657,23 @@ always runnable in every build.
   The native `/et/<project>/<repo>` path is **not** clone-only: it is the
   `path` the API returns, and `resolveRepoRef` accepts it for every command
   that takes a repo ref — `view`, `edit`, `delete`, and the `visibility` and
-  `protection` subtrees (COR-1632). `repo grant` takes that path or its `entire.com` URL spelling — no
+  `protection` subtrees (COR-1632). It accepts the mirror `/gh/<owner>/<repo>`
+  path the same way, as does a bare name with `--project gh/<owner>`: both
+  ask `POST /repos/resolve` for the GitHub repo, never the Entire one, so
+  `--project gh/acme web` can't resolve `/et/acme/web`. A `/gh/` path takes
+  only its own `gh/<owner>` as `--project`; an address Core reports as moved
+  (detached into an Entire project) is refused with its new path. Core answers
+  the writes a mirror doesn't take (visibility, default branch, protection)
+  with its own refusal. `repo grant` takes that path or its `entire.com` URL spelling — no
   `--project`, no bare name, no ULID (its `list` reads a `/gh/` mirror ref from
   the mirror endpoint instead, never through this resolver) — through
   `resolveRepoPath`, which parses
   with `parseNativeCloneRef` and resolves both segments by name only (a project
   or repo can be *named* like a ULID, so path segments never touch the
-  `looksLikeULID` passthrough). The other two clone shapes are not: a `/gh/`
-  mirror ref is refused there (a mirror is in no project, so it is addressed by
-  ULID), and an `entire://` URL is not parsed at all. `repo view` serves both
-  anyway, by routing on the ref before the resolver is reached: a `/gh/` ref
+  `looksLikeULID` passthrough); `repo delete` and `service-account grant`
+  refuse a `/gh/` ref. An `entire://` URL is not parsed by the resolver.
+  `repo view` serves it, and `/gh/` refs, by routing on the ref before the
+  resolver is reached: a `/gh/` ref
   goes to the mirror directory, and an `entire://` URL to the core fronting the
   cluster it names — in **either** forge, since the CLONE URL column prints the
   native `entire://<host>/et/<project>/<repo>` form and a URL a view prints has
@@ -697,7 +704,7 @@ always runnable in every build.
   because an absent field must not read as `false` on a question asked to
   confirm a repo is restricted.
   Every `<project>/<repo>` name pair resolves through **one** call,
-  `POST /repos/resolve` (`resolveNativeRepoByPath`), because that route needs
+  `POST /repos/resolve` (`resolveRepoByForgePath`), because that route needs
   `repo#pull` alone. The project-scoped routes (`GET /projects?name=`,
   `GET /projects/{id}/repos?name=`) need `project#inspect`, which a direct
   repo grant does not confer, so a repo shared with one person must never
@@ -706,6 +713,24 @@ always runnable in every build.
   path form, `--project` is checked for agreement: a name compares
   case-insensitively before any request, a ULID against the resolved repo's
   owning project at the cost of one `GetRepo`.
+  Every project input (positional, `--project`, or the project half of a
+  service account's `<project>/<name>`) takes `et/<name>` or `gh/<owner>`,
+  with an optional leading `/` as repo references take it.
+  `et/<name>` is always a name, even one shaped like a ULID; `gh/<owner>`
+  resolves through Core's project resolver. Control-plane commands also take
+  a bare name or project ULID, unadvertised; a bare name that misses offers
+  `gh/<name>`. Trail and agent `--project` refuse a bare name but take a
+  project ULID, pinned: every later resolution of the project must return
+  that ID or the command stops before reading or writing. A GitHub owner's
+  project is refused by `project delete` in any form, and by `repo create` (a ULID is left to Core, which refuses it);
+  other writes are left to Core. Project IDs are not shown to people: tables
+  show REF and the owner's name, messages name the reference, and `--json`
+  keeps the server's record whole and adds `ref` (project) or `projectRef`
+  (repo).
+  Repos print the same way, as `et/<project>/<repo>` and
+  `gh/<owner>/<repo>` with no leading `/` (input takes either), including
+  the `repo` field `repo list` and `repo mirror list` add to `--json`;
+  Core's own `path` field keeps its `/`.
   Native names are validated client-side against the server's own rules
   (`nativeProjectRe`/`nativeRepoRe`, mirroring `normalizeName` in entiredb
   `core/resource/project_name.go`); those bounds are server parity only and buy
@@ -1210,3 +1235,9 @@ it. Wrap confirmations and other fields in a form, and do not duplicate the
 - Always use the accessibility helpers for any `huh` forms/prompts
 - Test new interactive features with `ACCESSIBLE=1` to ensure they work
 - The accessible mode is documented in `--help` output
+
+### Product changelog
+
+`entire changelog` lists product announcements and CLI releases without login or
+repository setup. `changelog search` searches their full text; `--only-cli` limits
+either command to CLI releases. See [Product changelog](../changelog-command.md).

@@ -30,7 +30,10 @@ type AntigravityAgent struct {
 	textGenerationAuth *textGenerationAuth
 }
 
-var _ agent.OutOfBandTokenSource = (*AntigravityAgent)(nil)
+var (
+	_ agent.OutOfBandTokenSource = (*AntigravityAgent)(nil)
+	_ agent.IDEHostedAgent       = (*AntigravityAgent)(nil)
+)
 
 // NewAntigravityAgent creates a new AntigravityAgent instance.
 func NewAntigravityAgent() agent.Agent {
@@ -41,6 +44,7 @@ func NewAntigravityAgent() agent.Agent {
 
 func (a *AntigravityAgent) Name() types.AgentName { return agent.AgentNameAntigravity }
 func (a *AntigravityAgent) Type() types.AgentType { return agent.AgentTypeAntigravity }
+
 func (a *AntigravityAgent) Description() string {
 	return "Antigravity CLI - Google's agentic coding CLI (Gemini CLI successor)"
 }
@@ -52,6 +56,10 @@ func (a *AntigravityAgent) Description() string {
 func (a *AntigravityAgent) DetectPresence(ctx context.Context) (bool, error) {
 	return a.AreHooksInstalled(ctx)
 }
+
+// OwnerHostsUserTerminals: the Antigravity IDE app owns its sessions and also
+// hosts the user's integrated terminals.
+func (a *AntigravityAgent) OwnerHostsUserTerminals() bool { return true }
 
 func (a *AntigravityAgent) ProtectedDirs() []string { return []string{".agents", ".gemini"} }
 

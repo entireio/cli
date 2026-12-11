@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
 
@@ -130,8 +131,10 @@ func ensureLogger(cmd *cobra.Command) {
 }
 
 // newLogger builds the logger for .entire/logs/entire.log in the current
-// worktree. Nothing is created on disk here — the directory and file arrive with
-// the first line actually written — so the caller's remaining obligation is
+// worktree, or in the per-user cache for a repository a broad rule decides
+// and the developer never claimed (see unclaimedLogDir). Nothing is created
+// on disk here — the directory and file arrive with the first line actually
+// written — so the caller's remaining obligation is
 // narrower than it once was but has not gone away: `enable` still calls this
 // only after every check that can still reject the invocation, so a rejected
 // enable that goes on to log leaves an untouched repo untouched.
@@ -145,6 +148,13 @@ func newLogger(ctx context.Context) (*logging.Logger, error) {
 	// time we get here; this covers the callers that build a logger outside it
 	// (`enable`, the hook handlers) and the exempt commands, which run but must
 	// not create .entire/logs through a symlink someone else controls.
+	if dir := unclaimedLogDir(ctx, worktreeRoot); dir != "" {
+		l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: dir, Level: resolveLogLevel(ctx)})
+		if err != nil {
+			return nil, fmt.Errorf("open log sink: %w", err)
+		}
+		return l, nil
+	}
 	if err := paths.ValidateEntireDirAt(worktreeRoot); err != nil {
 		return nil, fmt.Errorf("refusing to open log sink: %w", err)
 	}
@@ -274,6 +284,23 @@ func OutdatedHookAgents(ctx context.Context) []types.AgentName {
 		}
 	}
 	return outdated
+}
+
+// sessionIntentUnsentAgents returns the agents whose Entire hooks in this repo
+// cannot catch the session intent echo, so they send no intent live while it is
+// on. Checkpoints still record it.
+func sessionIntentUnsentAgents(ctx context.Context) []types.AgentName {
+	var unsent []types.AgentName
+	for _, name := range agent.List() {
+		ag, err := agent.Get(name)
+		if err != nil {
+			continue
+		}
+		if sessionIntentHookMissing(ctx, ag, false) {
+			unsent = append(unsent, name)
+		}
+	}
+	return unsent
 }
 
 // agentDisplayNames maps agent names to their user-facing display names,

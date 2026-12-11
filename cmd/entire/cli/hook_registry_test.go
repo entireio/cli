@@ -494,3 +494,27 @@ func writeTestSessionState(t *testing.T, repoDir, sessionID string) {
 	}
 	t.Cleanup(func() { os.Remove(stateFile) })
 }
+
+// Git hooks create a missing .entire/.gitignore but never rewrite an existing
+// (possibly tracked) one, so a commit leaves no modified file behind.
+func TestEnsureGitHookGitignore_CreatesButNeverRewrites(t *testing.T) {
+	root := t.TempDir()
+	testutil.InitRepo(t, root)
+	t.Chdir(root)
+	paths.ClearWorktreeRootCache()
+	entiredir.Reset()
+	t.Cleanup(entiredir.Reset)
+	gitignore := filepath.Join(root, ".entire", ".gitignore")
+
+	ensureGitHookGitignore(t.Context())
+	created, err := os.ReadFile(gitignore)
+	require.NoError(t, err)
+	require.Contains(t, string(created), "logs/")
+
+	const old = "tmp/\n"
+	require.NoError(t, os.WriteFile(gitignore, []byte(old), 0o644))
+	ensureGitHookGitignore(t.Context())
+	after, err := os.ReadFile(gitignore)
+	require.NoError(t, err)
+	require.Equal(t, old, string(after))
+}

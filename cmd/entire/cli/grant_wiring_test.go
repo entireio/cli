@@ -173,7 +173,7 @@ func TestRepoGrant_TakesOnlyTheNativePath(t *testing.T) {
 		t.Run(ref, func(t *testing.T) {
 			_, errOut, err := runCoreCmd(t, newRepoGrantCmd, srv.URL, "list", ref)
 			require.Error(t, err)
-			require.Contains(t, errOut+err.Error(), "/et/<project>/<repo>")
+			require.Contains(t, errOut+err.Error(), "et/<project>/<repo>")
 		})
 	}
 

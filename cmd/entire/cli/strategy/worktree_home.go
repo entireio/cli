@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/session"
 )
 
 // homeVerdict is what a session's home marker (State.WorktreeIncarnation)
@@ -79,7 +81,7 @@ func (w *worktreeAt) home(ctx context.Context, state *SessionState) homeVerdict 
 	}
 	defer closeAdmin()
 
-	atPath := isSessionHomeWorktree(w.root, state) || sameDir(w.root, state.WorktreePath)
+	atPath := isSessionHomeWorktree(w.root, state) || paths.SameDir(w.root, state.WorktreePath)
 	marker, err := readIncarnation(admin)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), err == nil && marker != state.WorktreeIncarnation:
@@ -120,7 +122,7 @@ func movedFrom(ctx context.Context, admin *os.Root, adminPath, root, recorded st
 		// worktree.useRelativePaths records it relative to the admin directory.
 		gitDir = filepath.Join(adminPath, gitDir)
 	}
-	if !sameDir(gitDir, filepath.Join(root, ".git")) {
+	if !paths.SameDir(gitDir, filepath.Join(root, ".git")) {
 		return false
 	}
 	registered, err := gitrepo.ListWorktreePaths(ctx, root)
@@ -128,7 +130,7 @@ func movedFrom(ctx context.Context, admin *os.Root, adminPath, root, recorded st
 		return false
 	}
 	for _, p := range registered {
-		if !sameDir(p, recorded) {
+		if !paths.SameDir(p, recorded) {
 			continue
 		}
 		id, err := paths.GetWorktreeID(p)
@@ -177,6 +179,16 @@ func rehome(ctx context.Context, state *SessionState, root string) {
 	state.FilesTouched, state.TouchedFileHashes = nil, nil
 	state.LastCheckpointID = ""
 	state.StepCount = 0
+	// A turn that ended here before this one found no confirmed home and
+	// left the session's stored copy here; it holds the removed home's turns.
+	if entireRoot, err := entiredir.OpenAtForRead(root); err == nil {
+		clearStagedFilesIn(ctx, entireRoot, state.SessionID, root)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		logging.Warn(logging.WithComponent(ctx, "session"), "could not open the re-added worktree's .entire; a stored copy left there stays",
+			slog.String("session_id", state.SessionID),
+			slog.String("worktree", root),
+			slog.String("error", err.Error()))
+	}
 	if pos, ok := currentTranscriptPosition(state); ok {
 		state.AdvanceDisplayWindow(pos)
 	} else {
@@ -237,4 +249,165 @@ func stampLinkedHome(ctx context.Context, state *SessionState, root string) {
 // another worktree there. Unknown (no marker, a failed check) is false.
 func HomeReplaced(ctx context.Context, state *SessionState) bool {
 	return homeAt(ctx, state, state.WorktreePath) == homeReplaced
+}
+
+// ResolveSessionHomeWorktree returns the root of sessionID's home worktree in
+// the repository the process is in, for a hook that fired where there is no
+// work tree (a bare-clone root) and so has to act from the session's home.
+//
+// The home must be confirmed, not guessed, since the hook then runs there. The
+// recorded path is data, so it only selects an entry from `git worktree list`
+// (the path git printed is the one returned), which must be a real directory
+// holding the session's marker: one git added at the path after the home was
+// moved or removed has another ID or marker and is not the home. A home `git
+// worktree move` took elsewhere is found by its marker instead. A session with
+// no marker is not followed: git gives a removed worktree's path and ID to the
+// next one added there, so nothing else tells the home from its replacement.
+// A bare repository has no main worktree, so every home reached from one is a
+// linked worktree, and a session saved before markers gets one at its next
+// turn at home (stampLinkedHome). The list is judged by confirmedHome, and
+// only a home its marker confirms (homeByMarker) is followed.
+//
+// Read-only: it neither locks nor changes session state, and a stale session
+// counts as absent rather than being cleaned up here. ok is false whenever the
+// home cannot be confirmed.
+func ResolveSessionHomeWorktree(ctx context.Context, sessionID string) (string, bool) {
+	logCtx := logging.WithComponent(ctx, "session")
+	state, ok := loadFollowableSession(ctx, sessionID)
+	if !ok {
+		return "", false
+	}
+	// Listed from where the hook fired rather than from the common dir: under
+	// safe.bareRepository=explicit git accepts a bare-clone root's .git file
+	// but refuses discovery from inside the bare repository itself.
+	cwd, err := os.Getwd() //nolint:forbidigo // the directory the hook fired in, which git resolved as this repository
+	if err != nil {
+		return "", false
+	}
+	registered, err := gitrepo.ListWorktreePaths(ctx, cwd)
+	if err != nil {
+		logging.Debug(logCtx, "session home: git worktree list failed", slog.String("error", err.Error()))
+		return "", false
+	}
+	home, proof := confirmedHome(ctx, state, registered)
+	if proof != homeByMarker {
+		return "", false
+	}
+	return home, true
+}
+
+// homeProof is how confirmedHome confirmed a session's home.
+type homeProof int
+
+const (
+	// homeNotConfirmed: no registered worktree is the home.
+	homeNotConfirmed homeProof = iota
+	// homeByPath: the worktree at the recorded path has the home's ID, but
+	// its marker could not say: the session has none, or the check failed.
+	// git gives a removed worktree's path and ID to the next one added
+	// there, so this cannot tell the home from such a replacement.
+	homeByPath
+	// homeByMarker: the worktree holds the home's marker, at the recorded
+	// path or moved from it.
+	homeByMarker
+)
+
+// homeAtPath reports whether the worktree at root, state's recorded home path,
+// is its home, given its marker verdict (homeAt). The marker decides when it
+// can; when it can't (no marker, or a failed check), the path and the
+// worktree ID do, so a check that fails falls back to the path rule rather
+// than to "not the home". A worktree git added at the path after the home
+// moved has another ID, which homeAt also reports as unknown, so it is not
+// the home.
+func homeAtPath(state *SessionState, root string, verdict homeVerdict) bool {
+	switch verdict {
+	case homeHere:
+		return true
+	case homeUnknown:
+		id, err := paths.GetWorktreeID(root)
+		return err == nil && id == state.WorktreeID
+	case homeMovedHere, homeNotHere, homeReplaced:
+	}
+	return false
+}
+
+// confirmedHome returns, from registered (`git worktree list` for this
+// repository), the worktree that is state's home.
+//
+// The recorded path is data, so it only selects an entry from registered (the
+// path git printed is the one returned), which must be a real directory and,
+// for a session with a marker, the worktree holding it: one git added at the
+// path after the home was moved or removed has another ID or marker and is not
+// the home. A home `git worktree move` took elsewhere is found by its marker
+// instead. A session with no marker (the main worktree, or one homed before
+// markers), or one whose marker check fails, is confirmed by its path and
+// worktree ID alone (homeAtPath).
+//
+// proof says how. A caller that runs a hook in the home (the bare-root lookup)
+// needs homeByMarker, since a worktree git re-added at the home's path passes
+// homeByPath. The stored transcript copy takes either: refusing a home whose
+// marker can't be read would put the copy where later reads, once the marker
+// reads again, never look.
+func confirmedHome(ctx context.Context, state *SessionState, registered []string) (string, homeProof) {
+	if !filepath.IsAbs(state.WorktreePath) {
+		return "", homeNotConfirmed
+	}
+	want := filepath.Clean(state.WorktreePath)
+	var moved []string
+	for _, p := range registered {
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		if info, err := os.Lstat(p); err != nil || !info.IsDir() {
+			continue
+		}
+		verdict := homeAt(ctx, state, p)
+		if verdict == homeMovedHere {
+			moved = append(moved, p)
+			continue
+		}
+		if filepath.Clean(p) != want || !homeAtPath(state, p, verdict) {
+			continue
+		}
+		if verdict == homeHere {
+			return p, homeByMarker
+		}
+		return p, homeByPath
+	}
+	if len(moved) == 1 {
+		return moved[0], homeByMarker
+	}
+	return "", homeNotConfirmed
+}
+
+// SessionHomeAt reports whether root, the worktree a hook moved into, is
+// sessionID's home by its marker: the home at its recorded path, or moved
+// there by `git worktree move`. It closes the gap between resolving the home
+// and moving into it, in which the home could be removed and another worktree
+// added at its path. Read-only, like ResolveSessionHomeWorktree.
+func SessionHomeAt(ctx context.Context, sessionID, root string) bool {
+	state, ok := loadFollowableSession(ctx, sessionID)
+	if !ok {
+		return false
+	}
+	verdict := homeAt(ctx, state, root)
+	return verdict == homeHere || verdict == homeMovedHere
+}
+
+// loadFollowableSession loads sessionID's state, read-only, when it names a
+// home a hook from a bare repository may follow: fresh, with an absolute
+// recorded path and a marker.
+func loadFollowableSession(ctx context.Context, sessionID string) (*SessionState, bool) {
+	store, err := session.NewStateStore(ctx)
+	if err != nil {
+		return nil, false
+	}
+	state, err := store.LoadReadOnly(ctx, sessionID)
+	if err != nil || state == nil || state.IsStale() || !filepath.IsAbs(state.WorktreePath) {
+		return nil, false
+	}
+	if state.WorktreeID == "" || state.WorktreeIncarnation == "" {
+		return nil, false
+	}
+	return state, true
 }

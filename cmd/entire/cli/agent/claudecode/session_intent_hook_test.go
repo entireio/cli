@@ -1,0 +1,521 @@
+package claudecode
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	agentpkg "github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/stretchr/testify/require"
+)
+
+func sessionIntentHookCommand() string {
+	return agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code " + HookNameSessionIntent)
+}
+
+// A fresh install runs the session-intent hook only for Bash echo calls, in
+// the background, so a Bash call that is not an echo never starts Entire.
+func TestInstallHooks_SessionIntentHook(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+
+	a := &ClaudeCodeAgent{}
+	_, err := a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	settings := readClaudeSettings(t, tempDir)
+	hook, ok := lookupHook(settings.Hooks.PostToolUse, "Bash", sessionIntentHookCommand())
+	require.True(t, ok, "session-intent hook not installed under the Bash matcher: %+v", settings.Hooks.PostToolUse)
+	require.Equal(t, "Bash(echo *)", hook.If)
+	require.NotNil(t, hook.Async)
+	require.True(t, *hook.Async)
+	require.Zero(t, hook.Timeout, "Claude Code does not enforce a timeout on an async hook")
+
+	before, err := os.ReadFile(filepath.Join(tempDir, ".claude", ClaudeSettingsFileName))
+	require.NoError(t, err)
+	count, err := a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	require.Zero(t, count, "a second install must add nothing")
+	after, err := os.ReadFile(filepath.Join(tempDir, ".claude", ClaudeSettingsFileName))
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
+}
+
+// A user's own Bash hook keeps its if and async values through an install, and
+// uninstall removes only Entire's entry.
+func TestInstallHooks_SessionIntentHook_KeepsUserBashHook(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	writeSettingsFile(t, tempDir, `{
+  "hooks": {
+    "PostToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine", "if": "Bash(git *)", "async": false, "custom": 1}]}
+    ]
+  }
+}`)
+
+	a := &ClaudeCodeAgent{}
+	_, err := a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	settings := readClaudeSettings(t, tempDir)
+	mine, ok := lookupHook(settings.Hooks.PostToolUse, "Bash", "echo mine")
+	require.True(t, ok)
+	require.Equal(t, "Bash(git *)", mine.If)
+	assertHookExists(t, settings.Hooks.PostToolUse, "Bash", sessionIntentHookCommand(), "session-intent hook")
+	raw, err := os.ReadFile(filepath.Join(tempDir, ".claude", ClaudeSettingsFileName))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"custom": 1`)
+	require.Contains(t, string(raw), `"async": false`, "an explicit async false the user wrote survives")
+
+	require.NoError(t, a.UninstallHooks(context.Background()))
+	settings = readClaudeSettings(t, tempDir)
+	assertNoEntireHookCommand(t, settings.Hooks.PostToolUse, sessionIntentHookCommand())
+	_, ok = lookupHook(settings.Hooks.PostToolUse, "Bash", "echo mine")
+	require.True(t, ok, "uninstall must keep the user's Bash hook")
+}
+
+// An install that cannot read an existing settings file fails rather than
+// writing a fresh one over it, which would drop everything else in the file.
+// Only a missing file counts as no settings yet.
+func TestInstallHooks_UnreadableSettingsFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not honor the permission bits this test removes")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permission bits this test removes")
+	}
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	writeSettingsFile(t, tempDir, `{"model": "mine"}`)
+	settingsPath := filepath.Join(tempDir, ".claude", ClaudeSettingsFileName)
+	require.NoError(t, os.Chmod(settingsPath, 0o200))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(settingsPath, 0o600)) })
+
+	_, err := (&ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(settingsPath, 0o600))
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model": "mine"}`, string(data))
+}
+
+// A config an older CLI wrote, without the session-intent hook, is outdated so
+// `entire status` and `entire doctor` point at the fix.
+func TestCheckHookConfig_Outdated_MissingSessionIntentHook(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	a := &ClaudeCodeAgent{}
+	_, err := a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	removePostToolUseMatcher(t, tempDir, "Bash")
+
+	require.Equal(t, HooksOutdated, CheckHookConfig(context.Background()))
+	_, err = a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, HooksCurrent, CheckHookConfig(context.Background()))
+}
+
+// The banner, the intent request and status ask whether a hook will catch the
+// intent echo: Entire's session-intent command under a matcher that covers
+// Bash. Another missing hook leaves intent working, another Entire command
+// under Bash catches nothing, a working hook under a wider matcher is not
+// missing, and a repo where Entire's Claude Code hooks are not installed says
+// nothing. The missing-required-hooks check, which the banner's fix pointer
+// and doctor's repair use, agrees on the intent hook.
+func TestMissingSessionIntentHook(t *testing.T) {
+	postTask := ""
+	tests := []struct {
+		name         string
+		install      bool
+		edit         func([]ClaudeHookMatcher) []ClaudeHookMatcher
+		want         bool
+		wantRequired bool
+	}{
+		{name: "current hooks", install: true},
+		{name: "intent hook missing", install: true, edit: dropMatcher("Bash"), want: true, wantRequired: true},
+		{name: "another hook missing", install: true, edit: dropMatcher("Skill"), wantRequired: true},
+		{name: "intent hook under a matcher for every tool", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+			for i := range ms {
+				if ms[i].Matcher == "Bash" {
+					ms[i].Matcher = ""
+				}
+			}
+			return ms
+		}},
+		{name: "another Entire command under Bash", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+			for i := range ms {
+				if ms[i].Matcher == "Bash" {
+					for j := range ms[i].Hooks {
+						ms[i].Hooks[j].Command = postTask
+					}
+				}
+			}
+			return ms
+		}, want: true, wantRequired: true},
+		{name: "a longer verb that starts with session-intent", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+			for i := range ms {
+				if ms[i].Matcher == "Bash" {
+					for j := range ms[i].Hooks {
+						ms[i].Hooks[j].Command = strings.Replace(ms[i].Hooks[j].Command, HookNameSessionIntent, HookNameSessionIntent+"-old", 1)
+					}
+				}
+			}
+			return ms
+		}, want: true, wantRequired: true},
+		{name: "intent hook under an anchored pattern", install: true, edit: setBashMatcher("^Bash$")},
+		{name: "intent hook under a pattern for every tool", install: true, edit: setBashMatcher(".*")},
+		{name: "intent hook under a pattern that misses Bash", install: true, edit: setBashMatcher("Notebook.*"), want: true, wantRequired: true},
+		{name: "intent hook under a list without Bash", install: true, edit: setBashMatcher("Read|Edit"), want: true, wantRequired: true},
+		{name: "not installed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv. Claude Code
+			// sets the launch directory for its hooks; clear it so a run
+			// inside a Claude session answers for this directory.
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			writeUserSettings(t, userSettingsAbsent)
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			if tt.install {
+				_, err := a.InstallHooks(context.Background(), false)
+				require.NoError(t, err)
+				postTask = postTaskHookCommand(t, tempDir)
+			}
+			if tt.edit != nil {
+				editPostToolUse(t, tempDir, tt.edit)
+			}
+			ctx := context.Background()
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, false))
+			require.Equal(t, tt.wantRequired, a.MissingRequiredHooks(ctx))
+		})
+	}
+}
+
+// Claude Code loads .claude/settings.json from the session's launch directory
+// and .claude/settings.local.json from the repository root. With the root's
+// shared file lacking the intent hook, intent is still sent when the local
+// file carries the hook, or when the session never loads that file and the
+// user-level hooks that run instead carry it. Unreadable user-level settings
+// count as catching it: not knowing must never report the intent unsent. The
+// missing-required-hooks check still reports the shared file, which is what
+// teammates load and doctor repairs.
+//
+// Without $CLAUDE_PROJECT_DIR, a hook in the session does not know which
+// shared file Claude Code loaded, so it assumes one catches the echo; status
+// and doctor, run by hand, take the working directory as the launch
+// directory.
+func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
+	tests := []struct {
+		name      string
+		launchDir string // relative to the repo root; "" leaves $CLAUDE_PROJECT_DIR unset
+		inSession bool
+		local     bool // an intent hook in .claude/settings.local.json
+		user      userSettingsState
+		want      bool
+	}{
+		{name: "launched from the root", launchDir: ".", inSession: true, want: true},
+		{name: "launched from a subdirectory", launchDir: "sub", inSession: true, user: userHooksWithIntent},
+		{name: "launched from a subdirectory without user-level hooks", launchDir: "sub", inSession: true, want: true},
+		{name: "launched from a subdirectory with user-level hooks lacking the intent hook", launchDir: "sub", inSession: true, user: userHooksWithoutIntent, want: true},
+		{name: "launched from a subdirectory with unreadable user-level settings", launchDir: "sub", inSession: true, user: userSettingsUnreadable},
+		{name: "intent hook in the local settings", launchDir: ".", inSession: true, local: true},
+		{name: "in a session with no launch directory", inSession: true, user: userHooksWithIntent},
+		{name: "in a session with no launch directory or user-level hooks", inSession: true},
+		{name: "run by hand from the root", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			removePostToolUseMatcher(t, tempDir, "Bash")
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			if tt.launchDir != "" {
+				launchDir := filepath.Join(tempDir, tt.launchDir)
+				require.NoError(t, os.MkdirAll(launchDir, 0o750))
+				t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			}
+			writeUserSettings(t, tt.user)
+			if tt.local {
+				local := ClaudeSettings{}
+				local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
+				data, err := json.Marshal(local)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".claude", "settings.local.json"), data, 0o600))
+			}
+
+			ctx := context.Background()
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, tt.inSession))
+			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
+		})
+	}
+}
+
+// userSettingsState is the user-level Claude Code settings a test sets up.
+type userSettingsState int
+
+const (
+	userSettingsAbsent userSettingsState = iota
+	userHooksWithIntent
+	userHooksWithoutIntent
+	userSettingsUnreadable
+)
+
+// writeUserSettings points $CLAUDE_CONFIG_DIR at a fresh directory holding
+// the user-level settings state describes.
+func writeUserSettings(t *testing.T, state userSettingsState) {
+	t.Helper()
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	settingsPath := filepath.Join(configDir, ClaudeSettingsFileName)
+	switch state {
+	case userSettingsAbsent:
+	case userSettingsUnreadable:
+		// A directory where the file should be: reading it fails with an
+		// error other than not-exist on every platform.
+		require.NoError(t, os.Mkdir(settingsPath, 0o750))
+	case userHooksWithIntent, userHooksWithoutIntent:
+		// The hooks a user-level install writes, with their --scope flag.
+		file, err := userSettingsFile()
+		require.NoError(t, err)
+		data, _, err := file.Merge(nil, false, "")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+		if state == userHooksWithoutIntent {
+			editPostToolUseAt(t, settingsPath, dropMatcher("Bash"))
+		}
+	}
+}
+
+// setBashMatcher returns an edit that moves the entries under Bash to matcher.
+func setBashMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return setMatcher("Bash", matcher)
+}
+
+// setMatcher returns an edit that moves the entries under from to matcher.
+func setMatcher(from, matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		for i := range ms {
+			if ms[i].Matcher == from {
+				ms[i].Matcher = matcher
+			}
+		}
+		return ms
+	}
+}
+
+// Claude Code reads a matcher of letters, digits, underscores, hyphens, | and ,
+// as a list of exact tool names, "" and "*" as every tool, and anything else
+// as a JavaScript regular expression. A pattern Go cannot compile, such as a
+// lookahead, counts as covering the tool: reporting a working hook missing
+// would lead doctor to add a second one.
+// The intent hook is recognized in every command shape Entire writes, and
+// only for the session-intent verb itself.
+func TestIsSessionIntentCommand(t *testing.T) {
+	t.Parallel()
+	verb := "entire hooks claude-code " + HookNameSessionIntent
+	tests := []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{name: "bare", command: verb, want: true},
+		{name: "sh wrapper", command: agentpkg.WrapProductionSilentHookCommand(verb), want: true},
+		{name: "windows wrapper", command: agentpkg.WrapProductionSilentHookCommandForOS(verb, true), want: true},
+		{name: "user-level scope", command: agentpkg.WrapProductionSilentHookCommand(userHookCommandPrefix() + HookNameSessionIntent), want: true},
+		{name: "longer verb", command: agentpkg.WrapProductionSilentHookCommand(verb + "-old")},
+		{name: "another verb", command: agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code post-task")},
+		{name: "not Entire's", command: "echo claude-code " + HookNameSessionIntent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, isSessionIntentCommand(tt.command), tt.command)
+		})
+	}
+}
+
+func TestMatcherCoversTool(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		matcher string
+		want    bool
+	}{
+		{matcher: "", want: true},
+		{matcher: "*", want: true},
+		{matcher: "Bash", want: true},
+		{matcher: "Read|Bash", want: true},
+		{matcher: "Read, Bash", want: true},
+		{matcher: "Bash,my-tool", want: true},
+		{matcher: "Bash2"},
+		{matcher: "Read|Edit"},
+		{matcher: "my-Bash-tool"},
+		{matcher: "^Bash$", want: true},
+		{matcher: ".*", want: true},
+		{matcher: "Ba.h", want: true},
+		{matcher: "Notebook.*"},
+		{matcher: "^(?!Read$).*", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.matcher, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, matcherCoversTool(tt.matcher, "Bash"))
+		})
+	}
+}
+
+// Every required hook reads its matcher the way Claude Code does, so a working
+// Agent or Skill hook under a wider or anchored matcher is not reported
+// missing, and doctor does not offer to rewrite a config that already works.
+func TestMissingRequiredHooks_MatcherShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func([]ClaudeHookMatcher) []ClaudeHookMatcher
+		want bool
+	}{
+		{name: "Agent hook under every tool", edit: setMatcher(subagentToolMatcher, "*")},
+		{name: "Agent hook under an anchored pattern", edit: setMatcher(subagentToolMatcher, "^Agent$")},
+		{name: "Skill hook in a hyphenated list", edit: setMatcher(skillToolMatcher, "Skill,my-tool")},
+		{name: "Skill hook under a pattern that misses it", edit: setMatcher(skillToolMatcher, "^Read$"), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			editPostToolUse(t, tempDir, tt.edit)
+			require.Equal(t, tt.want, a.MissingRequiredHooks(context.Background()))
+		})
+	}
+}
+
+// dropMatcher returns an edit that drops every PostToolUse entry under
+// matcher, as a config from an older CLI would lack it.
+func dropMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		return slices.DeleteFunc(ms, func(m ClaudeHookMatcher) bool { return m.Matcher == matcher })
+	}
+}
+
+// postTaskHookCommand returns the post-task command the install wrote, so a
+// fixture can put another Entire command where the intent hook was.
+func postTaskHookCommand(t *testing.T, tempDir string) string {
+	t.Helper()
+	settings := readClaudeSettings(t, tempDir)
+	for _, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == skillToolMatcher {
+			require.NotEmpty(t, m.Hooks)
+			return m.Hooks[0].Command
+		}
+	}
+	t.Fatal("install wrote no Skill hook")
+	return ""
+}
+
+// removePostToolUseMatcher drops every PostToolUse entry under matcher from
+// the repo's Claude Code settings.
+func removePostToolUseMatcher(t *testing.T, tempDir, matcher string) {
+	t.Helper()
+	editPostToolUse(t, tempDir, dropMatcher(matcher))
+}
+
+// editPostToolUse rewrites the PostToolUse entries in the repo's Claude Code
+// settings with edit, keeping every other key as it was, and fails if edit
+// changed nothing.
+func editPostToolUse(t *testing.T, tempDir string, edit func([]ClaudeHookMatcher) []ClaudeHookMatcher) {
+	t.Helper()
+	editPostToolUseAt(t, filepath.Join(tempDir, ".claude", ClaudeSettingsFileName), edit)
+}
+
+// editPostToolUseAt is editPostToolUse for the settings file at settingsPath.
+func editPostToolUseAt(t *testing.T, settingsPath string, edit func([]ClaudeHookMatcher) []ClaudeHookMatcher) {
+	t.Helper()
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	var settings, hooks map[string]json.RawMessage
+	var postToolUse []ClaudeHookMatcher
+	require.NoError(t, json.Unmarshal(data, &settings))
+	require.NoError(t, json.Unmarshal(settings["hooks"], &hooks))
+	require.NoError(t, json.Unmarshal(hooks["PostToolUse"], &postToolUse))
+	before := string(hooks["PostToolUse"])
+	hooks["PostToolUse"], err = json.Marshal(edit(postToolUse))
+	require.NoError(t, err)
+	require.NotEqual(t, before, string(hooks["PostToolUse"]), "fixture edit should have changed PostToolUse")
+	settings["hooks"], err = json.Marshal(hooks)
+	require.NoError(t, err)
+	data, err = json.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+}
+
+func TestParseHookEvent_SessionIntent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		input      string
+		wantIntent string
+	}{
+		{
+			name:       "standalone echo",
+			input:      `{"session_id":"s1","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"echo \"Entire-Session-Intent: ship the intent sender\""}}`,
+			wantIntent: "ship the intent sender",
+		},
+		{
+			name:  "subagent echo is ignored",
+			input: `{"session_id":"s1","agent_id":"a1","agent_type":"Explore","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: not mine\""}}`,
+		},
+		{
+			name:  "chained echo publishes nothing",
+			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: x\"; ls"}}`,
+		},
+		{
+			name:  "expansion publishes nothing",
+			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: $HOME\""}}`,
+		},
+		{
+			name:  "echo without the marker",
+			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hello"}}`,
+		},
+		{
+			name:  "marker in another tool",
+			input: `{"session_id":"s1","tool_name":"Write","tool_input":{"command":"echo \"Entire-Session-Intent: x\""}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent, strings.NewReader(tt.input))
+			require.NoError(t, err)
+			if tt.wantIntent == "" {
+				require.Nil(t, event)
+				return
+			}
+			require.NotNil(t, event)
+			require.Equal(t, agentpkg.ToolUse, event.Type)
+			require.Equal(t, "s1", event.SessionID)
+			require.Equal(t, tt.wantIntent, event.SessionIntent)
+		})
+	}
+}
+
+// The hook is registered as a subcommand.
+func TestHookNames_IncludesSessionIntent(t *testing.T) {
+	t.Parallel()
+	require.Contains(t, (&ClaudeCodeAgent{}).HookNames(), HookNameSessionIntent)
+}

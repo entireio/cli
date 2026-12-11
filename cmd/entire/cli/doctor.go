@@ -70,8 +70,9 @@ Checks performed:
      CLI writes (e.g. an older release wrote Claude Code tool matchers that
      no longer fire, a committed Pi/OpenCode extension has gone stale, or a
      Windows hook was written before hooks resolved programs from PATH only).
-     Fix by running 'entire agent add <agent>' (add --force if that does
-     not fix it).
+     When hooks this CLI needs are missing, doctor offers to add them
+     (--force adds them without asking). Otherwise fix by running
+     'entire agent add <agent>' (add --force if that does not fix it).
 
   6. Retired Gemini CLI hooks: remove Entire hook entries left in
      .gemini/settings.json. Gemini CLI support was removed; the entries now do
@@ -173,10 +174,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	}
 
 	// Check 2: Disconnected metadata branches
-	metadataErr := checkDisconnectedMetadata(cmd, force)
-	if metadataErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("metadata check failed: %w", metadataErr), "Error: metadata check failed: %v\n", metadataErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, force))
 
 	fmt.Fprintln(cmd.OutOrStdout())
 
@@ -189,9 +187,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The git hook surface. Checked before the agent hook checks because it is
 	// the more fundamental one: if git hooks are broken, commits are not captured
 	// at all and agent-config drift is noise by comparison.
-	if hooksErr := checkGitHooks(cmd, force); hooksErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("git hook check failed: %w", hooksErr), "Error: git hook check failed: %v\n", hooksErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "git hook check", checkGitHooks(cmd, force))
 
 	// Before checkLogSink, because a symlinked .entire/logs is one of the reasons
 	// that check fires and this one names the cause.
@@ -206,6 +202,9 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// Agent-specific: Codex hook trust state.
 	checkCodexHookTrust(cmd)
 
+	// Global enable: every agent's user-level hooks.
+	checkUserLevelHooks(cmd)
+
 	// Agent-specific: Antigravity title-tee (token-usage surface).
 	checkAntigravityTitleTee(cmd)
 
@@ -219,12 +218,14 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// `entire agent add` for something doctor just fixed.
 	checkHookTimeouts(cmd)
 
-	// Agent-specific: Claude Code hook config drift.
-	checkHookDrift(cmd)
-
 	// Retired permission rule that makes ordinary commands need approval.
 	// Fixes rather than only reporting: what it removes is a rule Entire wrote.
+	// Runs before the drift check, whose hook install also drops the rule and
+	// would otherwise remove it without saying so.
 	checkRetiredDenyRule(cmd)
+
+	// Agent-specific: Claude Code hook config drift.
+	finalErr = reportCheckError(cmd, finalErr, "agent hook check", checkHookDrift(cmd, force))
 
 	// Hooks left by removed Gemini CLI support. Fixes rather than only
 	// reporting, for the same reason: every entry it removes is Entire's own.
@@ -243,9 +244,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	printCheckpointDestinationNote(ctx, cmd.OutOrStdout(), "Checkpoint destination: REVIEW")
 
 	// Shadow branches older versions left behind: storage only, never read.
-	if legacyErr := checkLegacyShadowBranches(cmd, force); legacyErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("legacy shadow branch check failed: %w", legacyErr), "Error: legacy shadow branch check failed: %v\n", legacyErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "legacy shadow branch check", checkLegacyShadowBranches(cmd, force))
 
 	// Ahead of stuck sessions: a session refused on one of these can show as
 	// stuck below, and this names the cause and the fix.
@@ -627,6 +626,15 @@ func reconcileMetadataFromFreshRepo(cmd *cobra.Command, primary, remoteRefName p
 	return nil
 }
 
+// reportCheckError prints a failed check's error and returns it as doctor's
+// error, so the other checks still run; a check that passed leaves prev.
+func reportCheckError(cmd *cobra.Command, prev error, check string, err error) error {
+	if err == nil {
+		return prev
+	}
+	return printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("%s failed: %w", check, err), "Error: %s failed: %v\n", check, err)
+}
+
 // confirmDoctorFix prompts to apply a doctor fix. Declining (which prints
 // "-> Skipped"), aborting (Ctrl+C), context cancellation, and a
 // non-interactive environment all return false with no error. Callers that
@@ -664,6 +672,10 @@ func confirmDoctorFix(ctx context.Context, w io.Writer, title string) (bool, err
 	return confirmed, nil
 }
 
+// leftoverGitHooksHint explains Entire's git hooks in a repository that is
+// not set up, typically installed by global enable that is now off.
+const leftoverGitHooksHint = "Entire's git hooks are still installed here (left by global enable or an earlier setup); they do nothing. Remove them with `entire disable --uninstall`."
+
 // checkGitHooks reports whether Entire's git hooks are installed and current,
 // and offers to reinstall them when they are not.
 //
@@ -688,6 +700,13 @@ func checkGitHooks(cmd *cobra.Command, force bool) error {
 
 	switch strategy.CheckGitHookState(ctx) {
 	case strategy.GitHooksCurrent:
+		if !settings.IsSetUpAny(ctx) {
+			// Left by global enable, now off: status says "not set up", so
+			// "OK" would read as Entire running here.
+			fmt.Fprintln(w, "Git hooks: INSTALLED, but Entire is not set up here")
+			fmt.Fprintln(w, "  "+leftoverGitHooksHint)
+			return nil
+		}
 		fmt.Fprintln(w, "✓ Git hooks: OK")
 		return nil
 
@@ -704,6 +723,12 @@ func checkGitHooks(cmd *cobra.Command, force bool) error {
 		// disable` still wants working hooks, because the hooks themselves are
 		// what no-op while disabled.
 		if !settings.IsSetUpAny(ctx) {
+			return nil
+		}
+		if !settings.IsSetUp(ctx) && !settings.IsSetUpLocal(ctx) {
+			// Set up only through the user settings file (global enable or
+			// a repos entry): the first agent turn here installs them.
+			fmt.Fprintln(w, "Git hooks: not installed yet; they install on the first agent session in this repository")
 			return nil
 		}
 		fmt.Fprintln(w, "Git hooks: NOT INSTALLED")
@@ -1399,14 +1424,17 @@ func checkLogSink(cmd *cobra.Command) {
 // checkHookDrift warns when an installed agent's Entire hook config is out of
 // date — an older release wrote Claude Code tool matchers that no longer fire,
 // or a repo committed a Pi/OpenCode extension that the template has since moved
-// past. Read-only; the fix is `entire agent add <agent>`, which installs
-// without --force so the timeouts and fields the user set on Entire's hooks
-// survive. A bare `entire enable` would not do: on a repo that is already
-// enabled it returns without reinstalling agent hooks. Stays silent for agents
-// that aren't installed here or don't implement a drift check.
-func checkHookDrift(cmd *cobra.Command) {
+// past. The fix is `entire agent add <agent>`, which installs without --force
+// so the timeouts and fields the user set on Entire's hooks survive. A bare
+// `entire enable` would not do: on a repo that is already enabled it returns
+// without reinstalling agent hooks. Read-only except when required hooks are
+// missing: then it makes that install itself, with --force or a yes (see
+// offerMissingHooks). Stays silent for agents that aren't installed here or
+// don't implement a drift check.
+func checkHookDrift(cmd *cobra.Command, force bool) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
+	var errs []error
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
 		ag, err := agent.Get(name)
 		if err != nil {
@@ -1426,6 +1454,12 @@ func checkHookDrift(cmd *cobra.Command) {
 		case agent.HooksCurrent:
 			fmt.Fprintf(w, "✓ %s hook config: OK\n", displayName)
 		case agent.HooksOutdated:
+			if reporter, ok := agent.AsRequiredHooksReporter(ag); ok && reporter.MissingRequiredHooks(ctx) {
+				if err := offerMissingHooks(ctx, w, ag, reporter, force); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			fmt.Fprintf(w, "%s hooks: OUT OF DATE\n", displayName)
 			fmt.Fprintln(w, "  The installed hook config no longer matches what this CLI writes, so")
 			fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
@@ -1441,6 +1475,49 @@ func checkHookDrift(cmd *cobra.Command) {
 			fmt.Fprintln(w, "  committed, that breaks it for teammates on the other OS.")
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// offerMissingHooks reports that ag's Entire hooks lack ones this CLI needs
+// and offers to add them, as `entire agent add` would. Only for missing hooks:
+// a config a teammate's newer CLI wrote has every hook this one needs, so the
+// install cannot rewrite a newer config back (see agent.RequiredHooksReporter).
+// Without --force and nobody to ask, it changes nothing and says how to be
+// asked, warning that --force applies every other doctor fix too: it can
+// discard stuck sessions, which nobody asked for by wanting hooks added.
+func offerMissingHooks(ctx context.Context, w io.Writer, ag agent.Agent, reporter agent.RequiredHooksReporter, force bool) error {
+	fmt.Fprintf(w, "%s hooks: MISSING HOOKS\n", ag.Type())
+	fmt.Fprintln(w, "  This repo's Entire hooks lack hooks this CLI needs, so some activity isn't recorded.")
+	if settings.IsSessionIntentEnabled(ctx) && reporter.MissingSessionIntentHook(ctx, false) {
+		fmt.Fprintln(w, "  Session intents aren't sent live until they are added.")
+	}
+	fmt.Fprintln(w, "  Fix: add the missing hooks. Your own hooks are kept.")
+	if !force {
+		if !interactive.CanPromptInteractively() {
+			fmt.Fprintln(w, "  Run `entire doctor` from a terminal to be asked first.")
+			fmt.Fprintln(w, "  `entire doctor --force` adds them too, but applies every other doctor fix without asking.")
+			return nil
+		}
+		proceed, err := confirmDoctorFix(ctx, w, fmt.Sprintf("Add the missing %s hooks?", ag.Type()))
+		if err != nil || !proceed {
+			return err
+		}
+		// The file may have changed while the question waited.
+		if !reporter.MissingRequiredHooks(ctx) {
+			fmt.Fprintln(w, "  Nothing added: the settings file changed while you were asked. Run `entire doctor` again.")
+			return nil
+		}
+	}
+	_, prunedStale, err := installAgentHooks(ctx, ag, false)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(w, "  ✓ Fixed: missing hooks added")
+	if prunedStale {
+		reportPrunedStaleHooks(w, ag)
+	}
+	fmt.Fprintln(w, "  The settings file changed. Commit or revert it as you prefer.")
+	return nil
 }
 
 // checkRetiredDenyRule finds and removes the retired metadata deny rule from

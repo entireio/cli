@@ -26,16 +26,16 @@ func newRepoDeleteCmd() *cobra.Command {
 	var opts repoDeleteOptions
 	cmd := &cobra.Command{
 		Use:   "delete <repo>",
-		Short: "Delete a repository by its /et/<project>/<repo> path",
-		Long: "Delete the repository named by its /et/<project>/<repo> path.\n\n" +
+		Short: "Delete a repository by its et/<project>/<repo> path",
+		Long: "Delete the repository named by its et/<project>/<repo> path.\n\n" +
 			"A repo with mirrors on other clusters (see `entire repo mirror add`) " +
 			"is refused until its mirrors are removed. Pass --cascade to delete the repo " +
 			"and every mirror in one command: the server removes the mirrors first, and " +
 			"the command waits until the repo is gone. --no-wait returns as soon as the " +
 			"server accepts the request.",
-		Example: "  entire repo delete /et/acme/web\n" +
-			"  entire repo delete /et/acme/web --cascade\n" +
-			"  entire repo delete /et/acme/web --cascade --no-wait",
+		Example: "  entire repo delete et/acme/web\n" +
+			"  entire repo delete et/acme/web --cascade\n" +
+			"  entire repo delete et/acme/web --cascade --no-wait",
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			if opts.noWait && !opts.cascade {

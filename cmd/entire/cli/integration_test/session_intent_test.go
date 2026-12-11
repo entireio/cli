@@ -1,0 +1,1461 @@
+//go:build integration
+
+package integration
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/session"
+	transcriptlib "github.com/entireio/cli/transcript"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	sessionIntentPostPrefix = "/api/v0/repos/placement-primary/session-intents/"
+	sessionIntentListPath   = "/api/v0/repos/placement-primary/session-intents"
+)
+
+// sessionIntentServer is a fake core and its one cell, shaped like entire-api's
+// session intent routes: POST sets, with a strict body; GET lists in pages.
+type sessionIntentServer struct {
+	*httptest.Server
+
+	mu         sync.Mutex
+	posts      []recordedIntentPost
+	postStatus int
+	listCode   int
+	rows       []map[string]any
+	pageSize   int
+	// pages, when set, are served as is: page i+1 is at cursor "i". A cursor
+	// in rejectCursors gets a 400 invalid cursor that many times.
+	pages         [][]map[string]any
+	rejectCursors map[string]int
+	listCursors   []string
+	onboarded     bool
+	// accepted maps each Idempotency-Key a write succeeded under to its body.
+	accepted map[string]string
+	// onPost, when set, runs while a POST is being handled, before it is
+	// answered: what a hook does while a send is in flight.
+	onPost func()
+}
+
+type recordedIntentPost struct {
+	Path string
+	Key  string
+	Body map[string]any
+}
+
+// sessionIntentBodyFields are the only fields entire-api accepts on a set.
+var sessionIntentBodyFields = map[string]bool{"intent": true, "intent_at": true, "branch": true, "ended_at": true}
+
+func newSessionIntentServer(t *testing.T) *sessionIntentServer {
+	t.Helper()
+	s := &sessionIntentServer{postStatus: http.StatusOK, listCode: http.StatusOK, onboarded: true, accepted: map[string]string{}}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		onboarded, postStatus, listCode, rows, pageSize, onPost := s.onboarded, s.postStatus, s.listCode, s.rows, s.pageSize, s.onPost
+		s.mu.Unlock()
+		if serveIntegrationCellCatalog(t, w, r, onboarded) {
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, sessionIntentPostPrefix):
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read POST body: %v", err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(data, &body); err != nil || body == nil {
+				t.Errorf("POST body is not a JSON object: %q", data)
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			key := r.Header.Get("Idempotency-Key")
+			if key == "" || len(key) > 255 {
+				t.Errorf("entire-api needs an Idempotency-Key of 1 to 255 characters, got %q", key)
+				http.Error(w, "missing idempotency key", http.StatusUnprocessableEntity)
+				return
+			}
+			if status := checkSessionIntentBody(body); status != 0 {
+				t.Errorf("entire-api would refuse this body (%d): %s", status, data)
+				http.Error(w, "invalid body", status)
+				return
+			}
+			canonical, err := json.Marshal(body)
+			if err != nil {
+				t.Errorf("marshal POST body: %v", err)
+			}
+			s.mu.Lock()
+			s.posts = append(s.posts, recordedIntentPost{Path: r.URL.Path, Key: key, Body: body})
+			prior, replay := s.accepted[key]
+			if !replay && postStatus >= 200 && postStatus < 300 {
+				s.accepted[key] = string(canonical)
+			}
+			s.mu.Unlock()
+			if onPost != nil {
+				onPost()
+			}
+			switch {
+			case replay && prior != string(canonical):
+				http.Error(w, `{"title":"idempotency key reused with a different body"}`, http.StatusConflict)
+				return
+			case replay:
+				w.Header().Set("Idempotency-Replayed", "true")
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(postStatus)
+			}
+			_, _ = w.Write([]byte("{}")) //nolint:errcheck // test server
+		case r.Method == http.MethodGet && r.URL.Path == sessionIntentListPath:
+			if listCode != http.StatusOK {
+				http.Error(w, `{"error":"not found"}`, listCode)
+				return
+			}
+			cursor := r.URL.Query().Get("cursor")
+			s.mu.Lock()
+			s.listCursors = append(s.listCursors, cursor)
+			pages, reject := s.pages, s.rejectCursors[cursor] > 0
+			if reject {
+				s.rejectCursors[cursor]--
+			}
+			s.mu.Unlock()
+			switch {
+			case reject:
+				http.Error(w, `{"title":"invalid cursor"}`, http.StatusBadRequest)
+			case pages != nil:
+				writeTrailResumeIntegrationJSON(t, w, sessionIntentFixedPage(t, pages, cursor))
+			default:
+				writeTrailResumeIntegrationJSON(t, w, sessionIntentPage(t, rows, pageSize, cursor))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// checkSessionIntentBody returns the status entire-api answers a body it
+// refuses with, or 0.
+func checkSessionIntentBody(body map[string]any) int {
+	for k := range body {
+		if !sessionIntentBodyFields[k] {
+			return http.StatusUnprocessableEntity
+		}
+	}
+	intent, hasIntent := body["intent"].(string)
+	_, hasIntentAt := body["intent_at"]
+	_, hasBranch := body["branch"]
+	switch {
+	case hasIntent && (!hasIntentAt || intent == "" || len([]rune(intent)) > 200):
+		return http.StatusUnprocessableEntity
+	case hasBranch && !hasIntent:
+		return http.StatusUnprocessableEntity
+	}
+	return 0
+}
+
+func sessionIntentPage(t *testing.T, rows []map[string]any, pageSize int, cursor string) map[string]any {
+	t.Helper()
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	if pageSize <= 0 {
+		return map[string]any{"session_intents": rows}
+	}
+	start := 0
+	if cursor != "" {
+		var err error
+		start, err = strconv.Atoi(cursor)
+		require.NoError(t, err, "cursor %q", cursor)
+	}
+	end := min(start+pageSize, len(rows))
+	page := map[string]any{"session_intents": rows[start:end]}
+	if end < len(rows) {
+		page["next_cursor"] = strconv.Itoa(end)
+	}
+	return page
+}
+
+func sessionIntentFixedPage(t *testing.T, pages [][]map[string]any, cursor string) map[string]any {
+	t.Helper()
+	i := 0
+	if cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		require.NoError(t, err, "cursor %q", cursor)
+		i = n + 1
+	}
+	require.Less(t, i, len(pages), "no page at cursor %q", cursor)
+	page := map[string]any{"session_intents": pages[i]}
+	if i+1 < len(pages) {
+		page["next_cursor"] = strconv.Itoa(i)
+	}
+	return page
+}
+
+func (s *sessionIntentServer) listCursorsSeen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.listCursors...)
+}
+
+func (s *sessionIntentServer) recordedPosts() []recordedIntentPost {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]recordedIntentPost(nil), s.posts...)
+}
+
+func (s *sessionIntentServer) set(fn func(*sessionIntentServer)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(s)
+}
+
+// newSessionIntentEnv is a repo on a feature branch with origin
+// entireio/cli, logged in to a fake core, with session intent on (the
+// default). Every API URL, including ENTIRE_API_BASE_URL, names the fake
+// server, so a sender the hooks start detached reaches nothing else: it is
+// refused there before any request, because it runs without
+// --insecure-http-auth.
+func newSessionIntentEnv(t *testing.T) (*TestEnv, *sessionIntentServer) {
+	t.Helper()
+	return newSessionIntentEnvWithOrigin(t, "https://github.com/entireio/cli.git")
+}
+
+// newSessionIntentEnvWithOrigin is newSessionIntentEnv with another origin,
+// or none when originURL is empty.
+func newSessionIntentEnvWithOrigin(t *testing.T, originURL string) (*TestEnv, *sessionIntentServer) {
+	t.Helper()
+	env := NewFeatureBranchEnv(t)
+	if originURL != "" {
+		addTrailResumeIntegrationOrigin(t, env, originURL)
+	}
+	server := newSessionIntentServer(t)
+	configureTrailResumeIntegrationAuth(t, env, server.URL)
+	return env, server
+}
+
+func intentEchoCommand(intent string) string {
+	return `echo "Entire-Session-Intent: ` + intent + `"`
+}
+
+func claudeSessionIntentInput(sessionID, command string) []byte {
+	data, err := json.Marshal(map[string]any{
+		"session_id": sessionID, "tool_name": "Bash", "tool_use_id": "toolu_1",
+		"tool_input": map[string]any{"command": command},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func runClaudeSessionIntentHook(t *testing.T, env *TestEnv, sessionID, command string) {
+	t.Helper()
+	out := env.newHookRunner().runAgentHookWithOutput(agentClaudeCode, "session-intent", claudeSessionIntentInput(sessionID, command))
+	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
+}
+
+func sessionIntentState(t *testing.T, env *TestEnv, sessionID string) *session.IntentState {
+	t.Helper()
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	return state.SessionIntent
+}
+
+func startClaudeSession(t *testing.T, env *TestEnv) string {
+	t.Helper()
+	sess := env.NewSession()
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
+	return sess.ID
+}
+
+// The hook records the redacted intent in session state, never the secret,
+// and an echo of the same intent changes nothing.
+func TestSessionIntent_ClaudeEchoRecordsRedactedIntent(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+
+	const token = "ghp_1234567890abcdefghijklmnopqrstuvwxABCD"
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("rotate the deploy key "+token))
+
+	si := sessionIntentState(t, env, sessionID)
+	require.NotNil(t, si, "the hook recorded no intent")
+	require.NotContains(t, si.Text, token)
+	require.Contains(t, si.Text, "rotate the deploy key")
+	require.False(t, si.SetAt.IsZero())
+	raw, err := os.ReadFile(filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), token, "the secret must not reach session state")
+
+	firstSetAt := si.SetAt
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("rotate the deploy key "+token))
+	require.Equal(t, firstSetAt, sessionIntentState(t, env, sessionID).SetAt, "the same intent again must change nothing")
+
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("rotate the deploy key and the CI secret"))
+	require.Equal(t, "rotate the deploy key and the CI secret", sessionIntentState(t, env, sessionID).Text)
+}
+
+// The privacy filter shells out and can take seconds, and Codex waits for its
+// tool hook, so the hook redacts with the in-process rules only and the
+// detached sender applies the privacy filter's spans before sending. The stub
+// is slower than the sender's network deadline, which must not cover it.
+func TestSessionIntent_PrivacyFilterRunsInSenderNotHook(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	marker := filepath.Join(t.TempDir(), "opf-ran")
+	// "Alice" is characters 10 to 15 of the intent below; no regex rule
+	// catches it, so only the filter's span can redact it.
+	stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\nsleep 16\n" +
+		`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+	sessionID := startClaudeSession(t, env)
+
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+	require.NoFileExists(t, marker, "the hook must not run the privacy filter")
+	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).Text)
+
+	runSender(t, env, sessionID)
+	require.FileExists(t, marker, "the sender must run the privacy filter")
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	sent := bodyString(t, posts[0].Body, "intent")
+	require.NotContains(t, sent, "Alice", "the filter's span must be redacted from what is sent")
+	require.Contains(t, sent, "pair with")
+	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).SentText)
+}
+
+// When the privacy filter fails, the sender posts nothing and keeps the
+// intent pending, rather than sending text only the regex rules redacted.
+func TestSessionIntent_PrivacyFilterFailureHoldsIntent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	opf := filepath.Join(env.RepoDir, ".entire", "opf")
+	require.NoError(t, os.WriteFile(opf, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+
+	out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.Error(t, err, "a failed privacy filter must fail the send, output: %s", out)
+	require.Empty(t, server.recordedPosts(), "nothing may be sent without the privacy filter")
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "pair with Alice on the deploy key", si.Text)
+	require.True(t, si.Pending(), "the intent must stay pending for the next sender")
+
+	stub := "#!/bin/sh\ncat >/dev/null\n" +
+		`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
+	require.NoError(t, os.WriteFile(opf, []byte(stub), 0o755))
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	require.NotContains(t, bodyString(t, posts[0].Body, "intent"), "Alice")
+}
+
+// Nothing is recorded when the setting is off, in a review session, for a
+// subagent's echo, for a chained echo, or when redaction cannot be set up.
+func TestSessionIntent_HookRecordsNothing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("setting off", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		env.PatchSettings(map[string]any{"disable_session_intent": true})
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+
+	t.Run("review session", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		state, err := env.GetSessionState(sessionID)
+		require.NoError(t, err)
+		state.Kind = session.KindAgentReview
+		require.NoError(t, env.WriteSessionState(sessionID, state))
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+
+	t.Run("subagent echo", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		input, err := json.Marshal(map[string]any{
+			"session_id": sessionID, "agent_id": "a1", "agent_type": "Explore", "tool_name": "Bash",
+			"tool_input": map[string]any{"command": intentEchoCommand("not mine")},
+		})
+		require.NoError(t, err)
+		out := env.newHookRunner().runAgentHookWithOutput(agentClaudeCode, "session-intent", input)
+		require.NoError(t, out.Err)
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+
+	t.Run("chained echo", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it")+" && git status")
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+
+	t.Run("redaction cannot be set up", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		env.PatchSettings(map[string]any{
+			"redaction": map[string]any{
+				"betterleaks": map[string]any{"enabled": false},
+				"goredact":    map[string]any{"enabled": false},
+			},
+		})
+		// The hook may refuse outright on these settings; either way nothing
+		// is recorded.
+		_ = env.newHookRunner().runAgentHookWithOutput(agentClaudeCode, "session-intent", claudeSessionIntentInput(sessionID, intentEchoCommand("ship it")))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+}
+
+// Codex, OpenCode and Pi reach the same recording through their own hooks.
+func TestSessionIntent_OtherAgentsRecordIntent(t *testing.T) {
+	t.Parallel()
+
+	writeAgentState := func(t *testing.T, env *TestEnv, sessionID, agentType string) {
+		t.Helper()
+		statePath := filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o755))
+		data, err := json.Marshal(map[string]any{
+			"session_id": sessionID, "agent_type": agentType, "base_commit": env.GetHeadHash(),
+			"started_at": time.Now().Format(time.RFC3339Nano), "branch": "feature",
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(statePath, data, 0o600))
+	}
+
+	cases := []struct {
+		agentName, agentType, hook, sessionID string
+		payload                               func(sessionID string) map[string]any
+	}{
+		{"codex", "Codex", "post-tool-use", "codex-session-1", func(id string) map[string]any {
+			return map[string]any{"session_id": id, "turn_id": "t", "cwd": "", "tool_name": "Bash", "tool_use_id": "c1",
+				"tool_input": map[string]any{"command": intentEchoCommand("ship it")}, "tool_response": ""}
+		}},
+		{"opencode", "OpenCode", "session-intent", "ses_opencode1", func(id string) map[string]any {
+			return map[string]any{"session_id": id, "command": intentEchoCommand("ship it")}
+		}},
+		{"pi", "Pi", "session_intent", "pi-session-1", func(id string) map[string]any {
+			return map[string]any{"type": "session_intent", "session_id": id, "command": intentEchoCommand("ship it")}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.agentName, func(t *testing.T) {
+			t.Parallel()
+			env, _ := newSessionIntentEnv(t)
+			writeAgentState(t, env, tc.sessionID, tc.agentType)
+			input, err := json.Marshal(tc.payload(tc.sessionID))
+			require.NoError(t, err)
+			out := env.newHookRunner().runAgentHookWithOutput(tc.agentName, tc.hook, input)
+			require.NoError(t, out.Err, "stderr: %s", out.Stderr)
+			si := sessionIntentState(t, env, tc.sessionID)
+			require.NotNil(t, si)
+			require.Equal(t, "ship it", si.Text)
+		})
+	}
+}
+
+func runSender(t *testing.T, env *TestEnv, sessionID string) {
+	t.Helper()
+	out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.NoError(t, err, "output: %s", out)
+}
+
+// The sender POSTs the intent to the repo's cell under the agent's registry
+// name and the agent's own session ID, then records it as sent; with nothing
+// due it sends nothing.
+func TestSessionIntent_SenderSendsIntent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship the intent sender"))
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	require.Equal(t, sessionIntentPostPrefix+"claude-code/"+sessionID, posts[0].Path)
+	require.Equal(t, "ship the intent sender", posts[0].Body["intent"])
+	require.Equal(t, "feature/test-branch", posts[0].Body["branch"])
+	require.NotContains(t, posts[0].Body, "ended_at")
+	require.NotEmpty(t, posts[0].Key)
+	rawIntentAt, ok := posts[0].Body["intent_at"].(string)
+	require.True(t, ok, "intent_at is a string")
+	intentAt, err := time.Parse(time.RFC3339Nano, rawIntentAt)
+	require.NoError(t, err)
+
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, si.Text, si.SentText)
+	require.True(t, si.SetAt.Equal(intentAt), "intent_at is when the intent was set")
+	require.NotNil(t, si.SeenAt)
+
+	runSender(t, env, sessionID)
+	require.Len(t, server.recordedPosts(), 1, "nothing was due, so nothing is sent")
+}
+
+// A failed send leaves the intent pending, and the turn end starts a sender
+// for it; once sent, a turn end starts none.
+func TestSessionIntent_TurnEndResendsFailedIntent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sess := env.NewSession()
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
+	runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it"))
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusInternalServerError })
+	_, err := env.RunCLIWithError("__send_session_intent", sess.ID, "--insecure-http-auth")
+	require.Error(t, err, "a failed send exits non-zero")
+	si := sessionIntentState(t, env, sess.ID)
+	require.Empty(t, si.SentText, "a failed send is not recorded as sent")
+
+	ageSpawn(t, env, sess.ID)
+	sess.CreateTranscript("make the button red", nil)
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	require.True(t, spawnedRecently(t, env, sess.ID), "the turn end must start a sender for the failed intent")
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+	runSender(t, env, sess.ID)
+	require.Equal(t, "ship it", sessionIntentState(t, env, sess.ID).SentText)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, posts[0].Body, posts[1].Body, "a retry resends the same body")
+	require.Equal(t, posts[0].Key, posts[1].Key, "a retry resends the same Idempotency-Key")
+
+	runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it and the docs"))
+	runSender(t, env, sess.ID)
+	posts = server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.NotEqual(t, posts[1].Key, posts[2].Key, "a new write gets a new Idempotency-Key")
+
+	ageSpawn(t, env, sess.ID)
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "and the link"))
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	require.False(t, spawnedRecently(t, env, sess.ID), "nothing is due, so no sender starts")
+}
+
+// "Still here" goes out once the last successful send is over 15 minutes old.
+func TestSessionIntent_TurnStartSendsStillHere(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	old := time.Now().Add(-20 * time.Minute)
+	state.SessionIntent.SeenAt = &old
+	state.SessionIntent.SpawnedAt = &old
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "next"))
+	require.True(t, spawnedRecently(t, env, sessionID), "a stale session must send still-here")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Empty(t, posts[1].Body, "still-here is an empty body")
+	require.NotEqual(t, posts[0].Key, posts[1].Key, "each still-here is a new write")
+}
+
+// Session end marks a sent intent ended, and the sender reports it once. A
+// session that never sent an intent sends nothing.
+func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endedAt := sessionIntentState(t, env, sessionID).EndedAt
+	require.NotNil(t, endedAt)
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "ended sends ended_at alone")
+	sentEnd, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "ended_at"))
+	require.NoError(t, err)
+	require.True(t, endedAt.Equal(sentEnd))
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+
+	runSender(t, env, sessionID)
+	require.Len(t, server.recordedPosts(), 2, "ended is reported once")
+}
+
+// A session can end while its first send is still in flight, or after it
+// failed. The end is kept either way: the next send carries the intent and
+// the end together, so the row the server may hold does not stay listed.
+func TestSessionIntent_SessionEndBeforeFirstSendIsKept(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endedAt := sessionIntentState(t, env, sessionID).EndedAt
+	require.NotNil(t, endedAt, "the end of a session whose intent is not sent yet must be kept")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1)
+	require.Equal(t, []string{"branch", "ended_at", "intent", "intent_at"}, bodyKeys(posts[0].Body))
+	si := sessionIntentState(t, env, sessionID)
+	require.True(t, si.EndedSent)
+	require.Equal(t, "ship it", si.SentText)
+}
+
+func optOutOfSessionIntent(t *testing.T, env *TestEnv) {
+	t.Helper()
+	out, err := env.RunCLIWithError("configure", "--local", "--session-intent=false")
+	require.NoError(t, err, "output: %s", out)
+}
+
+// Opting out leaves an intent already sent listed, but a session that then
+// ends still reports the end, so the list does not keep showing it for a day.
+// Nothing else goes out once opted out: no new intent, no "still here", and
+// no end for an intent entire-api never had.
+func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sent intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		optOutOfSessionIntent(t, env)
+		ageSpawn(t, env, sessionID)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		endedAt := sessionIntentState(t, env, sessionID).EndedAt
+		require.NotNil(t, endedAt, "the end of a session whose intent was sent must be kept")
+		require.True(t, spawnedRecently(t, env, sessionID), "session end must start a sender for the end")
+
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out")
+		sentEnd, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "ended_at"))
+		require.NoError(t, err)
+		require.True(t, endedAt.Equal(sentEnd))
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	t.Run("newer intent pending", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it and the docs"))
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "the newer intent is not sent after opting out")
+		require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
+	})
+
+	// The person opts out and the session ends while the first send is in
+	// flight. entire-api accepts it, so its end must still go out.
+	t.Run("send in flight", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		var optOutOut string
+		var optOutErr, endErr error
+		server.set(func(s *sessionIntentServer) {
+			s.onPost = func() {
+				server.set(func(s *sessionIntentServer) { s.onPost = nil })
+				optOutOut, optOutErr = env.RunCLIWithError("configure", "--local", "--session-intent=false")
+				endErr = env.SimulateSessionEnd(sessionID)
+			}
+		})
+		runSender(t, env, sessionID)
+		require.NoError(t, optOutErr, "output: %s", optOutOut)
+		require.NoError(t, endErr)
+		si := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "ship it", si.SentText)
+		require.NotNil(t, si.EndedAt, "an end during the send must be kept")
+
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body))
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	// The first send may have landed even though no answer came back, so its
+	// end still goes out.
+	t.Run("send unanswered", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err)
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		require.NotNil(t, sessionIntentState(t, env, sessionID).EndedAt)
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out, never the intent")
+	})
+
+	// A failed end send must not erase that entire-api may hold the intent:
+	// another sender already queued still sends the end.
+	t.Run("end send fails", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err)
+		optOutOfSessionIntent(t, env)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		_, err = env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err, "the end send fails too")
+
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 3, "the next sender retries the end")
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[2].Body))
+		require.Equal(t, posts[1].Key, posts[2].Key, "the retry resends the end under its key")
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	t.Run("intent never sent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		require.Nil(t, sessionIntentState(t, env, sessionID).EndedAt, "no end for an intent entire-api never had")
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts())
+	})
+
+	t.Run("no still here", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		optOutOfSessionIntent(t, env)
+
+		state, err := env.GetSessionState(sessionID)
+		require.NoError(t, err)
+		old := time.Now().Add(-20 * time.Minute)
+		state.SessionIntent.SeenAt = &old
+		state.SessionIntent.SpawnedAt = &old
+		require.NoError(t, env.WriteSessionState(sessionID, state))
+
+		require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "next"))
+		require.False(t, spawnedRecently(t, env, sessionID), "an opted-out session says no still here")
+		runSender(t, env, sessionID)
+		require.Len(t, server.recordedPosts(), 1)
+	})
+}
+
+// Claude's intent hook runs asynchronously, so an echo can land after the
+// session ended. It must not undo the end or revive the session; only a new
+// turn resumes it.
+func TestSessionIntent_EchoAfterSessionEndIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ended with an intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+		runSender(t, env, sessionID)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		runSender(t, env, sessionID)
+		before := sessionIntentState(t, env, sessionID)
+		require.True(t, before.EndedSent)
+
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+		after := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "ship A", after.Text)
+		require.NotNil(t, after.EndedAt, "a late echo must not erase the end")
+		require.True(t, before.EndedAt.Equal(*after.EndedAt))
+		require.True(t, after.EndedSent)
+
+		runSender(t, env, sessionID)
+		require.Len(t, server.recordedPosts(), 2, "nothing is sent for a late echo")
+	})
+
+	t.Run("ended without an intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts())
+	})
+}
+
+// The agent goes back to an earlier intent while the send of a newer one is in
+// flight. The server ends up holding the newer one, so the earlier one must
+// still be pending and sent next.
+func TestSessionIntent_IntentRestatedDuringSendIsResent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+
+	var once sync.Once
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			once.Do(func() {
+				state, err := env.GetSessionState(sessionID)
+				if err != nil || state == nil || state.SessionIntent == nil {
+					t.Errorf("read session state mid-send: %v", err)
+					return
+				}
+				state.SessionIntent.Text = "ship A"
+				state.SessionIntent.SetAt = time.Now()
+				if err := env.WriteSessionState(sessionID, state); err != nil {
+					t.Errorf("write session state mid-send: %v", err)
+				}
+			})
+		}
+	})
+	runSender(t, env, sessionID)
+	require.Equal(t, "ship B", bodyString(t, server.recordedPosts()[1].Body, "intent"))
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "ship B", si.SentText, "the server holds B")
+	require.True(t, si.Pending(), "A was restated after B, so it is pending")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, "ship A", bodyString(t, posts[2].Body, "intent"))
+}
+
+// A repo Entire does not know backs off instead of starting a sender every
+// turn.
+func TestSessionIntent_NotOnboardedBacksOff(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	server.set(func(s *sessionIntentServer) { s.onboarded = false })
+	sess := env.NewSession()
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
+	runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it"))
+
+	runSender(t, env, sess.ID)
+	require.Empty(t, server.recordedPosts())
+	si := sessionIntentState(t, env, sess.ID)
+	require.NotNil(t, si.BlockedUntil)
+	require.True(t, si.BlockedUntil.After(time.Now()))
+
+	ageSpawn(t, env, sess.ID)
+	sess.CreateTranscript("make the button red", nil)
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	require.False(t, spawnedRecently(t, env, sess.ID), "a blocked session starts no sender")
+}
+
+// An origin Entire can never host backs off like a repo Entire does not know,
+// instead of failing and starting a sender every turn.
+func TestSessionIntent_OriginNotOnEntireBacksOff(t *testing.T) {
+	t.Parallel()
+	for name, originURL := range map[string]string{
+		"gitlab origin": "https://gitlab.com/acme/app.git",
+		"no origin":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, server := newSessionIntentEnvWithOrigin(t, originURL)
+			sess := env.NewSession()
+			require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
+			runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it"))
+
+			runSender(t, env, sess.ID)
+			require.Empty(t, server.recordedPosts())
+			si := sessionIntentState(t, env, sess.ID)
+			require.NotNil(t, si.BlockedUntil, "the sender backs off")
+			require.True(t, si.BlockedUntil.After(time.Now()))
+
+			ageSpawn(t, env, sess.ID)
+			sess.CreateTranscript("make the button red", nil)
+			require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+			require.False(t, spawnedRecently(t, env, sess.ID), "a blocked session starts no sender")
+		})
+	}
+}
+
+// A session resumed after it ended sends its intent again with a time after
+// the end: entire-api resumes a session only for an intent stated after it
+// ended.
+func TestSessionIntent_ResumedSessionSendsIntentAfterEnd(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	runSender(t, env, sessionID)
+	endedAt := *sessionIntentState(t, env, sessionID).EndedAt
+
+	ageSpawn(t, env, sessionID)
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "carry on"))
+	si := sessionIntentState(t, env, sessionID)
+	require.Nil(t, si.EndedAt, "a new turn resumes the session")
+	require.True(t, si.SetAt.After(endedAt), "the resumed intent is dated after the end")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, "ship it", posts[2].Body["intent"])
+	intentAt, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[2].Body, "intent_at"))
+	require.NoError(t, err)
+	require.True(t, intentAt.After(endedAt))
+
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship more"))
+	require.Equal(t, "ship more", sessionIntentState(t, env, sessionID).Text, "a resumed session records new intents")
+}
+
+// The session is resumed while the send that carries its intent and its end is
+// in flight. entire-api ends the session on that send, so the next send must
+// restate the intent dated after the end, or the session stays ended there.
+func TestSessionIntent_ResumedDuringEndSendIsResent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endedAt := *sessionIntentState(t, env, sessionID).EndedAt
+
+	var once sync.Once
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			once.Do(func() {
+				if err := env.SimulateUserPromptSubmitWithPrompt(sessionID, "carry on"); err != nil {
+					t.Errorf("resume the session mid-send: %v", err)
+				}
+			})
+		}
+	})
+	runSender(t, env, sessionID)
+	require.Equal(t, []string{"branch", "ended_at", "intent", "intent_at"}, bodyKeys(server.recordedPosts()[0].Body))
+	si := sessionIntentState(t, env, sessionID)
+	require.Nil(t, si.EndedAt, "the turn start resumed the session")
+	require.True(t, si.Pending(), "the resumed intent is not on the server yet")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, "ship it", bodyString(t, posts[1].Body, "intent"))
+	require.NotContains(t, posts[1].Body, "ended_at")
+	intentAt, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "intent_at"))
+	require.NoError(t, err)
+	require.True(t, intentAt.After(endedAt), "entire-api resumes a session only for an intent dated after its end")
+}
+
+// A turn start right after a session end resumes the session and starts a
+// sender, even though the end started one moments before: that one may be
+// sending the end, and nothing else may come along to send the intent again.
+func TestSessionIntent_ResumeRightAfterEndStartsSender(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	endSpawn := sessionIntentState(t, env, sessionID).SpawnedAt
+	require.NotNil(t, endSpawn, "session end starts a sender")
+
+	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "carry on"))
+	si := sessionIntentState(t, env, sessionID)
+	require.Nil(t, si.EndedAt)
+	require.NotNil(t, si.SpawnedAt)
+	require.True(t, si.SpawnedAt.After(*endSpawn), "the resume starts its own sender")
+}
+
+// State written before Entire kept the accepted intent_at has only the sent
+// text. That intent is settled: an end goes out alone, without waiting on the
+// privacy filter the intent would need.
+func TestSessionIntent_EndAfterUpgradeIsSentAlone(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	state.SessionIntent.SentSetAt = nil
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+	opf := filepath.Join(env.RepoDir, ".entire", "opf")
+	require.NoError(t, os.WriteFile(opf, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body))
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+}
+
+// A body entire-api refuses (400, 413, 422) will be refused again, so the
+// sender settles it instead of resending it every turn. Any other failure
+// stays pending.
+func TestSessionIntent_RefusedSendIsNotRetried(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status  int
+		settled bool
+	}{
+		{http.StatusUnprocessableEntity, true},
+		{http.StatusBadRequest, true},
+		{http.StatusRequestEntityTooLarge, true},
+		{http.StatusConflict, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusServiceUnavailable, false},
+		// A proxy or a server without the route: not a refusal of this body.
+		{http.StatusMethodNotAllowed, false},
+		{http.StatusGone, false},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			t.Parallel()
+			env, server := newSessionIntentEnv(t)
+			sess := env.NewSession()
+			require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
+			runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("ship it"))
+
+			server.set(func(s *sessionIntentServer) { s.postStatus = tc.status })
+			_, err := env.RunCLIWithError("__send_session_intent", sess.ID, "--insecure-http-auth")
+			require.Error(t, err, "a failed send exits non-zero")
+			require.Equal(t, tc.settled, sessionIntentState(t, env, sess.ID).SentText == "ship it")
+
+			ageSpawn(t, env, sess.ID)
+			sess.CreateTranscript("make the button red", nil)
+			require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+			require.Equal(t, !tc.settled, spawnedRecently(t, env, sess.ID))
+		})
+	}
+}
+
+// A 409 is a write to the wrong cell or a key the server holds for another
+// body; either way the retry is a new write under a new key.
+func TestSessionIntent_ConflictRetriesUnderNewKey(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusConflict })
+	_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.Error(t, err, "a conflict exits non-zero")
+	require.Empty(t, sessionIntentState(t, env, sessionID).SentText, "a conflict stays pending")
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, posts[0].Body, posts[1].Body)
+	require.NotEqual(t, posts[0].Key, posts[1].Key, "a retry after a conflict uses a new key")
+	require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
+}
+
+// Two senders for one session take turns: a second one started while the
+// first one's POST is in flight waits for it, then reads the state the first
+// one recorded and sends what is still due. Without that, the second POST
+// could land first and the state would record the wrong intent as sent.
+func TestSessionIntent_SendersTakeTurns(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+
+	var mu sync.Mutex
+	inFlight, overlapped, calls := false, false, 0
+	held := make(chan struct{})
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			mu.Lock()
+			calls++
+			first := calls == 1
+			if inFlight {
+				overlapped = true
+			}
+			inFlight = true
+			mu.Unlock()
+			if first {
+				// The agent states C while B is in flight, and a second
+				// sender starts for it; B is held long enough for that
+				// sender to reach its POST if nothing stops it.
+				state, err := env.GetSessionState(sessionID)
+				if err != nil || state == nil || state.SessionIntent == nil {
+					t.Errorf("read session state mid-send: %v", err)
+				} else {
+					state.SessionIntent.Text = "ship C"
+					state.SessionIntent.SetAt = time.Now()
+					if err := env.WriteSessionState(sessionID, state); err != nil {
+						t.Errorf("write session state mid-send: %v", err)
+					}
+				}
+				close(held)
+				time.Sleep(3 * time.Second)
+			}
+			mu.Lock()
+			inFlight = false
+			mu.Unlock()
+		}
+	})
+
+	errs := make(chan error, 2)
+	send := func() {
+		out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, out)
+		}
+		errs <- err
+	}
+	go send()
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first sender never posted")
+	}
+	go send()
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs)
+
+	mu.Lock()
+	require.False(t, overlapped, "the second sender posted while the first one's POST was in flight")
+	mu.Unlock()
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, "ship B", bodyString(t, posts[1].Body, "intent"))
+	require.Equal(t, "ship C", bodyString(t, posts[2].Body, "intent"), "the last POST is the latest intent")
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "ship C", si.SentText)
+	require.False(t, si.Pending())
+}
+
+func bodyKeys(body map[string]any) []string {
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func bodyString(t *testing.T, body map[string]any, key string) string {
+	t.Helper()
+	v, ok := body[key].(string)
+	require.True(t, ok, "%s is a string in %v", key, body)
+	return v
+}
+
+func ageSpawn(t *testing.T, env *TestEnv, sessionID string) {
+	t.Helper()
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	old := time.Now().Add(-time.Hour)
+	state.SessionIntent.SpawnedAt = &old
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+}
+
+func spawnedRecently(t *testing.T, env *TestEnv, sessionID string) bool {
+	t.Helper()
+	si := sessionIntentState(t, env, sessionID)
+	return si != nil && si.SpawnedAt != nil && time.Since(*si.SpawnedAt) < time.Minute
+}
+
+// The list reads every page and names each session's owner like the web
+// console: the display name, then the Entire username or else the GitHub
+// login. It never shows a Google ID or an SSO email. Each row says when the
+// session was last heard from and when it stated its intent.
+func TestSessionIntents_List(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	now := time.Now().UTC()
+	server.set(func(s *sessionIntentServer) {
+		s.pageSize = 1
+		s.rows = []map[string]any{
+			{
+				"agent": "claude-code", "session_id": "6f1d0c2e-1111-2222-3333-444455556666",
+				"intent": "ship the intent sender", "intent_at": now.Add(-5 * time.Minute).Format(time.RFC3339),
+				"branch": "feat/intents", "last_seen_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
+				"owner": map[string]any{"kind": "account", "account_id": "acc_1", "username": "octodev", "display_name": "Octo Dev", "avatar_url": nil, "handles": []any{
+					map[string]any{"provider": "github", "handle": "octo-dev", "is_primary": true},
+				}},
+			},
+			{
+				"agent": "codex", "session_id": "a91b77f0-aaaa-bbbb-cccc-ddddeeeeffff",
+				"intent": "rotate the deploy key", "intent_at": now.Add(-3 * time.Hour).Format(time.RFC3339),
+				"last_seen_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+				"owner":        map[string]any{"kind": "account", "account_id": "acc_2", "avatar_url": nil, "handles": []any{map[string]any{"provider": "github", "handle": "samkeys", "is_primary": true}}},
+			},
+			{
+				"agent": "pi", "session_id": "c0ffee00-aaaa-bbbb-cccc-ddddeeeeffff",
+				"intent": "tidy the docs", "intent_at": now.Add(-time.Hour).Format(time.RFC3339),
+				"last_seen_at": now.Add(-time.Hour).Format(time.RFC3339),
+				"owner": map[string]any{"kind": "account", "account_id": "acc_3", "display_name": "Pat Lee", "avatar_url": nil, "handles": []any{
+					map[string]any{"provider": "google", "handle": "google-100482", "is_primary": false},
+					map[string]any{"provider": "workos", "handle": "pat@corp.example", "is_primary": true},
+				}},
+			},
+		}
+	})
+
+	text := env.RunCLI("session", "intents", "--insecure-http-auth")
+	for _, want := range []string{
+		"ship the intent sender\n  claude-code · 6f1d0c2e · feat/intents · Octo Dev (@octodev) · seen 2m ago · intent 5m ago\n",
+		"rotate the deploy key\n  codex · a91b77f0 · @samkeys · seen 10m ago · intent 3h ago\n",
+		"tidy the docs\n  pi · c0ffee00 · Pat Lee · seen 1h ago · intent 1h ago\n",
+	} {
+		require.Contains(t, text, want)
+	}
+	require.NotContains(t, text, "google-")
+	require.NotContains(t, text, "corp.example")
+
+	var parsed struct {
+		SessionIntents []map[string]any `json:"session_intents"`
+	}
+	jsonOut := env.RunCLI("session", "intents", "--json", "--insecure-http-auth")
+	require.NotContains(t, jsonOut, "corp.example", "--json leaves out the owner's handles")
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &parsed))
+	require.Len(t, parsed.SessionIntents, 3, "every page")
+	require.Equal(t, "ship the intent sender", parsed.SessionIntents[0]["intent"])
+	require.Equal(t, "6f1d0c2e-1111-2222-3333-444455556666", parsed.SessionIntents[0]["session_id"])
+	owner, ok := parsed.SessionIntents[0]["owner"].(map[string]any)
+	require.True(t, ok, "owner is an object")
+	require.Equal(t, "octodev", owner["username"])
+}
+
+// The text list leaves out the server's active/idle status, which --json
+// keeps. The list starts over once when a later page's cursor is refused (the caller's access changed, or the cursor predates the
+// server), and lists a session that moved between pages only once.
+func TestSessionIntents_ListStatusRestartAndRepeats(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	now := time.Now().UTC()
+	row := func(agent, id, intent, status string, age time.Duration) map[string]any {
+		r := map[string]any{
+			"agent": agent, "session_id": id, "intent": intent,
+			"intent_at": now.Add(-age).Format(time.RFC3339), "last_seen_at": now.Add(-age).Format(time.RFC3339),
+			"owner": map[string]any{"kind": "account", "account_id": "acc_" + id[:4], "username": "dev" + id[:4]},
+		}
+		if status != "" {
+			r["status"] = status
+		}
+		return r
+	}
+	active := row("claude-code", "1111aaaa-0000", "fix the login redirect", "active", 3*time.Minute)
+	idle := row("codex", "2222bbbb-0000", "rotate the deploy key", "idle", 3*time.Hour)
+	unlabelled := row("pi", "3333cccc-0000", "tidy the docs", "", time.Hour)
+	server.set(func(s *sessionIntentServer) {
+		// The idle session said "still here" between pages, so it is on both.
+		s.pages = [][]map[string]any{{active, idle}, {idle, unlabelled}}
+		s.rejectCursors = map[string]int{"0": 1}
+	})
+
+	text := env.RunCLI("session", "intents", "--insecure-http-auth")
+	require.Equal(t, []string{"", "0", "", "0"}, server.listCursorsSeen(), "one restart from page 1")
+	require.Equal(t, 1, strings.Count(text, "rotate the deploy key"), "a repeated session is listed once")
+	for _, want := range []string{"fix the login redirect", "tidy the docs"} {
+		require.Contains(t, text, want)
+	}
+	require.NotRegexp(t, `\b(active|idle)\b`, text, "seen says how recent a session is")
+
+	var parsed struct {
+		SessionIntents []map[string]any `json:"session_intents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(env.RunCLI("session", "intents", "--json", "--insecure-http-auth")), &parsed))
+	require.Len(t, parsed.SessionIntents, 3)
+	require.Equal(t, "active", parsed.SessionIntents[0]["status"])
+	require.Equal(t, "idle", parsed.SessionIntents[1]["status"])
+	require.NotContains(t, parsed.SessionIntents[2], "status")
+}
+
+// A cursor refused again after the restart is an error, not a loop.
+func TestSessionIntents_ListRestartsOnlyOnce(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	server.set(func(s *sessionIntentServer) {
+		s.pages = [][]map[string]any{{}, {}}
+		s.rejectCursors = map[string]int{"0": 2}
+	})
+	out, err := env.RunCLIWithError("session", "intents", "--insecure-http-auth")
+	require.Error(t, err)
+	require.Contains(t, out, "invalid cursor")
+	require.Equal(t, []string{"", "0", "", "0"}, server.listCursorsSeen())
+}
+
+// Anyone who can write a session intent can put escape sequences in it, so
+// the text list prints none of them; --json keeps the server's values.
+func TestSessionIntents_ListStripsTerminalControls(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	const intent = "ship \x1b]52;c;aGk=\x07it\x1b[2J\u202e"
+	server.set(func(s *sessionIntentServer) {
+		s.rows = []map[string]any{{
+			"agent": "claude-code\x1b[31m", "session_id": "6f1d0c2e-1111", "intent": intent,
+			"intent_at": time.Now().UTC().Format(time.RFC3339), "branch": "main\x1b[0m",
+			"last_seen_at": time.Now().UTC().Format(time.RFC3339),
+			"owner":        map[string]any{"kind": "account", "account_id": "acc_1", "username": "octo\x07dev"},
+		}}
+	})
+
+	text := env.RunCLI("session", "intents", "--insecure-http-auth")
+	require.NotContains(t, text, "\x1b")
+	require.NotContains(t, text, "\x07")
+	require.NotContains(t, text, "\u202e")
+	for _, want := range []string{"ship ]52;c;aGk=it[2J", "claude-code[31m", "main[0m", "octodev"} {
+		require.Contains(t, text, want)
+	}
+
+	var parsed struct {
+		SessionIntents []map[string]any `json:"session_intents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(env.RunCLI("session", "intents", "--json", "--insecure-http-auth")), &parsed))
+	require.Equal(t, intent, parsed.SessionIntents[0]["intent"])
+}
+
+func TestSessionIntents_ListEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("none", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		require.Contains(t, env.RunCLI("session", "intents", "--insecure-http-auth"), "No active session intents")
+		require.JSONEq(t, `{"session_intents":[]}`, env.RunCLI("session", "intents", "--json", "--insecure-http-auth"))
+	})
+
+	t.Run("server without the route", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		server.set(func(s *sessionIntentServer) { s.listCode = http.StatusNotFound })
+		out, err := env.RunCLIWithError("session", "intents", "--insecure-http-auth")
+		require.Error(t, err)
+		require.Contains(t, out, "does not support session intents yet")
+	})
+
+	t.Run("repo not on Entire", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		server.set(func(s *sessionIntentServer) { s.onboarded = false })
+		out, err := env.RunCLIWithError("session", "intents", "--insecure-http-auth")
+		require.Error(t, err)
+		require.Contains(t, out, "entireio/cli")
+	})
+
+	t.Run("not logged in", func(t *testing.T) {
+		t.Parallel()
+		env := NewFeatureBranchEnv(t)
+		addTrailResumeIntegrationOrigin(t, env, "https://github.com/entireio/cli.git")
+		dir := t.TempDir()
+		env.ExtraEnv = append(env.ExtraEnv,
+			"ENTIRE_CONFIG_DIR="+filepath.Join(dir, "config"),
+			"XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
+			"ENTIRE_TOKEN_STORE=file",
+			"ENTIRE_TOKEN_STORE_PATH="+filepath.Join(dir, "tokens.json"),
+		)
+		out, err := env.RunCLIWithError("session", "intents")
+		require.Error(t, err)
+		require.Contains(t, out, "entire login")
+	})
+}
+
+// claudeHooksWithoutIntentHook is a Claude Code config an older CLI wrote:
+// Entire's hooks are installed, but none catches the intent echo.
+const claudeHooksWithoutIntentHook = `{
+  "hooks": {
+    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}],
+    "PreToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code pre-task"}]}],
+    "PostToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code post-task"}]}]
+  }
+}`
+
+// Through the real binary: with hooks that cannot catch the intent echo, the
+// banner says the intent is not sent live and points at `entire doctor`, and
+// prompts still ask for it, since checkpoints record the echo from the
+// transcript. After `entire doctor --force` adds the hooks, the banner drops
+// the warning.
+func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
+	t.Parallel()
+	env := NewRepoWithCommit(t)
+	// Claude Code runs hooks with its launch directory set; launched here,
+	// it loads this repo's .claude/settings.json.
+	launchDir := "CLAUDE_PROJECT_DIR=" + env.RepoDir
+	env.ExtraEnv = append(env.ExtraEnv, launchDir)
+	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
+	sess := env.NewSession()
+
+	start := env.SimulateSessionStartWithOutput(sess.ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	var banner struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	require.NoError(t, json.Unmarshal(start.Stdout, &banner), "stdout: %s", start.Stdout)
+	require.Contains(t, banner.SystemMessage, "Teammates won't see it live in 'entire session intents' until the missing hooks are added.")
+	require.Contains(t, banner.SystemMessage, "Run 'entire doctor' to add them.")
+
+	prompt := func(text string) string {
+		input := map[string]any{"session_id": sess.ID, "transcript_path": "", "prompt": text}
+		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input, launchDir))
+	}
+	require.Contains(t, prompt("first"), transcriptlib.SessionIntentMarker, "checkpoints record the echo without the hook, so prompts still ask")
+
+	env.RunCLI("doctor", "--force")
+	start = env.SimulateSessionStartWithOutput(env.NewSession().ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	require.NotContains(t, string(start.Stdout), "won't see it live", "with the hooks added, the banner drops the warning")
+}

@@ -24,12 +24,15 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveWorktreeBranch_RegularRepo(t *testing.T) {
@@ -1438,19 +1441,20 @@ func TestRunStatus_ScannerSelectionLine(t *testing.T) {
 	}
 }
 
-// With session_intent on, status says so: the agent's echo of the intent shows
-// in the user's terminal, and status is where they look to see why.
+// Status says whether session intent is on, so users who see their agent echo
+// the intent can find out why, and users who opted out can confirm it.
 func TestRunStatus_SessionIntentLine(t *testing.T) {
 	tests := []struct {
-		name        string
-		settings    string
-		detailed    bool
-		wantPresent bool
+		name     string
+		settings string
+		detailed bool
+		want     string // empty: no session intent line
 	}{
-		{name: "on, short", settings: `{"enabled": true, "session_intent": true}`, wantPresent: true},
-		{name: "on, detailed", settings: `{"enabled": true, "session_intent": true}`, detailed: true, wantPresent: true},
-		{name: "off, short", settings: testSettingsEnabled, wantPresent: false},
-		{name: "on but Entire disabled", settings: `{"enabled": false, "session_intent": true}`, wantPresent: false},
+		{name: "on by default, short", settings: testSettingsEnabled, want: "Session intent · on"},
+		{name: "on by default, detailed", settings: testSettingsEnabled, detailed: true, want: "Session intent · on"},
+		{name: "explicitly not disabled", settings: `{"enabled": true, "disable_session_intent": false}`, want: "Session intent · on"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "Session intent · off"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
 	}
 
 	for _, tc := range tests {
@@ -1464,11 +1468,103 @@ func TestRunStatus_SessionIntentLine(t *testing.T) {
 			}
 
 			output := stdout.String()
-			if got := strings.Contains(output, "Session intent · on"); got != tc.wantPresent {
-				t.Errorf("output contains %q = %v, want %v; output: %s", "Session intent · on", got, tc.wantPresent, output)
+			if tc.want == "" {
+				if strings.Contains(output, "Session intent") {
+					t.Errorf("unexpected session intent line; output: %s", output)
+				}
+				return
+			}
+			if !strings.Contains(output, tc.want) {
+				t.Errorf("output missing %q; output: %s", tc.want, output)
 			}
 		})
 	}
+}
+
+// The JSON status carries the same answer as the text line, so a script can
+// check that an opt-out took effect.
+func TestRunStatusJSON_SessionIntent(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		want     string // the session_intent value; empty: key absent
+	}{
+		{name: "on by default", settings: testSettingsEnabled, want: "true"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "false"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, false, true); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("parse status JSON: %v; output: %s", err, stdout.String())
+			}
+			if string(got["session_intent"]) != tc.want {
+				t.Errorf("session_intent = %q, want %q", got["session_intent"], tc.want)
+			}
+		})
+	}
+}
+
+// With intent on but the repo's Claude Code hooks lacking the one that
+// catches the intent echo, status must not just say "on": nothing is sent
+// from Claude Code. Text and JSON both name the agent.
+func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		wantText string
+		wantJSON string // session_intent_unsent_agents; empty: key absent
+	}{
+		{name: "on", settings: testSettingsEnabled, wantText: "Session intent · on, not sent live from Claude Code (hooks out of date)", wantJSON: `["claude-code"]`},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, wantText: "Session intent · off"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+			dir := setupTestRepo(t)
+			writeSettings(t, tc.settings)
+			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "Bash")
+
+			var text bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &text, false, false))
+			require.Contains(t, text.String(), tc.wantText)
+			if tc.wantJSON == "" {
+				require.NotContains(t, text.String(), "not sent live")
+			}
+
+			var out bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &out, false, true))
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out.String())
+			require.Equal(t, tc.wantJSON, string(got["session_intent_unsent_agents"]))
+		})
+	}
+}
+
+// Current hooks send intents, so status says plain "on" and the JSON has no
+// unsent agents.
+func TestRunStatus_SessionIntentCurrentHooks(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	dir := setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	installCurrentClaudeHooks(t, dir)
+
+	var text bytes.Buffer
+	require.NoError(t, runStatus(context.Background(), &text, false, false))
+	require.Contains(t, text.String(), "Session intent · on")
+	require.NotContains(t, text.String(), "not sent live")
+
+	var out bytes.Buffer
+	require.NoError(t, runStatus(context.Background(), &out, false, true))
+	require.NotContains(t, out.String(), "session_intent_unsent_agents")
 }
 
 func TestRunStatus_EnabledNoAgentsHidesHooksLine(t *testing.T) {
@@ -3082,6 +3178,35 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	}
 	if strings.Contains(out, "Checkpoints sync to:") {
 		t.Errorf("a withheld store must not report a destination, got:\n%s", out)
+	}
+}
+
+// TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable: in a repository
+// on only through global enable, a committed checkpoint_remote owned by the
+// repository's own owner passes the ownership gate and is reported as the
+// destination, the same as in a repository the developer enabled.
+func TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/app-checkpoints"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+
+	out := stdout.String()
+	if !strings.Contains(out, "Checkpoints sync to: dedicated checkpoint remote (myorg/app-checkpoints)") {
+		t.Errorf("expected the committed store as destination, got:\n%s", out)
+	}
+	if strings.Contains(out, "Checkpoints NOT syncing:") || strings.Contains(out, "strategy_options.checkpoint_remote") {
+		t.Errorf("the committed store must not be reported as withheld, got:\n%s", out)
 	}
 }
 

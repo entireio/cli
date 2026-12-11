@@ -18,16 +18,10 @@ var storeSelectorEnvVars = []string{
 	"GIT_NAMESPACE", "GIT_REPLACE_REF_BASE",
 }
 
-// repoOverrideEnvVars are the prefixes EnvWithoutRepoOverrides strips: the
+// repoOverrideEnvVars are the variables EnvWithoutRepoOverrides strips: the
 // repository selectors plus GIT_INDEX_FILE, which redirects index reads and
 // writes.
-var repoOverrideEnvVars = func() []string {
-	prefixes := make([]string, 0, len(repoSelectorEnvVars)+1)
-	for _, key := range append(slices.Clone(repoSelectorEnvVars), "GIT_INDEX_FILE") {
-		prefixes = append(prefixes, key+"=")
-	}
-	return prefixes
-}()
+var repoOverrideEnvVars = append(slices.Clone(repoSelectorEnvVars), "GIT_INDEX_FILE")
 
 // NativeReadSelectorEnvVars returns every variable ReadsNeedNativeGit treats
 // as selecting a store go-git would not open. It is the single source for that
@@ -57,19 +51,13 @@ func EnvWithoutRepoOverrides() []string {
 	env := os.Environ()
 	filtered := make([]string, 0, len(env))
 	for _, kv := range env {
-		if hasAnyPrefix(kv, repoOverrideEnvVars) {
+		// Windows environment names are case-insensitive, so git there
+		// honours Git_Dir as GIT_DIR.
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.ContainsFunc(repoOverrideEnvVars, func(v string) bool { return strings.EqualFold(v, name) }) {
 			continue
 		}
 		filtered = append(filtered, kv)
 	}
 	return filtered
-}
-
-func hasAnyPrefix(s string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
 }

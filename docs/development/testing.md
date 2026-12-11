@@ -26,6 +26,13 @@ mise run test
 mise run test:integration
 ```
 
+### Running the Bash Installer Tests
+
+`scripts/install_test.go` is a Go test package, included in `mise run test`
+(`go test ./...`) on Unix. It exercises the Bash installer with local archives
+and stub executables, including post-install failures, shell detection, and PATH
+instructions. Run it directly with `go test ./scripts`.
+
 ### Running the Windows Installer Tests
 
 `scripts/install.ps1` has its own Pester suite and PSScriptAnalyzer pass under
@@ -115,6 +122,14 @@ func TestFeature_Bar(t *testing.T) {
 is parallel, and prevent a later `t.Parallel()` call. Raw `os.Chdir()` and
 `os.Setenv()` do not enforce it; they still mutate process-global state and are
 unsafe in parallel tests. Prefer the `t.*` helpers for enforcement and cleanup.
+
+#### Hazards that only show under parallel load
+
+These pass on an idle machine and fail on a loaded CI runner, usually with an assertion that points away from the cause.
+
+- **Writing a file and then executing it.** While the file is open for writing, another parallel test can fork; the child inherits the descriptor until it reaches exec, and the kernel refuses to exec the file ("text file busy", golang/go#22315). The failure surfaces as whatever the failed launch looked like. Write scripts that a test executes with a fork-safe helper such as `writeExecutableScript` in `cmd/entire/cli`, or link a real binary instead (`linkExecutable` in `strategy`).
+- **`http.DefaultTransport` in a parallel test.** `httptest.Server.Close` calls `CloseIdleConnections` on the global transport, which breaks another test's in-flight request ("CloseIdleConnections called"). Use the server's own `server.Client().Transport`, or a clone.
+- **Wall-clock budgets that decide the outcome.** A deadline the test relies on to tell outcomes apart (which phase timed out, which command to drop, how fast a ready marker appears) starves under `-race`. Classify by what happened rather than how long it took, or give a wait that ends on success a generous bound: it costs a passing run nothing.
 
 ### Git in Tests
 

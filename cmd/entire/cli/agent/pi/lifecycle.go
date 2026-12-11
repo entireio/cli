@@ -28,6 +28,10 @@ const (
 	HookNameBeforeAgentStart = "before_agent_start"
 	HookNameAgentEnd         = "agent_end"
 	HookNameSessionShutdown  = "session_shutdown"
+	// HookNameSessionIntent is not a Pi event: the extension sends it from a
+	// successful tool_result for a bash command that holds the session intent
+	// marker, noted at its tool_call.
+	HookNameSessionIntent = "session_intent"
 )
 
 // HookNames returns the verbs registered as `entire hooks pi <name>`.
@@ -37,6 +41,7 @@ func (a *PiAgent) HookNames() []string {
 		HookNameBeforeAgentStart,
 		HookNameAgentEnd,
 		HookNameSessionShutdown,
+		HookNameSessionIntent,
 	}
 }
 
@@ -83,6 +88,8 @@ type piHookPayload struct {
 	SessionID   string              `json:"session_id,omitempty"`
 	Prompt      string              `json:"prompt,omitempty"`
 	SkillEvents []piSkillEventInput `json:"skill_events,omitempty"`
+	// Command is a bash call's command, on session_intent only.
+	Command string `json:"command,omitempty"`
 }
 
 type piSkillEventInput struct {
@@ -150,10 +157,7 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 	}
 	payload := *parsed
 
-	sessionID := payload.SessionID
-	if sessionID == "" {
-		sessionID = extractSessionIDFromPath(payload.SessionFile)
-	}
+	sessionID := payloadSessionID(payload)
 
 	now := time.Now()
 
@@ -205,6 +209,9 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 			Model:      extractModelFromPiSessionFile(sessionRef),
 			Timestamp:  now,
 		}, nil
+
+	case HookNameSessionIntent:
+		return agent.SessionIntentToolUse(sessionID, payload.Command), nil
 
 	case HookNameSessionShutdown:
 		// Pi fires session_shutdown and agent_end on session teardown, and the
@@ -323,6 +330,25 @@ func captureTranscript(ctx context.Context, sessionID, piSessionFile string) str
 	// SessionRef, which travels into checkpoint metadata and back out to
 	// callers that resolve it from anywhere in the repo.
 	return filepath.Join(worktreeRoot, paths.EntireDir, filepath.FromSlash(name))
+}
+
+// payloadSessionID is the session a payload names: its session_id, else the
+// one in its session file's name (the extension sends only the file).
+func payloadSessionID(payload piHookPayload) string {
+	if payload.SessionID != "" {
+		return payload.SessionID
+	}
+	return extractSessionIDFromPath(payload.SessionFile)
+}
+
+// HookSessionID returns the session a raw hook payload names: its
+// session_id, else the one in its session file's name.
+func (*PiAgent) HookSessionID(raw []byte) string {
+	var payload piHookPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	return payloadSessionID(payload)
 }
 
 // extractSessionIDFromPath extracts the UUID from a Pi session filename.

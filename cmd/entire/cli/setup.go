@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,6 +28,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/uiform"
 	"github.com/entireio/cli/cmd/entire/cli/vercelconfig"
@@ -53,6 +55,7 @@ const (
 	flagSummarizeModel       = "summarize-model"
 	flagSummarizeAgent       = "summarize-provider"
 	flagSummarizeTimeout     = "summarize-timeout-seconds"
+	flagSessionIntent        = "session-intent"
 	flagTelemetry            = "telemetry"
 	flagAbsoluteGitHookPath  = "absolute-git-hook-path"
 	flagForce                = "force"
@@ -164,6 +167,10 @@ func hasSummaryTimeoutFlag(cmd *cobra.Command) bool {
 	return cmd.Flags().Changed(flagSummarizeTimeout)
 }
 
+func hasSessionIntentFlag(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed(flagSessionIntent)
+}
+
 // hasGlobalSettingsFlags reports whether any flag affects telemetry or
 // the entire-managed git hook (force / absolute path).
 func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
@@ -175,7 +182,7 @@ func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
 // hasConfigureSettingsFlags reports whether configure was invoked with any
 // flag that mutates settings or hooks. Bare invocation prints help instead.
 func hasConfigureSettingsFlags(cmd *cobra.Command) bool {
-	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasGlobalSettingsFlags(cmd)
+	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasSessionIntentFlag(cmd) || hasGlobalSettingsFlags(cmd)
 }
 
 // enableUsesSetupFlow reports whether `entire enable` should delegate to the
@@ -222,14 +229,8 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 
 	opts.applyStrategyOptions(s)
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
@@ -285,14 +286,8 @@ func updateSummaryGenerationSettings(ctx context.Context, w io.Writer, provider,
 
 	s.SummaryGeneration.SetProvider(provider, model)
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	// After the save above, never before, and never onto s. The grant is a raw
@@ -337,18 +332,60 @@ func updateSummaryTimeoutSetting(ctx context.Context, w io.Writer, timeoutSecond
 
 	s.SummaryTimeoutSeconds = timeoutSeconds
 
-	if targetFile == settings.EntireSettingsLocalFile {
-		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
-	} else {
-		if err := SaveEntireSettings(ctx, s); err != nil {
-			return fmt.Errorf("failed to save settings: %w", err)
-		}
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
 	return nil
+}
+
+// updateSessionIntentSetting writes disable_session_intent: true to turn
+// session intent off, and removes the key to turn it on, so no false is ever
+// stored for a later save to drop. It touches only that key: a typed save
+// would also write "enabled", which turns Entire on in a disabled repository
+// and claims a globally enabled one for this person. It writes the local file unless --project asks for the team's: the
+// opt-out is a personal choice, and the committed file also reaches teammates
+// on releases that refuse the key.
+func updateSessionIntentSetting(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
+	targetFile, configDisplay := settingsTargetFile(ctx, !opts.UseProjectSettings, opts.UseProjectSettings)
+	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
+	if targetFile == settings.EntireSettingsLocalFile {
+		// A rejected local layer is ignored on load, so the write would change
+		// nothing. Unreadable settings already mean off; let the write go ahead.
+		if s, err := settings.Load(ctx); err == nil {
+			if reason := s.LocalLayerRejection(); reason != "" {
+				return fmt.Errorf("cannot save session intent: %s is ignored: %s", settings.EntireSettingsLocalFile, reason)
+			}
+		}
+		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
+	}
+	path, raw, _, err := load(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to load settings: %w", err)
+	}
+	if enabled {
+		delete(raw, "disable_session_intent")
+	} else {
+		raw["disable_session_intent"] = json.RawMessage("true")
+	}
+	if err := save(ctx, path, raw); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
+	}
+	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
+	if s, err := settings.Load(ctx); enabled && err == nil && !s.IsSessionIntentEnabled() {
+		fmt.Fprintf(w, "Session intent stays off: %s turns it off for this repository.\n", otherSettingsFile(targetFile))
+	}
+	return nil
+}
+
+// otherSettingsFile names the settings file configure did not write, the only
+// other layer that can still turn session intent off.
+func otherSettingsFile(targetFile string) string {
+	if targetFile == settings.EntireSettingsLocalFile {
+		return settings.EntireSettingsFile
+	}
+	return settings.EntireSettingsLocalFile
 }
 
 // updateGlobalSettings persists telemetry / hook-mode flags and reinstalls the
@@ -372,7 +409,7 @@ func updateGlobalSettings(ctx context.Context, cmd *cobra.Command, w io.Writer, 
 		s.AbsoluteGitHookPath = opts.AbsoluteGitHookPath
 	}
 
-	if err := saveSettingsToTarget(ctx, s, targetFile); err != nil {
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
@@ -837,11 +874,47 @@ func applyAgentChanges(ctx context.Context, w io.Writer, selectedAgentNames []st
 	return errors.Join(errs...)
 }
 
+// configureValues holds the configure flag values that are not EnableOptions.
+type configureValues struct {
+	summarizeProvider       string
+	summarizeModel          string
+	summarizeTimeoutSeconds int
+	sessionIntent           bool
+}
+
+// updateConfigureFileSettings applies, in order, the configure flags that
+// write the settings file --local or --project selects.
+func updateConfigureFileSettings(ctx context.Context, cmd *cobra.Command, values configureValues, opts EnableOptions) error {
+	w := cmd.OutOrStdout()
+	if hasStrategyFlags(cmd) {
+		if err := updateStrategyOptions(ctx, w, opts); err != nil {
+			return err
+		}
+	}
+	if hasCheckpointBackendFlag(cmd) {
+		if err := updateCheckpointBackend(ctx, w, opts); err != nil {
+			return err
+		}
+	}
+	if hasSummaryProviderFlags(cmd) {
+		if err := updateSummaryGenerationSettings(ctx, w, values.summarizeProvider, values.summarizeModel, opts); err != nil {
+			return err
+		}
+	}
+	if hasSummaryTimeoutFlag(cmd) {
+		if err := updateSummaryTimeoutSetting(ctx, w, values.summarizeTimeoutSeconds, opts); err != nil {
+			return err
+		}
+	}
+	if hasSessionIntentFlag(cmd) {
+		return updateSessionIntentSetting(ctx, w, values.sessionIntent, opts)
+	}
+	return nil
+}
+
 func newSetupCmd() *cobra.Command {
 	var opts EnableOptions
-	var summarizeProvider string
-	var summarizeModel string
-	var summarizeTimeoutSeconds int
+	var values configureValues
 	var checkpointPushPolicy string
 
 	cmd := &cobra.Command{
@@ -849,8 +922,8 @@ func newSetupCmd() *cobra.Command {
 		Short: "Update Entire settings in the current repository",
 		Long: `Update non-agent Entire settings in the current repository.
 
-Manages telemetry, git-hook installation mode, strategy options, and summary
-provider configuration. Agent installation is handled by 'entire agent'.
+Manages telemetry, git-hook installation mode, strategy options, summary
+provider configuration, and session intent. Agent installation is handled by 'entire agent'.
 
 Examples:
   entire configure                                # Show this help
@@ -861,7 +934,8 @@ Examples:
   entire configure --checkpoint-backend refs      # Move a legacy repo to per-checkpoint git refs
   entire configure --checkpoint-push-policy manual   # Keep checkpoints local until 'entire checkpoint push'
   entire configure --summarize-provider claude-code
-  entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate`,
+  entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate
+  entire configure --local --session-intent=false    # Stop sharing session intent yourself`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
@@ -900,25 +974,8 @@ Examples:
 				}
 				pushPolicy = policy
 			}
-			if hasStrategyFlags(cmd) {
-				if err := updateStrategyOptions(ctx, cmd.OutOrStdout(), opts); err != nil {
-					return err
-				}
-			}
-			if hasCheckpointBackendFlag(cmd) {
-				if err := updateCheckpointBackend(ctx, cmd.OutOrStdout(), opts); err != nil {
-					return err
-				}
-			}
-			if hasSummaryProviderFlags(cmd) {
-				if err := updateSummaryGenerationSettings(ctx, cmd.OutOrStdout(), summarizeProvider, summarizeModel, opts); err != nil {
-					return err
-				}
-			}
-			if hasSummaryTimeoutFlag(cmd) {
-				if err := updateSummaryTimeoutSetting(ctx, cmd.OutOrStdout(), summarizeTimeoutSeconds, opts); err != nil {
-					return err
-				}
+			if err := updateConfigureFileSettings(ctx, cmd, values, opts); err != nil {
+				return err
 			}
 			if hasGlobalSettingsFlags(cmd) {
 				if err := updateGlobalSettings(ctx, cmd, cmd.OutOrStdout(), opts); err != nil {
@@ -941,11 +998,12 @@ Examples:
 	cmd.Flags().StringVar(&opts.CheckpointRemote, flagCheckpointRemote, "", checkpointRemoteFlagUsage)
 	cmd.Flags().StringVar(&opts.CheckpointBackend, flagCheckpointBackend, "", checkpointBackendFlagUsage)
 	cmd.Flags().StringVar(&checkpointPushPolicy, flagCheckpointPushPolicy, "", "When checkpoints upload for this clone: automatic (on git push) or manual (only with 'entire checkpoint push'). Applies to the whole clone; --local and --project don't change where it is saved")
-	cmd.Flags().StringVar(&summarizeProvider, flagSummarizeAgent, "", "Set the provider used by explain --generate (e.g., claude-code, codex, antigravity, pi, opencode, cursor, copilot-cli)")
-	cmd.Flags().StringVar(&summarizeModel, flagSummarizeModel, "", "Set the model hint used by explain --generate")
-	cmd.Flags().IntVar(&summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
+	cmd.Flags().StringVar(&values.summarizeProvider, flagSummarizeAgent, "", "Set the provider used by explain --generate (e.g., claude-code, codex, antigravity, pi, opencode, cursor, copilot-cli)")
+	cmd.Flags().StringVar(&values.summarizeModel, flagSummarizeModel, "", "Set the model hint used by explain --generate")
+	cmd.Flags().IntVar(&values.summarizeTimeoutSeconds, flagSummarizeTimeout, 0, "Set the hard deadline (seconds) for explain --generate summary generation. 0 clears the setting, leaving summary generation unbounded.")
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
+	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). --session-intent=false turns it off for you only; add --project to turn it off for everyone")
 
 	return cmd
 }
@@ -960,6 +1018,7 @@ func newEnableCmdWithIdentityResolverFactory(identityFactory identityResolverFac
 	var agentName string
 	var bootstrapOpts BootstrapOptions
 	var insecureHTTPAuth bool
+	var enableGlobal bool
 
 	cmd := &cobra.Command{
 		Use:   "enable",
@@ -974,21 +1033,34 @@ Entire's hook.
 
 If the current directory is not a git repository, Entire can initialize one
 for you and create an initial commit. It never creates or pushes to a remote —
-publish the repository yourself when you're ready.`,
-		RunE: func(cmd *cobra.Command, _ []string) (runErr error) {
+publish the repository yourself when you're ready.
+
+With --global, Entire is enabled in every repository you work in instead: it
+sets global_enable in your Entire user settings and adds Entire's hooks to the
+user-level config of Claude Code, Codex, Pi and OpenCode. It asks you to agree
+first (--yes agrees and prints what was agreed to) and does not set up the
+current repository. --checkpoint-backend with --global sets your default
+backend for repositories with no .entire settings file (those Entire is on in
+only through global enable); without it, such a repository keeps the legacy
+branch if it already has one and uses refs otherwise.`,
+		Annotations: map[string]string{skipGlobalEnableHooksAnnotation: skipGlobalEnableHooksEnabled},
+		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, func(cmd *cobra.Command, _ []string) (runErr error) {
 			ctx := cmd.Context()
 			// The destination report needs the choice pointer, not the answer,
 			// so it can be registered here (first, therefore run last) while
 			// the picker itself waits until every flag has been accepted.
 			opts.checkpointRemoteChoice = &enableCheckpointRemoteChoice{}
 			defer func() { opts.checkpointRemoteChoice.report(cmd.Context(), cmd.OutOrStdout(), runErr) }()
-			// Best-effort: after a successful enable, probe and cache whether
-			// trails are enabled for the repo. A freshly bootstrapped repo has no
-			// origin yet, so this does nothing until the user adds one.
+			// After a successful enable, whichever path it took: the developer
+			// has now enabled this repository themselves, so claim it from
+			// global enable. Then, best-effort, probe and cache whether trails
+			// are enabled for the repo. A freshly bootstrapped repo has no
+			// origin yet, so the probe does nothing until the user adds one.
 			defer func() {
 				if runErr != nil {
 					return
 				}
+				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.namesSettingsFile())
 				cacheTrailsEnablementAfterEnable(ctx, insecureHTTPAuth)
 			}()
 
@@ -1098,9 +1170,12 @@ publish the repository yourself when you're ready.`,
 			needsIdentity := repoExisted || (bootstrap != nil && bootstrap.commit)
 			return continueEnableAfterAgentValidation(ctx, cmd, opts, selectedAgent, repoRoot, needsIdentity,
 				identityFactory(cmd.OutOrStdout(), cmd.ErrOrStderr(), insecureHTTPAuth))
-		},
+		}),
 	}
 
+	cmd.Flags().StringSlice(flagRecordOrg, nil, "With --global, record only repositories in this org (host/org, e.g. github.com/entireio; repeatable)")
+	cmd.Flags().Bool(flagRecordAll, false, "With --global, record every repository (clears --org)")
+	cmd.Flags().BoolVar(&enableGlobal, flagGlobal, false, "Enable Entire in every repository you work in for Claude Code, Codex, Pi and OpenCode (sets global_enable in your Entire user settings and installs their user-level hooks)")
 	cmd.Flags().BoolVar(&ignoreUntracked, "ignore-untracked", false, "Commit all new files without tracking pre-existing untracked files")
 	cmd.Flags().StringVar(&opts.CheckpointPushRemote, flagCheckpointPushRemote, "", "Git remote for checkpoint uploads (saved to .entire/settings.local.json, even with --project)")
 	cmd.Flags().MarkHidden("ignore-untracked") //nolint:errcheck,gosec // flag is defined above
@@ -1115,7 +1190,7 @@ publish the repository yourself when you're ready.`,
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
 	cmd.Flags().BoolVar(&opts.SearchSkill, flagSearchSkill, false, "Install the optional Entire search skill for selected agent(s)")
 	cmd.Flags().BoolVar(&opts.AgentHelpSkill, flagAgentHelpSkill, false, "Install the stable Entire agent-help skill (points agents at `entire agent-help`) for selected agent(s)")
-	cmd.Flags().BoolVarP(&opts.Yes, "yes", "y", false, "Accept all defaults without prompting (in a non-repo directory: init git and commit; then enable all agents and accept telemetry). In an existing repository it lists the configuration files to commit rather than committing them. Does not import existing agent history — see --"+flagImportHistory)
+	cmd.Flags().BoolVarP(&opts.Yes, "yes", "y", false, "Accept all defaults without prompting (in a non-repo directory: init git and commit; then enable all agents and accept telemetry). In an existing repository it lists the configuration files to commit rather than committing them. Does not import existing agent history — see --"+flagImportHistory+". With --global, accepts the global enable disclosure, which is still printed")
 	cmd.Flags().BoolVar(&opts.ImportHistory, flagImportHistory, false, importHistoryFlagUsage)
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 
@@ -1198,15 +1273,17 @@ func runEnableIdentityPreflight(ctx context.Context, cmd *cobra.Command, repoRoo
 // silent: enabling works offline, and every outcome (no origin remote, not
 // logged in, network error, probe failure) is swallowed.
 func cacheTrailsEnablementAfterEnable(ctx context.Context, insecureHTTPAuth bool) {
-	rawURL, err := gitremote.GetRemoteURL(ctx, "origin")
+	discoveryCtx, cancel := context.WithTimeout(ctx, enableTrailsProbeBudget)
+	defer cancel()
+	rawURL, err := gitremote.GetRemoteURL(discoveryCtx, "origin")
 	if err != nil || strings.TrimSpace(rawURL) == "" {
 		// Local-only repo with no origin yet — nothing to probe.
 		return
 	}
 
-	info, err := gitremote.ParseURL(rawURL)
+	info, err := gitremote.ResolveInfo(discoveryCtx, "", nil, rawURL)
 	if err != nil {
-		logging.Debug(ctx, "skipping trails enablement probe: unparseable origin remote", "error", err)
+		logging.Debug(ctx, "skipping trails enablement probe: unresolved origin identity", "error", err)
 		return
 	}
 	if info.Forge == "" {
@@ -1265,6 +1342,7 @@ func newDisableCmd() *cobra.Command {
 	var useProjectSettings bool
 	var uninstall bool
 	var force bool
+	var disableGlobal bool
 
 	cmd := &cobra.Command{
 		Use:   "disable",
@@ -1287,8 +1365,17 @@ To completely remove Entire integrations from this repository, use --uninstall:
 An external agent's hooks live inside its plugin, so removing them means asking the
 plugin to do it. Any removal step that fails - built-in agent, external plugin, git
 hooks, or repository state - makes the uninstall exit non-zero and report that Entire
-was not fully uninstalled.`,
+was not fully uninstalled.
+
+With --global, Entire stops being enabled in every repository: global_enable is
+turned off in your Entire user settings and Entire's user-level agent hooks are
+removed. Repositories you enabled with ` + "`entire enable`" + ` stay enabled.`,
+		Annotations: map[string]string{skipGlobalEnableHooksAnnotation: skipGlobalEnableHooksEnabled},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Before --uninstall: --global with it is refused, not ignored.
+			if disableGlobal {
+				return runDisableGlobal(cmd)
+			}
 			ctx := cmd.Context()
 			if uninstall {
 				return runUninstall(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), force)
@@ -1304,8 +1391,23 @@ was not fully uninstalled.`,
 	cmd.Flags().BoolVar(&useProjectSettings, "project", false, "Update .entire/settings.json instead of .entire/settings.local.json")
 	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "Completely remove Entire from this repository")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip confirmation prompt (use with --uninstall)")
+	cmd.Flags().BoolVar(&disableGlobal, flagGlobal, false, "Stop enabling Entire in every repository (sets global_enable to false and removes Entire's user-level hooks for every agent); repositories enabled with `entire enable` stay enabled")
 
 	return cmd
+}
+
+// enableUnscopedInUserSettings runs enableInUserSettings for an `entire
+// enable` that named no settings file, printing the enabled status when it
+// handled the enable.
+func enableUnscopedInUserSettings(ctx context.Context, w io.Writer, opts EnableOptions) (bool, error) {
+	if opts.UseLocalSettings || opts.UseProjectSettings {
+		return false, nil
+	}
+	handled, err := enableInUserSettings(ctx, w, true, false)
+	if err != nil || !handled {
+		return handled, err
+	}
+	return true, printEnabledStatus(ctx, w, opts)
 }
 
 func runEnableOnConfiguredRepoWithPreflight(ctx context.Context, cmd *cobra.Command, opts EnableOptions, preflight func() error) error {
@@ -1385,6 +1487,16 @@ func runEnableOnConfiguredRepoWithPreflight(ctx context.Context, cmd *cobra.Comm
 	// to the existing project settings.json but wrote the enabled flag to
 	// settings.local.json, leaving the project file the user disabled still
 	// enabled=false.
+	return finishEnableOnConfiguredRepo(ctx, w, opts, usedSetupFlow)
+}
+
+// finishEnableOnConfiguredRepo turns Entire on in an already configured
+// repository: through the user settings file while global enable is on (see
+// enableInUserSettings), else in the resolved settings file.
+func finishEnableOnConfiguredRepo(ctx context.Context, w io.Writer, opts EnableOptions, usedSetupFlow bool) error {
+	if handled, err := enableUnscopedInUserSettings(ctx, w, opts); handled || err != nil {
+		return err
+	}
 	targetFile, _ := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	useProject := targetFile == settings.EntireSettingsFile
 
@@ -1496,8 +1608,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	opts.applyStrategyOptions(settings)
 
-	backend := resolveFirstRunCheckpointBackend(opts, firstRun)
-	if err := applyCheckpointBackendFlag(settings, backend); err != nil {
+	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
@@ -1620,21 +1731,39 @@ func printEnabledStatus(ctx context.Context, w io.Writer, opts EnableOptions) er
 	return nil
 }
 
-// resolveFirstRunCheckpointBackend decides the checkpoint storage backend
-// the setup flow writes. An explicit --checkpoint-backend always wins;
-// otherwise a first run takes the git-refs default silently (branch remains
-// selectable via --checkpoint-backend branch). The choice is written
-// explicitly into the new settings file, and the config-less runtime
-// fallback stays git-branch so existing repos are untouched. The default is
-// empty — write nothing — while ENTIRE_CHECKPOINTS_PRIMARY is active
-// (firstRunCheckpointBackendDefault returns ""): the env fully replaces
-// settings, so persisting a default would only write diverging config.
-func resolveFirstRunCheckpointBackend(opts EnableOptions, firstRun bool) string {
-	if opts.CheckpointBackend != "" {
-		return opts.CheckpointBackend
+// enableCheckpointBackend is the backend enable writes when no
+// --checkpoint-backend is given: the git-refs default on a first run, and,
+// in a repository with no settings file of its own (global enable makes
+// IsSetUpAny true everywhere), the backend already in effect from the user
+// preference or the clone's automatic decision. Creating the settings file
+// would otherwise drop those layers and leave the repository on the
+// git-branch fallback. Empty writes nothing. An explicit flag value wins.
+func enableCheckpointBackend(ctx context.Context, explicit string, firstRun bool) string {
+	if explicit != "" {
+		return explicit
 	}
 	if firstRun {
 		return firstRunCheckpointBackendDefault()
+	}
+	if settings.IsSetUp(ctx) || settings.IsSetUpLocal(ctx) {
+		return ""
+	}
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	if err != nil || cfg == nil {
+		return ""
+	}
+	switch source {
+	case settings.CheckpointsSourceUser, settings.CheckpointsSourceAuto,
+		settings.CheckpointsSourceAutoV1Branch, settings.CheckpointsSourceAutoUndecided:
+		return cfg.Primary.Type
+	case settings.CheckpointsSourceEnv, settings.CheckpointsSourceLocal, settings.CheckpointsSourceProject,
+		settings.CheckpointsSourceAutoUnresolved, settings.CheckpointsSourceDefault:
+		// env replaces settings and a file's block already decides. With the
+		// legacy-branch lookup failed, nothing is written: the new settings
+		// file then leaves the repository on the git-branch fallback, which
+		// cannot hide a team's existing v1 checkpoints the way guessing
+		// git-refs could.
+		return ""
 	}
 	return ""
 }
@@ -1690,11 +1819,67 @@ func runDisable(ctx context.Context, w io.Writer, useProjectSettings bool) error
 		configDisplay = configDisplayProject
 	}
 
+	// A repository on only through global enable, or claimed in the user
+	// settings file, is turned off there, so every clone and worktree of it
+	// stays off; the per-worktree local file would leave the others recording.
+	globalOnly := false
+	if s, err := LoadEntireSettings(ctx); err == nil && (s.UnclaimedByDeveloper() || s.RepoRule().UserTierTurnsOn()) {
+		if !useProjectSettings {
+			if err := disableInUserSettings(ctx, w, s.RepoRule().Source == settings.RuleGlobal); err != nil {
+				return err
+			}
+			// A local file still enabling this worktree outranks the
+			// entry; turn it off too, below.
+			if after, err := LoadEntireSettings(ctx); err != nil || !after.Enabled {
+				return nil //nolint:nilerr // the entry is written; a reload failure changes nothing
+			}
+		}
+		globalOnly = s.UnclaimedByDeveloper()
+	}
+
+	// Already off through a `repos` entry: writing a local file too would add
+	// .entire settings to a working tree the user never enabled.
+	if !useProjectSettings {
+		if s, err := LoadEntireSettings(ctx); err == nil && !s.Enabled {
+			switch rule := s.RepoRule(); {
+			case rule.ExactOff():
+				fmt.Fprintf(w, "Entire is already off here: turned off by %q in your user settings (%s).\n", settings.DisplayKey(rule.Key), usersettings.Path())
+				return nil
+			case rule.Source == settings.RuleFolder:
+				// A folder rule leaves clones outside the folder recording;
+				// turn this repository itself off, by its own entry.
+				return disableInUserSettings(ctx, w, false)
+			}
+		}
+	}
+
 	if err := setEnabledFlag(ctx, false, targetFile == settings.EntireSettingsFile); err != nil {
 		return err
 	}
+	if globalOnly {
+		// Keep the local files beside the committed one just written out of
+		// git, in a repository that may have no .entire/.gitignore yet. After
+		// the write, so the file no longer ignores itself and can be committed.
+		if err := strategy.EnsureEntireGitignore(ctx); err != nil {
+			logging.Debug(ctx, "disable: could not update .entire/.gitignore", slog.String("error", err.Error()))
+		}
+	}
 
 	fmt.Fprintf(w, "Entire is now disabled (%s).\n", configDisplay)
+	return nil
+}
+
+// disableInUserSettings writes enabled: false to this repository's `repos`
+// entry, for every clone and worktree.
+func disableInUserSettings(ctx context.Context, w io.Writer, globalOnly bool) error {
+	keys, err := setRepoEnabledHere(ctx, false)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "Entire is now disabled in %s (repos in %s).\n", describeRepoKeys(keys), usersettings.Path())
+	if globalOnly {
+		fmt.Fprintln(w, "global enable stays on for your other repositories.")
+	}
 	return nil
 }
 
@@ -1742,7 +1927,7 @@ func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error
 func setEnabledRaw(
 	ctx context.Context,
 	load func(context.Context) (path string, raw map[string]json.RawMessage, exists bool, err error),
-	save func(path string, raw map[string]json.RawMessage) error,
+	save func(ctx context.Context, path string, raw map[string]json.RawMessage) error,
 	enabled bool,
 ) error {
 	path, raw, _, err := load(ctx)
@@ -1754,7 +1939,7 @@ func setEnabledRaw(
 		return fmt.Errorf("marshal enabled flag: %w", err)
 	}
 	raw["enabled"] = value
-	return save(path, raw)
+	return save(ctx, path, raw)
 }
 
 // saveEnabledState writes the caller-provided, already-target-scoped struct s
@@ -2283,12 +2468,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	opts.applyStrategyOptions(targetSettings)
 
-	// Checkpoint storage backend: an explicit --checkpoint-backend wins; first
-	// runs otherwise get the git-refs backend written explicitly, matching the
-	// interactive setup path (runEnableInteractive).
-	if opts.CheckpointBackend == "" && firstRun {
-		opts.CheckpointBackend = firstRunCheckpointBackendDefault()
-	}
+	// Checkpoint storage backend: an explicit --checkpoint-backend wins;
+	// otherwise the same choice as the interactive path (runEnableInteractive).
+	opts.CheckpointBackend = enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)
 	if err := applyCheckpointBackendFlag(targetSettings, opts.CheckpointBackend); err != nil {
 		return err
 	}
@@ -2437,18 +2619,25 @@ func setupEntireDirectory(ctx context.Context) (bool, error) { //nolint:unparam 
 }
 
 func newCurlBashPostInstallCmd() *cobra.Command {
-	return &cobra.Command{
+	var installerPathDir string
+	cmd := &cobra.Command{
 		Use:    "curl-bash-post-install",
 		Short:  "Post-install tasks for curl|bash installer",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w := cmd.OutOrStdout()
-			if err := promptShellCompletion(w); err != nil {
+			if err := promptShellCompletion(w, installerPathDir); err != nil {
 				fmt.Fprintf(w, "Note: Shell completion setup skipped: %v\n", err)
 			}
 			return nil
 		},
 	}
+	// A flag rather than an environment variable: the installer probes for it
+	// in --help, so a released binary that predates it is never asked to write
+	// a completion line that runs before the user's PATH setup.
+	cmd.Flags().StringVar(&installerPathDir, installerPathDirFlag, "",
+		"Install directory not yet on PATH; completion runs entire from it")
+	return cmd
 }
 
 // shellCompletionComment is the comment preceding the completion line
@@ -2457,20 +2646,36 @@ const shellCompletionComment = "# Entire CLI shell completion"
 // errUnsupportedShell is returned when the user's shell is not supported for completion.
 var errUnsupportedShell = errors.New("unsupported shell")
 
+const (
+	completionExecutable = "entire"
+	installerPathDirFlag = "path-dir"
+)
+
 // shellCompletionTarget returns the rc file path and completion lines for the
-// user's current shell.
-func shellCompletionTarget() (shellName, rcFile, completionLine string, err error) {
+// user's current shell. installerPathDir is the install directory when the
+// installer found it missing from PATH, otherwise empty.
+func shellCompletionTarget(installerPathDir string) (shellName, rcFile, completionLine string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", "", fmt.Errorf("cannot determine home directory: %w", err)
 	}
 
 	shell := os.Getenv("SHELL")
+
+	completionCommand := completionExecutable
+	if installerPathDir != "" {
+		// The first shell startup can encounter the completion line before the
+		// user-added PATH line. Keep their existing PATH and prepend the install
+		// directory only for completion generation. This syntax works in Bash,
+		// Zsh, and Fish.
+		completionCommand = fmt.Sprintf("env PATH=%s:\"$PATH\" entire", quoteShellWord(installerPathDir))
+	}
+
 	switch {
 	case strings.Contains(shell, "zsh"):
 		return "Zsh",
 			filepath.Join(home, ".zshrc"),
-			"autoload -Uz compinit && compinit && source <(entire completion zsh)",
+			fmt.Sprintf("autoload -Uz compinit && compinit && source <(%s completion zsh)", completionCommand),
 			nil
 	case strings.Contains(shell, "bash"):
 		bashRC := filepath.Join(home, ".bashrc")
@@ -2479,22 +2684,33 @@ func shellCompletionTarget() (shellName, rcFile, completionLine string, err erro
 		}
 		return "Bash",
 			bashRC,
-			"source <(entire completion bash)",
+			fmt.Sprintf("source <(%s completion bash)", completionCommand),
 			nil
 	case strings.Contains(shell, "fish"):
+		configHome := os.Getenv("XDG_CONFIG_HOME")
+		if configHome == "" {
+			configHome = filepath.Join(home, ".config")
+		}
 		return "Fish",
-			filepath.Join(home, ".config", "fish", "config.fish"),
-			"entire completion fish | source",
+			filepath.Join(configHome, "fish", "config.fish"),
+			completionCommand + " completion fish | source",
 			nil
 	default:
 		return "", "", "", errUnsupportedShell
 	}
 }
 
+// quoteShellWord returns a single shell word that is safe in Bash, Zsh, and Fish.
+// Escape backslashes outside single quotes: Fish interprets pairs inside them,
+// whereas POSIX shells preserve them literally.
+func quoteShellWord(value string) string {
+	return "'" + strings.NewReplacer(`\`, `'\\'`, "'", `'\''`).Replace(value) + "'"
+}
+
 // promptShellCompletion offers to add shell completion to the user's rc file.
 // Only prompts if completion is not already configured.
-func promptShellCompletion(w io.Writer) error {
-	shellName, rcFile, completionLine, err := shellCompletionTarget()
+func promptShellCompletion(w io.Writer, installerPathDir string) error {
+	shellName, rcFile, completionLine, err := shellCompletionTarget(installerPathDir)
 	if err != nil {
 		if errors.Is(err, errUnsupportedShell) {
 			fmt.Fprintf(w, "Note: Shell completion not available for your shell. Supported: zsh, bash, fish.\n")
@@ -2535,9 +2751,15 @@ func promptShellCompletion(w io.Writer) error {
 	}
 
 	fmt.Fprintf(w, "✓ Shell completion added to %s\n", rcFile)
-	fmt.Fprintln(w, "  Restart your shell to activate")
-
+	printShellCompletionActivation(w, installerPathDir)
 	return nil
+}
+
+func printShellCompletionActivation(w io.Writer, installerPathDir string) {
+	if installerPathDir != "" {
+		fmt.Fprintln(w, "  Complete the installer's PATH setup.")
+	}
+	fmt.Fprintln(w, "  Restart your shell to activate shell completion.")
 }
 
 // isCompletionConfigured checks if shell completion is already in the rc file.
@@ -2735,7 +2957,7 @@ func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, target
 		if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
 			config != nil && alreadyDisabled {
 			targetSettings.Vercel = true
-			if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
+			if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 				return false, fmt.Errorf("save settings: %w", err)
 			}
 			fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
@@ -2759,7 +2981,7 @@ func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, target
 		}
 
 		targetSettings.Vercel = true
-		if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
+		if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 			return false, fmt.Errorf("save settings: %w", err)
 		}
 
@@ -2859,6 +3081,7 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 			hookState:         agHookState,
 			geminiHooks:       geminiHooks,
 			geminiHooksErr:    geminiHooksErr,
+			userTierExclusion: userTierKeepsRepoOn(ctx),
 		})
 		if err != nil {
 			return err
@@ -2875,7 +3098,8 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 	// successes to stdout, warnings to stderr via the printer — handles its
 	// errors, and returns only whether it succeeded. ok is the single fact
 	// tracked across the run; the steps are otherwise isolated from each other.
-	ok := uninstallAgentHooks(ctx, p, repoRoot, agHookState)
+	ok := excludeFromUserTier(ctx, p)
+	ok = uninstallAgentHooks(ctx, p, repoRoot, agHookState) && ok
 	ok = uninstallRetiredGeminiHooks(p, repoRoot) && ok
 	ok = uninstallGitHooks(ctx, p) && ok
 	ok = uninstallSessionStates(ctx, p) && ok
@@ -2890,6 +3114,39 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 	p.successVerdict("Entire has been removed from this repository.")
 	p.farewell()
 	return nil
+}
+
+// excludeFromUserTier turns this repository off in the user settings file
+// when that file would otherwise keep it on: with global enable on, or a
+// `repos` entry enabling it, the user-level agent hooks would treat the
+// repository as configured, reinstall its git hooks and resume recording.
+func excludeFromUserTier(ctx context.Context, p *uninstallPrinter) bool {
+	if !userTierKeepsRepoOn(ctx) {
+		return true
+	}
+	keys, err := setRepoEnabledHere(ctx, false)
+	if err != nil {
+		p.warn("Could not turn Entire off for this repository in %s: %v", usersettings.Path(), err)
+		return false
+	}
+	p.step("Turned Entire off for %s (repos in %s)", describeRepoKeys(keys), usersettings.Path())
+	return true
+}
+
+// userTierKeepsRepoOn reports whether the user settings file enables this
+// repository, so uninstall must write an exclusion for it.
+func userTierKeepsRepoOn(ctx context.Context) bool {
+	if settings.UserTierEnablesEverywhere(ctx) {
+		return true
+	}
+	// From the user settings file alone, so a broken repository settings
+	// file cannot hide an entry or folder rule that keeps the repository on.
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		logging.Debug(ctx, "uninstall: cannot resolve the worktree root", slog.String("error", err.Error()))
+		return false
+	}
+	return settings.UserTierRepoRule(ctx, root).UserTierTurnsOn()
 }
 
 // uninstallGitHooks removes Entire's git hooks and reports what it did.
@@ -3002,6 +3259,9 @@ type uninstallSummary struct {
 	// checked.
 	geminiHooks    bool
 	geminiHooksErr error
+	// userTierExclusion reports that uninstall will write enabled: false to
+	// this repository's `repos` entry in the user settings file.
+	userTierExclusion bool
 }
 
 // confirmUninstall prints the removal summary and asks the user to confirm.
@@ -3011,7 +3271,7 @@ func confirmUninstall(p *uninstallPrinter, summary uninstallSummary) (bool, erro
 	p.blank()
 	p.plain("This will completely remove Entire from this repository:")
 	p.blank()
-	rows := make([]explainRow, 0, 7)
+	rows := make([]explainRow, 0, 8)
 	if len(summary.hookState.installed) > 0 {
 		rows = append(rows, explainRow{Label: "agent hooks", Value: strings.Join(agentDisplayNames(summary.hookState.installed), ", ")})
 	}
@@ -3037,6 +3297,9 @@ func confirmUninstall(p *uninstallPrinter, summary uninstallSummary) (bool, erro
 	}
 	if summary.entireDirExists {
 		rows = append(rows, explainRow{Label: ".entire/", Value: "settings, logs, metadata"})
+	}
+	if summary.userTierExclusion {
+		rows = append(rows, explainRow{Label: "user settings", Value: "turn Entire off in " + usersettings.Path() + " for every clone and worktree of this repository"})
 	}
 	fmt.Fprint(p.w, p.out.metadataRows(rows))
 	p.blank()
@@ -3432,4 +3695,10 @@ func saveCheckpointPushPolicy(ctx context.Context, w io.Writer, policy settings.
 		fmt.Fprintln(w, "✓ Checkpoint push policy: automatic. Checkpoints upload when you git push.")
 	}
 	return nil
+}
+
+// namesSettingsFile reports an enable scoped to one settings file
+// (--local or --project).
+func (opts *EnableOptions) namesSettingsFile() bool {
+	return opts.UseLocalSettings || opts.UseProjectSettings
 }

@@ -175,6 +175,17 @@ Hook queries reading only the hook's own refs or reflog may strip selectors and
 resolve from `paths.WorktreeRoot`. User-invoked commands acting on the current
 repository also honor the user's repository selectors.
 
+One agent-hook exception drops inherited selectors from the whole process:
+when the hook's directory is a bare repository (`dropSelectorsInBareRepository`):
+git, asked without them, says so, or refuses it as one under
+`safe.bareRepository=explicit` ("cannot use bare repository", read in C
+messages). The one exception: when git refuses the directory without them
+under the explicit policy but accepts it as bare with them (`GIT_DIR` alone
+naming it), they are kept.
+Selectors can otherwise make git report a bare-clone root as a work tree, and
+the hook would write `.entire` there. Selectors in any other directory are
+honored.
+
 #### go-git v5 Bugs - Use CLI Instead
 
 **Do NOT use go-git v5 for `checkout` or `reset --hard` operations.**
@@ -374,12 +385,14 @@ cmd.exe looks for a bare program name in its current directory before PATH unles
 - `where.exe` searches its working directory for its argument whatever the variable says, so the guard runs it from `%SystemRoot%` (`pushd %SystemRoot%& where.exe entire …`) and both branches start with `popd& `. A repository `entire.*` therefore cannot make the check report a CLI that `entire` then fails to find on PATH: with the CLI missing, the hook still skips silently or prints its warning and exits 0. `$PATH:entire` would restrict `where` too, but PowerShell expands it inside the Codex form's quoted block.
 - Antigravity's title command lives in agy's global settings, so it runs in every folder agy opens, including repositories where Entire was never enabled. On Windows `titleTeeCommand` starts it with the same `set NoDefaultCurrentDirectoryInExePath=1& ` prefix, and `InstallTitleTee` rewrites a tee an earlier version wrote without it, keeping any wrapped original byte for byte. The tee runs the user's own wrapped title command with the system cmd.exe by full path (`agent.SystemCmdExe`) and the variable set, so the programs that command names resolve from PATH too; this is the one way it runs differently from agy.
 - The sh probe behind `agent.UseWindowsProductionHooks` (run by `entire enable`, the Codex hook check and Codex review setup) starts the system cmd.exe by full path, from the temp directory, with the variable set. `os/exec` checks the working directory before PATH on Windows and fails a match there with `ErrDot`, so a bare `cmd.exe` name would let a repository file fail the probe and choose the wrapper form.
+- OpenCode's plugin (`.opencode/plugin/entire.ts`, from `opencode/entire_plugin.ts`) and Pi's extension (`.pi/extensions/entire/index.ts`, from `pi/entire_extension.ts`) start their hooks themselves, as `sh -c '…'` through `node:child_process`, so no agent hook shell is involved. Node (libuv's `search_path` in `src/win/process.c`, trying `.com` then `.exe`) and Bun (`which_for_spawn` in `src/which/lib.rs`, trying `.exe`, `.cmd` and `.bat` in each directory, then `.com` in a second pass over PATH) both look for a bare program name in the child's working directory before PATH unless `NoDefaultCurrentDirectoryInExePath` is set in the agent's own environment. OpenCode's hooks start in the session directory and Pi's in Pi's own working directory, the repository, so an `sh.exe` or `sh.com` at a repository root would run in place of the shell. On Windows both files therefore resolve `sh` themselves, once per process: they walk PATH, skip empty entries, relative entries and drive-relative ones (`\bin`), try the extensions of the runtime they run under in its order, and start the first match by full path. With no `sh` on PATH the hook starts nothing and the agent carries on, as it did when starting a missing `sh` failed. The `sh` gets `NoDefaultCurrentDirectoryInExePath=1` in its environment, so the `entire` it starts inherits the variable as it does from the cmd.exe wrappers; the agent's own environment is left unchanged. Both runtimes matter for both files: OpenCode runs plugins under Bun and OpenCode Desktop's sidecar under Node, and Pi runs under Node when installed from npm and under Bun as its compiled Windows release (`scripts/build-binaries.sh` in pi-mono). Other platforms keep the bare `sh`, which they look up on PATH only.
+- Claude Code and Copilot CLI get the POSIX form, `sh -c '…'`, on every platform; no code here changes for them. Claude Code passes a shell-form hook's command "to a shell: `sh -c` on macOS and Linux, Git Bash on Windows, or PowerShell when Git Bash isn't installed", and a hook's `shell` field ("`bash`" or "`powershell`") chooses explicitly (https://code.claude.com/docs/en/hooks, "Exec form and shell form" and "Command hook fields"); `CLAUDE_CODE_GIT_BASH_PATH` names a Git Bash that is not on PATH (https://code.claude.com/docs/en/env-vars), and Git for Windows is optional on native Windows (https://code.claude.com/docs/en/setup). Bash and PowerShell both look up `sh` on PATH only, so in either shell the line's first program is the one Entire does not control, and it is `sh` itself. Copilot CLI's documentation describes `bash` as the "Shell command for Unix" and `powershell` as the "Shell command for Windows" (https://docs.github.com/en/copilot/reference/hooks-configuration), and does not say what Windows does with an entry that has only `bash`, which is what Entire writes. In `@github/copilot@1.0.63` (`app.js`, the last release whose bundled JavaScript is readable; later releases ship a native binary, so current behaviour is inferred from it), an entry with both fields runs `powershell` on Windows, but an entry with only `bash` still runs, as `bash.exe --norc --noprofile -c <line>` started through Node's `child_process.spawn` with the hook's `cwd` (by default the session's git root). So the `bash` field is used on Windows: without a `bash.exe` the hook fails to start rather than being skipped, and because Node starts `bash.exe` by bare name, a `bash.exe` in that directory comes first; that is the hook's first program, which this section leaves to the agent.
 
-`hook_command_exec_windows_test.go` runs each wrapper through each agent's shell, and the probe, from a directory of decoy programs and fails if any of them runs. With the CLI missing it also checks the exit code is 0 and that the warning forms print their warning.
+`hook_command_exec_windows_test.go` runs each wrapper through each agent's shell, and the probe, from a directory of decoy programs and fails if any of them runs. With the CLI missing it also checks the exit code is 0 and that the warning forms print their warning. For the plugin and the extension, `TestPlugin_WindowsStartsShFromPath` and `TestExtension_WindowsStartsShFromPath` load the file under Node with the platform faked to `win32`, PATH replaced and `node:child_process` recorded (`testutil.RunNodeRecordingSpawns`), so they run on every host and, in the Windows CI job, with Windows path rules; `TestWindowsPlugin_IgnoresWorkingDirectorySh` and `TestWindowsExtension_IgnoresWorkingDirectorySh` start them under Node on Windows from a directory of decoy `sh.com`, `sh.exe` and `entire.exe` programs and check the hook reaches the `entire` on PATH. The recorded tests also set `process.versions.bun` to check the Bun order (`.exe` before `.com` in a directory, `.com` only after all of PATH); the decoy tests run Node only.
 
 The first program of a hook line is resolved by the agent's own hook shell before anything in the line runs, and Entire cannot control how that shell looks it up; Entire's wrappers control everything after it. Under a PowerShell hook shell that lookup never searches the working directory; under a cmd.exe hook shell it does. Two cases are therefore still open in sessions the user starts: the leading `sh` of the sh wrapper wherever a host hands it to cmd.exe, and Codex's bare `cmd.exe` launcher when the user's Codex session shell is cmd.exe. Codex's SessionStart hook on native Windows uses the silent nested wrapper like Codex's other hooks, so it runs under PowerShell too; it no longer prints the missing-CLI warning there, because Codex shows that warning only as JSON and JSON cannot sit inside the nested block. For agent processes Entire starts itself, review runs, `review.AppendReviewEnv` also sets `NoDefaultCurrentDirectoryInExePath=1` in the agent's environment (`agent.AppendWindowsPathOnlyLookupEnv`), and so does Pi's `pi --version` preflight, which runs in the reviewed checkout before the review. The agent's hook shell inherits it, so in those runs the first program resolves from PATH too, whichever shell runs the line.
 
-Hooks an earlier version installed keep their old command until the agent's hooks are reinstalled (`entire agent add <agent>` or `entire enable --agent <agent>`). Codex, Cursor, Factory Droid and Antigravity compare Entire's installed commands with the ones install writes, so `entire status` and `entire doctor` report a wrapper written without the PATH-only setting as out of date. Each compares with the form that runs on this host. Codex, Droid and Antigravity accept only this host's form. Cursor accepts the sh form on every host, since its PowerShell runs it wherever sh is on PATH, and the Windows form only on Windows. Cursor and Droid decide by OS alone (`agent.HookHostIsWindows`) and never run the sh probe, so a slow probe cannot flip a healthy install. When Cursor's or Droid's file holds the other OS's current form, usually committed from a teammate's checkout there, they report `agent.HooksForOtherHost`: `entire status` lists the agent as out of date, and `entire doctor` reports it as written for another OS and says that the reinstall rewrites the file for this OS, which breaks a committed file for teammates on the other one. Entire writes one form per OS, so a committed hooks file works on one OS at a time. `entire doctor` also reports, from any repository, an Antigravity title command that `InstallTitleTee` would still upgrade (`antigravity.TitleTeeOutdated`).
+Hooks an earlier version installed keep their old command until the agent's hooks are reinstalled (`entire agent add <agent>` or `entire enable --agent <agent>`). Codex, Cursor, Factory Droid and Antigravity compare Entire's installed commands with the ones install writes, so `entire status` and `entire doctor` report a wrapper written without the PATH-only setting as out of date. Each compares with the form that runs on this host. Codex, Droid and Antigravity accept only this host's form. Cursor accepts the sh form on every host, since its PowerShell runs it wherever sh is on PATH, and the Windows form only on Windows. Cursor and Droid decide by OS alone (`agent.HookHostIsWindows`) and never run the sh probe, so a slow probe cannot flip a healthy install. When Cursor's or Droid's file holds the other OS's current form, usually committed from a teammate's checkout there, they report `agent.HooksForOtherHost`: `entire status` lists the agent as out of date, and `entire doctor` reports it as written for another OS and says that the reinstall rewrites the file for this OS, which breaks a committed file for teammates on the other one. Entire writes one form per OS, so a committed hooks file works on one OS at a time. `entire doctor` also reports, from any repository, an Antigravity title command that `InstallTitleTee` would still upgrade (`antigravity.TitleTeeOutdated`). OpenCode and Pi compare the whole installed file with what this version writes, so a plugin or extension written before the PATH lookup reads as out of date in `entire status` and `entire doctor`, and `entire agent add <agent>` or `entire enable --agent <agent>` rewrites it. A plain `entire enable` in a repository where Entire is already enabled does not reinstall hooks. Repositories usually commit these files, so the rewrite is a change to commit, and until it is, clones keep running the old file.
 
 **The auto-updater's `sh -c` is a considered exception, and it is enforced
 rather than asserted.** `versioncheck.realRunInstaller` (unix only) runs the
@@ -401,6 +414,18 @@ Windows is deliberately outside that invariant rather than an exception to it:
 `realRunInstaller` is unimplemented there, so the string is only ever printed
 for the user to paste.
 
+#### User-level hooks run a pinned binary
+
+Project hooks name a bare `entire`, because they are committed and shared across machines. The user-level hooks `entire enable --global` installs (Claude Code, Codex, OpenCode, Pi) name one absolute path instead: global enable reaches every repository, so a bare name would be looked up on PATH on every agent event in every one of them, and whichever `entire` came first in the agent's environment would run with the hook payload. That is an older install that rejects the hooks' `--scope` flag (Claude Code started from the Dock or an IDE often gets a shorter PATH than the terminal), or a binary a repository's direnv or mise environment puts first.
+
+- **Which binary.** `selectHookBinary` (`cli/global_enable_binary.go`) pins the `entire` on PATH that resolves to the running binary, so the hooks name the stable entry point (`~/.local/bin/entire`, Homebrew's `bin/entire` rather than the versioned Caskroom or Cellar file, a Nix profile's `bin/entire`), else `os.Executable()` as the OS reports it (a dev build run by path). It refuses a temporary build (the temp directory, Go's build cache, any `go-build*` directory) and a binary in a version manager's install directory (`$MISE_INSTALLS_DIR`, else mise's data directory's `installs`; `$ASDF_DATA_DIR/installs`; `/nix/store` when no profile points at it), passing over a refused PATH entry for a later one: their only stable entry point is a shim that picks the binary per directory, and their real path changes with every version. A shim first on PATH is not refused when it falls through to the running binary. A path a git repository tracks, or one reaching the binary through any tracked symlink (a repository's `bin/entire` that its direnv or mise environment puts first on PATH, or a committed directory symlink behind one of the user's own), is passed over, and a running binary that is tracked is refused: a later checkout or pull could retarget it. `gitTracksPath` resolves the path one component at a time and asks git about every symlink it meets and the file it ends at, never a real directory: Homebrew's prefix is a git work tree whose `bin` holds the tracked `brew`. On Windows, when Codex would write its cmd.exe form, that form's limits are checked here too, so no agent is left half pinned.
+- **Where it is kept.** `agent.SetUserHookBinary` records it in `user-hooks-binary.json` beside `user-hooks.json`, under the same lock. `entire enable --global` writes the flag before the pin, and `entire disable --global` clears the pin with `agent.ClearUserHookBinary` only while the flag is still off, so a concurrent enable keeps its pin; `MergedUserFile.Merge` and `GeneratedUserFile.Render` render with it. No record means hooks an earlier global enable wrote, which keep the bare form until `entire enable --global` is run again; status and doctor say so.
+- **Reports.** `entire status` reports a missing, unpinned or version-manager binary without starting anything; `entire doctor` also probes a pinned binary that is not the running one with `--version` (cobra answers the flag before any pre-run, so the probed binary does not rewrite the hooks) and asks git whether a repository tracks it.
+- **Who rewrites them.** `ensureGlobalEnableHooks` runs on every foreground command, but only the pinned binary (`isRunningBinary`) rewrites pinned hooks, so another install or a dev build never points them at itself or writes a format the pinned binary does not understand. The install re-checks, under its lock, that the pin has not changed since it was read.
+- **Quoting.** The path goes into the hook line without quote characters, because the agent's hook shell may be POSIX sh, Git Bash, PowerShell or cmd.exe, and they quote differently. The sh form (`agent.WrapSilentHookCommand`, `WrapJSONWarningHookCommand`, `SilentHookScript`) writes it as one backslash-escaped word, with forward slashes on Windows, and checks it with `[ -x … ]` instead of `command -v entire`. A single quote or a control character cannot be carried, and `agent.ValidateHookBinary` refuses them. OpenCode's plugin and Pi's extension embed the same word in their template literal and string.
+- **Codex's Windows cmd.exe form** (`agent.WrapWindowsSilentHookCommand`) cannot name a path with spaces: quotes inside its `cmd.exe /d /s /c "…"` block break under PowerShell. It adds `set PATH=<dir>;%PATH%& ` to the existing wrapper instead, which takes spaces and parentheses unquoted, and keeps the `where.exe entire` guard and the bare `entire`. The pinned binary therefore wins over every other `entire` while it exists; if it is removed, the next `entire` on PATH runs, as with a bare hook. It pins only a file named `entire.exe` in a directory without `& | < > ^ % " $ ;` or a backtick: `;` would split the directory into two PATH entries. `TestWindowsPinnedWrapper_RunsThePinnedDirectoryFirst` runs it under both Codex hook shells.
+- **Recognition.** `agent.IsManagedHookCommand` accepts the pinned forms (the Windows one already matched `windowsHookWrapperShape`), so an install replaces a bare set with a pinned one and back, and `entire disable --global` removes either. `agent.PinnedHookBinary` names the binary a command runs. Releases before this change do not recognize the pinned forms: one run with global enable on adds a bare set beside them, which the pinned binary's next command removes.
+
 #### Background Workers on Windows - A Headless Console, Not No Console
 
 `execx.SpawnDetached` starts its workers with `CREATE_NO_WINDOW`
@@ -419,3 +444,54 @@ probes to fail. Never route one helper through the other. Windows ignores
 `TestWindowsDetachHelpersSetDistinctConsoleFlags` pins each helper's flags.
 Unix workers start a new session, which already leaves their descendants
 without a terminal.
+
+#### Configured remote identity and SSH aliases
+
+Keep `gitremote.ParseURL` deterministic. Configured-remote identity uses
+`ResolveInfo(ctx, dir, env, rawURL)` to discover an unknown direct SSH host
+through OpenSSH `ssh -G`. Known forges, HTTPS, `entire://`, remote helpers,
+and explicit user reference parsers do not need discovery.
+
+Discovery enriches **only `Forge`**. Preserve `Host`, `Port`, the original
+remote, and Git's authentication/key selection. Never use enrichment to rewrite
+a transport URL or authorize a checkpoint destination; token/transport
+constructors and dedicated-store ownership votes continue using `ParseURL`.
+`ResolveRepository` additionally applies the normalized, known-forge
+checkpoint-matching contract.
+
+Honor `GIT_SSH_COMMAND > core.sshCommand > GIT_SSH > ssh`, but run only the exact
+plain `ssh` command. Never execute configured wrappers or interpret shell
+strings. Pass validated user/port values as separate arguments and set the
+target worktree directory. `ssh -G` evaluates Host/Match rules, including
+**Match exec**, which can execute local commands: discovery is not guaranteed
+to be side-effect-free or network-free.
+
+Bound Git-config and SSH discovery together; shorter caller deadlines win.
+Cancellation uses `execx.TerminateOnCancel` with bounded pipe cleanup. Unix
+kills the process group; Windows currently kills only the direct child.
+Escaped descendants and helpers surviving a successful parent exit may remain.
+Keep the full resolver budget for checkpoint push matching to avoid silently
+suppressing synchronization. Wizard discovery logs when its total scan budget
+expires; unsupported origins are normal skips, and lookup failures are debug
+information.
+
+A parsed `Info` plus an error does not establish identity. Never persist that
+as unsupported or disabled. Successful unknown hosts, unavailable plain SSH,
+and unsupported custom commands return an empty Forge without an error.
+Best-effort callers may preserve parsed coordinates on optional failure, but
+must propagate caller cancellation/deadlines; persistent decisions use strict
+resolution. Forge-qualified cache keys must not match old unqualified keys.
+
+Cache discovery only within one operation, keyed by host/user/port, directory,
+and the complete child environment. Start a new operation after configuration
+or CWD changes. Do not retain context failures or make healthy concurrent
+waiters inherit another caller's cancellation. Targeted repository queries use
+`gitrepo.EnvWithoutRepoOverrides()`; ambient queries honor the caller's selectors.
+Search defaults retain command flags, discard removed inline filters, and
+resolve the current repo lazily when no explicit scope remains.
+
+Tests use `testutil.InstallFakeSSH` (or `InstallFakeSSHWithCalls`) with isolated
+Git configuration. HOME isolation alone is insufficient for real OpenSSH,
+which may use the passwd entry's home. Explicit `ssh -F <temporary-config>`
+probes are component measurements, not end-to-end benchmarks; do not weaken
+the production custom-command guard to inject `-F`.
