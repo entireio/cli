@@ -1,0 +1,199 @@
+//go:build integration
+
+package integration
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/stretchr/testify/require"
+)
+
+// stillHereCase is one agent's tool hook, run for a session whose intent
+// entire-api already holds.
+type stillHereCase struct {
+	name      string
+	agentName string
+	agentType string
+	hook      string
+	sessionID string
+	payload   func(sessionID string) map[string]any
+}
+
+func stillHereCases() []stillHereCase {
+	codex := func(name, tool, agentID string, input any) stillHereCase {
+		return stillHereCase{name: name, agentName: "codex", agentType: "Codex", hook: "post-tool-use", sessionID: "codex-session-1",
+			payload: func(id string) map[string]any {
+				p := map[string]any{"session_id": id, "turn_id": "t", "cwd": "", "tool_name": tool, "tool_use_id": "c1",
+					"tool_input": input, "tool_response": ""}
+				if agentID != "" {
+					// A subagent's calls carry the root's session_id: while the
+					// parent waits on it, they are the session's only activity.
+					p["agent_id"], p["agent_type"] = agentID, "worker"
+				}
+				return p
+			}}
+	}
+	return []stillHereCase{
+		codex("codex shell call", "Bash", "", map[string]any{"command": "go test ./..."}),
+		codex("codex MCP call", "mcp__linear__get_issue", "", map[string]any{"id": "x"}),
+		codex("codex subagent call", "Bash", "child", map[string]any{"command": "ls"}),
+	}
+}
+
+// seedSentIntent records an intent entire-api accepted 20 minutes ago, so a
+// still-here is due.
+func seedSentIntent(t *testing.T, env *TestEnv, sessionID string) {
+	t.Helper()
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	old := time.Now().Add(-20 * time.Minute)
+	state.SessionIntent = &session.IntentState{Text: "ship it", SetAt: old, SentText: "ship it", SeenAt: &old, SpawnedAt: &old}
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+}
+
+func runStillHereHook(t *testing.T, env *TestEnv, tc stillHereCase) {
+	t.Helper()
+	input, err := json.Marshal(tc.payload(tc.sessionID))
+	require.NoError(t, err)
+	out := env.newHookRunner().runAgentHookWithOutput(tc.agentName, tc.hook, input)
+	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
+}
+
+func setupStillHereCase(t *testing.T, tc stillHereCase) (*TestEnv, *sessionIntentServer) {
+	t.Helper()
+	env, server := newSessionIntentEnv(t)
+	writeAgentState(t, env, tc.sessionID, tc.agentType)
+	seedSentIntent(t, env, tc.sessionID)
+	return env, server
+}
+
+// Through a long turn, any tool call tells entire-api the session is still
+// here once the last send is 15 minutes old, not only turn start and end.
+func TestSessionIntent_ToolCallSendsStillHere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range stillHereCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, server := setupStillHereCase(t, tc)
+
+			runStillHereHook(t, env, tc)
+			require.True(t, spawnedRecently(t, env, tc.sessionID), "a tool call must start a sender for a due still-here")
+
+			runSender(t, env, tc.sessionID)
+			posts := server.recordedPosts()
+			require.Len(t, posts, 1)
+			require.Empty(t, posts[0].Body, "still-here is an empty body")
+		})
+	}
+}
+
+// A Codex apply_patch call still records the files it touched, and counts as
+// activity too.
+func TestSessionIntent_CodexPatchTracksFilesAndSendsStillHere(t *testing.T) {
+	t.Parallel()
+	tc := stillHereCases()[0]
+	env, _ := setupStillHereCase(t, tc)
+	env.WriteFile("patched.txt", "patched\n")
+	tc.payload = func(id string) map[string]any {
+		return map[string]any{"session_id": id, "turn_id": "t", "cwd": env.RepoDir, "tool_name": "apply_patch", "tool_use_id": "c2",
+			"tool_input": map[string]any{"command": "*** Begin Patch\n*** Add File: patched.txt\n+patched\n*** End Patch\n"}}
+	}
+
+	runStillHereHook(t, env, tc)
+
+	require.True(t, spawnedRecently(t, env, tc.sessionID))
+	state, err := env.GetSessionState(tc.sessionID)
+	require.NoError(t, err)
+	require.Contains(t, state.FilesTouched, "patched.txt")
+}
+
+// A tool call with nothing due must leave session state as it was: the hook
+// runs on every call, and Codex waits on it.
+func TestSessionIntent_ToolCallNotDueChangesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range stillHereCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, server := setupStillHereCase(t, tc)
+			state, err := env.GetSessionState(tc.sessionID)
+			require.NoError(t, err)
+			now := time.Now()
+			state.SessionIntent.SeenAt = &now
+			require.NoError(t, env.WriteSessionState(tc.sessionID, state))
+			statePath := filepath.Join(env.RepoDir, ".git", "entire-sessions", tc.sessionID+".json")
+			before, err := os.ReadFile(statePath)
+			require.NoError(t, err)
+
+			runStillHereHook(t, env, tc)
+
+			after, err := os.ReadFile(statePath)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(before, after), "session state must not change")
+			require.Empty(t, server.recordedPosts())
+		})
+	}
+}
+
+// Tool calls start no sender where turn hooks would start none either.
+func TestSessionIntent_ToolCallSendsNothing(t *testing.T) {
+	t.Parallel()
+	tc := stillHereCases()[0]
+
+	t.Run("setting off", func(t *testing.T) {
+		t.Parallel()
+		env, _ := setupStillHereCase(t, tc)
+		env.PatchSettings(map[string]any{"disable_session_intent": true})
+		runStillHereHook(t, env, tc)
+		require.False(t, spawnedRecently(t, env, tc.sessionID))
+	})
+
+	t.Run("review session", func(t *testing.T) {
+		t.Parallel()
+		env, _ := setupStillHereCase(t, tc)
+		state, err := env.GetSessionState(tc.sessionID)
+		require.NoError(t, err)
+		state.Kind = session.KindAgentReview
+		require.NoError(t, env.WriteSessionState(tc.sessionID, state))
+		runStillHereHook(t, env, tc)
+		require.False(t, spawnedRecently(t, env, tc.sessionID))
+	})
+
+	t.Run("session ended", func(t *testing.T) {
+		t.Parallel()
+		env, _ := setupStillHereCase(t, tc)
+		state, err := env.GetSessionState(tc.sessionID)
+		require.NoError(t, err)
+		ended := time.Now().Add(-time.Minute)
+		state.SessionIntent.EndedAt = &ended
+		state.SessionIntent.EndedSent = true
+		require.NoError(t, env.WriteSessionState(tc.sessionID, state))
+		runStillHereHook(t, env, tc)
+		require.False(t, spawnedRecently(t, env, tc.sessionID))
+	})
+
+	t.Run("another agent's session", func(t *testing.T) {
+		t.Parallel()
+		env, _ := setupStillHereCase(t, tc)
+		state, err := env.GetSessionState(tc.sessionID)
+		require.NoError(t, err)
+		state.AgentType = "Claude Code"
+		require.NoError(t, env.WriteSessionState(tc.sessionID, state))
+		runStillHereHook(t, env, tc)
+		require.False(t, spawnedRecently(t, env, tc.sessionID))
+	})
+
+	t.Run("no session state", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		runStillHereHook(t, env, tc)
+		_, err := os.Stat(filepath.Join(env.RepoDir, ".git", "entire-sessions", tc.sessionID+".json"))
+		require.ErrorIs(t, err, os.ErrNotExist, "a tool call creates no session state")
+	})
+}

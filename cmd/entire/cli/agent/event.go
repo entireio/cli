@@ -44,8 +44,9 @@ const (
 	// for subsequent TurnStart/TurnEnd events in the same session.
 	ModelUpdate
 
-	// ToolUse indicates the agent ran a tool that touched files mid-turn.
-	// Carries ModifiedFiles/NewFiles/DeletedFiles so the framework can populate
+	// ToolUse indicates the agent ran a tool mid-turn, which shows the session
+	// is still running. A tool that touched files carries
+	// ModifiedFiles/NewFiles/DeletedFiles so the framework can populate
 	// state.FilesTouched incrementally — without this, agents like Codex that
 	// commit mid-turn (before TurnEnd fires) have no per-tool file accounting,
 	// and the carry-forward path falls back to whole-transcript extraction.

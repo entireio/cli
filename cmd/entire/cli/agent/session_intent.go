@@ -24,6 +24,14 @@ func SessionIntentToolUse(sessionID, command string) *Event {
 	return &Event{Type: ToolUse, SessionID: sessionID, SessionIntent: intent, Timestamp: time.Now()}
 }
 
+// ToolActivity returns the ToolUse event for a tool call that touched no files
+// and stated no intent: it only shows the session is still running. It carries
+// no ToolUseID, which the dispatcher would validate and an agent's tool hook
+// must not fail on.
+func ToolActivity(sessionID string) *Event {
+	return &Event{Type: ToolUse, SessionID: sessionID, Timestamp: time.Now()}
+}
+
 // ShellCommandWithSessionIntent returns the command from a shell tool's input
 // ({"command": "<string>"}) when the input mentions the session intent marker.
 // The marker check comes before decoding, so the common shell call costs one
