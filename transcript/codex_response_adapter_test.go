@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,6 +175,42 @@ func codexResponseCases(t *testing.T) []codexResponseCase {
 				cxCall("t4", "c1"), cxOutput("t5", "c1", "ok"), cxMessage("t6", "b"), cxCall("t7", "c2"),
 				cxMessage("t8", "c"), cxTokens("t9", 20, 0, 8)),
 			check: wantContains(`{"text":"b\n\nc","type":"text"},{"id":"c1"`),
+		},
+		{
+			// Text grows a call that has tools: in one chunk, the call's
+			// later tool call, results, subagent thread and timestamp ride
+			// in the one message that sends it whole when it closes.
+			name: "text grows a call around its tools, outputs and a spawn",
+			content: cxJoin(
+				cxUser("t1", "go"), cxTokens("t2", 5, 0, 1), cxMessage("t3", "a"), cxSpawn("t4", "call_spawn"),
+				cxMessage("t5", "b"), cxCall("t6", "c1"), cxSpawnOutput("t7", "call_spawn"),
+				cxSubagentStarted("t8", "call_spawn", "th-1"), cxReasoning("t9"), cxOutput("t10", "c1", "ok"),
+				cxMessage("t11", "c"), cxTokens("t12", 10, 0, 4),
+				cxUser("t13", "next"), cxMessage("t14", "x"), cxMessage("t15", "y")),
+			check: func(t *testing.T, want []byte, records []Record) {
+				t.Helper()
+				wantContains(`"text":"a\n\nb\n\nc"`, `"agent":{"id":"th-1"}`, `"output":"ok"`, `"text":"x\n\ny"`)(t, want, nil)
+				var ops []Op
+				for _, r := range records {
+					if r.ID == "codex-call:line-3" {
+						ops = append(ops, r.Op)
+					}
+				}
+				if !slices.Equal(ops, []Op{OpMessage, OpAppend, OpMessage}) {
+					t.Fatalf("the grown call's records are %v, want it opened, its spawn appended, then sent whole once", ops)
+				}
+			},
+		},
+		{
+			// Before the first snapshot the output ends the first call, so
+			// every prefix up to it has two grown calls; the snapshot then
+			// merges them, sent whole at the end of the chunk.
+			name: "text grows calls before the first snapshot",
+			content: cxJoin(
+				cxUser("t1", "go"), cxMessage("t2", "a"), cxMessage("t3", "b"), cxCall("t4", "c1"),
+				cxMessage("t5", "c"), cxOutput("t6", "c1", "ok"), cxMessage("t7", "d"), cxMessage("t8", "e"),
+				cxTokens("t9", 10, 0, 4), cxMessage("t10", "f"), cxMessage("t11", "g")),
+			check: wantContains(`"text":"a\n\nb\n\nc\n\nd\n\ne"`, `"output":"ok"`, `"text":"f\n\ng"`),
 		},
 		{
 			name: "a counter decrease",
@@ -422,6 +459,76 @@ func TestCodexResponseRolloutAdapterCost(t *testing.T) {
 		}
 		if want, err := Convert(content, agentOpts("codex")); err != nil || !bytes.Equal(f.Lines(), want) {
 			t.Errorf("first snapshot at %d: fold differs from Convert (err %v)", first, err)
+		}
+	}
+}
+
+// One call of 2,000 text items, alone or between tool calls, after a snapshot
+// or replayed at the first one, takes linear work: fed whole, as Convert
+// feeds it, the records carry each text once, where sending the call whole
+// at every text item carries hundreds of times the rollout's bytes. Fed in
+// chunks, as a live stream is, the call is sent whole at most once per chunk.
+func TestCodexResponseRolloutAdapterTextCost(t *testing.T) {
+	t.Parallel()
+	const items = 2000
+	text := strings.Repeat("model text ", 8)
+	build := func(snapshotFirst, tools bool) []byte {
+		lines := []string{cxUser("t0", "go")}
+		if snapshotFirst {
+			lines = append(lines, cxTokens("t", 10, 0, 5))
+		}
+		for i := range items {
+			lines = append(lines, cxMessage("t", text))
+			if tools {
+				id := fmt.Sprintf("c%d", i)
+				lines = append(lines, cxCall("t", id), cxOutput("t", id, "ok"))
+			}
+		}
+		if !snapshotFirst {
+			lines = append(lines, cxTokens("t", 10, 0, 5))
+		}
+		return cxJoin(lines...)
+	}
+	for _, tc := range []struct {
+		name                 string
+		snapshotFirst, tools bool
+	}{
+		{"texts after a snapshot", true, false},
+		{"texts and tools after a snapshot", true, true},
+		{"texts replayed at the first snapshot", false, false},
+		{"texts and tools replayed at the first snapshot", false, true},
+	} {
+		content := build(tc.snapshotFirst, tc.tools)
+		records := feedCodexResponse(content, 0)
+		sent := 0
+		for _, r := range records {
+			sent += len(r.Content)
+		}
+		if sent > 2*len(content) {
+			t.Errorf("%s: records carry %d content bytes for a %d-byte rollout", tc.name, sent, len(content))
+		}
+		want, err := Convert(content, agentOpts("codex"))
+		if err != nil {
+			t.Fatalf("%s: Convert: %v", tc.name, err)
+		}
+		if got, err := Fold(records, agentOpts("codex")); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: fold differs from Convert (err %v)", tc.name, err)
+		}
+
+		const chunk = 64 << 10
+		feeds := (len(content) + chunk - 1) / chunk
+		messages := map[string]int{}
+		most := 0
+		for _, r := range feedCodexResponse(content, chunk) {
+			if r.Op == OpMessage && r.Role == TypeAssistant {
+				messages[r.ID]++
+				most = max(most, messages[r.ID])
+			}
+		}
+		// A call is sent when it opens, whole once per chunk its text
+		// grows in, and once more by the snapshot's regrouping.
+		if most > feeds+2 {
+			t.Errorf("%s: a call sent whole %d times over %d chunks", tc.name, most, feeds)
 		}
 	}
 }

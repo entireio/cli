@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // CodexResponseRolloutAdapter turns a Codex rollout that takes the
@@ -27,15 +28,19 @@ import (
 //
 // A model call is sent as an empty message when it opens, which the fold
 // hides, so it keeps its place before an anchor that follows it, and is
-// filled in as it grows. Until the first usable total_token_usage snapshot
-// a tool output ends its call; from then on only a snapshot or a prompt
-// does. That snapshot regroups the calls read before it once: the adapter
-// keeps those lines until then, replays them, drops the calls that merged
-// into earlier ones and sends the others again. After it, it keeps only the
-// open call's content, and per tool call its message and, for spawn_agent,
-// its output, so a SubAgentActivity read after the output can add the
-// subagent's thread to the result. Only a spawn_agent call's result takes a
-// thread, as on the item path. A rollout with no usable total_token_usage snapshot keeps its
+// filled in as it grows. Its text leads its content as one block, which no
+// record extends, so text that grows a call sends it whole again, once per
+// Feed or Flush however many text items the chunk holds: when it closes or
+// at the chunk's end, with the call's other changes in that chunk. Until
+// the first usable total_token_usage snapshot a tool output ends its call;
+// from then on only a snapshot or a prompt does. That snapshot regroups
+// the calls read before it once: the adapter keeps those lines until then,
+// replays them, drops the calls that merged into earlier ones and sends the
+// others again. After it, it keeps only the open call's content, and per
+// tool call its message and, for spawn_agent, its output, so a
+// SubAgentActivity read after the output can add the subagent's thread to
+// the result. Only a spawn_agent call's result takes a thread, as on the
+// item path. A rollout with no usable total_token_usage snapshot keeps its
 // lines and its calls' content for the adapter's lifetime; Codex writes
 // totals in current rollouts, subagents' included.
 type CodexResponseRolloutAdapter struct {
@@ -82,7 +87,7 @@ func (a *CodexResponseRolloutAdapter) Feed(chunk []byte) []Record {
 		out = append(out, a.consume(line)...)
 		return true
 	})
-	return out
+	return append(out, a.conv.settle()...)
 }
 
 // Flush treats a held partial line as complete. Call it only once the
@@ -93,7 +98,7 @@ func (a *CodexResponseRolloutAdapter) Flush() []Record {
 	if line == nil {
 		return nil
 	}
-	return a.consume(line)
+	return append(a.consume(line), a.conv.settle()...)
 }
 
 // preset sets what a whole-file conversion knows before reading the
@@ -158,6 +163,7 @@ func (a *CodexResponseRolloutAdapter) flip() []Record {
 		fresh.consume(k.cl, k.n)
 	}
 	fresh.take()
+	fresh.grown = nil
 	keep := make(map[string]bool, len(fresh.calls))
 	for _, call := range fresh.calls {
 		keep[call.key] = true
@@ -169,6 +175,7 @@ func (a *CodexResponseRolloutAdapter) flip() []Record {
 		}
 	}
 	for _, call := range fresh.calls {
+		call.grew = false
 		records = append(records, call.message())
 		if call != fresh.open {
 			call.release()
@@ -199,20 +206,28 @@ type codexResponseConv struct {
 	// rebuild; otherwise a call's content is let go once it closes.
 	track bool
 	calls []*codexResponseCall
+	// grown are the calls whose text grew since the last settle; each is
+	// sent whole once, when it closes or at settle, and its other records
+	// until then are left out, since that message carries them.
+	grown []*codexResponseCall
 	out   []Record
 }
 
 // codexResponseCall is one model call: the items since the previous call
 // closed, with the usage of the token_count event that closed it.
 type codexResponseCall struct {
-	key   string
-	ts    string
-	text  string
+	key string
+	ts  string
+	// texts are the call's text items, joined by blank lines into the
+	// one text block that leads its content.
+	texts []string
 	tools []map[string]json.RawMessage
 	usage *CallUsage
 	// released is set once the call's content is let go; its tool slots
 	// then update it with result records only.
 	released bool
+	// grew is set while the call's text has grown past what was sent.
+	grew bool
 }
 
 // codexResponseSlot is a tool call whose output may still come.
@@ -279,9 +294,36 @@ func (c *codexResponseConv) openCall(ts string, n int) (call *codexResponseCall,
 
 func (c *codexResponseConv) closeOpen() {
 	if c.open != nil && !c.track {
+		c.send(c.open)
 		c.open.release()
 	}
 	c.open = nil
+}
+
+// emit adds r to the records unless it targets a call whose text grew,
+// which is sent whole later.
+func (c *codexResponseConv) emit(call *codexResponseCall, r Record) {
+	if !call.grew {
+		c.out = append(c.out, r)
+	}
+}
+
+// send sends call whole if its text grew since it was last sent.
+func (c *codexResponseConv) send(call *codexResponseCall) {
+	if call.grew {
+		call.grew = false
+		c.out = append(c.out, call.message())
+	}
+}
+
+// settle sends the calls whose text grew whole, and returns the records
+// not yet taken.
+func (c *codexResponseConv) settle() []Record {
+	for _, call := range c.grown {
+		c.send(call)
+	}
+	c.grown = nil
+	return c.take()
 }
 
 // tokenCount attaches the usage delta of a new snapshot to the open call, else
@@ -303,12 +345,12 @@ func (c *codexResponseConv) tokenCount(cl codexLine, n int) {
 			// A usage-only call prints "content":null.
 			c.out = append(c.out, Record{Op: OpMessage, ID: call.key, Role: TypeAssistant, TS: codexTSJSON(call.ts), Usage: &usage})
 		} else {
-			c.out = append(c.out, Record{Op: OpAppend, ID: call.key, TS: codexTSJSON(call.ts), Content: json.RawMessage(`[]`), Usage: &usage})
+			c.emit(call, Record{Op: OpAppend, ID: call.key, TS: codexTSJSON(call.ts), Content: json.RawMessage(`[]`), Usage: &usage})
 		}
 	case c.tracker.stopped():
 		if c.open != nil {
 			if call, _, moved := c.openCall(cl.ts(), n); moved {
-				c.out = append(c.out, call.touch())
+				c.emit(call, call.touch())
 			}
 		}
 	default:
@@ -329,7 +371,7 @@ func (c *codexResponseConv) responseItem(cl codexLine, n int) {
 		case created:
 			c.out = append(c.out, call.message())
 		case moved:
-			c.out = append(c.out, call.touch())
+			c.emit(call, call.touch())
 		}
 		return
 	}
@@ -353,13 +395,16 @@ func (c *codexResponseConv) responseItem(cl codexLine, n int) {
 		if text == "" {
 			return
 		}
-		call, _, _ := c.openCall(cl.ts(), n)
-		if call.text != "" {
-			call.text += "\n\n"
+		call, created, _ := c.openCall(cl.ts(), n)
+		call.texts = append(call.texts, text)
+		if created {
+			c.out = append(c.out, call.message())
+		} else if !call.grew {
+			// The text block leads the content, so no append can grow it:
+			// the call is sent whole, once, when it closes or at settle.
+			call.grew = true
+			c.grown = append(c.grown, call)
 		}
-		call.text += text
-		// The text block leads the content, so the call is sent whole.
-		c.out = append(c.out, call.message())
 	case p.Type == codexTypeFunctionCall:
 		c.toolCall(cl.ts(), n, p, codexToolUseBlock(p), codexTypeFunctionCallOutput)
 	case p.Type == codexTypeCustomToolCall:
@@ -375,6 +420,9 @@ func (c *codexResponseConv) toolCall(ts string, n int, p codexPayload, block map
 	}
 	if created {
 		c.out = append(c.out, call.message())
+		return
+	}
+	if call.grew {
 		return
 	}
 	add, err := json.Marshal([]map[string]json.RawMessage{block})
@@ -428,7 +476,7 @@ func (c *codexResponseConv) setResult(slot *codexResponseSlot, callID string, en
 	if !slot.call.released {
 		slot.call.tools[slot.index]["result"] = buildToolResult(entry)
 	}
-	c.out = append(c.out, Record{Op: OpResult, ID: slot.call.key, ToolUseID: callID, Result: toolResult(entry)})
+	c.emit(slot.call, Record{Op: OpResult, ID: slot.call.key, ToolUseID: callID, Result: toolResult(entry)})
 }
 
 func (c *codexResponseConv) user(ts, text string, n int) {
@@ -444,7 +492,7 @@ func (c *codexResponseConv) user(ts, text string, n int) {
 }
 
 func (call *codexResponseCall) empty() bool {
-	return call.text == "" && len(call.tools) == 0
+	return len(call.texts) == 0 && len(call.tools) == 0
 }
 
 // message is the record that sends the call whole. An empty call's content
@@ -454,7 +502,7 @@ func (call *codexResponseCall) message() Record {
 	r := Record{Op: OpMessage, ID: call.key, Role: TypeAssistant, TS: codexTSJSON(call.ts)}
 	switch {
 	case !call.empty():
-		r.Content = codexBuildContent(call.text, call.tools)
+		r.Content = codexBuildContent(strings.Join(call.texts, "\n\n"), call.tools)
 	case call.usage == nil:
 		r.Content = json.RawMessage(`[]`)
 	}
@@ -472,7 +520,7 @@ func (call *codexResponseCall) touch() Record {
 }
 
 func (call *codexResponseCall) release() {
-	call.text, call.tools, call.released = "", nil, true
+	call.texts, call.tools, call.released = nil, nil, true
 }
 
 // codexRolloutHasSnapshots reports whether content has a usable

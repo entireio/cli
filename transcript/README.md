@@ -319,7 +319,12 @@ started it: `codex-user:line-N`, `codex-anchor:line-N` and
 `codex-call:line-N` for a model call. A call is sent as an empty `message`
 when it opens, which the fold hides, so it keeps its place before an anchor
 that follows it, and grows by `append`, `result` and `usage`-carrying
-records (a whole `message` when its text grows). Until the rollout's first
+records. Its text leads its content as one block, which no record can
+extend, so text that grows the call sends it whole again, at most once per
+`Feed` or `Flush`: when it closes or at the chunk's end, carrying the call's
+other changes in that chunk. Fed whole, as `Convert` feeds it, a call is
+sent with its text once; a live stream sends a call whose text grows over
+many chunks once per chunk. Until the rollout's first
 usable `total_token_usage` snapshot, a tool output ends its call; that
 snapshot regroups the calls read before it once: the calls that merged into
 an earlier one are `drop`ped and the others are sent again. A
