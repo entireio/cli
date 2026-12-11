@@ -395,6 +395,7 @@ func TestConfigureCmd_SessionIntentGlobalRefusals(t *testing.T) {
 		{name: "with --project", args: []string{"--global", "--project", "--session-intent=false"}},
 		{name: "without --session-intent", args: []string{"--global", "--telemetry=false"}},
 		{name: "alone", args: []string{"--global"}},
+		{name: "with another setting", args: []string{"--global", "--session-intent=false", "--telemetry=false"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -404,6 +405,8 @@ func TestConfigureCmd_SessionIntentGlobalRefusals(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Empty(t, userSettingsJSON(t), "user settings written")
+			assert.NotContains(t, rawSettings(t, settings.LoadProjectRaw), "telemetry", "project settings written")
+			assert.NotContains(t, rawSettings(t, settings.LoadLocalRaw), "telemetry", "local settings written")
 		})
 	}
 }
