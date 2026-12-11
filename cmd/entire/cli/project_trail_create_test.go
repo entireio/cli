@@ -287,3 +287,50 @@ func TestProjectTrailCreateChecksBaseTrailEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectTrailCreateInheritedFailureGuidance(t *testing.T) {
+	for _, mode := range []string{"link", "read after link"} {
+		t.Run(mode, func(t *testing.T) {
+			reads, links := 0, 0
+			below := api.TrailResource{Branch: "lower", Status: "open", Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
+			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID:
+					reads++
+					if reads > 1 {
+						http.Error(w, "result unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					w.Header().Set("ETag", `W/"base-parent"`)
+					assert.NoError(t, json.NewEncoder(w).Encode(projectTrailTestResource()))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID+"/changes":
+					links++
+					assert.Equal(t, "stack-retry", r.Header.Get("Idempotency-Key"))
+					if mode == "link" {
+						http.Error(w, "link unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(api.ChangeCreateResponse{ID: projectTrailTestChange, TrailID: projectTrailTestID, RepositoryID: projectTrailTestChange}))
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					http.Error(w, "unexpected", http.StatusInternalServerError)
+				}
+			}, below)
+			_, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "Intent", "--idempotency-key", "stack-retry", "--json")
+			require.Error(t, err)
+			require.Equal(t, 1, links)
+			if mode == "link" {
+				require.Equal(t, 1, reads)
+				require.ErrorContains(t, err, "link stacked Change to trail "+projectTrailTestID)
+				require.ErrorContains(t, err, "entire trail link")
+				require.ErrorContains(t, err, "--idempotency-key='stack-retry'")
+				require.NotContains(t, notice, "Linked branch")
+			} else {
+				require.Equal(t, 2, reads)
+				require.ErrorContains(t, err, "branch linked to trail "+projectTrailTestID)
+				require.ErrorContains(t, err, "do not rerun trail create")
+				require.Contains(t, notice, "Linked branch")
+			}
+		})
+	}
+}
