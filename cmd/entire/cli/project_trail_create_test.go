@@ -22,7 +22,7 @@ func setupRepositoryTrailCreation(t *testing.T, forge string, handler http.Handl
 
 // setupRepositoryTrailCreationWithRepo answers create's repository settings
 // read with repoJSON ("" for a 404) and passes every other request to handler.
-func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, handler http.HandlerFunc) (*fakeCellCore, *fakeProjectTrailCore) {
+func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, handler http.HandlerFunc, baseChanges ...api.TrailResource) (*fakeCellCore, *fakeProjectTrailCore) {
 	t.Helper()
 	project, server := setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange {
@@ -32,6 +32,10 @@ func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, 
 			}
 			_, err := w.Write([]byte(repoJSON))
 			assert.NoError(t, err)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange+"/changes" {
+			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailListResponse{Trails: baseChanges}))
 			return
 		}
 		handler(w, r)
@@ -194,4 +198,53 @@ func TestProjectTrailCreateRepositoryScopeChecksResponseOwner(t *testing.T) {
 	})
 	_, _, err := executeProjectTrailTest(t, "create", "--no-branch", "--repo", "gh/acme/widget", "--title", "Intent")
 	require.ErrorContains(t, err, "identity does not match")
+}
+
+func TestProjectTrailCreateInheritsBaseTrail(t *testing.T) {
+	for _, status := range []string{"open", "draft"} {
+		t.Run(status, func(t *testing.T) {
+			changes, reads := 0, 0
+			below := api.TrailResource{ID: projectTrailTestChange, Branch: "lower", Status: status, Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject, Number: 42}}
+			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID:
+					reads++
+					w.Header().Set("ETag", `W/"base-parent"`)
+					out := projectTrailTestResource()
+					out.Title = "Existing intent"
+					assert.NoError(t, json.NewEncoder(w).Encode(out))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID+"/changes":
+					changes++
+					assert.Equal(t, `W/"base-parent"`, r.Header.Get("If-Match"))
+					assert.Equal(t, "stack-retry", r.Header.Get("Idempotency-Key"))
+					var in api.ChangeCreateRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+					assert.Equal(t, "upper", in.BranchName)
+					assert.Equal(t, "refs/heads/lower", in.Base)
+					assert.NoError(t, json.NewEncoder(w).Encode(api.ChangeCreateResponse{ID: projectTrailTestChange, TrailID: projectTrailTestID, RepositoryID: projectTrailTestChange}))
+				default:
+					t.Errorf("unexpected write or read: %s %s", r.Method, r.URL)
+					http.Error(w, "unexpected", http.StatusInternalServerError)
+				}
+			}, below)
+			out, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "refs/heads/lower", "--title", "Unused new intent", "--idempotency-key", "stack-retry", "--json")
+			require.NoError(t, err)
+			require.Equal(t, 1, changes)
+			require.Equal(t, 2, reads)
+			require.Contains(t, out, "Existing intent")
+			require.NotContains(t, out, "Unused new intent")
+			require.Contains(t, notice, "base Change's trail")
+		})
+	}
+}
+
+func TestProjectTrailCreateIgnoresInactiveBaseChanges(t *testing.T) {
+	for _, status := range []string{"merged", "closed"} {
+		t.Run(status, func(t *testing.T) {
+			below := api.TrailResource{Branch: "lower", Status: status, Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
+			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, repositoryTrailCreationHandler(t, "et", nil), below)
+			_, _, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
+			require.NoError(t, err)
+		})
+	}
 }

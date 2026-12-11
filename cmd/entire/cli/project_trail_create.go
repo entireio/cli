@@ -13,6 +13,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/internal/coreapi"
 )
@@ -37,6 +38,10 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 	if err := requireTrailsEnabledForCreate(cmd.Context(), target.Client, repoID, target.RepoRef, trailRepoFlag(cmd) == ""); err != nil {
 		return api.ProjectTrail{}, err
 	}
+	inherited, etag, err := projectTrailForBase(cmd.Context(), target, change)
+	if err != nil {
+		return api.ProjectTrail{}, err
+	}
 	published := ""
 	if publishesLocalBranch(cmd, change) {
 		if err := publishProjectTrailBranch(cmd, change.BranchName); err != nil {
@@ -44,13 +49,25 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 		}
 		published = change.BranchName
 	}
+	if inherited.ID != "" {
+		key = projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)
+		if _, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key); err != nil {
+			return api.ProjectTrail{}, fmt.Errorf("link stacked Change to trail %s: %w\n%s", inherited.ID, err, projectTrailLinkRetry(cmd, target, change, key))
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Linked branch to base Change's trail #%d (%s)\n", inherited.Number, inherited.ID)
+		out, _, err := target.read(cmd.Context())
+		if err != nil {
+			return api.ProjectTrail{}, fmt.Errorf("branch linked to trail %s, but reading the result failed: %w; do not rerun trail create", inherited.ID, err)
+		}
+		return out, nil
+	}
 	path := target.BasePath + "?" + url.Values{"project_id": {target.ProjectID}}.Encode()
 	var headers http.Header
 	if change.BranchName == "" && key != "" {
 		headers = http.Header{"Idempotency-Key": {projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)}}
 	}
 	var out api.ProjectTrail
-	etag, err := target.Client.ProjectTrailRequest(cmd.Context(), http.MethodPost, path, request, headers, &out)
+	etag, err = target.Client.ProjectTrailRequest(cmd.Context(), http.MethodPost, path, request, headers, &out)
 	if err != nil {
 		if headers != nil {
 			return api.ProjectTrail{}, fmt.Errorf("create repository-scoped trail (retry with --idempotency-key %s and the same fields): %w", key, err)
@@ -245,4 +262,38 @@ func trailCreateRefused(err error) bool {
 	default:
 		return code >= 400 && code < 500
 	}
+}
+
+func projectTrailForBase(ctx context.Context, target *projectTrailTarget, change api.ChangeCreateRequest) (api.ProjectTrail, string, error) {
+	base := strings.TrimPrefix(change.Base, "refs/heads/")
+	if change.BranchName == "" || base == "" || base == strings.TrimPrefix(change.BranchName, "refs/heads/") {
+		return api.ProjectTrail{}, "", nil
+	}
+	path, err := api.RepoChangesPath(change.RepositoryID)
+	if err != nil {
+		return api.ProjectTrail{}, "", fmt.Errorf("resolve repository Changes: %w", err)
+	}
+	below, err := findTrailAtPath(ctx, target.Client, path, func(candidate api.TrailResource) bool {
+		return candidate.Branch == base && (candidate.Status == string(trail.StatusOpen) || candidate.Status == string(trail.StatusDraft))
+	})
+	if err != nil {
+		return api.ProjectTrail{}, "", fmt.Errorf("find base Change: %w", err)
+	}
+	if below == nil {
+		return api.ProjectTrail{}, "", nil
+	}
+	if below.Parent == nil || !looksLikeULID(below.Parent.ID) || below.Parent.ProjectID != target.ProjectID {
+		return api.ProjectTrail{}, "", errors.New("base Change has no discoverable Trail in this project")
+	}
+	inherited := *target
+	inherited.TrailID, inherited.Number = below.Parent.ID, below.Parent.Number
+	trail, etag, err := inherited.read(ctx)
+	if err != nil {
+		return api.ProjectTrail{}, "", fmt.Errorf("read base Change's Trail: %w", err)
+	}
+	if trail.Status == "closed" {
+		return api.ProjectTrail{}, "", nil
+	}
+	*target = inherited
+	return trail, etag, nil
 }

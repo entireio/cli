@@ -819,9 +819,7 @@ func TestFindTrailStopsWhenServerRepeatsUnpaginatedFullPage(t *testing.T) {
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
-	if err != nil {
-		t.Fatalf("findTrailByBranch: %v", err)
-	}
+	require.ErrorContains(t, err, "repeated page cursor")
 	if found != nil {
 		t.Fatalf("found = %#v, want nil", found)
 	}
@@ -849,9 +847,7 @@ func TestFindTrailStopsAtMaxPagesWithoutTotal(t *testing.T) {
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
-	if err != nil {
-		t.Fatalf("findTrailByBranch: %v", err)
-	}
+	require.ErrorContains(t, err, "page limit")
 	if found != nil {
 		t.Fatalf("found = %#v, want nil", found)
 	}

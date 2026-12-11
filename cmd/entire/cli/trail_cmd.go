@@ -1236,7 +1236,7 @@ func findTrailAtPath(ctx context.Context, client *api.Client, basePath string, m
 	// trails beyond the first entire-api page.
 	cursor := ""
 	seenTokens := map[string]bool{}
-	for range trailFindMaxPages {
+	for page := range trailFindMaxPages {
 		resp, err := client.Get(ctx, basePath+trailListPageQuery(nil, trailListServerMaxLimit, cursor))
 		if err != nil {
 			return nil, fmt.Errorf("list trails: %w", err)
@@ -1267,9 +1267,12 @@ func findTrailAtPath(ctx context.Context, client *api.Client, basePath string, m
 		}
 		cursor = strings.TrimSpace(*listResp.NextCursor)
 		if seenTokens[cursor] {
-			break
+			return nil, errors.New("trail lookup returned a repeated page cursor")
 		}
 		seenTokens[cursor] = true
+		if page == trailFindMaxPages-1 {
+			return nil, errors.New("trail lookup exceeded its page limit; could not determine whether the branch has a Change")
+		}
 	}
 	return nil, nil //nolint:nilnil // nil, nil means "not found" — callers check both
 }
