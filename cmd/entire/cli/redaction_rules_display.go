@@ -1,19 +1,12 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"io"
 
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/spf13/cobra"
 )
-
-// loadUserRedactionHere resolves the user redaction rule set for the current
-// repository, or for no repository when there is none.
-func loadUserRedactionHere(ctx context.Context) *settings.UserRedaction {
-	return settings.LoadUserRedactionHere(ctx)
-}
 
 // writeEffectiveRedaction lists the redaction rule sets in effect here with
 // their source (repo, user:all, user:repo <key>) and any user_redaction entry
@@ -67,7 +60,7 @@ func effectiveRedaction(s *settings.EntireSettings, user *settings.UserRedaction
 // checkUserRedaction is doctor's report on the user's redaction rules.
 func checkUserRedaction(cmd *cobra.Command) {
 	ctx := cmd.Context()
-	user := loadUserRedactionHere(ctx)
+	user := settings.LoadUserRedactionHere(ctx)
 	if user.Empty() && len(user.Rejections) == 0 {
 		return
 	}
