@@ -1458,7 +1458,7 @@ func TestHandleLifecycleSubagentEnd_ScanSkippedMarkerSkipsNewFileDetection(t *te
 
 	// Process A: pre-task capture under a breached budget writes the marker.
 	gitrepo.SetStatusBudgetBreachedForTesting(true)
-	require.NoError(t, CapturePreTaskState(ctx, "", toolUseID))
+	require.NoError(t, CapturePreTaskState(ctx, "", toolUseID, ""))
 	gitrepo.SetStatusBudgetBreachedForTesting(false)
 
 	preState, err := LoadPreTaskState(ctx, toolUseID)
