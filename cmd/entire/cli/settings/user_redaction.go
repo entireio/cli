@@ -131,7 +131,7 @@ func loadUserRedaction(ctx context.Context, worktreeRoot string, rootErr error) 
 		// user rules are not applied.
 		if errors.Is(err, osroot.ErrSymlinkedPath) {
 			ur.Ignored = err
-			ur.reject(ctx, fmt.Sprintf("%s: not applied, because the user settings file is skipped: %v", userRedactionKey, err))
+			ur.reject(ctx, fmt.Sprintf("%s: not checked, the user settings file is skipped (%v), so any rules there are not applied", userRedactionKey, err))
 			return ur
 		}
 		if usersettings.DeclaresBlock(userRedactionKey) {
@@ -330,8 +330,8 @@ func (ur *UserRedaction) PIICategories() (email, phone, address, ip bool) {
 		if p == nil || !p.Enabled {
 			continue
 		}
-		e, ph, a, i := p.Categories()
-		email, phone, address, ip = email || e, phone || ph, address || a, ip || i
+		em, ph, ad, i := p.Categories()
+		email, phone, address, ip = email || em, phone || ph, address || ad, ip || i
 	}
 	return email, phone, address, ip
 }

@@ -61,7 +61,7 @@ func TestUserRedaction_SymlinkedUserFileWarns(t *testing.T) {
 
 	var text bytes.Buffer
 	writeEffectiveRedaction(&text, &settings.EntireSettings{}, user, "  ")
-	assert.Contains(t, text.String(), "ignoring user redaction: user_redaction: not applied")
+	assert.Contains(t, text.String(), "ignoring user redaction: user_redaction: not checked")
 	assert.Contains(t, text.String(), "symbolic link")
 	assert.NotContains(t, text.String(), "refuse to run")
 

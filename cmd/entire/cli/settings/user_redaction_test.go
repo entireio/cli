@@ -238,17 +238,27 @@ func TestUserRedaction_UnnormalizableOriginIsNotAFailure(t *testing.T) {
 // preferences and repos: settings reads refuse to follow it, so its
 // user_redaction is ignored with a reason rather than failing redaction
 // closed, even when the file it names holds an entry that would fail.
+//
+// The link is not followed, so whether the target has a user_redaction block
+// cannot be known: both targets read the same.
 func TestUserRedaction_SymlinkedFileIsIgnoredNotUnloaded(t *testing.T) {
-	root, _, _ := newUserTierRepo(t)
-	target := filepath.Join(t.TempDir(), "dotfiles-settings.json")
-	require.NoError(t, os.WriteFile(target, []byte(`{"user_redaction": {"all": {"custom_redaction": {"A": "a+"}}}}`), 0o600))
-	require.NoError(t, os.Symlink(target, filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)))
+	for name, target := range map[string]string{
+		"target with a bad entry":  `{"user_redaction": {"all": {"custom_redaction": {"A": "a+"}}}}`,
+		"target without the block": `{"preferences": {}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _, _ := newUserTierRepo(t)
+			path := filepath.Join(t.TempDir(), "dotfiles-settings.json")
+			require.NoError(t, os.WriteFile(path, []byte(target), 0o600))
+			require.NoError(t, os.Symlink(path, filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)))
 
-	ur := loadUserRedaction(t.Context(), root, nil)
-	require.NoError(t, ur.Unloaded, "a symlinked user settings file must not block doctor bundle or session intent")
-	require.ErrorIs(t, ur.Ignored, osroot.ErrSymlinkedPath)
-	assert.True(t, ur.Empty())
-	require.Len(t, ur.Rejections, 1)
-	assert.Contains(t, ur.Rejections[0], "symbolic link")
-	assert.Contains(t, ur.Rejections[0], "not applied")
+			ur := loadUserRedaction(t.Context(), root, nil)
+			require.NoError(t, ur.Unloaded, "a symlinked user settings file must not block doctor bundle or session intent")
+			require.ErrorIs(t, ur.Ignored, osroot.ErrSymlinkedPath)
+			assert.True(t, ur.Empty())
+			require.Len(t, ur.Rejections, 1)
+			assert.Contains(t, ur.Rejections[0], "symbolic link")
+			assert.Contains(t, ur.Rejections[0], "not checked")
+		})
+	}
 }
