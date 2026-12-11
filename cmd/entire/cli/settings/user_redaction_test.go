@@ -1,0 +1,159 @@
+package settings
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+)
+
+// These tests point the user config directory somewhere temporary with
+// t.Setenv (newUserTierRepo), so none of them call t.Parallel.
+
+func TestUserRedaction_AllAndMatchingRepoEntryApply(t *testing.T) {
+	root, _, _ := newUserTierRepo(t)
+	testutil.InitRepo(t, root)
+	testutil.RunGit(t, root, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	writeUserSettings(t, `{"user_redaction": {
+		"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}},
+		"repos": {
+			"gh/acme/widgets": {"pii": {"enabled": true, "address": true}},
+			"gh/other/thing": {"custom_redactions": {"OTHER": "other_[0-9]{4}"}}
+		}
+	}}`)
+
+	ur := LoadUserRedaction(t.Context(), root)
+	require.NoError(t, ur.Unloaded)
+	require.Len(t, ur.Entries, 2)
+	assert.Equal(t, UserRedactionSourceAll, ur.Entries[0].Source)
+	assert.Equal(t, `user:repo github.com/acme/widgets`, ur.Entries[1].Source)
+	assert.Equal(t, []UserRedactionPattern{{Source: UserRedactionSourceAll, Label: "ACME", Pattern: "acme_[a-z]{8}"}}, ur.CustomRedactions())
+	assert.True(t, ur.PIIEnabled())
+	email, phone, address, ip := ur.PIICategories()
+	assert.True(t, email && phone && address && ip)
+}
+
+func TestUserRedaction_NoRepoUsesAll(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {
+		"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}},
+		"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}
+	}}`)
+
+	ur := LoadUserRedaction(t.Context(), "")
+	require.NoError(t, ur.Unloaded)
+	require.Len(t, ur.Entries, 1)
+	assert.Equal(t, UserRedactionSourceAll, ur.Entries[0].Source)
+}
+
+func TestUserRedaction_ScannerDisableRejected(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {"all": {
+		"betterleaks": {"enabled": false},
+		"goredact": {"enabled": true},
+		"custom_redactions": {"ACME": "acme_[a-z]{8}"}
+	}}}`)
+
+	ur := LoadUserRedaction(t.Context(), "")
+	// Refusing to narrow coverage loses none of the user's rules, so the
+	// rest of the entry still applies and redaction does not fail closed.
+	require.NoError(t, ur.Unloaded)
+	require.Len(t, ur.Rejections, 1)
+	assert.Contains(t, ur.Rejections[0], "betterleaks.enabled=false is ignored")
+	assert.False(t, ur.EnablesBetterleaks())
+	assert.True(t, ur.EnablesGoredact())
+	assert.Len(t, ur.CustomRedactions(), 1)
+}
+
+func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
+	for name, block := range map[string]string{
+		"unknown key":           `{"all": {"custom_redaction": {"A": "a+"}}}`,
+		"wrong type":            `{"all": {"custom_redactions": ["a+"]}}`,
+		"privacy filter":        `{"all": {"openai_privacy_filter": {"enabled": true, "command": "/tmp/x"}}}`,
+		"images not redaction":  `{"all": {"images": "drop"}}`,
+		"invalid PII regex":     `{"all": {"pii": {"enabled": true, "custom_patterns": {"EMP": "E[0-9"}}}}`,
+		"empty-matching custom": `{"all": {"custom_redactions": {"A": "a*"}}}`,
+		"bad outer shape":       `{"everywhere": {}}`,
+		"bad repo entry":        `{"repos": {"/": {"pii": {"enabled": "yes"}}}}`,
+		"one bad of two (all)":  `{"all": {"pii": {"enabled": true, "emial": true}}, "repos": {"/": {"custom_redactions": {"A": "a+"}}}}`,
+		"user file is not JSON": ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _, _ := newUserTierRepo(t)
+			if name == "user file is not JSON" {
+				writeUserSettings(t, `{"user_redaction": {"all": {}}`)
+			} else {
+				writeUserSettings(t, `{"user_redaction": `+block+`}`)
+			}
+
+			ur := LoadUserRedaction(t.Context(), root)
+			require.Error(t, ur.Unloaded, "a user rule that cannot be applied must make redaction fail closed")
+			assert.NotEmpty(t, ur.Rejections)
+			for _, e := range ur.Entries {
+				assert.NotEqual(t, UserRedactionSourceAll, e.Source, "a rejected entry must not be applied")
+			}
+		})
+	}
+}
+
+// An unreadable user file that never mentions user_redaction keeps the old
+// behavior: the repository's own redaction is not failed for it.
+func TestUserRedaction_UnrelatedBadUserFileDoesNotFailClosed(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"preferences": {}`)
+
+	ur := LoadUserRedaction(t.Context(), "")
+	require.NoError(t, ur.Unloaded)
+	assert.True(t, ur.Empty())
+}
+
+func TestUserRedaction_PIIEnabledByEitherEntry(t *testing.T) {
+	root, _, _ := newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {
+		"all": {"pii": {"enabled": false, "custom_patterns": {"OFF": "off_[0-9]+"}}},
+		"repos": {"`+root+`": {"pii": {"enabled": true, "email": false, "phone": false, "ip": false, "custom_patterns": {"EMP": "E[0-9]{6}"}}}}
+	}}`)
+
+	ur := LoadUserRedaction(t.Context(), root)
+	require.NoError(t, ur.Unloaded)
+	assert.True(t, ur.PIIEnabled())
+	email, phone, address, ip := ur.PIICategories()
+	assert.False(t, email || phone || address || ip)
+	// Patterns of an entry that leaves PII off do not apply, as in the
+	// repository's settings.
+	require.Len(t, ur.PIIPatterns(), 1)
+	assert.Equal(t, "EMP", ur.PIIPatterns()[0].Label)
+}
+
+// The block sits beside `preferences`, which must keep loading in full.
+func TestPreferencesUnaffectedByUserRedaction(t *testing.T) {
+	_, project, local := newUserTierRepo(t)
+	writeUserSettings(t, `{
+		"preferences": {"telemetry": true, "log_level": "debug"},
+		"user_redaction": {"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}}}
+	}`)
+
+	s, err := loadMergedSettings(t.Context(), project, "", local)
+	require.NoError(t, err)
+	require.NotNil(t, s.Telemetry)
+	assert.True(t, *s.Telemetry)
+	assert.Equal(t, "debug", s.LogLevel)
+	assert.Empty(t, s.UserLayerRejections())
+	// The repository's own rules are untouched: user rules are a separate set.
+	assert.Nil(t, s.Redaction)
+}
+
+func TestUserRedaction_Summary(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {"all": {
+		"custom_redactions": {"A": "a_[0-9]+", "B": "b_[0-9]+"},
+		"pii": {"enabled": true, "phone": false, "custom_patterns": {"EMP": "E[0-9]{6}"}},
+		"goredact": {"enabled": true}
+	}}}`)
+
+	ur := LoadUserRedaction(t.Context(), "")
+	assert.Equal(t, []RedactionRuleSetSummary{{Source: "user:all", Rules: "2 custom pattern(s), PII (email, ip) + 1 PII pattern(s), goredact on"}}, ur.Summary())
+	assert.Equal(t, RedactionRuleSetSummary{Source: "repo", Rules: "built-in rules only (rule packs in .entire/redactors/ not listed)"}, (&EntireSettings{}).RepoRedactionSummary())
+}

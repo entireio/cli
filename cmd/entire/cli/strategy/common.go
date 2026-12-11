@@ -475,7 +475,10 @@ func RedactionRulesUnloaded() error {
 
 // EnsureRedactionConfigured loads redaction settings and configures the
 // redact package: scanner engines, PII detection (opt-in), inline
-// custom_redactions, and rule packs auto-discovered from .entire/redactors/.
+// custom_redactions, rule packs auto-discovered from .entire/redactors/, and
+// the developer's own user_redaction rules for this repository (the user
+// settings file's "all" entry plus matching "repos" entries), merged in
+// additively: they can add rules, never remove the repository's.
 //
 // Must be called at each process entry point before checkpoint writes.
 // Returns an error ONLY for scanner-specific failures (invalid scanner
@@ -520,9 +523,16 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			s = &settings.EntireSettings{}
 		}
 
+		// The developer's own rules. One that cannot be applied fails closed
+		// like a repository rule that cannot be loaded.
+		user := loadUserRedactionForRedaction(ctx)
+		if user.Unloaded != nil && errRedactionRulesUnloaded == nil {
+			errRedactionRulesUnloaded = fmt.Errorf("user_redaction: %w", user.Unloaded)
+		}
+
 		if err := redact.ConfigureScanners(redact.ScannersConfig{
-			Betterleaks: s.BetterleaksEnabled(),
-			Goredact:    s.GoredactEnabled(),
+			Betterleaks: s.BetterleaksEnabled() || user.EnablesBetterleaks(),
+			Goredact:    s.GoredactEnabled() || user.EnablesGoredact(),
 		}); err != nil {
 			// Keep configuring the rest: the sticky error still fails the
 			// callers that fail closed, and the one caller that only logs must
@@ -530,7 +540,7 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			// process. No narrowed-coverage notice — the selection that would
 			// have narrowed coverage never took effect.
 			errRedactionScanner = fmt.Errorf("%w: %w", settings.ErrScannerConfig, err)
-		} else {
+		} else if !user.EnablesBetterleaks() {
 			maybeWarnNarrowedScanners(ctx, s)
 		}
 
@@ -546,12 +556,13 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			)
 		}
 
-		// PII detection (opt-in).
-		if s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled {
-			redact.ConfigurePII(piiConfigFromSettings(s.Redaction.PII, logger))
+		// PII detection (opt-in): on when the repository or the user turns it on.
+		piiEnabled := (s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled) || user.PIIEnabled()
+		if piiEnabled {
+			redact.ConfigurePII(mergedPIIConfig(s, user, logger))
 		}
 
-		// Custom rules: inline + packs.
+		// Custom rules: inline + packs, plus the user's as their own list.
 		var inline map[string]string
 		if s.Redaction != nil {
 			inline = s.Redaction.CustomRedactions
@@ -577,20 +588,8 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 				slog.String("error", lerr.Error()),
 			)
 		}
-		if len(inline) > 0 || len(packs) > 0 {
-			redact.ConfigureCustomRules(redact.CustomRulesConfig{
-				Inline: inline,
-				Packs:  packs,
-				Logger: logger,
-			})
-			configured := len(inline)
-			for _, p := range packs {
-				configured += len(p.Rules)
-			}
-			if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
-				errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
-			}
-		}
+		userRules := userCustomRules(user)
+		configureCustomRedactions(inline, packs, userRules, logger)
 
 		// OpenAI Privacy Filter (opt-in 9th layer).
 		if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
@@ -629,11 +628,11 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			for _, p := range packs {
 				packRules += len(p.Rules)
 			}
-			piiEnabled := s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled
 			logging.Info(logging.WithComponent(ctx, "redaction"), "redaction configured",
 				slog.Int("packs", len(packs)),
 				slog.Int("pack_rules", packRules),
 				slog.Int("inline_patterns", len(inline)),
+				slog.Int("user_patterns", len(userRules)),
 				// Configured counts above, compiled below: a gap between
 				// them means a rule was rejected: it failed to compile or can
 				// match the empty string (warned separately).
@@ -1819,6 +1818,81 @@ func prepareTranscriptIfNeeded(ctx context.Context, ag agent.Agent, transcriptPa
 		// Transcript may not be available yet (e.g., agent not installed).
 		_ = preparer.PrepareTranscript(ctx, transcriptPath) //nolint:errcheck // Best-effort in hook path
 	}
+}
+
+// configureCustomRedactions installs the repository's and the user's custom
+// rules, recording in errRedactionRulesUnloaded any that failed to compile.
+// Called inside initRedactionOnce.
+func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, userRules []redact.LabeledPattern, logger *slog.Logger) {
+	if len(inline) == 0 && len(packs) == 0 && len(userRules) == 0 {
+		return
+	}
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{
+		Inline: inline,
+		Packs:  packs,
+		User:   userRules,
+		Logger: logger,
+	})
+	configured := len(inline) + len(userRules)
+	for _, p := range packs {
+		configured += len(p.Rules)
+	}
+	if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
+		errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
+	}
+}
+
+// loadUserRedactionForRedaction resolves the user rule set for the current
+// repository, or user_redaction.all alone outside one, and warns when part of
+// it cannot be applied.
+func loadUserRedactionForRedaction(ctx context.Context) *settings.UserRedaction {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		root = ""
+	}
+	user := settings.LoadUserRedaction(ctx, root)
+	if user.Unloaded != nil {
+		warnUser(ctx, "redaction",
+			"user_redaction rules not applied",
+			fmt.Sprintf("some of your user_redaction rules could not be applied (%v); run `entire status` for details.", user.Unloaded),
+			slog.String("error", user.Unloaded.Error()),
+		)
+	}
+	return user
+}
+
+// mergedPIIConfig is the PII configuration for the repository's settings and
+// the user's rule set together: each category is on when either side turns
+// it on, and the user's custom patterns are compiled as their own list, so a
+// label both sides define keeps both patterns.
+func mergedPIIConfig(s *settings.EntireSettings, user *settings.UserRedaction, logger *slog.Logger) redact.PIIConfig {
+	cfg := redact.PIIConfig{Enabled: true, Categories: map[redact.PIICategory]bool{}, Logger: logger}
+	if s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled {
+		cfg = piiConfigFromSettings(s.Redaction.PII, logger)
+	}
+	email, phone, address, ip := user.PIICategories()
+	cfg.Categories[redact.PIIEmail] = cfg.Categories[redact.PIIEmail] || email
+	cfg.Categories[redact.PIIPhone] = cfg.Categories[redact.PIIPhone] || phone
+	cfg.Categories[redact.PIIAddress] = cfg.Categories[redact.PIIAddress] || address
+	cfg.Categories[redact.PIIIP] = cfg.Categories[redact.PIIIP] || ip
+	for _, p := range user.PIIPatterns() {
+		cfg.UserPatterns = append(cfg.UserPatterns, redact.LabeledPattern{Label: p.Label, Pattern: p.Pattern})
+	}
+	return cfg
+}
+
+// userCustomRules is the user's custom_redactions as redact rules, labeled
+// with their source for diagnostics (custom rules always emit REDACTED).
+func userCustomRules(user *settings.UserRedaction) []redact.LabeledPattern {
+	patterns := user.CustomRedactions()
+	if len(patterns) == 0 {
+		return nil
+	}
+	rules := make([]redact.LabeledPattern, 0, len(patterns))
+	for _, p := range patterns {
+		rules = append(rules, redact.LabeledPattern{Label: p.Source + "/" + p.Label, Pattern: p.Pattern})
+	}
+	return rules
 }
 
 // piiConfigFromSettings maps enabled PII settings to the redaction config.

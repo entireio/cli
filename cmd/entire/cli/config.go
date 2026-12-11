@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -113,21 +114,42 @@ func resolveLogLevel(ctx context.Context) slog.Level {
 	return level
 }
 
-// ensureLogger attaches a logger to cmd's context unless one is already there,
-// and is the only place that installs one. Two loggers on the same file means
-// two 8KB buffers, and whichever lands in the context second orphans the first —
-// nothing flushes it. Best-effort: a command must not die because a log file
-// could not be opened.
+// ensureLogger attaches the logger for the current worktree (newLogger) to
+// cmd's context unless one is already there.
 func ensureLogger(cmd *cobra.Command) {
+	installLogger(cmd, newLogger)
+}
+
+// installLogger attaches the logger build returns to cmd's context unless one
+// is already there, and is the only place that installs one. Two loggers on
+// the same file means two 8KB buffers, and whichever lands in the context
+// second orphans the first — nothing flushes it. Best-effort: a command must
+// not die because a log file could not be opened.
+func installLogger(cmd *cobra.Command, build func(context.Context) (*logging.Logger, error)) {
 	ctx := cmd.Context()
 	if logging.LoggerFromContext(ctx) != nil {
 		return
 	}
-	l, err := newLogger(ctx)
+	l, err := build(ctx)
 	if err != nil {
 		return
 	}
 	cmd.SetContext(logging.WithLogger(ctx, l))
+}
+
+// homelessLogDir is where agent hooks outside any repository log, under the
+// user cache like unclaimedLogDir: there is no .entire to log in, and the
+// start directory is the user's, never Entire's.
+var homelessLogDir = path.Join(logging.LogsName, "homeless")
+
+// newHomelessLogger builds the logger for an agent hook outside any
+// repository, where newLogger has no worktree.
+func newHomelessLogger(ctx context.Context) (*logging.Logger, error) {
+	l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: homelessLogDir, Level: resolveLogLevel(ctx)})
+	if err != nil {
+		return nil, fmt.Errorf("open log sink: %w", err)
+	}
+	return l, nil
 }
 
 // newLogger builds the logger for .entire/logs/entire.log in the current

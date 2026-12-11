@@ -201,7 +201,11 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// strategy has a stable transcript reference even if the user later
 		// deletes Pi sessions. The pi/ subdir avoids colliding with paths
 		// other agents (or test harnesses) stage under .entire/tmp/.
-		sessionRef := captureTranscript(ctx, sessionID, payload.SessionFile)
+		// Outside a repository nothing is staged (agent.WithReadOnlyParse).
+		sessionRef := payload.SessionFile
+		if !agent.IsReadOnlyParse(ctx) {
+			sessionRef = captureTranscript(ctx, sessionID, payload.SessionFile)
+		}
 		return &agent.Event{
 			Type:       agent.TurnEnd,
 			SessionID:  sessionID,

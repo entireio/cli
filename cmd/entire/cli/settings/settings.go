@@ -1859,7 +1859,7 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 
 	// Scanner engine selection affects everyone who reads the repo's
 	// checkpoints, so it is honored from the committed settings file only.
-	for _, k := range []string{"betterleaks", "goredact"} {
+	for _, k := range []string{scannerBetterleaks, scannerGoredact} {
 		if _, ok := raw[k]; ok {
 			slog.Warn("redaction scanner settings are ignored in settings.local.json; set them in .entire/settings.json",
 				slog.String("key", "redaction."+k))

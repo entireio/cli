@@ -1,0 +1,121 @@
+package strategy
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
+)
+
+// Sessions started outside any repository (global enable only). Their agent
+// hooks find no repository, so no session state is kept anywhere; the only
+// record is a homeless pointer (Worktree ""), written by the agent's own
+// hooks on session start, turn start, turn end and session end. Nothing
+// links commits to these sessions yet.
+
+// crossRepoHomelessDir holds the homeless pointers, apart from
+// crossRepoPointersDir: binaries that predate them (v0.13.7 and older) read
+// that directory to link commits and rewrite its files with their own
+// pointer struct, which would drop the homeless fields.
+const crossRepoHomelessDir = "session-owners-homeless"
+
+const (
+	// homelessPointerMaxAge is how long an untouched homeless pointer is
+	// kept when its owner's liveness cannot be judged.
+	homelessPointerMaxAge = 30 * 24 * time.Hour
+	// crossRepoGCMaxFiles bounds the pointers one GC pass examines, so a
+	// hook never pays for an arbitrarily large directory.
+	crossRepoGCMaxFiles = 256
+)
+
+// HomelessEventKind is the lifecycle event a homeless pointer records.
+type HomelessEventKind int
+
+const (
+	HomelessSessionStart HomelessEventKind = iota + 1
+	HomelessTurnStart
+	HomelessTurnEnd
+	HomelessSessionEnd
+)
+
+// HomelessEvent is one lifecycle event of a session started outside any
+// repository.
+type HomelessEvent struct {
+	Kind      HomelessEventKind
+	AgentType types.AgentType
+	// Owner is the agent process (proclive.ResolveOwner).
+	Owner proclive.Identity
+	// Now is the event time; zero means time.Now.
+	Now time.Time
+}
+
+// RecordHomelessOwner updates the homeless pointer of sessionID, a session
+// started outside any repository, with ev. Only with global enable on.
+// Session start and end also collect old pointers. Best effort: failures are
+// logged.
+func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) {
+	if !crossRepoRecording(ctx, sessionID) {
+		return
+	}
+	logCtx := logging.WithComponent(ctx, "cross-repo")
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+	if err != nil {
+		logging.Debug(logCtx, "could not open the homeless session pointers",
+			slog.String("error", err.Error()))
+		return
+	}
+	defer root.Close()
+	now := ev.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	p := crossRepoPointer{SessionID: sessionID, AgentType: ev.AgentType, Owner: ev.Owner}
+	if prev, ok := readCrossRepoPointerIn(root, crossRepoPointerName(p)); ok {
+		p = prev
+	}
+	p.AgentType, p.UpdatedAt = ev.AgentType, now
+	p.Ended = ev.Kind == HomelessSessionEnd
+	if err := writeCrossRepoPointerIn(root, p); err != nil {
+		logging.Debug(logCtx, "could not record a session started outside a repository",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	if ev.Kind == HomelessSessionStart || ev.Kind == HomelessSessionEnd {
+		gcHomelessPointers(root, p, now, proclive.NewChecker())
+	}
+}
+
+// homelessPointerEnded reports whether p's session is over: its session end
+// was recorded, its owner exited, or (for an owner that runs one session at a
+// time) the owner recorded another session since, as Claude Code does on
+// /clear without a session end. all is every homeless pointer read.
+func homelessPointerEnded(p crossRepoPointer, all []crossRepoPointer, check func(proclive.Identity) proclive.Liveness) bool {
+	if p.Ended || check(p.Owner) == proclive.LivenessDead {
+		return true
+	}
+	return slices.ContainsFunc(all, func(q crossRepoPointer) bool {
+		return q.Owner == p.Owner && q.SessionID != p.SessionID && q.UpdatedAt.After(p.UpdatedAt)
+	})
+}
+
+// gcHomelessPointers removes, among at most crossRepoGCMaxFiles homeless
+// pointers, those of ended sessions and those untouched for
+// homelessPointerMaxAge. current (just written) stays, so a session end is
+// visible until the next pass.
+func gcHomelessPointers(root *os.Root, current crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) {
+	named := readNamedCrossRepoPointersIn(root, crossRepoGCMaxFiles)
+	all := plainPointers(named)
+	for _, p := range named {
+		if p.SessionID == current.SessionID && p.Owner == current.Owner {
+			continue
+		}
+		if now.Sub(p.UpdatedAt) > homelessPointerMaxAge || homelessPointerEnded(p.crossRepoPointer, all, check) {
+			_ = osroot.RemoveNoSymlinks(root, p.name) //nolint:errcheck // the next pass retries
+		}
+	}
+}
