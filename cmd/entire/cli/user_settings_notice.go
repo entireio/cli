@@ -22,10 +22,10 @@ import (
 const userSettingsNoticeDir = "session-notices"
 
 // unreadableUserSettingsText says that the user settings file cannot be read:
-// everything in it, global_enable included, is then ignored, and nothing else
+// everything in it, global_enable and user_redaction included, is then ignored, and nothing else
 // would say so.
 func unreadableUserSettingsText(err error) string {
-	return "Entire could not read your user settings, so global_enable and repos entries there are ignored (" +
+	return "Entire could not read your user settings, so global_enable, repos and user_redaction entries there are ignored (" +
 		tuiutil.SanitizeDisplayText(err.Error()) + "). Run 'entire doctor' for details."
 }
 
