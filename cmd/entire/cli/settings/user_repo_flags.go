@@ -20,6 +20,23 @@ func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) ([]s
 	return setRepoFlag(ctx, worktreeRoot, "enabled", enabled)
 }
 
+// SetRepoSessionIntentDisabled writes disable_session_intent into this
+// repository's `repos` entries, which is how `entire configure
+// --session-intent` opts this developer out, or back in, for every clone and
+// worktree of the repository. It returns every key it wrote, sorted.
+//
+// Unlike `enabled`, the choice is meant for every clone, so:
+//   - it always writes the repository's own key as well (its origin, else its
+//     main worktree's path), since an entry that already matches may name only
+//     this clone's path;
+//   - it refuses when git cannot read the origin, rather than keying the
+//     choice by this clone's path;
+//   - it never writes a folder rule, even one whose path is this worktree,
+//     since that rule also covers every repository below it.
+func SetRepoSessionIntentDisabled(ctx context.Context, worktreeRoot string, disabled bool) ([]string, error) {
+	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceDisableSessionIntent, disabled, true)
+}
+
 // setRepoFlag sets field on EVERY `repos` entry that names this repository —
 // several can (an origin with two URLs, an origin and a path), and leaving one
 // at the old value could keep it in force: repoMatches applies the most
@@ -28,12 +45,21 @@ func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) ([]s
 // when the repository has no usable origin. Sibling keys of each entry are
 // kept as written; entries for other repositories are not decoded at all.
 func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) ([]string, error) {
+	return setRepoFlagWith(ctx, worktreeRoot, field, value, false)
+}
+
+// setRepoFlagWith is setRepoFlag, or with everyClone set the stricter write
+// SetRepoSessionIntentDisabled describes.
+func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, everyClone bool) ([]string, error) {
 	if worktreeRoot == "" {
 		return nil, errors.New("no repository to configure")
 	}
 	// Uncached: a write is rare, and the cache is cleared after it anyway.
 	originKeys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
 	if err != nil {
+		if everyClone && !errors.Is(err, usersettings.ErrOriginNotNormalizable) {
+			return nil, fmt.Errorf("cannot tell which repository this is: %w", err)
+		}
 		originKeys = nil // unnormalizable or unreadable: key by path, as repoPreferences matches
 	}
 	fallbackKey, err := repoEntryKey(ctx, worktreeRoot, originKeys)
@@ -53,14 +79,17 @@ func setRepoFlag(ctx context.Context, worktreeRoot, field string, value bool) ([
 		}
 		var matched []string
 		for name := range repos {
+			if everyClone && usersettings.IsFolderKey(name) {
+				continue
+			}
 			if repoKeyMatches(ctx, name, originKeys, worktreeRoot) {
 				matched = append(matched, name)
 			}
 		}
-		slices.Sort(matched)
-		if len(matched) == 0 {
-			matched = []string{fallbackKey}
+		if len(matched) == 0 || (everyClone && !slices.Contains(matched, fallbackKey)) {
+			matched = append(matched, fallbackKey)
 		}
+		slices.Sort(matched)
 		for _, name := range matched {
 			if err := setRepoEntryField(repos, name, field, encoded); err != nil {
 				return err
@@ -103,7 +132,7 @@ func setRepoEntryField(repos map[string]json.RawMessage, name, field string, val
 			return fmt.Errorf("%s[%q] is not an object; not changing it", userReposBlock, name)
 		}
 	}
-	entry[field] = value
+	replaceKey(entry, field, value)
 	out, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("encoding %s[%q]: %w", userReposBlock, name, err)
