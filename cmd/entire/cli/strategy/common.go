@@ -523,7 +523,15 @@ func withUserOnlyRedaction(ctx context.Context, fn func() error) error {
 	_ = EnsureRedactionConfigured(ctx) //nolint:errcheck // its sticky error is for its own callers
 	defer func() {
 		clearRedactionLayers()
-		_, _ = configureRedaction(ctx, false) //nolint:errcheck // the sticky errors from the first configuration stand
+		// A restore that fails is sticky, so later redaction in this process
+		// fails closed rather than run with part of the repository's rules.
+		scannerErr, unloadedErr := configureRedaction(ctx, false)
+		if errRedactionScanner == nil {
+			errRedactionScanner = scannerErr
+		}
+		if errRedactionRulesUnloaded == nil {
+			errRedactionRulesUnloaded = unloadedErr
+		}
 	}()
 	clearRedactionLayers()
 	scannerErr, unloadedErr := configureRedaction(ctx, true)
