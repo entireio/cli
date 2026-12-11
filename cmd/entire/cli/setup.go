@@ -260,15 +260,15 @@ func reportCommittedEntireCheckpointRemote(ctx context.Context, w io.Writer, s *
 	if targetFile != settings.EntireSettingsLocalFile {
 		return nil
 	}
-	wrote, kept, err := commitEntireCheckpointRemote(ctx, s)
+	wrote, note, err := commitEntireCheckpointRemote(ctx, s)
 	if err != nil {
 		return fmt.Errorf("save checkpoint_remote to .entire/settings.json: %w", err)
 	}
 	if wrote {
 		fmt.Fprintln(w, committedEntireCheckpointRemoteNote)
 	}
-	if kept != "" {
-		fmt.Fprintf(w, "Left %s, the checkpoint_remote committed in .entire/settings.json, in place: entire.io keeps reading checkpoints from it. To change it for everyone, run the same command with --project.\n", kept)
+	if note != "" {
+		fmt.Fprintln(w, note)
 	}
 	return nil
 }

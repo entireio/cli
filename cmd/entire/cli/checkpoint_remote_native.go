@@ -395,10 +395,10 @@ func warnEntireStoreBackend(ctx context.Context, w io.Writer, flagValue, backend
 // a different committed checkpoint_remote (the team's store: changing it for
 // everyone takes --project) and never commits a store whose project differs
 // from origin's owner (teammates' ownership vote would refuse it and send
-// their checkpoints to origin). kept names the committed store left in place
-// or the reason nothing was mirrored. A no-op for other providers and when
-// settings.json already agrees.
-func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (wrote bool, kept string, err error) {
+// their checkpoints to origin). note says why nothing was mirrored, "" when
+// there is nothing to say. A no-op for other providers and when settings.json
+// already agrees.
+func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (wrote bool, note string, err error) {
 	cr := local.GetCheckpointRemote()
 	if cr == nil || !strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
 		return false, "", nil
@@ -406,7 +406,8 @@ func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (w
 	repo := strings.TrimSpace(cr.Repo)
 	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {
 		if code := codeRepoReference(originURL); code.ref != nil && !strings.EqualFold(firstSegment(code.ref.FullName), firstSegment(repo)) {
-			return false, "", nil
+			return false, tuiutil.SanitizeDisplayText(fmt.Sprintf("Didn't save checkpoint_remote to .entire/settings.json: %s/%s belongs to project %s, not to %s's owner %s, so entire.io won't link it. The setting applies to this clone only.",
+				gitremote.ForgeNative, repo, firstSegment(repo), code.display, firstSegment(code.ref.FullName))), nil
 		}
 	}
 	abs, err := paths.AbsPath(ctx, settings.EntireSettingsFile)
@@ -421,7 +422,8 @@ func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (w
 		if strings.EqualFold(strings.TrimSpace(existing.Provider), checkpointProviderEntire) && strings.EqualFold(strings.TrimSpace(existing.Repo), repo) {
 			return false, "", nil
 		}
-		return false, tuiutil.SanitizeDisplayText(strings.TrimSpace(existing.Provider) + ":" + strings.TrimSpace(existing.Repo)), nil
+		kept := tuiutil.SanitizeDisplayText(strings.TrimSpace(existing.Provider) + ":" + strings.TrimSpace(existing.Repo))
+		return false, "Left " + kept + ", the checkpoint_remote committed in .entire/settings.json, in place: entire.io keeps reading checkpoints from it. To change it for everyone, run the same command with --project.", nil
 	}
 	if project.StrategyOptions == nil {
 		project.StrategyOptions = map[string]any{}

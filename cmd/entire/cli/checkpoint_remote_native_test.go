@@ -470,10 +470,10 @@ func TestCommitEntireCheckpointRemote_SkipsOwnerMismatch(t *testing.T) {
 	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/acme/app.git")
 	t.Chdir(dir)
 	local := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "entire", "repo": "other/checkpoints"}}}
-	wrote, kept, err := commitEntireCheckpointRemote(context.Background(), local)
+	wrote, note, err := commitEntireCheckpointRemote(context.Background(), local)
 	require.NoError(t, err)
 	require.False(t, wrote, "teammates' vote would refuse a store of another owner")
-	require.Empty(t, kept)
+	require.Contains(t, note, "et/other/checkpoints belongs to project other, not to acme/app's owner acme, so entire.io won't link it")
 	_, statErr := os.Stat(filepath.Join(dir, ".entire", "settings.json"))
 	require.True(t, os.IsNotExist(statErr))
 }
