@@ -231,6 +231,46 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 	require.Contains(t, ag.HookNames(), HookNameSessionIntent)
 }
 
+func hookPayloads(t *testing.T, log, hook string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+		name, body, ok := strings.Cut(line, "\t")
+		if !ok || name != hook {
+			continue
+		}
+		var p map[string]any
+		require.NoError(t, json.Unmarshal([]byte(body), &p))
+		out = append(out, p)
+	}
+	return out
+}
+
+// session_shutdown carries what the hook needs to end the session's intent:
+// the session it closes, why, and where Pi goes next.
+func TestExtension_SessionShutdownNamesSessionAndReason(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}},
+			{Event: "session_shutdown", Data: map[string]any{
+				"type": "session_shutdown", "reason": "resume", "targetSessionFile": "/tmp/other.jsonl",
+			}},
+		},
+	}, payloadEntire)
+
+	got := hookPayloads(t, res.HookLog, HookNameSessionShutdown)
+	require.Len(t, got, 2, "hook log: %q", res.HookLog)
+	require.Equal(t, map[string]any{
+		"type": "session_shutdown", "session_file": "/tmp/pi-session.jsonl", "reason": "quit",
+	}, got[0])
+	require.Equal(t, map[string]any{
+		"type": "session_shutdown", "session_file": "/tmp/pi-session.jsonl", "reason": "resume",
+		"target_session_file": "/tmp/other.jsonl",
+	}, got[1])
+}
+
 // session_shutdown ends the closing session's intent and nothing else: it is
 // never a SessionEnd, which could end the session before agent_end saves its
 // last turn. Only a session that really closes ends its intent.

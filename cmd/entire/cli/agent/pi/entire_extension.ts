@@ -279,7 +279,14 @@ export default function (pi: ExtensionAPI) {
     });
   });
 
-  pi.on("session_shutdown", async () => {
-    await fireHook("session_shutdown", { type: "session_shutdown" });
+  // Pi waits for this handler before it disposes the session, so the session
+  // manager still names the session being closed.
+  pi.on("session_shutdown", async (event, ctx) => {
+    await fireHook("session_shutdown", {
+      type: "session_shutdown",
+      session_file: ctx?.sessionManager?.getSessionFile?.(),
+      reason: event?.reason,
+      target_session_file: event?.targetSessionFile,
+    });
   });
 }
