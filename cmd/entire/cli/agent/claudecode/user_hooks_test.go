@@ -673,3 +673,42 @@ func writeUserClaudeHooks(t *testing.T, path string, hooks ClaudeHooks) {
 		t.Fatal(err)
 	}
 }
+
+// A project config an older CLI wrote runs the session-intent hook only for
+// Bash echo calls. The user-level copy, which runs on every tool call, must
+// then keep recording tool-call activity rather than step aside; it steps
+// aside once the project entry covers every tool. Status likewise does not
+// report the old project config as taking over.
+func TestProjectHookSupersedesVerb_SessionIntentNeedsEveryTool(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if !ag.ProjectHookSupersedesVerb(context.Background(), HookNameSessionIntent) {
+		t.Fatal("a current project install must take over session-intent")
+	}
+
+	settings := readClaudeSettings(t, repo)
+	for i, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == "" {
+			settings.Hooks.PostToolUse[i].Matcher = "Bash"
+			settings.Hooks.PostToolUse[i].Hooks[0].If = "Bash(echo *)"
+		}
+	}
+	writeClaudeHooks(t, repo, settings.Hooks)
+
+	if ag.ProjectHookSupersedesVerb(context.Background(), HookNameSessionIntent) {
+		t.Error("an echo-only project session-intent hook must not take over every tool call")
+	}
+	if !ag.ProjectHookSupersedesVerb(context.Background(), HookNamePostTask) {
+		t.Error("post-task is still covered by the project install")
+	}
+	if ag.ProjectHooksSupersede(context.Background()) {
+		t.Error("ProjectHooksSupersede() = true while the user-level session-intent hook still runs")
+	}
+}

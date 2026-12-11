@@ -140,11 +140,11 @@ var hookEventByVerb = map[string]string{
 // directory.
 func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
 	hooks, ok := projectEntireHookEvents(ctx, true)
-	if !ok {
+	if !ok || !hooks.sessionIntentEveryTool {
 		return false
 	}
 	for event := range EntireHookCommands() {
-		if !hooks[event] {
+		if !hooks.events[event] {
 			return false
 		}
 	}
@@ -154,7 +154,9 @@ func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
 // ProjectHookSupersedesVerb implements agent.EventHookSuperseder: the
 // project's .claude/settings.json or .claude/settings.local.json has an Entire
 // hook (any command version) for the event verb runs under, so Claude Code
-// runs that one and the user-level copy must do nothing.
+// runs that one and the user-level copy must do nothing. For session-intent the
+// project hook must also run on every tool call: one an older CLI limited to
+// Bash echo calls leaves the user-level copy to record tool-call activity.
 func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb string) bool {
 	if os.Getenv(ReviewHooksOwnSessionEnvVar) != "" {
 		// An `entire review` session carries its own Entire hooks
@@ -166,13 +168,25 @@ func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb st
 		return false
 	}
 	hooks, ok := projectEntireHookEvents(ctx, false)
-	return ok && hooks[event]
+	if verb == HookNameSessionIntent {
+		return ok && hooks.sessionIntentEveryTool
+	}
+	return ok && hooks.events[event]
 }
 
 // ReviewHooksOwnSessionEnvVar is set, through the injected settings' env, in
 // an `entire review` Claude session whose settings carry Entire's hooks, so
 // the user-level copies step aside rather than record each event twice.
 const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
+
+// projectHooks is what the project Claude settings carry of Entire's hooks.
+type projectHooks struct {
+	// events holds each hook event with an Entire hook.
+	events map[string]bool
+	// sessionIntentEveryTool is set when an Entire PostToolUse hook runs on
+	// every tool call, as the session-intent hook is installed now.
+	sessionIntentEveryTool bool
+}
 
 // projectEntireHookEvents reports which hook events the project Claude
 // settings that Claude Code actually loads for this session carry an Entire
@@ -196,12 +210,12 @@ const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
 //
 // cwdIsLaunchDir stands the process working directory in for an unset
 // $CLAUDE_PROJECT_DIR; only reports outside a session pass it.
-func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[string]bool, bool) {
+func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (projectHooks, bool) {
 	files, ok := loadedProjectSettings(ctx, cwdIsLaunchDir)
 	if !ok {
-		return nil, false
+		return projectHooks{}, false
 	}
-	events := map[string]bool{}
+	hooks := projectHooks{events: map[string]bool{}}
 	for _, data := range files {
 		var settings struct {
 			Hooks map[string]json.RawMessage `json:"hooks"`
@@ -211,12 +225,32 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 		}
 		for event, raw := range settings.Hooks {
 			var matchers []ClaudeHookMatcher
-			if json.Unmarshal(raw, &matchers) == nil && hasEntireHook(matchers) {
-				events[event] = true
+			if json.Unmarshal(raw, &matchers) != nil || !hasEntireHook(matchers) {
+				continue
+			}
+			hooks.events[event] = true
+			if event == postToolUseEvent && hasEntireEveryToolHook(matchers) {
+				hooks.sessionIntentEveryTool = true
 			}
 		}
 	}
-	return events, true
+	return hooks, true
+}
+
+// hasEntireEveryToolHook reports whether an Entire hook in matchers runs on
+// every tool call: under a match-all matcher, with no if to narrow it.
+func hasEntireEveryToolHook(matchers []ClaudeHookMatcher) bool {
+	for _, m := range matchers {
+		if m.Matcher != "" && m.Matcher != "*" {
+			continue
+		}
+		for _, h := range m.Hooks {
+			if h.If == "" && isEntireHook(h.Command) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // loadedSettingsCatchSessionIntent reports whether a hook catches the session
