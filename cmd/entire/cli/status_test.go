@@ -3223,6 +3223,25 @@ func TestRunStatus_MalformedLocalCheckpointRemoteIsWithheld(t *testing.T) {
 	if strings.Contains(out, "Checkpoints sync to: ") || strings.Contains(out, "use the git remote instead") {
 		t.Errorf("a withheld store must not be reported as falling back to the git remote, got:\n%s", out)
 	}
+
+	// --json agrees with the text: the sync error carries the reason, and the
+	// malformed field, which means "falling back", is absent.
+	var js bytes.Buffer
+	if err := runStatus(t.Context(), &js, false, true); err != nil {
+		t.Fatalf("runStatus(json) error = %v", err)
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(js.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result["checkpoint_remote_malformed"]; ok {
+		t.Errorf("a withheld entry must not be reported as checkpoint_remote_malformed: %s", js.String())
+	}
+	var syncErr string
+	if err := json.Unmarshal(result["checkpoint_sync_error"], &syncErr); err != nil ||
+		!strings.Contains(syncErr, "not a valid owner/name path") || !strings.Contains(syncErr, ".entire/settings.local.json") {
+		t.Errorf("checkpoint_sync_error must name the reason and the file: %s", js.String())
+	}
 }
 
 func TestRunStatus_CheckpointSyncHiddenWhenNoRemotes(t *testing.T) {

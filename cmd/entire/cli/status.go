@@ -728,7 +728,10 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	// misstate where checkpoints go. PushURL decides, as it does for pre-push.
 	if info.Malformed != "" && !info.PushDisabled {
 		if _, _, err := checkpointremote.PushURL(ctx, elected.Name); errors.Is(err, checkpointremote.ErrCheckpointRemoteUnroutable) {
+			// Err names the reason; Malformed means "falling back", which
+			// this entry is not, so text and --json both drop it.
 			info.Err = err.Error()
+			info.Malformed = ""
 			return info
 		}
 	}
@@ -1448,6 +1451,9 @@ type statusJSON struct {
 	// CheckpointRemoteMalformed says why a configured checkpoint_remote is
 	// unusable (no provider or repo, or a repo that is not a valid owner/name
 	// path). Checkpoints then use the elected remote as if none were set.
+	// Absent when the entry is withheld instead (one in an untracked
+	// settings.local.json or the user settings file): checkpoint_sync_error
+	// carries that, with the same reason.
 	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
