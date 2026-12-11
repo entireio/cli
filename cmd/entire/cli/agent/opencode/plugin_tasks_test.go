@@ -16,11 +16,17 @@ const pluginTaskDriver = `
 import { pathToFileURL } from "node:url"
 import { readFileSync } from "node:fs"
 
+// advanceMs steps move this clock forward.
+const realNow = Date.now.bind(Date)
+let skew = 0
+Date.now = () => realNow() + skew
+
 // OPENCODE=1 is set as OpenCode 1 sets it, so the default export is the
 // OpenCode 1 plugin.
 const { default: EntirePlugin } = await import(pathToFileURL(process.argv[2]).href)
 const handlers = await EntirePlugin({ directory: process.cwd() })
 for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
+  if (step.advanceMs) skew += step.advanceMs
   if (step.before) await handlers["tool.execute.before"](step.before, { args: {} })
   if (step.after) await handlers["tool.execute.after"](step.after.input, step.after.output ?? undefined)
   if (step.event) await handlers.event({ event: step.event })
@@ -81,7 +87,8 @@ func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
 			t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\nprintf '%s\\t' \"$3\" >> " + logPath + "\ncat >> " + logPath + "\n"
+	// One append per hook, so hooks the plugin does not await cannot interleave.
+	script := "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

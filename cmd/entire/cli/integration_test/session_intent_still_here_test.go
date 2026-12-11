@@ -55,6 +55,9 @@ func stillHereCases() []stillHereCase {
 		codex("codex shell call", "Bash", "", map[string]any{"command": "go test ./..."}),
 		codex("codex MCP call", "mcp__linear__get_issue", "", map[string]any{"id": "x"}),
 		codex("codex subagent call", "Bash", "child", map[string]any{"command": "ls"}),
+		// The plugin calls the hook without a command for a tool call.
+		{name: "opencode tool call", agentName: "opencode", agentType: "OpenCode", hook: "session-intent", sessionID: "ses_opencode1",
+			payload: func(id string) map[string]any { return map[string]any{"session_id": id} }},
 	}
 }
 
