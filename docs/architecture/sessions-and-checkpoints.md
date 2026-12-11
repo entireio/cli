@@ -557,6 +557,27 @@ other repository's own git hooks; nothing scans for it later.
   no `entire enable`) has nothing to run at commit time, so its commits are not
   linked until it has hooks.
 
+#### Sessions started outside a repository (global enable)
+
+An agent started in a folder that is not a git repository has no session
+state. Its agent hooks record only a **homeless pointer**; nothing links its
+commits yet.
+
+- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
+  without `global_enable`, when a `repos` rule turns the start directory off,
+  for an agent that publishes no session ID (`agent.CallerSessionIdentifier`),
+  or when `proclive` cannot identify the agent process. Logs go to
+  `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
+- **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
+  session end write it; session end sets `ended`. It is the homed pointer with
+  `worktree: ""`, `updated_at` and `ended`.
+- **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
+  `session-owners/`, whose files v0.13.7 and older rewrite with their older
+  struct. `entire disable --global` removes both.
+- **GC** (session start and end, at most 256 files per pass): removes pointers
+  of ended sessions (`ended`, owner exited, or the same owner recorded a newer
+  session, as after Claude Code's `/clear`) and pointers untouched for 30 days.
+
 ### Turn-End State
 
 A turn end (`SaveStep`) writes no git objects. It records the turn into session state and leaves the transcript on local disk:

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -46,11 +48,19 @@ const crossRepoPointersDir = "session-owners"
 
 // crossRepoPointer is what a commit hook in another repository needs to find
 // the session its committing agent belongs to.
+//
+// A pointer with no Worktree is homeless: its session started outside any
+// repository (see cross_repo_homeless.go). Homeless pointers live in
+// crossRepoHomelessDir.
 type crossRepoPointer struct {
 	SessionID string            `json:"session_id"`
 	AgentType types.AgentType   `json:"agent,omitempty"`
 	Owner     proclive.Identity `json:"owner"`
 	Worktree  string            `json:"worktree"`
+
+	// UpdatedAt and Ended are set on homeless pointers only.
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	Ended     bool      `json:"ended,omitempty"`
 }
 
 // crossRepoPointerName is the pointer file name for a session and its owner: a
@@ -62,9 +72,10 @@ func crossRepoPointerName(p crossRepoPointer) string {
 	return hex.EncodeToString(sum[:16]) + ".json"
 }
 
-// openCrossRepoPointers opens the pointer directory under the user config
-// root, creating both when create is set.
-func openCrossRepoPointers(create bool) (*os.Root, error) {
+// openCrossRepoPointers opens the pointer directory dir (crossRepoPointersDir
+// or crossRepoHomelessDir) under the user config root, creating both when
+// create is set.
+func openCrossRepoPointers(dir string, create bool) (*os.Root, error) {
 	var parent *os.Root
 	var err error
 	if create {
@@ -76,11 +87,11 @@ func openCrossRepoPointers(create bool) (*os.Root, error) {
 		return nil, err //nolint:wrapcheck // userdirs names the directory; callers classify IsNotExist
 	}
 	if create {
-		if err := osroot.MkdirAllNoSymlink(parent, crossRepoPointersDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create %s: %w", crossRepoPointersDir, err)
+		if err := osroot.MkdirAllNoSymlink(parent, dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create %s: %w", dir, err)
 		}
 	}
-	return osroot.OpenChild(parent, crossRepoPointersDir) //nolint:wrapcheck // callers classify IsNotExist
+	return osroot.OpenChild(parent, dir) //nolint:wrapcheck // callers classify IsNotExist
 }
 
 // RecordCrossRepoOwner files this turn's pointer for sessionID, the session
@@ -88,7 +99,7 @@ func openCrossRepoPointers(create bool) (*os.Root, error) {
 // owners. Only with global enable on, and only for a session with a recorded
 // owner (none on platforms proclive cannot introspect). Best effort.
 func RecordCrossRepoOwner(ctx context.Context, sessionID string) {
-	if !settings.UserTierEnablesEverywhere(ctx) {
+	if !crossRepoRecording(ctx, sessionID) {
 		return
 	}
 	state, err := LoadSessionState(ctx, sessionID)
@@ -111,12 +122,22 @@ func RecordCrossRepoOwner(ctx context.Context, sessionID string) {
 	gcCrossRepoPointers(ctx, current)
 }
 
+// crossRepoRecording reports whether a pointer is recorded for sessionID:
+// global enable is on and the session has an ID.
+func crossRepoRecording(ctx context.Context, sessionID string) bool {
+	return sessionID != "" && settings.UserTierEnablesEverywhere(ctx)
+}
+
 func writeCrossRepoPointer(p crossRepoPointer) error {
-	root, err := openCrossRepoPointers(true)
+	root, err := openCrossRepoPointers(crossRepoPointersDir, true)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	return writeCrossRepoPointerIn(root, p)
+}
+
+func writeCrossRepoPointerIn(root *os.Root, p crossRepoPointer) error {
 	data, err := json.Marshal(p)
 	if err != nil {
 		return fmt.Errorf("encode pointer: %w", err)
@@ -124,9 +145,10 @@ func writeCrossRepoPointer(p crossRepoPointer) error {
 	return jsonutil.WriteFileAtomicIn(root, crossRepoPointerName(p), data, 0o600) //nolint:wrapcheck // callers log it
 }
 
-// readCrossRepoPointers returns every readable pointer.
+// readCrossRepoPointers returns every readable pointer of a session homed in
+// a repository. Homeless pointers are not read: nothing links them yet.
 func readCrossRepoPointers() []crossRepoPointer {
-	root, err := openCrossRepoPointers(false)
+	root, err := openCrossRepoPointers(crossRepoPointersDir, false)
 	if err != nil {
 		return nil
 	}
@@ -135,8 +157,12 @@ func readCrossRepoPointers() []crossRepoPointer {
 }
 
 func readCrossRepoPointersIn(root *os.Root) []crossRepoPointer {
-	var pointers []crossRepoPointer
-	for _, p := range readNamedCrossRepoPointersIn(root) {
+	return plainPointers(readNamedCrossRepoPointersIn(root, 0))
+}
+
+func plainPointers(named []namedCrossRepoPointer) []crossRepoPointer {
+	pointers := make([]crossRepoPointer, 0, len(named))
+	for _, p := range named {
 		pointers = append(pointers, p.crossRepoPointer)
 	}
 	return pointers
@@ -149,20 +175,67 @@ type namedCrossRepoPointer struct {
 	name string
 }
 
-func readNamedCrossRepoPointersIn(root *os.Root) []namedCrossRepoPointer {
-	entries, err := osroot.ReadDirNoSymlinks(root, ".")
-	if err != nil {
-		return nil
+// readNamedCrossRepoPointersIn reads the pointers in root, at most limit
+// files when limit is positive.
+func readNamedCrossRepoPointersIn(root *os.Root, limit int) []namedCrossRepoPointer {
+	var names []string
+	if limit > 0 {
+		names = sampleDirNames(root, limit)
+	} else {
+		entries, err := osroot.ReadDirNoSymlinks(root, ".")
+		if err != nil {
+			return nil
+		}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
 	}
-	pointers := make([]namedCrossRepoPointer, 0, len(entries))
-	for _, entry := range entries {
-		var p crossRepoPointer
-		data, err := osroot.ReadFileNoFollow(root, entry.Name())
-		if err == nil && json.Unmarshal(data, &p) == nil && p.SessionID != "" {
-			pointers = append(pointers, namedCrossRepoPointer{crossRepoPointer: p, name: entry.Name()})
+	pointers := make([]namedCrossRepoPointer, 0, len(names))
+	for _, name := range names {
+		if p, ok := readCrossRepoPointerIn(root, name); ok {
+			pointers = append(pointers, namedCrossRepoPointer{crossRepoPointer: p, name: name})
 		}
 	}
 	return pointers
+}
+
+// sampleDirNames returns a uniform random sample of at most limit entry names
+// of root itself. It lists the directory in batches of limit and keeps a
+// reservoir, so memory stays bounded and no full listing is materialized or
+// sorted, while every entry has the same chance in every pass: retained
+// pointers cannot pin a pass to the same prefix. Each file is later read with
+// ReadFileNoFollow, so a symlinked entry is skipped there.
+func sampleDirNames(root *os.Root, limit int) []string {
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	sample := make([]string, 0, limit)
+	seen := 0
+	for {
+		batch, err := dir.ReadDir(limit)
+		for _, entry := range batch {
+			seen++
+			if len(sample) < limit {
+				sample = append(sample, entry.Name())
+			} else if j := rand.IntN(seen); j < limit { //nolint:gosec // spreading work, not security
+				sample[j] = entry.Name()
+			}
+		}
+		if err != nil || len(batch) == 0 {
+			return sample
+		}
+	}
+}
+
+func readCrossRepoPointerIn(root *os.Root, name string) (crossRepoPointer, bool) {
+	var p crossRepoPointer
+	data, err := osroot.ReadFileNoFollow(root, name)
+	if err != nil || json.Unmarshal(data, &p) != nil || p.SessionID == "" {
+		return crossRepoPointer{}, false
+	}
+	return p, true
 }
 
 // gcCrossRepoPointers removes the pointers of owners proclive reports exited
@@ -170,14 +243,15 @@ func readNamedCrossRepoPointersIn(root *os.Root) []namedCrossRepoPointer {
 // sessions whose state has ended or is gone: a long-lived owner (OpenCode,
 // Claude after /clear) would otherwise keep one pointer per session. An owner
 // it cannot judge (another host, no introspection) stays.
+// At most crossRepoGCMaxFiles pointers are examined per pass.
 func gcCrossRepoPointers(ctx context.Context, current crossRepoPointer) {
-	root, err := openCrossRepoPointers(false)
+	root, err := openCrossRepoPointers(crossRepoPointersDir, false)
 	if err != nil {
 		return
 	}
 	defer root.Close()
 	check := proclive.NewChecker()
-	for _, p := range readNamedCrossRepoPointersIn(root) {
+	for _, p := range readNamedCrossRepoPointersIn(root, crossRepoGCMaxFiles) {
 		dead := check(p.Owner) == proclive.LivenessDead
 		if dead || (p.Owner == current.Owner && p.SessionID != current.SessionID && pointerSessionEnded(ctx, p.crossRepoPointer)) {
 			_ = osroot.RemoveNoSymlinks(root, p.name) //nolint:errcheck // the next turn start retries
@@ -206,7 +280,8 @@ func pointerSessionEnded(ctx context.Context, p crossRepoPointer) bool {
 	return state == nil || state.Phase == session.PhaseEnded
 }
 
-// ClearCrossRepoPointers removes every pointer (`entire disable --global`).
+// ClearCrossRepoPointers removes every pointer, homed and homeless (`entire
+// disable --global`).
 func ClearCrossRepoPointers() error {
 	parent, err := userdirs.ConfigRootForRead()
 	if os.IsNotExist(err) {
@@ -215,8 +290,10 @@ func ClearCrossRepoPointers() error {
 	if err != nil {
 		return err //nolint:wrapcheck // userdirs names the directory
 	}
-	if err := osroot.RemoveAllNoSymlinks(parent, crossRepoPointersDir); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove %s: %w", crossRepoPointersDir, err)
+	for _, dir := range []string{crossRepoPointersDir, crossRepoHomelessDir} {
+		if err := osroot.RemoveAllNoSymlinks(parent, dir); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", dir, err)
+		}
 	}
 	return nil
 }
