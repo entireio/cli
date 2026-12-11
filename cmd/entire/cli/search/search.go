@@ -704,6 +704,11 @@ type Config struct {
 	// TrailStatuses is a trail-only filter on the parent Trail's status (open,
 	// closed); the server refuses it unless the types sent include trails.
 	TrailStatuses []string
+	// FilePaths keeps only work that touched one of these paths: an exact
+	// path, a directory (trailing "/") or a glob. It applies to checkpoints,
+	// sessions, trails, and commits linked to a matching checkpoint; repos and
+	// prs return nothing under it.
+	FilePaths []string
 }
 
 // requestTypes is the types list sent to the search service: the caller's
@@ -755,7 +760,7 @@ func (c Config) ScopeSlugs() (slugs []string, allRepos bool) {
 
 // HasFilters reports whether any filter fields are set on the config.
 func (c Config) HasFilters() bool {
-	return c.Author != "" || c.Date != "" || c.Branch != "" || len(c.Repos) > 0 || c.AllRepos || len(c.TrailStatuses) > 0
+	return c.Author != "" || c.Date != "" || c.Branch != "" || len(c.Repos) > 0 || c.AllRepos || len(c.TrailStatuses) > 0 || len(c.FilePaths) > 0
 }
 
 // ParsedInput holds the parsed query and optional filters extracted from search input.
@@ -1087,6 +1092,9 @@ func addCommonSearchParams(q url.Values, cfg Config) {
 	q.Set("types", strings.Join(cfg.requestTypes(), ","))
 	for _, st := range cfg.TrailStatuses {
 		q.Add("trail_status", st)
+	}
+	for _, p := range cfg.FilePaths {
+		q.Add("file_path", p)
 	}
 }
 

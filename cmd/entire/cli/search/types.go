@@ -31,6 +31,23 @@ func NormalizeTrailStatuses(statuses []string) []string {
 	return out
 }
 
+// FilePathTypes are the result types a --file-path filter applies to. A
+// commit matches only through a checkpoint that touched the path; the other
+// types (repos, prs) return nothing under the filter.
+var FilePathTypes = []string{"checkpoints", "sessions", "commits", TypesTrails}
+
+// NormalizeFilePaths trims and dedupes --file-path values, keeping their
+// order and case; the service validates the paths themselves.
+func NormalizeFilePaths(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if p = strings.TrimSpace(p); p != "" {
+			out = AppendUnique(out, p)
+		}
+	}
+	return out
+}
+
 // NormalizeTypes validates and dedupes a --types list, keeping its order.
 func NormalizeTypes(types []string) ([]string, error) {
 	var out []string

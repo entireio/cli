@@ -204,6 +204,8 @@ func TestSearchCmd_TrailFlagValidation(t *testing.T) {
 		{"trail-status without trails", []string{"--types", "commits", "--trail-status", "open"}, "--trail-status needs --types to include trails"},
 		{"unknown type", []string{"--types", "trail"}, `invalid --types value "trail"`},
 		{"with --code", []string{"--code", "--types", "trails"}, "--types cannot be used with --code"},
+		{"file-path with only types that cannot take it", []string{"--types", "repos,prs", "--file-path", "go.mod"}, "--file-path needs --types to include one of: checkpoints, sessions, commits, trails"},
+		{"file-path with --code", []string{"--code", "--file-path", "go.mod"}, "--file-path cannot be used with --code"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -390,6 +392,37 @@ func TestTrailFilterTypes(t *testing.T) {
 				t.Errorf("trailFilterTypes(%v, %v) = %v, %v", tc.types, tc.trailStatus, got, err)
 			}
 		})
+	}
+}
+
+func TestFilePathTypesConflict(t *testing.T) {
+	t.Parallel()
+	paths := []string{"go.mod"}
+	for _, types := range [][]string{nil, {"checkpoints"}, {"sessions"}, {"commits"}, {"trails"}, {"repos", "sessions"}} {
+		if err := filePathTypesConflict(types, paths); err != nil {
+			t.Errorf("types %v: %v", types, err)
+		}
+	}
+	for _, types := range [][]string{{"repos"}, {"prs"}, {"repos", "prs"}} {
+		if err := filePathTypesConflict(types, paths); err == nil {
+			t.Errorf("types %v: want an error, none can take --file-path", types)
+		}
+		if err := filePathTypesConflict(types, nil); err != nil {
+			t.Errorf("types %v without --file-path: %v", types, err)
+		}
+	}
+}
+
+// A glob can carry commas, so --file-path must not split on them.
+func TestSearchCmd_FilePathFlagKeepsCommas(t *testing.T) {
+	t.Parallel()
+	cmd := newSearchCmd()
+	if err := cmd.ParseFlags([]string{"--file-path", "src/{a,b}/*.go", "--file-path", "go.mod"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cmd.Flags().GetStringArray("file-path")
+	if err != nil || !slices.Equal(got, []string{"src/{a,b}/*.go", "go.mod"}) {
+		t.Errorf("--file-path = %v, %v", got, err)
 	}
 }
 

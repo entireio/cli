@@ -41,6 +41,7 @@ func newSearchCmd() *cobra.Command { //nolint:maintidx // command wiring is inhe
 		insecureHTTPAuth bool
 		typesFlag        []string
 		trailStatusFlags []string
+		filePathFlags    []string
 	)
 
 	cmd := &cobra.Command{
@@ -80,10 +81,14 @@ matched Changes with their number, status, matched sections, and files
 touched; commits, checkpoints, and sessions stay separate results.
 --trail-status filters trails only, so with it a search returns only trails;
 with --types, the list must include trails. It matches the parent Trail's
-status (open or closed), not its Changes'. To find one Trail, put its
+status (open or closed), not its Changes'. --file-path keeps only work that
+touched a path: an exact path, a directory (trailing /) or a glob, repeatable.
+It applies to checkpoints, sessions and trails; a commit matches only when it
+is linked to a checkpoint that touched the path, and repos and prs return
+nothing under it. To find one Trail, put its
 Trail ID (or a Change ID) in the query: it is looked up exactly. A project
 Trail number such as #166 in the query is matched as text.`,
-		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --trail-status open --compact\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
+		Example: "  entire search \"retry backoff\" --json\n  entire search \"retry backoff\" --json --compact\n  entire search \"auth timeout author:alice date:week\"\n  entire search \"token refresh\" --trail-status open --compact\n  entire search \"retry\" --file-path internal/auth/\n  entire search 01M90E4H8Y1JNPHHXF935YK8PH --types trails\n  entire search --code \"parseToken\"",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -101,7 +106,7 @@ Trail number such as #166 in the query is matched as text.`,
 			}
 
 			if codeFlag {
-				if err := codeSearchFlagConflict(cmd, authorFlag, dateFlag, branchFlag, typesFlag, trailStatusFlags); err != nil {
+				if err := codeSearchFlagConflict(cmd, authorFlag, dateFlag, branchFlag, typesFlag, trailStatusFlags, filePathFlags); err != nil {
 					return err
 				}
 
@@ -161,6 +166,10 @@ Trail number such as #166 in the query is matched as text.`,
 			if err != nil {
 				return err
 			}
+			filePathFlags = search.NormalizeFilePaths(filePathFlags)
+			if err := filePathTypesConflict(types, filePathFlags); err != nil {
+				return err
+			}
 
 			// Extract inline filters (author:, date:, branch:, repo:) from query args.
 			// Keep the raw query for code search (which preserves author:/date:/branch:
@@ -198,7 +207,7 @@ Trail number such as #166 in the query is matched as text.`,
 			// query with only filters isn't rejected here. This guard runs
 			// before git/auth, so it can't call searchCfg.HasFilters() directly.
 			hasFilters := authorFlag != "" || dateFlag != "" || branchFlag != "" || len(repos) > 0 || allRepos ||
-				len(trailStatusFlags) > 0
+				len(trailStatusFlags) > 0 || len(filePathFlags) > 0
 
 			// Fast-fail: no query + non-interactive mode = error (before auth/git checks)
 			if query == "" && !hasFilters && (jsonOutput || !isTerminal || IsAccessibleMode()) {
@@ -235,6 +244,7 @@ Trail number such as #166 in the query is matched as text.`,
 
 				Types:         types,
 				TrailStatuses: trailStatusFlags,
+				FilePaths:     filePathFlags,
 			}
 
 			// Use wildcard query when only filters are provided
@@ -345,6 +355,8 @@ Trail number such as #166 in the query is matched as text.`,
 	cmd.Flags().BoolVar(&allReposFlag, "all-repos", false, "Search all accessible repos instead of just the current one")
 	cmd.Flags().StringSliceVar(&typesFlag, "types", nil, "Limit result types (repos, checkpoints, commits, prs, sessions, trails); comma-separated. Default: all")
 	cmd.Flags().StringSliceVar(&trailStatusFlags, "trail-status", nil, "Filter trails by the parent Trail's status (open, closed), not its Changes'; repeatable. Searches trails only")
+	// StringArray, not StringSlice: a glob such as "src/{a,b}/*.go" carries commas.
+	cmd.Flags().StringArrayVar(&filePathFlags, "file-path", nil, "Only results that touched this path: an exact path, a directory (trailing /), or a glob; repeatable. Applies to checkpoints, sessions, trails, and commits linked to a checkpoint")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 
 	cmd.RegisterFlagCompletionFunc("date", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) { //nolint:errcheck,gosec // only fails if the flag isn't defined; defined directly above
@@ -492,7 +504,7 @@ func searchTotalIsLowerBound(resp *search.Response) bool {
 
 // codeSearchFlagConflict refuses the first set flag that only applies to
 // checkpoint search.
-func codeSearchFlagConflict(cmd *cobra.Command, author, date, branch string, types, trailStatuses []string) error {
+func codeSearchFlagConflict(cmd *cobra.Command, author, date, branch string, types, trailStatuses, filePaths []string) error {
 	for _, f := range []struct {
 		set  bool
 		name string
@@ -503,6 +515,7 @@ func codeSearchFlagConflict(cmd *cobra.Command, author, date, branch string, typ
 		{cmd.Flags().Changed("page"), "--page"},
 		{len(types) > 0, "--types"},
 		{len(trailStatuses) > 0, "--trail-status"},
+		{len(filePaths) > 0, "--file-path"},
 	} {
 		if f.set {
 			return fmt.Errorf("%s cannot be used with --code", f.name)
@@ -532,6 +545,21 @@ func trailFilterTypes(types []string, trailStatus bool) ([]string, error) {
 		return []string{search.TypesTrails}, nil
 	}
 	return nil, errors.New("--trail-status needs --types to include trails")
+}
+
+// filePathTypesConflict refuses --file-path with a --types list none of whose
+// types can take it: the search service would reject the filter (400) rather
+// than apply it. No --types searches every type, which always includes one.
+func filePathTypesConflict(types, filePaths []string) error {
+	if len(filePaths) == 0 || len(types) == 0 {
+		return nil
+	}
+	for _, t := range types {
+		if slices.Contains(search.FilePathTypes, t) {
+			return nil
+		}
+	}
+	return fmt.Errorf("--file-path needs --types to include one of: %s", strings.Join(search.FilePathTypes, ", "))
 }
 
 // filterRepoWildcards returns repos with AllReposFilter entries removed.

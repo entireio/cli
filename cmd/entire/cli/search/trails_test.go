@@ -64,6 +64,7 @@ func TestCellV4_TrailParams(t *testing.T) {
 	}{
 		{"types", Config{Types: []string{"trails", "commits"}}, "types", []string{"trails,commits"}},
 		{"trail_status", Config{Types: trails, TrailStatuses: []string{"open", "closed"}}, "trail_status", []string{"open", "closed"}},
+		{"file_path", Config{FilePaths: []string{"internal/auth/", "src/{a,b}/*.go"}}, "file_path", []string{"internal/auth/", "src/{a,b}/*.go"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,6 +93,9 @@ func TestCellV4_DefaultAsksForEveryTypeWithTrails(t *testing.T) {
 	}
 	if got.Has("trail_status") {
 		t.Errorf("trail_status sent without being asked for: %v", got)
+	}
+	if got.Has("file_path") {
+		t.Errorf("file_path sent without being asked for: %v", got)
 	}
 }
 
@@ -228,5 +232,21 @@ func TestTrailRef_ReadsBodyOrIntent(t *testing.T) {
 		if r.Intent != "why we did it" || !r.IntentTruncated {
 			t.Errorf("%s decoded to %+v", raw, r)
 		}
+	}
+}
+
+func TestNormalizeFilePaths(t *testing.T) {
+	t.Parallel()
+	got := NormalizeFilePaths([]string{" go.mod ", "", "Internal/Auth/", "go.mod"})
+	if want := []string{"go.mod", "Internal/Auth/"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v (trimmed, deduped, case kept)", got, want)
+	}
+}
+
+// A file filter alone is a search: it must not be refused as "no query".
+func TestConfigHasFilters_FilePaths(t *testing.T) {
+	t.Parallel()
+	if !(Config{FilePaths: []string{"go.mod"}}).HasFilters() {
+		t.Error("FilePaths should count as a filter")
 	}
 }
