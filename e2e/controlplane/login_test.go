@@ -210,6 +210,7 @@ var (
 	gitHubAuthenticator  = regexp.MustCompile(`(?i)authenticator app`)
 	gitHubAuthorizeApp   = regexp.MustCompile(`(?i)^(re)?authorize\b`)
 	entireContinueGitHub = regexp.MustCompile(`(?i)^continue with github$`)
+	entireOAuthApp       = regexp.MustCompile(`(?i)\bentire\b`)
 )
 
 func (a *approver) step() error {
@@ -270,6 +271,11 @@ func (a *approver) stepGitHub(current *url.URL) error {
 	// the form's name="authorize" value="1" button, whose label names the
 	// app's owner rather than the app. Only the OAuth page is answered.
 	if current.Path != "/login/oauth/authorize" {
+		return nil
+	}
+	// Grant only Entire's app: a flow sent to another OAuth app stalls and
+	// reports the page instead of handing it the test user's account.
+	if !entireOAuthApp.MatchString(body) {
 		return nil
 	}
 	authorize := a.page.Locator(`form button[name="authorize"][value="1"]`).
@@ -365,9 +371,9 @@ func (a *approver) stepEntire() error {
 	return nil
 }
 
-// describePageJS summarizes the visible page: its title, headings, buttons
-// (marking disabled ones), and the start of its text. Input values are never
-// read.
+// describePageJS summarizes the visible page: its title, headings, and
+// buttons (marking disabled ones). Free page text and input values are never
+// read; GitHub pages can show the account's display name or email.
 const describePageJS = `() => {
   const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
@@ -380,7 +386,6 @@ const describePageJS = `() => {
     const label = clean(b.innerText || b.value || b.getAttribute("aria-label"));
     lines.push("button: " + label.slice(0, 80) + (b.disabled ? " (disabled)" : ""));
   }
-  lines.push("text: " + clean(document.body ? document.body.innerText : "").slice(0, 600));
   return lines.join("\n");
 }`
 
