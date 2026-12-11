@@ -25,6 +25,12 @@ import (
 // pays a dead network once, briefly.
 const WriteProbeFetchBudget = 15 * time.Second
 
+// failedFetchProbeBudget bounds the ls-remote ClassifyFailedRefFetch runs after
+// a fetch failed. A remote that answers does so in seconds; one that just
+// failed the fetch must not hold the caller for another fetch window. A var
+// so tests can shorten it.
+var failedFetchProbeBudget = WriteProbeFetchBudget
+
 // ReadFetchTimeout bounds each interactive read-candidate attempt. Exported
 // because the cli-side read paths nest their own per-candidate budgets inside
 // ReadChainBudget and the two must be sized against each other; when this was
@@ -193,7 +199,7 @@ func FetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName) error {
 		case loadErr != nil:
 			logging.Warn(ctx, "checkpoint probe: settings unreadable; cannot rule out a configured checkpoint remote, probing anyway",
 				slog.String("error", loadErr.Error()))
-		case !s.HasCheckpointRemoteKey() && repoHasNoRemotes(ctx):
+		case !s.HasCheckpointRemoteKey() && RepoHasNoRemotes(ctx):
 			logging.Debug(ctx, "checkpoint probe: repository has no git remotes; classifying ref as absent",
 				slog.String("ref", ref.String()))
 			return fmt.Errorf("checkpoint ref %s: repository has no git remotes to fetch from: %w", ref, plumbing.ErrReferenceNotFound)
@@ -280,7 +286,7 @@ func fetchCheckpointRefFrom(
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 		defer cancel()
-		if probeCtx.Err() == nil && !s.HasCheckpointRemoteKey() && repoHasNoRemotes(probeCtx) {
+		if probeCtx.Err() == nil && !s.HasCheckpointRemoteKey() && RepoHasNoRemotes(probeCtx) {
 			logging.Debug(probeCtx, "checkpoint probe: repository has no git remotes; classifying ref as absent",
 				slog.String("ref", ref.String()))
 			return fmt.Errorf("checkpoint ref %s: repository has no git remotes to fetch from: %w", ref, plumbing.ErrReferenceNotFound)
@@ -377,6 +383,32 @@ func probeAndFetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName,
 	return nil
 }
 
+// ClassifyFailedRefFetch is called after a fetch of ref from target failed.
+// git fails the same way whether the remote lacks ref or could not be read,
+// so it asks the remote with ls-remote: when the remote answers without
+// listing ref, the returned error wraps plumbing.ErrReferenceNotFound;
+// otherwise fetchErr is returned unchanged.
+//
+// The check is skipped when the fetch already answered the question: a fetch
+// that stalled (ErrFetchStalled) or hit a context deadline showed the remote
+// hangs, and one ssh refused showed it cannot be read, so asking again would
+// only cost another connection and another key prompt. A caller whose fetch
+// reports running out of time with an error of its own must skip the call
+// itself. failedFetchProbeBudget bounds the check otherwise.
+func ClassifyFailedRefFetch(ctx context.Context, target string, ref plumbing.ReferenceName, fetchErr error) error {
+	if ctx.Err() != nil || errors.Is(fetchErr, ErrFetchStalled) || errors.Is(fetchErr, context.DeadlineExceeded) ||
+		LooksLikeSSHAuthFailure(fetchErr.Error()) {
+		return fetchErr
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, failedFetchProbeBudget)
+	defer cancel()
+	out, err := LsRemoteInDir(probeCtx, "", target, ref.String())
+	if err != nil || len(bytes.TrimSpace(out)) > 0 {
+		return fetchErr
+	}
+	return fmt.Errorf("%s not found on %s: %w", ref, RedactURLOrPath(target), plumbing.ErrReferenceNotFound)
+}
+
 // localCheckpointRefName returns the name a fetched checkpoint ref is stored
 // under locally, by the same rule as the store's writes
 // (checkpoint.LocalRefNameIn). The remote keeps the canonical name. The
@@ -399,12 +431,12 @@ func localCheckpointRefName(ctx context.Context, ref plumbing.ReferenceName) plu
 	return local
 }
 
-// repoHasNoRemotes reports whether the repository at the current directory
+// RepoHasNoRemotes reports whether the repository at the current directory
 // definitively has no git remotes configured. Only a successful, empty
 // `git remote` listing counts as proof; any error (dead context, missing git
 // binary, not a repository) returns false so the caller falls through to the
 // probe instead of classifying absence off an undifferentiated failure.
-func repoHasNoRemotes(ctx context.Context) bool {
+func RepoHasNoRemotes(ctx context.Context) bool {
 	out, err := exec.CommandContext(ctx, "git", "remote").Output()
 	return err == nil && len(bytes.TrimSpace(out)) == 0
 }

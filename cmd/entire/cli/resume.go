@@ -420,6 +420,24 @@ func readCheckpointInfoFromRef(
 }
 
 // getMetadataTree returns the metadata branch tree and a fresh repo handle.
+// See readMetadataTree for the fallback order.
+func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error) {
+	read, err := readMetadataTree(ctx)
+	return read.tree, read.repo, err
+}
+
+// metadataTreeRead is what readMetadataTree found. fetchErr is a fetch that
+// failed for a reason other than the remote lacking the branch and that no
+// later fetch of the same remotes made up for: when it is set, the tree may be
+// stale or missing because a remote could not be read. It is set whether or
+// not readMetadataTree also returns an error.
+type metadataTreeRead struct {
+	tree     *object.Tree
+	repo     *git.Repository
+	fetchErr error
+}
+
+// readMetadataTree returns the metadata branch tree and a fresh repo handle.
 // After a fetch, go-git's storer cache may be stale (new packfiles on disk
 // are invisible to the repo opened before the fetch). To avoid this, each
 // attempt opens a fresh repo after the fetch succeeds.
@@ -430,86 +448,82 @@ func readCheckpointInfoFromRef(
 // legacy data on the read-only origin tier: candidate fetches deliberately
 // never advance the local primary from a non-elected remote, so origin-only
 // metadata is served through its tracking ref here.
-func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error) {
+func readMetadataTree(ctx context.Context) (metadataTreeRead, error) {
 	logCtx := logging.WithComponent(ctx, "resume.getMetadataTree")
 
 	refs := checkpoint.ResolveRefs(ctx)
-
-	// Helper to log ref hash for a repo's primary metadata ref
-	logRefHash := func(repo *git.Repository, source string) {
-		ref, refErr := repo.Reference(refs.Primary, true)
-		if refErr != nil {
-			logging.Debug(logCtx, "primary metadata ref not found",
-				slog.String("source", source),
-				slog.String("error", refErr.Error()),
-			)
-			return
+	// The checkpoint remote and the read candidates are different remotes, so
+	// a candidate tier in which every remote was read clears only an earlier
+	// candidate failure. A tier that fetched from one candidate while another
+	// could not be read does not clear it: the unread remote may hold the
+	// checkpoint.
+	var checkpointRemoteErr, candidateErr error
+	isFailure := func(err error) bool {
+		return err != nil && !errors.Is(err, errNoCheckpointRemote) && !errors.Is(err, plumbing.ErrReferenceNotFound)
+	}
+	noteCandidateFetch := func(unreadable, err error) {
+		switch {
+		case unreadable != nil:
+			candidateErr = unreadable
+		case err == nil:
+			candidateErr = nil
+		case candidateErr == nil && isFailure(err):
+			candidateErr = err
 		}
-		logging.Debug(logCtx, "primary metadata ref resolved",
-			slog.String("source", source),
-			slog.String("ref_hash", ref.Hash().String()),
-		)
+	}
+	fetchFailure := func() error {
+		if checkpointRemoteErr != nil {
+			return checkpointRemoteErr
+		}
+		return candidateErr
+	}
+	found := func(tree *object.Tree, repo *git.Repository) (metadataTreeRead, error) {
+		return metadataTreeRead{tree: tree, repo: repo, fetchErr: fetchFailure()}, nil
 	}
 
 	// When checkpoint_remote is configured, try it first — that's where
 	// checkpoint data lives. Avoids a wasted fetch from the read candidates
 	// (which may not have the metadata branch at all).
-	if fetchErr := FetchMetadataFromCheckpointRemote(ctx); fetchErr == nil {
-		freshRepo, freshErr := openRepository(ctx)
-		if freshErr == nil {
-			logRefHash(freshRepo, "checkpoint-remote")
-			metadataTree, treeErr := strategy.GetMetadataRefTree(freshRepo, refs.Primary)
-			if treeErr == nil {
-				logging.Debug(logCtx, "metadata tree obtained via checkpoint remote fetch",
-					slog.String("tree_hash", metadataTree.Hash.String()),
-				)
-				return metadataTree, freshRepo, nil
-			}
-			logging.Debug(logCtx, "checkpoint remote fetch succeeded but tree read failed",
-				slog.String("error", treeErr.Error()),
-			)
-			_ = freshRepo.Close()
+	if tierErr := FetchMetadataFromCheckpointRemote(ctx); tierErr == nil {
+		if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "checkpoint-remote", "checkpoint remote fetch"); tree != nil {
+			return found(tree, repo)
 		}
 	} else {
+		if isFailure(tierErr) {
+			checkpointRemoteErr = tierErr
+		}
 		logging.Debug(logCtx, "checkpoint remote fetch skipped or failed",
-			slog.String("error", fetchErr.Error()),
+			slog.String("error", tierErr.Error()),
 		)
 	}
 
 	// Tip-only fetch (--depth=1) is cheap and always runs so the local lookup
 	// below doesn't return stale data.
-	if fetchErr := FetchMetadataTreeOnly(ctx); fetchErr == nil {
-		freshRepo, repoErr := openRepository(ctx)
-		if repoErr == nil {
-			logRefHash(freshRepo, "treeless-fetch")
-			metadataTree, treeErr := strategy.GetMetadataRefTree(freshRepo, refs.Primary)
-			if treeErr == nil {
-				logging.Debug(logCtx, "metadata tree obtained via treeless fetch",
-					slog.String("tree_hash", metadataTree.Hash.String()),
-				)
-				return metadataTree, freshRepo, nil
-			}
-			logging.Debug(logCtx, "treeless fetch succeeded but tree read failed",
-				slog.String("error", treeErr.Error()),
-			)
-			_ = freshRepo.Close()
+	unreadable, tierErr := fetchMetadataFromReadRemotes(ctx, false /* noFilter */)
+	noteCandidateFetch(unreadable, tierErr)
+	// Every candidate answered without the branch (or there is none to ask), so
+	// the full fetch below would only ask the same remotes the same question.
+	branchAbsent := errors.Is(tierErr, plumbing.ErrReferenceNotFound)
+	if tierErr == nil {
+		if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "treeless-fetch", "treeless fetch"); tree != nil {
+			return found(tree, repo)
 		}
 	} else {
 		logging.Debug(logCtx, "treeless fetch failed, trying local",
-			slog.String("error", fetchErr.Error()),
+			slog.String("error", tierErr.Error()),
 		)
 	}
 
 	// Try local (may have been set by a prior fetch or push)
 	localRepo, repoErr := openRepository(ctx)
 	if repoErr == nil {
-		logRefHash(localRepo, "local")
+		logPrimaryRefHash(logCtx, localRepo, refs.Primary, "local")
 		metadataTree, err := strategy.GetMetadataRefTree(localRepo, refs.Primary)
 		if err == nil {
 			logging.Debug(logCtx, "metadata tree obtained from local branch",
 				slog.String("tree_hash", metadataTree.Hash.String()),
 			)
-			return metadataTree, localRepo, nil
+			return found(metadataTree, localRepo)
 		}
 		logging.Debug(logCtx, "local metadata branch not available",
 			slog.String("error", err.Error()),
@@ -518,26 +532,18 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 	}
 
 	// Fallback: full fetch from the read candidates
-	if fetchErr := FetchMetadataBranch(ctx); fetchErr == nil {
-		freshRepo, repoErr := openRepository(ctx)
-		if repoErr == nil {
-			logRefHash(freshRepo, "full-fetch")
-			metadataTree, treeErr := strategy.GetMetadataRefTree(freshRepo, refs.Primary)
-			if treeErr == nil {
-				logging.Debug(logCtx, "metadata tree obtained via full fetch",
-					slog.String("tree_hash", metadataTree.Hash.String()),
-				)
-				return metadataTree, freshRepo, nil
+	if !branchAbsent {
+		unreadable, tierErr = fetchMetadataFromReadRemotes(ctx, true /* noFilter */)
+		noteCandidateFetch(unreadable, tierErr)
+		if tierErr == nil {
+			if tree, repo := fetchedPrimaryTree(ctx, logCtx, refs.Primary, "full-fetch", "full fetch"); tree != nil {
+				return found(tree, repo)
 			}
-			logging.Debug(logCtx, "full fetch succeeded but tree read failed",
-				slog.String("error", treeErr.Error()),
+		} else {
+			logging.Debug(logCtx, "full fetch failed",
+				slog.String("error", tierErr.Error()),
 			)
-			_ = freshRepo.Close()
 		}
-	} else {
-		logging.Debug(logCtx, "full fetch failed",
-			slog.String("error", fetchErr.Error()),
-		)
 	}
 
 	// Try the remote-tracking tree directly (the read candidates' tracking
@@ -547,20 +553,58 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 	// primary from the read-only origin tier.
 	remoteRepo, repoErr := openRepository(ctx)
 	if repoErr != nil {
-		return nil, nil, fmt.Errorf("failed to open repository: %w", repoErr)
+		return metadataTreeRead{fetchErr: fetchFailure()}, fmt.Errorf("failed to open repository: %w", repoErr)
 	}
-	logRefHash(remoteRepo, "remote-tracking")
+	logPrimaryRefHash(logCtx, remoteRepo, refs.Primary, "remote-tracking")
 	remoteTree, remoteErr := strategy.GetRemotePrimaryTree(ctx, remoteRepo)
 	if remoteErr == nil {
 		logging.Debug(logCtx, "metadata tree obtained from remote-tracking branch")
-		return remoteTree, remoteRepo, nil
+		return found(remoteTree, remoteRepo)
 	}
 	logging.Debug(logCtx, "remote metadata tree also not available",
 		slog.String("error", remoteErr.Error()),
 	)
 	_ = remoteRepo.Close()
 
-	return nil, nil, fmt.Errorf("metadata branch not available: %w", remoteErr)
+	return metadataTreeRead{fetchErr: fetchFailure()}, fmt.Errorf("metadata branch not available: %w", remoteErr)
+}
+
+// fetchedPrimaryTree reads the primary metadata tree from a freshly opened
+// repo after a fetch tier succeeded; a repo opened before the fetch may not
+// see its new packfiles. It returns a nil tree when the read fails.
+func fetchedPrimaryTree(ctx, logCtx context.Context, primary plumbing.ReferenceName, source, tier string) (*object.Tree, *git.Repository) {
+	freshRepo, err := openRepository(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	logPrimaryRefHash(logCtx, freshRepo, primary, source)
+	tree, err := strategy.GetMetadataRefTree(freshRepo, primary)
+	if err != nil {
+		logging.Debug(logCtx, tier+" succeeded but tree read failed",
+			slog.String("error", err.Error()),
+		)
+		_ = freshRepo.Close()
+		return nil, nil
+	}
+	logging.Debug(logCtx, "metadata tree obtained via "+tier,
+		slog.String("tree_hash", tree.Hash.String()),
+	)
+	return tree, freshRepo
+}
+
+func logPrimaryRefHash(logCtx context.Context, repo *git.Repository, primary plumbing.ReferenceName, source string) {
+	ref, err := repo.Reference(primary, true)
+	if err != nil {
+		logging.Debug(logCtx, "primary metadata ref not found",
+			slog.String("source", source),
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	logging.Debug(logCtx, "primary metadata ref resolved",
+		slog.String("source", source),
+		slog.String("ref_hash", ref.Hash().String()),
+	)
 }
 
 // branchCheckpointsResult contains the result of searching for checkpoints on a branch.

@@ -710,6 +710,15 @@ func TestShouldFallBackToCommitResolution(t *testing.T) {
 	require.ErrorIs(t, missErr, checkpoint.ErrCheckpointNotFound,
 		"the target-miss error must keep wrapping the public sentinel")
 
+	// A miss whose fetch failed may still be a commit, so it falls back too,
+	// but it is not a not-found: the remote never answered.
+	fetchErr := &explainTargetFetchFailedError{err: checkpointFetchFailed("abababababab", errors.New("connection refused"))}
+	require.True(t, shouldFallBackToCommitResolution(fetchErr),
+		"a miss whose fetch failed must fall back to commit resolution")
+	require.NotErrorIs(t, fetchErr, checkpoint.ErrCheckpointNotFound,
+		"a failed fetch must not read as a missing checkpoint")
+	require.ErrorIs(t, fetchErr, errCheckpointFetchFailed)
+
 	// A post-resolution failure that wraps the same sentinel must not.
 	saveErr := fmt.Errorf("failed to save summary: %w", checkpoint.ErrCheckpointNotFound)
 	require.False(t, shouldFallBackToCommitResolution(saveErr),

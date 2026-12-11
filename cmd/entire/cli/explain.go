@@ -571,18 +571,40 @@ func (e *explainTargetNotFoundError) Error() string {
 
 func (e *explainTargetNotFoundError) Unwrap() error { return checkpoint.ErrCheckpointNotFound }
 
+// explainTargetFetchFailedError reports that the target matched no local
+// checkpoint and the remote fallback failed: the remote could not be read, or
+// the checkpoints could not be reloaded after the fetch. The target may still
+// be a commit, so the commit fallback runs; if it is not one, err is the
+// answer rather than "not found", because nothing showed the checkpoint is
+// absent.
+type explainTargetFetchFailedError struct{ err error }
+
+func (e *explainTargetFetchFailedError) Error() string { return e.err.Error() }
+
+func (e *explainTargetFetchFailedError) Unwrap() error { return e.err }
+
+// explainTargetMiss is the error for a target that matched no checkpoint:
+// the remote fallback's failure when it has one, not-found otherwise.
+func explainTargetMiss(target string, fetchErr error) error {
+	if fetchErr != nil {
+		return &explainTargetFetchFailedError{err: fetchErr}
+	}
+	return &explainTargetNotFoundError{target: target}
+}
+
 // shouldFallBackToCommitResolution reports whether the checkpoint path's error
 // means "the target matched nothing", the only outcome that may fall through
 // to git commit resolution.
 func shouldFallBackToCommitResolution(err error) bool {
 	var targetMiss *explainTargetNotFoundError
-	return errors.As(err, &targetMiss)
+	var fetchFailed *explainTargetFetchFailedError
+	return errors.As(err, &targetMiss) || errors.As(err, &fetchFailed)
 }
 
 // runExplainAuto resolves a positional target as either a checkpoint ID
 // (or prefix) or a git commit ref. Ordering: checkpoint path first, falling
-// back to commit resolution only on the target-miss error
-// (explainTargetNotFoundError).
+// back to commit resolution only on a target miss
+// (shouldFallBackToCommitResolution).
 // --generate runs an ambiguity pre-check to avoid writing a summary to the
 // wrong checkpoint on short-prefix collisions.
 func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPager, verbose, full, rawTranscript, generate, force, searchAll bool, summaryTimeoutSeconds int) error {
@@ -628,6 +650,10 @@ func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPag
 		logging.Debug(ctx, "explain auto: git ref resolution failed",
 			slog.String("target", target),
 			slog.String("error", resolveErr.Error()))
+		var fetchFailed *explainTargetFetchFailedError
+		if errors.As(checkpointErr, &fetchFailed) {
+			return fetchFailed.err
+		}
 		return fmt.Errorf("no checkpoint or commit found matching %q", target)
 	}
 	commit, commitErr := lookup.repo.CommitObject(hash)
@@ -736,12 +762,12 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 	}()
 
 	// Match the prefix locally; on miss, fetch from remote and retry once.
-	matches, lookup := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, checkpointIDPrefix)
+	matches, lookup, fetchErr := matchCheckpointPrefixWithRemoteFallback(ctx, errW, lookup, checkpointIDPrefix)
 
 	var fullCheckpointID id.CheckpointID
 	switch len(matches) {
 	case 0:
-		return &explainTargetNotFoundError{target: checkpointIDPrefix}
+		return explainTargetMiss(checkpointIDPrefix, fetchErr)
 	case 1:
 		fullCheckpointID = matches[0]
 	default:

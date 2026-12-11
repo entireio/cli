@@ -1500,6 +1500,28 @@ func TestFormatGitCommandError_RedactsRemoteURL(t *testing.T) {
 	assert.Contains(t, msg, RedactURL(remote))
 }
 
+// With tracing on, git prints the URL it resolved for a remote name, userinfo
+// included. The target here is the name, so replacing the target alone leaves
+// the credential in the text.
+func TestGitOutput_RedactsCredentialsWhenTheTargetIsARemoteName(t *testing.T) {
+	t.Parallel()
+
+	const traced = "trace: run_command: git remote-https origin https://alice:hunter2@example.invalid/x/y.git\nfatal: unable to access 'https://example.invalid/x/y.git/'"
+
+	detail := gitOutputDetail([]byte(traced), "origin")
+	assert.NotContains(t, detail, "hunter2")
+	assert.Contains(t, detail, "https://example.invalid/x/y.git")
+
+	cmd := exec.CommandContext(context.Background(), "sh", "-c",
+		fmt.Sprintf(`printf '%%s\n' %q >&2; exit 128`, traced))
+	_, err := cmd.Output()
+	require.Error(t, err)
+	formatted := formatGitCommandError(context.Background(), err, "origin")
+	require.Error(t, formatted)
+	assert.NotContains(t, formatted.Error(), "hunter2")
+	assert.Contains(t, formatted.Error(), "unable to access")
+}
+
 // The rejection reason lives in the combined output, not ExitError.Stderr, so a
 // bare "exit status 1" is all a caller used to get for a ref the remote refused.
 func TestFormatGitPushError_SurfacesRemoteRejection(t *testing.T) {

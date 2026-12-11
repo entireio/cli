@@ -72,6 +72,14 @@ const foregroundFetchBudgetEnvVar = "ENTIRE_CHECKPOINT_FETCH_TIMEOUT"
 
 var errForegroundFetchBudget = errors.New("checkpoint fetch budget exhausted")
 
+// FetchShowedSlowRemote reports whether err is a foreground fetch that ran out
+// of its budget, or one skipped because a fetch of the same remote stalled or
+// ran out of budget within recentSlowFetchFailureWindow. Either way the remote
+// has already shown it does not answer in time.
+func FetchShowedSlowRemote(err error) bool {
+	return errors.Is(err, errForegroundFetchBudget) || errors.Is(err, errRecentSlowFetchFailure)
+}
+
 // pushSettings holds the resolved push configuration from a single settings load.
 type pushSettings struct {
 	// remote is the git remote name to use for pushing (the user's push remote).
