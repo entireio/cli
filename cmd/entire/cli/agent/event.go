@@ -218,6 +218,11 @@ type Event struct {
 	// redacted. Empty when the call published none.
 	SessionIntent string
 
+	// EndsSessionIntent marks a ToolUse event that ends the session's intent
+	// without ending the session: an agent whose close signal cannot safely
+	// be a SessionEnd still removes its session from the intents list.
+	EndsSessionIntent bool
+
 	// SubagentType is the kind of subagent (for SubagentStart/SubagentEnd events).
 	// Used with TaskDescription instead of ToolInput
 	SubagentType    string

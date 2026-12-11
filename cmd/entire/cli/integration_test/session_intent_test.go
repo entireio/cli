@@ -633,6 +633,55 @@ func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
 	require.Len(t, server.recordedPosts(), 2, "ended is reported once")
 }
 
+func runPiHook(t *testing.T, env *TestEnv, hook string, payload map[string]any) {
+	t.Helper()
+	input, err := json.Marshal(payload)
+	require.NoError(t, err)
+	out := env.newHookRunner().runAgentHookWithOutput("pi", hook, input)
+	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
+}
+
+// Pi has no session-end hook Entire acts on, so its session_shutdown ends the
+// intent alone: the sender reports the end, and the session phase is left for
+// the turn hooks. A reload keeps the same session, so it ends nothing.
+func TestSessionIntent_PiShutdownEndsIntent(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	const sessionID = "pi-session-1"
+	sessionFile := filepath.Join(t.TempDir(), "2026-12-11_"+sessionID+".jsonl")
+	writeAgentState(t, env, sessionID, "Pi")
+	runPiHook(t, env, "session_intent", map[string]any{
+		"type": "session_intent", "session_file": sessionFile, "command": intentEchoCommand("ship it"),
+	})
+	runSender(t, env, sessionID)
+	require.Len(t, server.recordedPosts(), 1)
+	before, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+
+	runPiHook(t, env, "session_shutdown", map[string]any{
+		"type": "session_shutdown", "session_file": sessionFile, "reason": "reload",
+	})
+	require.Nil(t, sessionIntentState(t, env, sessionID).EndedAt, "a reload keeps the session")
+
+	ageSpawn(t, env, sessionID)
+	runPiHook(t, env, "session_shutdown", map[string]any{
+		"type": "session_shutdown", "session_file": sessionFile, "reason": "quit",
+	})
+	after, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, after.SessionIntent.EndedAt, "quitting Pi ends the intent")
+	require.True(t, spawnedRecently(t, env, sessionID), "the end starts a sender")
+	require.Equal(t, before.Phase, after.Phase, "session_shutdown must not end the session itself")
+	require.Nil(t, after.EndedAt, "session_shutdown must not end the session itself")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, sessionIntentPostPrefix+"pi/"+sessionID, posts[1].Path)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body))
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+}
+
 // A session can end while its first send is still in flight, or after it
 // failed. The end is kept either way: the next send carries the intent and
 // the end together, so the row the server may hold does not stay listed.

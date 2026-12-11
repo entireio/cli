@@ -230,3 +230,41 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 
 	require.Contains(t, ag.HookNames(), HookNameSessionIntent)
 }
+
+// session_shutdown ends the closing session's intent and nothing else: it is
+// never a SessionEnd, which could end the session before agent_end saves its
+// last turn. Only a session that really closes ends its intent.
+func TestParseHookEvent_SessionShutdownEndsIntent(t *testing.T) {
+	t.Parallel()
+	const file = "/tmp/sessions/2026-12-11_abc.jsonl"
+	cases := []struct {
+		name, payload string
+		ends          bool
+	}{
+		{"quit", `{"type":"session_shutdown","session_file":"` + file + `","reason":"quit"}`, true},
+		{"new session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"new"}`, true},
+		{"resume another", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"/tmp/sessions/2026-12-11_def.jsonl"}`, true},
+		{"fork", `{"type":"session_shutdown","session_file":"` + file + `","reason":"fork","target_session_file":"/tmp/sessions/2026-12-11_ghi.jsonl"}`, true},
+		{"reload keeps the session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"reload"}`, false},
+		{"resume the same session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"` + file + `"}`, false},
+		{"unknown reason", `{"type":"session_shutdown","session_file":"` + file + `","reason":"later"}`, false},
+		{"older extension sends no session", `{"type":"session_shutdown"}`, false},
+		{"no session file", `{"type":"session_shutdown","reason":"quit"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ev, err := (&PiAgent{}).ParseHookEvent(context.Background(), HookNameSessionShutdown, strings.NewReader(tc.payload))
+			require.NoError(t, err)
+			if !tc.ends {
+				require.Nil(t, ev)
+				return
+			}
+			require.NotNil(t, ev)
+			require.Equal(t, agent.ToolUse, ev.Type)
+			require.Equal(t, "abc", ev.SessionID)
+			require.True(t, ev.EndsSessionIntent)
+			require.Empty(t, ev.SessionIntent)
+		})
+	}
+}

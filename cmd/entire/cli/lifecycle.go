@@ -706,6 +706,10 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if err := validation.ValidateSessionID(event.SessionID); err != nil {
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
 	}
+	if event.EndsSessionIntent {
+		markSessionIntentEnded(ctx, event.SessionID)
+		return nil
+	}
 	if event.SessionIntent != "" {
 		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
 	}
