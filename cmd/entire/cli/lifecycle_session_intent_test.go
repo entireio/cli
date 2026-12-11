@@ -201,8 +201,8 @@ func (a *mockIntentHookReportingAgent) MissingRequiredHooks(ctx context.Context)
 	return (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(ctx)
 }
 
-func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Context) bool {
-	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx)
+func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Context, inSession bool) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx, inSession)
 }
 
 // A repo whose Claude Code hooks predate the one that catches the intent echo
@@ -211,9 +211,6 @@ func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Cont
 // catches. Once the hook is back, both return to normal.
 func TestSessionIntent_IntentHookMissing(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir() and t.Setenv().
-	// Claude Code sets the launch directory for its hooks; clear it so a run
-	// inside a Claude session answers for this repository.
-	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	ctx := context.Background()
 	sessionID := "test-intent-hook-missing"
 	setupContextInjectionRepo(t, sessionID, true)
@@ -221,6 +218,9 @@ func TestSessionIntent_IntentHookMissing(t *testing.T) {
 	writeSessionIntentSetting(t, true)
 	wd, err := os.Getwd()
 	require.NoError(t, err)
+	// Claude Code tells its hooks the launch directory; this session started
+	// at the repository root.
+	t.Setenv("CLAUDE_PROJECT_DIR", wd)
 	removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, wd), "Bash")
 	ag := &mockIntentHookReportingAgent{newMockIntentBannerAgent(agent.AgentNameClaudeCode)}
 

@@ -152,10 +152,11 @@ func AsPromptRepeatReporter(ag Agent) (PromptRepeatReporter, bool) {
 // hooks lack ones this CLI needs; the session-start banner then says so, and
 // `entire doctor` offers to add them. MissingSessionIntentHook narrows that to
 // the hook that catches the session intent echo, so the banner and status can
-// say the intent is not sent live.
+// say the intent is not sent live; inSession is true when called from the
+// agent's own hook, false from a command run by hand.
 type RequiredHooksReporter interface {
 	MissingRequiredHooks(ctx context.Context) bool
-	MissingSessionIntentHook(ctx context.Context) bool
+	MissingSessionIntentHook(ctx context.Context, inSession bool) bool
 }
 
 // AsRequiredHooksReporter returns the agent as RequiredHooksReporter if it

@@ -141,6 +141,6 @@ func (a *requiredHooksReportingAgent) MissingRequiredHooks(ctx context.Context) 
 	return (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(ctx)
 }
 
-func (a *requiredHooksReportingAgent) MissingSessionIntentHook(ctx context.Context) bool {
-	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx)
+func (a *requiredHooksReportingAgent) MissingSessionIntentHook(ctx context.Context, inSession bool) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx, inSession)
 }

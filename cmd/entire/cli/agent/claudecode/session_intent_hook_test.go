@@ -166,7 +166,7 @@ func TestMissingSessionIntentHook(t *testing.T) {
 				editPostToolUse(t, tempDir, tt.edit)
 			}
 			ctx := context.Background()
-			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx))
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, false))
 			require.Equal(t, tt.wantRequired, a.MissingRequiredHooks(ctx))
 		})
 	}
@@ -178,16 +178,24 @@ func TestMissingSessionIntentHook(t *testing.T) {
 // never loads that file, so user-level hooks run instead, or when the local
 // file carries the hook. The missing-required-hooks check still reports the
 // shared file, which is what teammates load and doctor repairs.
+//
+// Without $CLAUDE_PROJECT_DIR, a hook in the session does not know which
+// shared file Claude Code loaded, so like the user-level hooks it assumes
+// they catch the echo; status and doctor, run by hand, take the working
+// directory as the launch directory.
 func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 	tests := []struct {
 		name      string
-		launchDir string // relative to the repo root
-		local     bool   // an intent hook in .claude/settings.local.json
+		launchDir string // relative to the repo root; "" leaves $CLAUDE_PROJECT_DIR unset
+		inSession bool
+		local     bool // an intent hook in .claude/settings.local.json
 		want      bool
 	}{
-		{name: "launched from the root", launchDir: ".", want: true},
-		{name: "launched from a subdirectory", launchDir: "sub"},
-		{name: "intent hook in the local settings", launchDir: ".", local: true},
+		{name: "launched from the root", launchDir: ".", inSession: true, want: true},
+		{name: "launched from a subdirectory", launchDir: "sub", inSession: true},
+		{name: "intent hook in the local settings", launchDir: ".", inSession: true, local: true},
+		{name: "in a session with no launch directory", inSession: true},
+		{name: "run by hand from the root", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -198,9 +206,12 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			_, err := a.InstallHooks(context.Background(), false)
 			require.NoError(t, err)
 			removePostToolUseMatcher(t, tempDir, "Bash")
-			launchDir := filepath.Join(tempDir, tt.launchDir)
-			require.NoError(t, os.MkdirAll(launchDir, 0o750))
-			t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			if tt.launchDir != "" {
+				launchDir := filepath.Join(tempDir, tt.launchDir)
+				require.NoError(t, os.MkdirAll(launchDir, 0o750))
+				t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			}
 			if tt.local {
 				local := ClaudeSettings{}
 				local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
@@ -210,7 +221,7 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx))
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, tt.inSession))
 			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
 		})
 	}

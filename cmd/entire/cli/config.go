@@ -296,7 +296,7 @@ func sessionIntentUnsentAgents(ctx context.Context) []types.AgentName {
 		if err != nil {
 			continue
 		}
-		if sessionIntentHookMissing(ctx, ag) {
+		if sessionIntentHookMissing(ctx, ag, false) {
 			unsent = append(unsent, name)
 		}
 	}

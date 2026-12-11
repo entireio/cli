@@ -1205,7 +1205,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
 	require.Contains(t, out, "The settings file changed. Commit or revert it as you prefer.")
 	ctx := context.Background()
 	require.Equal(t, claudecode.HooksCurrent, claudecode.CheckHookConfig(ctx))
-	require.False(t, (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx))
+	require.False(t, (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx, false))
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "echo mine", "the user's own hook is kept")

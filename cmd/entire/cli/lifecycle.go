@@ -189,10 +189,11 @@ func missingHooksBannerSuffix(ctx context.Context, ag agent.Agent) string {
 // sessionIntentHookMissing reports whether ag's hooks in this repo lack the
 // one that catches the session intent echo, so an intent the agent states is
 // not sent live. Checkpoints still record it from the transcript. Only
-// agent.RequiredHooksReporter agents (Claude Code) can tell.
-func sessionIntentHookMissing(ctx context.Context, ag agent.Agent) bool {
+// agent.RequiredHooksReporter agents (Claude Code) can tell. inSession is true
+// in the agent's own hooks; see RequiredHooksReporter.
+func sessionIntentHookMissing(ctx context.Context, ag agent.Agent, inSession bool) bool {
 	reporter, ok := agent.AsRequiredHooksReporter(ag)
-	return ok && reporter.MissingSessionIntentHook(ctx)
+	return ok && reporter.MissingSessionIntentHook(ctx, inSession)
 }
 
 // handleLifecycleSessionStart handles session start: shows banner, checks concurrent sessions,
@@ -470,7 +471,7 @@ func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID st
 	if !isNormalSessionAtStart(ctx, ag, sessionID) {
 		return ""
 	}
-	if sessionIntentHookMissing(ctx, ag) {
+	if sessionIntentHookMissing(ctx, ag, true) {
 		return bannerSuffix(ag.Name(), append(slices.Clone(sessionIntentBannerLines),
 			"Teammates won't see it live in 'entire session intents' until the missing hooks are added.")...)
 	}

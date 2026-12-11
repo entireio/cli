@@ -828,12 +828,12 @@ func (c *ClaudeCodeAgent) MissingRequiredHooks(ctx context.Context) bool {
 // launched from a subdirectory, the root's shared file is not loaded and
 // user-level hooks may catch the echo instead, and the local file can carry
 // the hook (see loadedSettingsCatchSessionIntent).
-func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context) bool {
+func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context, inSession bool) bool {
 	settings, err := loadClaudeSettings(ctx)
 	if err != nil || !hasEntireHook(settings.Hooks.Stop) || hasSessionIntentHook(settings.Hooks.PostToolUse) {
 		return false
 	}
-	return !loadedSettingsCatchSessionIntent(ctx)
+	return !loadedSettingsCatchSessionIntent(ctx, inSession)
 }
 
 // hasSessionIntentHook reports whether a hook catches the intent echo:

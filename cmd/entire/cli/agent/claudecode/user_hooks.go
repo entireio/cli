@@ -223,9 +223,13 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 // loads (see projectEntireHookEvents): one of them carries Entire's
 // session-intent hook, or none carries an Entire PostToolUse hook, so the
 // user-level hooks run for that event instead. An unresolved repository
-// answers true: not knowing must never stop the intent request.
-func loadedSettingsCatchSessionIntent(ctx context.Context) bool {
-	files, ok := loadedProjectSettings(ctx, true)
+// answers true: not knowing must never report the intent unsent.
+//
+// inSession is true in the agent's own hooks, which know the launch directory
+// only from $CLAUDE_PROJECT_DIR, as the user-level hooks do; a command run by
+// hand takes the working directory as the launch directory.
+func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool {
+	files, ok := loadedProjectSettings(ctx, !inSession)
 	if !ok {
 		return true
 	}
