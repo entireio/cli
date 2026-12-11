@@ -496,229 +496,153 @@ func RedactionRulesUnloaded() error {
 // point that just built one.
 func EnsureRedactionConfigured(ctx context.Context) error {
 	initRedactionOnce.Do(func() {
-		errRedactionScanner, errRedactionRulesUnloaded = configureRedaction(ctx, false)
-	})
-	return errRedactionScanner
-}
+		// Session-stamped: redact calls this logger without a context, so it
+		// cannot pick the session up the way logging.Warn does.
+		logger := logging.SessionLoggerFromContext(ctx)
 
-// redactionSwitchMu serializes withUserOnlyRedaction calls.
-var redactionSwitchMu sync.Mutex
+		// A canceled ctx (Ctrl-C mid-hook) would fail the settings read, consume
+		// the Once, and leave custom rules unconfigured — fail-open — for the
+		// rest of the process. Keep the ctx values, not its cancellation.
+		ctx := context.WithoutCancel(ctx)
 
-// withUserOnlyRedaction runs fn with the redact package configured for the
-// repository-independent rule set: the built-in layers plus the user settings
-// file's user_redaction.all, and nothing the current repository configures.
-// It fails closed: when that set cannot be fully applied fn does not run and
-// the error is returned. Afterwards the repository's own set is configured
-// again.
-//
-// The redact package holds one configuration per process, so nothing else
-// may redact while fn runs. Its one caller is the post-commit hook's path
-// for a session started outside any repository, which redacts nothing else:
-// that commit's own checkpoint is a marker with no content.
-func withUserOnlyRedaction(ctx context.Context, fn func() error) error {
-	redactionSwitchMu.Lock()
-	defer redactionSwitchMu.Unlock()
-	// Consume the Once now, so no later EnsureRedactionConfigured call
-	// configures the repository set over the user-only one.
-	_ = EnsureRedactionConfigured(ctx) //nolint:errcheck // its sticky error is for its own callers
-	defer func() {
-		clearRedactionLayers()
-		// A restore that fails is sticky, so later redaction in this process
-		// fails closed rather than run with part of the repository's rules.
-		scannerErr, unloadedErr := configureRedaction(ctx, false)
-		if errRedactionScanner == nil {
-			errRedactionScanner = scannerErr
+		s, err := settings.Load(ctx)
+		if err != nil {
+			if errors.Is(err, settings.ErrScannerConfig) {
+				errRedactionScanner = err
+				return
+			}
+			logCtx := logging.WithComponent(ctx, "redaction")
+			logging.Warn(logCtx, "failed to load settings for redaction", slog.String("error", err.Error()))
+			// Only a settings file that declares redaction can hold inline
+			// rules or PII that now will not apply. Anything else (an
+			// unknown key from a newer CLI, an unrelated invalid field)
+			// leaves the built-ins and packs, which still load below.
+			if settings.DeclaresRedaction(ctx) {
+				errRedactionRulesUnloaded = fmt.Errorf("load settings: %w", err)
+			}
+			s = &settings.EntireSettings{}
 		}
-		if errRedactionRulesUnloaded == nil {
-			errRedactionRulesUnloaded = unloadedErr
+
+		// The developer's own rules. One that cannot be applied fails closed
+		// like a repository rule that cannot be loaded.
+		user := loadUserRedactionForRedaction(ctx)
+		if user.Unloaded != nil && errRedactionRulesUnloaded == nil {
+			errRedactionRulesUnloaded = fmt.Errorf("user_redaction: %w", user.Unloaded)
 		}
-	}()
-	clearRedactionLayers()
-	scannerErr, unloadedErr := configureRedaction(ctx, true)
-	if err := errors.Join(scannerErr, unloadedErr); err != nil {
-		return fmt.Errorf("configure the user-only redaction rules: %w", err)
-	}
-	return fn()
-}
 
-// clearRedactionLayers turns off the layers configureRedaction sets only when
-// enabled, so nothing of one rule set survives into the next.
-func clearRedactionLayers() {
-	redact.ConfigurePII(redact.PIIConfig{})
-	redact.ConfigureCustomRules(redact.CustomRulesConfig{})
-	redact.ConfigurePrivacyFilter(redact.OPFConfig{})
-}
-
-// configureRedaction configures the redact package for the current
-// repository's rule set or, with userOnly, the repository-independent one
-// (see withUserOnlyRedaction), and returns the scanner error and the
-// unloaded-rules error EnsureRedactionConfigured keeps sticky.
-func configureRedaction(ctx context.Context, userOnly bool) (scannerErr, unloadedErr error) {
-	// Session-stamped: redact calls this logger without a context, so it
-	// cannot pick the session up the way logging.Warn does.
-	logger := logging.SessionLoggerFromContext(ctx)
-
-	// A canceled ctx (Ctrl-C mid-hook) would fail the settings read, consume
-	// the Once, and leave custom rules unconfigured — fail-open — for the
-	// rest of the process. Keep the ctx values, not its cancellation.
-	ctx = context.WithoutCancel(ctx)
-
-	// The repository-independent set has nothing a repository configures.
-	s, err := &settings.EntireSettings{}, error(nil)
-	if !userOnly {
-		s, err = settings.Load(ctx)
-	}
-	if err != nil {
-		if errors.Is(err, settings.ErrScannerConfig) {
-			return err, unloadedErr //nolint:wrapcheck // already carries ErrScannerConfig and the file
+		if err := redact.ConfigureScanners(redact.ScannersConfig{
+			Betterleaks: s.BetterleaksEnabled() || user.EnablesBetterleaks(),
+			Goredact:    s.GoredactEnabled() || user.EnablesGoredact(),
+		}); err != nil {
+			// Keep configuring the rest: the sticky error still fails the
+			// callers that fail closed, and the one caller that only logs must
+			// not also lose the user's PII and custom rules for the whole
+			// process. No narrowed-coverage notice — the selection that would
+			// have narrowed coverage never took effect.
+			errRedactionScanner = fmt.Errorf("%w: %w", settings.ErrScannerConfig, err)
+		} else if !user.EnablesBetterleaks() {
+			maybeWarnNarrowedScanners(ctx, s)
 		}
-		logCtx := logging.WithComponent(ctx, "redaction")
-		logging.Warn(logCtx, "failed to load settings for redaction", slog.String("error", err.Error()))
-		// Only a settings file that declares redaction can hold inline
-		// rules or PII that now will not apply. Anything else (an
-		// unknown key from a newer CLI, an unrelated invalid field)
-		// leaves the built-ins and packs, which still load below.
-		if settings.DeclaresRedaction(ctx) {
-			unloadedErr = fmt.Errorf("load settings: %w", err)
-		}
-		s = &settings.EntireSettings{}
-	}
 
-	// The developer's own rules. One that cannot be applied fails closed
-	// like a repository rule that cannot be loaded.
-	user := loadUserRedactionForRedaction(ctx, userOnly)
-	if user.Unloaded != nil && unloadedErr == nil {
-		unloadedErr = fmt.Errorf("user_redaction: %w", user.Unloaded)
-	}
-
-	if err := redact.ConfigureScanners(redact.ScannersConfig{
-		Betterleaks: s.BetterleaksEnabled() || user.EnablesBetterleaks(),
-		Goredact:    s.GoredactEnabled() || user.EnablesGoredact(),
-	}); err != nil {
-		// Keep configuring the rest: the sticky error still fails the
-		// callers that fail closed, and the one caller that only logs must
-		// not also lose the user's PII and custom rules for the whole
-		// process. No narrowed-coverage notice — the selection that would
-		// have narrowed coverage never took effect.
-		scannerErr = fmt.Errorf("%w: %w", settings.ErrScannerConfig, err)
-	} else if !user.EnablesBetterleaks() {
-		maybeWarnNarrowedScanners(ctx, s)
-	}
-
-	// A tracked .entire/settings.local.json was ignored. Report it: the
-	// user's local overrides silently stopped applying, and the fix is
-	// not guessable from the symptom.
-	if reason := s.LocalLayerRejection(); reason != "" {
-		warnUser(ctx, "settings",
-			"ignoring .entire/settings.local.json",
-			"ignoring .entire/settings.local.json ("+reason+"); fix with: git rm --cached .entire/settings.local.json",
-			slog.String("reason", reason),
-			slog.String("remediation", "run: git rm --cached .entire/settings.local.json"),
-		)
-	}
-
-	// PII detection (opt-in): on when the repository or the user turns it on.
-	piiEnabled := (s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled) || user.PIIEnabled()
-	if piiEnabled {
-		redact.ConfigurePII(mergedPIIConfig(s, user, logger))
-	}
-
-	// Custom rules: inline + packs, plus the user's as their own list.
-	var inline map[string]string
-	if s.Redaction != nil {
-		inline = s.Redaction.CustomRedactions
-	}
-	// No repository packs in the repository-independent set.
-	var packs []*redact.Pack
-	if !userOnly {
-		var packsErr error
-		packs, packsErr = loadRedactorPacks(ctx, logger)
-		if packsErr != nil && unloadedErr == nil {
-			unloadedErr = packsErr
-		}
-	}
-	userRules := userCustomRules(user)
-	if err := configureCustomRedactions(inline, packs, userRules, logger); err != nil && unloadedErr == nil {
-		unloadedErr = err
-	}
-
-	// OpenAI Privacy Filter (opt-in 9th layer).
-	if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
-		opf := s.Redaction.OpenAIPrivacyFilter //nolint:staticcheck // OPF is deprecated but still honored until it is removed
-		// The loader records rather than logs (see
-		// settings.enforceOPFCommandTrust); surface it here or a user
-		// whose configured binary is ignored gets no signal.
-		if cmd, reason, rejected := opf.CommandRejection(); rejected {
-			warnUser(ctx, "redaction",
-				"ignoring openai_privacy_filter.command; falling back to \"opf\" on $PATH",
-				fmt.Sprintf("ignoring openai_privacy_filter.command (%s); using \"opf\" from $PATH.", reason),
+		// A tracked .entire/settings.local.json was ignored. Report it: the
+		// user's local overrides silently stopped applying, and the fix is
+		// not guessable from the symptom.
+		if reason := s.LocalLayerRejection(); reason != "" {
+			warnUser(ctx, "settings",
+				"ignoring .entire/settings.local.json",
+				"ignoring .entire/settings.local.json ("+reason+"); fix with: git rm --cached .entire/settings.local.json",
 				slog.String("reason", reason),
-				slog.String("ignored_command", cmd),
-				slog.String("remediation", "set redaction.openai_privacy_filter.command in .entire/settings.local.json, and keep that file out of version control"),
+				slog.String("remediation", "run: git rm --cached .entire/settings.local.json"),
 			)
 		}
-		redact.ConfigurePrivacyFilter(redact.OPFConfig{
-			Enabled:    opf.Enabled,
-			Categories: opf.Categories,
-			Command:    opf.Command,
-			Timeout:    opf.TimeoutSeconds,
-			Logger:     logger,
-		})
-	}
 
-	// Load-time summary so "are my rules active?" is answerable from the
-	// log alone.
-	//
-	// Gated on an initialized logger: without one, logging.Info falls
-	// through to the process-default stderr logger, and an INFO line the
-	// user did not ask for would surface as terminal noise. WARN
-	// diagnostics are deliberately not gated — a broken rule is worth
-	// showing wherever it can be shown.
-	if logger != nil {
-		packRules := 0
-		for _, p := range packs {
-			packRules += len(p.Rules)
+		// PII detection (opt-in): on when the repository or the user turns it on.
+		piiEnabled := (s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled) || user.PIIEnabled()
+		if piiEnabled {
+			redact.ConfigurePII(mergedPIIConfig(s, user, logger))
 		}
-		logging.Info(logging.WithComponent(ctx, "redaction"), "redaction configured",
-			slog.Int("packs", len(packs)),
-			slog.Int("pack_rules", packRules),
-			slog.Int("inline_patterns", len(inline)),
-			slog.Int("user_patterns", len(userRules)),
-			// Configured counts above, compiled below: a gap between
-			// them means a rule was rejected: it failed to compile or can
-			// match the empty string (warned separately).
-			slog.Int("active_rules", redact.ActiveCustomRules()),
-			slog.Bool("pii", piiEnabled),
-			slog.Bool("opf", redact.OPFEnabled()),
-		)
-	}
-	return scannerErr, unloadedErr
-}
 
-// loadRedactorPacks loads the repository's redactor packs, and returns why a
-// pack rule may be missing, if one may be.
-func loadRedactorPacks(ctx context.Context, logger *slog.Logger) ([]*redact.Pack, error) {
-	root, rerr := entiredir.OpenForRead(ctx)
-	if errors.Is(rerr, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if rerr != nil {
-		logging.Warn(logging.WithComponent(ctx, "redaction"), "failed to open .entire for redactor packs", slog.String("error", rerr.Error()))
-		return nil, fmt.Errorf("open .entire for redactor packs: %w", rerr)
-	}
-	packs, skipped, lerr := redact.LoadPacksCountingSkipped(root.FS(), redact.RedactorsDirName, logger)
-	if lerr != nil {
-		warnUser(ctx, "redaction",
-			"failed to load redactor packs",
-			fmt.Sprintf("redactor packs failed to load (%v); see .entire/logs/entire.log or run `entire doctor`.", lerr),
-			slog.String("error", lerr.Error()),
-		)
-		return packs, fmt.Errorf("load redactor packs: %w", lerr)
-	}
-	if skipped > 0 {
-		return packs, fmt.Errorf("%d redactor pack file(s) skipped as unreadable or invalid", skipped)
-	}
-	return packs, nil
+		// Custom rules: inline + packs, plus the user's as their own list.
+		var inline map[string]string
+		if s.Redaction != nil {
+			inline = s.Redaction.CustomRedactions
+		}
+		var packs []*redact.Pack
+		var lerr error
+		if root, rerr := entiredir.OpenForRead(ctx); rerr == nil {
+			var skipped int
+			packs, skipped, lerr = redact.LoadPacksCountingSkipped(root.FS(), redact.RedactorsDirName, logger)
+			if skipped > 0 && errRedactionRulesUnloaded == nil {
+				errRedactionRulesUnloaded = fmt.Errorf("%d redactor pack file(s) skipped as unreadable or invalid", skipped)
+			}
+		} else if !errors.Is(rerr, fs.ErrNotExist) {
+			errRedactionRulesUnloaded = fmt.Errorf("open .entire for redactor packs: %w", rerr)
+			logCtx := logging.WithComponent(ctx, "redaction")
+			logging.Warn(logCtx, "failed to open .entire for redactor packs", slog.String("error", rerr.Error()))
+		}
+		if lerr != nil {
+			errRedactionRulesUnloaded = fmt.Errorf("load redactor packs: %w", lerr)
+			warnUser(ctx, "redaction",
+				"failed to load redactor packs",
+				fmt.Sprintf("redactor packs failed to load (%v); see .entire/logs/entire.log or run `entire doctor`.", lerr),
+				slog.String("error", lerr.Error()),
+			)
+		}
+		userRules := userCustomRules(user)
+		configureCustomRedactions(inline, packs, userRules, logger)
+
+		// OpenAI Privacy Filter (opt-in 9th layer).
+		if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
+			opf := s.Redaction.OpenAIPrivacyFilter //nolint:staticcheck // OPF is deprecated but still honored until it is removed
+			// The loader records rather than logs (see
+			// settings.enforceOPFCommandTrust); surface it here or a user
+			// whose configured binary is ignored gets no signal.
+			if cmd, reason, rejected := opf.CommandRejection(); rejected {
+				warnUser(ctx, "redaction",
+					"ignoring openai_privacy_filter.command; falling back to \"opf\" on $PATH",
+					fmt.Sprintf("ignoring openai_privacy_filter.command (%s); using \"opf\" from $PATH.", reason),
+					slog.String("reason", reason),
+					slog.String("ignored_command", cmd),
+					slog.String("remediation", "set redaction.openai_privacy_filter.command in .entire/settings.local.json, and keep that file out of version control"),
+				)
+			}
+			redact.ConfigurePrivacyFilter(redact.OPFConfig{
+				Enabled:    opf.Enabled,
+				Categories: opf.Categories,
+				Command:    opf.Command,
+				Timeout:    opf.TimeoutSeconds,
+				Logger:     logger,
+			})
+		}
+
+		// Load-time summary so "are my rules active?" is answerable from the
+		// log alone.
+		//
+		// Gated on an initialized logger: without one, logging.Info falls
+		// through to the process-default stderr logger, and an INFO line the
+		// user did not ask for would surface as terminal noise. WARN
+		// diagnostics are deliberately not gated — a broken rule is worth
+		// showing wherever it can be shown.
+		if logger != nil {
+			packRules := 0
+			for _, p := range packs {
+				packRules += len(p.Rules)
+			}
+			logging.Info(logging.WithComponent(ctx, "redaction"), "redaction configured",
+				slog.Int("packs", len(packs)),
+				slog.Int("pack_rules", packRules),
+				slog.Int("inline_patterns", len(inline)),
+				slog.Int("user_patterns", len(userRules)),
+				// Configured counts above, compiled below: a gap between
+				// them means a rule was rejected: it failed to compile or can
+				// match the empty string (warned separately).
+				slog.Int("active_rules", redact.ActiveCustomRules()),
+				slog.Bool("pii", piiEnabled),
+				slog.Bool("opf", redact.OPFEnabled()),
+			)
+		}
+	})
+	return errRedactionScanner
 }
 
 // maybeWarnNarrowedScanners warns, once per marker file, when betterleaks is
@@ -1897,10 +1821,11 @@ func prepareTranscriptIfNeeded(ctx context.Context, ag agent.Agent, transcriptPa
 }
 
 // configureCustomRedactions installs the repository's and the user's custom
-// rules, and returns an error when any failed to compile.
-func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, userRules []redact.LabeledPattern, logger *slog.Logger) error {
+// rules, recording in errRedactionRulesUnloaded any that failed to compile.
+// Called inside initRedactionOnce.
+func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, userRules []redact.LabeledPattern, logger *slog.Logger) {
 	if len(inline) == 0 && len(packs) == 0 && len(userRules) == 0 {
-		return nil
+		return
 	}
 	redact.ConfigureCustomRules(redact.CustomRulesConfig{
 		Inline: inline,
@@ -1912,18 +1837,17 @@ func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, u
 	for _, p := range packs {
 		configured += len(p.Rules)
 	}
-	if active := redact.ActiveCustomRules(); active < configured {
-		return fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
+	if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
+		errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
 	}
-	return nil
 }
 
 // loadUserRedactionForRedaction resolves the user rule set for the current
-// repository, or user_redaction.all alone outside one or with userOnly, and
-// warns when part of it cannot be applied.
-func loadUserRedactionForRedaction(ctx context.Context, userOnly bool) *settings.UserRedaction {
+// repository, or user_redaction.all alone outside one, and warns when part of
+// it cannot be applied.
+func loadUserRedactionForRedaction(ctx context.Context) *settings.UserRedaction {
 	root, err := paths.WorktreeRoot(ctx)
-	if err != nil || userOnly {
+	if err != nil {
 		root = ""
 	}
 	user := settings.LoadUserRedaction(ctx, root)

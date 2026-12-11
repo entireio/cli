@@ -127,7 +127,7 @@ func TestPointer_CheckpointIDsNeverCleared(t *testing.T) {
 	ctx := context.Background()
 	record(ctx, HomelessTurnStart, ownerA, t0)
 	for _, cp := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "aaaaaaaaaaaa"} {
-		if err := appendHomelessCheckpointID("s1", cp); err != nil {
+		if err := appendHomelessCheckpointID("s1", ownerA, cp); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -137,5 +137,43 @@ func TestPointer_CheckpointIDsNeverCleared(t *testing.T) {
 	got := readHomeless(t)
 	if len(got) != 1 || !slices.Equal(got[0].CheckpointIDs, []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}) {
 		t.Fatalf("checkpoint IDs after later events: %+v", got)
+	}
+}
+
+// Post-commit uses the pointer selection chose: for a resumed session with
+// pointers from two owners, the one in the commit's ancestry, not the newest.
+func TestStampedHomelessPointer_UsesSelectedOwner(t *testing.T) {
+	t.Parallel()
+	older := inTurn("s", ownerA)
+	newer := inTurn("s", ownerB)
+	newer.UpdatedAt, newer.TurnID = t0.Add(time.Hour), "turn-newer"
+	pointers := []crossRepoPointer{older, newer}
+	got := stampedHomelessPointer(pointers, "s", evidence(nil, map[proclive.Identity]int{ownerA: 0}).depth)
+	if got == nil || got.Owner != ownerA || got.TurnID != older.TurnID {
+		t.Fatalf("got %+v, want the ancestor owner's pointer", got)
+	}
+	nearest := stampedHomelessPointer(pointers, "s", evidence(nil, map[proclive.Identity]int{ownerA: 2, ownerB: 1}).depth)
+	if nearest == nil || nearest.Owner != ownerB {
+		t.Fatalf("got %+v, want the nearest owner's pointer", nearest)
+	}
+	if stampedHomelessPointer(pointers, "s", evidence(nil, nil).depth) != nil {
+		t.Fatal("picked a pointer whose owner is no ancestor")
+	}
+}
+
+// The checkpoint ID goes to the selected owner's pointer only.
+func TestAppendHomelessCheckpointID_SelectedPointerOnly(t *testing.T) {
+	globalOn(t)
+	ctx := context.Background()
+	record(ctx, HomelessTurnStart, ownerA, t0)
+	record(ctx, HomelessTurnStart, ownerB, t0.Add(time.Minute))
+	if err := appendHomelessCheckpointID("s1", ownerA, "aaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range readHomeless(t) {
+		want := p.Owner == ownerA
+		if slices.Contains(p.CheckpointIDs, "aaaaaaaaaaaa") != want {
+			t.Errorf("pointer of %+v: checkpoint IDs %v", p.Owner, p.CheckpointIDs)
+		}
 	}
 }

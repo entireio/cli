@@ -189,28 +189,23 @@ func homelessLinkable(p crossRepoPointer, all []crossRepoPointer, now time.Time,
 	})
 }
 
-// appendHomelessCheckpointID appends cpID to the CheckpointIDs of every
-// homeless pointer of sessionID.
-func appendHomelessCheckpointID(sessionID, cpID string) error {
+// appendHomelessCheckpointID appends cpID to the CheckpointIDs of the
+// homeless pointer of sessionID and owner.
+func appendHomelessCheckpointID(sessionID string, owner proclive.Identity, cpID string) error {
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, false)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	for _, p := range readCrossRepoPointersIn(root) {
-		if p.SessionID != sessionID {
-			continue
-		}
-		err := updateHomelessPointer(root, p, func(p *crossRepoPointer) {
-			if !slices.Contains(p.CheckpointIDs, cpID) {
-				p.CheckpointIDs = append(p.CheckpointIDs, cpID)
-			}
-		})
-		if err != nil {
-			return err
-		}
+	p := crossRepoPointer{SessionID: sessionID, Owner: owner}
+	if _, ok := readCrossRepoPointerIn(root, crossRepoPointerName(p)); !ok {
+		return fmt.Errorf("no homeless pointer for session %s", sessionID)
 	}
-	return nil
+	return updateHomelessPointer(root, p, func(p *crossRepoPointer) {
+		if !slices.Contains(p.CheckpointIDs, cpID) {
+			p.CheckpointIDs = append(p.CheckpointIDs, cpID)
+		}
+	})
 }
 
 // homelessPointerEnded reports whether p's session is over: its session end

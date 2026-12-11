@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -25,8 +27,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
-
-	"github.com/go-git/go-git/v6"
 )
 
 // The local copy of a homeless session's transcript. A session started
@@ -77,51 +77,81 @@ type homelessCopyRevision struct {
 	CreatedAt            time.Time `json:"created_at"`
 }
 
+// homelessCopyTimeout bounds the child process that writes one copy.
+const homelessCopyTimeout = time.Minute
+
+// HomelessCopyCommand is the hidden command that writes one local copy
+// (WriteHomelessCopy) in a child process.
+const HomelessCopyCommand = "__homeless_copy"
+
 // writeHomelessLocalCopy writes the redacted local copy of src's transcript
-// for the marker cpID. Redaction uses the repository-independent rule set
-// (withUserOnlyRedaction): the transcript belongs to no repository, so the
-// committing repository's rules neither apply to it nor may be left out of
-// what its next upload is redacted with. It fails closed: on any error,
-// redaction's included, nothing is written. Best effort: errors are logged.
-func writeHomelessLocalCopy(ctx context.Context, repo *git.Repository, src *crossRepoSource, cpID id.CheckpointID) {
-	if err := writeHomelessCopy(ctx, repo, src, cpID, time.Now().UTC()); err != nil {
+// for the marker cpID. It runs in a child process started outside any
+// repository, so redaction uses the repository-independent rule set (the
+// built-ins plus user_redaction.all): the redact package holds one
+// configuration per process, and this process's is the committing
+// repository's, which must neither apply to the transcript nor be switched
+// away from. Best effort: errors are logged.
+func writeHomelessLocalCopy(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) {
+	if err := spawnHomelessCopy(ctx, src, cpID); err != nil {
 		logging.Debug(logging.WithComponent(ctx, "cross-repo"), "no local transcript copy written",
 			slog.String("session_id", src.SessionID), slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
 }
 
-func writeHomelessCopy(ctx context.Context, repo *git.Repository, src *crossRepoSource, cpID id.CheckpointID, now time.Time) error {
+// spawnHomelessCopy runs HomelessCopyCommand for src and cpID in the local
+// copies' directory, without the hook's repository selectors. Swappable in
+// tests.
+var spawnHomelessCopy = func(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
 	if src.TranscriptPath == "" {
 		return errors.New("no transcript recorded")
 	}
-	if err := validation.ValidateSessionID(src.SessionID); err != nil {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find the entire binary: %w", err)
+	}
+	root, err := openHomelessCopies(true)
+	if err != nil {
+		return err
+	}
+	dir := root.Name()
+	_ = root.Close()
+	ctx, cancel := context.WithTimeout(ctx, homelessCopyTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, HomelessCopyCommand,
+		"--session", src.SessionID, "--agent", string(src.Agent), "--transcript", src.TranscriptPath, "--checkpoint", cpID.String())
+	cmd.Dir = dir
+	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %s", HomelessCopyCommand, err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// WriteHomelessCopy is HomelessCopyCommand's work: it redacts the transcript
+// at transcriptPath with the redact package as configured (the caller has
+// configured the repository-independent set and checked it loaded) and
+// stores it as the session's next revision. Any error writes nothing.
+func WriteHomelessCopy(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, cpID id.CheckpointID) error {
+	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return err //nolint:wrapcheck // names the session ID
 	}
-	raw, err := agent.ReadTranscriptFile(src.TranscriptPath)
+	raw, err := agent.ReadTranscriptFile(transcriptPath)
 	if err != nil {
 		return fmt.Errorf("read the transcript: %w", err)
 	}
 	// Sanitize, then drop images (redaction cannot see into them), then
-	// redact.
-	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(src.Agent, raw))
-	var redacted []byte
-	var fingerprint string
-	err = withUserOnlyRedaction(ctx, func() error {
-		out, err := cpkg.RedactTranscriptCached(ctx, repo, "homeless/"+src.SessionID, content, redactSessionJSONLBytes)
-		if err != nil {
-			return err //nolint:wrapcheck // wrapped below
-		}
-		redacted, fingerprint = out.Bytes(), redact.ConfigFingerprint()
-		return nil
-	})
+	// redact. No prefix cache: it would live in some repository's .git.
+	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(agentType, raw))
+	redacted, err := redactSessionJSONLBytes(ctx, content)
 	if err != nil {
 		return fmt.Errorf("redact the transcript: %w", err)
 	}
-	if len(redacted) == 0 {
+	if len(redacted.Bytes()) == 0 {
 		return errors.New("empty transcript")
 	}
-	return storeHomelessCopy(src, cpID, redacted, fingerprint, now)
+	src := &crossRepoSource{SessionID: sessionID, Agent: agentType}
+	return storeHomelessCopy(src, cpID, redacted.Bytes(), redact.ConfigFingerprint(), time.Now().UTC())
 }
 
 // storeHomelessCopy writes redacted as the session's next revision and

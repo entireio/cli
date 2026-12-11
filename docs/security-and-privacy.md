@@ -401,8 +401,8 @@ With global enable on, an agent started in a folder that is not a git repository
 At each marker Entire also writes a **local copy** of the session's transcript so far, for a future session store to upload:
 
 - **Where:** `~/.config/entire/homeless-transcripts/<session ID>/` (or under `$ENTIRE_CONFIG_DIR`): one `<revision>.jsonl` per marker and a `meta.json` (schema 1: session ID, agent, the checkpoint IDs, and per revision the transcript line range, redaction rule set and fingerprint, and time; all but the checkpoint IDs are provisional). Directories are `0700`, files `0600`, written atomically. Not the cache directory, which the OS may purge.
-- **Redaction:** the built-in layers plus your `user_redaction.all` rules only. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, no copy is written.
-- **Never pushed.** To save work on the next commit, the redacted transcript prefix is also cached in the committing repository's `.git` redaction cache (keyed by the rule set's fingerprint, never pushed); `entire clean --all` in that repository removes it.
+- **Redaction:** the built-in layers plus your `user_redaction.all` rules only, in a separate process started outside any repository. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, no copy is written.
+- **Never pushed.** Nothing derived from the transcript is written to the repositories it committed to.
 - **Retention:** kept until you remove them, like unpushed local checkpoints: no age or size limit. `entire clean --all` removes them; `entire doctor` reports how many sessions have copies and the disk they use.
 
 Limits:

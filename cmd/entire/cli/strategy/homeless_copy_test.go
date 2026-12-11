@@ -2,12 +2,12 @@ package strategy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -18,27 +18,28 @@ import (
 )
 
 // These tests set the user config directory, chdir, and reconfigure the
-// process-wide redact package, so none of them call t.Parallel.
+// process-wide redact package, so none of them call t.Parallel. Which rules
+// the copy is redacted with is decided by the child process
+// (HomelessCopyCommand) and covered by the integration tests.
 
-const (
-	copyUserSecret = "acmetok_abcdefghijkl"
-	copyRepoSecret = "repoonly_123456"
-)
+const copyRepoSecret = "repoonly_123456"
 
-// setupHomelessCopy makes a repository whose settings redact copyRepoSecret,
-// a user settings file whose user_redaction.all redacts copyUserSecret, and a
-// transcript holding
-// both secrets. It returns the source to copy.
+// setupHomelessCopy makes a repository whose settings redact copyRepoSecret
+// and a transcript holding it, and returns the source to copy.
 func setupHomelessCopy(t *testing.T) *crossRepoSource {
 	t.Helper()
-	user := `{"global_enable": true, "user_redaction": {"all": {"custom_redactions": {"ACME": "acmetok_[a-z]{12}"}}}}`
-	setupUserRedaction(t, `{"enabled": true, "redaction": {"custom_redactions": {"REPO": "repoonly_[0-9]{6}"}}}`, user)
+	setupUserRedaction(t, `{"enabled": true, "redaction": {"custom_redactions": {"REPO": "repoonly_[0-9]{6}"}}}`, `{"global_enable": true}`)
 	transcript := filepath.Join(t.TempDir(), "s.jsonl")
-	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"` + copyUserSecret + ` ` + copyRepoSecret + `"}}` + "\n"
+	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"` + copyRepoSecret + `"}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &crossRepoSource{SessionID: "homeless-s1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: transcript}
+	return &crossRepoSource{SessionID: "homeless-s1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: transcript, Owner: ownerA}
+}
+
+func writeCopy(t *testing.T, src *crossRepoSource, cp string) error {
+	t.Helper()
+	return WriteHomelessCopy(context.Background(), src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID(cp))
 }
 
 func copyFiles(t *testing.T, sessionID string) []string {
@@ -50,74 +51,19 @@ func copyFiles(t *testing.T, sessionID string) []string {
 	return files
 }
 
-// The copy applies user_redaction.all and ignores the committing
-// repository's own rules, and the repository's rules are back in force
-// afterwards.
-func TestLocalCopy_IgnoresRepoRulesAppliesUserAll(t *testing.T) {
-	src := setupHomelessCopy(t)
-	ctx := context.Background()
-	if err := writeHomelessCopy(ctx, nil, src, id.MustCheckpointID("aaaaaaaaaaaa"), t0); err != nil {
-		t.Fatal(err)
-	}
-	files := copyFiles(t, src.SessionID)
-	if len(files) != 1 {
-		t.Fatalf("copies = %v", files)
-	}
-	data, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), copyUserSecret) {
-		t.Errorf("user_redaction.all not applied: %s", data)
-	}
-	if !strings.Contains(string(data), copyRepoSecret) {
-		t.Errorf("the repository's own rule was applied: %s", data)
-	}
-	if got := redact.String(copyRepoSecret); strings.Contains(got, copyRepoSecret) {
-		t.Errorf("the repository's rules were not restored: %q", got)
-	}
-	var meta homelessCopyMeta
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(files[0]), homelessCopyMetaName))
-	if err != nil || json.Unmarshal(raw, &meta) != nil {
-		t.Fatalf("meta.json: %v\n%s", err, raw)
-	}
-	r := meta.Revisions[0]
-	if meta.Schema != 1 || meta.EntireSessionID != src.SessionID || len(meta.CheckpointIDs) != 1 ||
-		r.LogRevision != 1 || r.TranscriptLines != [2]int{0, 1} || r.RedactionRuleSet != homelessCopyRuleSet || r.RedactionFingerprint == "" {
-		t.Errorf("meta.json = %s", raw)
-	}
-}
-
-// A redaction error writes no copy (fail closed).
+// A redaction error writes no copy, not even partial output (fail closed).
 func TestLocalCopy_FailClosedOnRedactionError(t *testing.T) {
 	src := setupHomelessCopy(t)
 	orig := redactSessionJSONLBytes
 	redactSessionJSONLBytes = func(context.Context, []byte) (redact.RedactedBytes, error) {
-		// Partial output with the error: none of it may be written.
-		return redact.AlreadyRedacted([]byte(copyUserSecret + "\n")), errors.New("forced redaction failure")
+		return redact.AlreadyRedacted([]byte(copyRepoSecret + "\n")), errors.New("forced redaction failure")
 	}
 	t.Cleanup(func() { redactSessionJSONLBytes = orig })
-	if err := writeHomelessCopy(context.Background(), nil, src, id.MustCheckpointID("aaaaaaaaaaaa"), t0); err == nil {
+	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err == nil {
 		t.Fatal("want an error")
 	}
 	if files := copyFiles(t, src.SessionID); len(files) != 0 {
 		t.Fatalf("copy written despite a redaction error: %v", files)
-	}
-}
-
-// A user rule that cannot be applied fails the copy closed too.
-func TestLocalCopy_FailClosedOnUnloadedUserRule(t *testing.T) {
-	src := setupHomelessCopy(t)
-	// Replace the user file with one whose user_redaction.all is invalid.
-	user := `{"global_enable": true, "user_redaction": {"all": {"custom_redactions": {"BAD": "("}}}}`
-	if err := os.WriteFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), "settings.json"), []byte(user), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeHomelessCopy(context.Background(), nil, src, id.MustCheckpointID("aaaaaaaaaaaa"), t0); err == nil {
-		t.Fatal("want an error")
-	}
-	if files := copyFiles(t, src.SessionID); len(files) != 0 {
-		t.Fatalf("copy written with a user rule unapplied: %v", files)
 	}
 }
 
@@ -127,9 +73,8 @@ func TestLocalCopy_Permissions(t *testing.T) {
 		t.Skip("no unix permissions")
 	}
 	src := setupHomelessCopy(t)
-	ctx := context.Background()
 	for _, cp := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"} {
-		if err := writeHomelessCopy(ctx, nil, src, id.MustCheckpointID(cp), t0); err != nil {
+		if err := writeCopy(t, src, cp); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,6 +95,43 @@ func TestLocalCopy_Permissions(t *testing.T) {
 	}
 }
 
+// The committing process never reconfigures redaction for the copy: while
+// a copy is being written, this process's redaction keeps the repository's
+// rules, and its configuration is unchanged afterwards.
+func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
+	src := setupHomelessCopy(t)
+	if err := EnsureRedactionConfigured(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := redact.ConfigFingerprint()
+	started, release := make(chan struct{}), make(chan struct{})
+	orig := spawnHomelessCopy
+	spawnHomelessCopy = func(context.Context, *crossRepoSource, id.CheckpointID) error {
+		close(started)
+		<-release
+		return nil
+	}
+	t.Cleanup(func() { spawnHomelessCopy = orig })
+
+	var wg sync.WaitGroup
+	wg.Go(func() { writeHomelessLocalCopy(context.Background(), src, id.MustCheckpointID("aaaaaaaaaaaa")) })
+	<-started
+	var redactWG sync.WaitGroup
+	for range 8 {
+		redactWG.Go(func() {
+			if got := redact.String("x " + copyRepoSecret); strings.Contains(got, copyRepoSecret) {
+				t.Errorf("repository rule not applied during a copy: %q", got)
+			}
+		})
+	}
+	redactWG.Wait()
+	close(release)
+	wg.Wait()
+	if after := redact.ConfigFingerprint(); after != before {
+		t.Fatal("writing a copy changed this process's redaction configuration")
+	}
+}
+
 // `entire doctor` reports the copies' size and `entire clean --all` removes
 // them.
 func TestLocalCopy_UsageAndClean(t *testing.T) {
@@ -157,7 +139,7 @@ func TestLocalCopy_UsageAndClean(t *testing.T) {
 	if sessions, size, err := HomelessCopiesUsage(); err != nil || sessions != 0 || size != 0 {
 		t.Fatalf("usage before any copy = %d, %d, %v", sessions, size, err)
 	}
-	if err := writeHomelessCopy(context.Background(), nil, src, id.MustCheckpointID("aaaaaaaaaaaa"), t0); err != nil {
+	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
 	sessions, size, err := HomelessCopiesUsage()

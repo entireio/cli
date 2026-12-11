@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 )
@@ -171,6 +172,12 @@ func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 			t.Errorf("%s was redacted with B's repository-only rule", c)
 		}
 	}
+	// Nothing derived from the transcript lands in either repository's .git.
+	for _, env := range []*TestEnv{h.a, h.b} {
+		if entries, _ := os.ReadDir(filepath.Join(env.RepoDir, ".git", checkpoint.RedactCacheDirName)); len(entries) != 0 { //nolint:errcheck // absent is fine
+			t.Errorf("%s: redaction cache holds %d entries for a homeless session", env.RepoDir, len(entries))
+		}
+	}
 	var meta struct {
 		Schema        int      `json:"schema"`
 		CheckpointIDs []string `json:"checkpoint_ids"`
@@ -302,6 +309,25 @@ func TestHomeless_MarkerWriteFailureKeepsTrailer(t *testing.T) {
 	}
 	if _, err := os.Stat(h.copyDir(sess)); !os.IsNotExist(err) {
 		t.Errorf("local copy written without a marker: %v", err)
+	}
+}
+
+// A user_redaction.all rule that cannot be applied writes no local copy;
+// the marker is still written.
+func TestHomeless_UnloadedUserRuleWritesNoCopy(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	const sess = "homeless-sess-6"
+	h.startTurn(t, sess)
+	bad := `{"global_enable": true, "user_redaction": {"all": {"custom_redactions": {"BAD": "("}}}}`
+	if err := os.WriteFile(filepath.Join(h.configDir, "settings.json"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, cpID := commitAsSession(t, h.b, sess, "bad-rule.txt"); cpID == "" {
+		t.Fatal("commit not linked")
+	}
+	if _, err := os.Stat(h.copyDir(sess)); !os.IsNotExist(err) {
+		t.Errorf("local copy written with a user rule unapplied: %v", err)
 	}
 }
 

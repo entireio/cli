@@ -452,6 +452,8 @@ type crossRepoSource struct {
 	// TranscriptPath is the live transcript of a homeless session, copied
 	// redacted to the local store (homeless_copy.go); empty when homed.
 	TranscriptPath string
+	// Owner is the agent process of the homeless pointer selection chose.
+	Owner proclive.Identity
 }
 
 // crossRepoCommitSession returns the session whose agent is making this
@@ -476,7 +478,7 @@ func crossRepoCommitSession(ctx context.Context) *crossRepoSource {
 // when it is homeless.
 func pointerSource(ctx context.Context, p *crossRepoPointer) *crossRepoSource {
 	if p.Worktree == "" {
-		return &crossRepoSource{SessionID: p.SessionID, Agent: p.AgentType, TurnID: p.TurnID, TranscriptPath: p.TranscriptPath}
+		return &crossRepoSource{SessionID: p.SessionID, Agent: p.AgentType, TurnID: p.TurnID, TranscriptPath: p.TranscriptPath, Owner: p.Owner}
 	}
 	home := loadPointerHome(ctx, p)
 	if home == nil {
@@ -566,18 +568,29 @@ func stampedCrossRepoSource(ctx context.Context, stampedSessionIDs []string) *cr
 			return pointerSource(ctx, &p)
 		}
 	}
-	// Several owners may have recorded the session (a resumed session); the
-	// latest record has its current turn.
-	var latest *crossRepoPointer
-	for _, p := range readHomelessPointers() {
-		if p.SessionID == sessionID && (latest == nil || p.UpdatedAt.After(latest.UpdatedAt)) {
-			latest = &p
-		}
-	}
-	if latest == nil {
+	p := stampedHomelessPointer(readHomelessPointers(), sessionID, commitEvidence(ctx).depth)
+	if p == nil {
 		return nil
 	}
-	return pointerSource(ctx, latest)
+	return pointerSource(ctx, p)
+}
+
+// stampedHomelessPointer returns the homeless pointer of sessionID that
+// selection chose at prepare-commit-msg: the one whose owner is in the
+// committing process's ancestry (several owners may have recorded a resumed
+// session), the nearest if more than one is, or nil.
+func stampedHomelessPointer(pointers []crossRepoPointer, sessionID string, depth func(proclive.Identity) int) *crossRepoPointer {
+	var chosen *crossRepoPointer
+	for i := range pointers {
+		p := &pointers[i]
+		if p.SessionID != sessionID || depth(p.Owner) < 0 {
+			continue
+		}
+		if chosen == nil || depth(p.Owner) < depth(chosen.Owner) {
+			chosen = p
+		}
+	}
+	return chosen
 }
 
 // hasLiveLocalSession reports whether this repository holds a live (not
@@ -614,11 +627,11 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 	if src.HomeWorktree != "" {
 		return true
 	}
-	if err := appendHomelessCheckpointID(src.SessionID, cpID.String()); err != nil {
+	if err := appendHomelessCheckpointID(src.SessionID, src.Owner, cpID.String()); err != nil {
 		logging.Warn(logCtx, "post-commit: could not record the checkpoint in the session's pointer",
 			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
 	}
-	writeHomelessLocalCopy(ctx, repo, src, cpID)
+	writeHomelessLocalCopy(ctx, src, cpID)
 	return true
 }
 
