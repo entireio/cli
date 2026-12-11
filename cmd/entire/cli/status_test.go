@@ -1535,7 +1535,7 @@ func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
 			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 			dir := setupTestRepo(t)
 			writeSettings(t, tc.settings)
-			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "Bash")
+			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "")
 
 			var text bytes.Buffer
 			require.NoError(t, runStatus(context.Background(), &text, false, false))

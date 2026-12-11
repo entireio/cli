@@ -584,3 +584,92 @@ func TestUserHooks_PinnedInstallRemovesABareSetBesideIt(t *testing.T) {
 		t.Errorf("the bare set was not removed:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+// User-level hooks an older CLI wrote with the session-intent hook limited to
+// Bash echo calls are outdated, and the next ensure moves it to the match-all
+// matcher without leaving a second copy.
+func TestUserHooks_BashEchoSessionIntentIsMigrated(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	ctx := context.Background()
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(userDir, ClaudeSettingsFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings ClaudeSettings
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	var intentCmd string
+	for i, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == "" {
+			intentCmd = m.Hooks[0].Command
+			settings.Hooks.PostToolUse[i].Matcher = "Bash"
+			settings.Hooks.PostToolUse[i].Hooks[0].If = "Bash(echo *)"
+		}
+	}
+	if !strings.Contains(intentCmd, HookNameSessionIntent) {
+		t.Fatalf("no user-level session-intent hook under the match-all matcher: %+v", settings.Hooks.PostToolUse)
+	}
+	writeUserClaudeHooks(t, path, settings.Hooks)
+
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksOutdated {
+		t.Errorf("Bash echo session-intent hook: state = %v, want outdated", state)
+	}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, m := range settings.Hooks.PostToolUse {
+		for _, h := range m.Hooks {
+			if h.Command == intentCmd {
+				found++
+				if m.Matcher != "" || h.If != "" {
+					t.Errorf("session-intent hook left under matcher %q with if %q", m.Matcher, h.If)
+				}
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d user-level session-intent hooks, want 1", found)
+	}
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksCurrent {
+		t.Errorf("after ensure: state = %v, want current", state)
+	}
+}
+
+func writeUserClaudeHooks(t *testing.T, path string, hooks ClaudeHooks) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["hooks"], err = json.Marshal(hooks); err != nil {
+		t.Fatal(err)
+	}
+	if data, err = json.Marshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -40,15 +40,13 @@ const (
 	HookNameSessionIntent    = "session-intent"
 )
 
-// The session-intent hook runs only for Bash calls that start with echo, so
-// other shell calls never start Entire, and in the background, so the agent
-// never waits on it. Both fields need Claude Code 2.1.85 or later (hooks.md);
-// its handler still checks the command itself, since `if` is a best-effort
-// filter that also matches each part of a compound command.
-const (
-	sessionIntentToolMatcher = bashToolName
-	sessionIntentHookIf      = "Bash(echo *)"
-)
+// The session-intent hook runs for every tool call, because any call shows the
+// session is still running, and in the background, so the agent never waits on
+// it. Its handler reads a session intent only from a Bash echo. The empty
+// matcher matches every tool (hooks.md). CLIs up to v0.13.7 wrote it under the
+// Bash matcher with `if: "Bash(echo *)"`; installs move that entry here, and
+// missingRequiredHooks accepts either shape so the old one raises no banner.
+const sessionIntentToolMatcher = ""
 
 // Claude Code tool-name matchers for Entire's PreToolUse/PostToolUse hooks.
 //
@@ -472,6 +470,9 @@ func installHookEntries(rawHooks map[string]json.RawMessage, force bool, cmds ho
 	// stale-hook drop above prunes it from configs older CLIs wrote (its
 	// subcommand stays registered so those configs keep working until then).
 	postToolUse = drop(postToolUse, postTaskCmd, sessionIntentCmd)
+	if out, dropped := dropMisplacedSessionIntentHooks(postToolUse, sessionIntentCmd); dropped {
+		postToolUse, staleDropped = out, true
+	}
 
 	// Add hooks if they don't exist
 	timeouts := entireHookTimeouts(cmds)
@@ -503,7 +504,6 @@ func installHookEntries(rawHooks map[string]json.RawMessage, force bool, cmds ho
 		postToolUse = addHookEntryToMatcher(postToolUse, sessionIntentToolMatcher, ClaudeHookEntry{
 			Type:    "command",
 			Command: sessionIntentCmd,
-			If:      sessionIntentHookIf,
 			Async:   &async,
 		})
 		count++
@@ -842,12 +842,13 @@ func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context, inSessio
 }
 
 // hasSessionIntentHook reports whether a hook catches the intent echo:
-// Entire's session-intent command under a matcher that covers Bash. Another
-// Entire command under Bash does not count: only the session-intent verb
-// parses the echo.
+// Entire's session-intent command under a matcher that covers Bash, the
+// match-all one installed now or Bash as CLIs up to v0.13.7 installed it.
+// Another Entire command under Bash does not count: only the session-intent
+// verb parses the echo.
 func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 	for _, matcher := range matchers {
-		if !matcherCoversTool(matcher.Matcher, sessionIntentToolMatcher) {
+		if !matcherCoversTool(matcher.Matcher, bashToolName) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {
@@ -881,6 +882,32 @@ func missingRequiredHooks(settings ClaudeSettings) bool {
 		!hasEntireHookCoveringTools(settings.Hooks.SubagentStart, []string{workflowAgentMatcher}) ||
 		!hasEntireHook(settings.Hooks.SubagentStop) ||
 		!hasEntireHook(settings.Hooks.StopFailure)
+}
+
+// dropMisplacedSessionIntentHooks removes session-intent entries that are not
+// under the match-all matcher or that carry an if, which limit the hook to some
+// tool calls, and prunes matcher groups left empty. Reports whether it removed any.
+func dropMisplacedSessionIntentHooks(matchers []ClaudeHookMatcher, command string) ([]ClaudeHookMatcher, bool) {
+	result := make([]ClaudeHookMatcher, 0, len(matchers))
+	dropped := false
+	for _, m := range matchers {
+		kept := slices.DeleteFunc(slices.Clone(m.Hooks), func(h ClaudeHookEntry) bool {
+			return h.Command == command && (m.Matcher != sessionIntentToolMatcher || h.If != "")
+		})
+		if len(kept) == len(m.Hooks) {
+			result = append(result, m)
+			continue
+		}
+		dropped = true
+		if len(kept) > 0 {
+			m.Hooks = kept
+			result = append(result, m)
+		}
+	}
+	if !dropped {
+		return matchers, false
+	}
+	return result, true
 }
 
 // Helper functions for hook management
@@ -948,14 +975,15 @@ func matcherCoversTool(matcher, tool string) bool {
 // A widened matcher still counts: "TaskCreate|TaskUpdate|TaskGet" or "*"
 // covers {TaskCreate, TaskUpdate}, so users who broaden a matcher aren't
 // falsely flagged as outdated. SubagentStart's agent-type matchers follow the
-// same rules.
+// same rules. The session-intent hook does not count: it runs on every tool
+// call but does none of the work these checks look for.
 func hasEntireHookCoveringTools(matchers []ClaudeHookMatcher, want []string) bool {
 	for _, matcher := range matchers {
 		if slices.ContainsFunc(want, func(w string) bool { return !matcherCoversTool(matcher.Matcher, w) }) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {
-			if isEntireHook(hook.Command) {
+			if isEntireHook(hook.Command) && !isSessionIntentCommand(hook.Command) {
 				return true
 			}
 		}
