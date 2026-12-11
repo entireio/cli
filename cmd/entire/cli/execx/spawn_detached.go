@@ -4,8 +4,16 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
 )
+
+// DetachedPIDDirEnv names a directory where SpawnDetached records the PID of
+// each child it starts, one empty file per PID. Only integration harnesses set
+// it, so they can wait for detached children to exit before removing the
+// temporary directories those children still write to.
+const DetachedPIDDirEnv = "ENTIRE_TEST_DETACHED_PID_DIR"
 
 // SpawnDetached re-execs the current executable as a detached, fire-and-forget
 // child running args. detachBackgroundWorker gives it its own session on Unix
@@ -32,6 +40,10 @@ func SpawnDetached(dir string, args ...string) {
 	cmd := newDetachedCmd(executable, dir, args...)
 	if err := cmd.Start(); err != nil {
 		return
+	}
+	if pidDir := os.Getenv(DetachedPIDDirEnv); pidDir != "" {
+		//nolint:errcheck,gosec // test-harness bookkeeping in a harness-chosen directory; best effort
+		_ = os.WriteFile(filepath.Join(pidDir, strconv.Itoa(cmd.Process.Pid)), nil, 0o600)
 	}
 	// Release the process so it can run independently of the parent.
 	//nolint:errcheck // best effort — the child continues regardless
