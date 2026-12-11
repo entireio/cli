@@ -1662,6 +1662,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 			reportPrunedStaleHooks(w, ag)
 		}
 		warnCodexHooksAfterSetup(ctx, w, ag)
+		warnZCodeHooksAfterSetup(ctx, w, ag)
 		if err := setupOptionalSearchSkill(ctx, w, ag, opts); err != nil {
 			return err
 		}
@@ -2262,6 +2263,7 @@ func setupAgentHookSet(ctx context.Context, w io.Writer, agents []agent.Agent, f
 			reportPrunedStaleHooks(w, ag)
 		}
 		warnCodexHooksAfterSetup(ctx, w, ag)
+		warnZCodeHooksAfterSetup(ctx, w, ag)
 		successful = append(successful, ag)
 	}
 	return successful, errs
@@ -2280,6 +2282,18 @@ func warnCodexHooksAfterSetup(ctx context.Context, w io.Writer, ag agent.Agent) 
 	fmt.Fprintf(w, "  Entire configured this worktree at: %s\n", diagnostics.WorktreeHooks.Path())
 	fmt.Fprintln(w, "  Hooks in the current-worktree file will not run here.")
 	writeCodexPrimaryCheckoutRemedy(w)
+}
+
+func warnZCodeHooksAfterSetup(ctx context.Context, w io.Writer, ag agent.Agent) {
+	if ag.Name() != agent.AgentNameZCode {
+		return
+	}
+	repoRoot, err := paths.WorktreeRoot(ctx)
+	if err != nil || repoRoot == "" {
+		repoRoot = "."
+	}
+	fmt.Fprintln(w, "  Note: ZCode requires workspace hook trust before executing project hooks in .zcode/config.json.")
+	fmt.Fprintf(w, "  Review and grant trust with: zcode hooks trust review --workspace %q\n", repoRoot)
 }
 
 func warnCodexHooksAfterRemoval(ctx context.Context, w io.Writer, ag agent.Agent) {
@@ -2514,6 +2528,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("failed to setup %s hooks: %w", agentName, err)
 	}
 	warnCodexHooksAfterSetup(ctx, w, ag)
+	if installedHooks > 0 || prunedStaleHooks {
+		warnZCodeHooksAfterSetup(ctx, w, ag)
+	}
 	if err := setupOptionalSearchSkill(ctx, w, ag, opts); err != nil {
 		return err
 	}

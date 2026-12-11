@@ -60,6 +60,13 @@ func TestResumeCommandSpecFor(t *testing.T) {
 			wantOK:    true,
 		},
 		{
+			name:      "zcode",
+			agentName: AgentNameZCode,
+			sessionID: "session-123",
+			want:      ForegroundCommandSpec{Binary: "zcode", Args: []string{"--resume", "session-123"}},
+			wantOK:    true,
+		},
+		{
 			name:      "leading dash session id is not launchable",
 			agentName: AgentNameClaudeCode,
 			sessionID: "--dangerously-skip-permissions",

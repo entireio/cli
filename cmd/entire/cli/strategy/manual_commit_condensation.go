@@ -1251,7 +1251,7 @@ func generateSummary(ctx context.Context, redactedTranscript redact.RedactedByte
 					slog.String("error", sliceErr.Error()))
 			}
 			scopedTranscript = scoped
-		case agent.AgentTypeCodex, agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeFactoryAIDroid, agent.AgentTypeAntigravity, agent.AgentTypeUnknown:
+		case agent.AgentTypeCodex, agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeFactoryAIDroid, agent.AgentTypeAntigravity, agent.AgentTypeZCode, agent.AgentTypeUnknown:
 			// Plain JSONL: one record per line, so the stored offset is a
 			// line count. Antigravity is listed only to keep the switch
 			// exhaustive — it scopes through its own metric above, and

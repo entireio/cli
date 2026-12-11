@@ -1,0 +1,7 @@
+{
+  "about": "reasoning is added to output unless total shows it already inside; synthetic model-only user messages are ignored; ZCode transcripts are re-exported whole from SQLite",
+  "session_id": "sess_1",
+  "transcript": "sess_1.jsonl",
+  "whole": true,
+  "total": {"input_tokens": 270, "cache_creation_tokens": 40, "cache_read_tokens": 900, "output_tokens": 85, "api_call_count": 3}
+}
