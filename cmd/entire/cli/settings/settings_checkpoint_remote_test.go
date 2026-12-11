@@ -44,6 +44,97 @@ func TestGetCheckpointRemote_StructuredGithub(t *testing.T) {
 	assert.Equal(t, "org/checkpoints", config.Repo)
 }
 
+func TestValidCheckpointRepo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		repo string
+		want bool
+	}{
+		{"org/checkpoints", true},
+		{"group/subgroup/project", true},
+		{"My-Org_1/repo.name", true},
+		{"a/...", true},
+		{"", false},
+		{"noslash", false},
+		{"/a/b", false},
+		{"a//b", false},
+		{"a/../b", false},
+		{"myorg/../attacker/loot", false},
+		{"./a/b", false},
+		{"a/./b", false},
+		{"a/..", false},
+		{"a/b/", false},
+		{"a/b?x", false},
+		{"a/b#x", false},
+		{"a%2fb/c", false},
+		{"a/b c", false},
+		{"a\\b/c", false},
+		{"a:b/c", false},
+		{"a/b\n", false},
+	} {
+		assert.Equal(t, tc.want, ValidCheckpointRepo(tc.repo), "ValidCheckpointRepo(%q)", tc.repo)
+	}
+}
+
+// A repo field that would dodge the ownership check reads as no
+// checkpoint_remote at all, and MalformedCheckpointRemote names it.
+func TestGetCheckpointRemote_RejectsRepoThatDodgesOwnership(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{"/attacker/loot", "myorg/../attacker/loot", "a//b", "a/b?x"} {
+		s := &EntireSettings{StrategyOptions: map[string]any{
+			"checkpoint_remote": map[string]any{"provider": "github", "repo": repo},
+		}}
+		assert.Nil(t, s.GetCheckpointRemote(), repo)
+		assert.True(t, s.HasCheckpointRemoteKey(), repo)
+		assert.Contains(t, s.MalformedCheckpointRemote(), "not a valid owner/name path", repo)
+	}
+}
+
+// Surrounding whitespace is a typo: trimmed rather than rejected, so it does
+// not silently send checkpoints to the code remote.
+func TestGetCheckpointRemote_TrimsRepoWhitespace(t *testing.T) {
+	t.Parallel()
+	s := &EntireSettings{StrategyOptions: map[string]any{
+		"checkpoint_remote": map[string]any{"provider": "github", "repo": " org/checkpoints \n"},
+	}}
+	config := s.GetCheckpointRemote()
+	require.NotNil(t, config)
+	assert.Equal(t, "org/checkpoints", config.Repo)
+	assert.Empty(t, s.MalformedCheckpointRemote())
+}
+
+func TestMalformedCheckpointRemote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		entry any
+		set   bool
+		want  string
+	}{
+		{name: "absent", want: ""},
+		{name: "valid", entry: map[string]any{"provider": "github", "repo": "org/cp"}, set: true, want: ""},
+		{name: "null", entry: nil, set: true, want: "not an object"},
+		{name: "string", entry: "org/cp", set: true, want: "not an object"},
+		{name: "no provider", entry: map[string]any{"repo": "org/cp"}, set: true, want: "no provider"},
+		{name: "no repo", entry: map[string]any{"provider": "github"}, set: true, want: "no repo"},
+		{name: "bad repo", entry: map[string]any{"provider": "github", "repo": "/x/y"}, set: true, want: `"/x/y" is not a valid owner/name path`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &EntireSettings{StrategyOptions: map[string]any{}}
+			if tc.set {
+				s.StrategyOptions["checkpoint_remote"] = tc.entry
+			}
+			got := s.MalformedCheckpointRemote()
+			if tc.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}
+
 func TestGetCheckpointRemote_MissingProvider(t *testing.T) {
 	t.Parallel()
 

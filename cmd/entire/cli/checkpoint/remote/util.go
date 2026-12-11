@@ -414,6 +414,9 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		if err := withheldMalformedCheckpointRemote(ctx, s); err != nil {
+			return "", true, err
+		}
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {
 			return "", false, fmt.Errorf("no push URL found: %w", fallbackErr)
@@ -534,6 +537,33 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
 		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
 		ErrCheckpointRemoteUnroutable, config.Provider)
+}
+
+// withheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
+// malformed checkpoint_remote the developer wrote themselves (in
+// .entire/settings.local.json or the user settings file), and nil otherwise.
+//
+// Such an entry is the developer's explicit choice of a separate store, so it
+// is withheld like an owned store routeToProvider cannot build a URL for,
+// rather than falling back to the push remote, which may be a public code
+// repository. A malformed committed entry still falls back: that is the
+// anti-bypass rule, and withholding there would let a repository switch off
+// checkpoint sync for everyone who clones it.
+func withheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) error {
+	reason := s.MalformedCheckpointRemote()
+	if reason == "" {
+		return nil
+	}
+	source := s.OwnCheckpointRemoteSource(ctx)
+	if source == "" {
+		return nil
+	}
+	logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
+		slog.String("source", source),
+		slog.String("reason", reason),
+	)
+	return fmt.Errorf("%w: %s; fix or remove strategy_options.checkpoint_remote in %s",
+		ErrCheckpointRemoteUnroutable, reason, source)
 }
 
 // Configured reports whether a structured checkpoint_remote is configured.
@@ -658,9 +688,11 @@ func (v OwnershipVerdict) Refused() bool { return v != OwnershipOurs }
 func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings, config *settings.CheckpointRemoteConfig, originURL string, pushRemoteURLs []string) (OwnershipVerdict, string) {
 	checkpointOwner := config.Owner()
 	if checkpointOwner == "" {
-		// No owner to compare (malformed repo field). Matches the predecessor,
-		// which skipped the check rather than blocking on it.
-		return OwnershipOurs, ""
+		// No owner to compare. GetCheckpointRemote already rejects such a repo
+		// field ("/attacker/loot"), so this is defense in depth: a value with
+		// no owner proves nothing about who owns the store, and passing it
+		// would let a committed setting skip the check entirely.
+		return OwnershipUnprovable, "checkpoint_remote repo has no owner"
 	}
 	if settings.CheckpointRemoteIsLocalOnly(ctx) {
 		return OwnershipOurs, ""
@@ -708,11 +740,19 @@ func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings
 		// public forges are known to belong to one provider; an enterprise or
 		// self-managed host is the user's own installation and is trusted to
 		// serve whatever provider they configured.
-		if forge, ok := checkpointPublicForgeProviders[strings.ToLower(info.Host)]; ok &&
+		host, known := identityForgeHost(info)
+		if !known {
+			if unprovable == "" {
+				unprovable = fmt.Sprintf("%s is an entire:// mirror of forge %q, which names no known host",
+					id.source, info.Forge)
+			}
+			continue
+		}
+		if forge, ok := checkpointPublicForgeProviders[strings.ToLower(host)]; ok &&
 			!strings.EqualFold(forge, strings.TrimSpace(config.Provider)) {
 			if unprovable == "" {
 				unprovable = fmt.Sprintf("%s is on %s, which cannot establish ownership of a %q store",
-					id.source, info.Host, config.Provider)
+					id.source, host, config.Provider)
 			}
 			continue
 		}
@@ -724,6 +764,20 @@ func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings
 		return OwnershipUnprovable, unprovable
 	}
 	return OwnershipOurs, ""
+}
+
+// identityForgeHost is the host whose namespace an ownership identity speaks
+// for. For a direct remote that is its own host. For an entire:// remote it is
+// the forge behind the mirror (the gh in entire://cluster/gh/owner/repo maps
+// to github.com): Host there is the Entire cluster, which no provider owns, so
+// checking it would let a same-named owner on one forge vouch for a store on
+// another. known is false for an entire:// remote whose forge maps to no host;
+// such an identity proves nothing about any provider's namespace.
+func identityForgeHost(info *Info) (host string, known bool) {
+	if info.Protocol != ProtocolEntire {
+		return info.Host, true
+	}
+	return info.UpstreamHost()
 }
 
 // InheritedCheckpointRemote reports whether the configured checkpoint_remote

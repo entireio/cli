@@ -2461,26 +2461,133 @@ func CheckpointRemoteLocalClaimRejection(ctx context.Context) string {
 // Expects a structured object: {"provider": "github", "repo": "org/repo"}.
 // Returns nil if not configured, wrong type, or missing required fields.
 func (s *EntireSettings) GetCheckpointRemote() *CheckpointRemoteConfig {
-	if s.StrategyOptions == nil {
-		return nil
+	config, _ := s.parseCheckpointRemote()
+	return config
+}
+
+// parseCheckpointRemote is the one reader of strategy_options.checkpoint_remote:
+// the usable config, or why the entry present is unusable. Absent is (nil, "").
+// GetCheckpointRemote and MalformedCheckpointRemote are both built on it, so
+// the reason status gives can never disagree with what the reader rejected.
+//
+// The reason quotes the repo value as written; callers rendering it to a
+// terminal must sanitize it, since it may be repository-controlled.
+func (s *EntireSettings) parseCheckpointRemote() (*CheckpointRemoteConfig, string) {
+	if s == nil || s.StrategyOptions == nil {
+		return nil, ""
 	}
 	val, ok := s.StrategyOptions["checkpoint_remote"]
 	if !ok {
-		return nil
+		return nil, ""
 	}
 	m, ok := val.(map[string]any)
 	if !ok {
-		return nil
+		return nil, "checkpoint_remote is not an object"
 	}
-	provider, providerOK := m["provider"].(string)
-	repo, repoOK := m["repo"].(string)
-	if !providerOK || !repoOK || provider == "" || repo == "" {
-		return nil
+	provider, _ := m["provider"].(string) //nolint:errcheck // a non-string reads as missing
+	repo, _ := m["repo"].(string)         //nolint:errcheck // a non-string reads as missing
+	switch {
+	case provider == "":
+		return nil, "checkpoint_remote has no provider"
+	case repo == "":
+		return nil, "checkpoint_remote has no repo"
 	}
-	if !strings.Contains(repo, "/") {
-		return nil
+	// Surrounding whitespace is a typo, not a different repository: trimmed,
+	// so it does not read as unconfigured and send checkpoints elsewhere.
+	trimmed := strings.TrimSpace(repo)
+	if !ValidCheckpointRepo(trimmed) {
+		return nil, fmt.Sprintf("checkpoint_remote repo %q is not a valid owner/name path", repo)
 	}
-	return &CheckpointRemoteConfig{Provider: provider, Repo: repo}
+	return &CheckpointRemoteConfig{Provider: provider, Repo: trimmed}, ""
+}
+
+// ValidCheckpointRepo reports whether repo is a checkpoint_remote repo path the
+// checkpoint URL can be built from: at least two slash-separated segments
+// (owner/name, or GitLab's group/subgroup/project), each non-empty, neither "."
+// nor "..", and made only of [A-Za-z0-9._-].
+//
+// The value usually comes from the committed .entire/settings.json, and the
+// first segment is the owner the ownership check compares against the
+// repository's remotes, while the whole value is pasted into a git URL. Both
+// must name the same repository. An empty owner ("/attacker/loot") gives the
+// check nothing to compare, and a dot segment ("myorg/../attacker/loot") passes
+// it as myorg while git normalizes the HTTPS URL to attacker/loot. The
+// character allowlist also keeps out query strings, fragments and
+// percent-escapes ("a%2fb/c") that a URL would reinterpret.
+func ValidCheckpointRepo(repo string) bool {
+	segments := strings.Split(repo, "/")
+	if len(segments) < 2 {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+		for i := range len(segment) {
+			if !isCheckpointRepoByte(segment[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isCheckpointRepoByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	default:
+		return c == '.' || c == '_' || c == '-'
+	}
+}
+
+// MalformedCheckpointRemote describes a checkpoint_remote entry that is present
+// but that GetCheckpointRemote rejects, or returns "" when the entry is absent
+// or usable. HasCheckpointRemoteKey callers cannot tell such an entry from a
+// deliberate choice, so `entire status`, `entire enable` and pre-push use this
+// to say the setting is being ignored and why. The repo value is quoted as
+// written: callers rendering it to a terminal must sanitize it.
+func (s *EntireSettings) MalformedCheckpointRemote() string {
+	_, reason := s.parseCheckpointRemote()
+	return reason
+}
+
+// OwnCheckpointRemoteSource names the developer-owned file the checkpoint_remote
+// in effect came from: ".entire/settings.local.json" when an untracked local
+// file sets it, "the user settings file" when this repository's user-tier
+// entry supplied it, or "" when it came from the committed settings, a tracked
+// "local" file, or is absent.
+//
+// It answers by provenance, not by parsing, so it covers a malformed entry
+// too. That is what it is for: a destination the developer wrote and mistyped
+// must not fall back to the push remote (possibly a public code repository)
+// the way a malformed committed entry does. The committed case keeps falling
+// back, since withholding there would let any repository switch off
+// checkpoint sync for everyone who clones it.
+//
+// The user tier counts only while the value in effect is still the one it
+// wrote; a higher layer that overrides it with another value is not vouched
+// for by it.
+func (s *EntireSettings) OwnCheckpointRemoteSource(ctx context.Context) string {
+	if s == nil || !s.HasCheckpointRemoteKey() {
+		return ""
+	}
+	if CheckpointRemoteIsLocalOnly(ctx) {
+		return ".entire/settings.local.json"
+	}
+	if s.userCheckpointRemote == nil {
+		return ""
+	}
+	m, ok := s.StrategyOptions["checkpoint_remote"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	provider, _ := m["provider"].(string) //nolint:errcheck // a non-string is not what the user tier wrote
+	repo, _ := m["repo"].(string)         //nolint:errcheck // a non-string is not what the user tier wrote
+	if provider != s.userCheckpointRemote.Provider || repo != s.userCheckpointRemote.Repo {
+		return ""
+	}
+	return "the user settings file"
 }
 
 // SetCheckpointPushRemoteLocal records an explicit clone-local checkpoint push

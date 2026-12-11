@@ -616,6 +616,12 @@ func ignoredCheckpointRemote(ctx context.Context, s *settings.EntireSettings, el
 func reportIgnoredCheckpointRemote(ctx context.Context, w io.Writer, s *settings.EntireSettings, electedRemote string, allowPrompt bool) bool {
 	cr := s.GetCheckpointRemote()
 	if cr == nil {
+		// A malformed entry is ignored too, and says so in the same words
+		// `entire status` uses. One the developer wrote themselves is withheld
+		// instead, and the caller reports PushURL's error for it.
+		if reason := s.MalformedCheckpointRemote(); reason != "" && s.OwnCheckpointRemoteSource(ctx) == "" {
+			fmt.Fprintln(w, malformedCheckpointRemoteLine(reason))
+		}
 		return false
 	}
 	// With pushing disabled the store is in use only if reads resolve to it,

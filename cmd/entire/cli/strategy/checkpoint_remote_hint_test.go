@@ -87,6 +87,8 @@ func TestPrePushNamesTheCommandThatClaimsAnIgnoredCheckpointRemote(t *testing.T)
 
 // TestPrePushStripsTerminalEscapesFromTheCheckpointRemote: the repo comes from
 // the committed settings file, so it must not be able to drive the terminal.
+// settings.ValidCheckpointRepo rejects such a value, so pre-push reports it
+// through the malformed-setting warning, which must strip the escapes too.
 //
 // Not parallel: t.Chdir.
 func TestPrePushStripsTerminalEscapesFromTheCheckpointRemote(t *testing.T) {
@@ -104,6 +106,7 @@ func TestPrePushStripsTerminalEscapesFromTheCheckpointRemote(t *testing.T) {
 	warnIgnoredCheckpointRemote(ctx, resolvePushSettings(ctx, "origin"))
 
 	got := out.String()
+	assert.Contains(t, got, "checkpoint_remote setting is ignored")
 	assert.Contains(t, got, "acme/store")
 	assert.NotContains(t, got, "\x1b")
 	assert.NotContains(t, got, "\a")
@@ -242,14 +245,20 @@ func TestPrePushSaysNothingWhenThePushCarriesNoCheckpoints(t *testing.T) {
 // transport to derive a store URL from either.
 func withheldStoreRepo(t *testing.T) (dir, bare string, refs []plumbing.ReferenceName) {
 	t.Helper()
+	return withheldStoreRepoWith(t, `{"strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "acme/checkpoints"}}}`)
+}
+
+// withheldStoreRepoWith is withheldStoreRepo with the settings.local.json
+// content supplied.
+func withheldStoreRepoWith(t *testing.T, localSettings string) (dir, bare string, refs []plumbing.ReferenceName) {
+	t.Helper()
 	dir, bare, refs = setupRepoWithNCheckpointRefs(t, 1)
 	testutil.RunGit(t, dir, "remote", "add", "origin", bare)
 	entireDir := filepath.Join(dir, ".entire")
 	require.NoError(t, os.MkdirAll(entireDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(entireDir, "settings.json"),
 		[]byte(`{"enabled": true, "checkpoints": {"primary": {"type": "git-refs"}}}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(entireDir, "settings.local.json"),
-		[]byte(`{"strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "acme/checkpoints"}}}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(entireDir, "settings.local.json"), []byte(localSettings), 0o644))
 	t.Chdir(dir)
 	paths.ClearWorktreeRootCache()
 	// Should the withhold regress into routing to a provider host instead,
@@ -297,6 +306,30 @@ func TestPrePushWithholdsCheckpointsWhenTheCheckpointRemoteHasNoURL(t *testing.T
 	_, err = flushCheckpointRefs(ctx, repo, ps, checkpointRefSelection{})
 	require.ErrorIs(t, err, remote.ErrCheckpointRemoteUnroutable)
 	assertRefsAbsentFromRemote(t, bare, refs, "a withheld store's checkpoints must not reach the push remote")
+}
+
+// TestPrePushWithholdsCheckpointsWhenTheLocalCheckpointRemoteIsMalformed: a
+// checkpoint_remote the developer declared locally but mistyped (a trailing
+// slash the old flag parser accepted) names a separate store all the same, so
+// it is withheld rather than delivered to the code repository's push remote.
+// A malformed committed entry still falls back; see
+// TestPrePushStripsTerminalEscapesFromTheCheckpointRemote.
+//
+// Not parallel: t.Chdir, t.Setenv.
+func TestPrePushWithholdsCheckpointsWhenTheLocalCheckpointRemoteIsMalformed(t *testing.T) {
+	_, bare, refs := withheldStoreRepoWith(t,
+		`{"strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "acme/private-checkpoints/"}}}`)
+	out := captureHintStderr(t)
+
+	ctx := context.Background()
+	require.NoError(t, NewManualCommitStrategy().PrePush(ctx, "origin"))
+	assertRefsAbsentFromRemote(t, bare, refs, "a mistyped local store's checkpoints must not reach the push remote")
+	assert.Contains(t, out.String(), "Checkpoints were not pushed and stay local")
+	assert.Contains(t, out.String(), ".entire/settings.local.json")
+
+	ps := resolvePushSettings(ctx, "origin")
+	require.ErrorIs(t, ps.withheld, remote.ErrCheckpointRemoteUnroutable)
+	assert.Empty(t, ps.malformedCheckpointRemote, "a withheld entry is not reported as falling back")
 }
 
 // TestPushCheckpointsWithholdsWhenTheCheckpointRemoteHasNoURL: naming
