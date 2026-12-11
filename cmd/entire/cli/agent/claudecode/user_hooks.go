@@ -224,13 +224,21 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 // loads (see projectEntireHookEvents): one of them carries Entire's
 // session-intent hook, or none carries an Entire PostToolUse hook and the
 // user-level hooks, which run for that event instead, carry it. An
-// unresolved repository answers true: not knowing must never report the
-// intent unsent.
+// unresolved repository or an unknown launch directory answers true: not
+// knowing must never report the intent unsent.
 //
 // inSession is true in the agent's own hooks, which know the launch directory
 // only from $CLAUDE_PROJECT_DIR, as the user-level hooks do; a command run by
 // hand takes the working directory as the launch directory.
 func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return true
+	}
+	if _, known := claudeLaunchDirRel(repoRoot, !inSession); !known {
+		// The shared file Claude Code loaded is unknown and may carry the hook.
+		return true
+	}
 	files, ok := loadedProjectSettings(ctx, !inSession)
 	if !ok {
 		return true
@@ -250,9 +258,9 @@ func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool 
 }
 
 // userSettingsCatchSessionIntent reports whether the user-level Claude Code
-// settings carry Entire's session-intent hook. Only an absent file answers
-// false; one that cannot be located, read, or parsed answers true, so not
-// knowing never reports the intent unsent.
+// settings carry Entire's session-intent hook. An absent file, or one without
+// the hook, answers false; one that cannot be located, read, or parsed
+// answers true, so not knowing never reports the intent unsent.
 func userSettingsCatchSessionIntent() bool {
 	path, err := userClaudeSettingsPath()
 	if err != nil {

@@ -209,8 +209,8 @@ func TestMissingSessionIntentHook(t *testing.T) {
 // teammates load and doctor repairs.
 //
 // Without $CLAUDE_PROJECT_DIR, a hook in the session does not know which
-// shared file Claude Code loaded, so it judges by the user-level hooks;
-// status and doctor, run by hand, take the working directory as the launch
+// shared file Claude Code loaded, so it assumes one catches the echo; status
+// and doctor, run by hand, take the working directory as the launch
 // directory.
 func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 	tests := []struct {
@@ -228,6 +228,7 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 		{name: "launched from a subdirectory with unreadable user-level settings", launchDir: "sub", inSession: true, user: userSettingsUnreadable},
 		{name: "intent hook in the local settings", launchDir: ".", inSession: true, local: true},
 		{name: "in a session with no launch directory", inSession: true, user: userHooksWithIntent},
+		{name: "in a session with no launch directory or user-level hooks", inSession: true},
 		{name: "run by hand from the root", want: true},
 	}
 	for _, tt := range tests {
