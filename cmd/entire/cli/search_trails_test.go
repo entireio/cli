@@ -646,3 +646,22 @@ func TestMergeSemanticV4Responses_ThreeCopiesInterleaveByPosition(t *testing.T) 
 		t.Errorf("changes = %v, want each copy's first Change before any second: A0, B0, C0, A1", ids)
 	}
 }
+
+func TestHasSearchTab(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		types []string
+		want  bool
+	}{
+		{nil, true},
+		{[]string{"trails"}, true},
+		{[]string{"repos", "checkpoints"}, true},
+		{[]string{"repos"}, false},
+		{[]string{"prs", "repos"}, false},
+	}
+	for _, c := range cases {
+		if got := hasSearchTab(c.types); got != c.want {
+			t.Errorf("hasSearchTab(%v) = %v, want %v", c.types, got, c.want)
+		}
+	}
+}

@@ -244,6 +244,9 @@ Trail number such as #166 in the query is matched as text.`,
 
 			// No query provided + interactive = open TUI with search bar focused
 			if query == "" && !searchCfg.HasFilters() {
+				if !hasSearchTab(types) {
+					return errors.New("query required with --types " + strings.Join(types, ",") + ": the interactive search has no tab for them")
+				}
 				searchCfg.Limit = search.DefaultLimit
 				styles := newStatusStyles(w)
 				model := newSearchModel(nil, "", 0, searchCfg, styles, buildCodeSearchOpts(cmd.CommandPath(), forge, owner, repoName, nil, false, insecureHTTPAuth))
@@ -285,8 +288,8 @@ Trail number such as #166 in the query is matched as text.`,
 
 			styles := newStatusStyles(w)
 
-			// Accessible mode: static table
-			if IsAccessibleMode() {
+			// Static table in accessible mode, and for types with no tab.
+			if IsAccessibleMode() || !hasSearchTab(types) {
 				if len(resp.Results) == 0 {
 					fmt.Fprintln(w, "No results found.")
 					return nil

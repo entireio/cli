@@ -157,6 +157,15 @@ func initialTab(cfg search.Config) typeFilter {
 	return typeFilterCommits
 }
 
+// hasSearchTab reports whether a tab of the interactive search lists any of
+// types. Repos and PRs have none: a search for only those would open on empty
+// tabs with its matches out of reach.
+func hasSearchTab(types []string) bool {
+	return len(types) == 0 || slices.ContainsFunc(types, func(t string) bool {
+		return t == "commits" || t == "sessions" || t == "checkpoints" || t == search.TypesTrails
+	})
+}
+
 // searchModel is the bubbletea model for interactive search results.
 type searchModel struct {
 	results          []search.Result
