@@ -75,8 +75,6 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 		"wrong type":            `{"all": {"custom_redactions": ["a+"]}}`,
 		"privacy filter":        `{"all": {"openai_privacy_filter": {"enabled": true, "command": "/tmp/x"}}}`,
 		"images not redaction":  `{"all": {"images": "drop"}}`,
-		"invalid PII regex":     `{"all": {"pii": {"enabled": true, "custom_patterns": {"EMP": "E[0-9"}}}}`,
-		"empty-matching custom": `{"all": {"custom_redactions": {"A": "a*"}}}`,
 		"bad outer shape":       `{"everywhere": {}}`,
 		"bad repo entry":        `{"repos": {"/": {"pii": {"enabled": "yes"}}}}`,
 		"one bad of two (all)":  `{"all": {"pii": {"enabled": true, "emial": true}}, "repos": {"/": {"custom_redactions": {"A": "a+"}}}}`,
@@ -98,6 +96,27 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An invalid pattern is dropped on its own and fails closed; the rest of its
+// entry still applies, so one typo does not strip the developer's valid rules
+// from content that is pushed.
+func TestUserRedaction_InvalidPatternSkippedRestApplies(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {"all": {
+		"custom_redactions": {"BAD": "a*", "GOOD": "acme_[a-z]{8}"},
+		"pii": {"enabled": true, "custom_patterns": {"EMP": "E[0-9", "BADGE": "B-[0-9]{4}"}}
+	}}}`)
+
+	ur := LoadUserRedaction(t.Context(), "")
+	require.Error(t, ur.Unloaded, "a pattern that cannot be applied must still make redaction fail closed")
+	require.Len(t, ur.Rejections, 2)
+	assert.Contains(t, ur.Rejections[0], `custom_redactions["BAD"]`)
+	assert.Contains(t, ur.Rejections[1], `pii.custom_patterns["EMP"]`)
+	require.Len(t, ur.Entries, 1, "the entry's valid rules must still apply")
+	assert.Equal(t, []UserRedactionPattern{{Source: UserRedactionSourceAll, Label: "GOOD", Pattern: "acme_[a-z]{8}"}}, ur.CustomRedactions())
+	assert.Equal(t, []UserRedactionPattern{{Source: UserRedactionSourceAll, Label: "BADGE", Pattern: "B-[0-9]{4}"}}, ur.PIIPatterns())
+	assert.True(t, ur.PIIEnabled())
 }
 
 // An unreadable user file that never mentions user_redaction keeps the old

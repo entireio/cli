@@ -132,6 +132,22 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 	requireRedacted(t, "repotok_123456", "repotok_123456")
 }
 
+// An invalid pattern fails closed without taking its entry's valid patterns
+// with it: those still redact checkpoint content.
+func TestUserRedaction_InvalidPatternKeepsRestOfEntry(t *testing.T) {
+	setupUserRedaction(t, `{"enabled":true}`,
+		`{"user_redaction":{"all":{"custom_redactions":{"BAD":"a*","MINE":"minetok_[0-9]{6}"}}}}`)
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	err := RedactionRulesUnloaded()
+	if err == nil || !strings.Contains(err.Error(), `custom_redactions["BAD"]`) {
+		t.Fatalf("RedactionRulesUnloaded() = %v, want the invalid pattern reported", err)
+	}
+	requireRedacted(t, "minetok_654321", "minetok_654321")
+}
+
 func TestUserRedaction_ScannerDisableIgnored(t *testing.T) {
 	setupUserRedaction(t, `{"enabled":true}`,
 		`{"user_redaction":{"all":{"betterleaks":{"enabled":false}}}}`)

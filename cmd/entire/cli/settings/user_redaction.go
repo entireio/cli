@@ -208,7 +208,8 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 }
 
 // decodeEntry strictly decodes one entry. An error means the entry is not
-// applied at all and redaction must fail closed. A scanner the entry tries to
+// applied at all and redaction must fail closed. An invalid pattern is
+// dropped from the entry and fails closed on its own. A scanner the entry tries to
 // turn off is dropped from it with a recorded reason, and the rest applies:
 // refusing to narrow coverage loses none of the developer's rules.
 func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.RawMessage) (*UserRedactionRules, error) {
@@ -228,8 +229,10 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 	if err := decoder.Decode(&rules); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	// A pattern redact would skip is a rule of the developer's not in
-	// effect, so the entry fails closed rather than applying the rest.
+	// A pattern redact would skip is dropped and fails closed, as an invalid
+	// repository inline rule does; the entry's other rules still apply, so
+	// one typo does not leave pushed content without the developer's
+	// valid patterns.
 	var pii map[string]string
 	if rules.PII != nil {
 		pii = rules.PII.CustomPatterns
@@ -240,7 +243,8 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 	}{{"custom_redactions", rules.CustomRedactions}, {"pii.custom_patterns", pii}} {
 		for _, label := range sortedLabels(group.patterns) {
 			if err := redact.ValidatePattern(group.patterns[label]); err != nil {
-				return nil, fmt.Errorf("%s: %s[%q]: %w", name, group.key, label, err)
+				ur.fail(ctx, fmt.Sprintf("%s: %s[%q]: pattern not applied: %v", name, group.key, label, err))
+				delete(group.patterns, label)
 			}
 		}
 	}
