@@ -140,7 +140,8 @@ func readTrailChangeState(ctx context.Context, access *trailRepoAccess, number i
 type projectTrailJSON struct {
 	api.ProjectTrail
 
-	Changes []projectTrailChangeJSON `json:"changes,omitempty"`
+	IgnoredTrailFlags []string                 `json:"ignoredTrailFlags,omitempty"`
+	Changes           []projectTrailChangeJSON `json:"changes,omitempty"`
 }
 
 type projectTrailChangeJSON struct {
@@ -188,8 +189,8 @@ func projectTrailChangeURL(trailURL, selector string) string {
 // was reached through, or nil when it was selected directly. gates holds the
 // changes' mergeability snapshots by change ID; nil when the command does
 // not read gates.
-func printProjectTrail(cmd *cobra.Command, item api.ProjectTrail, current *projectTrailCurrentChange, gates map[string]trailChangeState) error {
-	out := projectTrailJSON{ProjectTrail: item, Changes: mapSlice(item.Changes, func(c api.ChangeSummary) projectTrailChangeJSON {
+func printProjectTrail(cmd *cobra.Command, item api.ProjectTrail, current *projectTrailCurrentChange, gates map[string]trailChangeState, ignoredTrailFlags ...string) error {
+	out := projectTrailJSON{ProjectTrail: item, IgnoredTrailFlags: ignoredTrailFlags, Changes: mapSlice(item.Changes, func(c api.ChangeSummary) projectTrailChangeJSON {
 		entry := projectTrailChangeJSON{ChangeSummary: c}
 		named := c
 		if current != nil && c.ID == current.ID {
@@ -618,7 +619,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 	var addAssignees []string
 	cmd := &cobra.Command{
 		Use: cmdCreate, Short: "Create a trail and publish its branch",
-		Long: "Create a repository-scoped project trail, then link its branch. When --base names an open or draft Change, join its Trail and keep that Trail’s intent and metadata. Use trail link to select a different Trail. In the current repository, publish the local branch first; no separate commit or push is required. Uses the current feature branch, or derives a new branch from the title when on the base branch. Use --branch to choose a branch, or --no-branch for intent only. With --no-branch, the current or --repo repository becomes the Trail scope and requires repository write access; --project without --repo creates unscoped intent instead. Repository writers can create scoped trails and link branches. Unscoped creation requires project management. With a branch, --idempotency-key applies only to linking; if linking fails, retry with trail link rather than creating another trail. With --repo, no local branch is published: link existing remote work or use --branch-action create to create it on the server from --base. This command does not commit changes, and does not change the local checkout unless --checkout switches to the published branch afterwards; otherwise it prints the git switch command when the linked branch is not the current one. Branches are preserved if creation fails.",
+		Long: "Create a repository-scoped project trail, then link its branch. When --base names an open or draft Change, join its Trail and keep that Trail’s intent and metadata. The command warns about unused Trail flags and lists them in ignoredTrailFlags with --json. Use trail link to select a different Trail. In the current repository, publish the local branch first; no separate commit or push is required. Uses the current feature branch, or derives a new branch from the title when on the base branch. Use --branch to choose a branch, or --no-branch for intent only. With --no-branch, the current or --repo repository becomes the Trail scope and requires repository write access; --project without --repo creates unscoped intent instead. Repository writers can create scoped trails and link branches. Unscoped creation requires project management. With a branch, --idempotency-key applies only to linking; if linking fails, retry with trail link rather than creating another trail. With --repo, no local branch is published: link existing remote work or use --branch-action create to create it on the server from --base. This command does not commit changes, and does not change the local checkout unless --checkout switches to the published branch afterwards; otherwise it prints the git switch command when the linked branch is not the current one. Branches are preserved if creation fails.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := fields.validate(cmd, true); err != nil {
@@ -674,11 +675,11 @@ func createAndPrintRepositoryScopedProjectTrail(cmd *cobra.Command, request api.
 			return err
 		}
 	}
-	created, err := createRepositoryScopedProjectTrail(cmd, request, change, key)
+	created, ignored, err := createRepositoryScopedProjectTrail(cmd, request, change, key)
 	if err != nil {
 		return err
 	}
-	if err := printProjectTrail(cmd, created, nil, nil); err != nil {
+	if err := printProjectTrail(cmd, created, nil, nil, ignored...); err != nil {
 		return fmt.Errorf("trail #%d (%s) was created, but printing it failed: %w; do not rerun trail create", created.Number, created.ID, err)
 	}
 	if !publishesLocalBranch(cmd, change) {

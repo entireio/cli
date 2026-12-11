@@ -24,10 +24,10 @@ func publishesLocalBranch(cmd *cobra.Command, change api.ChangeCreateRequest) bo
 	return change.BranchName != "" && change.BranchAction == trailBranchActionLink && trailRepoFlag(cmd) == ""
 }
 
-func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectTrailCreateRequest, change api.ChangeCreateRequest, key string) (api.ProjectTrail, error) {
+func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectTrailCreateRequest, change api.ChangeCreateRequest, key string) (api.ProjectTrail, []string, error) {
 	target, repoID, err := resolveRepositoryProjectTrailTarget(cmd)
 	if err != nil {
-		return api.ProjectTrail{}, err
+		return api.ProjectTrail{}, nil, err
 	}
 	request.RepositoryIDs = []string{repoID}
 	change.RepositoryID = repoID
@@ -36,16 +36,16 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 	// The enablement cache has one slot, for the current checkout, so only a
 	// create in it records the answer.
 	if err := requireTrailsEnabledForCreate(cmd.Context(), target.Client, repoID, target.RepoRef, trailRepoFlag(cmd) == ""); err != nil {
-		return api.ProjectTrail{}, err
+		return api.ProjectTrail{}, nil, err
 	}
 	out, etag, err := projectTrailForBase(cmd.Context(), *target, change)
 	if err != nil {
-		return api.ProjectTrail{}, err
+		return api.ProjectTrail{}, nil, err
 	}
 	published := ""
 	if publishesLocalBranch(cmd, change) {
 		if err := publishProjectTrailBranch(cmd, change.BranchName); err != nil {
-			return api.ProjectTrail{}, err
+			return api.ProjectTrail{}, nil, err
 		}
 		published = change.BranchName
 	}
@@ -53,10 +53,10 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 	if !inherited {
 		out, etag, err = postRepositoryTrail(cmd, target, request, change.BranchName == "", key, published)
 		if err != nil {
-			return api.ProjectTrail{}, err
+			return api.ProjectTrail{}, nil, err
 		}
 		if change.BranchName == "" {
-			return out, nil
+			return out, nil, nil
 		}
 		fmt.Fprintf(cmd.ErrOrStderr(), "Created trail #%d (%s); linking branch\n", out.Number, out.ID)
 	}
@@ -65,12 +65,18 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 	if _, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key); err != nil {
 		retry := projectTrailLinkRetry(cmd, target, change, key)
 		if inherited {
-			return api.ProjectTrail{}, fmt.Errorf("link stacked Change to trail %s: %w\n%s", out.ID, err, retry)
+			return api.ProjectTrail{}, nil, fmt.Errorf("link stacked Change to trail %s: %w\n%s", out.ID, err, retry)
 		}
-		return api.ProjectTrail{}, fmt.Errorf("trail %s was created but branch linking did not complete: %w; do not rerun trail create\n%s", out.ID, err, retry)
+		return api.ProjectTrail{}, nil, fmt.Errorf("trail %s was created but branch linking did not complete: %w; do not rerun trail create\n%s", out.ID, err, retry)
 	}
+	var ignored []string
 	if inherited {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Linked branch to base Change's trail #%d (%s). Kept its existing title, intent, status, priority, type, and assignees.\n", out.Number, out.ID)
+		for _, name := range []string{"title", projectTrailIntentFlag, projectTrailBodyFlag, "priority", "type", "assignee", "add-assignee"} {
+			if cmd.Flags().Changed(name) {
+				ignored = append(ignored, "--"+name)
+			}
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Linked branch to base Change's trail #%d (%s).\nWarning: %s did not update the existing Trail. Use entire trail update to edit it.\n", out.Number, out.ID, strings.Join(ignored, ", "))
 	}
 	out, _, err = target.read(cmd.Context())
 	if err != nil {
@@ -78,9 +84,9 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 		if !inherited {
 			linked = "trail " + target.TrailID + " was created and branch linked"
 		}
-		return api.ProjectTrail{}, fmt.Errorf("%s, but reading the result failed: %w; do not rerun trail create", linked, err)
+		return api.ProjectTrail{}, nil, fmt.Errorf("%s, but reading the result failed: %w; do not rerun trail create", linked, err)
 	}
-	return out, nil
+	return out, ignored, nil
 }
 
 func postRepositoryTrail(cmd *cobra.Command, target *projectTrailTarget, request api.ProjectTrailCreateRequest, noBranch bool, key, published string) (api.ProjectTrail, string, error) {

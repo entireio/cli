@@ -228,14 +228,20 @@ func TestProjectTrailCreateInheritsBaseTrail(t *testing.T) {
 					http.Error(w, "unexpected", http.StatusInternalServerError)
 				}
 			}, below)
-			out, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "refs/heads/lower", "--title", "Unused new intent", "--idempotency-key", "stack-retry", "--json")
+			out, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "refs/heads/lower", "--title", "Unused new intent", "--intent", "Unused body", "--priority", "high", "--idempotency-key", "stack-retry", "--json")
 			require.NoError(t, err)
 			require.Equal(t, 1, changes)
 			require.Equal(t, 2, reads)
 			require.Contains(t, out, "Existing intent")
 			require.NotContains(t, out, "Unused new intent")
 			require.Contains(t, notice, "base Change's trail")
-			require.Contains(t, notice, "Kept its existing title, intent, status, priority, type, and assignees")
+			require.Contains(t, notice, "Warning: --title, --intent, --priority did not update the existing Trail")
+			var result struct {
+				Ignored []string `json:"ignoredTrailFlags"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &result))
+			require.Equal(t, []string{"--title", "--intent", "--priority"}, result.Ignored)
+			require.NotContains(t, out, "Unused body")
 		})
 	}
 }
@@ -245,8 +251,10 @@ func TestProjectTrailCreateIgnoresInactiveBaseChanges(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			below := api.TrailResource{Branch: "lower", Status: status, Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
 			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, repositoryTrailCreationHandler(t, "et", nil), below)
-			_, _, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
+			out, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
 			require.NoError(t, err)
+			require.Contains(t, notice, "Created trail #")
+			require.NotContains(t, out, "ignoredTrailFlags")
 		})
 	}
 }
