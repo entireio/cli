@@ -1502,6 +1502,11 @@ func offerMissingHooks(ctx context.Context, w io.Writer, ag agent.Agent, reporte
 		if err != nil || !proceed {
 			return err
 		}
+		// The file may have changed while the question waited.
+		if !reporter.MissingRequiredHooks(ctx) {
+			fmt.Fprintln(w, "  Nothing added: the settings file changed while you were asked. Run `entire doctor` again.")
+			return nil
+		}
 	}
 	_, prunedStale, err := installAgentHooks(ctx, ag, false)
 	if err != nil {

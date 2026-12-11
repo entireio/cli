@@ -195,9 +195,14 @@ func resolveInstallRepoRoot(ctx context.Context) (string, error) {
 // loadRawClaudeSettingsForInstall reads cfg (if present) and returns
 // its top-level fields as raw JSON maps, ready for InstallHooks to mutate.
 // rawHooks and rawPermissions are always non-nil (empty maps when absent) so
-// callers never need a nil check before indexing them.
+// callers never need a nil check before indexing them. Only a missing file
+// counts as no settings: any other read error fails, since writing a fresh
+// file over one that could not be read would drop everything in it.
 func loadRawClaudeSettingsForInstall(cfg claudeSettingsFile) (rawSettings, rawHooks, rawPermissions map[string]json.RawMessage, err error) {
 	existingData, readErr := cfg.Read()
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, nil, nil, fmt.Errorf("failed to read existing settings.json: %w", readErr)
+	}
 	if readErr == nil {
 		if err := json.Unmarshal(existingData, &rawSettings); err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to parse existing settings.json: %w", err)

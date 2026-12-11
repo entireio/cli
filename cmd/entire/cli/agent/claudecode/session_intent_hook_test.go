@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +78,31 @@ func TestInstallHooks_SessionIntentHook_KeepsUserBashHook(t *testing.T) {
 	assertNoEntireHookCommand(t, settings.Hooks.PostToolUse, sessionIntentHookCommand())
 	_, ok = lookupHook(settings.Hooks.PostToolUse, "Bash", "echo mine")
 	require.True(t, ok, "uninstall must keep the user's Bash hook")
+}
+
+// An install that cannot read an existing settings file fails rather than
+// writing a fresh one over it, which would drop everything else in the file.
+// Only a missing file counts as no settings yet.
+func TestInstallHooks_UnreadableSettingsFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not honor the permission bits this test removes")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permission bits this test removes")
+	}
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	writeSettingsFile(t, tempDir, `{"model": "mine"}`)
+	settingsPath := filepath.Join(tempDir, ".claude", ClaudeSettingsFileName)
+	require.NoError(t, os.Chmod(settingsPath, 0o200))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(settingsPath, 0o600)) })
+
+	_, err := (&ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(settingsPath, 0o600))
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model": "mine"}`, string(data))
 }
 
 // A config an older CLI wrote, without the session-intent hook, is outdated so
