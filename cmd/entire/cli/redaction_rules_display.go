@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/spf13/cobra"
 )
 
@@ -29,7 +30,7 @@ func writeRedactionRuleSets(w io.Writer, repo settings.RedactionRuleSetSummary, 
 		fmt.Fprintf(w, "%s  %s: %s\n", indent, set.Source, set.Rules)
 	}
 	for _, reason := range user.Rejections {
-		fmt.Fprintf(w, "%s  ignoring user redaction: %s\n", indent, reason)
+		fmt.Fprintf(w, "%s  ignoring user redaction: %s\n", indent, tuiutil.SanitizeDisplayText(reason))
 	}
 	if user.Unloaded != nil {
 		fmt.Fprintf(w, "%s  ! commands that send redacted content off this machine (doctor bundle, session intent) refuse to run until this is fixed\n", indent)
@@ -78,9 +79,12 @@ func checkUserRedaction(cmd *cobra.Command) {
 		repo = s.RepoRedactionSummary()
 	}
 	w := cmd.OutOrStdout()
-	if user.Unloaded != nil {
+	switch {
+	case user.Unloaded != nil:
 		fmt.Fprintln(w, "User redaction rules: NOT ALL APPLIED")
-	} else {
+	case user.Ignored != nil:
+		fmt.Fprintln(w, "User redaction rules: NOT APPLIED (user settings file is a symlink)")
+	default:
 		fmt.Fprintln(w, "User redaction rules: OK")
 	}
 	writeRedactionRuleSets(w, repo, user, "  ")

@@ -485,6 +485,15 @@ type PIISettings struct {
 	CustomPatterns map[string]string `json:"custom_patterns,omitempty"`
 }
 
+// Categories returns the PII categories these settings turn on when PII is
+// enabled: email, phone and ip unless set false, address only when set true.
+func (p *PIISettings) Categories() (email, phone, address, ip bool) {
+	return p.Email == nil || *p.Email,
+		p.Phone == nil || *p.Phone,
+		p.Address != nil && *p.Address,
+		p.IP == nil || *p.IP
+}
+
 // OPFSettings configures the optional OpenAI Privacy Filter detection layer.
 // Disabled by default. Runs only at condensation/export boundaries — see
 // docs/security-and-privacy.md.

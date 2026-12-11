@@ -3,12 +3,17 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // These tests point the user config directory somewhere temporary with
@@ -26,12 +31,12 @@ func TestUserRedaction_AllAndMatchingRepoEntryApply(t *testing.T) {
 		}
 	}}`)
 
-	ur := LoadUserRedaction(t.Context(), root)
+	ur := loadUserRedaction(t.Context(), root, nil)
 	require.NoError(t, ur.Unloaded)
-	require.Len(t, ur.Entries, 2)
-	assert.Equal(t, UserRedactionSourceAll, ur.Entries[0].Source)
-	assert.Equal(t, `user:repo github.com/acme/widgets`, ur.Entries[1].Source)
-	assert.Equal(t, []UserRedactionPattern{{Source: UserRedactionSourceAll, Label: "ACME", Pattern: "acme_[a-z]{8}"}}, ur.CustomRedactions())
+	require.Len(t, ur.entries, 2)
+	assert.Equal(t, userRedactionSourceAll, ur.entries[0].Source)
+	assert.Equal(t, `user:repo github.com/acme/widgets`, ur.entries[1].Source)
+	assert.Equal(t, []UserRedactionPattern{{Source: userRedactionSourceAll, Label: "ACME", Pattern: "acme_[a-z]{8}"}}, ur.CustomRedactions())
 	assert.True(t, ur.PIIEnabled())
 	email, phone, address, ip := ur.PIICategories()
 	assert.True(t, email && phone && address && ip)
@@ -44,10 +49,10 @@ func TestUserRedaction_NoRepoUsesAll(t *testing.T) {
 		"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}
 	}}`)
 
-	ur := LoadUserRedaction(t.Context(), "")
+	ur := loadUserRedaction(t.Context(), "", nil)
 	require.NoError(t, ur.Unloaded)
-	require.Len(t, ur.Entries, 1)
-	assert.Equal(t, UserRedactionSourceAll, ur.Entries[0].Source)
+	require.Len(t, ur.entries, 1)
+	assert.Equal(t, userRedactionSourceAll, ur.entries[0].Source)
 }
 
 func TestUserRedaction_ScannerDisableRejected(t *testing.T) {
@@ -58,7 +63,7 @@ func TestUserRedaction_ScannerDisableRejected(t *testing.T) {
 		"custom_redactions": {"ACME": "acme_[a-z]{8}"}
 	}}}`)
 
-	ur := LoadUserRedaction(t.Context(), "")
+	ur := loadUserRedaction(t.Context(), "", nil)
 	// Refusing to narrow coverage loses none of the user's rules, so the
 	// rest of the entry still applies and redaction does not fail closed.
 	require.NoError(t, ur.Unloaded)
@@ -70,29 +75,26 @@ func TestUserRedaction_ScannerDisableRejected(t *testing.T) {
 }
 
 func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
-	for name, block := range map[string]string{
-		"unknown key":           `{"all": {"custom_redaction": {"A": "a+"}}}`,
-		"wrong type":            `{"all": {"custom_redactions": ["a+"]}}`,
-		"privacy filter":        `{"all": {"openai_privacy_filter": {"enabled": true, "command": "/tmp/x"}}}`,
-		"images not redaction":  `{"all": {"images": "drop"}}`,
-		"bad outer shape":       `{"everywhere": {}}`,
-		"bad repo entry":        `{"repos": {"/": {"pii": {"enabled": "yes"}}}}`,
-		"one bad of two (all)":  `{"all": {"pii": {"enabled": true, "emial": true}}, "repos": {"/": {"custom_redactions": {"A": "a+"}}}}`,
-		"user file is not JSON": ``,
+	block := func(b string) string { return `{"user_redaction": ` + b + `}` }
+	for name, file := range map[string]string{
+		"unknown key":           block(`{"all": {"custom_redaction": {"A": "a+"}}}`),
+		"wrong type":            block(`{"all": {"custom_redactions": ["a+"]}}`),
+		"privacy filter":        block(`{"all": {"openai_privacy_filter": {"enabled": true, "command": "/tmp/x"}}}`),
+		"images not redaction":  block(`{"all": {"images": "drop"}}`),
+		"bad outer shape":       block(`{"everywhere": {}}`),
+		"bad repo entry":        block(`{"repos": {"/": {"pii": {"enabled": "yes"}}}}`),
+		"one bad of two (all)":  block(`{"all": {"pii": {"enabled": true, "emial": true}}, "repos": {"/": {"custom_redactions": {"A": "a+"}}}}`),
+		"user file is not JSON": `{"user_redaction": {"all": {}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, _, _ := newUserTierRepo(t)
-			if name == "user file is not JSON" {
-				writeUserSettings(t, `{"user_redaction": {"all": {}}`)
-			} else {
-				writeUserSettings(t, `{"user_redaction": `+block+`}`)
-			}
+			writeUserSettings(t, file)
 
-			ur := LoadUserRedaction(t.Context(), root)
+			ur := loadUserRedaction(t.Context(), root, nil)
 			require.Error(t, ur.Unloaded, "a user rule that cannot be applied must make redaction fail closed")
 			assert.NotEmpty(t, ur.Rejections)
-			for _, e := range ur.Entries {
-				assert.NotEqual(t, UserRedactionSourceAll, e.Source, "a rejected entry must not be applied")
+			for _, e := range ur.entries {
+				assert.NotEqual(t, userRedactionSourceAll, e.Source, "a rejected entry must not be applied")
 			}
 		})
 	}
@@ -108,14 +110,14 @@ func TestUserRedaction_InvalidPatternSkippedRestApplies(t *testing.T) {
 		"pii": {"enabled": true, "custom_patterns": {"EMP": "E[0-9", "BADGE": "B-[0-9]{4}"}}
 	}}}`)
 
-	ur := LoadUserRedaction(t.Context(), "")
+	ur := loadUserRedaction(t.Context(), "", nil)
 	require.Error(t, ur.Unloaded, "a pattern that cannot be applied must still make redaction fail closed")
 	require.Len(t, ur.Rejections, 2)
 	assert.Contains(t, ur.Rejections[0], `custom_redactions["BAD"]`)
 	assert.Contains(t, ur.Rejections[1], `pii.custom_patterns["EMP"]`)
-	require.Len(t, ur.Entries, 1, "the entry's valid rules must still apply")
-	assert.Equal(t, []UserRedactionPattern{{Source: UserRedactionSourceAll, Label: "GOOD", Pattern: "acme_[a-z]{8}"}}, ur.CustomRedactions())
-	assert.Equal(t, []UserRedactionPattern{{Source: UserRedactionSourceAll, Label: "BADGE", Pattern: "B-[0-9]{4}"}}, ur.PIIPatterns())
+	require.Len(t, ur.entries, 1, "the entry's valid rules must still apply")
+	assert.Equal(t, []UserRedactionPattern{{Source: userRedactionSourceAll, Label: "GOOD", Pattern: "acme_[a-z]{8}"}}, ur.CustomRedactions())
+	assert.Equal(t, []UserRedactionPattern{{Source: userRedactionSourceAll, Label: "BADGE", Pattern: "B-[0-9]{4}"}}, ur.PIIPatterns())
 	assert.True(t, ur.PIIEnabled())
 }
 
@@ -125,7 +127,7 @@ func TestUserRedaction_UnrelatedBadUserFileDoesNotFailClosed(t *testing.T) {
 	newUserTierRepo(t)
 	writeUserSettings(t, `{"preferences": {}`)
 
-	ur := LoadUserRedaction(t.Context(), "")
+	ur := loadUserRedaction(t.Context(), "", nil)
 	require.NoError(t, ur.Unloaded)
 	assert.True(t, ur.Empty())
 }
@@ -137,7 +139,7 @@ func TestUserRedaction_PIIEnabledByEitherEntry(t *testing.T) {
 		"repos": {"`+root+`": {"pii": {"enabled": true, "email": false, "phone": false, "ip": false, "custom_patterns": {"EMP": "E[0-9]{6}"}}}}
 	}}`)
 
-	ur := LoadUserRedaction(t.Context(), root)
+	ur := loadUserRedaction(t.Context(), root, nil)
 	require.NoError(t, ur.Unloaded)
 	assert.True(t, ur.PIIEnabled())
 	email, phone, address, ip := ur.PIICategories()
@@ -174,7 +176,7 @@ func TestUserRedaction_Summary(t *testing.T) {
 		"goredact": {"enabled": true}
 	}}}`)
 
-	ur := LoadUserRedaction(t.Context(), "")
+	ur := loadUserRedaction(t.Context(), "", nil)
 	assert.Equal(t, []RedactionRuleSetSummary{{Source: "user:all", Rules: "2 custom pattern(s), PII (email, ip) + 1 PII pattern(s), goredact on"}}, ur.Summary())
 	assert.Equal(t, RedactionRuleSetSummary{Source: "repo", Rules: "built-in rules only (rule packs in .entire/redactors/ not listed)"}, (&EntireSettings{}).RepoRedactionSummary())
 }
@@ -188,7 +190,7 @@ func TestUserRedaction_UnresolvedRepoFailsClosedOnlyWithRepos(t *testing.T) {
 	}}`)
 	ur := loadUserRedaction(t.Context(), "", rootErr)
 	require.ErrorContains(t, ur.Unloaded, "dubious ownership")
-	require.Len(t, ur.Entries, 1, "all still applies")
+	require.Len(t, ur.entries, 1, "all still applies")
 
 	writeUserSettings(t, `{"user_redaction": {"all": {"custom_redactions": {"ACME": "acme_[a-z]{8}"}}}}`)
 	require.NoError(t, loadUserRedaction(t.Context(), "", rootErr).Unloaded)
@@ -203,7 +205,7 @@ func TestUserRedactionHere_OutsideRepoIsNotAFailure(t *testing.T) {
 	}}`)
 	ur := LoadUserRedactionHere(t.Context())
 	require.NoError(t, ur.Unloaded)
-	require.Len(t, ur.Entries, 1)
+	require.Len(t, ur.entries, 1)
 }
 
 func TestUserRedaction_OriginFailureFailsClosedButKeepsPathRules(t *testing.T) {
@@ -212,14 +214,14 @@ func TestUserRedaction_OriginFailureFailsClosedButKeepsPathRules(t *testing.T) {
 		%q: {"custom_redactions": {"PATH": "path_[0-9]{4}"}},
 		"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}
 	}}}`, notRepo))
-	ur := LoadUserRedaction(t.Context(), notRepo)
+	ur := loadUserRedaction(t.Context(), notRepo, nil)
 	require.ErrorContains(t, ur.Unloaded, "origin")
-	require.Len(t, ur.Entries, 1, "path rule still applies")
+	require.Len(t, ur.entries, 1, "path rule still applies")
 
 	// Path keys alone need no origin.
 	writeUserSettings(t, fmt.Sprintf(`{"user_redaction": {"repos": {%q: {"custom_redactions": {"PATH": "path_[0-9]{4}"}}}}}`, notRepo))
 	ClearOriginKeyCache()
-	require.NoError(t, LoadUserRedaction(t.Context(), notRepo).Unloaded)
+	require.NoError(t, loadUserRedaction(t.Context(), notRepo, nil).Unloaded)
 }
 
 func TestUserRedaction_UnnormalizableOriginIsNotAFailure(t *testing.T) {
@@ -227,7 +229,26 @@ func TestUserRedaction_UnnormalizableOriginIsNotAFailure(t *testing.T) {
 	testutil.InitRepo(t, root)
 	testutil.RunGit(t, root, "remote", "add", "origin", t.TempDir())
 	writeUserSettings(t, `{"user_redaction": {"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}}}`)
-	ur := LoadUserRedaction(t.Context(), root)
+	ur := loadUserRedaction(t.Context(), root, nil)
 	require.NoError(t, ur.Unloaded)
-	require.Empty(t, ur.Entries)
+	require.Empty(t, ur.entries)
+}
+
+// A symlinked user settings file is skipped, as it is for global_enable,
+// preferences and repos: settings reads refuse to follow it, so its
+// user_redaction is ignored with a reason rather than failing redaction
+// closed, even when the file it names holds an entry that would fail.
+func TestUserRedaction_SymlinkedFileIsIgnoredNotUnloaded(t *testing.T) {
+	root, _, _ := newUserTierRepo(t)
+	target := filepath.Join(t.TempDir(), "dotfiles-settings.json")
+	require.NoError(t, os.WriteFile(target, []byte(`{"user_redaction": {"all": {"custom_redaction": {"A": "a+"}}}}`), 0o600))
+	require.NoError(t, os.Symlink(target, filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)))
+
+	ur := loadUserRedaction(t.Context(), root, nil)
+	require.NoError(t, ur.Unloaded, "a symlinked user settings file must not block doctor bundle or session intent")
+	require.ErrorIs(t, ur.Ignored, osroot.ErrSymlinkedPath)
+	assert.True(t, ur.Empty())
+	require.Len(t, ur.Rejections, 1)
+	assert.Contains(t, ur.Rejections[0], "symbolic link")
+	assert.Contains(t, ur.Rejections[0], "not applied")
 }

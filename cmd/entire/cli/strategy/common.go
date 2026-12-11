@@ -1894,13 +1894,14 @@ func userCustomRules(user *settings.UserRedaction) []redact.LabeledPattern {
 // piiConfigFromSettings maps enabled PII settings to the redaction config.
 // Email, phone and ip default on when unset; address defaults off.
 func piiConfigFromSettings(pii *settings.PIISettings, logger *slog.Logger) redact.PIIConfig {
+	email, phone, address, ip := pii.Categories()
 	return redact.PIIConfig{
 		Enabled: true,
 		Categories: map[redact.PIICategory]bool{
-			redact.PIIEmail:   pii.Email == nil || *pii.Email,
-			redact.PIIPhone:   pii.Phone == nil || *pii.Phone,
-			redact.PIIAddress: pii.Address != nil && *pii.Address,
-			redact.PIIIP:      pii.IP == nil || *pii.IP,
+			redact.PIIEmail:   email,
+			redact.PIIPhone:   phone,
+			redact.PIIAddress: address,
+			redact.PIIIP:      ip,
 		},
 		CustomPatterns: pii.CustomPatterns,
 		Logger:         logger,

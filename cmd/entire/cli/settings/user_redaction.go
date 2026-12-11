@@ -7,17 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/redact"
 )
 
-// UserRedactionBlock is the top-level user settings block holding the
+// userRedactionKey is the top-level user settings block holding the
 // developer's own redaction rules:
 //
 //	"user_redaction": {
@@ -33,11 +34,11 @@ import (
 // The rules are a rule set of their own, applied in addition to the
 // repository's: they can add patterns, PII categories and scanners, and can
 // never remove or replace anything the repository configures.
-const UserRedactionBlock = "user_redaction"
+const userRedactionKey = "user_redaction"
 
 // Sources of user redaction rules, as status and doctor show them.
 const (
-	UserRedactionSourceAll  = "user:all"
+	userRedactionSourceAll  = "user:all"
 	userRedactionSourceRepo = "user:repo"
 )
 
@@ -47,21 +48,21 @@ const (
 	scannerGoredact    = "goredact"
 )
 
-// UserRedactionRules is what one user_redaction entry may set: the additive
+// userRedactionRules is what one user_redaction entry may set: the additive
 // subset of RedactionSettings. openai_privacy_filter runs a program and is
 // refused; image handling is not redaction and stays per repository.
-type UserRedactionRules struct {
+type userRedactionRules struct {
 	PII              *PIISettings      `json:"pii,omitempty"`
 	CustomRedactions map[string]string `json:"custom_redactions,omitempty"`
 	Betterleaks      *ScannerSettings  `json:"betterleaks,omitempty"`
 	Goredact         *ScannerSettings  `json:"goredact,omitempty"`
 }
 
-// UserRedactionEntry is one applied entry and where it came from.
-type UserRedactionEntry struct {
-	// Source is UserRedactionSourceAll, or "user:repo <key>".
+// userRedactionEntry is one applied entry and where it came from.
+type userRedactionEntry struct {
+	// Source is userRedactionSourceAll, or "user:repo <key>".
 	Source string
-	Rules  *UserRedactionRules
+	Rules  *userRedactionRules
 }
 
 // UserRedactionPattern is one user pattern, labeled with its source.
@@ -74,7 +75,7 @@ type UserRedactionPattern struct {
 // UserRedaction is the developer's rule set for one repository (or for no
 // repository), resolved from the user settings file.
 type UserRedaction struct {
-	Entries []UserRedactionEntry
+	entries []userRedactionEntry
 	// Rejections are the parts of user_redaction that were not applied, one
 	// human-readable line each.
 	Rejections []string
@@ -84,6 +85,11 @@ type UserRedaction struct {
 	// they treat a repository's unloadable rules, failing closed where output
 	// leaves the machine.
 	Unloaded error
+	// Ignored is non-nil when the user settings file is a symlink, which
+	// settings reads refuse to follow. The file is skipped, as it is for
+	// every other user setting, so no user rule applies, but redaction is
+	// not blocked: the repository's and the built-in rules still run.
+	Ignored error
 }
 
 // userRedactionBlock is the outer shape of the block, decoded strictly.
@@ -92,19 +98,15 @@ type userRedactionBlock struct {
 	Repos map[string]json.RawMessage `json:"repos,omitempty"`
 }
 
-// LoadUserRedaction resolves the user rule set for worktreeRoot: the `all`
-// entry, then every `repos` entry naming this repository (keys matched as the
-// `repos` block matches them). An empty worktreeRoot is "outside any
-// repository" and yields `all` alone. Never fails: problems are recorded in Rejections and Unloaded.
-func LoadUserRedaction(ctx context.Context, worktreeRoot string) *UserRedaction {
-	return loadUserRedaction(ctx, worktreeRoot, nil)
-}
-
-// LoadUserRedactionHere is LoadUserRedaction for the current worktree. Only
-// "not a git repository" means outside any repository; any other failure to
-// resolve the worktree (missing git, dubious ownership, a bare repository)
-// leaves `all` applied but fails closed when `repos` entries exist, since
-// one of them may name this repository.
+// LoadUserRedactionHere resolves the user rule set for the current worktree:
+// the `all` entry, then every `repos` entry naming this repository (keys
+// matched as the `repos` block matches them). Never fails: problems are
+// recorded in Rejections, Unloaded and Ignored.
+//
+// Only "not a git repository" means outside any repository, which yields
+// `all` alone. Any other failure to resolve the worktree (missing git, dubious
+// ownership, a bare repository) leaves `all` applied but fails closed when
+// `repos` entries exist, since one of them may name this repository.
 func LoadUserRedactionHere(ctx context.Context) *UserRedaction {
 	root, err := paths.WorktreeRoot(context.WithoutCancel(ctx))
 	if err != nil {
@@ -120,13 +122,24 @@ func loadUserRedaction(ctx context.Context, worktreeRoot string, rootErr error) 
 	ur := &UserRedaction{}
 	us, err := usersettings.Load(ctx)
 	if err != nil {
-		if usersettings.DeclaresBlock(UserRedactionBlock) {
-			ur.Unloaded = fmt.Errorf("user settings unreadable: %w", err)
-			ur.Rejections = append(ur.Rejections, fmt.Sprintf("%s: %v", UserRedactionBlock, err))
+		// A symlinked file is skipped, as loadUserOverlay skips it for
+		// global_enable, preferences and repos: settings reads refuse to
+		// follow the link, so nothing in the file is known, and treating it
+		// as unloaded rules would block every doctor bundle and session
+		// intent on a dotfile-managed machine. Redaction proceeds with the
+		// repository's and the built-in rules, and status and doctor say the
+		// user rules are not applied.
+		if errors.Is(err, osroot.ErrSymlinkedPath) {
+			ur.Ignored = err
+			ur.reject(ctx, fmt.Sprintf("%s: not applied, because the user settings file is skipped: %v", userRedactionKey, err))
+			return ur
+		}
+		if usersettings.DeclaresBlock(userRedactionKey) {
+			ur.fail(ctx, fmt.Errorf("%s: user settings unreadable: %w", userRedactionKey, err))
 		}
 		return ur
 	}
-	raw, ok := us.Block(UserRedactionBlock)
+	raw, ok := us.Block(userRedactionKey)
 	if !ok || usersettings.IsJSONNull(raw) {
 		return ur
 	}
@@ -134,43 +147,46 @@ func loadUserRedaction(ctx context.Context, worktreeRoot string, rootErr error) 
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&block); err != nil {
-		ur.fail(ctx, fmt.Sprintf("%s: must be an object with \"all\" and \"repos\": %v", UserRedactionBlock, err))
+		ur.fail(ctx, fmt.Errorf("%s: must be an object with \"all\" and \"repos\": %w", userRedactionKey, err))
 		return ur
 	}
 
-	if rules, err := ur.decodeEntry(ctx, UserRedactionBlock+".all", block.All); err != nil {
-		ur.fail(ctx, err.Error())
+	if rules, err := ur.decodeEntry(ctx, userRedactionKey+".all", block.All); err != nil {
+		ur.fail(ctx, err)
 	} else if rules != nil {
-		ur.Entries = append(ur.Entries, UserRedactionEntry{Source: UserRedactionSourceAll, Rules: rules})
+		ur.entries = append(ur.entries, userRedactionEntry{Source: userRedactionSourceAll, Rules: rules})
 	}
 
 	if rootErr != nil && len(block.Repos) > 0 {
-		ur.fail(ctx, fmt.Sprintf("%s.repos: cannot tell which repository this is: %v", UserRedactionBlock, rootErr))
+		ur.fail(ctx, fmt.Errorf("%s.repos: cannot tell which repository this is: %w", userRedactionKey, rootErr))
 	}
 	repoKeys, originErr := userRedactionRepoKeys(ctx, block.Repos, worktreeRoot)
 	if originErr != nil {
-		ur.fail(ctx, fmt.Sprintf("%s.repos: origin-keyed entries not applied, the origin could not be read: %v", UserRedactionBlock, originErr))
+		ur.fail(ctx, fmt.Errorf("%s.repos: origin-keyed entries not applied, the origin could not be read: %w", userRedactionKey, originErr))
 	}
 	for _, key := range repoKeys {
-		name := fmt.Sprintf("%s.repos[%q]", UserRedactionBlock, key)
+		name := fmt.Sprintf("%s.repos[%q]", userRedactionKey, key)
 		rules, err := ur.decodeEntry(ctx, name, block.Repos[key])
 		if err != nil {
-			ur.fail(ctx, err.Error())
+			ur.fail(ctx, err)
 			continue
 		}
 		if rules != nil {
-			ur.Entries = append(ur.Entries, UserRedactionEntry{Source: userRedactionSourceRepo + " " + DisplayKey(key), Rules: rules})
+			ur.entries = append(ur.entries, userRedactionEntry{Source: userRedactionSourceRepo + " " + DisplayKey(key), Rules: rules})
 		}
 	}
 	return ur
 }
 
 // userRedactionRepoKeys returns the keys of repos that name worktreeRoot, in a
-// stable order, and an error when the origin could not be read (not merely
-// unnormalizable) while an
-// origin key might name this repository (path keys still match). A folder key covers the repositories beneath it. Unlike
-// `repos`, a folder covering only a sibling worktree does not count: that rule
-// exists to switch recording off, and these rules only ever add.
+// stable order. A folder key covers the repositories beneath it; unlike
+// `repos`, a folder covering only a sibling worktree does not count, because
+// that rule exists to switch recording off and these rules only ever add.
+//
+// The error is set when the origin could not be read and an origin key might
+// name this repository; path and folder keys still match. An origin that was
+// read but names no forge repository is not an error: no origin key can match
+// it.
 func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage, worktreeRoot string) ([]string, error) {
 	if len(repos) == 0 || worktreeRoot == "" {
 		return nil, nil
@@ -212,7 +228,7 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 // dropped from the entry and fails closed on its own. A scanner the entry tries to
 // turn off is dropped from it with a recorded reason, and the rest applies:
 // refusing to narrow coverage loses none of the developer's rules.
-func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.RawMessage) (*UserRedactionRules, error) {
+func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.RawMessage) (*userRedactionRules, error) {
 	if len(raw) == 0 || usersettings.IsJSONNull(raw) {
 		return nil, nil //nolint:nilnil // nil is the documented "entry unset" value
 	}
@@ -225,7 +241,7 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	var rules UserRedactionRules
+	var rules userRedactionRules
 	if err := decoder.Decode(&rules); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -243,7 +259,7 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 	}{{"custom_redactions", rules.CustomRedactions}, {"pii.custom_patterns", pii}} {
 		for _, label := range sortedLabels(group.patterns) {
 			if err := redact.ValidatePattern(group.patterns[label]); err != nil {
-				ur.fail(ctx, fmt.Sprintf("%s: %s[%q]: pattern not applied: %v", name, group.key, label, err))
+				ur.fail(ctx, fmt.Errorf("%s: %s[%q]: pattern not applied: %w", name, group.key, label, err))
 				delete(group.patterns, label)
 			}
 		}
@@ -265,15 +281,16 @@ func (ur *UserRedaction) reject(ctx context.Context, reason string) {
 	logging.Debug(ctx, "user_redaction entry partly ignored", slog.String("reason", reason))
 }
 
-// fail records a rejected entry and makes the rule set fail closed.
-func (ur *UserRedaction) fail(ctx context.Context, reason string) {
-	ur.reject(ctx, reason)
-	ur.Unloaded = errors.Join(ur.Unloaded, errors.New(reason))
+// fail records a rejected entry and makes the rule set fail closed, keeping
+// err's chain in Unloaded.
+func (ur *UserRedaction) fail(ctx context.Context, err error) {
+	ur.reject(ctx, err.Error())
+	ur.Unloaded = errors.Join(ur.Unloaded, err)
 }
 
 // Empty reports whether no user rule applies.
 func (ur *UserRedaction) Empty() bool {
-	return ur == nil || len(ur.Entries) == 0
+	return ur == nil || len(ur.entries) == 0
 }
 
 // CustomRedactions returns every user custom_redactions pattern, sorted by
@@ -283,7 +300,7 @@ func (ur *UserRedaction) CustomRedactions() []UserRedactionPattern {
 		return nil
 	}
 	var out []UserRedactionPattern
-	for _, e := range ur.Entries {
+	for _, e := range ur.entries {
 		out = append(out, sortedPatterns(e.Source, e.Rules.CustomRedactions)...)
 	}
 	return out
@@ -294,7 +311,7 @@ func (ur *UserRedaction) PIIEnabled() bool {
 	if ur == nil {
 		return false
 	}
-	for _, e := range ur.Entries {
+	for _, e := range ur.entries {
 		if e.Rules.PII != nil && e.Rules.PII.Enabled {
 			return true
 		}
@@ -302,22 +319,19 @@ func (ur *UserRedaction) PIIEnabled() bool {
 	return false
 }
 
-// PIICategories ORs the effective categories of every entry that turns PII on,
-// with the same defaults as the repository's settings: email, phone and ip on
-// unless set false, address off unless set true.
+// PIICategories ORs the categories (PIISettings.Categories) of every entry
+// that turns PII on.
 func (ur *UserRedaction) PIICategories() (email, phone, address, ip bool) {
 	if ur == nil {
 		return false, false, false, false
 	}
-	for _, e := range ur.Entries {
+	for _, e := range ur.entries {
 		p := e.Rules.PII
 		if p == nil || !p.Enabled {
 			continue
 		}
-		email = email || p.Email == nil || *p.Email
-		phone = phone || p.Phone == nil || *p.Phone
-		address = address || (p.Address != nil && *p.Address)
-		ip = ip || p.IP == nil || *p.IP
+		e, ph, a, i := p.Categories()
+		email, phone, address, ip = email || e, phone || ph, address || a, ip || i
 	}
 	return email, phone, address, ip
 }
@@ -329,7 +343,7 @@ func (ur *UserRedaction) PIIPatterns() []UserRedactionPattern {
 		return nil
 	}
 	var out []UserRedactionPattern
-	for _, e := range ur.Entries {
+	for _, e := range ur.entries {
 		if p := e.Rules.PII; p != nil && p.Enabled {
 			out = append(out, sortedPatterns(e.Source, p.CustomPatterns)...)
 		}
@@ -340,19 +354,19 @@ func (ur *UserRedaction) PIIPatterns() []UserRedactionPattern {
 // EnablesBetterleaks and EnablesGoredact report whether any entry turns that
 // scanner on. A user entry can only add a scanner; see decodeEntry.
 func (ur *UserRedaction) EnablesBetterleaks() bool {
-	return ur.enablesScanner(func(r *UserRedactionRules) *ScannerSettings { return r.Betterleaks })
+	return ur.enablesScanner(func(r *userRedactionRules) *ScannerSettings { return r.Betterleaks })
 }
 
 // EnablesGoredact: see EnablesBetterleaks.
 func (ur *UserRedaction) EnablesGoredact() bool {
-	return ur.enablesScanner(func(r *UserRedactionRules) *ScannerSettings { return r.Goredact })
+	return ur.enablesScanner(func(r *userRedactionRules) *ScannerSettings { return r.Goredact })
 }
 
-func (ur *UserRedaction) enablesScanner(field func(*UserRedactionRules) *ScannerSettings) bool {
+func (ur *UserRedaction) enablesScanner(field func(*userRedactionRules) *ScannerSettings) bool {
 	if ur == nil {
 		return false
 	}
-	for _, e := range ur.Entries {
+	for _, e := range ur.entries {
 		if s := field(e.Rules); s != nil && s.Enabled != nil && *s.Enabled {
 			return true
 		}
@@ -375,8 +389,8 @@ func (ur *UserRedaction) Summary() []RedactionRuleSetSummary {
 	if ur == nil {
 		return nil
 	}
-	out := make([]RedactionRuleSetSummary, 0, len(ur.Entries))
-	for _, e := range ur.Entries {
+	out := make([]RedactionRuleSetSummary, 0, len(ur.entries))
+	for _, e := range ur.entries {
 		out = append(out, RedactionRuleSetSummary{Source: e.Source, Rules: describeRedactionRules(e.Rules.CustomRedactions, e.Rules.PII, e.Rules.Betterleaks, e.Rules.Goredact)})
 	}
 	return out
@@ -405,16 +419,12 @@ func describeRedactionRules(custom map[string]string, pii *PIISettings, betterle
 		parts = append(parts, fmt.Sprintf("%d custom pattern(s)", n))
 	}
 	if pii != nil && pii.Enabled {
+		email, phone, address, ip := pii.Categories()
 		var cats []string
 		for _, c := range []struct {
 			name string
 			on   bool
-		}{
-			{"email", pii.Email == nil || *pii.Email},
-			{"phone", pii.Phone == nil || *pii.Phone},
-			{"address", pii.Address != nil && *pii.Address},
-			{"ip", pii.IP == nil || *pii.IP},
-		} {
+		}{{"email", email}, {"phone", phone}, {"address", address}, {"ip", ip}} {
 			if c.on {
 				cats = append(cats, c.name)
 			}
@@ -440,12 +450,7 @@ func describeRedactionRules(custom map[string]string, pii *PIISettings, betterle
 }
 
 func sortedLabels(m map[string]string) []string {
-	labels := make([]string, 0, len(m))
-	for label := range m {
-		labels = append(labels, label)
-	}
-	sort.Strings(labels)
-	return labels
+	return slices.Sorted(maps.Keys(m))
 }
 
 func sortedPatterns(source string, m map[string]string) []UserRedactionPattern {

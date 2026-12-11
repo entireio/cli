@@ -134,6 +134,35 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 	requireRedacted(t, "repotok_123456", "repotok_123456")
 }
 
+// A symlinked user settings file is skipped, as for every other user setting:
+// its user_redaction is not applied, but doctor bundle and session intent are
+// not blocked and the repository's rules still redact.
+func TestUserRedaction_SymlinkedUserFileDoesNotFailClosed(t *testing.T) {
+	setupUserRedaction(t,
+		`{"enabled":true,"redaction":{"custom_redactions":{"REPO":"repotok_[0-9]{6}"}}}`,
+		`{}`)
+	link := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	target := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(target, []byte(`{"user_redaction":{"all":{"custom_redactions":{"MINE":"minetok_[0-9]{6}"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := RedactionRulesUnloaded(); err != nil {
+		t.Fatalf("RedactionRulesUnloaded() = %v, want nil for a symlinked user settings file", err)
+	}
+	requireRedacted(t, "repotok_123456", "repotok_123456")
+	requireKept(t, "minetok_123456", "minetok_123456")
+}
+
 // An invalid pattern fails closed without taking its entry's valid patterns
 // with it: those still redact checkpoint content.
 func TestUserRedaction_InvalidPatternKeepsRestOfEntry(t *testing.T) {
