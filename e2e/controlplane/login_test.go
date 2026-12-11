@@ -55,7 +55,12 @@ func deviceLogin(ctx context.Context, dir, runDir, username, password, totpSecre
 		_ = cmd.Wait()
 		return fmt.Errorf("%w\nstderr:\n%s", err, stderr.String())
 	}
-	redact := strings.NewReplacer(code, "[device code]", approvalURL, "[approval url]", password, "[password]", totpSecret, "[totp secret]", username, "[username]")
+	redact := credentialRedactor{
+		exact: strings.NewReplacer(code, "[device code]", approvalURL, "[approval url]", password, "[password]", totpSecret, "[totp secret]"),
+		// GitHub shows a login in its own capitalization, which can differ
+		// from the secret's.
+		username: regexp.MustCompile("(?i)" + regexp.QuoteMeta(username)),
+	}
 
 	go func() {
 		// Drain before Wait: Wait closes the pipe.
@@ -87,6 +92,17 @@ func deviceLogin(ctx context.Context, dir, runDir, username, password, totpSecre
 	}
 	fmt.Println("control-plane e2e: logged in")
 	return nil
+}
+
+// credentialRedactor removes the login's secrets from text bound for CI
+// logs and artifacts.
+type credentialRedactor struct {
+	exact    *strings.Replacer
+	username *regexp.Regexp
+}
+
+func (r credentialRedactor) Replace(s string) string {
+	return r.username.ReplaceAllLiteralString(r.exact.Replace(s), "[username]")
 }
 
 // readDevicePrompt reads the device code and the approval URL from the login
