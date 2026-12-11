@@ -723,6 +723,15 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	// follow-up metadata fetch dials, and status must stay network-free.
 	// Accepted divergence: a real push to a different named remote may derive
 	// PushURL differently than this elected-remote probe does.
+	// A malformed entry the developer wrote themselves is withheld at
+	// pre-push, not fallen back from, so naming the elected remote would
+	// misstate where checkpoints go. PushURL decides, as it does for pre-push.
+	if info.Malformed != "" && !info.PushDisabled {
+		if _, _, err := checkpointremote.PushURL(ctx, elected.Name); errors.Is(err, checkpointremote.ErrCheckpointRemoteUnroutable) {
+			info.Err = err.Error()
+			return info
+		}
+	}
 	if cr := s.GetCheckpointRemote(); cr != nil {
 		dedicated, done := dedicatedCheckpointStoreInUse(ctx, s, elected.Name, &info)
 		if done {

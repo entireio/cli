@@ -3199,6 +3199,32 @@ func TestRunStatus_MalformedCheckpointRemote(t *testing.T) {
 	}
 }
 
+// TestRunStatus_MalformedLocalCheckpointRemoteIsWithheld: a malformed
+// checkpoint_remote in the developer's own untracked settings.local.json is
+// withheld at pre-push, so status must say checkpoints are not syncing rather
+// than name the git remote they would have fallen back to.
+//
+// Not parallel: repository CWD is process-global.
+func TestRunStatus_MalformedLocalCheckpointRemoteIsWithheld(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/private-checkpoints/"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var text bytes.Buffer
+	if err := runStatus(t.Context(), &text, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+	out := text.String()
+	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, ".entire/settings.local.json") {
+		t.Errorf("expected a withheld warning naming the local file, got:\n%s", out)
+	}
+	if strings.Contains(out, "Checkpoints sync to: ") || strings.Contains(out, "use the git remote instead") {
+		t.Errorf("a withheld store must not be reported as falling back to the git remote, got:\n%s", out)
+	}
+}
+
 func TestRunStatus_CheckpointSyncHiddenWhenNoRemotes(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
 	setupTestRepo(t)
