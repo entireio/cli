@@ -306,6 +306,7 @@ func TestParseHookEvent_SessionShutdownEndsIntent(t *testing.T) {
 		{"fork", `{"type":"session_shutdown","session_file":"` + file + `","reason":"fork","target_session_file":"/tmp/sessions/2026-12-11_ghi.jsonl"}`, true},
 		{"reload keeps the session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"reload"}`, false},
 		{"resume the same session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"` + file + `"}`, false},
+		{"resume the same session by another path", `{"type":"session_shutdown","session_file":"sessions/2026-12-11_abc.jsonl","reason":"resume","target_session_file":"` + file + `"}`, false},
 		{"unknown reason", `{"type":"session_shutdown","session_file":"` + file + `","reason":"later"}`, false},
 		{"older extension sends no session", `{"type":"session_shutdown"}`, false},
 		{"no session file", `{"type":"session_shutdown","reason":"quit"}`, false},

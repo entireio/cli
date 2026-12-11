@@ -231,8 +231,8 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		//
 		// Ending the session's intent touches no checkpoint state, so a
 		// session that really closes ends its intent here. A reload, or a
-		// switch back to the same session file, keeps the session open.
-		if !piShutdownClosesSession(payload) {
+		// switch back to the same session, keeps the session open.
+		if !piShutdownClosesSession(payload, sessionID) {
 			return nil, nil //nolint:nilnil // the session stays open
 		}
 		return &agent.Event{
@@ -248,15 +248,17 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 	}
 }
 
-// piShutdownClosesSession reports whether a session_shutdown closes the
-// session it names. Pi's reasons are quit, reload, new, resume and fork; an
-// unknown reason closes nothing.
-func piShutdownClosesSession(p piHookPayload) bool {
+// piShutdownClosesSession reports whether a session_shutdown closes
+// sessionID, the session it names. Pi's reasons are quit, reload, new, resume
+// and fork; an unknown reason closes nothing. The target is compared by
+// session ID, not path: Pi can name the same file relative to its working
+// directory on one side and absolute on the other.
+func piShutdownClosesSession(p piHookPayload, sessionID string) bool {
 	switch p.Reason {
 	case "quit":
 		return true
 	case "new", "resume", "fork":
-		return p.TargetSessionFile != p.SessionFile
+		return extractSessionIDFromPath(p.TargetSessionFile) != sessionID
 	default:
 		return false
 	}
