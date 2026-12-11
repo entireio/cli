@@ -30,7 +30,9 @@ const (
 	HookNameSessionShutdown  = "session_shutdown"
 	// HookNameSessionIntent is not a Pi event: the extension sends it from a
 	// successful tool_result for a bash command that holds the session intent
-	// marker, noted at its tool_call.
+	// marker, noted at its tool_call, and, at most every few minutes, from any
+	// other tool_result without a command, which shows the session is still
+	// running.
 	HookNameSessionIntent = "session_intent"
 )
 
@@ -211,7 +213,7 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		}, nil
 
 	case HookNameSessionIntent:
-		return agent.SessionIntentToolUse(sessionID, payload.Command), nil
+		return agent.SessionIntentOrActivity(sessionID, payload.Command), nil
 
 	case HookNameSessionShutdown:
 		// Pi fires session_shutdown and agent_end on session teardown, and the

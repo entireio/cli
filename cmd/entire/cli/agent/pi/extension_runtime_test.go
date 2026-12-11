@@ -21,6 +21,11 @@ const extensionDriver = `
 import { pathToFileURL } from "node:url"
 import { spawnSync } from "node:child_process"
 
+// advanceMs entries move this clock forward.
+const realNow = Date.now.bind(Date)
+let skew = 0
+Date.now = () => realNow() + skew
+
 const { default: register } = await import(pathToFileURL(process.argv[2]).href)
 const cfg = JSON.parse(process.argv[3])
 
@@ -38,6 +43,7 @@ for (let i = 0; i < cfg.instances; i++) {
 }
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => "/tmp/pi-session.jsonl" } }
 for (const f of cfg.fire ?? []) {
+  if (f.advanceMs) { skew += f.advanceMs; continue }
   const event = f.data ?? { prompt: "x".repeat(f.promptBytes ?? 1) }
   for (const h of last[f.event] ?? []) await h(event, ctx)
 }
@@ -68,6 +74,9 @@ type fireEvent struct {
 	PromptBytes int    `json:"promptBytes,omitempty"`
 	// Data, when set, is the event object handed to the handlers.
 	Data map[string]any `json:"data,omitempty"`
+	// AdvanceMs, when set, moves the extension's clock forward instead of
+	// firing an event.
+	AdvanceMs int `json:"advanceMs,omitempty"`
 }
 
 type driverResult struct {

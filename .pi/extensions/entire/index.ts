@@ -61,6 +61,12 @@ function findOnPath(name: string): string | null {
 // session_intent hook, which parses the command itself.
 const SESSION_INTENT_MARKER = "Entire-Session-Intent:";
 
+// Any tool call shows the session is still running. The session_intent hook,
+// called without a command, sends entire-api a "still here" when one is due
+// (every 15 minutes); tool results call it at most this often, so not every
+// call starts a process, but a due one goes out within minutes.
+const STILL_HERE_CHECK_INTERVAL_MS = 5 * 60_000;
+
 // isFixedDir reports whether a PATH entry names a directory independent of
 // the working directory. A Windows entry rooted without a drive ("\bin")
 // follows the current drive, so only drive-letter and UNC roots count there.
@@ -194,17 +200,27 @@ export default function (pi: ExtensionAPI) {
   // top-level Pi may do.
   if (nested) return;
 
+  // Session file -> when a tool result last called the session_intent hook.
+  // A session's first result only starts its clock: its turn start has just
+  // checked for a due still-here.
+  const stillHereChecks = new Map<string, number>();
   pi.on("tool_result", async (event, ctx) => {
+    const sessionFile = ctx?.sessionManager?.getSessionFile?.();
     const command = intentEchoes.get(event.toolCallId);
-    if (command === undefined) return;
     intentEchoes.delete(event.toolCallId);
-    if (event.isError) return;
-    // Not awaited: the hook records the intent and starts a detached sender.
-    void fireHook("session_intent", {
-      type: "session_intent",
-      session_file: ctx?.sessionManager?.getSessionFile?.(),
-      command,
-    });
+    const now = Date.now();
+    if (command !== undefined && !event.isError) {
+      // The hook checks for a due still-here too.
+      if (typeof sessionFile === "string") stillHereChecks.set(sessionFile, now);
+      // Not awaited: the hook records the intent and starts a detached sender.
+      void fireHook("session_intent", { type: "session_intent", session_file: sessionFile, command });
+      return;
+    }
+    if (typeof sessionFile !== "string") return;
+    const last = stillHereChecks.get(sessionFile);
+    if (last !== undefined && now - last < STILL_HERE_CHECK_INTERVAL_MS) return;
+    stillHereChecks.set(sessionFile, now);
+    if (last !== undefined) void fireHook("session_intent", { type: "session_intent", session_file: sessionFile });
   });
 
   pi.on("input", async (event) => {

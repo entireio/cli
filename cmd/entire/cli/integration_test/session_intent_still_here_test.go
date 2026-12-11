@@ -58,6 +58,8 @@ func stillHereCases() []stillHereCase {
 		// The plugin calls the hook without a command for a tool call.
 		{name: "opencode tool call", agentName: "opencode", agentType: "OpenCode", hook: "session-intent", sessionID: "ses_opencode1",
 			payload: func(id string) map[string]any { return map[string]any{"session_id": id} }},
+		{name: "pi tool result", agentName: "pi", agentType: "Pi", hook: "session_intent", sessionID: "pi-session-1",
+			payload: func(id string) map[string]any { return map[string]any{"type": "session_intent", "session_id": id} }},
 	}
 }
 
