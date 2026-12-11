@@ -206,9 +206,9 @@ func (a *mockIntentHookReportingAgent) MissingSessionIntentHook(ctx context.Cont
 }
 
 // A repo whose Claude Code hooks predate the one that catches the intent echo
-// sends no intent. The banner must say so and point at the fix instead of
-// claiming intent is shared, and prompts must stop asking for an echo nothing
-// catches. Once the hook is back, both return to normal.
+// does not send the intent live. The banner keeps its usual lines, since
+// checkpoints still record the echo from the transcript, adds that teammates
+// won't see it live, and points at the fix. Prompts keep asking for the intent.
 func TestSessionIntent_IntentHookMissing(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir() and t.Setenv().
 	ctx := context.Background()

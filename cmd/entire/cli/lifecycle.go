@@ -1002,8 +1002,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	if mutErr != nil {
 		return ""
 	}
-	askIntent := normalSession && settings.IsSessionIntentEnabled(ctx)
-	return contextInjectionText(scope, injectBase, injectTrails, askIntent)
+	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the

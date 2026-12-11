@@ -1261,9 +1261,10 @@ const claudeHooksWithoutIntentHook = `{
 }`
 
 // Through the real binary: with hooks that cannot catch the intent echo, the
-// banner says intent is not sent and points at `entire doctor`, and no prompt
-// asks for the echo. After `entire doctor --force` adds the hooks, prompts
-// ask again.
+// banner says the intent is not sent live and points at `entire doctor`, and
+// prompts still ask for it, since checkpoints record the echo from the
+// transcript. After `entire doctor --force` adds the hooks, the banner drops
+// the warning.
 func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
 	t.Parallel()
 	env := NewRepoWithCommit(t)
