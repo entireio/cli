@@ -1302,6 +1302,13 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	if err := decodeSettingsStrict(data, settings); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	if settings.DisableSessionIntent, _, err = sessionIntentOptOut(raw); err != nil {
+		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
 
 	// Validate commit_linking if set
 	if settings.CommitLinking != "" && settings.CommitLinking != CommitLinkingAlways && settings.CommitLinking != CommitLinkingPrompt {

@@ -501,3 +501,68 @@ func TestSetRepoSessionIntentDisabled_RefusesUnreadableOrigin(t *testing.T) {
 		t.Errorf("user settings file written: %v", statErr)
 	}
 }
+
+// The decoder reads disable_session_intent in any case, so a block can hold
+// it in two spellings. Each layer reads it the same way: any spelling holding
+// true turns intent off, whatever the key order.
+func TestLoad_ConflictingSpellingsTurnIntentOffInEveryLayer(t *testing.T) {
+	const (
+		trueFirst = `"disable_session_intent":true,"Disable_Session_Intent":false`
+		trueLast  = `"DISABLE_SESSION_INTENT":false,"disable_session_intent":true`
+	)
+	tests := []struct {
+		name  string
+		write func(t *testing.T, root, keys string)
+	}{
+		{name: "project file", write: func(t *testing.T, root, keys string) {
+			testutil.WriteFile(t, root, EntireSettingsFile, `{"enabled":true,`+keys+`}`)
+		}},
+		{name: "local file", write: func(t *testing.T, root, keys string) {
+			testutil.WriteFile(t, root, EntireSettingsLocalFile, `{`+keys+`}`)
+		}},
+		{name: "preferences", write: func(t *testing.T, _, keys string) {
+			writeUserSettings(t, `{"preferences":{`+keys+`}}`)
+		}},
+		{name: "repos entry", write: func(t *testing.T, _, keys string) {
+			writeUserSettings(t, `{"repos":{"gh/acme/widgets":{`+keys+`}}}`)
+		}},
+	}
+	for _, tt := range tests {
+		for _, keys := range []string{trueFirst, trueLast} {
+			t.Run(tt.name+" "+keys, func(t *testing.T) {
+				_, root := newFolderRepo(t)
+				tt.write(t, root, keys)
+
+				if loadAt(t, root).IsSessionIntentEnabled() {
+					t.Error("intent on although one spelling turns it off")
+				}
+			})
+		}
+	}
+}
+
+// A save rewrites the keys in its own order, so the team's opt-out must not
+// depend on which spelling comes last.
+func TestSave_KeepsProjectOptOutWithConflictingSpellings(t *testing.T) {
+	_, root := newFolderRepo(t)
+	t.Chdir(root)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	testutil.WriteFile(t, root, EntireSettingsFile, `{"enabled":true,"DISABLE_SESSION_INTENT":false,"disable_session_intent":true}`)
+	if loadAt(t, root).IsSessionIntentEnabled() {
+		t.Fatal("premise: the team's opt-out turns intent off")
+	}
+	s, err := Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if err := Save(context.Background(), s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	if loadAt(t, root).IsSessionIntentEnabled() {
+		data, _ := os.ReadFile(filepath.Join(root, EntireSettingsFile)) //nolint:errcheck // diagnostic only
+		t.Errorf("save turned the team's opt-out off: %s", data)
+	}
+}

@@ -194,6 +194,17 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 	if prefs.SummaryTimeoutSeconds < 0 {
 		return nil, fmt.Errorf("summary_timeout_seconds must be greater than or equal to 0 (got %d)", prefs.SummaryTimeoutSeconds)
 	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err //nolint:wrapcheck // the caller prefixes the block name
+	}
+	disabled, set, err := sessionIntentOptOut(obj)
+	if err != nil {
+		return nil, err
+	}
+	if set {
+		prefs.DisableSessionIntent = &disabled
+	}
 	return &prefs, nil
 }
 

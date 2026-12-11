@@ -56,9 +56,7 @@ func resolveSessionIntent(settings *EntireSettings, projectOff bool, overlay use
 }
 
 // localSessionIntentOptOut returns the local file's disable_session_intent,
-// with set false when the file does not set it or sets it to null. The
-// settings decoder accepts the key in any case, so every spelling counts, and
-// any of them holding true turns intent off.
+// with set false when the file does not set it or sets it to null.
 func localSessionIntentOptOut(localData []byte) (disabled, set bool, err error) {
 	if localData == nil {
 		return false, false, nil
@@ -67,6 +65,15 @@ func localSessionIntentOptOut(localData []byte) (disabled, set bool, err error) 
 	if err := json.Unmarshal(localData, &raw); err != nil {
 		return false, false, fmt.Errorf("merging local settings: %w", err)
 	}
+	return sessionIntentOptOut(raw)
+}
+
+// sessionIntentOptOut reads disable_session_intent from one settings block,
+// with set false when no spelling of it holds a value. The settings decoder
+// accepts the key in any case and keeps the last one, so key order would
+// decide between spellings that disagree, and a save reorders keys. Every
+// layer reads it here instead: any spelling holding true turns intent off.
+func sessionIntentOptOut(raw map[string]json.RawMessage) (disabled, set bool, err error) {
 	for key, value := range raw {
 		if !strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
 			continue
