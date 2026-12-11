@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/search"
 	"github.com/spf13/cobra"
 )
@@ -494,7 +497,14 @@ func TestWithJoinedChanges_ExactFirstAndCellOrderWhenUnscored(t *testing.T) {
 
 	got := withJoinedChanges(fallback, reranked.Trail)
 	if ids := changeIDs(got); !slices.Equal(ids, []string{"C3", "C2", "C1"}) {
-		t.Errorf("changes = %v, want the exact C3 first, then cell order C2, C1", ids)
+		t.Errorf("changes = %v, want the exact C3 first, then C2 and C1 (both first in their copy)", ids)
+	}
+
+	fallback = trailHit("T1", 0, "C2", "C4")
+	fallback.Trail.Changes[0].SearchMeta = search.Meta{Score: 0.95}
+	fallback.Trail.Changes[1].SearchMeta = search.Meta{Score: 0.9}
+	if ids := changeIDs(withJoinedChanges(fallback, reranked.Trail)); !slices.Equal(ids, []string{"C2", "C1", "C4"}) {
+		t.Errorf("changes = %v, want each copy's Changes interleaved by position: C2, C1, C4", ids)
 	}
 	if got.Trail.ChangesComplete {
 		t.Error("joined row claims every Change though one copy was incomplete")
@@ -561,5 +571,59 @@ func TestInitialTab_FirstTabTypesCanFill(t *testing.T) {
 		if got := initialTab(search.Config{Types: c.types}); got != c.want {
 			t.Errorf("initialTab(%v) = %q, want %q", c.types, got, c.want)
 		}
+	}
+}
+
+// A default search asks for trails too, so a cell with trail search off must
+// not turn every default search into a warning and a partial result.
+func TestSemanticSearch_DefaultSearchSilentWhenCellHasTrailsOff(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[],"total":0,"page":1}`)) //nolint:errcheck // test stub
+	}))
+	defer srv.Close()
+	page, err := search.CellV4(context.Background(), api.NewClientWithBaseURL("tok", srv.URL), search.Config{Query: "q"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := mergeSemanticV4Responses(context.Background(), 10, 1, []cellCallResult[*search.Response]{v4CellOK(page)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Partial || len(resp.Warnings) > 0 {
+		t.Errorf("partial=%v warnings=%v, want a silent, complete default search", resp.Partial, resp.Warnings)
+	}
+}
+
+func TestRenderSearchStatic_TrailRow(t *testing.T) {
+	t.Parallel()
+	hit := trailHit("T1", 0.9, "C1")
+	hit.Trail.ProjectTrail.Number = 478
+	hit.Trail.ProjectTrail.Title = "Retry token refresh"
+	var buf bytes.Buffer
+	renderSearchStatic(&buf, []search.Result{hit}, "retry", 1, false, statusStyles{colorEnabled: false, width: 120})
+	for _, want := range []string{"TR", "#478", "Retry token refresh"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("static output missing %q:\n%s", want, buf.String())
+		}
+	}
+}
+
+// Copies of one Trail from two cells are one row: joined before the per-type
+// cap, they fit a limit of 1 without marking trails truncated.
+func TestMergeSemanticV4Responses_JoinedTrailAtCapBoundary(t *testing.T) {
+	t.Parallel()
+	a := &search.Response{Grouping: "page", Results: []search.Result{trailHit("T1", 0.9, "C1")}}
+	b := &search.Response{Grouping: "page", Results: []search.Result{trailHit("T1", 0.5, "C2")}}
+	resp, err := mergeSemanticV4Responses(context.Background(), 1, 1, []cellCallResult[*search.Response]{v4CellOK(a), v4CellOK(b)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 1 || !slices.Equal(changeIDs(resp.Results[0]), []string{"C1", "C2"}) {
+		t.Fatalf("results = %d, want one T1 row with C1, C2", len(resp.Results))
+	}
+	if resp.TruncatedTypes["trails"] {
+		t.Error("trails marked truncated though the joined Trail fits the limit")
 	}
 }

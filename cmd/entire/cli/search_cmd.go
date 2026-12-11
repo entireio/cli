@@ -62,7 +62,8 @@ snippet, and a truncated title instead of the full prompt (repo hits add
 description and checkpoint count). Fetch full detail
 for a single result with 'entire checkpoint explain <id>', or add --full to
 that command to pull the checkpoint's entire session transcript; for a trail
-hit, use 'entire trail show <id>' instead. For a
+hit, use 'entire trail show <id>' instead, adding --project gh/<owner> or
+et/<project> for a trail outside this repo's namespace. For a
 checkpoint or commit hit from another repo, add --repo gh/<owner>/<repo> for
 a GitHub mirror or --repo et/<project>/<repo> for an Entire-native repo. The
 forge prefix is required, and the hit's id must be ` + explainRepoTargetShapes + `

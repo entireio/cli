@@ -372,8 +372,12 @@ func tierOf(r search.Result) int {
 }
 
 func bm25Of(r search.Result) float64 {
-	if r.Meta.BM25Score != nil {
-		return *r.Meta.BM25Score
+	return metaBM25(r.Meta)
+}
+
+func metaBM25(m search.Meta) float64 {
+	if m.BM25Score != nil {
+		return *m.BM25Score
 	}
 	return 0
 }
@@ -633,15 +637,16 @@ func trailJoinKey(r search.Result) string {
 }
 
 // withJoinedChanges returns r with other's Changes added, each Change id once.
-// Exact-match Changes lead, as in the merge's band order. The rest sort by
-// rerank score only when every one has it: a fallback cell's Changes carry
-// none, and a 0 there would sink them whatever their rank, so mixed lists
-// keep cell order. The joined row is complete only if every copy was. The
-// payload is copied so the cell's response is left as it was.
+// Exact-match Changes lead, as in the merge's band order. The rest sort like
+// tier 0 (sortTier0Rows): by rerank score when every one has it, else by
+// position in its copy with BM25 tiebreak, since a fallback cell's Changes
+// carry no rerank score and a 0 would sink them whatever their rank. The
+// joined row is complete only if every copy was. The payload is copied so the
+// cell's response is left as it was.
 func withJoinedChanges(r search.Result, other *search.TrailResult) search.Result {
 	t := *r.Trail
 	seen := make(map[string]bool, len(t.Changes)+len(other.Changes))
-	changes := make([]search.TrailChange, 0, len(t.Changes)+len(other.Changes))
+	changes := make([]rankedChange, 0, len(t.Changes)+len(other.Changes))
 	allReranked := true
 	for _, src := range [][]search.TrailChange{t.Changes, other.Changes} {
 		for i := range src {
@@ -649,30 +654,48 @@ func withJoinedChanges(r search.Result, other *search.TrailResult) search.Result
 				continue
 			}
 			seen[src[i].ID] = true
-			changes = append(changes, src[i])
+			changes = append(changes, rankedChange{c: src[i], pos: i})
 			if !isExactChange(src[i]) && src[i].SearchMeta.RerankScore == nil {
 				allReranked = false
 			}
 		}
 	}
 	sort.SliceStable(changes, func(i, j int) bool {
-		ei, ej := isExactChange(changes[i]), isExactChange(changes[j])
-		if ei != ej {
-			return ei
-		}
-		if ei || !allReranked {
-			return false
-		}
-		ri, rj := metaRerank(changes[i].SearchMeta), metaRerank(changes[j].SearchMeta)
-		if ri != rj {
-			return ri > rj
-		}
-		return changes[i].SearchMeta.Score > changes[j].SearchMeta.Score
+		return changes[i].before(changes[j], allReranked)
 	})
-	t.Changes = changes
+	t.Changes = make([]search.TrailChange, len(changes))
+	for i := range changes {
+		t.Changes[i] = changes[i].c
+	}
 	t.ChangesComplete = t.ChangesComplete && other.ChangesComplete
 	r.Trail = &t
 	return r
+}
+
+// rankedChange is a Change with its position in the copy it came from.
+type rankedChange struct {
+	c   search.TrailChange
+	pos int
+}
+
+func (a rankedChange) before(b rankedChange, allReranked bool) bool {
+	ea, eb := isExactChange(a.c), isExactChange(b.c)
+	if ea != eb {
+		return ea
+	}
+	if ea {
+		return false
+	}
+	if !allReranked {
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return metaBM25(a.c.SearchMeta) > metaBM25(b.c.SearchMeta)
+	}
+	if ra, rb := metaRerank(a.c.SearchMeta), metaRerank(b.c.SearchMeta); ra != rb {
+		return ra > rb
+	}
+	return a.c.SearchMeta.Score > b.c.SearchMeta.Score
 }
 
 func isExactChange(c search.TrailChange) bool {

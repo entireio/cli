@@ -981,7 +981,10 @@ var ErrTrailSearchUnavailable = errors.New("trail search is not enabled on the s
 
 // classifyTrailsOff recognises a server with trail search off: a 400 "invalid
 // types" (the cli validated every other entry, so only trails can be unknown),
-// or a 200 without the grouping every trail-serving response carries.
+// or a 200 without the grouping every trail-serving response carries. Both
+// follow entire-search: parseSearchTypes (internal/searchapi) drops unknown
+// types and 400s only when none is left, and Response.Grouping
+// (internal/searcher) is "page" whenever trails were served.
 func classifyTrailsOff(resp *Response, err error) (*Response, error) {
 	var statusErr *HTTPStatusError
 	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusBadRequest &&
