@@ -560,8 +560,8 @@ other repository's own git hooks; nothing scans for it later.
 #### Sessions started outside a repository (global enable)
 
 An agent started in a folder that is not a git repository has no session
-state. Its agent hooks record only a **homeless pointer**; nothing links its
-commits yet.
+state. Its agent hooks record only a **homeless pointer**. Its commits in
+recorded repositories are linked at commit time with marker-only checkpoints.
 
 - **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
   without `global_enable`, when a `repos` rule turns the start directory off,
@@ -577,6 +577,30 @@ commits yet.
 - **GC** (session start and end, at most 256 files per pass): removes pointers
   of ended sessions (`ended`, owner exited, or the same owner recorded a newer
   session, as after Claude Code's `/clear`) and pointers untouched for 30 days.
+- **Turn state**: turn start sets `turn_state: "in_progress"`, `turn_started_at`
+  and `turn_id` (the agent's, else a generated one); turn end, session start
+  and session end set `idle`. `transcript_path` comes from the hook.
+- **Linking** (`selectCrossRepoPointer` reads both directories; repository gate
+  unchanged: `IsSetUpAndEnabled` plus the user-tier `repos` rule): a homeless
+  pointer is linked only when the caller-session variable names it, its owner
+  is in the committing process's ancestry, and `homelessLinkable` holds: the
+  owner is not an IDE that hosts the user's terminals, the session has not
+  ended, a turn is in progress, the turn started within 6 hours with nothing
+  recorded since, and no other live session shares the owner. Unclaimed, a
+  homeless ancestor still competes, so a tie leaves the commit unlinked.
+  Commits after turn end (watchers, tmux panes, background work, post-turn
+  hooks) are not linked.
+- **Marker**: the cross-repo marker with `home_repo_id` omitted and `turn_id`
+  set; `cross_repo.commit_sha` is the commit. No transcript, prompts or token
+  usage; `files_touched` is the committed files. A marker that cannot be
+  written is logged and the commit keeps its trailer. After a successful
+  write the checkpoint ID is appended to the pointer's `checkpoint_ids`, which
+  is never cleared. `entire checkpoint explain` prints "session started
+  outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
+- **Local copy** (`homeless_copy.go`): after the marker, post-commit writes the
+  redacted transcript so far to
+  `userdirs.ConfigRoot()/homeless-transcripts/<session>/<revision>.jsonl` with
+  a versioned `meta.json`. See [Security and privacy](../security-and-privacy.md).
 
 ### Turn-End State
 

@@ -394,6 +394,25 @@ Rules that are yours rather than a repository's (your employee ID, your clients'
 - `entire status` and `entire doctor` list the rule sets in effect with their source (`repo`, `user:all`, `user:repo <key>`) and every entry that was not applied. Patterns are counted, never printed.
 - Older CLI releases (v0.13.7 and earlier) ignore the block and keep it when they rewrite the file, so `preferences` and `repos` are unaffected. They also do not apply these rules, so upgrade every `entire` binary on a machine that relies on them.
 
+### Sessions started outside a repository: local transcript copies
+
+With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. Nothing about the session is pushed beyond the marker.
+
+At each marker Entire also writes a **local copy** of the session's transcript so far, for a future session store to upload:
+
+- **Where:** `~/.config/entire/homeless-transcripts/<session ID>/` (or under `$ENTIRE_CONFIG_DIR`): one `<revision>.jsonl` per marker and a `meta.json` (schema 1: session ID, agent, the checkpoint IDs, and per revision the transcript line range, redaction rule set and fingerprint, and time; all but the checkpoint IDs are provisional). Directories are `0700`, files `0600`, written atomically. Not the cache directory, which the OS may purge.
+- **Redaction:** the built-in layers plus your `user_redaction.all` rules only. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, no copy is written.
+- **Never pushed.**
+- **Retention:** kept until you remove them, like unpushed local checkpoints: no age or size limit. `entire clean --all` removes them; `entire doctor` reports how many sessions have copies and the disk they use.
+
+Limits:
+
+- Commits in repositories without Entire's hooks are not linked (there is nothing to run at commit time).
+- Agents that do not publish a session ID to the processes they start are not recorded.
+- Codex runs these hooks only after you approve them with `/hooks`.
+- Windows records nothing.
+- Only commits made while a turn is in progress are linked: commits after the turn ends (a file watcher, a tmux pane, background work, a post-turn hook) are not, and a commit whose maker is ambiguous is never guessed.
+
 ### Self-tests via `samples[]`
 
 Each rule may declare an array of `{input, redacted}` pairs. On the next process startup after editing the pack, Entire runs each sample and emits a `slog.Warn` for any mismatch:
