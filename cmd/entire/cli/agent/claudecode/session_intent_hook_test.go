@@ -477,15 +477,15 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 			wantIntent: "ship the intent sender",
 		},
 		{
-			name:  "subagent echo is ignored",
+			name:  "subagent echo records no intent",
 			input: `{"session_id":"s1","agent_id":"a1","agent_type":"Explore","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: not mine\""}}`,
 		},
 		{
-			name:  "chained echo publishes nothing",
+			name:  "chained echo records no intent",
 			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: x\"; ls"}}`,
 		},
 		{
-			name:  "expansion publishes nothing",
+			name:  "expansion records no intent",
 			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: $HOME\""}}`,
 		},
 		{
@@ -496,20 +496,29 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 			name:  "marker in another tool",
 			input: `{"session_id":"s1","tool_name":"Write","tool_input":{"command":"echo \"Entire-Session-Intent: x\""}}`,
 		},
+		{
+			name:  "another tool",
+			input: `{"session_id":"s1","tool_name":"Read","tool_use_id":"t2","tool_input":{"file_path":"/r/main.go"}}`,
+		},
+		{
+			name:  "subagent tool call",
+			input: `{"session_id":"s1","agent_id":"a1","agent_type":"Explore","tool_name":"Grep","tool_input":{"pattern":"x"}}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent, strings.NewReader(tt.input))
 			require.NoError(t, err)
-			if tt.wantIntent == "" {
-				require.Nil(t, event)
-				return
-			}
+			// Every call shows the session is running; only a standalone echo
+			// in the session's own shell also states an intent.
 			require.NotNil(t, event)
 			require.Equal(t, agentpkg.ToolUse, event.Type)
 			require.Equal(t, "s1", event.SessionID)
 			require.Equal(t, tt.wantIntent, event.SessionIntent)
+			if tt.wantIntent == "" {
+				require.Empty(t, event.ToolUseID, "an activity event carries no tool ID")
+			}
 		})
 	}
 }

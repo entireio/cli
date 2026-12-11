@@ -39,11 +39,34 @@ func stillHereCases() []stillHereCase {
 				return p
 			}}
 	}
+	claude := func(name, tool, agentID string) stillHereCase {
+		return stillHereCase{name: name, agentName: agentClaudeCode, agentType: "Claude Code", hook: "session-intent", sessionID: "claude-session-1",
+			payload: func(id string) map[string]any {
+				p := map[string]any{"session_id": id, "tool_name": tool, "tool_use_id": "toolu_1", "tool_input": map[string]any{"file_path": "x"}}
+				if agentID != "" {
+					p["agent_id"], p["agent_type"] = agentID, "Explore"
+				}
+				return p
+			}}
+	}
 	return []stillHereCase{
+		claude("claude read call", "Read", ""),
+		claude("claude subagent call", "Grep", "a1"),
 		codex("codex shell call", "Bash", "", map[string]any{"command": "go test ./..."}),
 		codex("codex MCP call", "mcp__linear__get_issue", "", map[string]any{"id": "x"}),
 		codex("codex subagent call", "Bash", "child", map[string]any{"command": "ls"}),
 	}
+}
+
+func stillHereCaseNamed(t *testing.T, name string) stillHereCase {
+	t.Helper()
+	for _, tc := range stillHereCases() {
+		if tc.name == name {
+			return tc
+		}
+	}
+	t.Fatalf("no still-here case %q", name)
+	return stillHereCase{}
 }
 
 // seedSentIntent records an intent entire-api accepted 20 minutes ago, so a
@@ -98,7 +121,7 @@ func TestSessionIntent_ToolCallSendsStillHere(t *testing.T) {
 // activity too.
 func TestSessionIntent_CodexPatchTracksFilesAndSendsStillHere(t *testing.T) {
 	t.Parallel()
-	tc := stillHereCases()[0]
+	tc := stillHereCaseNamed(t, "codex shell call")
 	env, _ := setupStillHereCase(t, tc)
 	env.WriteFile("patched.txt", "patched\n")
 	tc.payload = func(id string) map[string]any {
@@ -144,7 +167,7 @@ func TestSessionIntent_ToolCallNotDueChangesNothing(t *testing.T) {
 // Tool calls start no sender where turn hooks would start none either.
 func TestSessionIntent_ToolCallSendsNothing(t *testing.T) {
 	t.Parallel()
-	tc := stillHereCases()[0]
+	tc := stillHereCaseNamed(t, "claude read call")
 
 	t.Run("setting off", func(t *testing.T) {
 		t.Parallel()
@@ -183,7 +206,7 @@ func TestSessionIntent_ToolCallSendsNothing(t *testing.T) {
 		env, _ := setupStillHereCase(t, tc)
 		state, err := env.GetSessionState(tc.sessionID)
 		require.NoError(t, err)
-		state.AgentType = "Claude Code"
+		state.AgentType = "Codex"
 		require.NoError(t, env.WriteSessionState(tc.sessionID, state))
 		runStillHereHook(t, env, tc)
 		require.False(t, spawnedRecently(t, env, tc.sessionID))
