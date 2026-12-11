@@ -200,9 +200,9 @@ export default function (pi: ExtensionAPI) {
   // top-level Pi may do.
   if (nested) return;
 
-  // Session file -> when a tool result last called the session_intent hook.
-  // A session's first result only starts its clock: its turn start has just
-  // checked for a due still-here.
+  // Session file -> when a tool result last called the session_intent hook,
+  // or the turn started, since the CLI checks there. A session with no turn
+  // start in this process, such as a resumed one, checks at its first result.
   const stillHereChecks = new Map<string, number>();
   pi.on("tool_result", async (event, ctx) => {
     const sessionFile = ctx?.sessionManager?.getSessionFile?.();
@@ -220,7 +220,7 @@ export default function (pi: ExtensionAPI) {
     const last = stillHereChecks.get(sessionFile);
     if (last !== undefined && now - last < STILL_HERE_CHECK_INTERVAL_MS) return;
     stillHereChecks.set(sessionFile, now);
-    if (last !== undefined) void fireHook("session_intent", { type: "session_intent", session_file: sessionFile });
+    void fireHook("session_intent", { type: "session_intent", session_file: sessionFile });
   });
 
   pi.on("input", async (event) => {
@@ -240,6 +240,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    const turnSessionFile = ctx?.sessionManager?.getSessionFile?.();
+    if (typeof turnSessionFile === "string") stillHereChecks.set(turnSessionFile, Date.now());
     const skillEvents = pendingSkillEvents;
     pendingSkillEvents = [];
     const stdout = await fireHook("before_agent_start", {

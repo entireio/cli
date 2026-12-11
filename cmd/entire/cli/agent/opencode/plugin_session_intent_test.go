@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,13 +48,22 @@ func v1ToolAfter(sessionID, tool string) map[string]any {
 	}}
 }
 
+func v1UserMessage(sessionID string) map[string]any {
+	return map[string]any{"event": map[string]any{"type": "message.updated", "properties": map[string]any{
+		"info": map[string]any{"id": "msg_" + sessionID, "sessionID": sessionID, "role": "user"}}}}
+}
+
+func v1ChildCreated(childID, parentID string) map[string]any {
+	return map[string]any{"event": map[string]any{"type": "session.created", "properties": map[string]any{
+		"info": map[string]any{"id": childID, "parentID": parentID}}}}
+}
+
 // OpenCode 1: tool calls check for a due still-here at most once per check
-// interval. A session's first call only starts the clock: its turn start has
-// just checked.
+// interval, counted from the turn start, which has just checked.
 func TestPlugin_ToolCallsCheckStillHere(t *testing.T) {
 	t.Parallel()
 	hooks := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
-		v1ToolAfter("ses_parent", "read"),
+		v1UserMessage("ses_parent"),
 		v1ToolAfter("ses_parent", "read"),
 		advance(stillHereCheckMs - 60_000),
 		v1ToolAfter("ses_parent", "grep"),
@@ -65,19 +75,41 @@ func TestPlugin_ToolCallsCheckStillHere(t *testing.T) {
 	require.Equal(t, map[string]any{"session_id": "ses_parent"}, hooks[0].Payload)
 }
 
-// OpenCode 1: a subagent's tool calls are its user's session's activity, and
-// share that session's clock.
-func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
+// OpenCode 1: a session's first tool call with no turn start in this process,
+// such as a long first call in a resumed session, checks at once.
+func TestPlugin_FirstToolCallWithoutTurnStartChecks(t *testing.T) {
 	t.Parallel()
 	hooks := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
-		{"event": map[string]any{"type": "session.created", "properties": map[string]any{"info": map[string]any{"id": "ses_child", "parentID": "ses_parent"}}}},
 		v1ToolAfter("ses_parent", "read"),
-		advance(stillHereCheckMs + 60_000),
-		v1ToolAfter("ses_child", "read"),
 		v1ToolAfter("ses_parent", "read"),
 	}))
 	require.Len(t, hooks, 1)
 	require.Equal(t, "ses_parent", hooks[0].Payload["session_id"])
+}
+
+// OpenCode 1: a subagent's tool calls are its user's session's activity,
+// including a call that mentions the intent marker, which states no intent
+// for the user's session.
+func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
+	t.Parallel()
+	for name, call := range map[string]map[string]any{
+		"read":        v1ToolAfter("ses_child", "read"),
+		"marker echo": v1BashAfter("ses_child", intentEcho),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			all := runPluginV1Scenario(t, []map[string]any{
+				v1ChildCreated("ses_child", "ses_parent"),
+				v1UserMessage("ses_parent"),
+				advance(stillHereCheckMs + 60_000),
+				call,
+			})
+			hooks := stillHereHooks(all)
+			require.Len(t, hooks, 1)
+			require.Equal(t, map[string]any{"session_id": "ses_parent"}, hooks[0].Payload)
+			require.Empty(t, sessionIntentHooks(all))
+		})
+	}
 }
 
 // OpenCode 1: an intent echo is never held back, and it restarts the clock:
@@ -85,7 +117,7 @@ func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
 func TestPlugin_IntentEchoIsNotThrottled(t *testing.T) {
 	t.Parallel()
 	all := runPluginV1Scenario(t, []map[string]any{
-		v1ToolAfter("ses_parent", "read"),
+		v1UserMessage("ses_parent"),
 		advance(stillHereCheckMs + 60_000),
 		v1BashAfter("ses_parent", intentEcho),
 		v1BashAfter("ses_parent", `echo "Entire-Session-Intent: ship the docs too"`),
@@ -167,29 +199,55 @@ func v2ToolAfter(sessionID, tool string) map[string]any {
 }
 
 // OpenCode 2: the same check, for sessions this instance tracks, each on its
-// own clock. A child's calls count for its top-level session; a session this
-// instance does not own never fires.
+// own clock from its turn start. A session this instance does not own never
+// fires.
 func TestPluginV2_ToolCallsCheckStillHere(t *testing.T) {
 	t.Parallel()
-	hooks := stillHereHooks(runPluginV2Scenario(t, map[string]string{"ses_a": "", "ses_b": "", "ses_child": "ses_a"}, []map[string]any{
+	hooks := stillHereHooks(runPluginV2Scenario(t, map[string]string{"ses_a": "", "ses_b": ""}, []map[string]any{
 		v2Prompt("ses_a", "make it red"),
 		v2Prompt("ses_b", "make it blue"),
-		v2Prompt("ses_child", "help"),
 		v2ToolAfter("ses_a", "read"),
 		v2ToolAfter("ses_other", "read"),
 		advance(stillHereCheckMs - 60_000),
 		v2ToolAfter("ses_b", "grep"),
 		v2ToolAfter("ses_a", "edit"),
 		advance(2 * 60_000),
-		v2ToolAfter("ses_child", "read"),
+		v2ToolAfter("ses_a", "read"),
 		v2ToolAfter("ses_a", "read"),
 		v2ToolAfter("ses_b", "read"),
 		v2ToolAfter("ses_other", "read"),
 		advance(stillHereCheckMs),
 		v2ToolAfter("ses_other", "read"),
 	}))
-	require.Len(t, hooks, 1, "hooks: %v", hookStrings(hooks))
-	require.Equal(t, map[string]any{"session_id": "ses_a"}, hooks[0].Payload)
+	got := hookStrings(hooks)
+	slices.Sort(got)
+	require.Equal(t, []string{"session-intent:ses_a", "session-intent:ses_b"}, got)
+}
+
+// OpenCode 2: a child's calls, and calls that mention the marker but state no
+// intent for a tracked session (a child's, or one that failed), count for the
+// top-level session.
+func TestPluginV2_ChildAndMarkerCallsCheckStillHere(t *testing.T) {
+	t.Parallel()
+	for name, call := range map[string]map[string]any{
+		"child read":         v2ToolAfter("ses_child", "read"),
+		"child marker echo":  v2BashAfter("ses_child", intentEcho),
+		"failed marker echo": v2BashAfterStatus("ses_a", intentEcho, "error"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			all := runPluginV2Scenario(t, map[string]string{"ses_a": "", "ses_child": "ses_a"}, []map[string]any{
+				v2Prompt("ses_a", "make it red"),
+				v2Prompt("ses_child", "help"),
+				advance(stillHereCheckMs + 60_000),
+				call,
+			})
+			hooks := stillHereHooks(all)
+			require.Len(t, hooks, 1, "hooks: %v", hookStrings(all))
+			require.Equal(t, map[string]any{"session_id": "ses_a"}, hooks[0].Payload)
+			require.Empty(t, sessionIntentHooks(all))
+		})
+	}
 }
 
 // The plugin's in-process check must spell the marker as the parser does.

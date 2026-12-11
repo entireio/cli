@@ -43,14 +43,15 @@ function publishesSessionIntent(tool: unknown, command: unknown): command is str
 const STILL_HERE_CHECK_INTERVAL_MS = 5 * 60_000
 
 // stillHereCheckDue reports whether a tool call in sessionID should call the
-// session-intent hook, and if so restarts the session's clock. A session's
-// first call only starts it: its turn start has just checked.
+// session-intent hook, and if so restarts the session's clock. A turn start
+// sets the clock, since the CLI checks there; a session with no turn start in
+// this process, such as a resumed one, checks at its first call.
 function stillHereCheckDue(lastChecked: Map<string, number>, sessionID: string): boolean {
   const now = Date.now()
   const last = lastChecked.get(sessionID)
   if (last !== undefined && now - last < STILL_HERE_CHECK_INTERVAL_MS) return false
   lastChecked.set(sessionID, now)
-  return last !== undefined
+  return true
 }
 
 // hookShell returns the program the hooks start as `sh`: the bare name off
@@ -292,6 +293,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // for experimental.chat.system.transform to apply. Entire emits the injection
   // at most once per session, so pendingInjection is set on the first turn only.
   function fireTurnStart(payload: Record<string, unknown>) {
+    if (typeof payload.session_id === "string") stillHereChecks.set(payload.session_id, Date.now())
     try {
       const json = JSON.stringify(payload)
       const hook = hookCmd("turn-start")
@@ -503,15 +505,14 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         // subagent's. Not awaited; the hook records the intent and starts a
         // detached sender.
         const command = (input as any).args?.command
-        if (publishesSessionIntent(input.tool, command)) {
-          if (!childSessions.has(input.sessionID)) {
-            // The hook checks for a due still-here too.
-            stillHereChecks.set(input.sessionID, Date.now())
-            void callHook("session-intent", { session_id: input.sessionID, command })
-          }
+        if (publishesSessionIntent(input.tool, command) && !childSessions.has(input.sessionID)) {
+          // The hook checks for a due still-here too.
+          stillHereChecks.set(input.sessionID, Date.now())
+          void callHook("session-intent", { session_id: input.sessionID, command })
           return
         }
-        // A subagent's calls are its user's session's activity.
+        // A subagent's calls, an echo of the marker included, are its user's
+        // session's activity.
         const root = topLevelSession(input.sessionID)
         if (!childSessions.has(root) && stillHereCheckDue(stillHereChecks, root)) {
           void callHook("session-intent", { session_id: root })
@@ -688,6 +689,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
           case "session.deleted": {
             const session = info
             if (!session?.id) break
+            stillHereChecks.delete(session.id)
             seenUserMessages.clear()
             messageStore.clear()
             currentSessionID = null
@@ -958,6 +960,7 @@ async function entireSetup(ctx: any) {
 
   async function startTurn(sessionID: string, prompt: string) {
     activeTurns.add(sessionID)
+    stillHereChecks.set(sessionID, Date.now())
     await settled(sessionID)
     if (!startedSessions.has(sessionID)) {
       startedSessions.add(sessionID)
@@ -1150,16 +1153,14 @@ async function entireSetup(ctx: any) {
       // Session intent: only a top-level session this instance owns, never a
       // child's, and only an echo that ran (a denied or failed call has status
       // "error"). Not awaited, so the shared service never waits on it.
-      if (publishesSessionIntent(e?.tool, e?.input?.command)) {
-        if (e.status !== "error" && sessions.has(e.sessionID)) {
-          // The hook checks for a due still-here too.
-          stillHereChecks.set(e.sessionID, Date.now())
-          void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
-        }
+      if (publishesSessionIntent(e?.tool, e?.input?.command) && e.status !== "error" && sessions.has(e.sessionID)) {
+        // The hook checks for a due still-here too.
+        stillHereChecks.set(e.sessionID, Date.now())
+        void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
         return
       }
-      // Any call, a child's included, is its top-level session's
-      // activity.
+      // Any other call, a child's or a failed one included, is its top-level
+      // session's activity.
       if (tracked(e?.sessionID)) {
         const root = topLevelSession(e.sessionID)
         if (sessions.has(root) && stillHereCheckDue(stillHereChecks, root)) void runHook("session-intent", { session_id: root })

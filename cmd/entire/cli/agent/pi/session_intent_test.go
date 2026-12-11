@@ -68,19 +68,22 @@ func toolResult(id, tool string) fireEvent {
 
 func advance(ms int) fireEvent { return fireEvent{AdvanceMs: ms} }
 
-// Tool results check for a due still-here at most once per check interval.
-// The first only starts the clock: the turn start has just checked.
+var turnStart = fireEvent{Event: "before_agent_start"}
+
+// Tool results check for a due still-here at most once per check interval,
+// counted from the turn start, which has just checked.
 func TestExtension_ToolResultsCheckStillHere(t *testing.T) {
 	t.Parallel()
 	res := runExtension(t, driverConfig{
 		Instances: 1,
 		Fire: []fireEvent{
-			toolResult("c1", "read"), toolResult("c2", "read"),
+			turnStart,
+			toolResult("c1", "read"),
 			advance(stillHereCheckMs - 60_000),
-			toolResult("c3", "grep"),
+			toolResult("c2", "grep"),
 			advance(2 * 60_000),
-			bashCall("c4", "ls"), bashResult("c4", "ls", false),
-			toolResult("c5", "read"),
+			bashCall("c3", "ls"), bashResult("c3", "ls", false),
+			toolResult("c4", "read"),
 		},
 	}, payloadEntire)
 
@@ -89,21 +92,35 @@ func TestExtension_ToolResultsCheckStillHere(t *testing.T) {
 	require.Equal(t, map[string]any{"type": "session_intent", "session_file": "/tmp/pi-session.jsonl"}, got[0])
 }
 
+// A first tool result with no turn start in this process, such as a long
+// first call in a resumed session, checks at once.
+func TestExtension_FirstToolResultWithoutTurnStartChecks(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire:      []fireEvent{toolResult("c1", "read"), toolResult("c2", "read")},
+	}, payloadEntire)
+	require.Len(t, stillHerePayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
+}
+
 // An intent echo is never held back, and it restarts the clock: its hook
-// checks for a due still-here too.
+// checks for a due still-here too. One that failed states nothing but is
+// still activity.
 func TestExtension_IntentEchoIsNotThrottled(t *testing.T) {
 	t.Parallel()
 	res := runExtension(t, driverConfig{
 		Instances: 1,
 		Fire: []fireEvent{
-			toolResult("c1", "read"),
+			turnStart,
 			advance(stillHereCheckMs + 60_000),
-			bashCall("c2", intentEcho), bashResult("c2", intentEcho, false),
-			toolResult("c3", "read"),
+			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			toolResult("c2", "read"),
+			advance(stillHereCheckMs + 60_000),
+			bashCall("c3", intentEcho), bashResult("c3", intentEcho, true),
 		},
 	}, payloadEntire)
 	require.Len(t, intentPayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
-	require.Empty(t, stillHerePayloads(t, res.HookLog), "hook log: %q", res.HookLog)
+	require.Len(t, stillHerePayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
 }
 
 // A nested Pi (a subagent) has no session of its own to keep alive.
