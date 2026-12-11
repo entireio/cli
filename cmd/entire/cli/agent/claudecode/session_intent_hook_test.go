@@ -180,6 +180,7 @@ func TestMissingSessionIntentHook(t *testing.T) {
 			// sets the launch directory for its hooks; clear it so a run
 			// inside a Claude session answers for this directory.
 			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			writeUserSettings(t, userSettingsAbsent)
 			tempDir := t.TempDir()
 			t.Chdir(tempDir)
 			a := &ClaudeCodeAgent{}
@@ -200,27 +201,33 @@ func TestMissingSessionIntentHook(t *testing.T) {
 
 // Claude Code loads .claude/settings.json from the session's launch directory
 // and .claude/settings.local.json from the repository root. With the root's
-// shared file lacking the intent hook, intent is still sent when the session
-// never loads that file, so user-level hooks run instead, or when the local
-// file carries the hook. The missing-required-hooks check still reports the
-// shared file, which is what teammates load and doctor repairs.
+// shared file lacking the intent hook, intent is still sent when the local
+// file carries the hook, or when the session never loads that file and the
+// user-level hooks that run instead carry it. Unreadable user-level settings
+// count as catching it: not knowing must never report the intent unsent. The
+// missing-required-hooks check still reports the shared file, which is what
+// teammates load and doctor repairs.
 //
 // Without $CLAUDE_PROJECT_DIR, a hook in the session does not know which
-// shared file Claude Code loaded, so like the user-level hooks it assumes
-// they catch the echo; status and doctor, run by hand, take the working
-// directory as the launch directory.
+// shared file Claude Code loaded, so it judges by the user-level hooks;
+// status and doctor, run by hand, take the working directory as the launch
+// directory.
 func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 	tests := []struct {
 		name      string
 		launchDir string // relative to the repo root; "" leaves $CLAUDE_PROJECT_DIR unset
 		inSession bool
 		local     bool // an intent hook in .claude/settings.local.json
+		user      userSettingsState
 		want      bool
 	}{
 		{name: "launched from the root", launchDir: ".", inSession: true, want: true},
-		{name: "launched from a subdirectory", launchDir: "sub", inSession: true},
+		{name: "launched from a subdirectory", launchDir: "sub", inSession: true, user: userHooksWithIntent},
+		{name: "launched from a subdirectory without user-level hooks", launchDir: "sub", inSession: true, want: true},
+		{name: "launched from a subdirectory with user-level hooks lacking the intent hook", launchDir: "sub", inSession: true, user: userHooksWithoutIntent, want: true},
+		{name: "launched from a subdirectory with unreadable user-level settings", launchDir: "sub", inSession: true, user: userSettingsUnreadable},
 		{name: "intent hook in the local settings", launchDir: ".", inSession: true, local: true},
-		{name: "in a session with no launch directory", inSession: true},
+		{name: "in a session with no launch directory", inSession: true, user: userHooksWithIntent},
 		{name: "run by hand from the root", want: true},
 	}
 	for _, tt := range tests {
@@ -238,6 +245,7 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 				require.NoError(t, os.MkdirAll(launchDir, 0o750))
 				t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
 			}
+			writeUserSettings(t, tt.user)
 			if tt.local {
 				local := ClaudeSettings{}
 				local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
@@ -250,6 +258,42 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, tt.inSession))
 			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
 		})
+	}
+}
+
+// userSettingsState is the user-level Claude Code settings a test sets up.
+type userSettingsState int
+
+const (
+	userSettingsAbsent userSettingsState = iota
+	userHooksWithIntent
+	userHooksWithoutIntent
+	userSettingsUnreadable
+)
+
+// writeUserSettings points $CLAUDE_CONFIG_DIR at a fresh directory holding
+// the user-level settings state describes.
+func writeUserSettings(t *testing.T, state userSettingsState) {
+	t.Helper()
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	settingsPath := filepath.Join(configDir, ClaudeSettingsFileName)
+	switch state {
+	case userSettingsAbsent:
+	case userSettingsUnreadable:
+		// A directory where the file should be: reading it fails with an
+		// error other than not-exist on every platform.
+		require.NoError(t, os.Mkdir(settingsPath, 0o750))
+	case userHooksWithIntent, userHooksWithoutIntent:
+		// The hooks a user-level install writes, with their --scope flag.
+		file, err := userSettingsFile()
+		require.NoError(t, err)
+		data, _, err := file.Merge(nil, false, "")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+		if state == userHooksWithoutIntent {
+			editPostToolUseAt(t, settingsPath, dropMatcher("Bash"))
+		}
 	}
 }
 
@@ -288,6 +332,7 @@ func TestIsSessionIntentCommand(t *testing.T) {
 		{name: "bare", command: verb, want: true},
 		{name: "sh wrapper", command: agentpkg.WrapProductionSilentHookCommand(verb), want: true},
 		{name: "windows wrapper", command: agentpkg.WrapProductionSilentHookCommandForOS(verb, true), want: true},
+		{name: "user-level scope", command: agentpkg.WrapProductionSilentHookCommand(userHookCommandPrefix() + HookNameSessionIntent), want: true},
 		{name: "longer verb", command: agentpkg.WrapProductionSilentHookCommand(verb + "-old")},
 		{name: "another verb", command: agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code post-task")},
 		{name: "not Entire's", command: "echo claude-code " + HookNameSessionIntent},
@@ -393,7 +438,12 @@ func removePostToolUseMatcher(t *testing.T, tempDir, matcher string) {
 // changed nothing.
 func editPostToolUse(t *testing.T, tempDir string, edit func([]ClaudeHookMatcher) []ClaudeHookMatcher) {
 	t.Helper()
-	settingsPath := filepath.Join(tempDir, ".claude", ClaudeSettingsFileName)
+	editPostToolUseAt(t, filepath.Join(tempDir, ".claude", ClaudeSettingsFileName), edit)
+}
+
+// editPostToolUseAt is editPostToolUse for the settings file at settingsPath.
+func editPostToolUseAt(t *testing.T, settingsPath string, edit func([]ClaudeHookMatcher) []ClaudeHookMatcher) {
+	t.Helper()
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	var settings, hooks map[string]json.RawMessage
@@ -409,7 +459,7 @@ func editPostToolUse(t *testing.T, tempDir string, edit func([]ClaudeHookMatcher
 	require.NoError(t, err)
 	data, err = json.Marshal(settings)
 	require.NoError(t, err)
-	writeSettingsFile(t, tempDir, string(data))
+	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
 }
 
 func TestParseHookEvent_SessionIntent(t *testing.T) {

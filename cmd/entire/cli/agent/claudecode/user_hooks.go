@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -221,9 +222,10 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 // loadedSettingsCatchSessionIntent reports whether a hook catches the session
 // intent echo in this session, judged by the project settings Claude Code
 // loads (see projectEntireHookEvents): one of them carries Entire's
-// session-intent hook, or none carries an Entire PostToolUse hook, so the
-// user-level hooks run for that event instead. An unresolved repository
-// answers true: not knowing must never report the intent unsent.
+// session-intent hook, or none carries an Entire PostToolUse hook and the
+// user-level hooks, which run for that event instead, carry it. An
+// unresolved repository answers true: not knowing must never report the
+// intent unsent.
 //
 // inSession is true in the agent's own hooks, which know the launch directory
 // only from $CLAUDE_PROJECT_DIR, as the user-level hooks do; a command run by
@@ -244,7 +246,27 @@ func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool 
 		}
 		projectPostToolUse = projectPostToolUse || hasEntireHook(settings.Hooks.PostToolUse)
 	}
-	return !projectPostToolUse
+	return !projectPostToolUse && userSettingsCatchSessionIntent()
+}
+
+// userSettingsCatchSessionIntent reports whether the user-level Claude Code
+// settings carry Entire's session-intent hook. Only an absent file answers
+// false; one that cannot be located, read, or parsed answers true, so not
+// knowing never reports the intent unsent.
+func userSettingsCatchSessionIntent() bool {
+	path, err := userClaudeSettingsPath()
+	if err != nil {
+		return true
+	}
+	data, err := agent.UserConfigFile{Path: path}.Read()
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	var settings ClaudeSettings
+	if json.Unmarshal(data, &settings) != nil {
+		return true
+	}
+	return hasSessionIntentHook(settings.Hooks.PostToolUse)
 }
 
 // loadedProjectSettings returns the contents of the project settings files

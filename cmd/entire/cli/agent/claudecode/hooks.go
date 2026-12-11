@@ -859,11 +859,12 @@ func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 	return false
 }
 
-// sessionIntentVerb matches the session-intent verb after the agent and before
-// whatever ends it in each command shape Entire writes: the end of the command,
-// a space, the sh wrapper's closing quote or the Windows wrapper's parenthesis.
-// A longer verb that starts with the same words does not match.
-var sessionIntentVerb = regexp.MustCompile(`claude-code ` + HookNameSessionIntent + `(?:$|[\s'")])`)
+// sessionIntentVerb matches the session-intent verb after the agent, and the
+// --scope flag user-level commands carry, and before whatever ends it in each
+// command shape Entire writes: the end of the command, a space, the sh
+// wrapper's closing quote or the Windows wrapper's parenthesis. A longer verb
+// that starts with the same words does not match.
+var sessionIntentVerb = regexp.MustCompile(`claude-code (?:--scope=[^\s'"]+ )?` + HookNameSessionIntent + `(?:$|[\s'")])`)
 
 // isSessionIntentCommand reports whether command is Entire's session-intent
 // hook for Claude Code.
