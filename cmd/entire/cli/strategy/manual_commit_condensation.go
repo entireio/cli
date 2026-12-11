@@ -109,6 +109,12 @@ type condenseOpts struct {
 	// files_touched then credits these committed files (every one, or for an
 	// amend those the amend changed), not just the recorded ones.
 	agentCommitFiles map[string]struct{}
+
+	// linkedCommits are trailer-less commit links to record on the checkpoint
+	// (WriteOptions.LinkedCommits). Set by a manual snapshot taken for a
+	// commit Entire's git hooks never saw, so the checkpoint still names the
+	// commit that carries its work.
+	linkedCommits []cpkg.LinkedCommit
 }
 
 // redactSessionJSONLBytes runs the regex-only redaction pipeline (the
@@ -886,6 +892,9 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	}
 	if commitSHA, ok := recordedCommitLink(ctx); ok {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: commitSHA}}
+	}
+	if len(o.linkedCommits) > 0 {
+		writeOpts.LinkedCommits = append(writeOpts.LinkedCommits, o.linkedCommits...)
 	}
 
 	writeV1Start := time.Now()

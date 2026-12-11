@@ -2480,3 +2480,41 @@ func TestCheckDisconnectedMetadata_DeepFetchesWhenShallowHistoryHidesTheMergeBas
 	assert.Contains(t, stdout.String(), "Fixed")
 	testutil.RunGit(t, dir, "merge-base", "--is-ancestor", base, trackingRef)
 }
+
+// Doctor names a Jujutsu workspace because Entire's hooks never run there:
+// "Git hooks: OK" alone would read as capture working.
+func TestCheckJujutsuWorkspace_ReportsInSetUpWorkspace(t *testing.T) {
+	dir := setupTestRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0o755); err != nil {
+		t.Fatalf("create .jj: %v", err)
+	}
+	writeSettings(t, testSettingsEnabled)
+
+	cmd, stdout := newTestCmd(t)
+	checkJujutsuWorkspace(cmd)
+	for _, want := range []string{"Jujutsu workspace", "entire checkpoint create --commit"} {
+		assert.Contains(t, stdout.String(), want)
+	}
+}
+
+// Without a .jj, or without Entire being set up at all, there is nothing to
+// warn about and doctor stays silent (the same rule checkGitHooks follows).
+func TestCheckJujutsuWorkspace_SilentInPlainRepo(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	cmd, stdout := newTestCmd(t)
+	checkJujutsuWorkspace(cmd)
+	assert.NotContains(t, stdout.String(), "Jujutsu")
+}
+
+func TestCheckJujutsuWorkspace_SilentWhenNotSetUp(t *testing.T) {
+	dir := setupTestRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0o755); err != nil {
+		t.Fatalf("create .jj: %v", err)
+	}
+
+	cmd, stdout := newTestCmd(t)
+	checkJujutsuWorkspace(cmd)
+	assert.NotContains(t, stdout.String(), "Jujutsu")
+}

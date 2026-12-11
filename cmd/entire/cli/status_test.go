@@ -3558,3 +3558,73 @@ func TestRunStatusDetailed_ReportsRejectedExternalAgents(t *testing.T) { //nolin
 		t.Errorf("status does not name where the setting must live:\n%s", got)
 	}
 }
+
+// A Jujutsu workspace is surfaced in the text and JSON status alike: jj never
+// runs Entire's git hooks, so silence would present a setup that captures no
+// commits as healthy.
+func TestRunStatus_JujutsuWorkspace(t *testing.T) {
+	dir := setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0o755); err != nil {
+		t.Fatalf("create .jj: %v", err)
+	}
+
+	for _, detailed := range []bool{false, true} {
+		var stdout bytes.Buffer
+		if err := runStatus(context.Background(), &stdout, detailed, false); err != nil {
+			t.Fatalf("runStatus(detailed=%v) error = %v", detailed, err)
+		}
+		for _, want := range []string{"Jujutsu workspace", "entire checkpoint create --commit"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("runStatus(detailed=%v) missing %q:\n%s", detailed, want, stdout.String())
+			}
+		}
+	}
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, true); err != nil {
+		t.Fatalf("runStatus(json) error = %v", err)
+	}
+	var got statusJSON
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("status --json is not JSON: %v\n%s", err, stdout.String())
+	}
+	if !got.JujutsuWorkspace {
+		t.Errorf("jujutsu_workspace = false in a jj workspace: %s", stdout.String())
+	}
+	// The tag itself, not only the round trip through the same struct.
+	if !strings.Contains(stdout.String(), `"jujutsu_workspace":true`) {
+		t.Errorf("status --json does not emit jujutsu_workspace:true: %s", stdout.String())
+	}
+}
+
+func TestRunStatus_NoJujutsuNoticeInPlainRepo(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+	if strings.Contains(stdout.String(), "Jujutsu") {
+		t.Errorf("plain git repo reported as a Jujutsu workspace:\n%s", stdout.String())
+	}
+}
+
+// A disabled repository captures nothing whatever the VCS is; the jj notice
+// would otherwise blame jj for a setting.
+func TestRunStatus_NoJujutsuNoticeWhenDisabled(t *testing.T) {
+	dir := setupTestRepo(t)
+	writeSettings(t, testSettingsDisabled)
+	if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0o755); err != nil {
+		t.Fatalf("create .jj: %v", err)
+	}
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+	if strings.Contains(stdout.String(), "Jujutsu") {
+		t.Errorf("disabled repo reported a Jujutsu capture warning:\n%s", stdout.String())
+	}
+}
