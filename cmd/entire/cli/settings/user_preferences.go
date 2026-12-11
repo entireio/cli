@@ -311,12 +311,7 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 			prefs.Checkpoints = nil
 		}
 		if siblingOnly {
-			// A folder covering only another worktree of this clone turns
-			// it off (never on: the worktree list comes from the
-			// repository's own git directory). See rankSiblingFolders.
-			if prefs == nil || prefs.Enabled == nil || *prefs.Enabled {
-				continue
-			}
+			prefs = siblingFolderPrefs(prefs)
 		}
 		if prefs != nil {
 			matched = append(matched, repoMatch{key: name, group: group, depth: depth, sibling: siblingOnly, prefs: prefs})
@@ -330,6 +325,24 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		o.reject(ctx, reason)
 	}
 	return matched
+}
+
+// siblingFolderPrefs is what a folder rule covering only another worktree of
+// this clone applies here: it turns things off, never on, because the worktree
+// list comes from the repository's own git directory (see
+// rankSiblingFolders). A rule with enabled:false applies whole; one that only
+// turns session intent off carries just that. Nil means the rule is skipped.
+func siblingFolderPrefs(prefs *UserPreferences) *UserPreferences {
+	switch {
+	case prefs == nil:
+		return nil
+	case prefs.Enabled != nil && !*prefs.Enabled:
+		return prefs
+	case prefs.DisableSessionIntent != nil && *prefs.DisableSessionIntent:
+		return &UserPreferences{DisableSessionIntent: prefs.DisableSessionIntent}
+	default:
+		return nil
+	}
 }
 
 // noteRejectedOptOut records a block Entire rejected that may carry the

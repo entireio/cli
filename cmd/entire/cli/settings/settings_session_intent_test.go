@@ -346,6 +346,31 @@ func TestLoad_SiblingFolderRuleDoesNotTurnIntentOn(t *testing.T) {
 	}
 }
 
+// A folder rule that turns intent off in one worktree turns it off in every
+// worktree of the clone, as an enabled:false rule does, but carries nothing
+// else here: a sibling rule can only turn things off.
+func TestLoad_SiblingFolderRuleTurnsIntentOff(t *testing.T) {
+	base, root := newFolderRepo(t)
+	testutil.WriteFile(t, root, "f.txt", "x")
+	testutil.GitAdd(t, root, "f.txt")
+	testutil.GitCommit(t, root, "init")
+	sibling := filepath.Join(base, "elsewhere", "sib")
+	testutil.RunGit(t, root, "worktree", "add", "-b", "side", sibling)
+	usersettings.ClearCommonDirCache()
+	testutil.WriteFile(t, root, EntireSettingsFile, `{"enabled":false}`)
+	writeUserSettings(t, `{"repos":{`+jsonString(filepath.Join(base, "elsewhere")+"/")+
+		`:{"enabled":true,"disable_session_intent":true}}}`)
+
+	s := loadAt(t, root)
+
+	if s.IsSessionIntentEnabled() {
+		t.Error("a folder rule's opt-out did not reach another worktree of the clone")
+	}
+	if s.Enabled {
+		t.Error("a folder rule for a sibling worktree turned Entire on here")
+	}
+}
+
 // The settings decoder reads disable_session_intent in any case, so every
 // writer keeps a case-variant opt-out as the file stores it.
 func TestSave_KeepsCaseVariantOptOut(t *testing.T) {
