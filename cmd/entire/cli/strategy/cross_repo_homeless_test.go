@@ -212,6 +212,41 @@ func TestGC_Bounds(t *testing.T) {
 	}
 }
 
+// Bounded passes sample the whole directory: with far more retained pointers
+// than one pass examines, every stale pointer is still removed eventually,
+// and no pass reads more than crossRepoGCMaxFiles names.
+func TestGC_BoundedPassesReachEveryEntry(t *testing.T) {
+	globalOn(t)
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	now := t0.Add(homelessPointerMaxAge + time.Hour)
+	const retained, stale = 3 * crossRepoGCMaxFiles, 10
+	for i := range retained {
+		p := crossRepoPointer{SessionID: "live-" + strconv.Itoa(i), Owner: proclive.Identity{PID: 1000 + i, Host: "h"}, UpdatedAt: now}
+		if err := writeCrossRepoPointerIn(root, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range stale {
+		p := crossRepoPointer{SessionID: "old-" + strconv.Itoa(i), Owner: proclive.Identity{PID: 9000 + i, Host: "h"}, UpdatedAt: t0}
+		if err := writeCrossRepoPointerIn(root, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sampleDirNames(root, crossRepoGCMaxFiles); len(got) != crossRepoGCMaxFiles {
+		t.Fatalf("sample holds %d names, want %d", len(got), crossRepoGCMaxFiles)
+	}
+	for range 60 {
+		gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
+	}
+	if got := len(readNamedCrossRepoPointersIn(root, 0)); got != retained {
+		t.Fatalf("%d pointers remain, want the %d retained ones", got, retained)
+	}
+}
+
 // `entire disable --global` removes homed and homeless pointers.
 func TestClearCrossRepoPointers_RemovesBothDirs(t *testing.T) {
 	cfg := globalOn(t)

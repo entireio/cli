@@ -178,23 +178,55 @@ type namedCrossRepoPointer struct {
 // readNamedCrossRepoPointersIn reads the pointers in root, at most limit
 // files when limit is positive.
 func readNamedCrossRepoPointersIn(root *os.Root, limit int) []namedCrossRepoPointer {
-	entries, err := osroot.ReadDirNoSymlinks(root, ".")
-	if err != nil {
-		return nil
+	var names []string
+	if limit > 0 {
+		names = sampleDirNames(root, limit)
+	} else {
+		entries, err := osroot.ReadDirNoSymlinks(root, ".")
+		if err != nil {
+			return nil
+		}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
 	}
-	if limit > 0 && len(entries) > limit {
-		// Start at a random entry so successive passes cover the whole
-		// directory, not the same name-sorted prefix.
-		off := rand.IntN(len(entries)) //nolint:gosec // spreading work, not security
-		entries = append(entries[off:], entries[:off]...)[:limit]
-	}
-	pointers := make([]namedCrossRepoPointer, 0, len(entries))
-	for _, entry := range entries {
-		if p, ok := readCrossRepoPointerIn(root, entry.Name()); ok {
-			pointers = append(pointers, namedCrossRepoPointer{crossRepoPointer: p, name: entry.Name()})
+	pointers := make([]namedCrossRepoPointer, 0, len(names))
+	for _, name := range names {
+		if p, ok := readCrossRepoPointerIn(root, name); ok {
+			pointers = append(pointers, namedCrossRepoPointer{crossRepoPointer: p, name: name})
 		}
 	}
 	return pointers
+}
+
+// sampleDirNames returns a uniform random sample of at most limit entry names
+// of root itself. It lists the directory in batches of limit and keeps a
+// reservoir, so memory stays bounded and no full listing is materialized or
+// sorted, while every entry has the same chance in every pass: retained
+// pointers cannot pin a pass to the same prefix. Each file is later read with
+// ReadFileNoFollow, so a symlinked entry is skipped there.
+func sampleDirNames(root *os.Root, limit int) []string {
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	sample := make([]string, 0, limit)
+	seen := 0
+	for {
+		batch, err := dir.ReadDir(limit)
+		for _, entry := range batch {
+			seen++
+			if len(sample) < limit {
+				sample = append(sample, entry.Name())
+			} else if j := rand.IntN(seen); j < limit { //nolint:gosec // spreading work, not security
+				sample[j] = entry.Name()
+			}
+		}
+		if err != nil || len(batch) == 0 {
+			return sample
+		}
+	}
 }
 
 func readCrossRepoPointerIn(root *os.Root, name string) (crossRepoPointer, bool) {
