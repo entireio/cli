@@ -251,12 +251,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("load session state: %w", err)
 	}
 	now := time.Now()
-	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDue(now) {
-		return nil
-	}
-	// With session intent off, the only send is the end of an intent
-	// entire-api may hold: no new intent and no "still here".
-	if !enabled && (!st.SessionIntent.EndedDue() || !st.SessionIntent.MayBeSent()) {
+	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDueFor(now, enabled) {
 		return nil
 	}
 	ag, err := agent.GetByAgentType(st.AgentType)

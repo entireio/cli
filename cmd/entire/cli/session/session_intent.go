@@ -96,3 +96,10 @@ func (s *IntentState) SendDue(now time.Time) bool {
 	}
 	return s.Pending() || s.StillHereDue(now) || s.EndedDue()
 }
+
+// SendDueFor reports whether a sender has anything to send at now with
+// session intent on or off. Off, the only send is the end of an intent
+// entire-api may hold: no new intent and no "still here".
+func (s *IntentState) SendDueFor(now time.Time, enabled bool) bool {
+	return s.SendDue(now) && (enabled || (s.EndedDue() && s.MayBeSent()))
+}
