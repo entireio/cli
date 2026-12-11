@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -176,6 +177,45 @@ func TestHomelessGate_RecordsThroughExecuteAgentHook(t *testing.T) {
 	}
 	if got := dirEntries(t, start); len(got) != 0 {
 		t.Errorf("start directory written: %v", got)
+	}
+}
+
+// Only git's positive "not a repository" verdict means outside a repository:
+// a bare repository, a missing git or a canceled context records nothing.
+func TestHomelessGate_OtherResolutionFailuresRecordNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, start string) context.Context{
+		"bare repository": func(t *testing.T, start string) context.Context {
+			gitRun(t, start, "init", "--bare", "-q", start)
+			return context.Background()
+		},
+		"missing git": func(t *testing.T, start string) context.Context {
+			t.Setenv("PATH", start)
+			return context.Background()
+		},
+		"canceled context": func(_ *testing.T, _ string) context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+			ctx := setup(t, start)
+			t.Chdir(start)
+			saved := defaultHomelessHookEnv
+			defaultHomelessHookEnv = stubEnv(t, start, false)
+			t.Cleanup(func() { defaultHomelessHookEnv = saved })
+
+			cmd := hookCmd(newReadSpy())
+			cmd.SetContext(ctx)
+			if err := executeAgentHook(cmd, agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := dirEntries(t, cfg); slices.Contains(got, homelessPointersDir) {
+				t.Errorf("homeless pointer recorded: %v", got)
+			}
+		})
 	}
 }
 
