@@ -461,16 +461,10 @@ func checkSessionIntentScope(cmd *cobra.Command, opts EnableOptions, global bool
 	if opts.UseLocalSettings || opts.UseProjectSettings {
 		return errors.New("--global cannot be combined with --local or --project")
 	}
-	var others []string
-	cmd.Flags().Visit(func(f *pflag.Flag) {
-		if f.Name != flagGlobal && f.Name != flagSessionIntent {
-			others = append(others, "--"+f.Name)
-		}
-	})
-	if !hasSessionIntentFlag(cmd) || len(others) > 0 {
+	if !hasSessionIntentFlag(cmd) {
 		return errors.New("--global applies only to --session-intent; run other settings without it")
 	}
-	return nil
+	return rejectFlagsWithGlobal(cmd, flagSessionIntent)
 }
 
 // updateGlobalSettings persists telemetry / hook-mode flags and reinstalls the

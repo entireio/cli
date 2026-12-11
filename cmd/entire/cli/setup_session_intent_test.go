@@ -13,9 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
@@ -289,6 +291,26 @@ func TestConfigureCmd_SessionIntentGlobal(t *testing.T) {
 
 	assert.Equal(t, false, userPreferences(t)["disable_session_intent"])
 	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
+}
+
+// --context only picks the identity, so it is not another setting beside
+// --global. Driven through the real root command, where the persistent flag
+// lives.
+func TestConfigureCmd_SessionIntentGlobalWithContext(t *testing.T) {
+	sessionIntentUserRepo(t)
+	seedTwoContexts(t)
+	all, _, err := auth.StoredContexts()
+	require.NoError(t, err)
+	require.NotEmpty(t, all)
+	contexts.SetFlagOverrideForTest(t, "")
+
+	root := NewRootCmd()
+	root.SetArgs([]string{"--context", all[0].Name, "configure", "--global", "--session-intent=false"})
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+
+	require.NoError(t, root.Execute())
+	assert.Equal(t, true, userPreferences(t)["disable_session_intent"])
 }
 
 // Turning it on for one repository after turning it off everywhere stores an
