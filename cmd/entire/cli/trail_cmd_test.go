@@ -819,7 +819,9 @@ func TestFindTrailStopsWhenServerRepeatsUnpaginatedFullPage(t *testing.T) {
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("findTrailByBranch: %v", err)
+	}
 	if found != nil {
 		t.Fatalf("found = %#v, want nil", found)
 	}
@@ -847,7 +849,9 @@ func TestFindTrailStopsAtMaxPagesWithoutTotal(t *testing.T) {
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("findTrailByBranch: %v", err)
+	}
 	if found != nil {
 		t.Fatalf("found = %#v, want nil", found)
 	}
@@ -1712,39 +1716,4 @@ func writeTrailCreatePrePushHook(t *testing.T, localDir, script string) {
 	hooksDir := filepath.Join(localDir, ".git", "hooks")
 	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "pre-push"), []byte(script), 0o755))
-}
-
-func TestFindTrailRequiresCompleteActiveLookup(t *testing.T) {
-	t.Parallel()
-	for _, repeated := range []bool{false, true} {
-		t.Run(strconv.FormatBool(repeated), func(t *testing.T) {
-			t.Parallel()
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				n := requests.Add(1)
-				if n == 1 && r.URL.Query().Get("status[eq]") != "open,draft" {
-					t.Errorf("missing active status filter: %s", r.URL.RawQuery)
-				}
-				next := "same-page"
-				if !repeated {
-					next = "page-" + strconv.Itoa(int(n))
-				}
-				if err := json.NewEncoder(w).Encode(api.TrailListResponse{NextCursor: &next}); err != nil {
-					t.Error(err)
-				}
-			}))
-			t.Cleanup(server.Close)
-			client := api.NewClientWithBaseURL("tok", server.URL)
-			options := trailLookupOptions{Statuses: []trail.Status{trail.StatusOpen, trail.StatusDraft}, RequireComplete: true}
-			found, err := findTrailWithOptionsAtPath(t.Context(), client, trailTestBasePath, options, func(api.TrailResource) bool { return false })
-			require.Nil(t, found)
-			if repeated {
-				require.ErrorContains(t, err, "repeated page cursor")
-				require.Equal(t, int32(2), requests.Load())
-			} else {
-				require.ErrorContains(t, err, "page limit")
-				require.Equal(t, int32(trailFindMaxPages), requests.Load())
-			}
-		})
-	}
 }

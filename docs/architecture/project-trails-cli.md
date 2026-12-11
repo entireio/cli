@@ -83,7 +83,7 @@ Updated cells return `body` and `intent` with the same value.
   Branch reads refresh the local trails-enablement cache only when their
   repository is known to be this clone; foreign change selectors never do.
   `link` takes a project trail number or ULID, not `<repo>/<number>`.
-- `create` joins the Trail of an open or draft Change whose branch matches its base in the same repository. The existing Trail keeps its intent and metadata. A successful join warns on stderr and lists the supplied Trail flags it did not apply in `ignoredTrailFlags` with `--json`. A fresh Trail omits that field. `link` keeps its explicit target even when the base belongs to another Trail; native Changes across Trails are separate, while mirrored PR stacks still follow GitHub. Otherwise, `create` first creates a Trail scoped to the current or explicit `--repo`
+- `create` first creates a Trail scoped to the current or explicit `--repo`
   repository (`repoIds` plus verified `project_id`, no initial Changes or
   idempotency header). It then creates/links a branch-backed Change using the
   parent's ETag and a Change idempotency key. Both steps support repo writers;

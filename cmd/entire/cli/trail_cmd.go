@@ -1232,21 +1232,12 @@ func findTrailByNumberAtPath(ctx context.Context, client *api.Client, basePath s
 }
 
 func findTrailAtPath(ctx context.Context, client *api.Client, basePath string, match func(api.TrailResource) bool) (*api.TrailResource, error) {
-	return findTrailWithOptionsAtPath(ctx, client, basePath, trailLookupOptions{}, match)
-}
-
-type trailLookupOptions struct {
-	Statuses        []trail.Status
-	RequireComplete bool
-}
-
-func findTrailWithOptionsAtPath(ctx context.Context, client *api.Client, basePath string, options trailLookupOptions, match func(api.TrailResource) bool) (*api.TrailResource, error) {
 	// Walk bounded opaque-cursor pages so selector lookups do not silently miss
 	// trails beyond the first entire-api page.
 	cursor := ""
 	seenTokens := map[string]bool{}
-	for page := range trailFindMaxPages {
-		resp, err := client.Get(ctx, basePath+trailListPageQuery(options.Statuses, trailListServerMaxLimit, cursor))
+	for range trailFindMaxPages {
+		resp, err := client.Get(ctx, basePath+trailListPageQuery(nil, trailListServerMaxLimit, cursor))
 		if err != nil {
 			return nil, fmt.Errorf("list trails: %w", err)
 		}
@@ -1276,15 +1267,9 @@ func findTrailWithOptionsAtPath(ctx context.Context, client *api.Client, basePat
 		}
 		cursor = strings.TrimSpace(*listResp.NextCursor)
 		if seenTokens[cursor] {
-			if options.RequireComplete {
-				return nil, errors.New("trail lookup returned a repeated page cursor")
-			}
 			break
 		}
 		seenTokens[cursor] = true
-		if options.RequireComplete && page == trailFindMaxPages-1 {
-			return nil, errors.New("trail lookup exceeded its page limit; could not determine whether the branch has a Change")
-		}
 	}
 	return nil, nil //nolint:nilnil // nil, nil means "not found" — callers check both
 }

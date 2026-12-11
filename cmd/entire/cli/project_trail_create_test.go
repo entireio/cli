@@ -22,7 +22,7 @@ func setupRepositoryTrailCreation(t *testing.T, forge string, handler http.Handl
 
 // setupRepositoryTrailCreationWithRepo answers create's repository settings
 // read with repoJSON ("" for a 404) and passes every other request to handler.
-func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, handler http.HandlerFunc, baseChanges ...api.TrailResource) (*fakeCellCore, *fakeProjectTrailCore) {
+func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, handler http.HandlerFunc) (*fakeCellCore, *fakeProjectTrailCore) {
 	t.Helper()
 	project, server := setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange {
@@ -32,11 +32,6 @@ func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, 
 			}
 			_, err := w.Write([]byte(repoJSON))
 			assert.NoError(t, err)
-			return
-		}
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange+"/changes" {
-			assert.Equal(t, "open,draft", r.URL.Query().Get("status[eq]"))
-			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailListResponse{Trails: baseChanges}))
 			return
 		}
 		handler(w, r)
@@ -201,144 +196,12 @@ func TestProjectTrailCreateRepositoryScopeChecksResponseOwner(t *testing.T) {
 	require.ErrorContains(t, err, "identity does not match")
 }
 
-func TestProjectTrailCreateInheritsBaseTrail(t *testing.T) {
-	for _, status := range []string{"open", "draft"} {
-		t.Run(status, func(t *testing.T) {
-			changes, reads := 0, 0
-			below := api.TrailResource{ID: projectTrailTestChange, Branch: "lower", Status: status, Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject, Number: 42}}
-			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID:
-					reads++
-					w.Header().Set("ETag", `W/"base-parent"`)
-					out := projectTrailTestResource()
-					out.Title = "Existing intent"
-					assert.NoError(t, json.NewEncoder(w).Encode(out))
-				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID+"/changes":
-					changes++
-					assert.Equal(t, `W/"base-parent"`, r.Header.Get("If-Match"))
-					assert.Equal(t, "stack-retry", r.Header.Get("Idempotency-Key"))
-					var in api.ChangeCreateRequest
-					assert.NoError(t, json.NewDecoder(r.Body).Decode(&in))
-					assert.Equal(t, "upper", in.BranchName)
-					assert.Equal(t, "refs/heads/lower", in.Base)
-					assert.NoError(t, json.NewEncoder(w).Encode(api.ChangeCreateResponse{ID: projectTrailTestChange, TrailID: projectTrailTestID, RepositoryID: projectTrailTestChange}))
-				default:
-					t.Errorf("unexpected write or read: %s %s", r.Method, r.URL)
-					http.Error(w, "unexpected", http.StatusInternalServerError)
-				}
-			}, below)
-			out, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "refs/heads/lower", "--title", "Unused new intent", "--intent", "Unused body", "--priority", "high", "--idempotency-key", "stack-retry", "--json")
-			require.NoError(t, err)
-			require.Equal(t, 1, changes)
-			require.Equal(t, 2, reads)
-			require.Contains(t, out, "Existing intent")
-			require.NotContains(t, out, "Unused new intent")
-			require.Contains(t, notice, "base Change's trail")
-			require.Contains(t, notice, "Warning: --title, --intent, --priority did not update the existing Trail")
-			var result struct {
-				Ignored []string `json:"ignoredTrailFlags"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(out), &result))
-			require.Equal(t, []string{"--title", "--intent", "--priority"}, result.Ignored)
-			require.NotContains(t, out, "Unused body")
-		})
-	}
-}
-
-func TestProjectTrailCreateIgnoresInactiveBaseChanges(t *testing.T) {
-	for _, status := range []string{"merged", "closed"} {
-		t.Run(status, func(t *testing.T) {
-			below := api.TrailResource{Branch: "lower", Status: status, Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
-			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, repositoryTrailCreationHandler(t, "et", nil), below)
-			out, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
-			require.NoError(t, err)
-			require.Contains(t, notice, "Created trail #")
-			require.NotContains(t, out, "ignoredTrailFlags")
-		})
-	}
-}
-
-func TestProjectTrailCreateChecksBaseTrailEligibility(t *testing.T) {
-	for _, mode := range []string{"closed", "foreign project", "missing parent"} {
-		t.Run(mode, func(t *testing.T) {
-			below := api.TrailResource{Branch: "lower", Status: "open", Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
-			switch mode {
-			case "foreign project":
-				below.Parent.ProjectID = projectTrailTestChange
-			case "missing parent":
-				below.Parent = nil
-			}
-			reads, creates := 0, 0
-			handler := repositoryTrailCreationHandler(t, "et", nil)
-			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, func(w http.ResponseWriter, r *http.Request) {
-				if mode == "closed" && r.Method == http.MethodGet && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID && reads == 0 {
-					reads++
-					out := projectTrailTestResource()
-					out.Status = "closed"
-					assert.NoError(t, json.NewEncoder(w).Encode(out))
-					return
-				}
-				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/et/acme/trails" {
-					creates++
-				}
-				handler(w, r)
-			}, below)
-			_, _, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
-			if mode == "missing parent" {
-				require.ErrorContains(t, err, "no discoverable Trail")
-				require.Zero(t, creates)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, 1, creates)
-			}
-		})
-	}
-}
-
-func TestProjectTrailCreateInheritedFailureGuidance(t *testing.T) {
-	for _, mode := range []string{"link", "read after link"} {
-		t.Run(mode, func(t *testing.T) {
-			reads, links := 0, 0
-			below := api.TrailResource{Branch: "lower", Status: "open", Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
-			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID:
-					reads++
-					if reads > 1 {
-						http.Error(w, "result unavailable", http.StatusServiceUnavailable)
-						return
-					}
-					w.Header().Set("ETag", `W/"base-parent"`)
-					assert.NoError(t, json.NewEncoder(w).Encode(projectTrailTestResource()))
-				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID+"/changes":
-					links++
-					assert.Equal(t, "stack-retry", r.Header.Get("Idempotency-Key"))
-					if mode == "link" {
-						http.Error(w, "link unavailable", http.StatusServiceUnavailable)
-						return
-					}
-					assert.NoError(t, json.NewEncoder(w).Encode(api.ChangeCreateResponse{ID: projectTrailTestChange, TrailID: projectTrailTestID, RepositoryID: projectTrailTestChange}))
-				default:
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
-					http.Error(w, "unexpected", http.StatusInternalServerError)
-				}
-			}, below)
-			_, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "Intent", "--idempotency-key", "stack-retry", "--json")
-			require.Error(t, err)
-			require.Equal(t, 1, links)
-			if mode == "link" {
-				require.Equal(t, 1, reads)
-				require.ErrorContains(t, err, "link stacked Change to trail "+projectTrailTestID)
-				require.ErrorContains(t, err, "entire trail link")
-				require.ErrorContains(t, err, "--idempotency-key='stack-retry'")
-				require.NotContains(t, notice, "Linked branch")
-			} else {
-				require.Equal(t, 2, reads)
-				require.ErrorContains(t, err, "branch linked to trail "+projectTrailTestID)
-				require.ErrorContains(t, err, "do not rerun trail create")
-				require.Contains(t, notice, "Linked branch")
-			}
-		})
-	}
+func TestProjectTrailCreateWithBaseCreatesNewTrail(t *testing.T) {
+	setupRepositoryTrailCreation(t, "et", repositoryTrailCreationHandler(t, "et", func(change api.ChangeCreateRequest) {
+		assert.Equal(t, "upper", change.BranchName)
+		assert.Equal(t, "lower", change.Base)
+	}))
+	_, notice, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
+	require.NoError(t, err)
+	require.Contains(t, notice, "Created trail #")
 }

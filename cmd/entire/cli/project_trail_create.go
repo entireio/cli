@@ -13,7 +13,6 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
-	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/internal/coreapi"
 )
@@ -24,10 +23,10 @@ func publishesLocalBranch(cmd *cobra.Command, change api.ChangeCreateRequest) bo
 	return change.BranchName != "" && change.BranchAction == trailBranchActionLink && trailRepoFlag(cmd) == ""
 }
 
-func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectTrailCreateRequest, change api.ChangeCreateRequest, key string) (api.ProjectTrail, []string, error) {
+func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectTrailCreateRequest, change api.ChangeCreateRequest, key string) (api.ProjectTrail, error) {
 	target, repoID, err := resolveRepositoryProjectTrailTarget(cmd)
 	if err != nil {
-		return api.ProjectTrail{}, nil, err
+		return api.ProjectTrail{}, err
 	}
 	request.RepositoryIDs = []string{repoID}
 	change.RepositoryID = repoID
@@ -36,83 +35,50 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 	// The enablement cache has one slot, for the current checkout, so only a
 	// create in it records the answer.
 	if err := requireTrailsEnabledForCreate(cmd.Context(), target.Client, repoID, target.RepoRef, trailRepoFlag(cmd) == ""); err != nil {
-		return api.ProjectTrail{}, nil, err
-	}
-	out, etag, err := projectTrailForBase(cmd.Context(), *target, change)
-	if err != nil {
-		return api.ProjectTrail{}, nil, err
+		return api.ProjectTrail{}, err
 	}
 	published := ""
 	if publishesLocalBranch(cmd, change) {
 		if err := publishProjectTrailBranch(cmd, change.BranchName); err != nil {
-			return api.ProjectTrail{}, nil, err
+			return api.ProjectTrail{}, err
 		}
 		published = change.BranchName
 	}
-	inherited := out.ID != ""
-	if !inherited {
-		out, etag, err = postRepositoryTrail(cmd, target, request, change.BranchName == "", key, published)
-		if err != nil {
-			return api.ProjectTrail{}, nil, err
-		}
-		if change.BranchName == "" {
-			return out, nil, nil
-		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Created trail #%d (%s); linking branch\n", out.Number, out.ID)
-	}
-	target.TrailID, target.Number = out.ID, out.Number
-	key = projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)
-	if _, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key); err != nil {
-		retry := projectTrailLinkRetry(cmd, target, change, key)
-		if inherited {
-			return api.ProjectTrail{}, nil, fmt.Errorf("link stacked Change to trail %s: %w\n%s", out.ID, err, retry)
-		}
-		return api.ProjectTrail{}, nil, fmt.Errorf("trail %s was created but branch linking did not complete: %w; do not rerun trail create\n%s", out.ID, err, retry)
-	}
-	var ignored []string
-	if inherited {
-		for _, name := range []string{"title", projectTrailIntentFlag, projectTrailBodyFlag, "priority", "type", "assignee", "add-assignee"} {
-			if cmd.Flags().Changed(name) {
-				ignored = append(ignored, "--"+name)
-			}
-		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Linked branch to base Change's trail #%d (%s).\nWarning: %s did not update the existing Trail. Use entire trail update to edit it.\n", out.Number, out.ID, strings.Join(ignored, ", "))
-	}
-	out, _, err = target.read(cmd.Context())
-	if err != nil {
-		linked := "branch linked to trail " + target.TrailID
-		if !inherited {
-			linked = "trail " + target.TrailID + " was created and branch linked"
-		}
-		return api.ProjectTrail{}, nil, fmt.Errorf("%s, but reading the result failed: %w; do not rerun trail create", linked, err)
-	}
-	return out, ignored, nil
-}
-
-func postRepositoryTrail(cmd *cobra.Command, target *projectTrailTarget, request api.ProjectTrailCreateRequest, noBranch bool, key, published string) (api.ProjectTrail, string, error) {
 	path := target.BasePath + "?" + url.Values{"project_id": {target.ProjectID}}.Encode()
 	var headers http.Header
-	if noBranch && key != "" {
+	if change.BranchName == "" && key != "" {
 		headers = http.Header{"Idempotency-Key": {projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)}}
 	}
 	var out api.ProjectTrail
 	etag, err := target.Client.ProjectTrailRequest(cmd.Context(), http.MethodPost, path, request, headers, &out)
 	if err != nil {
 		if headers != nil {
-			return api.ProjectTrail{}, "", fmt.Errorf("create repository-scoped trail (retry with --idempotency-key %s and the same fields): %w", key, err)
+			return api.ProjectTrail{}, fmt.Errorf("create repository-scoped trail (retry with --idempotency-key %s and the same fields): %w", key, err)
 		}
 		if trailCreateRefused(err) {
 			if published != "" {
-				return api.ProjectTrail{}, "", fmt.Errorf("create repository-scoped trail: %w; no trail was created, but branch %s was already published and is kept", err, published)
+				return api.ProjectTrail{}, fmt.Errorf("create repository-scoped trail: %w; no trail was created, but branch %s was already published and is kept", err, published)
 			}
-			return api.ProjectTrail{}, "", fmt.Errorf("create repository-scoped trail: %w; no trail was created", err)
+			return api.ProjectTrail{}, fmt.Errorf("create repository-scoped trail: %w; no trail was created", err)
 		}
-		return api.ProjectTrail{}, "", fmt.Errorf("create repository-scoped trail (inspect trails before retrying; creation may have succeeded): %w", err)
+		return api.ProjectTrail{}, fmt.Errorf("create repository-scoped trail (inspect trails before retrying; creation may have succeeded): %w", err)
 	}
 	if err := target.validateResponse(out); err != nil {
-		return api.ProjectTrail{}, "", err
+		return api.ProjectTrail{}, err
 	}
-	return out, etag, nil
+	if change.BranchName != "" {
+		target.TrailID, target.Number = out.ID, out.Number
+		fmt.Fprintf(cmd.ErrOrStderr(), "Created trail #%d (%s); linking branch\n", out.Number, out.ID)
+		key = projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)
+		if _, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key); err != nil {
+			return api.ProjectTrail{}, fmt.Errorf("trail %s was created but branch linking did not complete: %w; do not rerun trail create\n%s", out.ID, err, projectTrailLinkRetry(cmd, target, change, key))
+		}
+		out, _, err = target.read(cmd.Context())
+		if err != nil {
+			return api.ProjectTrail{}, fmt.Errorf("trail %s was created and branch linked, but reading the result failed: %w; do not rerun trail create", target.TrailID, err)
+		}
+	}
+	return out, nil
 }
 
 // finishLocalTrailBranch runs after the created trail is printed. It switches to
@@ -279,40 +245,4 @@ func trailCreateRefused(err error) bool {
 	default:
 		return code >= 400 && code < 500
 	}
-}
-
-func projectTrailForBase(ctx context.Context, target projectTrailTarget, change api.ChangeCreateRequest) (api.ProjectTrail, string, error) {
-	base := strings.TrimPrefix(change.Base, "refs/heads/")
-	if change.BranchName == "" || base == "" || base == strings.TrimPrefix(change.BranchName, "refs/heads/") {
-		return api.ProjectTrail{}, "", nil
-	}
-	path, err := api.RepoChangesPath(change.RepositoryID)
-	if err != nil {
-		return api.ProjectTrail{}, "", fmt.Errorf("resolve repository Changes: %w", err)
-	}
-	options := trailLookupOptions{Statuses: []trail.Status{trail.StatusOpen, trail.StatusDraft}, RequireComplete: true}
-	below, err := findTrailWithOptionsAtPath(ctx, target.Client, path, options, func(candidate api.TrailResource) bool {
-		return candidate.Branch == base && (candidate.Status == string(trail.StatusOpen) || candidate.Status == string(trail.StatusDraft))
-	})
-	if err != nil {
-		return api.ProjectTrail{}, "", fmt.Errorf("find base Change: %w", err)
-	}
-	if below == nil {
-		return api.ProjectTrail{}, "", nil
-	}
-	if below.Parent == nil || !looksLikeULID(below.Parent.ID) {
-		return api.ProjectTrail{}, "", errors.New("base Change has no discoverable Trail in this project")
-	}
-	if below.Parent.ProjectID != target.ProjectID {
-		return api.ProjectTrail{}, "", nil
-	}
-	target.TrailID = below.Parent.ID
-	parent, etag, err := target.read(ctx)
-	if err != nil {
-		return api.ProjectTrail{}, "", fmt.Errorf("read base Change's Trail: %w", err)
-	}
-	if parent.Status == string(trail.StatusClosed) {
-		return api.ProjectTrail{}, "", nil
-	}
-	return parent, etag, nil
 }
