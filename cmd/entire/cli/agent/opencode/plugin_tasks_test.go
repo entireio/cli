@@ -64,6 +64,13 @@ func runPluginTaskScenario(t *testing.T, steps []map[string]any) []taskHook {
 // name and its stdin payload.
 func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
 	t.Helper()
+	return runPluginV1ScenarioWith(t, "", steps)
+}
+
+// runPluginV1ScenarioWith is runPluginV1Scenario with script as the fake
+// `entire`, or the recording one when script is empty.
+func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any) []v2Hook {
+	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not installed")
 	}
@@ -87,8 +94,10 @@ func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
 			t.Fatal(err)
 		}
 	}
-	// One append per hook, so hooks the plugin does not await cannot interleave.
-	script := "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+	if script == "" {
+		// One append per hook, so hooks the plugin does not await cannot interleave.
+		script = "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+	}
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

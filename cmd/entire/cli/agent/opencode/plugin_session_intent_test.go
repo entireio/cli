@@ -125,6 +125,16 @@ func TestPlugin_SessionIntentIgnoresChildSession(t *testing.T) {
 	require.Empty(t, hooks)
 }
 
+// A hook that exits without reading its payload fails the stdin write
+// asynchronously (EPIPE); that must not take OpenCode down.
+func TestPlugin_HookStdinErrorDoesNotCrash(t *testing.T) {
+	t.Parallel()
+	big := `echo "Entire-Session-Intent: ` + strings.Repeat("x", 4<<20) + `"`
+	runPluginV1ScenarioWith(t, "#!/bin/sh\nexit 0\n", []map[string]any{
+		v1BashAfter("ses_parent", big),
+	})
+}
+
 func v2BashAfter(sessionID, command string) map[string]any {
 	return v2BashAfterStatus(sessionID, command, "completed")
 }

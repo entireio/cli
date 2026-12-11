@@ -255,6 +255,10 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         })
         proc.on("error", () => resolve())
         proc.on("close", () => resolve())
+        // A hook that exits without reading its payload fails this write
+        // with EPIPE, emitted asynchronously; unhandled, it would crash
+        // OpenCode.
+        proc.stdin?.on("error", () => {})
         proc.stdin?.end(json + "\n")
       })
     } catch {
