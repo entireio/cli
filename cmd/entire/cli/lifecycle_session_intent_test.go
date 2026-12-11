@@ -65,7 +65,7 @@ func sessionStartBanner(t *testing.T, ag agent.Agent, sessionID, responseMessage
 	}))
 }
 
-const sessionIntentOptOutCommand = "entire configure --local --session-intent=false"
+const sessionIntentOptOutCommand = "To turn it off for yourself: entire configure --session-intent=false"
 
 func TestHandleLifecycleSessionStart_SessionIntentBanner(t *testing.T) {
 	tests := []struct {

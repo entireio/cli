@@ -477,6 +477,9 @@ func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSe
 	b.WriteString(sty.render(sty.dim, "  Session intent · "))
 	if !s.IsSessionIntentEnabled() {
 		b.WriteString("off")
+		if by := s.SessionIntentOffBy(); by != "" {
+			b.WriteString(sty.render(sty.dim, " (turned off by "+by+")"))
+		}
 		return
 	}
 	b.WriteString("on")
@@ -1429,7 +1432,9 @@ type statusJSON struct {
 	// SessionIntentUnsentAgents lists agents whose hooks here cannot send the
 	// intent, set only while it is on; `entire doctor` adds the missing hooks.
 	SessionIntentUnsentAgents []string `json:"session_intent_unsent_agents,omitempty"`
-	Error                     string   `json:"error,omitempty"`
+	// SessionIntentOffBy names the setting that turned session intent off.
+	SessionIntentOffBy string `json:"session_intent_off_by,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1524,6 +1529,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 				result.SessionIntentUnsentAgents = append(result.SessionIntentUnsentAgents, string(name))
 			}
 		}
+		result.SessionIntentOffBy = s.SessionIntentOffBy()
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
 			result.CheckpointBackend = backend

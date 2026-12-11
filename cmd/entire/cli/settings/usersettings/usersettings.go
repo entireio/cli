@@ -43,6 +43,12 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
+// ErrOriginNotNormalizable is OriginKeys' error for an origin that exists and
+// was read, but none of whose URLs names a repository. Unlike a read failure,
+// it is a stable fact: a `repos` entry for this repository is then keyed by
+// path.
+var ErrOriginNotNormalizable = errors.New("origin remote cannot be normalized")
+
 // FileName is the basename of the user-global settings file.
 const FileName = "settings.json"
 
@@ -339,7 +345,7 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 		}
 	}
 	if len(keys) == 0 {
-		return nil, true, errors.New("origin remote cannot be normalized")
+		return nil, true, ErrOriginNotNormalizable
 	}
 	return keys, true, nil
 }
