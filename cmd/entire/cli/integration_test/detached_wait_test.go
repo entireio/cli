@@ -25,23 +25,36 @@ func trackDetachedChildren(t *testing.T, env *TestEnv) {
 	pidDir := t.TempDir()
 	env.ExtraEnv = append(env.ExtraEnv, execx.DetachedPIDDirEnv+"="+pidDir)
 	t.Cleanup(func() {
-		entries, err := os.ReadDir(pidDir)
-		if err != nil {
-			t.Errorf("read detached PID dir: %v", err)
-			return
-		}
 		deadline := time.Now().Add(detachedChildExitTimeout)
-		for _, entry := range entries {
-			pid, err := strconv.Atoi(entry.Name())
+		waited := map[string]bool{}
+		// Re-read until a pass finds no new PID: a child may itself spawn
+		// detached children before it exits.
+		for {
+			entries, err := os.ReadDir(pidDir)
 			if err != nil {
-				continue
+				t.Errorf("read detached PID dir: %v", err)
+				return
 			}
-			for processAlive(pid) {
-				if time.Now().After(deadline) {
-					t.Errorf("detached child %d still running %s after the test ended", pid, detachedChildExitTimeout)
-					return
+			found := false
+			for _, entry := range entries {
+				if waited[entry.Name()] {
+					continue
 				}
-				time.Sleep(20 * time.Millisecond)
+				waited[entry.Name()], found = true, true
+				pid, err := strconv.Atoi(entry.Name())
+				if err != nil {
+					continue
+				}
+				for processAlive(pid) {
+					if time.Now().After(deadline) {
+						t.Errorf("detached child %d still running %s after the test ended", pid, detachedChildExitTimeout)
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			if !found {
+				return
 			}
 		}
 	})
