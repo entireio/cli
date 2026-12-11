@@ -219,40 +219,33 @@ func TestPersonalCheckpoint_WritesRedactedCheckpointPerMarker(t *testing.T) {
 	}
 }
 
-// `entire doctor` reports the store's size and `entire clean --all` removes
-// it.
-func TestPersonalCheckpoint_UsageAndClean(t *testing.T) {
+// `entire doctor` reports the store's path, checkpoints and size, and
+// `entire clean --all`, which is repository-scoped, neither lists nor deletes
+// the per-user store.
+func TestPersonalCheckpoint_UsageAndNotCleaned(t *testing.T) {
 	src := setupHomelessCopy(t)
 	isolatePersonalStore(t)
 	ctx := context.Background()
-	if checkpoints, size, err := HomelessCopiesUsage(ctx); err != nil || checkpoints != 0 || size != 0 {
-		t.Fatalf("usage before any write = %d, %d, %v", checkpoints, size, err)
+	if path, checkpoints, size, err := HomelessCopiesUsage(ctx); err != nil || path != "" || checkpoints != 0 || size != 0 {
+		t.Fatalf("usage before any write = %q, %d, %d, %v", path, checkpoints, size, err)
 	}
 	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	checkpoints, size, err := HomelessCopiesUsage(ctx)
-	if err != nil || checkpoints != 1 || size == 0 {
-		t.Fatalf("usage = %d, %d, %v", checkpoints, size, err)
+	path, checkpoints, size, err := HomelessCopiesUsage(ctx)
+	if err != nil || !paths.SameDir(path, personalStoreDirPath(t)) || checkpoints != 1 || size == 0 {
+		t.Fatalf("usage = %q, %d, %d, %v", path, checkpoints, size, err)
 	}
 	paths.ClearWorktreeRootCache()
 	items, err := ListAllItems(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found bool
-	for _, it := range items {
-		found = found || (it.Type == CleanupTypeHomelessCopy && it.ID == personalStoreCleanupID)
+	if _, err := DeleteAllCleanupItems(ctx, items); err != nil {
+		t.Fatal(err)
 	}
-	if !found {
-		t.Fatalf("clean does not list the personal store: %+v", items)
-	}
-	result, err := DeleteAllCleanupItems(ctx, items)
-	if err != nil || len(result.HomelessCopies) != 1 {
-		t.Fatalf("delete = %+v, %v", result, err)
-	}
-	if _, err := os.Stat(personalStoreDirPath(t)); !os.IsNotExist(err) {
-		t.Fatalf("personal store survived clean: %v", err)
+	if got := personalRefs(t); len(got) != 1 {
+		t.Fatalf("clean --all touched the personal store: %v", got)
 	}
 }
 

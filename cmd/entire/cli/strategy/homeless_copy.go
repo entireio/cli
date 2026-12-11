@@ -37,8 +37,8 @@ import (
 // <data>/personal/checkpoints.git. The checkpoint holds the session's
 // transcript up to that commit, redacted with the repository-independent rule
 // set (the built-ins plus user_redaction.all). Each write is queued in the
-// store's own push queue; nothing pushes it yet. `entire clean --all` removes
-// the store.
+// store's own push queue; nothing pushes it yet. It is per user, so no
+// repository-scoped command deletes it; `entire doctor` reports where it is.
 //
 // Why a child process: the redact package holds one configuration per
 // process, and the committing process's is the repository's, which must
@@ -303,23 +303,24 @@ func removeTempPersonalStore(ctx context.Context, root *os.Root, tmp string) {
 	}
 }
 
-// HomelessCopiesUsage reports the checkpoints in the personal store and the
-// bytes its files take. No store is zero.
-func HomelessCopiesUsage(ctx context.Context) (checkpoints int, size int64, err error) {
+// HomelessCopiesUsage reports the personal store's path, its checkpoints and
+// the bytes its files take. No store is zero checkpoints and an empty path.
+func HomelessCopiesUsage(ctx context.Context) (path string, checkpoints int, size int64, err error) {
 	root, err := openPersonalStoreDir(false)
 	if os.IsNotExist(err) {
-		return 0, 0, nil
+		return "", 0, 0, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return "", 0, 0, err
 	}
 	defer root.Close()
 	if _, err := osroot.LstatNoSymlinks(root, personalStoreRepo); errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, nil
+		return "", 0, 0, nil
 	}
-	refs, err := gitrepo.ListRefs(ctx, filepath.Join(root.Name(), personalStoreRepo), cpkg.CheckpointRefPrefix)
+	path = filepath.Join(root.Name(), personalStoreRepo)
+	refs, err := gitrepo.ListRefs(ctx, path, cpkg.CheckpointRefPrefix)
 	if err != nil {
-		return 0, 0, fmt.Errorf("list the personal checkpoints: %w", err)
+		return path, 0, 0, fmt.Errorf("list the personal checkpoints: %w", err)
 	}
 	err = osroot.WalkDirNoSymlinks(root, personalStoreRepo, func(_ string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -333,54 +334,7 @@ func HomelessCopiesUsage(ctx context.Context) (checkpoints int, size int64, err 
 		return nil
 	})
 	if err != nil {
-		return len(refs), size, fmt.Errorf("measure the personal checkpoint store: %w", err)
+		return path, len(refs), size, fmt.Errorf("measure the personal checkpoint store: %w", err)
 	}
-	return len(refs), size, nil
-}
-
-// personalStoreCleanupID is the personal store's cleanup item ID.
-const personalStoreCleanupID = personalStoreDir + "/" + personalStoreRepo
-
-// listHomelessCopyItems returns the personal store as one cleanup item when
-// it exists.
-func listHomelessCopyItems() []CleanupItem {
-	root, err := openPersonalStoreDir(false)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
-	if _, err := osroot.LstatNoSymlinks(root, personalStoreRepo); err != nil {
-		return nil
-	}
-	return []CleanupItem{{Type: CleanupTypeHomelessCopy, ID: personalStoreCleanupID, Reason: cleanAllReason}}
-}
-
-// deleteHomelessCopies removes the personal store when ids name it.
-func deleteHomelessCopies(logCtx context.Context, ids []string) (deleted, failed []string) {
-	for _, itemID := range ids {
-		if itemID != personalStoreCleanupID {
-			failed = append(failed, itemID)
-			continue
-		}
-		if err := removePersonalStore(); err != nil {
-			failed = append(failed, itemID)
-			continue
-		}
-		deleted = append(deleted, itemID)
-		logging.Info(logCtx, "deleted the personal checkpoint store",
-			slog.String("type", string(CleanupTypeHomelessCopy)))
-	}
-	return deleted, failed
-}
-
-func removePersonalStore() error {
-	root, err := openPersonalStoreDir(false)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	// Drop any cached root over the repository (its push queue) before
-	// deleting the directory under it.
-	osroot.Forget(filepath.Join(root.Name(), personalStoreRepo))
-	return osroot.RemoveAllNoSymlinks(root, personalStoreRepo) //nolint:wrapcheck // names the path
+	return path, len(refs), size, nil
 }

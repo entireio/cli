@@ -407,7 +407,7 @@ At each marker Entire also writes the session's transcript so far as a **checkpo
 - **Redaction:** the built-in layers plus your `user_redaction.all` rules only, in a separate process started, detached, outside any repository, so the commit does not wait for it. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, nothing is written; errors go to the user cache log (`logs/homeless/entire.log`). A separate process is needed because redaction holds one configuration per process; a per-call redaction API would remove it.
 - **Disabled inside a repository.** If the data directory is inside a git repository (dotfiles kept in git at `~`), nothing is written, because that repository's rules would apply; `entire doctor` says so.
 - **Not pushed yet.** Each checkpoint is queued in the store's own push queue, but nothing uploads it yet. Nothing derived from the transcript is written to the repositories the session committed to.
-- **Retention:** kept until you remove it, like unpushed local checkpoints: no age or size limit. `entire clean --all` removes the store; `entire doctor` reports how many checkpoints it holds and the disk they use.
+- **Retention:** kept until you remove it: no age or size limit, and no Entire command deletes it (it is per user and holds checkpoints not yet uploaded; repository-scoped commands such as `entire clean --all` leave it alone). `entire doctor` reports where it is, how many checkpoints it holds and the disk they use; delete that directory to remove it.
 
 Limits:
 

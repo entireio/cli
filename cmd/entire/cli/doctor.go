@@ -2033,8 +2033,9 @@ func writeCodexTrackedHooksRemedy(w io.Writer) {
 }
 
 // reportHomelessCopies reports the personal checkpoint store, which holds the
-// sessions started outside a repository, when it has any checkpoints. It is
-// kept until `entire clean --all` removes it.
+// sessions started outside a repository, when it has any checkpoints: how
+// many, the disk they use and where it is, so users can find it. No command
+// deletes it: it is per user and holds checkpoints not yet uploaded.
 func reportHomelessCopies(cmd *cobra.Command) {
 	w := cmd.OutOrStdout()
 	ctx := cmd.Context()
@@ -2046,7 +2047,7 @@ func reportHomelessCopies(cmd *cobra.Command) {
 		fmt.Fprintln(w, "  Move the Entire data directory (ENTIRE_DATA_DIR) out of that repository to enable them.")
 		fmt.Fprintln(w)
 	}
-	checkpoints, size, err := strategy.HomelessCopiesUsage(ctx)
+	path, checkpoints, size, err := strategy.HomelessCopiesUsage(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "Personal checkpoint store: could not measure (%v)\n\n", err)
 		return
@@ -2055,6 +2056,7 @@ func reportHomelessCopies(cmd *cobra.Command) {
 		return
 	}
 	fmt.Fprintf(w, "Personal checkpoint store: %d %s of sessions started outside a repository, %s on disk\n", checkpoints, pluralize("checkpoint", checkpoints), humanizeBytes(int(size)))
-	fmt.Fprintln(w, "  Kept until removed: run 'entire clean --all' to delete it.")
+	fmt.Fprintf(w, "  Location: %s\n", path)
+	fmt.Fprintln(w, "  Kept until you remove it; Entire does not delete it.")
 	fmt.Fprintln(w)
 }

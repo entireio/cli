@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Doctor reports the personal checkpoint store's checkpoints and size, and
+// Doctor reports the personal checkpoint store's checkpoints, size and path, and
 // nothing when it has none.
 func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
 	data := t.TempDir()
@@ -41,7 +41,8 @@ func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
 	}
 	reportHomelessCopies(cmd)
 	got := out.String()
-	if !strings.Contains(got, "1 checkpoint of sessions started outside a repository") || !strings.Contains(got, "entire clean --all") {
+	wantPath := filepath.Join(data, "personal", "checkpoints.git")
+	if !strings.Contains(got, "1 checkpoint of sessions started outside a repository") || !strings.Contains(got, wantPath) {
 		t.Fatalf("doctor output = %q", got)
 	}
 }
