@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -476,5 +478,88 @@ func TestSearchModel_TrailsTabUsesAPICount(t *testing.T) {
 	m = m.switchTab(typeFilterTrails)
 	if total, lower := m.tabTotal(); total != 9 || !lower {
 		t.Errorf("trails tab total = %d (lower bound %v), want 9+", total, lower)
+	}
+}
+
+// A fallback cell's Changes carry no rerank score; sorted with 0 they would
+// sink behind the reranked copy's, and its exact match would land last.
+func TestWithJoinedChanges_ExactFirstAndCellOrderWhenUnscored(t *testing.T) {
+	t.Parallel()
+	fallback := trailHit("T1", 0, "C2", "C3")
+	fallback.Trail.ChangesComplete = true
+	fallback.Trail.Changes[0].SearchMeta = search.Meta{Score: 0.95}
+	fallback.Trail.Changes[1].SearchMeta = search.Meta{MatchType: search.MatchTypeExact}
+	reranked := trailHit("T1", 0.5, "C1")
+	reranked.Trail.ChangesComplete = false
+
+	got := withJoinedChanges(fallback, reranked.Trail)
+	if ids := changeIDs(got); !slices.Equal(ids, []string{"C3", "C2", "C1"}) {
+		t.Errorf("changes = %v, want the exact C3 first, then cell order C2, C1", ids)
+	}
+	if got.Trail.ChangesComplete {
+		t.Error("joined row claims every Change though one copy was incomplete")
+	}
+}
+
+func TestWithTrailsOffHint(t *testing.T) {
+	t.Parallel()
+	off := fmt.Errorf("semantic search: %w", search.ErrTrailSearchUnavailable)
+	if got := withTrailsOffHint(off, search.Config{TrailStatuses: []string{"open"}}).Error(); strings.Contains(got, "--types") {
+		t.Errorf("--trail-status search told to edit --types it never passed: %q", got)
+	}
+	if got := withTrailsOffHint(off, search.Config{}).Error(); !strings.Contains(got, "leaving trails out of --types") {
+		t.Errorf("err = %q, want the --types advice", got)
+	}
+	other := errors.New("boom")
+	if got := withTrailsOffHint(other, search.Config{TrailStatuses: []string{"open"}}); got.Error() != "boom" {
+		t.Errorf("unrelated error rewritten: %v", got)
+	}
+}
+
+func TestNormalizeTrailStatuses(t *testing.T) {
+	t.Parallel()
+	if got := search.NormalizeTrailStatuses([]string{" Open", "open", "", "CLOSED"}); !slices.Equal(got, []string{"open", "closed"}) {
+		t.Errorf("got %v, want [open closed]", got)
+	}
+}
+
+func TestSearchModel_TrailSplitAcrossPagesIsJoined(t *testing.T) {
+	t.Parallel()
+	m := trailTUIModel(t, search.Config{Owner: "o", Repo: "r", Limit: 20})
+	m = updateModel(t, m, searchMoreResultsMsg{results: []search.Result{trailHit("T1", 0.4, "C2")}})
+	m = m.switchTab(typeFilterTrails)
+	rows := m.filteredResults()
+	if len(rows) != 1 {
+		t.Fatalf("trails tab rows = %d, want the Trail once", len(rows))
+	}
+	if ids := changeIDs(rows[0]); !slices.Equal(ids, []string{"C1", "C2"}) {
+		t.Errorf("changes = %v, want both pages' Changes", ids)
+	}
+}
+
+func TestFormatResultID_TrailShowsNumber(t *testing.T) {
+	t.Parallel()
+	hit := trailHit("01M3HTQ60907AAAA", 0.9, "C1")
+	hit.Trail.ProjectTrail.Number = 478
+	if got := formatResultID(hit); got != "#478" {
+		t.Errorf("formatResultID = %q, want #478", got)
+	}
+}
+
+func TestInitialTab_FirstTabTypesCanFill(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		types []string
+		want  typeFilter
+	}{
+		{nil, typeFilterCommits},
+		{[]string{"sessions"}, typeFilterSessions},
+		{[]string{"trails", "checkpoints"}, typeFilterSessions},
+		{[]string{"trails"}, typeFilterTrails},
+	}
+	for _, c := range cases {
+		if got := initialTab(search.Config{Types: c.types}); got != c.want {
+			t.Errorf("initialTab(%v) = %q, want %q", c.types, got, c.want)
+		}
 	}
 }

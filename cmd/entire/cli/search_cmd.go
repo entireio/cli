@@ -45,8 +45,8 @@ func newSearchCmd() *cobra.Command { //nolint:maintidx // command wiring is inhe
 
 	cmd := &cobra.Command{
 		Use:   "search [query]",
-		Short: "Search checkpoints, commits, and sessions using semantic and keyword matching",
-		Long: `Search checkpoints, commits, and sessions using hybrid search (semantic + keyword),
+		Short: "Search checkpoints, commits, sessions, and trails using semantic and keyword matching",
+		Long: `Search checkpoints, commits, sessions, and trails using hybrid search (semantic + keyword),
 powered by the Entire search service.
 
 Requires authentication via 'entire login' (GitHub device flow).
@@ -61,7 +61,8 @@ and add --compact for a trimmed per-result shape suited to agents (implies
 snippet, and a truncated title instead of the full prompt (repo hits add
 description and checkpoint count). Fetch full detail
 for a single result with 'entire checkpoint explain <id>', or add --full to
-that command to pull the checkpoint's entire session transcript. For a
+that command to pull the checkpoint's entire session transcript; for a trail
+hit, use 'entire trail show <id>' instead. For a
 checkpoint or commit hit from another repo, add --repo gh/<owner>/<repo> for
 a GitHub mirror or --repo et/<project>/<repo> for an Entire-native repo. The
 forge prefix is required, and the hit's id must be ` + explainRepoTargetShapes + `
@@ -154,6 +155,7 @@ Trail number such as #166 in the query is matched as text.`,
 				})
 			}
 
+			trailStatusFlags = search.NormalizeTrailStatuses(trailStatusFlags)
 			types, err := searchResultTypes(typesFlag, trailStatusFlags)
 			if err != nil {
 				return err
@@ -1298,7 +1300,8 @@ func compactSnippet(title, snippet string) string {
 // compact JSON: per hit only identifiers, ranking, files touched, and a
 // truncated title snippet — never the full prompt. Agents fetch full detail
 // for a single hit via `entire checkpoint explain <id>` (add --full for the
-// checkpoint's entire session transcript).
+// checkpoint's entire session transcript), or `entire trail show <id>` for a
+// trail hit.
 func writeSearchCompactJSON(w io.Writer, resp *search.Response, limit, page int) error {
 	pageResults, total, totalPages, limit, page := paginateSearchResults(resp.Results, limit, page)
 

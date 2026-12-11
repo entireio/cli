@@ -191,7 +191,7 @@ func (s *semanticSearchV4Session) search(ctx context.Context, cfg search.Config)
 
 	resp, err := mergeSemanticV4Responses(ctx, cfg.Limit, cfg.Page, results)
 	if err != nil {
-		return nil, err
+		return nil, withTrailsOffHint(err, cfg)
 	}
 	resp.Warnings = append(warnings, resp.Warnings...)
 	if indexTruncated {
@@ -202,6 +202,19 @@ func (s *semanticSearchV4Session) search(ctx context.Context, cfg search.Config)
 		resp.CoverageIncomplete = true
 	}
 	return resp, nil
+}
+
+// withTrailsOffHint adds to a trail-search-off error how to search without
+// trails. A search narrowed to trails by --trail-status has no such way: the
+// filter itself needs trails.
+func withTrailsOffHint(err error, cfg search.Config) error {
+	if !errors.Is(err, search.ErrTrailSearchUnavailable) {
+		return err
+	}
+	if len(cfg.TrailStatuses) > 0 {
+		return fmt.Errorf("%w; --trail-status needs it", err)
+	}
+	return fmt.Errorf("%w; search other types by leaving trails out of --types", err)
 }
 
 // client returns the cached control-plane client, creating it on first use.
@@ -399,9 +412,9 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 			skipped = append(skipped, r.group.label())
 			skipErrs = append(skipErrs, r.err)
 		case errors.Is(r.err, search.ErrTrailSearchUnavailable):
-			// The cell answered but refused a types list whose only known
-			// entry was trails: trail search is off there. Not a failure to
-			// retry or warn about as a region outage.
+			// The cell answered but did not know the trails type, the only
+			// type it was asked for: trail search is off there. Not a failure
+			// to retry or warn about as a region outage.
 			trailsOff = append(trailsOff, r.group.label())
 		case errors.Is(r.err, search.ErrRepoFilterUnmatched):
 			// The cell answered; the repo filter just matched nothing there.
@@ -430,7 +443,7 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 	if len(pages) == 0 && lastErr == nil {
 		switch {
 		case len(trailsOff) > 0:
-			lastErr = fmt.Errorf("%w; search other types by leaving trails out of --types", search.ErrTrailSearchUnavailable)
+			lastErr = search.ErrTrailSearchUnavailable
 		case len(unmatched) > 0:
 			// Takes priority over the region message: a cell answering proves
 			// its region serves semantic search.
@@ -599,7 +612,7 @@ func joinTrailResults(merged []search.Result) []search.Result {
 			out = append(out, r)
 			continue
 		}
-		out[i] = withJoinedChanges(out[i], r.Trail.Changes)
+		out[i] = withJoinedChanges(out[i], r.Trail)
 	}
 	return out
 }
@@ -619,23 +632,37 @@ func trailJoinKey(r search.Result) string {
 	return ""
 }
 
-// withJoinedChanges returns r with more Changes added, each Change id once,
-// ordered by the Changes' own rerank score, then retrieval score. The payload
-// is copied so the cell's response is left as it was.
-func withJoinedChanges(r search.Result, more []search.TrailChange) search.Result {
+// withJoinedChanges returns r with other's Changes added, each Change id once.
+// Exact-match Changes lead, as in the merge's band order. The rest sort by
+// rerank score only when every one has it: a fallback cell's Changes carry
+// none, and a 0 there would sink them whatever their rank, so mixed lists
+// keep cell order. The joined row is complete only if every copy was. The
+// payload is copied so the cell's response is left as it was.
+func withJoinedChanges(r search.Result, other *search.TrailResult) search.Result {
 	t := *r.Trail
-	seen := make(map[string]bool, len(t.Changes)+len(more))
-	changes := make([]search.TrailChange, 0, len(t.Changes)+len(more))
-	for _, src := range [][]search.TrailChange{t.Changes, more} {
+	seen := make(map[string]bool, len(t.Changes)+len(other.Changes))
+	changes := make([]search.TrailChange, 0, len(t.Changes)+len(other.Changes))
+	allReranked := true
+	for _, src := range [][]search.TrailChange{t.Changes, other.Changes} {
 		for i := range src {
 			if id := src[i].ID; id != "" && seen[id] {
 				continue
 			}
 			seen[src[i].ID] = true
 			changes = append(changes, src[i])
+			if !isExactChange(src[i]) && src[i].SearchMeta.RerankScore == nil {
+				allReranked = false
+			}
 		}
 	}
 	sort.SliceStable(changes, func(i, j int) bool {
+		ei, ej := isExactChange(changes[i]), isExactChange(changes[j])
+		if ei != ej {
+			return ei
+		}
+		if ei || !allReranked {
+			return false
+		}
 		ri, rj := metaRerank(changes[i].SearchMeta), metaRerank(changes[j].SearchMeta)
 		if ri != rj {
 			return ri > rj
@@ -643,8 +670,13 @@ func withJoinedChanges(r search.Result, more []search.TrailChange) search.Result
 		return changes[i].SearchMeta.Score > changes[j].SearchMeta.Score
 	})
 	t.Changes = changes
+	t.ChangesComplete = t.ChangesComplete && other.ChangesComplete
 	r.Trail = &t
 	return r
+}
+
+func isExactChange(c search.TrailChange) bool {
+	return c.SearchMeta.MatchType == search.MatchTypeExact
 }
 
 // Facet names for the wire maps (truncated_types / counts_lower_bound) — the
@@ -758,7 +790,9 @@ func semanticCountsLowerBound(truncated map[string]bool, trailsServed bool) map[
 // one final page. THE CROSS-CELL MERGE ORDERING CONTRACT lives here and in
 // the BFF's mergeCellResponses (entire.io api/src/routes/search.ts) — the two
 // implementations must stay byte-identical (ENT-1777); change one, change
-// both, and update this block:
+// both, and update this block. Until the web side of trail search (ENT-3944)
+// lands, the BFF lacks three parts of it: the exact band in item 1, the
+// trail join in item 3, and the trails facet in items 4-5.
 //
 //  1. Band order: repo rows first (retrieval score desc), then tier-0 exact
 //     matches (matchType "exact": a pasted ID or SHA) in cell-response order,

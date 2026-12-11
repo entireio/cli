@@ -86,6 +86,7 @@ const (
 	searchAccent       = palette.Accent  // primary accent (titles, tabs, selection)
 	searchDetailAccent = palette.Accent2 // detail card framing
 	searchCommitAccent = palette.Blue    // commit nodes and type tags
+	searchTrailAccent  = palette.Cyan    // trail nodes and type tags
 )
 
 func newSearchStyles(ss statusStyles) searchStyles {
@@ -141,10 +142,16 @@ const (
 // tabOrder is the left-to-right tab sequence cycled by the ←/→ keys.
 var tabOrder = []typeFilter{typeFilterCommits, typeFilterSessions, typeFilterTrails, typeFilterCode}
 
-// initialTab is the leftmost tab, or Trails when trails are all the search asks
-// for: the other semantic tabs would be empty.
+// initialTab is the leftmost tab the search's --types can fill: opening on a
+// tab --types left out would show an empty list.
 func initialTab(cfg search.Config) typeFilter {
-	if slices.Equal(cfg.Types, []string{search.TypesTrails}) {
+	if len(cfg.Types) == 0 || slices.Contains(cfg.Types, "commits") {
+		return typeFilterCommits
+	}
+	if slices.Contains(cfg.Types, "sessions") || slices.Contains(cfg.Types, "checkpoints") {
+		return typeFilterSessions
+	}
+	if slices.Contains(cfg.Types, search.TypesTrails) {
 		return typeFilterTrails
 	}
 	return typeFilterCommits
@@ -404,7 +411,9 @@ func (m searchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:cyclop 
 		}
 		m.apiPage++
 		if len(msg.results) > 0 {
-			m.results = append(m.results, msg.results...)
+			// Trails are grouped per page, so a Trail whose Changes span
+			// pages arrives once per page: join it into its first row.
+			m.results = joinTrailResults(append(m.results, msg.results...))
 		} else {
 			// API returned no more results — cap total so fetch-ahead stops asking.
 			m.total = len(m.results)
@@ -1253,8 +1262,7 @@ func (m searchModel) renderCodeDetail(r codesearch.Result, contentWidth int, sho
 
 // resultNodeStyle returns the accent style for a result's graph node and type
 // tag: accent (magenta) for checkpoints, bright magenta for sessions, blue for
-// commits. The
-// selected node is always rendered in the shared selection accent.
+// commits, cyan for trails. The selected node is always rendered in the shared selection accent.
 func resultNodeStyle(s searchStyles, resultType string, selected bool) lipgloss.Style {
 	if !s.colorEnabled {
 		return lipgloss.NewStyle()
@@ -1267,6 +1275,8 @@ func resultNodeStyle(s searchStyles, resultType string, selected bool) lipgloss.
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchDetailAccent))
 	case search.TypeCommit:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchCommitAccent))
+	case search.TypeTrail:
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchTrailAccent))
 	default: // checkpoint and unknown
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchAccent))
 	}
@@ -1290,6 +1300,9 @@ func typeLabel(resultType string) string {
 func formatResultID(r search.Result) string {
 	if r.Type == search.TypeCommit && r.Commit != nil && len(r.Commit.CommitSHA) > 7 {
 		return r.Commit.CommitSHA[:7]
+	}
+	if r.Trail != nil && r.Trail.ProjectTrail != nil && r.Trail.ProjectTrail.Number > 0 {
+		return "#" + strconv.Itoa(r.Trail.ProjectTrail.Number)
 	}
 	return r.ResultID()
 }

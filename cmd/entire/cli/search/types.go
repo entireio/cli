@@ -19,6 +19,18 @@ var searchTypes = []string{"repos", "checkpoints", "commits", "prs", "sessions",
 // so the cli uses this list only for completion.
 var TrailStatuses = []string{"open", "closed"}
 
+// NormalizeTrailStatuses trims, lowercases and dedupes --trail-status values
+// as NormalizeTypes does --types; the service still validates them.
+func NormalizeTrailStatuses(statuses []string) []string {
+	var out []string
+	for _, st := range statuses {
+		if st = strings.ToLower(strings.TrimSpace(st)); st != "" {
+			out = AppendUnique(out, st)
+		}
+	}
+	return out
+}
+
 // NormalizeTypes validates and dedupes a --types list, keeping its order.
 func NormalizeTypes(types []string) ([]string, error) {
 	var out []string
