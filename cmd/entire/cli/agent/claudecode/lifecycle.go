@@ -196,7 +196,7 @@ func (c *ClaudeCodeAgent) parseSubagentStart(stdin io.Reader) (*agent.Event, err
 // subagent carries agent_id; its echo is the subagent's, not the session's, so
 // it states no intent, but the call still counts as the session's activity.
 func (c *ClaudeCodeAgent) parseSessionIntent(stdin io.Reader) (*agent.Event, error) {
-	raw, err := agent.ReadAndParseHookInput[postToolHookInputRaw](stdin)
+	raw, err := agent.ReadAndParseHookInput[sessionIntentHookInputRaw](stdin)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +207,10 @@ func (c *ClaudeCodeAgent) parseSessionIntent(stdin io.Reader) (*agent.Event, err
 			}
 		}
 	}
-	return agent.ToolActivity(raw.SessionID), nil
+	event := agent.ToolActivity(raw.SessionID)
+	// The dispatcher tells a hook Cursor forwards apart by its transcript path.
+	event.SessionRef = raw.TranscriptPath
+	return event, nil
 }
 
 func (c *ClaudeCodeAgent) parseSubagentEnd(stdin io.Reader) (*agent.Event, error) {

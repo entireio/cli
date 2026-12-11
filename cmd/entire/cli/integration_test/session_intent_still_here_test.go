@@ -52,6 +52,14 @@ func stillHereCases() []stillHereCase {
 	return []stillHereCase{
 		claude("claude read call", "Read", ""),
 		claude("claude subagent call", "Grep", "a1"),
+		{name: "claude MCP call", agentName: agentClaudeCode, agentType: "Claude Code", hook: "session-intent", sessionID: "claude-session-1",
+			payload: func(id string) map[string]any {
+				// A full PostToolUse payload: an MCP result is a list of
+				// content blocks, not an object.
+				return map[string]any{"session_id": id, "transcript_path": "", "cwd": "", "permission_mode": "default",
+					"hook_event_name": "PostToolUse", "tool_name": "mcp__linear__get_issue", "tool_use_id": "toolu_2",
+					"tool_input": map[string]any{"id": "x"}, "tool_response": []any{map[string]any{"type": "text", "text": "done"}}}
+			}},
 		codex("codex shell call", "Bash", "", map[string]any{"command": "go test ./..."}),
 		codex("codex MCP call", "mcp__linear__get_issue", "", map[string]any{"id": "x"}),
 		codex("codex subagent call", "Bash", "child", map[string]any{"command": "ls"}),

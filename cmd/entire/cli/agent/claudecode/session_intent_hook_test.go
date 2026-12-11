@@ -643,6 +643,20 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 			input: `{"session_id":"s1","tool_name":"Read","tool_use_id":"t2","tool_input":{"file_path":"/r/main.go"}}`,
 		},
 		{
+			// An MCP tool's result is a list of content blocks, not an object.
+			name:  "MCP tool call",
+			input: `{"session_id":"s1","transcript_path":"/t.jsonl","tool_name":"mcp__linear__get_issue","tool_use_id":"t3","tool_input":{"id":"x"},"tool_response":[{"type":"text","text":"done"}]}`,
+		},
+		{
+			name:  "string tool result",
+			input: `{"session_id":"s1","tool_name":"WebFetch","tool_input":{"url":"https://example.com"},"tool_response":"page text"}`,
+		},
+		{
+			name:       "echo with a string result",
+			input:      `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: ship it\""},"tool_response":"Entire-Session-Intent: ship it"}`,
+			wantIntent: "ship it",
+		},
+		{
 			name:  "subagent tool call",
 			input: `{"session_id":"s1","agent_id":"a1","agent_type":"Explore","tool_name":"Grep","tool_input":{"pattern":"x"}}`,
 		},
@@ -663,6 +677,17 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An activity event keeps the call's transcript path, which is how a hook
+// Cursor forwards to Claude Code's settings is told apart.
+func TestParseHookEvent_SessionIntent_KeepsTranscriptPath(t *testing.T) {
+	t.Parallel()
+	event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent,
+		strings.NewReader(`{"session_id":"s1","transcript_path":"/home/u/.cursor/t.jsonl","tool_name":"Read","tool_input":{}}`))
+	require.NoError(t, err)
+	require.NotNil(t, event)
+	require.Equal(t, "/home/u/.cursor/t.jsonl", event.SessionRef)
 }
 
 // The hook is registered as a subcommand.
