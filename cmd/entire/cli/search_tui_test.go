@@ -540,7 +540,7 @@ func TestSearchModel_TypeFilterArrowKeys(t *testing.T) {
 		t.Errorf("commit filter: got %d results, want 1", len(m.filteredResults()))
 	}
 
-	// → cycles Commits → Sessions → Code → wraps back to Commits.
+	// → cycles Commits → Sessions → Trails → Code → wraps back to Commits.
 	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
 	if m.filterType != typeFilterSessions {
 		t.Errorf("after →: filterType = %q, want %q", m.filterType, typeFilterSessions)
@@ -548,23 +548,19 @@ func TestSearchModel_TypeFilterArrowKeys(t *testing.T) {
 	if len(m.filteredResults()) != 1 {
 		t.Errorf("session filter: got %d results, want 1", len(m.filteredResults()))
 	}
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
-	if m.filterType != typeFilterCode {
-		t.Errorf("after →→: filterType = %q, want %q", m.filterType, typeFilterCode)
-	}
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
-	if m.filterType != typeFilterCommits {
-		t.Errorf("after →→→: filterType = %q, want %q (wrap)", m.filterType, typeFilterCommits)
+	for i, want := range []typeFilter{typeFilterTrails, typeFilterCode, typeFilterCommits} {
+		m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+		if m.filterType != want {
+			t.Errorf("after %d more →: filterType = %q, want %q", i+1, m.filterType, want)
+		}
 	}
 
 	// ← cycles the other way, wrapping from the first tab to the last.
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
-	if m.filterType != typeFilterCode {
-		t.Errorf("after ←: filterType = %q, want %q (wrap)", m.filterType, typeFilterCode)
-	}
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
-	if m.filterType != typeFilterSessions {
-		t.Errorf("after ←←: filterType = %q, want %q", m.filterType, typeFilterSessions)
+	for i, want := range []typeFilter{typeFilterCode, typeFilterTrails, typeFilterSessions} {
+		m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
+		if m.filterType != want {
+			t.Errorf("after %d ←: filterType = %q, want %q", i+1, m.filterType, want)
+		}
 	}
 }
 
@@ -1560,7 +1556,7 @@ func TestSearchModel_ComputeTypeCounts(t *testing.T) {
 	t.Parallel()
 
 	m := testMultiTypeModel()
-	cm, ss := m.computeTypeCounts()
+	cm, ss, _ := m.computeTypeCounts()
 	if cm != 1 {
 		t.Errorf("commits = %d, want 1", cm)
 	}
@@ -1574,7 +1570,7 @@ func TestSearchModel_ComputeTypeCounts_UsesAPICounts(t *testing.T) {
 
 	m := testMultiTypeModel()
 	m.counts = &search.TypeCounts{Checkpoints: 10, Commits: 5, Sessions: 3}
-	cm, ss := m.computeTypeCounts()
+	cm, ss, _ := m.computeTypeCounts()
 	if cm != 5 {
 		t.Errorf("commits = %d, want 5", cm)
 	}
