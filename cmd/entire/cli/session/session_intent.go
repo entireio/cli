@@ -68,9 +68,11 @@ func (s *IntentState) Pending() bool {
 }
 
 // MayBeSent reports whether entire-api may hold the intent: it accepted one,
-// or a send is in flight or went unanswered and may have landed.
+// or a send is in flight or went unanswered and may have landed. An attempt
+// that carries an end counts too: an end is only sent for an intent entire-api
+// may hold, and its attempt replaces the one that carried the intent.
 func (s *IntentState) MayBeSent() bool {
-	return s.SentText != "" || (s.Attempt != nil && s.Attempt.Intent != "")
+	return s.SentText != "" || (s.Attempt != nil && (s.Attempt.Intent != "" || s.Attempt.EndedAt != nil))
 }
 
 // StillHereDue reports whether entire-api should hear that the session is

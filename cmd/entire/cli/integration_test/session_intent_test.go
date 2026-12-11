@@ -731,6 +731,30 @@ func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
 		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out, never the intent")
 	})
 
+	// A failed end send must not erase that entire-api may hold the intent:
+	// another sender already queued still sends the end.
+	t.Run("end send fails", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err)
+		optOutOfSessionIntent(t, env)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		_, err = env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err, "the end send fails too")
+
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 3, "the next sender retries the end")
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[2].Body))
+		require.Equal(t, posts[1].Key, posts[2].Key, "the retry resends the end under its key")
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
 	t.Run("intent never sent", func(t *testing.T) {
 		t.Parallel()
 		env, server := newSessionIntentEnv(t)
