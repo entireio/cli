@@ -8,8 +8,12 @@
 //   - Cache: discovery caches (nodes.json, cluster_cores.json,
 //     api_discovery.json). $XDG_CACHE_HOME/entire if set, else
 //     ~/.cache/entire.
+//   - Data: managed plugins and the personal checkpoint store, data that is
+//     neither configuration nor evictable. $ENTIRE_DATA_DIR if set, else
+//     $XDG_DATA_HOME/entire (LOCALAPPDATA\entire on Windows), else
+//     ~/.local/share/entire.
 //
-// Under `go test`, both fall back to a throwaway per-process directory when
+// Under `go test`, all three fall back to a throwaway per-process directory when
 // their env override is unset (see internal/testdirs), so a test that
 // forgets to isolate can never read or pollute the developer's real state.
 package userdirs
@@ -31,7 +35,16 @@ const (
 	EnvConfigDir = "ENTIRE_CONFIG_DIR"
 	// EnvCacheHome overrides the per-user cache directory's parent.
 	EnvCacheHome = "XDG_CACHE_HOME"
+	// EnvDataDir overrides the per-user data directory.
+	EnvDataDir = "ENTIRE_DATA_DIR"
+	// envDataHome is the XDG parent of the data directory, ignored on Windows.
+	envDataHome = "XDG_DATA_HOME"
+	// envLocalAppData is the Windows parent of the data directory.
+	envLocalAppData = "LOCALAPPDATA"
 )
+
+// goosWindows is runtime.GOOS on Windows.
+const goosWindows = "windows"
 
 // RequireAbsoluteOverride rejects a non-absolute directory override.
 //
@@ -132,7 +145,7 @@ var geteuid = os.Geteuid
 // ENTIRE_CONFIG_DIR and the other explicit overrides beat this. Windows uses
 // os.UserHomeDir unchanged.
 func Home() (string, error) {
-	if runtime.GOOS != "windows" && (geteuid() == 0 || os.Getenv("HOME") == "") {
+	if runtime.GOOS != goosWindows && (geteuid() == 0 || os.Getenv("HOME") == "") {
 		if u, err := user.Current(); err == nil && u.HomeDir != "" {
 			return u.HomeDir, nil
 		}
@@ -178,6 +191,38 @@ func cacheDir() (string, error) {
 		return ownFallbackDir(".cache", "entire"), nil //nolint:nilerr // see ownFallbackDir
 	}
 	return filepath.Join(home, ".cache", "entire"), nil
+}
+
+// DataDirChecked returns the per-user data directory, reporting a rejected
+// override. Not created.
+func DataDirChecked() (string, error) {
+	return dataDir()
+}
+
+// dataDir resolves the data directory: ENTIRE_DATA_DIR, then the platform's
+// own variable (LOCALAPPDATA on Windows, XDG_DATA_HOME elsewhere; XDG is
+// ignored on Windows, whose users expect Windows conventions), then the
+// go-test fallback, then the home-relative default.
+func dataDir() (string, error) {
+	if dir := os.Getenv(EnvDataDir); dir != "" {
+		return dir, RequireAbsoluteOverride(EnvDataDir, dir)
+	}
+	parentVar, homeParts := envDataHome, []string{".local", "share", "entire"}
+	if runtime.GOOS == goosWindows {
+		parentVar, homeParts = envLocalAppData, []string{"AppData", "Local", "entire"}
+	}
+	if parent := os.Getenv(parentVar); parent != "" {
+		return filepath.Join(parent, "entire"), RequireAbsoluteOverride(parentVar, parent)
+	}
+	if dir, ok := testdirs.Dir("data"); ok {
+		return filepath.Join(dir, "entire"), nil
+	}
+	home, err := Home()
+	if err != nil {
+		// See configDir: the fallback is usable, so there is nothing to report.
+		return ownFallbackDir(homeParts...), nil //nolint:nilerr // see ownFallbackDir
+	}
+	return filepath.Join(append([]string{home}, homeParts...)...), nil
 }
 
 // ownFallbackDir builds the home-relative default for a machine where
@@ -233,7 +278,7 @@ func EnsurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == goosWindows {
 		return nil
 	}
 	info, err := os.Stat(dir)
@@ -278,6 +323,18 @@ func ConfigRootForRead() (*os.Root, error) {
 // creating it.
 func CacheRoot() (*os.Root, error) {
 	return resolveUserRoot(cacheDir, true)
+}
+
+// DataRoot returns the shared *os.Root over the per-user data directory,
+// creating it private (0700). DataRootForRead is the same without creation.
+func DataRoot() (*os.Root, error) {
+	return resolveUserRoot(dataDir, true)
+}
+
+// DataRootForRead is DataRoot without creating the directory. A missing
+// directory is reported unwrapped, so callers classify it with os.IsNotExist.
+func DataRootForRead() (*os.Root, error) {
+	return resolveUserRoot(dataDir, false)
 }
 
 // resolveUserRoot fails on a rejected override before any directory is created:

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // testPluginName is the bare plugin name used across managed-store tests.
@@ -62,12 +63,13 @@ func TestPluginParentDir_WindowsIgnoresXDG(t *testing.T) { //nolint:paralleltest
 	// rooted at the XDG path — Windows users expect Windows conventions.
 	xdg := t.TempDir()
 	t.Setenv(pluginEnvPluginDir, "")
+	t.Setenv(userdirs.EnvDataDir, "")
 	t.Setenv("XDG_DATA_HOME", xdg)
 	got, err := pluginParentDir()
 	if err != nil {
 		t.Fatalf("pluginParentDir: %v", err)
 	}
-	xdgRoot := filepath.Clean(filepath.Join(xdg, pluginManagedTopDir, pluginManagedSubDir))
+	xdgRoot := filepath.Clean(filepath.Join(xdg, "entire", pluginManagedSubDir))
 	if strings.HasPrefix(filepath.Clean(got), xdgRoot) {
 		t.Errorf("pluginParentDir = %q is rooted at XDG path %q; XDG_DATA_HOME must be ignored on Windows", got, xdgRoot)
 	}
@@ -78,6 +80,7 @@ func TestPluginParentDir_UnixHonorsXDG(t *testing.T) { //nolint:paralleltest // 
 		t.Skip("Unix-only behavior")
 	}
 	t.Setenv(pluginEnvPluginDir, "")
+	t.Setenv(userdirs.EnvDataDir, "")
 	xdg := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", xdg)
 	got, err := pluginParentDir()
@@ -649,6 +652,7 @@ func TestInstallPluginFromPath_AtomicForceReplace(t *testing.T) { //nolint:paral
 // answer it far from the cause.
 func TestPluginParentDir_RejectsRelativePlatformOverride(t *testing.T) { //nolint:paralleltest // mutates env
 	t.Setenv(pluginEnvPluginDir, "")
+	t.Setenv(userdirs.EnvDataDir, "")
 	varName := "XDG_DATA_HOME"
 	if runtime.GOOS == windowsGOOS {
 		varName = "LOCALAPPDATA"

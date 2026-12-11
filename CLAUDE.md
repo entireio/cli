@@ -81,7 +81,7 @@ implementations/tests. Check `.golangci.yaml`; handle errors and avoid duplicati
   `tokenstore.UseFileBackendForTesting` when isolation between tests is needed.
   Tests that can reach the OS keyring need `keyring.MockInit()` in `TestMain`.
 - Spawned binaries do not inherit Go's test detection. Harnesses must isolate
-  `ENTIRE_CONFIG_DIR`, `XDG_CACHE_HOME`, `ENTIRE_TOKEN_STORE=file`,
+  `ENTIRE_CONFIG_DIR`, `XDG_CACHE_HOME`, `ENTIRE_DATA_DIR`, `ENTIRE_TOKEN_STORE=file`,
   `ENTIRE_TOKEN_STORE_PATH`, and `ENTIRE_TEST_AUTH_STORE_FILE`.
 - Prefer `execx.NonInteractive` for real CLI/git test subprocesses so a developer's
   terminal cannot make them prompt or hang.
@@ -104,7 +104,7 @@ I/O beneath it.** Read the filesystem reference before adding or changing I/O.
 | Agent hook configuration | `agent.HookConfigFile` |
 | Agent session store | `agent.SessionStore` |
 | Active git hooks directory | `strategy.hooksRootForInstall` / `ForRemoval` |
-| Per-user config/cache | `userdirs.ConfigRoot` / `CacheRoot` |
+| Per-user config/cache/data | `userdirs.ConfigRoot` / `CacheRoot` / `DataRoot` |
 | Managed plugins | `pluginRoot` |
 
 - Root bases come from trusted resolvers, **not `filepath.Dir(target)`**. Confining

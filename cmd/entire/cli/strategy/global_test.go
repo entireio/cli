@@ -41,6 +41,11 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv(userdirs.EnvConfigDir, filepath.Join(isolationDir, "config")); err != nil {
 		panic(fmt.Errorf("set %s: %w", userdirs.EnvConfigDir, err))
 	}
+	// The personal checkpoint store lives under the data directory; an
+	// inherited XDG_DATA_HOME would beat the go-test fallback.
+	if err := os.Setenv(userdirs.EnvDataDir, filepath.Join(isolationDir, "data")); err != nil {
+		panic(fmt.Errorf("set %s: %w", userdirs.EnvDataDir, err))
+	}
 
 	// The commit hooks read GIT_EDITOR=: as git opening no editor, and these
 	// tests run them in-process: a value the developer's shell exports (a git
