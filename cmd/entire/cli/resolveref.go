@@ -467,8 +467,8 @@ func resolveProjectByName(ctx context.Context, c projectRefClient, name string) 
 
 // resolveRepoRefResolved turns a repo reference into its ULID, plus the
 // server's name for whatever it resolved to. A ULID passes through. A native
-// path ref (`/et/<project>/<repo>`, the `path` the API returns and
-// `repo clone` accepts) carries its own project scope. A bare name requires a
+// path ref (`/et/<project>/<repo>` or `/gh/<owner>/<repo>`, the forms the
+// API returns and `repo clone` accepts) carries its own project scope. A bare name requires a
 // project scope (projectRef, et/<name>, or an older bare name or ULID) because repo names are
 // unique only within a project. Either way the repo is resolved via the
 // server's case-insensitive by-name lookup, scoped to that project.
@@ -476,8 +476,9 @@ func resolveProjectByName(ctx context.Context, c projectRefClient, name string) 
 // Repo names can never contain '/' (see nativeRepoRe), so any slash-bearing
 // ref is dispatched to the path grammar and never sent to the by-name lookup —
 // and per #2252 a ref must name its forge: a bare `<a>/<b>` is refused with a
-// suggestion rather than read as native, and a `/gh/` mirror ref is refused
-// rather than read as a name.
+// suggestion rather than read as native. A gh/ project or path is looked up
+// as a GitHub repo, never as an Entire one: `--project gh/acme web` is the
+// mirror acme/web, not /et/acme/web.
 func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRef string) (resolvedRef, error) {
 	if looksLikeULID(ref) {
 		return resolvedRef{ID: ref}, nil
@@ -490,12 +491,6 @@ func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRe
 		if project, err = parseControlPlaneProject(projectRef); err != nil {
 			return resolvedRef{}, err
 		}
-		// A mirror repo has no name route here (its /gh/ path is refused
-		// below too); reading gh/<owner> as a project name would resolve
-		// /et/<owner>/<repo>, someone else's repo.
-		if project.isMirror() {
-			return resolvedRef{}, fmt.Errorf("--project %s is a GitHub owner's project; this command takes an Entire repo, as a name with --project %s/<name> or its %s/<project>/<repo> path", project.raw, nativeCloneForge, nativeCloneForge)
-		}
 	}
 	// Dispatch on the ref as given, not on trimRefPrefix's output: trimming
 	// first would let `/web` (leading slash, one segment) slip through to the
@@ -505,10 +500,13 @@ func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRe
 		return resolveRepoPathRef(ctx, c, ref, project)
 	}
 	if projectRef == "" {
-		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> to resolve it, use its %s/<project>/<repo> path, or a repo ULID", ref, nativeCloneForge, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("repo %q is a name; pass --project %s/<name> or %s/<owner> to resolve it, use its %s/<project>/<repo> or %s/<owner>/<repo> path, or a repo ULID", ref, nativeCloneForge, mirrorCloneForge, nativeCloneForge, mirrorCloneForge)
 	}
 	// The path lookup takes names only. A project ULID has no name route, so
 	// it stays on the project-scoped listing.
+	if project.isMirror() {
+		return resolveRepoByForgePath(ctx, c, mirrorCloneForge, project.value, ref)
+	}
 	if !project.isID() {
 		return resolveNativeRepoByPath(ctx, c, project.value, ref)
 	}
@@ -533,35 +531,65 @@ func resolveRepoRefResolved(ctx context.Context, c repoRefClient, ref, projectRe
 // The server answers unknown and unauthorized alike, so the miss is one error.
 // It wraps errNamedRefNotFound so routing callers classify it as definitive.
 func resolveNativeRepoByPath(ctx context.Context, c repoRefClient, project, repoName string) (resolvedRef, error) {
-	fullName := project + "/" + repoName
+	return resolveRepoByForgePath(ctx, c, nativeCloneForge, project, repoName)
+}
+
+// resolveRepoByForgePath is resolveNativeRepoByPath for either forge: an et/
+// <project>/<repo> asks for the Entire repo, a gh/<owner>/<repo> for the
+// GitHub one, so one forge's path never resolves the other's repo. A GitHub
+// address that was detached into an Entire project is refused with its new
+// path rather than acted on.
+func resolveRepoByForgePath(ctx context.Context, c repoRefClient, forge, owner, repoName string) (resolvedRef, error) {
+	provider := repoProviderEntire
+	if forge == mirrorCloneForge {
+		provider = repoProviderGitHub
+	}
+	fullName := owner + "/" + repoName
 	out, err := c.ResolveRepos(ctx, &coreapi.ResolveReposInputBody{
-		Repositories: []coreapi.RepoReference{{Provider: repoProviderEntire, FullName: fullName}},
+		Repositories: []coreapi.RepoReference{{Provider: provider, FullName: fullName}},
 	})
 	if err != nil {
 		return resolvedRef{}, fmt.Errorf("resolve repo: %w", err)
 	}
 	for _, r := range out.Resolutions {
-		if r.Provider != repoProviderEntire || !strings.EqualFold(r.RequestedFullName, fullName) {
+		if r.Provider != provider || !strings.EqualFold(r.RequestedFullName, fullName) {
 			continue
 		}
-		if r.Status == coreapi.RepoResolutionStatusUnavailable {
+		if r.Status == coreapi.RepoResolutionStatusMoved {
+			return resolvedRef{}, movedRepoErr(forge, fullName, r.MovedTo)
+		}
+		if r.Status == coreapi.RepoResolutionStatusUnavailable || r.Status == coreapi.RepoResolutionStatusNoMirror {
 			break
 		}
 		if id := strings.TrimSpace(r.RepoId.Or("")); id != "" {
-			return resolvedRef{ID: id, Name: nativeRepoPath(r.FullName.Or(""))}, nil
+			return resolvedRef{ID: id, Name: forgeRepoPath(forge, r.FullName.Or(""))}, nil
 		}
 	}
-	return resolvedRef{}, noRepoAtPathErr(project, repoName)
+	return resolvedRef{}, noRepoAtPathErr(forge, owner, repoName)
+}
+
+// movedRepoErr refuses an address Core reports as moved, naming where to.
+func movedRepoErr(forge, fullName string, to coreapi.OptRepoReference) error {
+	from := qualifyRepoRef(forge, fullName)
+	if ref, ok := to.Get(); ok && ref.Provider == repoProviderEntire && strings.TrimSpace(ref.FullName) != "" {
+		return fmt.Errorf("repo %s was detached and moved to %s; use that path", from, nativeRepoPath(ref.FullName))
+	}
+	return fmt.Errorf("repo %s was moved; run `entire repo view %s` for its new address", from, from)
+}
+
+// forgeRepoPath is nativeRepoPath for either forge.
+func forgeRepoPath(forge, fullName string) string {
+	trimmed := strings.Trim(strings.TrimSpace(fullName), "/")
+	if trimmed == "" {
+		return ""
+	}
+	return qualifyRepoRef(forge, trimmed)
 }
 
 // nativeRepoPath spells a <project>/<repo> full name the way the user addresses
 // it, so the echoed identifier is a ref they could paste back.
 func nativeRepoPath(fullName string) string {
-	trimmed := strings.Trim(strings.TrimSpace(fullName), "/")
-	if trimmed == "" {
-		return ""
-	}
-	return qualifyRepoRef(nativeCloneForge, trimmed)
+	return forgeRepoPath(nativeCloneForge, fullName)
 }
 
 // resolveRepoRef turns a repo reference into its ULID; see
@@ -571,42 +599,40 @@ func resolveRepoRef(ctx context.Context, c repoRefClient, ref, projectRef string
 	return r.ID, err
 }
 
-// resolveRepoPathRef resolves a slash-bearing repo ref: the native
-// `/et/<project>/<repo>` path (leading slash optional, `.git` suffix dropped —
-// parseNativeCloneRef owns that grammar). The ref names its own project, so a
-// --project given alongside it is checked for agreement rather than trusted or
-// ignored: a name compares case-insensitively (the server matches lower(name)
-// and project names are globally unique) before any request; a ULID compares
-// against the resolved repo's owning project, which costs one GetRepo.
+// resolveRepoPathRef resolves a slash-bearing repo ref: `/et/<project>/<repo>`
+// or `/gh/<owner>/<repo>` (leading slash optional, `.git` suffix dropped —
+// parseNativeCloneRef and parseMirrorCloneRef own those grammars). The ref
+// names its own project, so a --project given alongside it is checked for
+// agreement rather than trusted or ignored: a reference or name compares
+// case-insensitively (the server matches lower(name) and project names are
+// globally unique) before any request; a ULID compares against the resolved
+// repo's owning project, which costs one GetRepo. A gh/ path takes only its
+// own gh/<owner> project.
 func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projectFlag controlPlaneProject) (resolvedRef, error) {
-	// The refusal is about the ref SHAPE, not about the command. Several
-	// commands sharing this resolver DO address mirror repos by ULID — `repo
-	// protection list` has a purpose-built mirror branch (protectionMirrorNote)
-	// telling the user branch protection is governed upstream, which is a better
-	// answer than any this message could give. Saying "this command addresses
-	// Entire-native repos" was therefore false, and pointing at `entire repo
-	// mirror` is a dead end from `repo protection` and `repo visibility`, which
-	// have no counterpart there. What genuinely cannot work is the by-name
-	// lookup below: it resolves a project and then a repo inside it, and a
-	// mirror is in no project. So name the way through — the ULID.
 	if declaresForge(ref, mirrorCloneForge) {
-		return resolvedRef{}, fmt.Errorf("repo %q is a GitHub mirror ref; only the native %s/<project>/<repo> path resolves by name here — pass the repo's ULID instead, or see `entire repo mirror` for the mirror-specific commands", ref, nativeCloneForge)
+		_, owner, repoName, err := parseMirrorCloneRef(ref)
+		if err != nil {
+			return resolvedRef{}, fmt.Errorf("invalid repo ref %q: %w", ref, err)
+		}
+		named := mirrorCloneForge + "/" + owner
+		if projectFlag.raw != "" && !projectFlag.isID() && (!projectFlag.isMirror() || !strings.EqualFold(projectFlag.value, owner)) {
+			return resolvedRef{}, projectMismatchErr(projectFlag.raw, named, ref)
+		}
+		resolved, err := resolveRepoByForgePath(ctx, c, mirrorCloneForge, owner, repoName)
+		if err != nil {
+			return resolvedRef{}, err
+		}
+		return resolved, checkRepoOwningProject(ctx, c, resolved.ID, projectFlag, named, ref)
 	}
 	project, repoName, parseErr := parseNativeCloneRef(ref)
 	if parseErr != nil {
 		if declaresForge(ref, nativeCloneForge) {
 			return resolvedRef{}, fmt.Errorf("invalid repo ref %q: %w", ref, parseErr)
 		}
-		// A bare <a>/<b> names no forge (#2252): suggest the native reading when
-		// it would parse, instead of guessing it or 404ing a by-name lookup that
+		// A bare <a>/<b> names no forge (#2252): suggest each reading that
+		// would parse, instead of guessing one or 404ing a by-name lookup that
 		// can never match a slash-bearing name.
-		//
-		// Deliberately not bareRefSuggestions, which answers the same question
-		// for `repo clone`: it also offers the /gh/ reading, and this resolver
-		// refuses /gh/ refs outright (see above). A suggestion that fails on the
-		// next run is worse than none.
-		native := qualifyRepoRef(nativeCloneForge, trimRefPrefix(ref))
-		if _, _, err := parseNativeCloneRef(native); err == nil {
+		if suggestions := bareRefSuggestions(ref); len(suggestions) > 0 {
 			// The suggested path names its own project, so a --project already
 			// on the command line would fail the agreement check below on the
 			// very next run. Say so here rather than making them find out.
@@ -614,27 +640,35 @@ func resolveRepoPathRef(ctx context.Context, c repoRefClient, ref string, projec
 			if projectFlag.raw != "" {
 				drop = fmt.Sprintf(" (and drop --project %q, which the path supplies)", projectFlag.raw)
 			}
-			return resolvedRef{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?%s", ref, native, drop)
+			return resolvedRef{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?%s", ref, strings.Join(suggestions, " or "), drop)
 		}
-		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected %s/<project>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge)
+		return resolvedRef{}, fmt.Errorf("invalid repo ref %q: expected %s/<project>/<repo>, %s/<owner>/<repo>, a repo name with --project, or a repo ULID", ref, nativeCloneForge, mirrorCloneForge)
 	}
-	if projectFlag.raw != "" && !projectFlag.isID() && !strings.EqualFold(projectFlag.value, project) {
-		return resolvedRef{}, projectMismatchErr(projectFlag.raw, project, ref)
+	if projectFlag.raw != "" && !projectFlag.isID() && (projectFlag.isMirror() || !strings.EqualFold(projectFlag.value, project)) {
+		return resolvedRef{}, projectMismatchErr(projectFlag.raw, nativeCloneForge+"/"+project, ref)
 	}
 	resolved, err := resolveNativeRepoByPath(ctx, c, project, repoName)
 	if err != nil {
 		return resolvedRef{}, err
 	}
-	if projectFlag.isID() {
-		repo, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: resolved.ID})
-		if err != nil {
-			return resolvedRef{}, fmt.Errorf("get repo: %w", err)
-		}
-		if !strings.EqualFold(projectFlag.value, repo.Response.OwningProjectId) {
-			return resolvedRef{}, projectMismatchErr(projectFlag.raw, project, ref)
-		}
+	return resolved, checkRepoOwningProject(ctx, c, resolved.ID, projectFlag, nativeCloneForge+"/"+project, ref)
+}
+
+// checkRepoOwningProject compares a --project ULID with the resolved repo's
+// owning project (a mirror's is its owner's gh/ project); any other flag was
+// already compared by name.
+func checkRepoOwningProject(ctx context.Context, c repoRefClient, repoID string, projectFlag controlPlaneProject, named, ref string) error {
+	if !projectFlag.isID() {
+		return nil
 	}
-	return resolved, nil
+	repo, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: repoID})
+	if err != nil {
+		return fmt.Errorf("get repo: %w", err)
+	}
+	if !strings.EqualFold(projectFlag.value, repo.Response.OwningProjectId) {
+		return projectMismatchErr(projectFlag.raw, named, ref)
+	}
+	return nil
 }
 
 // resolveRepoPathResolved resolves the one repo spelling `repo grant` accepts,
@@ -744,8 +778,8 @@ func noRepoNamedErr(name string) error {
 // resolveRepoRefResolved), and the server's resolve endpoint matches the name
 // as sent, so `widgets.git --project acme` misses exactly as it does with a
 // project ULID and needs the same explanation.
-func noRepoAtPathErr(project, repoName string) error {
-	msg := fmt.Sprintf("repo %s/%s/%s not found or not shared with you", nativeCloneForge, project, repoName)
+func noRepoAtPathErr(forge, owner, repoName string) error {
+	msg := fmt.Sprintf("repo %s/%s/%s not found or not shared with you", forge, owner, repoName)
 	return &namedRefNotFoundError{message: msg + gitSuffixMissHint(repoName)}
 }
 

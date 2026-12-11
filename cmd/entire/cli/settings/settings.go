@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -135,6 +136,11 @@ type EntireSettings struct {
 	// repoRule is how the developer's own settings decide this repository.
 	// See RepoRule.
 	repoRule RepoRule
+	// sessionIntentOff and sessionIntentBy are the session intent answer
+	// across every layer, and the layer that decided it. See
+	// resolveSessionIntent.
+	sessionIntentOff bool
+	sessionIntentBy  string
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -262,6 +268,8 @@ type EntireSettings struct {
 	// converters turn that call into a session_intent block. Intent is on by
 	// default, so the stored value is the opt-out, and the zero value is the
 	// default. The injected text is fixed by the CLI, never taken from settings.
+	// It holds only what the repository's settings files say; the user
+	// settings file's opt-out is applied by IsSessionIntentEnabled.
 	DisableSessionIntent bool `json:"disable_session_intent,omitempty"`
 
 	// Deprecated: the opt-in key from nightlies before session intent was on
@@ -830,6 +838,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	if err != nil {
 		return nil, fmt.Errorf("reading settings file: %w", err)
 	}
+	projectDisablesSessionIntent := settings.DisableSessionIntent
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -917,6 +926,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		if err := mergeJSON(settings, localData); err != nil {
 			return nil, fmt.Errorf("merging local settings: %w", err)
 		}
+	}
+	if err := resolveSessionIntent(settings, projectDisablesSessionIntent, overlay, repoMatches, localData); err != nil {
+		return nil, err
 	}
 	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
 		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(rule.Key))
@@ -1288,6 +1300,13 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	}
 
 	if err := decodeSettingsStrict(data, settings); err != nil {
+		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	if settings.DisableSessionIntent, _, err = sessionIntentOptOut(raw); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
 
@@ -2594,9 +2613,10 @@ func (s *EntireSettings) IsPushSessionsDisabled() bool {
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
-// their session intent: on unless disable_session_intent is set.
+// their session intent: on unless disable_session_intent is set in a layer
+// that decides it (see resolveSessionIntent).
 func (s *EntireSettings) IsSessionIntentEnabled() bool {
-	return s != nil && !s.DisableSessionIntent
+	return s != nil && !s.DisableSessionIntent && !s.sessionIntentOff
 }
 
 // IsSessionIntentEnabled reports whether agent sessions are asked to publish
@@ -2659,12 +2679,63 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
+	stored := storedSessionIntent(filePathAbs)
+	if len(stored) > 0 || settings.DisableSessionIntent {
+		// Write the file's own value, never the struct's: after a merged
+		// Load the struct holds the local file's value over the project's,
+		// so a local false would delete the team's opt-out and a local true
+		// would be copied into the committed file. A stored false also turns
+		// intent on over a user-wide opt-out, and omitempty would drop it.
+		raw := map[string]json.RawMessage{}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return fmt.Errorf("marshaling settings: %w", err)
+		}
+		DeleteSessionIntentKeys(raw)
+		maps.Copy(raw, stored)
+		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
+	}
 
 	ensureDecidedBeforeFirstSettingsFile(ctx)
 	if err := writeConfinedAtomic(filePathAbs, data, 0o644); err != nil {
 		return fmt.Errorf("writing settings file: %w", err)
 	}
 	return nil
+}
+
+// storedSessionIntent returns every disable_session_intent key the settings
+// file at path stores, in any case, with its value as written. An unreadable
+// or absent file stores none.
+func storedSessionIntent(path string) map[string]json.RawMessage {
+	data, err := readConfined(path)
+	if err != nil {
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return nil
+	}
+	return sessionIntentEntries(raw)
+}
+
+// sessionIntentEntries returns raw's disable_session_intent keys in any case:
+// the settings decoder matches field names case-insensitively, so each of
+// them is read as the setting.
+func sessionIntentEntries(raw map[string]json.RawMessage) map[string]json.RawMessage {
+	found := map[string]json.RawMessage{}
+	for key, value := range raw {
+		if strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
+			found[key] = value
+		}
+	}
+	return found
+}
+
+// DeleteSessionIntentKeys removes disable_session_intent from raw in every
+// case the settings decoder would read.
+func DeleteSessionIntentKeys(raw map[string]json.RawMessage) {
+	for key := range sessionIntentEntries(raw) {
+		delete(raw, key)
+	}
 }
 
 // SaveOptionsToFile writes settings loaded by LoadFromFile back to file
@@ -2697,6 +2768,13 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	}
 	if _, had := existing["enabled"]; !had {
 		delete(raw, "enabled")
+	}
+	// A stored false turns session intent on over a user-wide opt-out, and
+	// omitempty would drop it. No typed writer changes this key, so the file
+	// keeps every spelling of it as written.
+	if stored := sessionIntentEntries(existing); len(stored) > 0 {
+		DeleteSessionIntentKeys(raw)
+		maps.Copy(raw, stored)
 	}
 	var order []string
 	if exists {

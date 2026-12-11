@@ -166,8 +166,10 @@ const retiredDenyRuleWarning = "\n  A retired Entire permission rule in this rep
 // when the repo's Entire hooks lack one this CLI needs, so whatever a newer
 // CLI added hooks for silently records nothing. Like retiredDenyRuleWarning,
 // it reports and points at the fix; it never rewrites the tracked config.
+// The fix is doctor, which offers to add them: the user already set up Claude
+// Code, so telling them to add it again reads as setup they have done.
 const missingHooksWarning = "\n  Entire's Claude Code hooks in this repo are missing hooks this CLI needs," +
-	"\n  so some activity isn't recorded. Run 'entire agent add claude-code' to add them."
+	"\n  so some activity isn't recorded. Run 'entire doctor' to add them."
 
 // missingHooksBannerSuffix returns missingHooksWarning when it applies to ag.
 // Only agents that implement agent.RequiredHooksReporter (Claude Code), and
@@ -182,6 +184,16 @@ func missingHooksBannerSuffix(ctx context.Context, ag agent.Agent) string {
 		return ""
 	}
 	return missingHooksWarning
+}
+
+// sessionIntentHookMissing reports whether ag's hooks in this repo lack the
+// one that catches the session intent echo, so an intent the agent states is
+// not sent live. Checkpoints still record it from the transcript. Only
+// agent.RequiredHooksReporter agents (Claude Code) can tell. inSession is true
+// in the agent's own hooks; see RequiredHooksReporter.
+func sessionIntentHookMissing(ctx context.Context, ag agent.Agent, inSession bool) bool {
+	reporter, ok := agent.AsRequiredHooksReporter(ag)
+	return ok && reporter.MissingSessionIntentHook(ctx, inSession)
 }
 
 // handleLifecycleSessionStart handles session start: shows banner, checks concurrent sessions,
@@ -444,18 +456,24 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 // off for themselves.
 var sessionIntentBannerLines = []string{
 	"Session intent is on: your agent keeps a one-line goal for this session that people who can see this repo's sessions can read.",
-	"To turn it off for yourself: entire configure --local --session-intent=false",
+	"To turn it off for yourself: entire configure --session-intent=false (add --global for every repo)",
 }
 
 // sessionIntentBannerSuffix says session intent is on, for sessions that are
 // asked for one: only context injectors get the request, and only in normal
-// sessions.
+// sessions. When the repo's hooks cannot catch the intent echo, checkpoints
+// still record the intent but nothing sends it live, so it adds a line saying
+// so; missingHooksWarning names the fix.
 func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
 	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
 		return ""
 	}
 	if !isNormalSessionAtStart(ctx, ag, sessionID) {
 		return ""
+	}
+	if sessionIntentHookMissing(ctx, ag, true) {
+		return bannerSuffix(ag.Name(), append(slices.Clone(sessionIntentBannerLines),
+			"Teammates won't see it live in 'entire session intents' until the missing hooks are added.")...)
 	}
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
 }
@@ -933,9 +951,11 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 // of every session; the trails paragraph joins it once the clone-local cache
 // says trails are enabled for the repo, which may be a later turn (the
 // SessionStart refresh is detached). With session_intent on, the session intent
-// request joins every turn of a normal session. Review/investigate sessions get
-// none. The decision is persisted before the text is returned, so a failed save
-// leaves a later turn free to retry rather than injecting twice.
+// request joins every turn of a normal session, even when the repo's hooks
+// cannot catch the intent echo: checkpoints still record it from the transcript.
+// Review/investigate sessions get none. The decision is persisted before the
+// text is returned, so a failed save leaves a later turn free to retry rather
+// than injecting twice.
 func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID string) string {
 	logCtx := injectionLogCtx(ctx, ag)
 	// A missing hint (no usable origin) still gets the base text; it just never
