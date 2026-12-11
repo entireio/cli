@@ -54,7 +54,7 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 		if _, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key); err != nil {
 			return api.ProjectTrail{}, fmt.Errorf("link stacked Change to trail %s: %w\n%s", inherited.ID, err, projectTrailLinkRetry(cmd, target, change, key))
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Linked branch to base Change's trail #%d (%s)\n", inherited.Number, inherited.ID)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Linked branch to base Change's trail #%d (%s). Kept its existing title, intent, status, priority, type, and assignees.\n", inherited.Number, inherited.ID)
 		out, _, err := target.read(cmd.Context())
 		if err != nil {
 			return api.ProjectTrail{}, fmt.Errorf("branch linked to trail %s, but reading the result failed: %w; do not rerun trail create", inherited.ID, err)
@@ -273,7 +273,8 @@ func projectTrailForBase(ctx context.Context, target *projectTrailTarget, change
 	if err != nil {
 		return api.ProjectTrail{}, "", fmt.Errorf("resolve repository Changes: %w", err)
 	}
-	below, err := findTrailAtPath(ctx, target.Client, path, func(candidate api.TrailResource) bool {
+	options := trailLookupOptions{Statuses: []trail.Status{trail.StatusOpen, trail.StatusDraft}, RequireComplete: true}
+	below, err := findTrailWithOptionsAtPath(ctx, target.Client, path, options, func(candidate api.TrailResource) bool {
 		return candidate.Branch == base && (candidate.Status == string(trail.StatusOpen) || candidate.Status == string(trail.StatusDraft))
 	})
 	if err != nil {
@@ -282,18 +283,21 @@ func projectTrailForBase(ctx context.Context, target *projectTrailTarget, change
 	if below == nil {
 		return api.ProjectTrail{}, "", nil
 	}
-	if below.Parent == nil || !looksLikeULID(below.Parent.ID) || below.Parent.ProjectID != target.ProjectID {
+	if below.Parent == nil || !looksLikeULID(below.Parent.ID) {
 		return api.ProjectTrail{}, "", errors.New("base Change has no discoverable Trail in this project")
+	}
+	if below.Parent.ProjectID != target.ProjectID {
+		return api.ProjectTrail{}, "", nil
 	}
 	inherited := *target
 	inherited.TrailID, inherited.Number = below.Parent.ID, below.Parent.Number
-	trail, etag, err := inherited.read(ctx)
+	parent, etag, err := inherited.read(ctx)
 	if err != nil {
 		return api.ProjectTrail{}, "", fmt.Errorf("read base Change's Trail: %w", err)
 	}
-	if trail.Status == "closed" {
+	if parent.Status == string(trail.StatusClosed) {
 		return api.ProjectTrail{}, "", nil
 	}
 	*target = inherited
-	return trail, etag, nil
+	return parent, etag, nil
 }

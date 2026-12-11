@@ -35,6 +35,7 @@ func setupRepositoryTrailCreationWithRepo(t *testing.T, forge, repoJSON string, 
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange+"/changes" {
+			assert.Equal(t, "open,draft", r.URL.Query().Get("status[eq]"))
 			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailListResponse{Trails: baseChanges}))
 			return
 		}
@@ -234,6 +235,7 @@ func TestProjectTrailCreateInheritsBaseTrail(t *testing.T) {
 			require.Contains(t, out, "Existing intent")
 			require.NotContains(t, out, "Unused new intent")
 			require.Contains(t, notice, "base Change's trail")
+			require.Contains(t, notice, "Kept its existing title, intent, status, priority, type, and assignees")
 		})
 	}
 }
@@ -245,6 +247,43 @@ func TestProjectTrailCreateIgnoresInactiveBaseChanges(t *testing.T) {
 			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, repositoryTrailCreationHandler(t, "et", nil), below)
 			_, _, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestProjectTrailCreateChecksBaseTrailEligibility(t *testing.T) {
+	for _, mode := range []string{"closed", "foreign project", "missing parent"} {
+		t.Run(mode, func(t *testing.T) {
+			below := api.TrailResource{Branch: "lower", Status: "open", Parent: &api.TrailParentReference{ID: projectTrailTestID, ProjectID: projectTrailTestProject}}
+			switch mode {
+			case "foreign project":
+				below.Parent.ProjectID = projectTrailTestChange
+			case "missing parent":
+				below.Parent = nil
+			}
+			reads, creates := 0, 0
+			handler := repositoryTrailCreationHandler(t, "et", nil)
+			setupRepositoryTrailCreationWithRepo(t, "et", `{"trails_enabled":true}`, func(w http.ResponseWriter, r *http.Request) {
+				if mode == "closed" && r.Method == http.MethodGet && r.URL.Path == "/api/v1/et/acme/trails/"+projectTrailTestID && reads == 0 {
+					reads++
+					out := projectTrailTestResource()
+					out.Status = "closed"
+					assert.NoError(t, json.NewEncoder(w).Encode(out))
+					return
+				}
+				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/et/acme/trails" {
+					creates++
+				}
+				handler(w, r)
+			}, below)
+			_, _, err := executeProjectTrailTest(t, "create", "--repo", "et/acme/widget", "--branch", "upper", "--base", "lower", "--title", "New intent", "--json")
+			if mode == "missing parent" {
+				require.ErrorContains(t, err, "no discoverable Trail")
+				require.Zero(t, creates)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, creates)
+			}
 		})
 	}
 }
