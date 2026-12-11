@@ -46,8 +46,8 @@ func TestEnvWithoutRepoOverrides_StripsSelectorsInAnyCase(t *testing.T) {
 
 // TestEnvWithoutRepoOverrides_DoesNotStripPrefixMatches guards against a
 // substring-style filter: GIT_DIRECTORY and GIT_INDEX_VERSION are not repo
-// selectors and must survive. The filter matches on "NAME=" for exactly this
-// reason.
+// selectors and must survive. The filter compares whole variable names for
+// exactly this reason.
 func TestEnvWithoutRepoOverrides_DoesNotStripPrefixMatches(t *testing.T) {
 	t.Setenv("GIT_DIRECTORY", "unrelated")
 	t.Setenv("GIT_WORK_TREES_CACHE", "unrelated")

@@ -183,6 +183,11 @@ func rehome(ctx context.Context, state *SessionState, root string) {
 	// left the session's stored copy here; it holds the removed home's turns.
 	if entireRoot, err := entiredir.OpenAtForRead(root); err == nil {
 		clearStagedFilesIn(ctx, entireRoot, state.SessionID, root)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		logging.Warn(logging.WithComponent(ctx, "session"), "could not open the re-added worktree's .entire; a stored copy left there stays",
+			slog.String("session_id", state.SessionID),
+			slog.String("worktree", root),
+			slog.String("error", err.Error()))
 	}
 	if pos, ok := currentTranscriptPosition(state); ok {
 		state.AdvanceDisplayWindow(pos)
