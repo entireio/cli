@@ -665,3 +665,35 @@ func TestHasSearchTab(t *testing.T) {
 		}
 	}
 }
+
+// Soph's repro: without rerank scores, a page-2 Change with a better BM25
+// score must not jump ahead of page 1's and become the row's lead.
+func TestSearchModel_UnscoredTrailSplitAcrossPagesKeepsPageOrder(t *testing.T) {
+	t.Parallel()
+	unscored := func(ids []string, bm25 []float64) search.Result {
+		r := trailHit("X", 0, ids...)
+		for i := range r.Trail.Changes {
+			r.Trail.Changes[i].SearchMeta = search.Meta{BM25Score: fptr(bm25[i])}
+			r.Trail.Changes[i].Branch = "branch-" + ids[i]
+		}
+		return r
+	}
+	page1 := unscored([]string{"a", "b"}, []float64{2, 1})
+	m := newSearchModel([]search.Result{page1}, "q", 10, search.Config{Owner: "o", Repo: "r", Limit: 20}, statusStyles{colorEnabled: false, width: 120}, nil)
+	m = initTestViewport(m)
+	m = updateModel(t, m, searchMoreResultsMsg{results: []search.Result{unscored([]string{"c"}, []float64{5})}})
+	m = m.switchTab(typeFilterTrails)
+	rows := m.filteredResults()
+	if len(rows) != 1 {
+		t.Fatalf("trails tab rows = %d, want 1", len(rows))
+	}
+	if ids := changeIDs(rows[0]); !slices.Equal(ids, []string{"a", "b", "c"}) {
+		t.Errorf("changes = %v, want page 1's a, b before page 2's c", ids)
+	}
+	if got := rows[0].ResultBranch(); got != "branch-a" {
+		t.Errorf("lead branch = %q, want page 1's lead branch-a", got)
+	}
+	if ids := changeIDs(page1); !slices.Equal(ids, []string{"a", "b"}) {
+		t.Errorf("page 1's row changed in place: %v", ids)
+	}
+}

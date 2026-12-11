@@ -625,6 +625,55 @@ func joinTrailResults(merged []search.Result) []search.Result {
 	return out
 }
 
+// appendTrailPage appends a later page of results. Trails are grouped per
+// page, so a Trail whose Changes span pages arrives once per page: its new
+// Changes go after the ones already listed, since a later page ranks below
+// the earlier one and positions from two pages are not comparable.
+func appendTrailPage(results, page []search.Result) []search.Result {
+	at := make(map[string]int)
+	for i, r := range results {
+		if key := trailJoinKey(r); key != "" {
+			if _, seen := at[key]; !seen {
+				at[key] = i
+			}
+		}
+	}
+	for _, r := range page {
+		key := trailJoinKey(r)
+		i, seen := at[key]
+		if key == "" || !seen {
+			if key != "" {
+				at[key] = len(results)
+			}
+			results = append(results, r)
+			continue
+		}
+		results[i] = withAppendedChanges(results[i], r.Trail)
+	}
+	return results
+}
+
+// withAppendedChanges returns r with more's Changes after its own, each Change
+// id once. The payload is copied so the earlier page is left as it was.
+func withAppendedChanges(r search.Result, more *search.TrailResult) search.Result {
+	t := *r.Trail
+	seen := make(map[string]bool, len(t.Changes))
+	for _, c := range t.Changes {
+		seen[c.ID] = true
+	}
+	t.Changes = slices.Clone(t.Changes)
+	for _, c := range more.Changes {
+		if c.ID != "" && seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		t.Changes = append(t.Changes, c)
+	}
+	t.ChangesComplete = t.ChangesComplete && more.ChangesComplete
+	r.Trail = &t
+	return r
+}
+
 // trailJoinKey is the parent Trail id, or the Change id for a Change with no
 // parent; "" for rows that are not trails or carry no id.
 func trailJoinKey(r search.Result) string {

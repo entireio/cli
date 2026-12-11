@@ -420,9 +420,7 @@ func (m searchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:cyclop 
 		}
 		m.apiPage++
 		if len(msg.results) > 0 {
-			// Trails are grouped per page, so a Trail whose Changes span
-			// pages arrives once per page: join it into its first row.
-			m.results = joinTrailResults(append(m.results, msg.results...))
+			m.results = appendTrailPage(m.results, msg.results)
 		} else {
 			// API returned no more results — cap total so fetch-ahead stops asking.
 			m.total = len(m.results)
