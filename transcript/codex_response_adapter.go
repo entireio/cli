@@ -34,7 +34,10 @@ import (
 // into earlier ones and sends the others again. After it, it keeps only the
 // open call's content, and per tool call its message and, for spawn_agent,
 // its output, so a SubAgentActivity read after the output can add the
-// subagent's thread to the result.
+// subagent's thread to the result. Only a spawn_agent call's result takes a
+// thread, as on the item path. A rollout with no usable total_token_usage snapshot keeps its
+// lines and its calls' content for the adapter's lifetime; Codex writes
+// totals in current rollouts, subagents' included.
 type CodexResponseRolloutAdapter struct {
 	lines lineSplitter
 	line  int // lines consumed so far
@@ -45,6 +48,9 @@ type CodexResponseRolloutAdapter struct {
 	kept []codexKeptLine
 	// threads maps spawn_agent call IDs to their subagents' threads.
 	threads map[string]string
+	// fixed are the call IDs whose thread preset took from the whole file;
+	// the rollout's own SubAgentActivity lines don't change them.
+	fixed map[string]bool
 }
 
 type codexKeptLine struct {
@@ -91,12 +97,15 @@ func (a *CodexResponseRolloutAdapter) Flush() []Record {
 }
 
 // preset sets what a whole-file conversion knows before reading the
-// rollout: whether it has snapshots, and the subagents' threads. Convert
+// rollout: whether it has snapshots, and the subagents' threads, the last
+// started activity of each call ID winning, as it did. Convert
 // uses it to slice at StartLine as the whole-file converter did; a live
 // stream never does.
 func (a *CodexResponseRolloutAdapter) preset(snapshots bool, threads map[string]string) {
+	a.fixed = make(map[string]bool, len(threads))
 	for id, thread := range threads {
 		a.threads[id] = thread
+		a.fixed[id] = true
 	}
 	if snapshots {
 		a.snapshots, a.kept = true, nil
@@ -110,7 +119,7 @@ func (a *CodexResponseRolloutAdapter) consume(line []byte) []Record {
 	n := a.line
 	var records []Record
 	if bytes.Contains(line, []byte(`"SubAgentActivity"`)) {
-		if id, thread, ok := codexSubagentStart(line); ok {
+		if id, thread, ok := codexSubagentStart(line); ok && !a.fixed[id] {
 			records = a.conv.subagent(id, thread)
 		}
 	}
@@ -169,6 +178,10 @@ func (a *CodexResponseRolloutAdapter) flip() []Record {
 	a.conv, a.snapshots, a.kept = fresh, true, nil
 	return records
 }
+
+// codexResponseSpawnAgent is the response_item name of the tool that starts
+// a subagent; only its result carries the thread a SubAgentActivity names.
+const codexResponseSpawnAgent = "spawn_agent"
 
 // codexResponseConv is the response_item path's state: the open call, the
 // tool calls whose outputs may still come, and the usage baseline.
@@ -379,11 +392,13 @@ func (c *codexResponseConv) toolOutput(cl codexLine, callID, typ string) {
 	if !ok || slot.outputType != typ {
 		return
 	}
-	entry := toolResultEntry{output: codexToolOutputText(cl.Payload, typ), agentID: c.threads[callID]}
+	entry := toolResultEntry{output: codexToolOutputText(cl.Payload, typ)}
 	if typ == codexTypeFunctionCallOutput && isCodexBuiltinTool(slot.name, slot.namespace) {
 		unwrapCodexExecOutput(&entry)
 	}
-	if slot.name == "spawn_agent" {
+	// Only a spawn_agent call starts a subagent, as on the item path.
+	if slot.name == codexResponseSpawnAgent {
+		entry.agentID = c.threads[callID]
 		slot.spawn = &entry
 	}
 	c.setResult(slot, callID, entry)

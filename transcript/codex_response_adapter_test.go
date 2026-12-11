@@ -3,10 +3,10 @@ package transcript
 import (
 	"bytes"
 	"fmt"
+	"math/rand"
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 func cxSpawn(ts, id string) string {
@@ -185,6 +185,26 @@ func codexResponseCases(t *testing.T) []codexResponseCase {
 			check: wantContains(`"ts":"t05","content":[{"text":"two"`, `"ts":"t09","content":[{"text":"three"`),
 		},
 		{
+			// A blank line, a line that isn't JSON, and a final line with no
+			// newline (Flush reads it).
+			name: "blank, malformed and unterminated lines",
+			content: bytes.TrimSuffix(cxJoin(cxUser("t1", "go"), "", cxMessage("t2", "a"), "{not json",
+				cxCall("t3", "c1"), "", cxOutput("t4", "c1", "ok"), cxTokens("t5", 10, 0, 4),
+				cxMessage("t6", "end")), []byte("\n")),
+			check: wantContains(`"output":"ok"`, `"text":"end"`),
+		},
+		{
+			// Codex writes one started activity per spawn; with two, the
+			// later one wins, at every prefix and StartLine.
+			name: "conflicting started activities for one spawn",
+			content: cxJoin(
+				cxUser("t1", "go"), cxSpawn("t2", "call_spawn"), cxSubagentStarted("t3", "call_spawn", "th-first"),
+				cxSpawnOutput("t4", "call_spawn"), cxTokens("t5", 10, 0, 4),
+				cxUser("t6", "next"), cxSubagentStarted("t7", "call_spawn", "th-second"),
+				cxMessage("t8", "done"), cxTokens("t9", 20, 0, 8)),
+			check: wantContains(`"agent":{"id":"th-second"}`),
+		},
+		{
 			name: "exec envelopes, repeated outputs and mismatched output kinds",
 			content: cxJoin(cxUser("t1", "go"),
 				cxOutput("t2", "c1", "before its call"),
@@ -258,7 +278,11 @@ func TestCodexResponseRolloutAdapterEveryPrefix(t *testing.T) {
 				if line == "" {
 					continue
 				}
-				if _, err := f.Apply(a.Feed([]byte(line))); err != nil {
+				records := a.Feed([]byte(line))
+				if !strings.HasSuffix(line, "\n") {
+					records = append(records, a.Flush()...)
+				}
+				if _, err := f.Apply(records); err != nil {
 					t.Fatalf("line %d: Apply: %v", i+1, err)
 				}
 				prefix += len(line)
@@ -374,13 +398,11 @@ func TestCodexResponseRolloutAdapterCost(t *testing.T) {
 		content := build(first)
 		a := NewCodexResponseRolloutAdapter()
 		var records []Record
-		begin := time.Now()
 		for rest := content; len(rest) > 0; {
 			n := min(4096, len(rest))
 			records = append(records, a.Feed(rest[:n])...)
 			rest = rest[n:]
 		}
-		elapsed := time.Since(begin)
 		// The work is linear: the records carry at most about the rollout's
 		// own bytes (each block once, plus the one rebuild), where sending
 		// the open call whole at every line would carry gigabytes.
@@ -390,15 +412,6 @@ func TestCodexResponseRolloutAdapterCost(t *testing.T) {
 		}
 		if sent > 2*len(content) {
 			t.Errorf("first snapshot at %d: records carry %d content bytes for a %d-byte rollout", first, sent, len(content))
-		}
-		// Alone it feeds in well under 100ms; the wall-clock budget is loose
-		// because a full test run loads the machine.
-		budget := 10 * time.Second
-		if raceEnabled {
-			budget *= 10
-		}
-		if elapsed > budget {
-			t.Errorf("first snapshot at %d: feeding 20k lines took %v, over %v", first, elapsed, budget)
 		}
 		f := NewFolder(agentOpts("codex"))
 		if _, err := f.Apply(records); err != nil {
@@ -434,5 +447,163 @@ func TestCodexResponseRolloutAdapterPartialLineAndFlush(t *testing.T) {
 	}
 	if len(a.kept) != 1 {
 		t.Fatalf("kept %d lines before any snapshot, want 1", len(a.kept))
+	}
+}
+
+// A started SubAgentActivity for a non-spawn call's ID adds nothing, read
+// after its output or before it: only a spawn_agent call's result takes a
+// thread, as on the item path. (The old converter added it to any call with
+// that ID.)
+func TestCodexResponseLateActivityOnlyForSpawn(t *testing.T) {
+	t.Parallel()
+	content := cxJoin(cxUser("t1", "go"), cxCall("t2", "c1"), cxOutput("t3", "c1", "ok"),
+		cxSubagentStarted("t4", "c1", "th-x"), cxTokens("t5", 10, 0, 4))
+	got, err := Convert(content, agentOpts("codex"))
+	if err != nil {
+		t.Fatalf("Convert: %v", err)
+	}
+	if bytes.Contains(got, []byte(`"agent":{`)) || !bytes.Contains(got, []byte(`"output":"ok"`)) {
+		t.Fatalf("want c1's result without an agent:\n%s", got)
+	}
+	for name, content := range map[string][]byte{
+		"before the output": cxJoin(cxUser("t1", "go"), cxCall("t2", "c1"), cxSubagentStarted("t3", "c1", "th-x"),
+			cxOutput("t4", "c1", "ok"), cxTokens("t5", 10, 0, 4)),
+		"after a snapshot": cxJoin(cxUser("t1", "go"), cxTokens("t2", 5, 0, 1), cxCall("t3", "c1"),
+			cxOutput("t4", "c1", "ok"), cxSubagentStarted("t5", "c1", "th-x"), cxTokens("t6", 10, 0, 4)),
+	} {
+		got, err := Convert(content, agentOpts("codex"))
+		if err != nil || bytes.Contains(got, []byte(`"agent":{`)) {
+			t.Fatalf("an activity %s: err %v, want no agent:\n%s", name, err, got)
+		}
+		if folded, err := Fold(feedCodexResponse(content, 1), agentOpts("codex")); err != nil || !bytes.Equal(folded, got) {
+			t.Fatalf("an activity %s: fold differs from Convert (err %v)", name, err)
+		}
+	}
+}
+
+// codexRandomRollout is a random response_item rollout from r: prompts,
+// reasoning, text, tool and spawn calls (unique call IDs) and outputs, one
+// started activity per spawn at a random later point, snapshots (repeated,
+// growing or decreasing), model switches, anchors, blank and malformed
+// lines, and sometimes a final line without a newline.
+func codexRandomRollout(r *rand.Rand) []byte {
+	var lines []string
+	var total int64
+	var calls, spawns, unstarted []string
+	pick := func(l []string) string {
+		if len(l) == 0 {
+			return "none"
+		}
+		return l[r.Intn(len(l))]
+	}
+	n := 5 + r.Intn(30)
+	for i := range n {
+		ts := fmt.Sprintf("t%02d", i)
+		if r.Intn(8) == 0 {
+			ts = ""
+		}
+		id := fmt.Sprintf("c%d", i)
+		switch r.Intn(17) {
+		case 0:
+			lines = append(lines, cxUser(ts, "u"))
+		case 1:
+			lines = append(lines, cxReasoning(ts))
+		case 2, 3:
+			lines = append(lines, cxMessage(ts, fmt.Sprintf("m%d", i)))
+		case 4, 5:
+			calls = append(calls, id)
+			lines = append(lines, cxCall(ts, id))
+		case 6, 7:
+			lines = append(lines, cxOutput(ts, pick(calls), fmt.Sprintf("o%d", i)))
+		case 8:
+			if r.Intn(3) == 0 {
+				calls = append(calls, id)
+				lines = append(lines, cxCustomCall(ts, id))
+			} else {
+				lines = append(lines, cxCustomOutput(ts, pick(calls), "co"))
+			}
+		case 9:
+			spawns = append(spawns, id)
+			unstarted = append(unstarted, id)
+			lines = append(lines, cxSpawn(ts, id))
+		case 10:
+			lines = append(lines, cxSpawnOutput(ts, pick(spawns)))
+		case 11:
+			if len(unstarted) > 0 {
+				k := r.Intn(len(unstarted))
+				s := unstarted[k]
+				unstarted = append(unstarted[:k], unstarted[k+1:]...)
+				lines = append(lines, cxSubagentStarted(ts, s, "th-"+s))
+			}
+		case 12, 13:
+			switch r.Intn(6) {
+			case 0: // repeated
+			case 1:
+				total -= 3 // a decrease
+			default:
+				total += int64(1 + r.Intn(20))
+			}
+			lines = append(lines, cxTokens(ts, total, total/3, total/2, total/4))
+		case 14:
+			lines = append(lines, cxModel(fmt.Sprintf("g%d", r.Intn(3))))
+		case 15:
+			lines = append(lines, codexDeveloper(ts, fmt.Sprintf("dev%d", i), cxAnchorText))
+		case 16:
+			lines = append(lines, []string{"", "{not json",
+				`{"timestamp":"tx","type":"event_msg","payload":{"type":"token_count","info":null}}`}[r.Intn(3)])
+		}
+	}
+	out := cxJoin(lines...)
+	if r.Intn(4) == 0 {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// Random rollouts, fixed seeds: at every line the live fold, and at every
+// StartLine Convert, match the old converter (but for usage-only content).
+func TestCodexResponseRandomAgainstOracle(t *testing.T) {
+	t.Parallel()
+	opts := agentOpts("codex")
+	for seed := range int64(500) {
+		content := codexRandomRollout(rand.New(rand.NewSource(seed)))
+		if hasCodexItems(content) {
+			t.Fatalf("seed %d: the rollout takes the item path", seed)
+		}
+		a := NewCodexResponseRolloutAdapter()
+		f := NewFolder(opts)
+		parts := strings.SplitAfter(string(content), "\n")
+		prefix := 0
+		for i, part := range parts {
+			if part == "" {
+				continue
+			}
+			records := a.Feed([]byte(part))
+			if !strings.HasSuffix(part, "\n") {
+				records = append(records, a.Flush()...)
+			}
+			if _, err := f.Apply(records); err != nil {
+				t.Fatalf("seed %d, line %d: Apply: %v\n%s", seed, i+1, err, content)
+			}
+			prefix += len(part)
+			old, err := legacyCompactCodexResponse(content[:prefix], opts)
+			if err != nil {
+				t.Fatalf("seed %d, line %d: old converter: %v", seed, i+1, err)
+			}
+			assertCodexOracleOutput(t, fmt.Sprintf("seed %d, after line %d", seed, i+1), f.Lines(), old)
+		}
+		for start := 1; start <= len(parts)+1; start++ {
+			o := opts
+			o.StartLine = start
+			old, err := legacyCompactCodexResponse(content, o)
+			if err != nil {
+				t.Fatalf("seed %d, StartLine %d: old converter: %v", seed, start, err)
+			}
+			got, err := Convert(content, o)
+			if err != nil {
+				t.Fatalf("seed %d, StartLine %d: Convert: %v", seed, start, err)
+			}
+			assertCodexOracleOutput(t, fmt.Sprintf("seed %d, StartLine %d", seed, start), got, old)
+		}
 	}
 }

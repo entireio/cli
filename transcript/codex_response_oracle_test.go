@@ -2,8 +2,19 @@ package transcript
 
 // This file preserves the response_item converter that Convert used for
 // Codex rollouts before it became "CodexResponseRolloutAdapter, then fold".
-// It is the byte-for-byte oracle for TestCodexResponseConvertUnchanged. Do
-// not edit it to match new behavior.
+// It is the byte-for-byte oracle for the equivalence tests in
+// codex_response_adapter_test.go. Do not edit it to match new behavior.
+//
+// Intentional divergences, which the tests allow or avoid:
+//   - A usage-only call (usage, no text or tools) prints "content":null where
+//     this printed "content":[], which the fold hides.
+//   - A SubAgentActivity "started" adds its thread only to a spawn_agent
+//     call's result, as the item path maps "started" to spawn_agent only;
+//     this added it to any call with that ID, wherever it was read.
+//   - A second function_call with the same call_id replaces the first's
+//     slot, so a SubAgentActivity read after it no longer reaches the first
+//     call's result; this applied the thread to both. Codex never writes a
+//     call_id twice.
 
 import (
 	"bufio"

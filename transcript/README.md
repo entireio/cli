@@ -324,9 +324,12 @@ usable `total_token_usage` snapshot, a tool output ends its call; that
 snapshot regroups the calls read before it once: the calls that merged into
 an earlier one are `drop`ped and the others are sent again. A
 `SubAgentActivity` read after its `spawn_agent` call's output sends a
-`result` with the subagent's thread. The adapter keeps the lines before the
+`result` with the subagent's thread; only a `spawn_agent` call's result
+takes a thread, as on the item path (before the adapter, one for any
+call's ID added it). The adapter keeps the lines before the
 first snapshot, to replay them, and after it only the open call's content
-and what a later output or `SubAgentActivity` needs.
+and what a later output or `SubAgentActivity` needs; a rollout with no usable
+snapshot keeps its lines throughout.
 
 ### OpenCode
 
