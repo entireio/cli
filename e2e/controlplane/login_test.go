@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -24,8 +26,9 @@ import (
 // GitHub sign-in as the test user with its password and authenticator code,
 // then the Authorize button on Entire's device page. The login runs in dir, outside any repository checkout. The
 // returned error never carries the password, the TOTP secret, the device
-// code, or the approval URL.
-func deviceLogin(ctx context.Context, dir, username, password, totpSecret string) error {
+// code, or the approval URL. GitHub consent pages the login answered are
+// summarized, redacted the same way, into login-consent.txt under runDir.
+func deviceLogin(ctx context.Context, dir, runDir, username, password, totpSecret string) error {
 	cmd := execx.NonInteractive(ctx, entire.BinPath(), "login", "--device")
 	cmd.Dir = dir
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -52,7 +55,7 @@ func deviceLogin(ctx context.Context, dir, username, password, totpSecret string
 		_ = cmd.Wait()
 		return fmt.Errorf("%w\nstderr:\n%s", err, stderr.String())
 	}
-	redact := strings.NewReplacer(code, "[device code]", approvalURL, "[approval url]", password, "[password]", totpSecret, "[totp secret]")
+	redact := strings.NewReplacer(code, "[device code]", approvalURL, "[approval url]", password, "[password]", totpSecret, "[totp secret]", username, "[username]")
 
 	go func() {
 		// Drain before Wait: Wait closes the pipe.
@@ -61,7 +64,11 @@ func deviceLogin(ctx context.Context, dir, username, password, totpSecret string
 		close(exited)
 	}()
 
-	approveErr := approveInBrowser(ctx, exited, approvalURL, code, username, password, totpSecret)
+	consent, approveErr := approveInBrowser(ctx, exited, approvalURL, code, username, password, totpSecret)
+	if len(consent) > 0 {
+		// Best effort: the summary is evidence for CI, not part of the login.
+		_ = os.WriteFile(filepath.Join(runDir, "login-consent.txt"), []byte(redact.Replace(strings.Join(consent, "\n\n"))+"\n"), 0o644)
+	}
 	if approveErr != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -108,28 +115,39 @@ func readDevicePrompt(stdout *bufio.Reader) (code, approvalURL string, err error
 	}
 }
 
-// approveInBrowser drives the approval page until the login process exits.
-func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, code, username, password, totpSecret string) error {
+// approveInBrowser drives the approval page until the login process exits. It
+// returns an unredacted summary of each GitHub consent page it answered.
+func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, code, username, password, totpSecret string) ([]string, error) {
 	pw, err := playwright.Run()
 	if err != nil {
-		return fmt.Errorf("start playwright (install it with `go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium`): %w", err)
+		return nil, fmt.Errorf("start playwright (install it with `go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium`): %w", err)
 	}
 	defer func() { _ = pw.Stop() }()
 	browser, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{Headless: playwright.Bool(true)})
 	if err != nil {
-		return fmt.Errorf("launch chromium: %w", err)
+		return nil, fmt.Errorf("launch chromium: %w", err)
 	}
 	defer func() { _ = browser.Close() }()
 	page, err := browser.NewPage()
 	if err != nil {
-		return fmt.Errorf("open page: %w", err)
+		return nil, fmt.Errorf("open page: %w", err)
 	}
 	page.SetDefaultTimeout(10_000)
 	if _, err := page.Goto(approvalURL, playwright.PageGotoOptions{WaitUntil: playwright.WaitUntilStateDomcontentloaded}); err != nil {
-		return fmt.Errorf("open approval page: %w", err)
+		return nil, fmt.Errorf("open approval page: %w", err)
 	}
 
 	a := &approver{page: page, code: code, username: username, password: password, totpSecret: totpSecret}
+	if err := driveApproval(ctx, exited, a); err != nil {
+		// The page is the only evidence of why the flow stopped (a GitHub
+		// interstitial, a disabled button); the caller redacts the summary.
+		return a.consent, fmt.Errorf("%w\n%s", err, describePage(page))
+	}
+	return a.consent, nil
+}
+
+// driveApproval steps through the login pages until the login process exits.
+func driveApproval(ctx context.Context, exited <-chan struct{}, a *approver) error {
 	tick := time.NewTicker(750 * time.Millisecond)
 	defer tick.Stop()
 	// A page the stepper cannot advance (a sign-in form shown again, an
@@ -178,6 +196,8 @@ type approver struct {
 	username, password, totpSecret string
 	submitted, otpSubmitted        bool
 	chosenProvider, visitedGitHub  bool
+	// consent summarizes each GitHub OAuth page answered, unredacted.
+	consent []string
 }
 
 var (
@@ -188,7 +208,7 @@ var (
 	gitHubSignIn         = regexp.MustCompile(`(?i)^sign in$`)
 	gitHubVerify         = regexp.MustCompile(`(?i)^verify$`)
 	gitHubAuthenticator  = regexp.MustCompile(`(?i)authenticator app`)
-	gitHubAuthorizeApp   = regexp.MustCompile(`(?i)^authorize .*entire`)
+	gitHubAuthorizeApp   = regexp.MustCompile(`(?i)^(re)?authorize\b`)
 	entireContinueGitHub = regexp.MustCompile(`(?i)^continue with github$`)
 )
 
@@ -243,10 +263,20 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		a.submitted = true
 		return a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubSignIn}).Click()
 	}
-	// First-time OAuth consent for the Entire app.
-	authorize := a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubAuthorizeApp}).First()
+	// OAuth consent for the Entire app: the first-time grant, and the
+	// reauthorization GitHub demands once an app signs the same user in ten
+	// times within an hour. Every control-plane run signs the shared test user
+	// in, so busy CI hours reach that limit. Both pages submit the grant with
+	// the form's name="authorize" value="1" button, whose label names the
+	// app's owner rather than the app. Only the OAuth page is answered.
+	if current.Path != "/login/oauth/authorize" {
+		return nil
+	}
+	authorize := a.page.Locator(`form button[name="authorize"][value="1"]`).
+		Or(a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubAuthorizeApp})).First()
 	if visible, _ := authorize.IsVisible(); visible {
 		if enabled, _ := authorize.IsEnabled(); enabled {
+			a.consent = append(a.consent, describePage(a.page))
 			return authorize.Click()
 		}
 	}
@@ -333,6 +363,37 @@ func (a *approver) stepEntire() error {
 		}
 	}
 	return nil
+}
+
+// describePageJS summarizes the visible page: its title, headings, buttons
+// (marking disabled ones), and the start of its text. Input values are never
+// read.
+const describePageJS = `() => {
+  const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const lines = ["title: " + clean(document.title)];
+  for (const h of document.querySelectorAll("h1, h2, h3")) {
+    if (visible(h)) lines.push("heading: " + clean(h.innerText).slice(0, 120));
+  }
+  for (const b of document.querySelectorAll("button, input[type=submit], [role=button]")) {
+    if (!visible(b)) continue;
+    const label = clean(b.innerText || b.value || b.getAttribute("aria-label"));
+    lines.push("button: " + label.slice(0, 80) + (b.disabled ? " (disabled)" : ""));
+  }
+  lines.push("text: " + clean(document.body ? document.body.innerText : "").slice(0, 600));
+  return lines.join("\n");
+}`
+
+// describePage names the page the login stopped on and summarizes what it
+// shows, for the failure message. The caller redacts it before printing.
+func describePage(page playwright.Page) string {
+	name := pageName(page.URL())
+	summary, err := page.Evaluate(describePageJS)
+	if err != nil {
+		return fmt.Sprintf("page %s (summary unavailable: %v)", name, err)
+	}
+	text, _ := summary.(string)
+	return fmt.Sprintf("page %s:\n%s", name, text)
 }
 
 func isContextDestroyed(err error) bool {
