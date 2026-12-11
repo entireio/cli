@@ -150,7 +150,18 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
-		ps.malformedCheckpointRemote = s.MalformedCheckpointRemote()
+		malformed := s.MalformedCheckpointRemote()
+		if malformed == "" {
+			return ps
+		}
+		// A malformed entry the developer wrote themselves is withheld, not
+		// fallen back from: PushURL decides which, so status, enable and the
+		// remote topology report the same outcome this push acts on.
+		if _, _, err := remote.PushURL(ctx, pushRemoteName); errors.Is(err, remote.ErrCheckpointRemoteUnroutable) {
+			ps.withheld = err
+			return ps
+		}
+		ps.malformedCheckpointRemote = malformed
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true

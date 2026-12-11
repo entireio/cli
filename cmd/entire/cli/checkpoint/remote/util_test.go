@@ -1660,6 +1660,86 @@ func TestPushURL_GlobalEnableNeverRoutesMalformedCommittedRemote(t *testing.T) {
 	}
 }
 
+// TestPushURL_MalformedOwnCheckpointRemoteIsWithheld: a malformed
+// checkpoint_remote the developer wrote themselves names a separate store all
+// the same, so PushURL withholds it like an unroutable owned store instead of
+// falling back to the push remote, which may be a public code repository. A
+// malformed committed entry, or one in a tracked "local" file, still falls
+// back: withholding there would let a repository switch off checkpoint sync.
+//
+// Not parallel: t.Chdir, t.Setenv.
+func TestPushURL_MalformedOwnCheckpointRemoteIsWithheld(t *testing.T) {
+	const malformed = `{"provider":"github","repo":"acme/private-checkpoints/"}`
+	const originURL = "https://github.com/myorg/app.git"
+	for _, tc := range []struct {
+		name         string
+		committed    string
+		local        string
+		trackLocal   bool
+		user         string
+		wantWithheld string
+	}{
+		{
+			name:         "local_file",
+			local:        `{"strategy_options":{"checkpoint_remote":` + malformed + `}}`,
+			wantWithheld: ".entire/settings.local.json",
+		},
+		{
+			name:         "user_settings_file",
+			user:         `{"repos":{"gh/myorg/app":{"checkpoint_remote":` + malformed + `}}}`,
+			wantWithheld: "the user settings file",
+		},
+		{
+			name:      "committed_falls_back",
+			committed: `{"strategy_options":{"checkpoint_remote":` + malformed + `}}`,
+		},
+		{
+			name:       "tracked_local_file_falls_back",
+			local:      `{"strategy_options":{"checkpoint_remote":` + malformed + `}}`,
+			trackLocal: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configDir := t.TempDir()
+			t.Setenv(userdirs.EnvConfigDir, configDir)
+			if tc.user != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(tc.user), 0o600))
+			}
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", originURL)
+			committed := tc.committed
+			if committed == "" {
+				committed = `{"enabled":true}`
+			}
+			writeSettings(t, repoDir, committed)
+			if tc.local != "" {
+				writeLocalSettings(t, repoDir, tc.local)
+			}
+			if tc.trackLocal {
+				runGit(t, repoDir, "add", "-f", ".entire")
+				runGit(t, repoDir, "commit", "-m", "track local settings")
+			}
+			t.Cleanup(settings.ClearOriginKeyCache)
+			t.Chdir(repoDir)
+			settings.ClearOriginKeyCache()
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+			if tc.wantWithheld == "" {
+				if err != nil || gotEnabled || gotURL != originURL {
+					t.Fatalf("PushURL() = (%q, %v, %v), want the origin fallback", gotURL, gotEnabled, err)
+				}
+				return
+			}
+			require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+			require.ErrorContains(t, err, tc.wantWithheld)
+			require.ErrorContains(t, err, "acme/private-checkpoints/")
+			require.True(t, gotEnabled, "a withheld store still pins the push remote")
+			require.Empty(t, gotURL)
+		})
+	}
+}
+
 func TestCheckpointRemoteIsInherited_NoReadableOwnerIsUnprovable(t *testing.T) {
 	repoDir := t.TempDir()
 	testutil.InitRepo(t, repoDir)

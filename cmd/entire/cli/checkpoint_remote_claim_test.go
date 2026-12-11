@@ -326,9 +326,9 @@ func TestStatusTrackedLocalCheckpointClaim(t *testing.T) {
 	require.ErrorContains(t, err, "Untrack it, commit its removal")
 }
 
-// settings.ValidCheckpointRepo rejects a repo carrying escapes, so enable has
-// no ignored store to report and status names the value through its
-// malformed-entry line instead; neither may let an escape reach the terminal.
+// settings.ValidCheckpointRepo rejects a repo carrying escapes, so enable and
+// status both name the value through the malformed-entry line instead of the
+// ignored-store one; neither may let an escape reach the terminal.
 //
 // Not parallel: repository CWD is process-global.
 func TestIgnoredCheckpointRemoteStripsTerminalEscapes(t *testing.T) {
@@ -340,6 +340,8 @@ func TestIgnoredCheckpointRemoteStripsTerminalEscapes(t *testing.T) {
 
 	var enableOut bytes.Buffer
 	reportIgnoredCheckpointRemote(t.Context(), &enableOut, s, "origin", false)
+	assert.Contains(t, enableOut.String(), "Ignoring checkpoint_remote:")
+	assert.Contains(t, enableOut.String(), "acme/store")
 	assert.NotContains(t, enableOut.String(), "\x1b")
 	assert.NotContains(t, enableOut.String(), "\a")
 

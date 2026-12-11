@@ -414,6 +414,9 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		if err := withheldMalformedCheckpointRemote(ctx, s); err != nil {
+			return "", true, err
+		}
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {
 			return "", false, fmt.Errorf("no push URL found: %w", fallbackErr)
@@ -534,6 +537,33 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
 		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
 		ErrCheckpointRemoteUnroutable, config.Provider)
+}
+
+// withheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
+// malformed checkpoint_remote the developer wrote themselves (in
+// .entire/settings.local.json or the user settings file), and nil otherwise.
+//
+// Such an entry is the developer's explicit choice of a separate store, so it
+// is withheld like an owned store routeToProvider cannot build a URL for,
+// rather than falling back to the push remote, which may be a public code
+// repository. A malformed committed entry still falls back: that is the
+// anti-bypass rule, and withholding there would let a repository switch off
+// checkpoint sync for everyone who clones it.
+func withheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) error {
+	reason := s.MalformedCheckpointRemote()
+	if reason == "" {
+		return nil
+	}
+	source := s.OwnCheckpointRemoteSource(ctx)
+	if source == "" {
+		return nil
+	}
+	logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
+		slog.String("source", source),
+		slog.String("reason", reason),
+	)
+	return fmt.Errorf("%w: %s; fix or remove strategy_options.checkpoint_remote in %s",
+		ErrCheckpointRemoteUnroutable, reason, source)
 }
 
 // Configured reports whether a structured checkpoint_remote is configured.
