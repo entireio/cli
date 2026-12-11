@@ -1028,14 +1028,19 @@ Examples:
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
+			if err := checkSessionIntentScope(cmd, opts, values.global); err != nil {
+				return err
+			}
+			// --global writes only the user settings file, and the scope check
+			// left no other flag beside it, so no repository is needed.
+			if values.global {
+				return updateSessionIntentSetting(ctx, cmd.OutOrStdout(), values.sessionIntent, opts, true)
+			}
+
 			if _, err := paths.WorktreeRoot(ctx); err != nil {
 				cmd.SilenceUsage = true
 				fmt.Fprintln(cmd.ErrOrStderr(), "Not a git repository. Please run 'entire configure' from within a git repository.")
 				return NewSilentError(errors.New("not a git repository"))
-			}
-
-			if err := checkSessionIntentScope(cmd, opts, values.global); err != nil {
-				return err
 			}
 
 			if !hasConfigureSettingsFlags(cmd) {

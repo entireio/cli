@@ -293,6 +293,29 @@ func TestConfigureCmd_SessionIntentGlobal(t *testing.T) {
 	assert.True(t, settings.IsSessionIntentEnabled(context.Background()))
 }
 
+// --global writes only the user settings file, so it works before any
+// repository is set up: outside git, and in a repository without Entire.
+func TestConfigureCmd_SessionIntentGlobalWithoutSetUpRepository(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T)
+	}{
+		{name: "outside git", setup: func(t *testing.T) { setupTestDir(t) }},
+		{name: "repository without Entire", setup: func(t *testing.T) { setupTestRepo(t) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.setup(t)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+
+			out := runConfigure(t, "--global", "--session-intent=false")
+
+			assert.Equal(t, true, userPreferences(t)["disable_session_intent"])
+			assert.Contains(t, out, "every repository")
+		})
+	}
+}
+
 // --context only picks the identity, so it is not another setting beside
 // --global. Driven through the real root command, where the persistent flag
 // lives.
