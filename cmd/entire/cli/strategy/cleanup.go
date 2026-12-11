@@ -37,9 +37,9 @@ const (
 	// Purely derived data -- it is rebuilt on the next checkpoint -- so it is
 	// removed wholesale rather than per entry.
 	CleanupTypeRedactCache CleanupType = "redact-cache"
-	// CleanupTypeHomelessCopy is the local transcript copy of a session
-	// started outside any repository (see homeless_copy.go), one item per
-	// session. Per-user, not per-repository.
+	// CleanupTypeHomelessCopy is the personal checkpoint store of sessions
+	// started outside any repository (see homeless_copy.go), one item for the
+	// whole store. Per-user, not per-repository.
 	CleanupTypeHomelessCopy CleanupType = "homeless-copy"
 )
 

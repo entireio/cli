@@ -397,17 +397,17 @@ Rules that are yours rather than a repository's (your employee ID, your clients'
 - `entire status` and `entire doctor` list the rule sets in effect with their source (`repo`, `user:all`, `user:repo <key>`) and every entry that was not applied. Patterns are counted, never printed.
 - Older CLI releases (v0.13.7 and earlier) ignore the block and keep it when they rewrite the file, so `preferences` and `repos` are unaffected. They also do not apply these rules, so upgrade every `entire` binary on a machine that relies on them.
 
-### Sessions started outside a repository: local transcript copies
+### Sessions started outside a repository: the personal checkpoint store
 
 With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. Nothing about the session is pushed beyond the marker.
 
-At each marker Entire also writes a **local copy** of the session's transcript so far, for a future session store to upload:
+At each marker Entire also writes the session's transcript so far as a **checkpoint in your personal checkpoint store**, under the marker's checkpoint ID:
 
-- **Where:** `~/.config/entire/homeless-transcripts/<session ID>/` (or under `$ENTIRE_CONFIG_DIR`): one `<revision>.jsonl` and a `meta.json` (schema 1: session ID, agent, the checkpoint IDs, and per revision the transcript line range, how much of the transcript and of the file it covers, the checkpoints, redaction rule set and fingerprint, and times; all but the checkpoint IDs are provisional). Each marker appends only the transcript lines added since the last one. A new revision file starts, and the old one is kept, when the agent rewrote the part already copied (compaction) or the redaction rules changed. Directories are `0700`, files `0600`, written atomically. Not the cache directory, which the OS may purge.
+- **Where:** a bare git repository at `~/.local/share/entire/personal/checkpoints.git` (`$XDG_DATA_HOME/entire/...` when set, `%LOCALAPPDATA%\entire\...` on Windows, or under `$ENTIRE_DATA_DIR`). Each checkpoint is a standard one (`refs/entire/checkpoints/<shard>/<id>`), with this session as session 0. The directories are `0700`. Not the cache directory, which the OS may purge, and not the config directory, which holds login tokens and is often synced.
 - **Redaction:** the built-in layers plus your `user_redaction.all` rules only, in a separate process started, detached, outside any repository, so the commit does not wait for it. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, nothing is written; errors go to the user cache log (`logs/homeless/entire.log`). A separate process is needed because redaction holds one configuration per process; a per-call redaction API would remove it.
-- **Disabled inside a repository.** If the config directory is inside a git repository (dotfiles kept in git at `~`), no copies are written, because that repository's rules would apply; `entire doctor` says so.
-- **Never pushed.** Nothing derived from the transcript is written to the repositories it committed to.
-- **Retention:** kept until you remove them, like unpushed local checkpoints: no age or size limit. `entire clean --all` removes them; `entire doctor` reports how many sessions have copies and the disk they use.
+- **Disabled inside a repository.** If the data directory is inside a git repository (dotfiles kept in git at `~`), nothing is written, because that repository's rules would apply; `entire doctor` says so.
+- **Not pushed yet.** Each checkpoint is queued in the store's own push queue, but nothing uploads it yet. Nothing derived from the transcript is written to the repositories the session committed to.
+- **Retention:** kept until you remove it, like unpushed local checkpoints: no age or size limit. `entire clean --all` removes the store; `entire doctor` reports how many checkpoints it holds and the disk they use.
 
 Limits:
 

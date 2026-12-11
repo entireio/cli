@@ -68,8 +68,8 @@ type crossRepoPointer struct {
 	TurnID        string    `json:"turn_id,omitempty"`
 	TurnState     string    `json:"turn_state,omitempty"`
 	TurnStartedAt time.Time `json:"turn_started_at,omitzero"`
-	// TranscriptPath is the agent's live transcript, copied redacted to the
-	// local store at each linked commit (homeless_copy.go).
+	// TranscriptPath is the agent's live transcript, written redacted to the
+	// personal checkpoint store at each linked commit (homeless_copy.go).
 	TranscriptPath string `json:"transcript_path,omitempty"`
 	// CheckpointIDs lists every marker checkpoint linked to the session, in
 	// order. Appended after each marker write and never cleared.
@@ -503,8 +503,9 @@ type crossRepoSource struct {
 	Agent        types.AgentType
 	TurnID       string
 	HomeWorktree string
-	// TranscriptPath is the live transcript of a homeless session, copied
-	// redacted to the local store (homeless_copy.go); empty when homed.
+	// TranscriptPath is the live transcript of a homeless session, written
+	// redacted to the personal checkpoint store (homeless_copy.go); empty
+	// when homed.
 	TranscriptPath string
 	// Owner is the agent process of the homeless pointer selection chose.
 	Owner proclive.Identity
@@ -666,7 +667,7 @@ func hasLiveLocalSession(ctx context.Context, sessionID string) bool {
 // stamped the commit for, and reports whether it handled the commit. A
 // marker that cannot be written leaves the trailer, which readers treat as a
 // commit with no checkpoint. For a homeless session it also records the
-// marker in the session's pointer and writes the local transcript copy.
+// marker in the session's pointer and writes its personal checkpoint.
 func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, stampedSessionIDs []string) bool {
 	src := stampedCrossRepoSource(ctx, stampedSessionIDs)
 	if src == nil {

@@ -14,40 +14,45 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Doctor reports the disk used by local transcript copies of sessions
-// started outside a repository, and nothing when there are none.
+// Doctor reports the personal checkpoint store's checkpoints and size, and
+// nothing when it has none.
 func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
-	cfg := t.TempDir()
-	t.Setenv(userdirs.EnvConfigDir, cfg)
+	data := t.TempDir()
+	t.Setenv(userdirs.EnvDataDir, data)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	t.Chdir(t.TempDir())
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 
 	reportHomelessCopies(cmd)
 	if out.Len() != 0 {
-		t.Fatalf("reported copies when there are none: %q", out.String())
+		t.Fatalf("reported a store when there is none: %q", out.String())
 	}
 
-	dir := filepath.Join(cfg, "homeless-transcripts", "sess-1")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	transcript := filepath.Join(t.TempDir(), "s.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "1.jsonl"), bytes.Repeat([]byte("x"), 2048), 0o600); err != nil {
+	if err := runHomelessCopy(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
 	reportHomelessCopies(cmd)
 	got := out.String()
-	if !strings.Contains(got, "1 session started outside a repository") || !strings.Contains(got, humanizeBytes(2048)) || !strings.Contains(got, "entire clean --all") {
+	if !strings.Contains(got, "1 checkpoint of sessions started outside a repository") || !strings.Contains(got, "entire clean --all") {
 		t.Fatalf("doctor output = %q", got)
 	}
 }
 
-// With the copies' directory inside a git repository (dotfiles at ~), or a
+// With the data directory inside a git repository (dotfiles at ~), or a
 // hook's GIT_DIR in the environment, the copy child writes nothing, and
-// doctor says why copies are disabled.
+// doctor says why personal checkpoints are disabled.
 func TestHomelessCopy_RefusalWritesNothing(t *testing.T) {
 	cfg := t.TempDir()
-	t.Setenv(userdirs.EnvConfigDir, cfg)
+	t.Setenv(userdirs.EnvDataDir, cfg)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
 	t.Chdir(t.TempDir())
 	paths.ClearWorktreeRootCache()
 	t.Cleanup(paths.ClearWorktreeRootCache)
@@ -60,8 +65,8 @@ func TestHomelessCopy_RefusalWritesNothing(t *testing.T) {
 	}
 	assertNoCopies := func() {
 		t.Helper()
-		if _, err := os.Stat(filepath.Join(cfg, "homeless-transcripts", "sess-1")); !os.IsNotExist(err) {
-			t.Fatalf("copy written despite refusal: %v", err)
+		if _, err := os.Stat(filepath.Join(cfg, "personal", "checkpoints.git")); !os.IsNotExist(err) {
+			t.Fatalf("personal store written despite refusal: %v", err)
 		}
 	}
 
@@ -82,7 +87,7 @@ func TestHomelessCopy_RefusalWritesNothing(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 	reportHomelessCopies(cmd)
-	if !strings.Contains(out.String(), "Local copies of sessions started outside a repository are disabled") || !strings.Contains(out.String(), "inside a git repository") {
+	if !strings.Contains(out.String(), "Checkpoints of sessions started outside a repository are disabled") || !strings.Contains(out.String(), "inside a git repository") {
 		t.Fatalf("doctor output = %q", out.String())
 	}
 }

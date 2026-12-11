@@ -22,8 +22,8 @@ import (
 // record is a homeless pointer (Worktree ""), written by the agent's own
 // hooks on session start, turn start, turn end and session end. A commit in a
 // recorded repository links to such a session only while one of its turns is
-// in progress (homelessLinkable), with a marker checkpoint and a redacted
-// local copy of its transcript (homeless_copy.go).
+// in progress (homelessLinkable), with a marker checkpoint, and its redacted
+// transcript goes to the personal checkpoint store (homeless_copy.go).
 
 // crossRepoHomelessDir holds the homeless pointers, apart from
 // crossRepoPointersDir: binaries that predate them (v0.13.7 and older) read

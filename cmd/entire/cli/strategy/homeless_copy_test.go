@@ -2,7 +2,6 @@ package strategy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,16 +11,19 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 )
 
-// These tests set the user config directory, chdir, and reconfigure the
+// These tests set the user config and data directories, chdir, and reconfigure the
 // process-wide redact package, so none of them call t.Parallel. Which rules
-// the copy is redacted with is decided by the child process
+// the checkpoint is redacted with is decided by the child process
 // (the cli package's __homeless_copy) and covered by the integration tests.
 
 const copyRepoSecret = "repoonly_123456"
@@ -44,18 +46,68 @@ func writeCopy(t *testing.T, src *crossRepoSource, cp string) error {
 	return WriteHomelessCopy(context.Background(), src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID(cp))
 }
 
-func copyFiles(t *testing.T, sessionID string) []string {
+// personalStoreDirPath is the personal store's bare repository for this test.
+func personalStoreDirPath(t *testing.T) string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(os.Getenv(userdirs.EnvConfigDir), homelessCopiesDir, sessionID, "*.jsonl"))
+	data, err := userdirs.DataDirChecked()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return files
+	return filepath.Join(data, personalStoreDir, personalStoreRepo)
 }
 
-// A redaction error writes no copy, not even partial output (fail closed).
-func TestLocalCopy_FailClosedOnRedactionError(t *testing.T) {
+// isolatePersonalStore points the data directory at a fresh temp dir.
+func isolatePersonalStore(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv(userdirs.EnvDataDir, dir)
+	t.Cleanup(func() {
+		osroot.Forget(filepath.Join(dir, personalStoreDir, personalStoreRepo))
+		osroot.Forget(dir)
+	})
+}
+
+// personalCheckpoint reads checkpoint cp's session 0 from the personal store;
+// nil content when the checkpoint does not exist.
+func personalCheckpoint(t *testing.T, cp string) *cpkg.SessionContent {
+	t.Helper()
+	dir := personalStoreDirPath(t)
+	if _, err := os.Stat(dir); err != nil {
+		return nil
+	}
+	repo, err := gitrepo.OpenPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	content, err := cpkg.OpenRefsStoreAt(repo).ReadSessionContent(context.Background(), id.MustCheckpointID(cp), 0)
+	if err != nil {
+		return nil
+	}
+	return content
+}
+
+func personalRefs(t *testing.T) []string {
+	t.Helper()
+	dir := personalStoreDirPath(t)
+	if _, err := os.Stat(dir); err != nil {
+		return nil
+	}
+	refs, err := gitrepo.ListRefs(context.Background(), dir, cpkg.CheckpointRefPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for name := range refs {
+		names = append(names, name.String())
+	}
+	return names
+}
+
+// A redaction error writes no checkpoint (fail closed).
+func TestPersonalCheckpoint_FailClosedOnRedactionError(t *testing.T) {
 	src := setupHomelessCopy(t)
+	isolatePersonalStore(t)
 	orig := redactSessionJSONLBytes
 	redactSessionJSONLBytes = func(context.Context, []byte) (redact.RedactedBytes, error) {
 		return redact.AlreadyRedacted([]byte(copyRepoSecret + "\n")), errors.New("forced redaction failure")
@@ -64,36 +116,29 @@ func TestLocalCopy_FailClosedOnRedactionError(t *testing.T) {
 	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err == nil {
 		t.Fatal("want an error")
 	}
-	if files := copyFiles(t, src.SessionID); len(files) != 0 {
-		t.Fatalf("copy written despite a redaction error: %v", files)
+	if refs := personalRefs(t); len(refs) != 0 {
+		t.Fatalf("checkpoint written despite a redaction error: %v", refs)
 	}
 }
 
-// Copies are private: directories 0700, files 0600.
-func TestLocalCopy_Permissions(t *testing.T) {
+// The store is private: the directories above and including it are 0700.
+func TestPersonalCheckpoint_Permissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no unix permissions")
 	}
 	src := setupHomelessCopy(t)
-	for _, cp := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"} {
-		if err := writeCopy(t, src, cp); err != nil {
-			t.Fatal(err)
-		}
+	isolatePersonalStore(t)
+	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
 	}
-	base := filepath.Join(os.Getenv(userdirs.EnvConfigDir), homelessCopiesDir)
-	for _, dir := range []string{base, filepath.Join(base, src.SessionID)} {
+	repoDir := personalStoreDirPath(t)
+	for _, dir := range []string{filepath.Dir(filepath.Dir(repoDir)), filepath.Dir(repoDir), repoDir} {
 		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 			t.Errorf("%s: %v, %v; want 0700", dir, info, err)
 		}
 	}
-	files := append(copyFiles(t, src.SessionID), filepath.Join(base, src.SessionID, homelessCopyMetaName))
-	if len(files) != 2 {
-		t.Fatalf("files = %v; want one copy and meta.json", files)
-	}
-	for _, f := range files {
-		if info, err := os.Stat(f); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("%s: %v, %v; want 0600", f, info, err)
-		}
+	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(repoDir), ".*")); len(leftovers) != 0 { //nolint:errcheck // empty on error
+		t.Errorf("temporary stores left behind: %v", leftovers)
 	}
 }
 
@@ -133,38 +178,81 @@ func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
 	}
 }
 
-// `entire doctor` reports the copies' size and `entire clean --all` removes
-// them.
-func TestLocalCopy_UsageAndClean(t *testing.T) {
+// Each marker writes a standard checkpoint under its own ID: this session,
+// the transcript up to that commit, redacted, queued in the store's push
+// queue.
+func TestPersonalCheckpoint_WritesRedactedCheckpointPerMarker(t *testing.T) {
 	src := setupHomelessCopy(t)
-	if sessions, size, err := HomelessCopiesUsage(); err != nil || sessions != 0 || size != 0 {
-		t.Fatalf("usage before any copy = %d, %d, %v", sessions, size, err)
+	isolatePersonalStore(t)
+	if err := EnsureRedactionConfigured(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	sessions, size, err := HomelessCopiesUsage()
-	if err != nil || sessions != 1 || size == 0 {
-		t.Fatalf("usage = %d, %d, %v", sessions, size, err)
+	appendLine(t, src.TranscriptPath, "second "+copyRepoSecret)
+	if err := writeCopy(t, src, "bbbbbbbbbbbb"); err != nil {
+		t.Fatal(err)
+	}
+	first, second := personalCheckpoint(t, "aaaaaaaaaaaa"), personalCheckpoint(t, "bbbbbbbbbbbb")
+	if first == nil || second == nil {
+		t.Fatalf("checkpoints = %v", personalRefs(t))
+	}
+	for name, c := range map[string]*cpkg.SessionContent{"first": first, "second": second} {
+		if c.Metadata.SessionID != src.SessionID || c.Metadata.Agent != src.Agent {
+			t.Errorf("%s metadata = %+v", name, c.Metadata)
+		}
+		if strings.Contains(string(c.Transcript), copyRepoSecret) {
+			t.Errorf("%s transcript not redacted:\n%s", name, c.Transcript)
+		}
+	}
+	if strings.Count(string(first.Transcript), "\n") != 1 || strings.Count(string(second.Transcript), "\n") != 2 ||
+		!strings.Contains(string(second.Transcript), "second") {
+		t.Fatalf("transcripts:\nfirst:\n%s\nsecond:\n%s", first.Transcript, second.Transcript)
+	}
+	queued, err := cpkg.NewPushQueue(personalStoreDirPath(t)).Peek()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 2 {
+		t.Fatalf("push queue = %v; want both checkpoints", queued)
+	}
+}
+
+// `entire doctor` reports the store's size and `entire clean --all` removes
+// it.
+func TestPersonalCheckpoint_UsageAndClean(t *testing.T) {
+	src := setupHomelessCopy(t)
+	isolatePersonalStore(t)
+	ctx := context.Background()
+	if checkpoints, size, err := HomelessCopiesUsage(ctx); err != nil || checkpoints != 0 || size != 0 {
+		t.Fatalf("usage before any write = %d, %d, %v", checkpoints, size, err)
+	}
+	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	checkpoints, size, err := HomelessCopiesUsage(ctx)
+	if err != nil || checkpoints != 1 || size == 0 {
+		t.Fatalf("usage = %d, %d, %v", checkpoints, size, err)
 	}
 	paths.ClearWorktreeRootCache()
-	items, err := ListAllItems(context.Background())
+	items, err := ListAllItems(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var found bool
 	for _, it := range items {
-		found = found || (it.Type == CleanupTypeHomelessCopy && it.ID == src.SessionID)
+		found = found || (it.Type == CleanupTypeHomelessCopy && it.ID == personalStoreCleanupID)
 	}
 	if !found {
-		t.Fatalf("clean does not list the copy: %+v", items)
+		t.Fatalf("clean does not list the personal store: %+v", items)
 	}
-	result, err := DeleteAllCleanupItems(context.Background(), items)
+	result, err := DeleteAllCleanupItems(ctx, items)
 	if err != nil || len(result.HomelessCopies) != 1 {
 		t.Fatalf("delete = %+v, %v", result, err)
 	}
-	if sessions, _, _ := HomelessCopiesUsage(); sessions != 0 { //nolint:errcheck // checked above
-		t.Fatal("copy survived clean")
+	if _, err := os.Stat(personalStoreDirPath(t)); !os.IsNotExist(err) {
+		t.Fatalf("personal store survived clean: %v", err)
 	}
 }
 
@@ -180,145 +268,24 @@ func appendLine(t *testing.T, path, content string) {
 	}
 }
 
-func readCopyMeta(t *testing.T, sessionID string) (homelessCopyMeta, []byte) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), homelessCopiesDir, sessionID, homelessCopyMetaName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var meta homelessCopyMeta
-	if err := json.Unmarshal(data, &meta); err != nil {
-		t.Fatal(err)
-	}
-	return meta, data
-}
-
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
-// Two markers keep one copy: the second appends only the lines added since
-// the first, redacted.
-func TestLocalCopy_IncrementalAppend(t *testing.T) {
+// A cancelled (timed-out) write writes nothing.
+func TestPersonalCheckpoint_CancelledWriteWritesNothing(t *testing.T) {
 	src := setupHomelessCopy(t)
-	if err := EnsureRedactionConfigured(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
-		t.Fatal(err)
-	}
-	first := readFile(t, copyFiles(t, src.SessionID)[0])
-	appendLine(t, src.TranscriptPath, "second "+copyRepoSecret)
-	if err := writeCopy(t, src, "bbbbbbbbbbbb"); err != nil {
-		t.Fatal(err)
-	}
-	files := copyFiles(t, src.SessionID)
-	if len(files) != 1 {
-		t.Fatalf("copies = %v; want one", files)
-	}
-	got := readFile(t, files[0])
-	if !strings.HasPrefix(got, first) || strings.Count(got, "\n") != 2 {
-		t.Fatalf("second marker did not append one line to the first copy:\n%s", got)
-	}
-	if strings.Contains(got, copyRepoSecret) || !strings.Contains(got, "second") {
-		t.Fatalf("appended line not redacted or missing:\n%s", got)
-	}
-	meta, _ := readCopyMeta(t, src.SessionID)
-	rev := meta.Revisions[0]
-	if len(meta.Revisions) != 1 || rev.TranscriptLines != [2]int{0, 2} || rev.CopyBytes != int64(len(got)) ||
-		strings.Join(rev.CheckpointIDs, ",") != "aaaaaaaaaaaa,bbbbbbbbbbbb" || strings.Join(meta.CheckpointIDs, ",") != "aaaaaaaaaaaa,bbbbbbbbbbbb" {
-		t.Fatalf("meta = %+v", meta)
-	}
-}
-
-// A rewritten transcript (compaction) starts a new revision and keeps the
-// old one.
-func TestLocalCopy_RewriteStartsNewRevision(t *testing.T) {
-	src := setupHomelessCopy(t)
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(src.TranscriptPath, []byte(`{"type":"user","uuid":"c1","message":{"role":"user","content":"compacted"}}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCopy(t, src, "bbbbbbbbbbbb"); err != nil {
-		t.Fatal(err)
-	}
-	if files := copyFiles(t, src.SessionID); len(files) != 2 {
-		t.Fatalf("copies = %v; want the old and a new revision", files)
-	}
-	meta, _ := readCopyMeta(t, src.SessionID)
-	if len(meta.Revisions) != 2 || meta.Revisions[1].File != "2.jsonl" || !strings.Contains(readFile(t, filepath.Join(filepath.Dir(copyFiles(t, src.SessionID)[0]), "2.jsonl")), "compacted") {
-		t.Fatalf("meta = %+v", meta)
-	}
-}
-
-// Changed redaction rules start a new revision rather than mixing rule sets
-// in one file.
-func TestLocalCopy_RuleChangeStartsNewRevision(t *testing.T) {
-	src := setupHomelessCopy(t)
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
-		t.Fatal(err)
-	}
-	appendLine(t, src.TranscriptPath, "more")
-	redact.ConfigureCustomRules(redact.CustomRulesConfig{Inline: map[string]string{"NEW": "more"}})
-	if err := writeCopy(t, src, "bbbbbbbbbbbb"); err != nil {
-		t.Fatal(err)
-	}
-	meta, _ := readCopyMeta(t, src.SessionID)
-	if len(meta.Revisions) != 2 || meta.Revisions[0].RedactionFingerprint == meta.Revisions[1].RedactionFingerprint ||
-		meta.Revisions[1].TranscriptLines != [2]int{0, 2} {
-		t.Fatalf("meta = %+v", meta)
-	}
-}
-
-// An update interrupted after the copy file but before meta.json leaves
-// meta.json as it was, and the next update does not duplicate lines. A
-// cancelled (timed-out) update writes nothing.
-func TestLocalCopy_InterruptedUpdateRecovers(t *testing.T) {
-	src := setupHomelessCopy(t)
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
-		t.Fatal(err)
-	}
-	_, before := readCopyMeta(t, src.SessionID)
-	appendLine(t, src.TranscriptPath, "second")
-
+	isolatePersonalStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := WriteHomelessCopy(ctx, src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID("bbbbbbbbbbbb")); err == nil {
-		t.Fatal("cancelled update succeeded")
+	if err := WriteHomelessCopy(ctx, src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID("aaaaaaaaaaaa")); err == nil {
+		t.Fatal("cancelled write succeeded")
 	}
-	orig := homelessCopyBeforeMeta
-	homelessCopyBeforeMeta = func() error { return errors.New("killed") }
-	err := writeCopy(t, src, "bbbbbbbbbbbb")
-	homelessCopyBeforeMeta = orig
-	if err == nil {
-		t.Fatal("interrupted update succeeded")
-	}
-	if _, after := readCopyMeta(t, src.SessionID); string(after) != string(before) {
-		t.Fatalf("meta.json changed by an interrupted update:\n%s", after)
-	}
-	if err := writeCopy(t, src, "cccccccccccc"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, copyFiles(t, src.SessionID)[0]); strings.Count(got, "\n") != 2 {
-		t.Fatalf("copy after recovery has duplicated or missing lines:\n%s", got)
-	}
-	leftovers, _ := filepath.Glob(filepath.Join(os.Getenv(userdirs.EnvConfigDir), homelessCopiesDir, src.SessionID, ".*")) //nolint:errcheck // empty on error
-	if len(leftovers) != 0 {
-		t.Fatalf("temporary files left behind: %v", leftovers)
+	if refs := personalRefs(t); len(refs) != 0 {
+		t.Fatalf("cancelled write left checkpoints: %v", refs)
 	}
 }
 
-// Concurrent updates of one session serialize: one copy, every line once,
-// every marker recorded.
-func TestLocalCopy_ConcurrentUpdatesSerialize(t *testing.T) {
+// Concurrent children, one per marker, all land: one store, every checkpoint.
+func TestPersonalCheckpoint_ConcurrentWrites(t *testing.T) {
 	src := setupHomelessCopy(t)
+	isolatePersonalStore(t)
 	cps := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"}
 	var wg sync.WaitGroup
 	for _, cp := range cps {
@@ -329,29 +296,25 @@ func TestLocalCopy_ConcurrentUpdatesSerialize(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	files := copyFiles(t, src.SessionID)
-	if len(files) != 1 || strings.Count(readFile(t, files[0]), "\n") != 1 {
-		t.Fatalf("copies = %v", files)
-	}
-	if meta, _ := readCopyMeta(t, src.SessionID); len(meta.CheckpointIDs) != len(cps) {
-		t.Fatalf("checkpoints = %v", meta.CheckpointIDs)
+	if refs := personalRefs(t); len(refs) != len(cps) {
+		t.Fatalf("checkpoints = %v", refs)
 	}
 }
 
-// Copies are refused when their directory is inside a git repository or a
-// repository selector is set.
+// Writes are refused when the store's directory is inside a git repository or
+// a repository selector is set.
 func TestHomelessCopiesRefusal(t *testing.T) {
-	cfg := t.TempDir()
-	t.Setenv(userdirs.EnvConfigDir, cfg)
+	data := t.TempDir()
+	t.Setenv(userdirs.EnvDataDir, data)
 	if err := HomelessCopiesRefusal(context.Background()); err != nil {
 		t.Fatalf("refused outside a repository: %v", err)
 	}
-	t.Setenv("GIT_DIR", filepath.Join(cfg, ".git"))
+	t.Setenv("GIT_DIR", filepath.Join(data, ".git"))
 	if err := HomelessCopiesRefusal(context.Background()); err == nil {
 		t.Fatal("not refused with GIT_DIR set")
 	}
 	os.Unsetenv("GIT_DIR")
-	testutil.InitRepo(t, cfg)
+	testutil.InitRepo(t, data)
 	if err := HomelessCopiesRefusal(context.Background()); !errors.Is(err, ErrHomelessCopiesInRepo) {
 		t.Fatalf("refusal inside a repository = %v", err)
 	}

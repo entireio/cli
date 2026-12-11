@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 )
@@ -18,8 +19,10 @@ import (
 // Sessions started outside any repository (global enable): the agent's hooks
 // fire in a plain directory and record a homeless pointer. A commit its agent
 // makes in a recorded repository during a turn gets a marker checkpoint with
-// no transcript, and the transcript so far is copied, redacted with the
-// built-ins and user_redaction.all only, to the user config directory.
+// no transcript, and the transcript so far is written, redacted with the
+// built-ins and user_redaction.all only, as a checkpoint under the marker's ID
+// in the personal checkpoint store (a bare repository under the data
+// directory).
 
 const (
 	homelessUserSecret = "acmetok_abcdefghijkl" // matches user_redaction.all
@@ -28,10 +31,10 @@ const (
 )
 
 type homelessEnv struct {
-	configDir, claudeDir, startDir string
-	extra                          []string
-	a, b                           *TestEnv
-	waitA, waitB                   func()
+	configDir, dataDir, claudeDir, startDir string
+	extra                                   []string
+	a, b                                    *TestEnv
+	waitA, waitB                            func()
 }
 
 func newHomelessEnv(t *testing.T) *homelessEnv {
@@ -50,16 +53,19 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each test gets its own personal store, not the run-wide data directory.
+	h.dataDir = filepath.Join(root, "data")
+	h.extra = append(h.extra, "ENTIRE_DATA_DIR="+h.dataDir)
 	h.startDir = filepath.Join(root, "start")
 	if err := os.MkdirAll(h.startDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	h.a = crossRepoEnv(t, filepath.Join(root, "a"), h.extra)
 	h.b = crossRepoEnv(t, filepath.Join(root, "b"), h.extra)
-	// The copy child runs detached: wait for it before asserting on copies,
+	// The copy child runs detached: wait for it before asserting on the store,
 	// and before the temp directories it writes are removed.
 	h.waitA, h.waitB = trackDetachedChildren(t, h.a), trackDetachedChildren(t, h.b)
-	// B's own rule must not reach the local copy.
+	// B's own rule must not reach the personal checkpoint.
 	h.b.WriteFile(".entire/settings.local.json", `{"enabled": true, "redaction": {"custom_redactions": {"REPO": "repoonly_[0-9]{6}"}}}`)
 	return h
 }
@@ -108,10 +114,46 @@ func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, c
 	return sha, env.GetCheckpointIDFromCommitMessage(sha)
 }
 
-func (h *homelessEnv) copyDir(sessionID string) string {
+// personalCheckpoints waits for the copy children and returns the personal
+// store's checkpoints by ID, with session 0's content.
+func (h *homelessEnv) personalCheckpoints(t *testing.T) map[string]*checkpoint.SessionContent {
+	t.Helper()
 	h.waitA()
 	h.waitB()
-	return filepath.Join(h.configDir, "homeless-transcripts", sessionID)
+	dir := filepath.Join(h.dataDir, "personal", "checkpoints.git")
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	refs, err := gitrepo.ListRefs(t.Context(), dir, checkpoint.CheckpointRefPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := gitrepo.OpenPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	store := checkpoint.OpenRefsStoreAt(repo)
+	out := map[string]*checkpoint.SessionContent{}
+	for ref := range refs {
+		cpID, ok := checkpoint.ParseRef(ref)
+		if !ok {
+			t.Fatalf("unexpected ref %s", ref)
+		}
+		content, err := store.ReadSessionContent(t.Context(), cpID, 0)
+		if err != nil {
+			t.Fatalf("read personal checkpoint %s: %v", cpID, err)
+		}
+		out[cpID.String()] = content
+	}
+	return out
+}
+
+func (h *homelessEnv) assertNoPersonalCheckpoints(t *testing.T, why string) {
+	t.Helper()
+	if got := h.personalCheckpoints(t); len(got) != 0 {
+		t.Errorf("personal checkpoints written %s: %d", why, len(got))
+	}
 }
 
 // assertHomelessMarker checks cpID is a content-less marker of sessionID for
@@ -143,8 +185,8 @@ func assertHomelessMarker(t *testing.T, env *TestEnv, cpID, sha, sessionID strin
 }
 
 // Commits in A and B during one turn: two markers, no transcript in either
-// repository, one local copy redacted with the user's rules and not B's,
-// and both checkpoint IDs in the session's pointer and meta.json.
+// repository, a personal checkpoint per marker redacted with the user's rules
+// and not B's, and both checkpoint IDs in the session's pointer.
 func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
@@ -162,20 +204,19 @@ func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	assertHomelessMarker(t, h.a, cpA, shaA, sess)
 	assertHomelessMarker(t, h.b, cpB, shaB, sess)
 
-	copies, err := filepath.Glob(filepath.Join(h.copyDir(sess), "*.jsonl"))
-	if err != nil || len(copies) != 1 {
-		t.Fatalf("local copies = %v, %v; want one, updated by both markers", copies, err)
+	personal := h.personalCheckpoints(t)
+	if len(personal) != 2 || personal[cpA] == nil || personal[cpB] == nil {
+		t.Fatalf("personal checkpoints = %v; want %s and %s", personal, cpA, cpB)
 	}
-	for _, c := range copies {
-		data, err := os.ReadFile(c)
-		if err != nil {
-			t.Fatal(err)
+	for cpID, c := range personal {
+		if c.Metadata.SessionID != sess {
+			t.Errorf("personal checkpoint %s is for session %q", cpID, c.Metadata.SessionID)
 		}
-		if strings.Contains(string(data), homelessUserSecret) {
-			t.Errorf("%s keeps the user_redaction.all secret", c)
+		if strings.Contains(string(c.Transcript), homelessUserSecret) {
+			t.Errorf("personal checkpoint %s keeps the user_redaction.all secret", cpID)
 		}
-		if !strings.Contains(string(data), homelessRepoSecret) {
-			t.Errorf("%s was redacted with B's repository-only rule", c)
+		if !strings.Contains(string(c.Transcript), homelessRepoSecret) {
+			t.Errorf("personal checkpoint %s was redacted with B's repository-only rule", cpID)
 		}
 	}
 	// Nothing derived from the transcript lands in either repository's .git.
@@ -183,17 +224,6 @@ func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 		if entries, _ := os.ReadDir(filepath.Join(env.RepoDir, ".git", checkpoint.RedactCacheDirName)); len(entries) != 0 { //nolint:errcheck // absent is fine
 			t.Errorf("%s: redaction cache holds %d entries for a homeless session", env.RepoDir, len(entries))
 		}
-	}
-	var meta struct {
-		Schema        int      `json:"schema"`
-		CheckpointIDs []string `json:"checkpoint_ids"`
-	}
-	data, err := os.ReadFile(filepath.Join(h.copyDir(sess), "meta.json"))
-	if err != nil || json.Unmarshal(data, &meta) != nil {
-		t.Fatalf("meta.json: %v\n%s", err, data)
-	}
-	if meta.Schema != 1 || strings.Join(meta.CheckpointIDs, ",") != cpA+","+cpB {
-		t.Errorf("meta.json = %s; want schema 1 and checkpoints %s,%s", data, cpA, cpB)
 	}
 	pointers, _ := filepath.Glob(filepath.Join(h.configDir, "session-owners-homeless", "*.json")) //nolint:errcheck // checked below
 	if len(pointers) != 1 {
@@ -227,13 +257,11 @@ func TestHomeless_CommitAfterTurnEndIsUnlinked(t *testing.T) {
 	if sha, cpID := commitAsSession(t, h.b, sess, "late.txt"); cpID != "" {
 		t.Fatalf("commit after turn end linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
 	}
-	if _, err := os.Stat(h.copyDir(sess)); !os.IsNotExist(err) {
-		t.Errorf("local copy written for an unlinked commit: %v", err)
-	}
+	h.assertNoPersonalCheckpoints(t, "for an unlinked commit")
 }
 
 // A repository whose settings turn Entire off gets nothing: no trailer, no
-// marker, no local copy.
+// marker, no personal checkpoint.
 func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
@@ -246,9 +274,7 @@ func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {
 	if _, found := h.b.ReadFileFromBranch(paths.MetadataBranchName, "."); found {
 		t.Error("checkpoint ref written in an excluded repository")
 	}
-	if _, err := os.Stat(h.copyDir(sess)); !os.IsNotExist(err) {
-		t.Errorf("local copy written for an excluded repository: %v", err)
-	}
+	h.assertNoPersonalCheckpoints(t, "for an excluded repository")
 }
 
 // Two sessions running at once on different agent processes: each commit
@@ -306,7 +332,7 @@ func TestHomeless_AmbiguousOwnerIsUnlinked(t *testing.T) {
 }
 
 // A marker that cannot be written keeps the commit's trailer and writes no
-// local copy and no checkpoint ID.
+// personal checkpoint and no checkpoint ID.
 func TestHomeless_MarkerWriteFailureKeepsTrailer(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
@@ -324,12 +350,11 @@ func TestHomeless_MarkerWriteFailureKeepsTrailer(t *testing.T) {
 	if cpID == "" {
 		t.Fatalf("trailer dropped after a failed marker write:\n%s", h.b.GetCommitMessage(sha))
 	}
-	if _, err := os.Stat(h.copyDir(sess)); !os.IsNotExist(err) {
-		t.Errorf("local copy written without a marker: %v", err)
-	}
+	h.assertNoPersonalCheckpoints(t, "without a marker")
 }
 
-// A user_redaction.all rule that cannot be applied writes no local copy;
+// A user_redaction.all rule that cannot be applied writes no personal
+// checkpoint;
 // the marker is still written.
 func TestHomeless_UnloadedUserRuleWritesNoCopy(t *testing.T) {
 	t.Parallel()
@@ -343,9 +368,7 @@ func TestHomeless_UnloadedUserRuleWritesNoCopy(t *testing.T) {
 	if _, cpID := commitAsSession(t, h.b, sess, "bad-rule.txt"); cpID == "" {
 		t.Fatal("commit not linked")
 	}
-	if _, err := os.Stat(h.copyDir(sess)); !os.IsNotExist(err) {
-		t.Errorf("local copy written with a user rule unapplied: %v", err)
-	}
+	h.assertNoPersonalCheckpoints(t, "with a user rule unapplied")
 }
 
 // writeHomelessPointer files an in-progress homeless pointer for sessionID

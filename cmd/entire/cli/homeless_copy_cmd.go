@@ -19,8 +19,8 @@ import (
 )
 
 // newHomelessCopyCmd is the hidden command post-commit starts, detached, to
-// update the local transcript copy of a session started outside any
-// repository (see strategy.WriteHomelessCopy). It is a separate process
+// write the personal checkpoint of a session started outside any repository
+// (see strategy.WriteHomelessCopy). It is a separate process
 // because the redact package holds one configuration per process: here it is
 // configured with the built-ins and user_redaction.all only. It fails closed:
 // with a repository selector set, its directory inside a repository, or any
@@ -38,7 +38,7 @@ func newHomelessCopyCmd() *cobra.Command {
 			defer cancel()
 			err := runHomelessCopy(ctx, sessionID, types.AgentType(agentType), transcript, checkpoint)
 			if err != nil {
-				logging.Warn(ctx, "local transcript copy not written",
+				logging.Warn(ctx, "personal checkpoint not written",
 					slog.String("session_id", sessionID), slog.String("checkpoint_id", checkpoint),
 					slog.String("error", strategy.HomelessCopyLogError(err)))
 			}
@@ -55,8 +55,8 @@ func newHomelessCopyCmd() *cobra.Command {
 // homelessCopyCmdName names the hidden command.
 const homelessCopyCmdName = "__homeless_copy"
 
-// spawnHomelessCopy starts homelessCopyCmdName for req, detached, in the local
-// copies' directory and without the hook's repository selectors. Post-commit
+// spawnHomelessCopy starts homelessCopyCmdName for req, detached, in the
+// personal store's directory and without the hook's repository selectors. Post-commit
 // registers it with strategy.SetHomelessCopySpawner.
 func spawnHomelessCopy(_ context.Context, req strategy.HomelessCopyRequest) {
 	execx.SpawnDetachedEnv(req.Dir, gitrepo.EnvWithoutRepoOverrides(), homelessCopyCmdName,

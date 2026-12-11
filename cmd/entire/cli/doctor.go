@@ -2032,9 +2032,9 @@ func writeCodexTrackedHooksRemedy(w io.Writer) {
 	fmt.Fprintln(w, "  (merge to the default branch, or check that branch out there).")
 }
 
-// reportHomelessCopies reports the disk the local transcript copies of
-// sessions started outside a repository take, when there are any. They are
-// kept until `entire clean --all` removes them.
+// reportHomelessCopies reports the personal checkpoint store, which holds the
+// sessions started outside a repository, when it has any checkpoints. It is
+// kept until `entire clean --all` removes it.
 func reportHomelessCopies(cmd *cobra.Command) {
 	w := cmd.OutOrStdout()
 	ctx := cmd.Context()
@@ -2042,19 +2042,19 @@ func reportHomelessCopies(cmd *cobra.Command) {
 		ctx = context.Background()
 	}
 	if err := strategy.HomelessCopiesRefusal(ctx); errors.Is(err, strategy.ErrHomelessCopiesInRepo) {
-		fmt.Fprintf(w, "Local copies of sessions started outside a repository are disabled: %v\n", err)
-		fmt.Fprintln(w, "  Move the Entire config directory (ENTIRE_CONFIG_DIR) out of that repository to enable them.")
+		fmt.Fprintf(w, "Checkpoints of sessions started outside a repository are disabled: %v\n", err)
+		fmt.Fprintln(w, "  Move the Entire data directory (ENTIRE_DATA_DIR) out of that repository to enable them.")
 		fmt.Fprintln(w)
 	}
-	sessions, size, err := strategy.HomelessCopiesUsage()
+	checkpoints, size, err := strategy.HomelessCopiesUsage(ctx)
 	if err != nil {
-		fmt.Fprintf(w, "Local transcript copies: could not measure (%v)\n\n", err)
+		fmt.Fprintf(w, "Personal checkpoint store: could not measure (%v)\n\n", err)
 		return
 	}
-	if sessions == 0 {
+	if checkpoints == 0 {
 		return
 	}
-	fmt.Fprintf(w, "Local transcript copies: %d %s started outside a repository, %s on disk\n", sessions, pluralize("session", sessions), humanizeBytes(int(size)))
-	fmt.Fprintln(w, "  Kept until removed: run 'entire clean --all' to delete them.")
+	fmt.Fprintf(w, "Personal checkpoint store: %d %s of sessions started outside a repository, %s on disk\n", checkpoints, pluralize("checkpoint", checkpoints), humanizeBytes(int(size)))
+	fmt.Fprintln(w, "  Kept until removed: run 'entire clean --all' to delete it.")
 	fmt.Fprintln(w)
 }

@@ -36,8 +36,8 @@ Use --all to clean all Entire session data across the repository:
   - All session state files (.git/entire-sessions/)
   - All legacy shadow branches, including the old entire/<commit-hash> form
   - Temporary files (.entire/tmp/)
-  - Local transcript copies of sessions started outside a repository
-    (per user, under the Entire config directory)`
+  - The personal checkpoint store of sessions started outside a repository
+    (per user, under the Entire data directory)`
 
 	description += `
 
@@ -415,7 +415,7 @@ func runCleanAllWithItems(ctx context.Context, cmd *cobra.Command, force, dryRun
 		printSection(w, "Session states", cleanupItemIDs(states))
 		printSection(w, "Checkpoint metadata", cleanupItemIDs(checkpoints))
 		printSection(w, "Redaction cache", cleanupItemIDs(redactCaches))
-		printSection(w, "Local transcript copies", cleanupItemIDs(homelessCopies))
+		printSection(w, "Personal checkpoint store", cleanupItemIDs(homelessCopies))
 		printSection(w, "Temp files", tempFiles)
 		printSection(w, "Stray agent temp files", orphanTemps)
 		printUnscannedNote(w, unscanned)
@@ -466,7 +466,7 @@ func runCleanAllWithItems(ctx context.Context, cmd *cobra.Command, force, dryRun
 		printResultSection(w, "Legacy shadow branches", result.ShadowBranches)
 		printResultSection(w, "Session states", result.SessionStates)
 		printResultSection(w, "Checkpoints", result.Checkpoints)
-		printResultSection(w, "Local transcript copies", result.HomelessCopies)
+		printResultSection(w, "Personal checkpoint store", result.HomelessCopies)
 
 		printResultSection(w, "Temp files", deletedTempFiles)
 		printResultSection(w, "Stray agent temp files", deletedOrphans)
@@ -479,7 +479,7 @@ func runCleanAllWithItems(ctx context.Context, cmd *cobra.Command, force, dryRun
 		printResultSection(errW, "Legacy shadow branches", result.FailedBranches)
 		printResultSection(errW, "Session states", result.FailedStates)
 		printResultSection(errW, "Checkpoints", result.FailedCheckpoints)
-		printResultSection(errW, "Local transcript copies", result.FailedHomelessCopies)
+		printResultSection(errW, "Personal checkpoint store", result.FailedHomelessCopies)
 
 		if len(failedTempFiles) > 0 {
 			fmt.Fprintf(errW, "\nTemp files:\n")
