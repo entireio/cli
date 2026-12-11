@@ -107,6 +107,23 @@ func TestUserRedaction_InvalidPatternKeepsRestOfEntry(t *testing.T) {
 	require.Contains(t, status, `ignoring user redaction: user_redaction.all: custom_redactions["BAD"]`)
 }
 
+// A user_redaction entry that cannot be applied makes doctor bundle refuse
+// to write a redacted bundle: the main promise of the fail-closed path.
+func TestUserRedaction_BadEntryRefusesDoctorBundle(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	extra, _ := userTierEnv(t, `{"user_redaction":{"all":{"custom_redaction":{"MINE":"MINETOK-[0-9]{6}"}}}}`)
+	env.ExtraEnv = append(env.ExtraEnv, extra...)
+
+	outZip := filepath.Join(t.TempDir(), "bundle.zip")
+	out, err := env.RunCLIWithError("doctor", "bundle", "--out", outZip)
+	require.Error(t, err, "doctor bundle must refuse while a user rule is not applied")
+	require.Contains(t, out, "refusing to write a bundle without your custom redaction rules")
+	require.Contains(t, out, "user_redaction")
+	_, statErr := os.Stat(outZip)
+	require.ErrorIs(t, statErr, os.ErrNotExist, "no bundle may be written")
+}
+
 // The session intent is redacted with the user's rule before it is recorded.
 func TestUserRedaction_SessionIntent(t *testing.T) {
 	t.Parallel()

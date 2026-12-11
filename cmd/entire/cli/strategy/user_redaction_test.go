@@ -1,6 +1,8 @@
 package strategy
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,6 +163,30 @@ func TestUserRedaction_ScannerDisableIgnored(t *testing.T) {
 	// Built from parts so the literal never sits in source as a secret.
 	key := "ghp_" + strings.Repeat("aB3dE5fG7h", 3) + "J9kL0m"
 	requireRedacted(t, "token="+key, key)
+}
+
+// A user entry that turns betterleaks back on restores the coverage the
+// repository narrowed, so no narrowed-coverage notice is written.
+func TestUserRedaction_BetterleaksBackOnSkipsNarrowedNotice(t *testing.T) {
+	setupUserRedaction(t,
+		`{"enabled":true,"redaction":{"betterleaks":{"enabled":false},"goredact":{"enabled":true}}}`,
+		`{"user_redaction":{"all":{"betterleaks":{"enabled":true}}}}`)
+	t.Cleanup(func() {
+		if err := redact.ConfigureScanners(redact.ScannersConfig{Betterleaks: true}); err != nil {
+			t.Errorf("restore default scanners: %v", err)
+		}
+	})
+
+	if err := EnsureRedactionConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	root, err := paths.WorktreeRoot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".entire", "tmp", "scanner-notice")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("narrowed-coverage marker stat = %v, want not exist", err)
+	}
 }
 
 // Outside a repository the rule set is the built-ins plus user_redaction.all;
