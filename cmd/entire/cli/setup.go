@@ -260,15 +260,15 @@ func reportCommittedEntireCheckpointRemote(ctx context.Context, w io.Writer, s *
 	if targetFile != settings.EntireSettingsLocalFile {
 		return nil
 	}
-	wrote, replaced, err := commitEntireCheckpointRemote(ctx, s)
+	wrote, kept, err := commitEntireCheckpointRemote(ctx, s)
 	if err != nil {
 		return fmt.Errorf("save checkpoint_remote to .entire/settings.json: %w", err)
 	}
 	if wrote {
 		fmt.Fprintln(w, committedEntireCheckpointRemoteNote)
 	}
-	if replaced != "" {
-		fmt.Fprintf(w, "It replaces %s, the checkpoint_remote committed for everyone who clones this repository.\n", replaced)
+	if kept != "" {
+		fmt.Fprintf(w, "Left %s, the checkpoint_remote committed in .entire/settings.json, in place: entire.io keeps reading checkpoints from it. To change it for everyone, run the same command with --project.\n", kept)
 	}
 	return nil
 }
@@ -2556,7 +2556,7 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	firstRun := !settings.IsSetUpAny(ctx)
 	opts.snapshotCleanConfig(ctx)
 	// Before any hook or file is written, so a refused store leaves nothing half-done.
-	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), opts.CheckpointBackend); err != nil {
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
@@ -2619,9 +2619,6 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		targetSettings.AbsoluteGitHookPath = true
 	}
 
-	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), opts.CheckpointBackend); err != nil {
-		return err
-	}
 	opts.applyStrategyOptions(targetSettings)
 
 	// Checkpoint storage backend: an explicit --checkpoint-backend wins;

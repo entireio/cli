@@ -381,17 +381,17 @@ func TestUpdateStrategyOptions_EntireStoreSavedLocally(t *testing.T) {
 		errOut:           &out,
 	}))
 
-	for _, name := range []string{"settings.json", "settings.local.json"} {
-		raw, err := os.ReadFile(filepath.Join(dir, ".entire", name))
-		require.NoError(t, err)
-		require.Contains(t, string(raw), `"provider": "entire"`, name)
-		require.Contains(t, string(raw), `"repo": "proj/checkpoints"`, name)
-	}
+	local, err := os.ReadFile(filepath.Join(dir, ".entire", "settings.local.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(local), `"provider": "entire"`)
+	committed, err := os.ReadFile(filepath.Join(dir, ".entire", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(committed), `"repo":"proj/team-checkpoints"`, "--local never replaces the team's committed store (file untouched)")
 	require.Equal(t, "entire://aws-us-east-2.entire.io/et/proj/checkpoints",
 		strings.TrimSpace(testutil.RunGit(t, dir, "remote", "get-url", nativeCheckpointRemoteName)))
 	require.Contains(t, out.String(), "github:proj/team-checkpoints stay there")
-	require.Contains(t, out.String(), "Also saved checkpoint_remote to .entire/settings.json")
-	require.Contains(t, out.String(), "It replaces github:proj/team-checkpoints")
+	require.NotContains(t, out.String(), "Also saved checkpoint_remote")
+	require.Contains(t, out.String(), "Left github:proj/team-checkpoints, the checkpoint_remote committed in .entire/settings.json, in place")
 }
 
 // Not parallel: t.Chdir.
@@ -461,4 +461,30 @@ func TestPrivateCheckpointRepoExample(t *testing.T) {
 	require.Equal(t, "github:<owner>/<repo>", privateCheckpointRepoExample(context.Background()))
 	testutil.RunGit(t, dir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
 	require.Equal(t, "entire:<project>/<repo>", privateCheckpointRepoExample(context.Background()))
+}
+
+// Not parallel: t.Chdir.
+func TestCommitEntireCheckpointRemote_SkipsOwnerMismatch(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/acme/app.git")
+	t.Chdir(dir)
+	local := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": map[string]any{"provider": "entire", "repo": "other/checkpoints"}}}
+	wrote, kept, err := commitEntireCheckpointRemote(context.Background(), local)
+	require.NoError(t, err)
+	require.False(t, wrote, "teammates' vote would refuse a store of another owner")
+	require.Empty(t, kept)
+	_, statErr := os.Stat(filepath.Join(dir, ".entire", "settings.json"))
+	require.True(t, os.IsNotExist(statErr))
+}
+
+func TestAnalyzeNativeStore_IgnoresUnexpectedCanonicalName(t *testing.T) {
+	t.Parallel()
+	hosts := map[string]string{"use2": "aws-us-east-2.entire.io"}
+	for _, name := range []string{"evil/elsewhere", "proj/checkpoints\x1b[2J", "proj/a/b"} {
+		res := []coreapi.RepoResolution{resolution("entire", "proj/checkpoints", name, coreapi.RepoResolutionStatusReady, "s1", placement("s1", "us-1", "us", "use2"))}
+		rep := analyzeNativeStore(nativeCodeRef{}, "proj/checkpoints", res, hosts)
+		require.Empty(t, rep.canonicalRepo, name)
+		require.Equal(t, "entire://aws-us-east-2.entire.io/et/proj/checkpoints", rep.pushURL, name)
+	}
 }

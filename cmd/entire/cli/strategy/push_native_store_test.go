@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -29,4 +30,19 @@ func TestNativeStoreAccessDenied(t *testing.T) {
 			require.Equal(t, tc.want, nativeStoreAccessDenied(tc.target, tc.err))
 		})
 	}
+}
+
+func TestWriteNativeStoreAccessHint(t *testing.T) {
+	t.Parallel()
+	const store = "entire://aws-us-east-2.entire.io/et/acme/checkpoints"
+	var ci bytes.Buffer
+	writeNativeStoreAccessHint(&ci, store, 3, true)
+	require.Contains(t, ci.String(), "Couldn't push checkpoints to et/acme/checkpoints")
+	require.Contains(t, ci.String(), "A CI token issued for the code repository can't push to an Entire checkpoint repository")
+	require.Contains(t, ci.String(), "3 checkpoint ref(s) stay queued")
+
+	var user bytes.Buffer
+	writeNativeStoreAccessHint(&user, store, 1, false)
+	require.Contains(t, user.String(), "run `entire login` with an account that has it")
+	require.NotContains(t, user.String(), "CI token")
 }

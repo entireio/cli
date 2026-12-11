@@ -767,12 +767,20 @@ func identityForgeHost(info *Info) (host string, known bool) {
 // An Entire store is the exception: entire-api links a code repository to an
 // Entire-native checkpoint repository exactly when the code repository's owner
 // (GitHub org or Entire project) equals the store's project, so the CLI votes
-// the same way and any parseable identity compares by name.
+// the same way: a GitHub or Entire-native identity compares by name. Any other
+// forge's owner is an unrelated namespace entire-api never links, so it
+// proves nothing about an Entire project.
 func crossProviderIdentity(info *Info, source, provider string) (string, bool) {
-	if isEntireProvider(provider) {
-		return "", false
-	}
 	host, known := identityForgeHost(info)
+	if isEntireProvider(provider) {
+		if info.Protocol == ProtocolEntire && info.Forge == gitremote.ForgeNative {
+			return "", false
+		}
+		if known && strings.EqualFold(host, "github.com") {
+			return "", false
+		}
+		return source + " is neither on GitHub nor an Entire repository, so it cannot establish ownership of an Entire project", true
+	}
 	if !known {
 		return fmt.Sprintf("%s is an entire:// mirror of forge %q, which names no known host", source, info.Forge), true
 	}
@@ -1134,6 +1142,17 @@ func entireStoreRemoteURL(ctx context.Context, config *settings.CheckpointRemote
 		}
 	}
 	return "", false
+}
+
+// HasEntireRemote reports whether the current repository has an entire://
+// remote, from which PushURL can derive an Entire-native store's cluster.
+func HasEntireRemote(ctx context.Context) bool {
+	repo, err := openRepoAt(ctx, "")
+	if err != nil {
+		return false
+	}
+	_, ok := findEntireRemoteInfo(repo)
+	return ok
 }
 
 // findEntireRemoteInfo returns the cluster of the first configured entire://

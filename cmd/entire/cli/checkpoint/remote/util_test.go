@@ -1608,7 +1608,9 @@ func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) 
 		{"entire store, github origin, same owner", "entire", "https://github.com/alice/app.git", OwnershipOurs},
 		{"entire store, github origin, other owner", "entire", "https://github.com/bob/app.git", OwnershipDisproved},
 		{"entire store, github mirror origin", "entire", "entire://aws-us-east-2.entire.io/gh/alice/app", OwnershipOurs},
-		{"entire store, self-managed host", "entire", "https://git.acme.io/alice/app.git", OwnershipOurs},
+		// entire-api links only GitHub and Entire-native code repositories.
+		{"entire store, self-managed host", "entire", "https://git.acme.io/alice/app.git", OwnershipUnprovable},
+		{"entire store, gitlab origin", "entire", "https://gitlab.com/alice/app.git", OwnershipUnprovable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "alice/checkpoints"}

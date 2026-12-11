@@ -932,17 +932,22 @@ func nativeStoreAccessDenied(target string, err error) bool {
 // repository: a CI automation token of a GitHub repository cannot push to an
 // Entire checkpoint repository, which takes a user or service-account token.
 func printNativeStoreAccessHint(target string, queued int) {
+	_, ciToken := os.LookupEnv(auth.EnvTokenVar)
+	writeNativeStoreAccessHint(os.Stderr, target, queued, ciToken)
+}
+
+func writeNativeStoreAccessHint(w io.Writer, target string, queued int, ciToken bool) {
 	store := target
 	if info, err := gitremote.ParseURL(target); err == nil {
 		store = gitremote.ForgeNative + "/" + info.Owner + "/" + info.Repo
 	}
-	fmt.Fprintf(os.Stderr, "[entire] Couldn't push checkpoints to %s: it doesn't exist or these credentials can't write to it.\n", store)
-	if _, ci := os.LookupEnv(auth.EnvTokenVar); ci {
-		fmt.Fprintf(os.Stderr, "[entire] %s has no write access to %s. A CI token issued for the code repository can't push to an Entire checkpoint repository; use a service-account or user token with write access to %s.\n", auth.EnvTokenVar, store, store)
+	fmt.Fprintf(w, "[entire] Couldn't push checkpoints to %s: it doesn't exist or these credentials can't write to it.\n", store)
+	if ciToken {
+		fmt.Fprintf(w, "[entire] %s has no write access to %s. A CI token issued for the code repository can't push to an Entire checkpoint repository; use a service-account or user token with write access to %s.\n", auth.EnvTokenVar, store, store)
 	} else {
-		fmt.Fprintf(os.Stderr, "[entire] Ask the owner of %s for write access, or run `entire login` with an account that has it.\n", store)
+		fmt.Fprintf(w, "[entire] Ask the owner of %s for write access, or run `entire login` with an account that has it.\n", store)
 	}
-	fmt.Fprintf(os.Stderr, "[entire] %d checkpoint ref(s) stay queued for the next push.\n", queued)
+	fmt.Fprintf(w, "[entire] %d checkpoint ref(s) stay queued for the next push.\n", queued)
 }
 
 // printCheckpointRemoteHint prints a hint when a push to a checkpoint URL fails.

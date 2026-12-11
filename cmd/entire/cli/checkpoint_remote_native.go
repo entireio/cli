@@ -82,7 +82,9 @@ type nativeStoreReport struct {
 }
 
 func (r *nativeStoreReport) add(sev nativeStoreSeverity, format string, args ...any) {
-	r.findings = append(r.findings, nativeStoreFinding{severity: sev, message: fmt.Sprintf(format, args...)})
+	// Messages quote server-supplied names (cells, jurisdictions, repo names):
+	// strip anything that could drive the terminal.
+	r.findings = append(r.findings, nativeStoreFinding{severity: sev, message: tuiutil.SanitizeDisplayText(fmt.Sprintf(format, args...))})
 }
 
 func (r *nativeStoreReport) blocked() (string, bool) {
@@ -197,7 +199,9 @@ func analyzeNativeStore(code nativeCodeRef, storeRepo string, resolutions []core
 		}
 		return rep
 	}
-	if name := strings.TrimSpace(store.FullName.Or("")); name != "" {
+	// The server's spelling is used only when it names the requested store:
+	// it ends up in a git remote URL and the saved setting.
+	if name := strings.TrimSpace(store.FullName.Or("")); name != "" && strings.EqualFold(name, storeRepo) && validNativeRepoName(name) {
 		rep.canonicalRepo = name
 		storeDisplay = gitremote.ForgeNative + "/" + name
 	}
@@ -285,6 +289,13 @@ func analyzeCodeHosting(rep *nativeStoreReport, code nativeCodeRef, storeDisplay
 		// replicated across jurisdictions, so the only fix is a store in a
 		// project homed there.
 	}
+}
+
+// validNativeRepoName reports whether name is a <project>/<repo> the native
+// name grammar accepts.
+func validNativeRepoName(name string) bool {
+	_, _, err := parseNativeCloneRef(gitremote.ForgeNative + "/" + name)
+	return err == nil
 }
 
 // checkNativeCheckpointStore resolves the store (and the code repository) and
@@ -380,12 +391,23 @@ func warnEntireStoreBackend(ctx context.Context, w io.Writer, flagValue, backend
 
 // commitEntireCheckpointRemote copies an Entire-native checkpoint_remote held
 // in local settings into the committed settings.json, the only file entire-api
-// reads when it links a repository to its checkpoint store. Reports whether it
-// wrote. A no-op for other providers and when settings.json already agrees.
-func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (wrote bool, replaced string, err error) {
+// reads when it links a repository to its checkpoint store. It never replaces
+// a different committed checkpoint_remote (the team's store: changing it for
+// everyone takes --project) and never commits a store whose project differs
+// from origin's owner (teammates' ownership vote would refuse it and send
+// their checkpoints to origin). kept names the committed store left in place
+// or the reason nothing was mirrored. A no-op for other providers and when
+// settings.json already agrees.
+func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (wrote bool, kept string, err error) {
 	cr := local.GetCheckpointRemote()
 	if cr == nil || !strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
 		return false, "", nil
+	}
+	repo := strings.TrimSpace(cr.Repo)
+	if originURL, err := remote.GetRemoteURL(ctx, "origin"); err == nil {
+		if code := codeRepoReference(originURL); code.ref != nil && !strings.EqualFold(firstSegment(code.ref.FullName), firstSegment(repo)) {
+			return false, "", nil
+		}
 	}
 	abs, err := paths.AbsPath(ctx, settings.EntireSettingsFile)
 	if err != nil {
@@ -396,19 +418,19 @@ func commitEntireCheckpointRemote(ctx context.Context, local *EntireSettings) (w
 		return false, "", fmt.Errorf("load %s: %w", settings.EntireSettingsFile, err)
 	}
 	if existing := project.GetCheckpointRemote(); existing != nil {
-		if strings.EqualFold(existing.Provider, cr.Provider) && strings.EqualFold(existing.Repo, cr.Repo) {
+		if strings.EqualFold(strings.TrimSpace(existing.Provider), checkpointProviderEntire) && strings.EqualFold(strings.TrimSpace(existing.Repo), repo) {
 			return false, "", nil
 		}
-		replaced = tuiutil.SanitizeDisplayText(strings.TrimSpace(existing.Provider) + ":" + strings.TrimSpace(existing.Repo))
+		return false, tuiutil.SanitizeDisplayText(strings.TrimSpace(existing.Provider) + ":" + strings.TrimSpace(existing.Repo)), nil
 	}
 	if project.StrategyOptions == nil {
 		project.StrategyOptions = map[string]any{}
 	}
-	project.StrategyOptions["checkpoint_remote"] = map[string]any{"provider": checkpointProviderEntire, "repo": cr.Repo}
+	project.StrategyOptions["checkpoint_remote"] = map[string]any{"provider": checkpointProviderEntire, "repo": repo}
 	if err := settings.SaveOptionsToFile(ctx, project, settings.EntireSettingsFile); err != nil {
 		return false, "", fmt.Errorf("save %s: %w", settings.EntireSettingsFile, err)
 	}
-	return true, replaced, nil
+	return true, "", nil
 }
 
 // committedEntireCheckpointRemoteNote is printed after commitEntireCheckpointRemote wrote.
@@ -452,7 +474,7 @@ func (opts *EnableOptions) preflightNativeCheckpointRemote(ctx context.Context, 
 		return nil
 	}
 	if rep.pushURL == "" {
-		if !hasEntireRemote(ctx) {
+		if !remote.HasEntireRemote(ctx) {
 			fmt.Fprintf(w, "Warning: couldn't find which Entire cluster hosts %s/%s, so no git remote was added and pushes will fail until one points at it: git remote add %s entire://<cluster>/%s/%s\n",
 				gitremote.ForgeNative, repo, nativeCheckpointRemoteName, gitremote.ForgeNative, repo)
 		}
@@ -559,30 +581,6 @@ func ensureNativeCheckpointGitRemote(ctx context.Context, pushURL string) string
 		return fmt.Sprintf("Warning: couldn't add remote %q for %s: %v", nativeCheckpointRemoteName, pushURL, err)
 	}
 	return fmt.Sprintf("Added git remote %q (%s) so checkpoints reach their repository", nativeCheckpointRemoteName, pushURL)
-}
-
-// hasEntireRemote reports whether some git remote is an entire:// URL: the
-// hook then derives the store's cluster from it (see remote.PushURL), so a
-// push can work without the remote configure would have added.
-func hasEntireRemote(ctx context.Context) bool {
-	root, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		return false
-	}
-	names, err := gitRunner(ctx, root, "remote")
-	if err != nil {
-		return false
-	}
-	for name := range strings.FieldsSeq(names) {
-		u, err := gitRunner(ctx, root, "config", "--get", "remote."+name+".url")
-		if err != nil {
-			continue
-		}
-		if info, err := gitremote.ParseURL(strings.TrimSpace(u)); err == nil && info.Protocol == gitremote.ProtocolEntire {
-			return true
-		}
-	}
-	return false
 }
 
 // dryRunPushToStore runs a dry-run push to the store through
