@@ -104,6 +104,33 @@ func TestGlobalEnable_LaterCodexInstallSaysToApprove(t *testing.T) {
 	assert.Contains(t, stderr, "open /hooks in Codex")
 }
 
+// A command that refuses to run, here in a bare repository, does nothing: it
+// leaves the user-level hooks alone too.
+func TestGlobalEnable_RefusedCommandSkipsInstall(t *testing.T) {
+	entireDir := t.TempDir()
+	claudeDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, entireDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	isolateAgentUserHomes(t)
+	require.NoError(t, os.WriteFile(filepath.Join(entireDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600))
+	bare := t.TempDir()
+	testutil.RunGit(t, bare, "init", "--bare", "-q")
+	t.Chdir(bare)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+
+	root := NewRootCmd()
+	var errOut bytes.Buffer
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&errOut)
+	root.SetArgs([]string{"checkpoint", "list"})
+	err := root.Execute()
+	require.ErrorIs(t, err, paths.ErrNoWorkTree)
+
+	assert.NoFileExists(t, filepath.Join(claudeDir, "settings.json"))
+	assert.NotContains(t, errOut.String(), "Global enable is on")
+}
+
 func TestGlobalEnable_FlagOffLeavesClaudeSettingsAlone(t *testing.T) {
 	for name, file := range map[string]string{
 		"no user file": "",
