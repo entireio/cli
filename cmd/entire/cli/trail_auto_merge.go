@@ -290,6 +290,8 @@ var autoMergeOffReasons = map[string]string{ //nolint:gosec // reason codes and 
 	"not_rolled_out":   "auto-merge is no longer available in this repository",
 	"stack_not_moved":  "the change below merged, but this one was not moved onto its base",
 	"token_expired":    "the 7-day permission to merge ran out",
+	"permission_lost":  "the person who switched it on can no longer push",
+	"merge_refused":    "the merge was refused for a reason the gates do not show",
 }
 
 func autoMergeTimelineSummary(item trailTimelineItem) string {
