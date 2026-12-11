@@ -241,7 +241,7 @@ func (a *approver) step() error {
 	case current.Scheme == "https" && current.Host == "github.com":
 		a.visitedGitHub = true
 		stepErr = a.stepGitHub(current)
-	case current.Scheme == "https" && (current.Host == "entire.io" || strings.HasSuffix(current.Host, ".entire.io")):
+	case isEntireURL(current):
 		stepErr = a.stepEntire()
 	default:
 		return fmt.Errorf("login redirected outside GitHub or Entire: %s", current.Host)
@@ -291,7 +291,7 @@ func (a *approver) stepGitHub(current *url.URL) error {
 	}
 	// Grant only Entire's app: a flow sent to another OAuth app stalls and
 	// reports the page instead of handing it the test user's account.
-	if !entireOAuthApp.MatchString(body) {
+	if !a.grantsToEntire(current, body) {
 		return nil
 	}
 	authorize := a.page.Locator(`form button[name="authorize"][value="1"]`).
@@ -303,6 +303,26 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		}
 	}
 	return nil
+}
+
+// grantsToEntire reports whether the OAuth page on current hands its grant to
+// Entire. The redirect_uri decides when the request carries one: the grant
+// goes where it points, whatever the page says. Without it, the page must name
+// Entire as a word apart from the signed-in login, which the page also shows
+// and which could itself contain the word.
+func (a *approver) grantsToEntire(current *url.URL, body string) bool {
+	if raw := current.Query().Get("redirect_uri"); raw != "" {
+		redirect, err := url.Parse(raw)
+		return err == nil && isEntireURL(redirect)
+	}
+	withoutLogin := regexp.MustCompile("(?i)"+regexp.QuoteMeta(a.username)).ReplaceAllLiteralString(body, " ")
+	return entireOAuthApp.MatchString(withoutLogin)
+}
+
+// isEntireURL reports an https URL on entire.io or one of its subdomains.
+func isEntireURL(u *url.URL) bool {
+	host := u.Hostname()
+	return u.Scheme == "https" && (host == "entire.io" || strings.HasSuffix(host, ".entire.io"))
 }
 
 // stepTwoFactor answers GitHub's authenticator-app prompt with the current
@@ -409,6 +429,15 @@ const describePageJS = `() => {
 // shows, for the failure message. The caller redacts it before printing.
 func describePage(page playwright.Page) string {
 	name := pageName(page.URL())
+	// Where an OAuth page sends its grant decides whether the stepper answers
+	// it; only the host is shown, as the rest can carry state.
+	if u, err := url.Parse(page.URL()); err == nil {
+		if raw := u.Query().Get("redirect_uri"); raw != "" {
+			if redirect, err := url.Parse(raw); err == nil {
+				name += " (redirect_uri host " + redirect.Hostname() + ")"
+			}
+		}
+	}
 	summary, err := page.Evaluate(describePageJS)
 	if err != nil {
 		return fmt.Sprintf("page %s (summary unavailable: %v)", name, err)
