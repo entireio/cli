@@ -225,9 +225,10 @@ func TestSessionIntent_IntentHookMissing(t *testing.T) {
 	ag := &mockIntentHookReportingAgent{newMockIntentBannerAgent(agent.AgentNameClaudeCode)}
 
 	sessionStartBanner(t, ag, sessionID, "")
-	require.Contains(t, ag.lastMessage, "Session intent is on, but Claude Code can't send it until the missing hooks are added.")
+	require.Contains(t, ag.lastMessage, sessionIntentBannerLines[0], "checkpoints still record the intent, so the banner still says it is on")
+	require.Contains(t, ag.lastMessage, sessionIntentOptOutCommand)
+	require.Contains(t, ag.lastMessage, "Teammates won't see it live in 'entire session intents' until the missing hooks are added.")
 	require.Contains(t, ag.lastMessage, "Run 'entire doctor' to add them.")
-	require.NotContains(t, ag.lastMessage, sessionIntentOptOutCommand, "nothing is shared, so there is nothing to opt out of yet")
 
 	runIntentTurn := func() []string {
 		*ag.injected = nil
@@ -237,12 +238,9 @@ func TestSessionIntent_IntentHookMissing(t *testing.T) {
 		}))
 		return *ag.injected
 	}
-	for _, text := range append(runIntentTurn(), runIntentTurn()...) {
-		require.NotContains(t, text, transcriptlib.SessionIntentMarker, "no prompt may ask for an intent the hooks cannot catch")
+	for range 2 {
+		injected := runIntentTurn()
+		require.Len(t, injected, 1)
+		require.Contains(t, injected[0], transcriptlib.SessionIntentMarker, "checkpoints record the echo without the hook, so prompts still ask")
 	}
-
-	installCurrentClaudeHooks(t, wd)
-	injected := runIntentTurn()
-	require.Len(t, injected, 1)
-	require.Contains(t, injected[0], transcriptlib.SessionIntentMarker, "with the hook back, prompts ask again")
 }

@@ -1523,7 +1523,7 @@ func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
 		wantText string
 		wantJSON string // session_intent_unsent_agents; empty: key absent
 	}{
-		{name: "on", settings: testSettingsEnabled, wantText: "Session intent · on, not sent from Claude Code (hooks out of date)", wantJSON: `["claude-code"]`},
+		{name: "on", settings: testSettingsEnabled, wantText: "Session intent · on, not sent live from Claude Code (hooks out of date)", wantJSON: `["claude-code"]`},
 		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, wantText: "Session intent · off"},
 	}
 	for _, tc := range tests {
@@ -1537,7 +1537,7 @@ func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
 			require.NoError(t, runStatus(context.Background(), &text, false, false))
 			require.Contains(t, text.String(), tc.wantText)
 			if tc.wantJSON == "" {
-				require.NotContains(t, text.String(), "not sent from")
+				require.NotContains(t, text.String(), "not sent live")
 			}
 
 			var out bytes.Buffer
@@ -1560,7 +1560,7 @@ func TestRunStatus_SessionIntentCurrentHooks(t *testing.T) {
 	var text bytes.Buffer
 	require.NoError(t, runStatus(context.Background(), &text, false, false))
 	require.Contains(t, text.String(), "Session intent · on")
-	require.NotContains(t, text.String(), "not sent from")
+	require.NotContains(t, text.String(), "not sent live")
 
 	var out bytes.Buffer
 	require.NoError(t, runStatus(context.Background(), &out, false, true))

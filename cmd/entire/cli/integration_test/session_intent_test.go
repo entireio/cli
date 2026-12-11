@@ -1280,16 +1280,17 @@ func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
 		SystemMessage string `json:"systemMessage"`
 	}
 	require.NoError(t, json.Unmarshal(start.Stdout, &banner), "stdout: %s", start.Stdout)
-	require.Contains(t, banner.SystemMessage, "Session intent is on, but Claude Code can't send it until the missing hooks are added.")
+	require.Contains(t, banner.SystemMessage, "Teammates won't see it live in 'entire session intents' until the missing hooks are added.")
 	require.Contains(t, banner.SystemMessage, "Run 'entire doctor' to add them.")
 
 	prompt := func(text string) string {
 		input := map[string]any{"session_id": sess.ID, "transcript_path": "", "prompt": text}
 		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input, launchDir))
 	}
-	require.NotContains(t, prompt("first"), transcriptlib.SessionIntentMarker)
-	require.NotContains(t, prompt("second"), transcriptlib.SessionIntentMarker)
+	require.Contains(t, prompt("first"), transcriptlib.SessionIntentMarker, "checkpoints record the echo without the hook, so prompts still ask")
 
 	env.RunCLI("doctor", "--force")
-	require.Contains(t, prompt("third"), transcriptlib.SessionIntentMarker, "with the hooks added, prompts ask for the intent again")
+	start = env.SimulateSessionStartWithOutput(env.NewSession().ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	require.NotContains(t, string(start.Stdout), "won't see it live", "with the hooks added, the banner drops the warning")
 }

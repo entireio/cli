@@ -287,7 +287,8 @@ func OutdatedHookAgents(ctx context.Context) []types.AgentName {
 }
 
 // sessionIntentUnsentAgents returns the agents whose Entire hooks in this repo
-// cannot catch the session intent echo, so they send no intent while it is on.
+// cannot catch the session intent echo, so they send no intent live while it is
+// on. Checkpoints still record it.
 func sessionIntentUnsentAgents(ctx context.Context) []types.AgentName {
 	var unsent []types.AgentName
 	for _, name := range agent.List() {

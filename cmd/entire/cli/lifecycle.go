@@ -188,7 +188,8 @@ func missingHooksBannerSuffix(ctx context.Context, ag agent.Agent) string {
 
 // sessionIntentHookMissing reports whether ag's hooks in this repo lack the
 // one that catches the session intent echo, so an intent the agent states is
-// never sent. Only agent.RequiredHooksReporter agents (Claude Code) can tell.
+// not sent live. Checkpoints still record it from the transcript. Only
+// agent.RequiredHooksReporter agents (Claude Code) can tell.
 func sessionIntentHookMissing(ctx context.Context, ag agent.Agent) bool {
 	reporter, ok := agent.AsRequiredHooksReporter(ag)
 	return ok && reporter.MissingSessionIntentHook(ctx)
@@ -459,9 +460,9 @@ var sessionIntentBannerLines = []string{
 
 // sessionIntentBannerSuffix says session intent is on, for sessions that are
 // asked for one: only context injectors get the request, and only in normal
-// sessions. When the repo's hooks cannot catch the intent echo, it says the
-// intent is not sent instead, so the banner never claims an intent is shared
-// that nothing sends; missingHooksWarning names the fix.
+// sessions. When the repo's hooks cannot catch the intent echo, checkpoints
+// still record the intent but nothing sends it live, so it adds a line saying
+// so; missingHooksWarning names the fix.
 func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
 	if _, ok := agent.AsContextInjector(ag); !ok || !settings.IsSessionIntentEnabled(ctx) {
 		return ""
@@ -470,7 +471,8 @@ func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID st
 		return ""
 	}
 	if sessionIntentHookMissing(ctx, ag) {
-		return bannerSuffix(ag.Name(), "Session intent is on, but "+agentDisplayName(ag.Name())+" can't send it until the missing hooks are added.")
+		return bannerSuffix(ag.Name(), append(slices.Clone(sessionIntentBannerLines),
+			"Teammates won't see it live in 'entire session intents' until the missing hooks are added.")...)
 	}
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
 }
@@ -948,8 +950,8 @@ func turnAnchorText(logCtx context.Context, ag agent.Agent, sessionID string, tu
 // of every session; the trails paragraph joins it once the clone-local cache
 // says trails are enabled for the repo, which may be a later turn (the
 // SessionStart refresh is detached). With session_intent on, the session intent
-// request joins every turn of a normal session, unless the repo's hooks cannot
-// catch the intent echo, which would make every echo a wasted tool call.
+// request joins every turn of a normal session, even when the repo's hooks
+// cannot catch the intent echo: checkpoints still record it from the transcript.
 // Review/investigate sessions get none. The decision is persisted before the
 // text is returned, so a failed save leaves a later turn free to retry rather
 // than injecting twice.
@@ -999,7 +1001,7 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 	if mutErr != nil {
 		return ""
 	}
-	askIntent := normalSession && settings.IsSessionIntentEnabled(ctx) && !sessionIntentHookMissing(ctx, ag)
+	askIntent := normalSession && settings.IsSessionIntentEnabled(ctx)
 	return contextInjectionText(scope, injectBase, injectTrails, askIntent)
 }
 

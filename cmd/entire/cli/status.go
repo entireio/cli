@@ -481,7 +481,7 @@ func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSe
 	}
 	b.WriteString("on")
 	if unsent := sessionIntentUnsentAgents(ctx); len(unsent) > 0 {
-		b.WriteString(", not sent from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
+		b.WriteString(", not sent live from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
 	}
 }
 

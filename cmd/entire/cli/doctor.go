@@ -1487,7 +1487,7 @@ func offerMissingHooks(ctx context.Context, w io.Writer, ag agent.Agent, reporte
 	fmt.Fprintf(w, "%s hooks: MISSING HOOKS\n", ag.Type())
 	fmt.Fprintln(w, "  This repo's Entire hooks lack hooks this CLI needs, so some activity isn't recorded.")
 	if settings.IsSessionIntentEnabled(ctx) && reporter.MissingSessionIntentHook(ctx) {
-		fmt.Fprintln(w, "  Session intents aren't sent until they are added.")
+		fmt.Fprintln(w, "  Session intents aren't sent live until they are added.")
 	}
 	fmt.Fprintln(w, "  Fix: add the missing hooks. Your own hooks are kept.")
 	if !force {

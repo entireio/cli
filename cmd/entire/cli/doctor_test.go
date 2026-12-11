@@ -1178,7 +1178,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksWithoutForce(t *testing.T) {
 
 	out := stdout.String()
 	require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
-	require.Contains(t, out, "Session intents aren't sent until they are added.")
+	require.Contains(t, out, "Session intents aren't sent live until they are added.")
 	require.Contains(t, out, "Run `entire doctor` from a terminal to be asked first.")
 	require.Contains(t, out, "`entire doctor --force` adds them too, but applies every other doctor fix without asking.")
 	require.NotContains(t, out, "entire agent add")
@@ -1296,7 +1296,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
 			require.NoError(t, checkHookDrift(cmd, false))
 			out := stdout.String()
 			require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
-			require.Equal(t, tt.wantIntent, strings.Contains(out, "Session intents aren't sent"), "output: %s", out)
+			require.Equal(t, tt.wantIntent, strings.Contains(out, "Session intents aren't sent live"), "output: %s", out)
 		})
 	}
 }
