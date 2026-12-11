@@ -1215,6 +1215,34 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
 	require.Contains(t, stdout.String(), "✓ Claude Code hook config: OK")
 }
 
+// The install that adds missing hooks also drops the retired deny rule, so
+// doctor removes the rule first, through the check that says so, rather than
+// letting the install remove it unannounced.
+func TestRunSessionsFix_MissingHooksAndRetiredDenyRule(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal(data, &settings))
+	settings["permissions"] = map[string]any{"deny": []string{agent.MetadataDenyRule}}
+	data, err = json.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+
+	cmd, stdout := newTestCmd(t)
+	require.NoError(t, runSessionsFix(cmd, true))
+
+	out := stdout.String()
+	require.Contains(t, out, "Claude Code permissions: STALE RULE")
+	require.Contains(t, out, "✓ Fixed: missing hooks added")
+	data, err = os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), agent.MetadataDenyRule)
+}
+
 // A failed install is doctor's error: it reports no fix, and the settings file
 // is left as it was.
 func TestCheckHookDrift_ClaudeCodeMissingHooksInstallFails(t *testing.T) {

@@ -218,12 +218,14 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// `entire agent add` for something doctor just fixed.
 	checkHookTimeouts(cmd)
 
-	// Agent-specific: Claude Code hook config drift.
-	finalErr = reportCheckError(cmd, finalErr, "agent hook check", checkHookDrift(cmd, force))
-
 	// Retired permission rule that makes ordinary commands need approval.
 	// Fixes rather than only reporting: what it removes is a rule Entire wrote.
+	// Runs before the drift check, whose hook install also drops the rule and
+	// would otherwise remove it without saying so.
 	checkRetiredDenyRule(cmd)
+
+	// Agent-specific: Claude Code hook config drift.
+	finalErr = reportCheckError(cmd, finalErr, "agent hook check", checkHookDrift(cmd, force))
 
 	// Hooks left by removed Gemini CLI support. Fixes rather than only
 	// reporting, for the same reason: every entry it removes is Entire's own.
