@@ -166,7 +166,8 @@ func loadUserRedaction(ctx context.Context, worktreeRoot string, rootErr error) 
 }
 
 // userRedactionRepoKeys returns the keys of repos that name worktreeRoot, in a
-// stable order, and an error when the origin could not be read while an
+// stable order, and an error when the origin could not be read (not merely
+// unnormalizable) while an
 // origin key might name this repository (path keys still match). A folder key covers the repositories beneath it. Unlike
 // `repos`, a folder covering only a sibling worktree does not count: that rule
 // exists to switch recording off, and these rules only ever add.
@@ -176,7 +177,8 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 	}
 	originKeys, err := originKeysCached(ctx, worktreeRoot)
 	var originErr error
-	if err != nil {
+	// An origin read but naming no forge repository can match no origin key.
+	if err != nil && !errors.Is(err, usersettings.ErrOriginNotNormalizable) {
 		originKeys = nil
 		for key := range repos {
 			if !usersettings.IsFolderKey(key) && !IsPathKey(key) {

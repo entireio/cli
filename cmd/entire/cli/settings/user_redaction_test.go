@@ -202,3 +202,13 @@ func TestUserRedaction_OriginFailureFailsClosedButKeepsPathRules(t *testing.T) {
 	ClearOriginKeyCache()
 	require.NoError(t, LoadUserRedaction(t.Context(), notRepo).Unloaded)
 }
+
+func TestUserRedaction_UnnormalizableOriginIsNotAFailure(t *testing.T) {
+	root, _, _ := newUserTierRepo(t)
+	testutil.InitRepo(t, root)
+	testutil.RunGit(t, root, "remote", "add", "origin", t.TempDir())
+	writeUserSettings(t, `{"user_redaction": {"repos": {"gh/acme/widgets": {"custom_redactions": {"REPO": "repo_[0-9]{4}"}}}}}`)
+	ur := LoadUserRedaction(t.Context(), root)
+	require.NoError(t, ur.Unloaded)
+	require.Empty(t, ur.Entries)
+}
