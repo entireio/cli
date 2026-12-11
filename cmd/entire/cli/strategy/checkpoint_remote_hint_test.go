@@ -87,6 +87,8 @@ func TestPrePushNamesTheCommandThatClaimsAnIgnoredCheckpointRemote(t *testing.T)
 
 // TestPrePushStripsTerminalEscapesFromTheCheckpointRemote: the repo comes from
 // the committed settings file, so it must not be able to drive the terminal.
+// settings.ValidCheckpointRepo rejects such a value, so pre-push reports it
+// through the malformed-setting warning, which must strip the escapes too.
 //
 // Not parallel: t.Chdir.
 func TestPrePushStripsTerminalEscapesFromTheCheckpointRemote(t *testing.T) {
@@ -104,6 +106,7 @@ func TestPrePushStripsTerminalEscapesFromTheCheckpointRemote(t *testing.T) {
 	warnIgnoredCheckpointRemote(ctx, resolvePushSettings(ctx, "origin"))
 
 	got := out.String()
+	assert.Contains(t, got, "checkpoint_remote setting is ignored")
 	assert.Contains(t, got, "acme/store")
 	assert.NotContains(t, got, "\x1b")
 	assert.NotContains(t, got, "\a")

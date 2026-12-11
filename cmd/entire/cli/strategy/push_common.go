@@ -13,8 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -320,6 +322,9 @@ type chunkPushResult struct {
 	stopReason    string              // why untried is non-empty
 	firstErr      error
 	sshAuthFailed bool
+	// nativeAccessDenied: an Entire-native checkpoint store refused the
+	// credential. Per-ref retries would be refused the same way.
+	nativeAccessDenied bool
 	// unreachable is the line of git output showing the remote could not be
 	// reached at all; set only when no chunk had landed. See
 	// remote.UnreachableRemoteLine.
@@ -370,6 +375,11 @@ func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush,
 		res.failed = append(res.failed, chunk...)
 		if nonInteractiveSSHAuthFailure(ctx, err) {
 			res.sshAuthFailed = true
+			res.untried = refs[start+len(chunk):]
+			return res
+		}
+		if nativeStoreAccessDenied(target, err) {
+			res.nativeAccessDenied = true
 			res.untried = refs[start+len(chunk):]
 			return res
 		}
@@ -894,6 +904,50 @@ func refDisplayName(ref plumbing.ReferenceName) string {
 // actionable ssh-agent hint and skip useless recovery retries.
 func nonInteractiveSSHAuthFailure(ctx context.Context, err error) bool {
 	return err != nil && remote.IsNonInteractiveSSH(ctx) && remote.LooksLikeSSHAuthFailure(err.Error())
+}
+
+// nativeStoreAccessDenied reports a push to an Entire-native checkpoint store
+// (entire://<cluster>/et/...) that git-remote-entire refused for lack of
+// access: the helper's own sentences for a 401/403, and its 404, which the
+// server also answers for a repository the caller can't see.
+func nativeStoreAccessDenied(target string, err error) bool {
+	if err == nil {
+		return false
+	}
+	info, perr := gitremote.ParseURL(target)
+	if perr != nil || info.Protocol != gitremote.ProtocolEntire || info.Forge != gitremote.ForgeNative {
+		return false
+	}
+	msg := err.Error()
+	for _, signal := range []string{"you do not have access to", "rejected " + auth.EnvTokenVar, "rejected your login", "not found on"} {
+		if strings.Contains(msg, signal) {
+			return true
+		}
+	}
+	return false
+}
+
+// printNativeStoreAccessHint explains a refused push to an Entire-native
+// checkpoint store. In CI the usual cause is a token scoped to the code
+// repository: a CI automation token of a GitHub repository cannot push to an
+// Entire checkpoint repository, which takes a user or service-account token.
+func printNativeStoreAccessHint(target string, queued int) {
+	_, ciToken := os.LookupEnv(auth.EnvTokenVar)
+	writeNativeStoreAccessHint(os.Stderr, target, queued, ciToken)
+}
+
+func writeNativeStoreAccessHint(w io.Writer, target string, queued int, ciToken bool) {
+	store := target
+	if info, err := gitremote.ParseURL(target); err == nil {
+		store = gitremote.ForgeNative + "/" + info.Owner + "/" + info.Repo
+	}
+	fmt.Fprintf(w, "[entire] Couldn't push checkpoints to %s: it doesn't exist or these credentials can't write to it.\n", store)
+	if ciToken {
+		fmt.Fprintf(w, "[entire] %s has no write access to %s. A CI token issued for the code repository can't push to an Entire checkpoint repository; use a service-account or user token with write access to %s.\n", auth.EnvTokenVar, store, store)
+	} else {
+		fmt.Fprintf(w, "[entire] Ask the owner of %s for write access, or run `entire login` with an account that has it.\n", store)
+	}
+	fmt.Fprintf(w, "[entire] %d checkpoint ref(s) stay queued for the next push.\n", queued)
 }
 
 // printCheckpointRemoteHint prints a hint when a push to a checkpoint URL fails.

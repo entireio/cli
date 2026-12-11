@@ -64,13 +64,14 @@ const (
 	flagImportHistory        = "import-history"
 	checkpointProviderGitHub = "github"
 	checkpointProviderGitLab = "gitlab"
+	checkpointProviderEntire = "entire"
 )
 
 // checkpointRemoteFlagUsage is the shared --checkpoint-remote help text. Both
 // `enable` and `configure` register the flag, so it lives here rather than being
 // spelled twice, for the same reason as checkpointBackendFlagUsage.
 const checkpointRemoteFlagUsage = "Checkpoint remote in provider:owner/repo format; providers: " +
-	checkpointProviderGitHub + ", " + checkpointProviderGitLab + " (e.g., github:org/checkpoints-repo)"
+	checkpointProviderGitHub + ", " + checkpointProviderGitLab + ", " + checkpointProviderEntire + " (e.g., github:org/checkpoints-repo, entire:project/checkpoints-repo)"
 
 // externalAgentsAutoEnabledNotice is printed when picking an external summary
 // provider implicitly turns the external_agents setting on. It tells the user
@@ -116,6 +117,9 @@ type EnableOptions struct {
 	// configCleanBefore is the shared config files that had no uncommitted
 	// changes before setup wrote anything; see snapshotCleanConfig.
 	configCleanBefore map[string]struct{}
+	// checkpointRemoteChecked records that checkCheckpointRemoteChange
+	// already ran for this invocation.
+	checkpointRemoteChecked bool
 }
 
 // promptErrOut is the error stream prompts render on: the command's, when the
@@ -149,6 +153,16 @@ func (opts *EnableOptions) applyStrategyOptions(settings *EntireSettings) {
 			}
 		}
 	}
+}
+
+// applyStrategyAndBackend runs the Entire-native checkpoint_remote preflight,
+// then applies the strategy flags and the checkpoint backend to settings.
+func (opts *EnableOptions) applyStrategyAndBackend(ctx context.Context, settings *EntireSettings, backend string) error {
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), backend); err != nil {
+		return err
+	}
+	opts.applyStrategyOptions(settings)
+	return applyCheckpointBackendFlag(settings, backend)
 }
 
 func hasStrategyFlags(cmd *cobra.Command) bool {
@@ -216,6 +230,9 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 			return fmt.Errorf("cannot confirm checkpoint destination: %s", rejection)
 		}
 	}
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), opts.CheckpointBackend); err != nil {
+		return err
+	}
 
 	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
 	if err != nil {
@@ -234,6 +251,25 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
+	return reportCommittedEntireCheckpointRemote(ctx, w, s, targetFile)
+}
+
+// reportCommittedEntireCheckpointRemote mirrors an Entire-native
+// checkpoint_remote saved to local settings into settings.json and says so.
+func reportCommittedEntireCheckpointRemote(ctx context.Context, w io.Writer, s *EntireSettings, targetFile string) error {
+	if targetFile != settings.EntireSettingsLocalFile {
+		return nil
+	}
+	wrote, note, err := commitEntireCheckpointRemote(ctx, s)
+	if err != nil {
+		return fmt.Errorf("save checkpoint_remote to .entire/settings.json: %w", err)
+	}
+	if wrote {
+		fmt.Fprintln(w, committedEntireCheckpointRemoteNote)
+	}
+	if note != "" {
+		fmt.Fprintln(w, note)
+	}
 	return nil
 }
 
@@ -528,10 +564,13 @@ func settingsTargetFile(ctx context.Context, useLocal, useProject bool) (string,
 	return settings.EntireSettingsFile, configDisplayProject
 }
 
-func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
+func saveSettingsToTarget(ctx context.Context, w io.Writer, s *EntireSettings, targetFile string) error {
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
-		return SaveEntireSettingsLocal(ctx, s)
+		if err := SaveEntireSettingsLocal(ctx, s); err != nil {
+			return err
+		}
+		return reportCommittedEntireCheckpointRemote(ctx, w, s, targetFile)
 	case settings.EntireSettingsFile:
 		return SaveEntireSettings(ctx, s)
 	default:
@@ -540,7 +579,8 @@ func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile str
 }
 
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
-// Supported providers: "github", "gitlab". The provider is normalized the same way
+// Supported providers: "github", "gitlab", "entire" (an Entire-native
+// project/repo, validated with the native name grammar). The provider is normalized the same way
 // the resolver (remote.providerHost) reads it, so the flag cannot reject a spelling
 // the settings file would accept.
 func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) {
@@ -555,13 +595,18 @@ func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) 
 	switch provider {
 	case checkpointProviderGitHub, checkpointProviderGitLab:
 		// valid
+	case checkpointProviderEntire:
+		project, name, err := parseNativeCloneRef(nativeCloneForge + "/" + repo)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid entire checkpoint repo %q: %w", repo, err)
+		}
+		return provider, project + "/" + name, nil
 	default:
-		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab)
+		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab, checkpointProviderEntire)
 	}
 
-	repoParts := strings.SplitN(repo, "/", 2)
-	if len(repoParts) != 2 || repoParts[0] == "" || repoParts[1] == "" {
-		return "", "", fmt.Errorf("repo must be in owner/name format, got %q", repo)
+	if !settings.ValidCheckpointRepo(repo) {
+		return "", "", fmt.Errorf("repo must be in owner/name format (segments of letters, digits, '.', '_' or '-', none empty, '.' or '..'), got %q", repo)
 	}
 
 	return provider, repo, nil
@@ -1639,13 +1684,13 @@ func scopeExplicitlyDisabled(ctx context.Context, useProject bool) bool {
 func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent, opts EnableOptions) error {
 	// Agents have been chosen, but no setup settings or hooks have been changed.
 	opts.snapshotCleanConfig(ctx)
-	if err := opts.checkpointRemoteChoice.selectAfterAgents(ctx, opts, nil); err != nil {
-		return err
-	}
 	// Capture first-run status before we write any settings: setupEntireDirectory
 	// and saveSettings below make IsSetUpAny report true. maybeOfferSessionImport
 	// uses this so the import offer only fires on the very first enable.
-	firstRun := !settings.IsSetUpAny(ctx)
+	firstRun, err := opts.selectAndCheckCheckpointRemote(ctx)
+	if err != nil {
+		return err
+	}
 
 	// Uninstall hooks for agents that were previously active but are no longer selected
 	if err := uninstallDeselectedAgentHooks(ctx, w, agents); err != nil {
@@ -1697,9 +1742,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		}
 	}
 
-	opts.applyStrategyOptions(settings)
-
-	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+	if err := opts.applyStrategyAndBackend(ctx, settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
@@ -1718,7 +1761,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		targetFile = EntireSettingsLocalFile
 	}
 	saveSettings := func() error {
-		return saveSettingsToTarget(ctx, settings, targetFile)
+		return saveSettingsToTarget(ctx, w, settings, targetFile)
 	}
 	if err := saveSettings(); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
@@ -2490,6 +2533,21 @@ func printWrongAgentError(w io.Writer, name string) {
 	printAgentError(w, fmt.Sprintf("Unknown agent %q.", name))
 }
 
+// selectAndCheckCheckpointRemote offers the checkpoint destination choice,
+// then runs checkCheckpointRemoteChange, and reports whether this is the first
+// enable in the repository. Called before any hook or file is written, so a
+// refused store leaves nothing half-done.
+func (opts *EnableOptions) selectAndCheckCheckpointRemote(ctx context.Context) (bool, error) {
+	if err := opts.checkpointRemoteChoice.selectAfterAgents(ctx, *opts, nil); err != nil {
+		return false, err
+	}
+	firstRun := !settings.IsSetUpAny(ctx)
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+		return firstRun, err
+	}
+	return firstRun, nil
+}
+
 // setupAgentHooksNonInteractive sets up hooks for a specific agent non-interactively.
 // If strategyName is provided, it sets the strategy; otherwise uses default.
 func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Agent, opts EnableOptions) error {
@@ -2497,6 +2555,10 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	// IsSetUpAny report true, so the import offer fires only on first enable.
 	firstRun := !settings.IsSetUpAny(ctx)
 	opts.snapshotCleanConfig(ctx)
+	// Before any hook or file is written, so a refused store leaves nothing half-done.
+	if err := opts.checkCheckpointRemoteChange(ctx, opts.promptErrOut(), enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+		return err
+	}
 
 	agentName := ag.Name()
 	// Check if agent supports hooks
@@ -2575,6 +2637,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
+	}
+	if err := reportCommittedEntireCheckpointRemote(ctx, opts.promptErrOut(), targetSettings, targetFile); err != nil {
+		return err
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
 		return err

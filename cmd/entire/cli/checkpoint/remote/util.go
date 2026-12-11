@@ -237,23 +237,8 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 		return fallbackURL, false, servedByCandidate, nil
 	}
 
-	if withToken {
-		host, ok := providerHost(config.Provider)
-		if ok {
-			checkpointURL, err := deriveCheckpointURLFromInfo(&Info{
-				Protocol: ProtocolHTTPS,
-				Host:     host,
-			}, config)
-			if err == nil {
-				return checkpointURL, true, false, nil
-			}
-		}
-
-		// In token-based execution path, short-circuit to avoid additional
-		// change in protocol.
-		if originURL != "" {
-			return originURL, false, false, nil
-		}
+	if url, authoritative, done := dedicatedStoreShortcut(ctx, config, opt.WorktreeRoot, originURL, withToken); done {
+		return url, authoritative, false, nil
 	}
 
 	if originURL == "" {
@@ -280,6 +265,30 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	return checkpointURL, true, false, nil
+}
+
+// dedicatedStoreShortcut resolves the fetch URL of a confirmed checkpoint_remote
+// before origin-based derivation: a remote naming an Entire-native store, or,
+// with ENTIRE_CHECKPOINT_TOKEN set, the forge provider's HTTPS host. done is
+// false when neither applies and the caller derives from origin.
+func dedicatedStoreShortcut(ctx context.Context, config *settings.CheckpointRemoteConfig, worktreeRoot, originURL string, withToken bool) (string, bool, bool) {
+	if storeURL, ok := entireStoreRemoteURL(ctx, config, worktreeRoot); ok {
+		return storeURL, true, true
+	}
+	if !withToken || isEntireProvider(config.Provider) {
+		return "", false, false
+	}
+	if host, ok := providerHost(config.Provider); ok {
+		if checkpointURL, err := deriveCheckpointURLFromInfo(&Info{Protocol: ProtocolHTTPS, Host: host}, config); err == nil {
+			return checkpointURL, true, true
+		}
+	}
+	// In token-based execution path, short-circuit to avoid additional
+	// change in protocol.
+	if originURL != "" {
+		return originURL, false, true
+	}
+	return "", false, false
 }
 
 // fetchURLFromReadCandidates resolves the fetch URL when no configured
@@ -457,6 +466,10 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		return fallbackURL, false, nil
 	}
 
+	if storeURL, ok := entireStoreRemoteURL(ctx, config, ""); ok {
+		return storeURL, true, nil
+	}
+
 	pushInfo, err := ParseURL(pushRemoteURL)
 	if err != nil {
 		// A push remote that is no URL at all (a bare filesystem path) only
@@ -471,7 +484,9 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		}
 		pushInfo = originInfo
 	}
-	withToken := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar)) != ""
+	// ENTIRE_CHECKPOINT_TOKEN is an HTTPS credential for a forge; an
+	// Entire-native store authenticates through git-remote-entire instead.
+	withToken := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar)) != "" && !isEntireProvider(config.Provider)
 	if withToken && isDirectGitTransport(pushInfo.Protocol) {
 		// Coerce a direct (ssh/https) remote to HTTPS so the token applies,
 		// keeping the host so enterprise installations stay on their own host.
@@ -531,9 +546,15 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 		slog.String("provider", config.Provider),
 		slog.String("cause", cause.Error()),
 	)
-	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
-		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
-		ErrCheckpointRemoteUnroutable, config.Provider)
+	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; %s",
+		ErrCheckpointRemoteUnroutable, config.Provider, unroutableHint(config.Provider))
+}
+
+func unroutableHint(provider string) string {
+	if isEntireProvider(provider) {
+		return "add an entire:// remote on the checkpoint repository's cluster (for example one for the store itself), or remove checkpoint_remote from .entire/settings.json or .entire/settings.local.json"
+	}
+	return "set checkpoint_remote to a github, gitlab or entire repository, or remove it, in .entire/settings.json or .entire/settings.local.json"
 }
 
 // Configured reports whether a structured checkpoint_remote is configured.
@@ -658,9 +679,11 @@ func (v OwnershipVerdict) Refused() bool { return v != OwnershipOurs }
 func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings, config *settings.CheckpointRemoteConfig, originURL string, pushRemoteURLs []string) (OwnershipVerdict, string) {
 	checkpointOwner := config.Owner()
 	if checkpointOwner == "" {
-		// No owner to compare (malformed repo field). Matches the predecessor,
-		// which skipped the check rather than blocking on it.
-		return OwnershipOurs, ""
+		// No owner to compare. GetCheckpointRemote already rejects such a repo
+		// field ("/attacker/loot"), so this is defense in depth: a value with
+		// no owner proves nothing about who owns the store, and passing it
+		// would let a committed setting skip the check entirely.
+		return OwnershipUnprovable, "checkpoint_remote repo has no owner"
 	}
 	if settings.CheckpointRemoteIsLocalOnly(ctx) {
 		return OwnershipOurs, ""
@@ -701,18 +724,9 @@ func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings
 			}
 			continue
 		}
-		// An owner name means nothing across forges: "alice" on github.com and
-		// "alice" on gitlab.com are unrelated accounts, and since the checkpoint
-		// URL is built on the CONFIGURED provider's host, a matching name here
-		// would vouch for a namespace this identity says nothing about. Only
-		// public forges are known to belong to one provider; an enterprise or
-		// self-managed host is the user's own installation and is trusted to
-		// serve whatever provider they configured.
-		if forge, ok := checkpointPublicForgeProviders[strings.ToLower(info.Host)]; ok &&
-			!strings.EqualFold(forge, strings.TrimSpace(config.Provider)) {
+		if reason, cross := crossProviderIdentity(info, id.source, config.Provider); cross {
 			if unprovable == "" {
-				unprovable = fmt.Sprintf("%s is on %s, which cannot establish ownership of a %q store",
-					id.source, info.Host, config.Provider)
+				unprovable = reason
 			}
 			continue
 		}
@@ -724,6 +738,57 @@ func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings
 		return OwnershipUnprovable, unprovable
 	}
 	return OwnershipOurs, ""
+}
+
+// identityForgeHost is the host whose namespace an ownership identity speaks
+// for. For a direct remote that is its own host. For an entire:// remote it is
+// the forge behind the mirror (the gh in entire://cluster/gh/owner/repo maps
+// to github.com): Host there is the Entire cluster, which no provider owns, so
+// checking it would let a same-named owner on one forge vouch for a store on
+// another. known is false for an entire:// remote whose forge maps to no host;
+// such an identity proves nothing about any provider's namespace.
+func identityForgeHost(info *Info) (host string, known bool) {
+	if info.Protocol != ProtocolEntire {
+		return info.Host, true
+	}
+	return info.UpstreamHost()
+}
+
+// crossProviderIdentity reports an identity whose owner name cannot vouch for
+// a store of the configured provider, with the reason.
+//
+// An owner name means nothing across forges: "alice" on github.com and "alice"
+// on gitlab.com are unrelated accounts, and since the checkpoint URL is built
+// on the CONFIGURED provider's host, a matching name here would vouch for a
+// namespace this identity says nothing about. Only public forges are known to
+// belong to one provider; an enterprise or self-managed host is the user's own
+// installation and is trusted to serve whatever provider they configured.
+//
+// An Entire store is the exception: entire-api links a code repository to an
+// Entire-native checkpoint repository exactly when the code repository's owner
+// (GitHub org or Entire project) equals the store's project, so the CLI votes
+// the same way: a GitHub or Entire-native identity compares by name. Any other
+// forge's owner is an unrelated namespace entire-api never links, so it
+// proves nothing about an Entire project.
+func crossProviderIdentity(info *Info, source, provider string) (string, bool) {
+	host, known := identityForgeHost(info)
+	if isEntireProvider(provider) {
+		if info.Protocol == ProtocolEntire && info.Forge == gitremote.ForgeNative {
+			return "", false
+		}
+		if known && strings.EqualFold(host, "github.com") {
+			return "", false
+		}
+		return source + " is neither on GitHub nor an Entire repository, so it cannot establish ownership of an Entire project", true
+	}
+	if !known {
+		return fmt.Sprintf("%s is an entire:// mirror of forge %q, which names no known host", source, info.Forge), true
+	}
+	if forge, ok := checkpointPublicForgeProviders[strings.ToLower(host)]; ok &&
+		!strings.EqualFold(forge, strings.TrimSpace(provider)) {
+		return fmt.Sprintf("%s is on %s, which cannot establish ownership of a %q store", source, host, provider), true
+	}
+	return "", false
 }
 
 // InheritedCheckpointRemote reports whether the configured checkpoint_remote
@@ -854,6 +919,9 @@ func isTokenRewritableTransport(protocol string) bool {
 }
 
 func deriveCheckpointURLFromInfo(info *Info, config *settings.CheckpointRemoteConfig) (string, error) {
+	if isEntireProvider(config.Provider) {
+		return deriveEntireCheckpointURL(info, config)
+	}
 	if info.Protocol == ProtocolSSH || info.Protocol == ProtocolHTTPS {
 		if err := checkPublicForgeMatchesProvider(info.Host, config.Provider); err != nil {
 			return "", err
@@ -882,6 +950,17 @@ func deriveCheckpointURLFromInfo(info *Info, config *settings.CheckpointRemoteCo
 	default:
 		return "", fmt.Errorf("unsupported protocol %q in remote URL", info.Protocol)
 	}
+}
+
+// deriveEntireCheckpointURL builds an Entire-native checkpoint URL on the
+// cluster of an entire:// remote. Native repos are reachable only through the
+// git-remote-entire helper, so an ssh/https remote has nothing to contribute:
+// its host is a forge, not an Entire cluster.
+func deriveEntireCheckpointURL(info *Info, config *settings.CheckpointRemoteConfig) (string, error) {
+	if info.Protocol != ProtocolEntire || info.Host == "" {
+		return "", fmt.Errorf("an %q checkpoint_remote needs an entire:// remote to name its cluster, got protocol %q", ProviderEntire, info.Protocol)
+	}
+	return fmt.Sprintf("entire://%s/%s/%s", info.HostPort(), gitremote.ForgeNative, config.Repo), nil
 }
 
 // checkpointPublicForgeProviders maps the public forge hosts providerHost knows
@@ -950,6 +1029,14 @@ func resolveProviderCheckpointURL(ctx context.Context, config *settings.Checkpoi
 // checkpoint URL, following the precedence documented on
 // resolveProviderCheckpointURL.
 func pickProviderTransport(repo *git.Repository, config *settings.CheckpointRemoteConfig) (*Info, bool) {
+	if isEntireProvider(config.Provider) {
+		// No canonical host and no token transport: the cluster can only come
+		// from an entire:// remote this repository already has.
+		if repo == nil {
+			return nil, false
+		}
+		return findEntireRemoteInfo(repo)
+	}
 	host, hostOK := providerHost(config.Provider)
 
 	// 1. Explicit token -> HTTPS on the provider host.
@@ -1021,6 +1108,79 @@ func findRemoteInfoForHost(repo *git.Repository, host string) (*Info, bool) {
 	return nil, false
 }
 
+// entireStoreRemoteURL returns the URL of a configured remote that names the
+// Entire-native store itself (entire://<cluster>/et/<project>/<repo>). That
+// remote is authoritative for the store's cluster: `entire configure` adds it
+// from the store's server-side placement, and it outranks any cluster derived
+// from origin, which may be a GitHub mirror on another cluster.
+func entireStoreRemoteURL(ctx context.Context, config *settings.CheckpointRemoteConfig, dir string) (string, bool) {
+	if !isEntireProvider(config.Provider) {
+		return "", false
+	}
+	repo, err := openRepoAt(ctx, dir)
+	if err != nil {
+		return "", false
+	}
+	cfg, err := repo.Config()
+	if err != nil {
+		return "", false
+	}
+	names := make([]string, 0, len(cfg.Remotes))
+	for name := range cfg.Remotes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, rawURL := range cfg.Remotes[name].URLs {
+			info, err := gitremote.ParseURL(rawURL)
+			if err != nil || info.Protocol != ProtocolEntire || info.Forge != gitremote.ForgeNative || info.Host == "" {
+				continue
+			}
+			if strings.EqualFold(info.Owner+"/"+info.Repo, strings.TrimSpace(config.Repo)) {
+				return fmt.Sprintf("entire://%s/%s/%s", info.HostPort(), gitremote.ForgeNative, config.Repo), true
+			}
+		}
+	}
+	return "", false
+}
+
+// HasEntireRemote reports whether the current repository has an entire://
+// remote, from which PushURL can derive an Entire-native store's cluster.
+func HasEntireRemote(ctx context.Context) bool {
+	repo, err := openRepoAt(ctx, "")
+	if err != nil {
+		return false
+	}
+	_, ok := findEntireRemoteInfo(repo)
+	return ok
+}
+
+// findEntireRemoteInfo returns the cluster of the first configured entire://
+// remote (in deterministic name order).
+func findEntireRemoteInfo(repo *git.Repository) (*Info, bool) {
+	cfg, err := repo.Config()
+	if err != nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(cfg.Remotes))
+	for name := range cfg.Remotes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, rawURL := range cfg.Remotes[name].URLs {
+			info, err := gitremote.ParseURL(rawURL)
+			if err != nil {
+				continue
+			}
+			if info.Protocol == ProtocolEntire && info.Host != "" {
+				return &Info{Protocol: ProtocolEntire, Host: info.Host, Port: info.Port}, true
+			}
+		}
+	}
+	return nil, false
+}
+
 func deriveTokenOriginURL(originURL string) (string, bool) {
 	info, err := gitremote.ParseURL(originURL)
 	if err != nil {
@@ -1050,7 +1210,16 @@ func deriveTokenOriginURL(originURL string) (string, bool) {
 const (
 	ProviderGitHub = "github"
 	ProviderGitLab = "gitlab"
+	// ProviderEntire is an Entire-native repository (entire://<cluster>/et/
+	// <project>/<repo>). It has no canonical host: the cluster comes from an
+	// entire:// remote already configured in this repository.
+	ProviderEntire = "entire"
 )
+
+// isEntireProvider reports whether provider names an Entire-native store.
+func isEntireProvider(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), ProviderEntire)
+}
 
 func providerHost(provider string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(provider)) {

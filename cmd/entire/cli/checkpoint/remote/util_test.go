@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,9 +171,12 @@ func TestFetchURL_EdgeCases(t *testing.T) {
 		addOrigin    bool
 		originURL    string
 		settingsJSON string
-		token        string
-		wantURL      string
-		wantErr      bool
+		// localJSON declares the store in settings.local.json, which skips the
+		// ownership vote, for rows about routing an owned store.
+		localJSON string
+		token     string
+		wantURL   string
+		wantErr   bool
 	}{
 		{
 			// A file-path origin has no determinable owner, so the committed
@@ -190,19 +194,39 @@ func TestFetchURL_EdgeCases(t *testing.T) {
 			wantURL:      "entire://app.entire.io/gh/acme/checkpoints",
 		},
 		{
-			name:         "entire:// origin with forge not matching provider routes to provider checkpoint url (ssh default)",
+			// An owned store (settings.local.json) on an entire:// mirror of
+			// another forge routes to the provider host, not the mirror.
+			name:         "entire:// origin with forge not matching provider routes an owned store to provider checkpoint url (ssh default)",
 			originURL:    "entire://app.entire.io/et/acme/app",
-			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			settingsJSON: `{"enabled":true}`,
+			localJSON:    `{"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
 			wantURL:      "git@github.com:acme/checkpoints.git",
 		},
 		{
+			// Committed, the same store is refused: an et owner says nothing
+			// about the github namespace, so reads stay on origin.
+			name:         "entire:// et origin refuses a committed github store",
+			originURL:    "entire://app.entire.io/et/acme/app",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			wantURL:      "",
+		},
+		{
 			// hostToForge has no gitlab.com entry, so a gitlab checkpoint_remote can
-			// never ride the gh mirror: the forge check fails and resolution falls
-			// to the provider host over direct transport.
-			name:         "entire:// gh origin with gitlab provider routes to gitlab.com not the mirror",
+			// never ride the gh mirror: an owned store falls to the provider host
+			// over direct transport.
+			name:         "entire:// gh origin with an owned gitlab store routes to gitlab.com not the mirror",
+			originURL:    "entire://app.entire.io/gh/acme/app",
+			settingsJSON: `{"enabled":true}`,
+			localJSON:    `{"strategy_options":{"checkpoint_remote":{"provider":"gitlab","repo":"acme/checkpoints"}}}`,
+			wantURL:      "git@gitlab.com:acme/checkpoints.git",
+		},
+		{
+			// Committed, it is refused: the gh mirror's owner is a github
+			// account, unrelated to a same-named gitlab one.
+			name:         "entire:// gh origin refuses a committed gitlab store",
 			originURL:    "entire://app.entire.io/gh/acme/app",
 			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"gitlab","repo":"acme/checkpoints"}}}`,
-			wantURL:      "git@gitlab.com:acme/checkpoints.git",
+			wantURL:      "",
 		},
 		{
 			name:         "non-derivable origin with unknown provider falls back to origin",
@@ -260,6 +284,9 @@ func TestFetchURL_EdgeCases(t *testing.T) {
 			}
 
 			writeSettings(t, repoDir, tt.settingsJSON)
+			if tt.localJSON != "" {
+				writeLocalSettings(t, repoDir, tt.localJSON)
+			}
 			t.Chdir(repoDir)
 			if tt.token != "" {
 				t.Setenv(CheckpointTokenEnvVar, tt.token)
@@ -463,6 +490,51 @@ func TestPushURL(t *testing.T) {
 		wantEnabled       bool
 		wantErr           bool
 	}{
+		// A committed repo field whose first segment is not the store's real
+		// owner must not reach the URL: an empty owner skipped the ownership
+		// check, and a dot segment passed it as myorg while git normalizes the
+		// HTTPS URL to attacker/loot. Both read as no checkpoint_remote.
+		{
+			name:         "empty-owner checkpoint remote is ignored and falls back to origin",
+			originURL:    "https://github.com/myorg/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"/attacker/loot"}}}`,
+			wantURL:      "https://github.com/myorg/app.git",
+			wantEnabled:  false,
+		},
+		{
+			name:         "empty-owner checkpoint remote is ignored over ssh",
+			originURL:    "git@github.com:myorg/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"/attacker/loot"}}}`,
+			wantURL:      "git@github.com:myorg/app.git",
+			wantEnabled:  false,
+		},
+		{
+			name:         "dot-segment checkpoint remote is ignored and falls back to origin",
+			originURL:    "https://github.com/myorg/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/../attacker/loot"}}}`,
+			wantURL:      "https://github.com/myorg/app.git",
+			wantEnabled:  false,
+		},
+		// The exact inputs from the trail 3152 review findings.
+		{
+			name:         "review finding: dot-segment repo myorg/../other/store is refused",
+			originURL:    "https://github.com/myorg/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/../other/store"}}}`,
+			wantURL:      "https://github.com/myorg/app.git",
+			wantEnabled:  false,
+		},
+		{
+			name:         "review finding: empty-owner repo /acme/store is refused",
+			originURL:    "https://github.com/myorg/app.git",
+			pushRemote:   "origin",
+			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"/acme/store"}}}`,
+			wantURL:      "https://github.com/myorg/app.git",
+			wantEnabled:  false,
+		},
 		{
 			name:         "no checkpoint remote falls back to origin https url and reports disabled",
 			originURL:    "https://github.com/acme/app.git",
@@ -573,12 +645,22 @@ func TestPushURL(t *testing.T) {
 			wantEnabled:  true,
 		},
 		{
-			name:         "entire:// origin with forge not matching provider routes to provider checkpoint url (ssh default)",
+			name:              "entire:// origin with forge not matching provider routes an owned store to provider checkpoint url (ssh default)",
+			originURL:         "entire://app.entire.io/et/acme/app",
+			pushRemote:        "origin",
+			settingsJSON:      `{"enabled":true}`,
+			settingsLocalJSON: `{"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
+			wantURL:           "git@github.com:acme/checkpoints.git",
+			wantEnabled:       true,
+		},
+		{
+			// An et owner says nothing about the github namespace.
+			name:         "entire:// et origin refuses a committed github store",
 			originURL:    "entire://app.entire.io/et/acme/app",
 			pushRemote:   "origin",
 			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`,
-			wantURL:      "git@github.com:acme/checkpoints.git",
-			wantEnabled:  true,
+			wantURL:      "entire://app.entire.io/et/acme/app",
+			wantEnabled:  false,
 		},
 		{
 			name:         "entire:// origin with different owner disables checkpoint push url",
@@ -669,11 +751,22 @@ func TestPushURL(t *testing.T) {
 		{
 			// Owned store, no URL for its provider: withheld, never sent to the
 			// push remote. See TestPushURL_WithholdsWhenProviderHasNoURL.
-			name:         "non-derivable origin with unknown provider withholds rather than falling back to origin",
+			// Owned via settings.local.json: a committed one would be refused,
+			// since a gh owner says nothing about a bitbucket namespace.
+			name:              "non-derivable origin with unknown provider withholds rather than falling back to origin",
+			originURL:         "entire://app.entire.io/gh/acme/app",
+			pushRemote:        "origin",
+			settingsJSON:      `{"enabled":true}`,
+			settingsLocalJSON: `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`,
+			wantErr:           true,
+		},
+		{
+			name:         "entire:// gh origin refuses a committed store of an unknown provider",
 			originURL:    "entire://app.entire.io/gh/acme/app",
 			pushRemote:   "origin",
 			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`,
-			wantErr:      true,
+			wantURL:      "entire://app.entire.io/gh/acme/app",
+			wantEnabled:  false,
 		},
 		{
 			name:         "token with entire:// origin routes to provider host not origin host",
@@ -915,6 +1008,90 @@ func TestPushURL(t *testing.T) {
 	}
 }
 
+// TestPushURL_EntireOriginCrossForgeStoreIsRefused: an entire:// origin's
+// owner belongs to the forge behind the mirror (gh -> github.com), not to the
+// Entire cluster host. A gitlab store with the same owner name is an unrelated
+// account, so it must be refused, never routed to gitlab.com; a github store
+// on the same origin is still ours. An entire:// forge that maps to no known
+// host proves nothing and is refused too. Global enable honors the committed
+// key, so the same refusal applies there.
+//
+// Not parallel: t.Setenv and t.Chdir.
+func TestPushURL_EntireOriginCrossForgeStoreIsRefused(t *testing.T) {
+	const ghOrigin = "entire://aws-us-east-2.entire.io/gh/acme/app"
+	for _, tc := range []struct {
+		name         string
+		origin       string
+		provider     string
+		globalEnable bool
+		wantURL      string
+		wantEnabled  bool
+	}{
+		{name: "gitlab store on a gh mirror is refused", origin: ghOrigin, provider: "gitlab", wantURL: ghOrigin},
+		{name: "github store on a gh mirror is accepted", origin: ghOrigin, provider: "github",
+			wantURL: "entire://aws-us-east-2.entire.io/gh/acme/checkpoints", wantEnabled: true},
+		{name: "unknown mirror forge is refused", origin: "entire://aws-us-east-2.entire.io/zz/acme/app", provider: "github",
+			wantURL: "entire://aws-us-east-2.entire.io/zz/acme/app"},
+		{name: "gitlab store on a gh mirror under global enable", origin: ghOrigin, provider: "gitlab", globalEnable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configDir := t.TempDir()
+			t.Setenv(userdirs.EnvConfigDir, configDir)
+			if tc.globalEnable {
+				if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", tc.origin)
+			writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"`+tc.provider+`","repo":"acme/checkpoints"}}}`)
+			t.Chdir(repoDir)
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+			if strings.Contains(gotURL, "gitlab.com") {
+				t.Fatalf("PushURL() = %q: a same-named owner on another forge was vouched for", gotURL)
+			}
+			if tc.globalEnable {
+				// The committed key is honored under global enable, so the
+				// store goes through the same refusal: origin fallback.
+				tc.wantURL = ghOrigin
+			}
+			if err != nil {
+				t.Fatalf("PushURL() error = %v", err)
+			}
+			if gotEnabled != tc.wantEnabled || gotURL != tc.wantURL {
+				t.Fatalf("PushURL() = (%q, %v), want (%q, %v)", gotURL, gotEnabled, tc.wantURL, tc.wantEnabled)
+			}
+		})
+	}
+}
+
+// TestCheckpointRemoteIsInherited_EntireMirrorVotesForItsForge pins the
+// verdicts behind the PushURL test above.
+func TestCheckpointRemoteIsInherited_EntireMirrorVotesForItsForge(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	t.Chdir(repoDir)
+
+	for _, tc := range []struct {
+		provider, origin string
+		want             OwnershipVerdict
+	}{
+		{"gitlab", "entire://aws-us-east-2.entire.io/gh/acme/app", OwnershipUnprovable},
+		{"github", "entire://aws-us-east-2.entire.io/gh/acme/app", OwnershipOurs},
+		{"github", "entire://aws-us-east-2.entire.io/gh/other/app", OwnershipDisproved},
+		{"github", "entire://aws-us-east-2.entire.io/zz/acme/app", OwnershipUnprovable},
+	} {
+		config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "acme/checkpoints"}
+		verdict, reason := checkpointRemoteIsInherited(context.Background(), nil, config, tc.origin, nil)
+		if verdict != tc.want {
+			t.Errorf("%s store, origin %s: verdict = %v (%q), want %v", tc.provider, tc.origin, verdict, reason, tc.want)
+		}
+	}
+}
+
 // TestPushURL_EntireOriginDerivesMirrorURL reproduces the real-world setup:
 // origin migrated to an entire:// URL (forge-prefixed /gh/owner/repo) with a
 // github checkpoint_remote. Checkpoints must follow origin through the
@@ -994,7 +1171,7 @@ func TestPushURL_EntireOriginDerivesMirrorURL(t *testing.T) {
 //
 // Not parallel: t.Chdir.
 func TestPushURL_WithholdsWhenProviderHasNoURL(t *testing.T) {
-	const localEntire = `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
+	const localEntire = `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`
 	tests := []struct {
 		name      string
 		originURL string
@@ -1050,7 +1227,7 @@ func TestPushURL_UnknownProviderOnSelfHostedOriginStillDerives(t *testing.T) {
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "https://git.corp.example/acme/app.git")
 	writeSettings(t, repoDir, `{"enabled":true}`)
-	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
@@ -1103,14 +1280,14 @@ func TestPushURL_UnroutableErrorQuotesNoRemoteURL(t *testing.T) {
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "host:\x1b]0;PWNED\x07")
 	writeSettings(t, repoDir, `{"enabled":true}`)
-	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	_, _, err := PushURL(context.Background(), "origin")
 	require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
 	require.NotContains(t, err.Error(), "\x1b")
 	require.NotContains(t, err.Error(), "PWNED")
-	require.Contains(t, err.Error(), "set checkpoint_remote to a github or gitlab repository, or remove it")
+	require.Contains(t, err.Error(), "set checkpoint_remote to a github, gitlab or entire repository, or remove it")
 }
 
 // A raw-URL push never syncs checkpoints, so PushURL must not log a fallback
@@ -1423,12 +1600,72 @@ func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) 
 		// A self-managed host is the user's own installation and is trusted to
 		// serve whatever provider they configured.
 		{"self-managed host", "gitlab", "https://git.acme.io/alice/app.git", OwnershipOurs},
+		// An Entire store: owner names are compared across forges (below).
+		{"entire store, native origin, same project", "entire", "entire://aws-us-east-2.entire.io/et/alice/app", OwnershipOurs},
+		{"entire store, native origin, other project", "entire", "entire://aws-us-east-2.entire.io/et/bob/app", OwnershipDisproved},
+		// Matches entire-api's link rule: the store's project must equal the
+		// code repository's owner, whatever forge hosts the code.
+		{"entire store, github origin, same owner", "entire", "https://github.com/alice/app.git", OwnershipOurs},
+		{"entire store, github origin, other owner", "entire", "https://github.com/bob/app.git", OwnershipDisproved},
+		{"entire store, github mirror origin", "entire", "entire://aws-us-east-2.entire.io/gh/alice/app", OwnershipOurs},
+		// entire-api links only GitHub and Entire-native code repositories.
+		{"entire store, self-managed host", "entire", "https://git.acme.io/alice/app.git", OwnershipUnprovable},
+		{"entire store, gitlab origin", "entire", "https://gitlab.com/alice/app.git", OwnershipUnprovable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "alice/checkpoints"}
 			verdict, reason := checkpointRemoteIsInherited(context.Background(), nil, config, tc.origin, nil)
 			if verdict != tc.want {
 				t.Fatalf("verdict = %v (%q), want %v", verdict, reason, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckpointRemoteIsInherited_EmptyOwnerIsUnprovable: a repo field with no
+// owner segment gives the check nothing to compare, so it must fail closed
+// rather than skip the comparison. GetCheckpointRemote rejects such a value
+// before it gets here; this pins the check itself.
+func TestCheckpointRemoteIsInherited_EmptyOwnerIsUnprovable(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	t.Chdir(repoDir)
+
+	for _, repo := range []string{"/attacker/loot", "/acme/store", "noslash"} {
+		config := &settings.CheckpointRemoteConfig{Provider: "github", Repo: repo}
+		verdict, reason := checkpointRemoteIsInherited(context.Background(), nil, config,
+			"https://github.com/attacker/app.git", nil)
+		if verdict != OwnershipUnprovable {
+			t.Fatalf("repo %q: verdict = %v (%q), want OwnershipUnprovable", repo, verdict, reason)
+		}
+	}
+}
+
+// TestPushURL_GlobalEnableNeverRoutesMalformedCommittedRemote: in a repository
+// on only through global enable, a committed checkpoint_remote whose repo
+// would dodge the ownership check must not become the push URL: the committed
+// key is honored under global enable, so it is rejected and checkpoints fall
+// back to origin.
+//
+// Not parallel: t.Setenv and t.Chdir.
+func TestPushURL_GlobalEnableNeverRoutesMalformedCommittedRemote(t *testing.T) {
+	for _, repo := range []string{"/attacker/loot", "myorg/../attacker/loot"} {
+		t.Run(repo, func(t *testing.T) {
+			configDir := t.TempDir()
+			t.Setenv(userdirs.EnvConfigDir, configDir)
+			if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", "https://github.com/myorg/app.git")
+			writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":`+strconv.Quote(repo)+`}}}`)
+			t.Chdir(repoDir)
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+			if err != nil || gotEnabled || gotURL != "https://github.com/myorg/app.git" {
+				t.Fatalf("PushURL() = (%q, %v, %v), want the origin fallback", gotURL, gotEnabled, err)
 			}
 		})
 	}
@@ -1566,4 +1803,130 @@ func TestPushURL_GlobalEnableUnclaimedCommittedRemote(t *testing.T) {
 			require.Equal(t, tc.wantEnabled, gotEnabled)
 		})
 	}
+}
+
+// TestPushURL_EntireProvider pins Entire-native checkpoint stores: the URL is
+// built on the cluster of an entire:// remote (never on a forge host, and never
+// over a token-bearing HTTPS rewrite), and a store the developer has not
+// claimed locally needs a native origin to vouch for it.
+//
+// Not parallel: t.Chdir and t.Setenv.
+func TestPushURL_EntireProvider(t *testing.T) {
+	const store = `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
+	tests := []struct {
+		name        string
+		originURL   string
+		extraRemote string // added as remote "store" when set
+		local       bool   // checkpoint_remote in settings.local.json
+		token       string
+		wantURL     string
+		wantEnabled bool
+		wantErr     error
+	}{
+		{
+			name:        "native origin derives on its cluster",
+			originURL:   "entire://aws-us-east-2.entire.io/et/acme/app",
+			wantURL:     "entire://aws-us-east-2.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "github mirror origin keeps cluster, switches to native forge",
+			originURL:   "entire://aws-us-east-2.entire.io/gh/acme/app",
+			local:       true,
+			wantURL:     "entire://aws-us-east-2.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "github origin takes the cluster from an entire remote",
+			originURL:   "https://github.com/acme/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			local:       true,
+			wantURL:     "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "checkpoint token never rewrites a native store to https",
+			originURL:   "git@github.com:acme/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			local:       true,
+			token:       "ci-token",
+			wantURL:     "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "a remote naming the store outranks origin's mirror cluster",
+			originURL:   "entire://aws-us-east-2.entire.io/gh/acme/app",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			local:       true,
+			wantURL:     "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "github origin without an entire remote is unroutable",
+			originURL:   "https://github.com/acme/app.git",
+			local:       true,
+			wantEnabled: true,
+			wantErr:     ErrCheckpointRemoteUnroutable,
+		},
+		{
+			name:        "committed native store is ours when the github owner matches the project",
+			originURL:   "https://github.com/acme/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantURL:     "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "committed native store of another project is refused",
+			originURL:   "https://github.com/other/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantURL:     "https://github.com/other/app.git",
+			wantEnabled: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", tt.originURL)
+			if tt.extraRemote != "" {
+				runGit(t, repoDir, "remote", "add", "store", tt.extraRemote)
+			}
+			if tt.local {
+				writeSettings(t, repoDir, `{"enabled":true}`)
+				writeLocalSettings(t, repoDir, store)
+			} else {
+				writeSettings(t, repoDir, `{"enabled":true,`+store[1:])
+			}
+			t.Chdir(repoDir)
+			t.Setenv(CheckpointTokenEnvVar, tt.token)
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				require.Contains(t, err.Error(), "add an entire:// remote")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantEnabled, gotEnabled)
+			require.Equal(t, tt.wantURL, gotURL)
+		})
+	}
+}
+
+// TestFetchURL_EntireProvider is the read-side counterpart: a claimed native
+// store is read from the cluster of an entire:// remote, not from origin.
+//
+// Not parallel: t.Chdir.
+func TestFetchURL_EntireProvider(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/acme/app.git")
+	runGit(t, repoDir, "remote", "add", "store", "entire://aws-eu-central-1.entire.io/et/acme/checkpoints")
+	writeSettings(t, repoDir, `{"enabled":true}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	t.Chdir(repoDir)
+
+	gotURL, err := FetchURL(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "entire://aws-eu-central-1.entire.io/et/acme/checkpoints", gotURL)
 }
