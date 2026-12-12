@@ -184,6 +184,24 @@ func TestDetectPII_EuropeanAddresses(t *testing.T) {
 	}
 }
 
+// TestDetectPII_USAddressProseLookalikes pins the current over-redaction of
+// US-style street lines whose comma tail is ordinary prose, not a city.
+// Over-redaction is the safe direction for a PII filter; these cases pin the
+// behaviour so a future change is deliberate. Reported by rennf93 on the PR.
+func TestDetectPII_USAddressProseLookalikes(t *testing.T) {
+	t.Parallel()
+	cfg := addressOnlyConfig()
+	tests := []struct{ input, want string }{
+		{"12 High St, Started the meeting", "[REDACTED_ADDRESS] the meeting"},
+		{"7 Elm St, Bob's place", "[REDACTED_ADDRESS]'s place"},
+	}
+	for _, tt := range tests {
+		if got := redactPIIOnly(cfg, tt.input); got != tt.want {
+			t.Errorf("redactPIIOnly(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
 func TestDetectPII_EuropeanAddressLookalikes(t *testing.T) {
 	t.Parallel()
 	cfg := addressOnlyConfig()
