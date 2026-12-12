@@ -186,6 +186,11 @@ func (s *Store) backfillTranscript(opts cp.UpdateOptions) error {
 	if idx < 0 {
 		return fmt.Errorf("fsstore: cannot backfill transcript for unknown session %q in %s", opts.SessionID, opts.CheckpointID)
 	}
+	if opts.RequireJSONLHistory {
+		if _, err := checkpoint.MatchJSONLHistory(sc.Sessions[idx].Transcript, opts.Transcript.Bytes()); err != nil {
+			return fmt.Errorf("fsstore: %w", err)
+		}
+	}
 	// Replace semantics, but do not clobber sibling fields (matches the git
 	// store's stop-time transcript backfill).
 	if counts := opts.Transcript.Counts(); counts != nil || !bytes.Equal(sc.Sessions[idx].Transcript, opts.Transcript.Bytes()) {

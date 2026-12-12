@@ -302,6 +302,11 @@ type UpdateOptions struct {
 	// Must be pre-redacted (via redact.JSONLBytes or redact.AlreadyRedacted for trusted sources).
 	Transcript redact.RedactedBytes
 
+	// RequireJSONLHistory rejects the entire update if the named session cannot
+	// be verified or its previously stored JSONL records are missing or reordered.
+	// Only for append-only transcripts, not agent exports rebuilt on each read.
+	RequireJSONLHistory bool
+
 	// Assets are the externalized image blobs matching Transcript's placeholders
 	// (see WriteOptions.Assets). Set together with Transcript so the backfill keeps
 	// the stored assets/ folder consistent with the transcript; empty clears any

@@ -96,6 +96,14 @@ stores.Persistent.Write(ctx, checkpoint.SessionSummary{CheckpointID: id, Summary
 
 `Session`/`SessionTranscript` are defined types over the option structs (`WriteOptions`/`UpdateOptions`).
 
+For append-only logs, `SessionTranscript.RequireJSONLHistory` asks the writer to verify
+the named session against the current checkpoint on every write attempt. The
+replacement must contain the saved JSONL records in order, including duplicates.
+The comparison uses the stored redacted representation with asset placeholders.
+A missing record, an unreadable chunk or an unverified session rejects the whole
+update, including prompts, assets and metadata. Other backfills retain replacement
+semantics, including agents that export a new JSON document on each read.
+
 Token usage and skill events live in the leaf `agent/types` package (so the
 contract doesn't pull in the full `agent` package):
 

@@ -11,6 +11,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/redact"
 	"github.com/go-git/go-git/v6"
@@ -18,11 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const provisionalTranscript = "provisional transcript\n"
+// The first complete record of testTranscriptPromptResponse.
+const provisionalTranscript = `{"type":"human","message":{"content":"test prompt"}}` + "\n"
 
-// finalizeFixture is a repository holding three provisional turn checkpoints
-// whose refs exist only "on the remote": each ref is removed locally and comes
-// back only when the injected fetcher restores it.
+// finalizeFixture is a repository holding three provisional turn checkpoints.
 type finalizeFixture struct {
 	repo          *git.Repository
 	store         checkpoint.PersistentStore
@@ -33,8 +33,19 @@ type finalizeFixture struct {
 
 func newFinalizeFixture(t *testing.T) *finalizeFixture {
 	t.Helper()
+	f := newLocalFinalizeFixture(t, [3]string{provisionalTranscript, provisionalTranscript, provisionalTranscript})
+	// Simulate remote-only checkpoints until the injected fetcher restores each ref.
+	for name := range f.refHashes {
+		require.NoError(t, f.repo.Storer.RemoveReference(name))
+	}
+	return f
+}
+
+func newLocalFinalizeFixture(t *testing.T, transcripts [3]string) *finalizeFixture {
+	t.Helper()
 	workDir := setupGitRepo(t)
 	t.Chdir(workDir)
+	t.Cleanup(osroot.ResetShared)
 	paths.ClearWorktreeRootCache()
 	writeGitRefsBackendSetting(t, workDir)
 
@@ -57,12 +68,12 @@ func newFinalizeFixture(t *testing.T) *finalizeFixture {
 	f.store = stores.Persistent
 
 	turnIDs := make([]string, 0, len(f.checkpointIDs))
-	for _, checkpointID := range f.checkpointIDs {
+	for i, checkpointID := range f.checkpointIDs {
 		require.NoError(t, f.store.Write(context.Background(), checkpoint.Session{
 			CheckpointID: checkpointID,
 			SessionID:    sessionID,
 			Strategy:     StrategyNameManualCommit,
-			Transcript:   redact.AlreadyRedacted([]byte(provisionalTranscript)),
+			Transcript:   redact.AlreadyRedacted([]byte(transcripts[i])),
 			AuthorName:   "Test",
 			AuthorEmail:  "test@example.com",
 			Agent:        "Claude Code",
@@ -72,7 +83,6 @@ func newFinalizeFixture(t *testing.T) *finalizeFixture {
 		ref, refErr := repo.Reference(refName, true)
 		require.NoError(t, refErr)
 		f.refHashes[refName] = ref.Hash()
-		require.NoError(t, repo.Storer.RemoveReference(refName))
 		turnIDs = append(turnIDs, checkpointID.String())
 	}
 
