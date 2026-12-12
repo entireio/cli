@@ -85,8 +85,19 @@ func PushPersonalStore(ctx context.Context, target, display string) (PersonalSto
 		primaryIsRefs:              true,
 		unfilteredFetch:            true,
 	}
+	return drainPersonalStorePasses(func() (checkpointFlushResult, error) {
+		return flushCheckpointRefsWith(ctx, repo, ps, checkpointRefSelection{}, batchUnbounded)
+	})
+}
+
+// drainPersonalStorePasses runs flush until a pass pushes nothing, a ref
+// fails, or maxPersonalStoreDrainPasses is reached: each further pass picks
+// up refs queued while the previous one pushed. A failure stops the drain;
+// the failed refs stay queued for the next one.
+func drainPersonalStorePasses(flush func() (checkpointFlushResult, error)) (PersonalStorePushResult, error) {
+	var res PersonalStorePushResult
 	for range maxPersonalStoreDrainPasses {
-		result, err := flushCheckpointRefsWith(ctx, repo, ps, checkpointRefSelection{}, batchUnbounded)
+		result, err := flush()
 		res.Pushed += len(result.pushed)
 		res.Failed = len(result.failed)
 		if err != nil {
@@ -97,6 +108,50 @@ func PushPersonalStore(ctx context.Context, target, display string) (PersonalSto
 		}
 	}
 	return res, nil
+}
+
+// DropQueuedPersonalCheckpoints empties the personal store's push queue, so
+// the checkpoints already written stay local only (`personal-repo set
+// --no-backfill`); checkpoints written, or rewritten, afterwards are queued
+// as usual. It waits for a running upload to finish first, so none sends the
+// entries it drops. Returns how many checkpoints were dropped.
+func DropQueuedPersonalCheckpoints(ctx context.Context) (int, error) {
+	root, err := openPersonalStoreDir(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("open the personal checkpoint store: %w", err)
+	}
+	defer root.Close()
+	release, err := flock.AcquireContextIn(ctx, root, personalStorePushLock)
+	if err != nil {
+		return 0, fmt.Errorf("wait for the personal checkpoint upload lock: %w", err)
+	}
+	defer release()
+	repo, err := openExistingPersonalStore(root)
+	if err != nil || repo == nil {
+		return 0, err
+	}
+	defer repo.Close()
+	queue, err := cpkg.PushQueueForRepo(ctx, repo)
+	if err != nil {
+		return 0, fmt.Errorf("open the personal store's push queue: %w", err)
+	}
+	entries, err := queue.PeekEntries()
+	if err != nil {
+		return 0, fmt.Errorf("read the personal store's push queue: %w", err)
+	}
+	// Exact generations only: a checkpoint rewritten meanwhile is newer than
+	// what --no-backfill leaves behind, and stays queued.
+	if err := queue.RemoveEntries(entries); err != nil {
+		return 0, fmt.Errorf("empty the personal store's push queue: %w", err)
+	}
+	seen := make(map[plumbing.ReferenceName]struct{}, len(entries))
+	for _, e := range entries {
+		seen[e.Ref] = struct{}{}
+	}
+	return len(seen), nil
 }
 
 // openExistingPersonalStore opens the bare repository inside the personal

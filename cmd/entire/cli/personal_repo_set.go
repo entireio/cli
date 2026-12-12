@@ -44,7 +44,7 @@ func newPersonalRepoSetCmd() *cobra.Command {
 	return cmd
 }
 
-func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, project, repoName string, allowShared, noBackfill bool, startDrain func()) error {
+func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, project, repoName string, allowShared, noBackfill bool, startDrain func(context.Context) error) error {
 	check, err := checkPersonalRepo(ctx, c, project, repoName)
 	if err != nil {
 		return err
@@ -61,11 +61,22 @@ func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, pro
 	case len(check.Shared) > 0:
 		fmt.Fprintf(w, "Warning: et/%s can be read by others: %s\n", ref, strings.Join(check.Shared, "; "))
 	}
+	// Before the setting exists, so no upload it would start can send what
+	// --no-backfill leaves local: checkpoints are queued when written.
+	dropped := 0
+	if noBackfill {
+		if dropped, err = strategy.DropQueuedPersonalCheckpoints(ctx); err != nil {
+			return fmt.Errorf("leave existing personal checkpoints local: %w", err)
+		}
+	}
 	ps := settings.PersonalStore{Provider: settings.PersonalStoreProviderEntire, Repo: ref, RepoID: check.Repo.ID, AllowShared: allowShared}
 	if err := settings.SavePersonalStore(ctx, ps); err != nil {
 		return err //nolint:wrapcheck // settings names the block and file
 	}
 	fmt.Fprintf(w, "✓ Personal checkpoints upload to et/%s\n", ref)
+	if dropped > 0 {
+		fmt.Fprintf(w, "%d existing %s stay local only; new ones upload.\n", dropped, pluralize("checkpoint", dropped))
+	}
 	if !noBackfill {
 		queued, err := strategy.QueuePersonalCheckpoints(ctx)
 		if err != nil {
@@ -79,7 +90,9 @@ func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, pro
 	if err := strategy.SetPersonalStoreUploadBlocked(""); err != nil {
 		logging.Warn(ctx, "clear personal store upload hold", slog.String("error", err.Error()))
 	}
-	startDrain()
+	if err := startDrain(ctx); err != nil {
+		fmt.Fprintf(w, "Could not start the upload (%v); checkpoints stay queued. Run `%s` to upload them.\n", err, personalRepoPushRemedy)
+	}
 	return nil
 }
 

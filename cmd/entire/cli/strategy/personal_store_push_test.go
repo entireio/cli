@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,5 +184,94 @@ func TestPushPersonalStore_NoStore(t *testing.T) {
 	}
 	if n, err := QueuePersonalCheckpoints(context.Background()); err != nil || n != 0 {
 		t.Fatalf("queued = %d, %v", n, err)
+	}
+}
+
+// With --no-backfill the checkpoints already written leave the queue and are
+// never uploaded; ones written afterwards are.
+func TestDropQueuedPersonalCheckpoints_OnlyNewOnesUpload(t *testing.T) {
+	src, old := writePersonalStoreCheckpoint(t, "eeeeeeeeeeee")
+	n, err := DropQueuedPersonalCheckpoints(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("dropped = %d, %v; want 1", n, err)
+	}
+	if n, err := PersonalStoreUnpushed(context.Background()); err != nil || n != 0 {
+		t.Fatalf("unpushed after drop = %d, %v", n, err)
+	}
+
+	if err := writePersonalCheckpointFor(t, src, "ffffffffffff"); err != nil {
+		t.Fatal(err)
+	}
+	remote := newBareRemote(t)
+	res, err := PushPersonalStore(context.Background(), "file://"+remote, "test remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Pushed != 1 || res.Failed != 0 {
+		t.Fatalf("result = %+v; want only the new checkpoint", res)
+	}
+	refs := strings.TrimSpace(testutil.RunGit(t, remote, "for-each-ref", "--format=%(refname)"))
+	if strings.Contains(refs, old.String()) {
+		t.Fatalf("a checkpoint written before --no-backfill was uploaded:\n%s", refs)
+	}
+	if !strings.Contains(refs, "/ff/ffffffffff") {
+		t.Fatalf("the new checkpoint was not uploaded:\n%s", refs)
+	}
+}
+
+// Without a store there is nothing to drop.
+func TestDropQueuedPersonalCheckpoints_NoStore(t *testing.T) {
+	isolatePersonalStore(t)
+	if n, err := DropQueuedPersonalCheckpoints(context.Background()); err != nil || n != 0 {
+		t.Fatalf("dropped = %d, %v", n, err)
+	}
+}
+
+// The drain loop: a pass that pushes re-reads the queue, a pass that pushes
+// nothing or fails a ref stops, an error stops, and the passes are bounded.
+func TestDrainPersonalStorePasses(t *testing.T) {
+	t.Parallel()
+	pushed := func(n int) []checkpointRefPush { return make([]checkpointRefPush, n) }
+	failed := map[plumbing.ReferenceName]error{"refs/entire/checkpoints/aa/aaaaaaaaaa": errors.New("rejected")}
+	for name, tc := range map[string]struct {
+		passes     []checkpointFlushResult
+		err        error
+		wantCalls  int
+		wantPushed int
+		wantFailed int
+	}{
+		"re-reads refs queued during a pass": {
+			passes:    []checkpointFlushResult{{pushed: pushed(2)}, {pushed: pushed(1)}, {}},
+			wantCalls: 3, wantPushed: 3,
+		},
+		"partial failure stops": {
+			passes:    []checkpointFlushResult{{pushed: pushed(1), failed: failed}, {pushed: pushed(5)}},
+			wantCalls: 1, wantPushed: 1, wantFailed: 1,
+		},
+		"error stops": {
+			passes:    []checkpointFlushResult{{pushed: pushed(1)}, {}},
+			err:       errors.New("boom"),
+			wantCalls: 1, wantPushed: 1,
+		},
+		"bounded": {
+			passes:    []checkpointFlushResult{{pushed: pushed(1)}, {pushed: pushed(1)}, {pushed: pushed(1)}, {pushed: pushed(1)}},
+			wantCalls: maxPersonalStoreDrainPasses, wantPushed: maxPersonalStoreDrainPasses,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			res, err := drainPersonalStorePasses(func() (checkpointFlushResult, error) {
+				r := tc.passes[calls]
+				calls++
+				return r, tc.err
+			})
+			if (err != nil) != (tc.err != nil) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if calls != tc.wantCalls || res.Pushed != tc.wantPushed || res.Failed != tc.wantFailed {
+				t.Fatalf("calls=%d result=%+v; want calls=%d pushed=%d failed=%d", calls, res, tc.wantCalls, tc.wantPushed, tc.wantFailed)
+			}
+		})
 	}
 }

@@ -292,7 +292,7 @@ func personalRepoTestEnv(t *testing.T) (configDir, dataDir string) {
 }
 
 // writeTestPersonalCheckpoint writes one personal checkpoint, which queues it.
-func writeTestPersonalCheckpoint(t *testing.T, startDrain func()) {
+func writeTestPersonalCheckpoint(t *testing.T, startDrain func(context.Context) error) {
 	t.Helper()
 	transcript := filepath.Join(t.TempDir(), "s.jsonl")
 	require.NoError(t, os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o600))
@@ -312,9 +312,9 @@ func savePersonalStoreForTest(t *testing.T) {
 func TestRunPersonalRepoSet(t *testing.T) {
 	configDir, _ := personalRepoTestEnv(t)
 	userFile := filepath.Join(configDir, usersettings.FileName)
-	writeTestPersonalCheckpoint(t, func() {})
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
 	drains := 0
-	startDrain := func() { drains++ }
+	startDrain := func(context.Context) error { drains++; return nil }
 
 	shared := defaultFakePersonalCore()
 	shared.repoCollaborators = append(shared.repoCollaborators, coreapi.RepoCollaborator{AccountId: "01OTHER", Role: coreapi.RepoCollaboratorRoleReader})
@@ -355,11 +355,11 @@ func TestRunPersonalRepoSet(t *testing.T) {
 func TestRunPersonalCheckpoint_StartsDrainOnlyWhenSet(t *testing.T) {
 	personalRepoTestEnv(t)
 	drains := 0
-	writeTestPersonalCheckpoint(t, func() { drains++ })
+	writeTestPersonalCheckpoint(t, func(context.Context) error { drains++; return nil })
 	assert.Zero(t, drains, "no upload without a personal repository")
 
 	savePersonalStoreForTest(t)
-	writeTestPersonalCheckpoint(t, func() { drains++ })
+	writeTestPersonalCheckpoint(t, func(context.Context) error { drains++; return nil })
 	assert.Equal(t, 1, drains)
 }
 
@@ -380,7 +380,7 @@ func TestRunPersonalRepoPush_Unset(t *testing.T) {
 // status and doctor say so and name the remedy.
 func TestRunPersonalRepoPush_HeldBackStaysQueued(t *testing.T) {
 	personalRepoTestEnv(t)
-	writeTestPersonalCheckpoint(t, func() {})
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
 	savePersonalStoreForTest(t)
 
 	// Ordered: the doctor check below reads the reason the last one recorded.
@@ -436,7 +436,7 @@ func TestRunPersonalRepoPush_HeldBackStaysQueued(t *testing.T) {
 // queue.
 func TestRunPersonalRepoPush_LockBusy(t *testing.T) {
 	_, dataDir := personalRepoTestEnv(t)
-	writeTestPersonalCheckpoint(t, func() {})
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
 	savePersonalStoreForTest(t)
 	root, err := os.OpenRoot(filepath.Join(dataDir, "personal"))
 	require.NoError(t, err)
@@ -473,7 +473,7 @@ func TestRunPersonalRepoStatus_Unset(t *testing.T) {
 // Status of a usable repository reports it ready.
 func TestRunPersonalRepoStatus_Ready(t *testing.T) {
 	personalRepoTestEnv(t)
-	writeTestPersonalCheckpoint(t, func() {})
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
 	savePersonalStoreForTest(t)
 	var out bytes.Buffer
 	require.NoError(t, runPersonalRepoStatus(t.Context(), &out, true, defaultFakePersonalCore().newClient(t)))
@@ -500,7 +500,7 @@ func TestPersonalRepoDisable(t *testing.T) {
 	}
 	assert.Contains(t, run(), "No personal repository is set")
 
-	writeTestPersonalCheckpoint(t, func() {})
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
 	savePersonalStoreForTest(t)
 	got := run()
 	assert.Contains(t, got, "no longer uploaded")
@@ -541,7 +541,7 @@ func TestPersonalStoreUploadBlockedRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, held, "nothing is recorded without a store")
 
-	writeTestPersonalCheckpoint(t, func() {})
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
 	require.NoError(t, strategy.SetPersonalStoreUploadBlocked("held"))
 	held, err = strategy.PersonalStoreUploadBlocked()
 	require.NoError(t, err)
@@ -555,4 +555,55 @@ func TestPersonalStoreUploadBlockedRoundTrip(t *testing.T) {
 	defer root.Close()
 	_, err = osroot.LstatNoSymlinks(root, "upload-blocked")
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// The detached upload runs `personal-repo push --background` in the data
+// directory, without repository selectors; an unusable data directory starts
+// nothing and is reported.
+func TestPersonalRepoDrainCommand(t *testing.T) {
+	_, dataDir := personalRepoTestEnv(t)
+	t.Setenv("GIT_DIR", "/elsewhere/.git")
+	t.Setenv("GIT_INDEX_FILE", "/elsewhere/index")
+	t.Setenv("ENTIRE_PERSONAL_REPO_TEST_KEEP", "kept")
+	dir, env, args, err := personalRepoDrainCommand()
+	require.NoError(t, err)
+	assert.Equal(t, dataDir, dir)
+	assert.Equal(t, []string{"personal-repo", "push", "--background"}, args)
+	assert.Contains(t, env, "ENTIRE_PERSONAL_REPO_TEST_KEEP=kept")
+	for _, kv := range env {
+		assert.False(t, strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_INDEX_FILE="), kv)
+	}
+	cmd, _, err := NewRootCmd().Find(args)
+	require.NoError(t, err)
+	assert.Equal(t, "push", cmd.Name(), "the argv names a real command")
+	require.NotNil(t, cmd.Flags().Lookup("background"))
+
+	t.Setenv(userdirs.EnvDataDir, "relative/data")
+	_, _, _, err = personalRepoDrainCommand()
+	require.Error(t, err)
+	require.Error(t, spawnPersonalRepoDrain(t.Context()))
+}
+
+// --no-backfill leaves the checkpoints already written local only: they
+// leave the queue before the setting exists, and later ones queue as usual.
+// A failed upload start is reported with the remedy.
+func TestRunPersonalRepoSet_NoBackfill(t *testing.T) {
+	personalRepoTestEnv(t)
+	writeTestPersonalCheckpoint(t, func(context.Context) error { return nil })
+	var out bytes.Buffer
+	failStart := func(context.Context) error { return assert.AnError }
+	require.NoError(t, runPersonalRepoSet(t.Context(), &out, defaultFakePersonalCore().client(t), "my-sessions", "checkpoints", false, true, failStart))
+	assert.Contains(t, out.String(), "1 existing checkpoint stay local only")
+	assert.Contains(t, out.String(), "Could not start the upload")
+	assert.Contains(t, out.String(), personalRepoPushRemedy)
+	unpushed, err := strategy.PersonalStoreUnpushed(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, unpushed)
+
+	transcript := filepath.Join(t.TempDir(), "s2.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"later"}}`+"\n"), 0o600))
+	require.NoError(t, runPersonalCheckpoint(context.Background(), "sess-2", "Claude Code", transcript, "bbbbbbbbbbbb", func(context.Context) error { return nil }))
+	unpushed, err = strategy.PersonalStoreUnpushed(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, unpushed)
 }

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -310,21 +312,35 @@ func personalRepoTarget(ctx context.Context, c *coreapi.Client, ps *settings.Per
 	return url, nil
 }
 
-// spawnPersonalRepoDrain starts `entire personal-repo push --background`,
-// detached, in the per-user data directory and without repository selectors,
-// so neither the working directory nor the environment names a repository.
-func spawnPersonalRepoDrain() {
-	dir, err := userdirs.DataDirChecked()
+// personalRepoDrainCommand is how the detached upload is started: in the
+// per-user data directory and without repository selectors, so neither the
+// working directory nor the environment names a repository.
+func personalRepoDrainCommand() (dir string, env, args []string, err error) {
+	dir, err = userdirs.DataDirChecked()
 	if err != nil {
-		return
+		return "", nil, nil, fmt.Errorf("resolve the Entire data directory: %w", err)
 	}
-	execx.SpawnDetachedEnv(dir, gitrepo.EnvWithoutRepoOverrides(), personalRepoPushArgs...)
+	return dir, gitrepo.EnvWithoutRepoOverrides(), personalRepoPushArgs, nil
+}
+
+// spawnPersonalRepoDrain starts `entire personal-repo push --background`
+// detached (personalRepoDrainCommand). When it cannot, it logs why and
+// returns the error; the checkpoints stay queued for the next upload.
+func spawnPersonalRepoDrain(ctx context.Context) error {
+	dir, env, args, err := personalRepoDrainCommand()
+	if err != nil {
+		logging.Warn(ctx, "personal checkpoint upload not started; checkpoints stay queued", slog.String("error", err.Error()))
+		return err
+	}
+	execx.SpawnDetachedEnv(dir, env, args...)
+	return nil
 }
 
 // startPersonalRepoDrainIfSet calls start when a personal repository is set.
-// Best effort: an unreadable setting starts nothing.
-func startPersonalRepoDrainIfSet(ctx context.Context, start func()) {
+// Best effort: an unreadable setting starts nothing, and start logs its own
+// failures.
+func startPersonalRepoDrainIfSet(ctx context.Context, start func(context.Context) error) {
 	if ps, err := settings.LoadPersonalStore(ctx); err == nil && ps != nil {
-		start()
+		_ = start(ctx) //nolint:errcheck // start logs; the checkpoint is written and stays queued
 	}
 }

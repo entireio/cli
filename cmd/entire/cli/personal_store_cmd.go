@@ -69,7 +69,7 @@ const personalCheckpointTimeout = time.Minute
 
 // runPersonalCheckpoint writes the personal checkpoint, then calls startDrain
 // to upload it when a personal repository is set.
-func runPersonalCheckpoint(ctx context.Context, sessionID string, agentType types.AgentType, transcript, checkpoint string, startDrain func()) error {
+func runPersonalCheckpoint(ctx context.Context, sessionID string, agentType types.AgentType, transcript, checkpoint string, startDrain func(context.Context) error) error {
 	if err := strategy.PersonalStoreRefusal(ctx); err != nil {
 		return fmt.Errorf("refusing to write a personal checkpoint: %w", err)
 	}
