@@ -84,5 +84,9 @@ func runPersonalCheckpoint(ctx context.Context, sessionID string, agentType type
 	if err := strategy.RedactionRulesUnloaded(); err != nil {
 		return fmt.Errorf("redaction rules not applied: %w", err)
 	}
-	return strategy.WritePersonalCheckpoint(ctx, sessionID, agentType, transcript, cpID) //nolint:wrapcheck // strategy names the step
+	if err := strategy.WritePersonalCheckpoint(ctx, sessionID, agentType, transcript, cpID); err != nil {
+		return err //nolint:wrapcheck // strategy names the step
+	}
+	startPersonalRepoDrainIfSet(ctx)
+	return nil
 }

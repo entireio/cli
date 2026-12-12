@@ -12,6 +12,7 @@ const (
 	cmdListRepo   = "list <repo>"
 	cmdGrant      = "grant"
 	cmdOrg        = "org"
+	cmdPush       = "push"
 	cmdRepo       = "repo"
 	cmdReview     = "review"
 	cmdSession    = "session"

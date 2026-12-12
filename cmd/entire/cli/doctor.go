@@ -2058,5 +2058,15 @@ func reportPersonalStore(cmd *cobra.Command) {
 	fmt.Fprintf(w, "Personal checkpoint store: %d %s of sessions started outside a repository, %s on disk\n", checkpoints, pluralize("checkpoint", checkpoints), humanizeBytes(int(size)))
 	fmt.Fprintf(w, "  Location: %s\n", path)
 	fmt.Fprintln(w, "  Kept until you remove it; Entire does not delete it.")
+	switch ps, err := settings.LoadPersonalStore(ctx); {
+	case err != nil:
+		fmt.Fprintf(w, "  Not uploaded: %v\n", err)
+	case ps == nil:
+		fmt.Fprintln(w, "  Not uploaded; to upload them to a private Entire repository: entire personal-repo set et/<project>/<repo>")
+	default:
+		if unpushed, err := strategy.PersonalStoreUnpushed(ctx); err == nil {
+			fmt.Fprintf(w, "  Uploading to et/%s; %d waiting\n", ps.Repo, unpushed)
+		}
+	}
 	fmt.Fprintln(w)
 }
