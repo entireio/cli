@@ -309,7 +309,7 @@ func (s *treeWriter) applySummaryBackfill(ctx context.Context, existing *object.
 // applyTranscriptBackfill replaces a session's transcript, prompts, and skill
 // events on the checkpoint's current subtree, returning the new subtree hash.
 // Returns ErrCheckpointNotFound when the checkpoint has no sessions yet.
-func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOptions, existing *object.Tree, basePath string) (plumbing.Hash, error) {
+func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOptions, existing *object.Tree, basePath string, fetch BlobFetchFunc) (plumbing.Hash, error) {
 	entries, err := s.flattenExisting(existing, basePath)
 	if err != nil {
 		return plumbing.ZeroHash, err
@@ -336,18 +336,15 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 	sessionIndex, sessionMeta := s.findBackfillSession(ctx, opts, basePath, folders, entries)
 	sessionDir := checkpointSubtreePath(basePath, folders[sessionIndex])
 
+	if err := s.verifyBackfill(ctx, opts, existing, folders[sessionIndex], sessionMeta, fetch); err != nil {
+		return plumbing.ZeroHash, err
+	}
+
 	// Replace transcript (full replace, not append).
 	// Transcript is pre-redacted by the caller (enforced by RedactedBytes type).
 	summaryChanged := false
 	if opts.Transcript.Len() > 0 {
-		agentType := opts.Agent
-		startLine := 0
-		if sessionMeta != nil {
-			startLine = sessionMeta.GetTranscriptStart()
-			if agentType == "" {
-				agentType = sessionMeta.Agent
-			}
-		}
+		agentType, startLine := backfillTranscriptScope(opts.Agent, sessionMeta)
 		rewrote, err := s.replaceTranscript(ctx, opts.Transcript, agentType, startLine, opts.PrecomputedBlobs, sessionDir, entries)
 		if err != nil {
 			return plumbing.ZeroHash, fmt.Errorf("failed to replace transcript: %w", err)
@@ -444,6 +441,16 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 	}
 
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
+}
+
+func backfillTranscriptScope(agentType types.AgentType, meta *Metadata) (types.AgentType, int) {
+	if meta == nil {
+		return agentType, 0
+	}
+	if agentType == "" {
+		agentType = meta.Agent
+	}
+	return agentType, meta.GetTranscriptStart()
 }
 
 // findBackfillSession returns the position of the session with opts.SessionID
@@ -1952,7 +1959,7 @@ func (s *GitStore) backfillTranscript(ctx context.Context, opts UpdateOptions) e
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}
-		checkpointSubtree, err := s.applyTranscriptBackfill(ctx, opts, existing, opts.CheckpointID.Path()+"/")
+		checkpointSubtree, err := s.applyTranscriptBackfill(ctx, opts, existing, opts.CheckpointID.Path()+"/", s.blobFetcher)
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}

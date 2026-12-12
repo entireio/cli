@@ -107,6 +107,23 @@ func TestStore_BackfillTranscriptReplacesWithoutClobbering(t *testing.T) {
 	assert.Equal(t, []string{"a.go"}, summary.FilesTouched)
 }
 
+func TestStore_GuardedTranscriptBackfill(t *testing.T) {
+	t.Parallel()
+	store := New(t.TempDir())
+	cid := id.MustCheckpointID("a1b2c3d4e5f6")
+	old := redact.AlreadyRedacted([]byte(`{"message":"original"}`))
+	require.NoError(t, store.Write(t.Context(), cp.Session{
+		CheckpointID: cid, SessionID: "session", Transcript: old,
+	}))
+	require.Error(t, store.Write(t.Context(), cp.SessionTranscript{
+		CheckpointID: cid, SessionID: "session", RequireJSONLHistory: true,
+		Transcript: redact.AlreadyRedacted([]byte(`{"message":"replacement"}`)),
+	}))
+	content, err := store.ReadSessionContent(t.Context(), cid, 0)
+	require.NoError(t, err)
+	require.Equal(t, old.Bytes(), content.Transcript)
+}
+
 func TestStore_SessionSummary(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
