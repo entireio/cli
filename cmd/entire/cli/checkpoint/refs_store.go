@@ -632,7 +632,7 @@ func (s *gitRefsStore) backfillTranscript(ctx context.Context, opts UpdateOption
 			return s.refBaseForBackfill(ctx, opts.CheckpointID)
 		},
 		func(parentHash plumbing.Hash, existing *object.Tree) (plumbing.Hash, error) {
-			checkpointSubtree, err := s.applyTranscriptBackfill(ctx, opts, existing, "")
+			checkpointSubtree, err := s.applyTranscriptBackfill(ctx, opts, existing, "", s.blobFetcher)
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
