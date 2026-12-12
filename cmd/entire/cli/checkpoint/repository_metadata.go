@@ -68,6 +68,12 @@ func repositoryDirs(repo *git.Repository) (worktreeRoot, commonDir string, err e
 	return worktreeRoot, metadata.CommonDir, nil
 }
 
+// RepositoryRoot returns the directory git commands for repo run in: the
+// worktree root, or the git directory itself for a bare repository.
+func RepositoryRoot(repo *git.Repository) (string, error) {
+	return repositoryRoot(repo)
+}
+
 // RepositoryCommonDir returns repo's git common dir, shared by every worktree
 // of the clone.
 func RepositoryCommonDir(repo *git.Repository) (string, error) {

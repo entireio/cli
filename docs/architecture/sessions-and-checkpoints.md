@@ -603,7 +603,11 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   checkpoint ID, to the personal checkpoint store: a bare repository at
   `userdirs.DataRoot()/personal/checkpoints.git`, written with the same
   git-refs store (`checkpoint.OpenRefsStoreAt`) and queued in its own push
-  queue. Nothing pushes it yet. The content goes through condensation's own
+  queue. When the user-level `personal_store` setting names an Entire
+  repository (`entire personal-repo set`), a detached `entire personal-repo
+  push` drains that queue with the git-refs flush (`strategy.PushPersonalStore`
+  → `flushCheckpointRefsWith`), every git command running in the bare
+  repository rather than the process's working directory. The content goes through condensation's own
   sanitize, image-drop and redaction helpers, with the prefix cache in the
   store's git dir. See [Security and privacy](../security-and-privacy.md).
 

@@ -990,7 +990,8 @@ browser URLs keep their separate routing conventions.
 Experimental commands (gated by the build version as described above — visible
 and grouped under "Experimental commands:" in developer/nightly builds, hidden
 in stable releases, always runnable): `tokens`, `import`, `review`,
-`blame`, and `why`.
+`blame`, `why`, and `personal-repo` (`set`, `status`, `disable`, `push`; the
+detached upload is `push` with a hidden `--background` flag).
 `tokens` is also advertised through `entire labs`.
 
 Top-level lifecycle and standalone commands: `enable`, `disable`, `status`,

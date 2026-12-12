@@ -36,7 +36,7 @@ func TestDoctor_ReportsPersonalStore(t *testing.T) {
 	if err := os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runPersonalCheckpoint(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa"); err != nil {
+	if err := runPersonalCheckpoint(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	reportPersonalStore(cmd)
@@ -62,7 +62,7 @@ func TestPersonalCheckpoint_RefusalWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func() error {
-		return runPersonalCheckpoint(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa")
+		return runPersonalCheckpoint(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa", func(context.Context) error { return nil })
 	}
 	assertNoCopies := func() {
 		t.Helper()

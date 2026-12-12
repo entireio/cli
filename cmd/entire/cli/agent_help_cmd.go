@@ -199,6 +199,8 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"project":   {agentHelpAudienceUserOwned, false},
 	"repo":      {agentHelpAudienceUserOwned, false},
 	"review":    {agentHelpAudienceUserOwned, false},
+	// Chooses where the developer's own sessions are uploaded.
+	"personal-repo": {agentHelpAudienceUserOwned, false},
 	// Mints credentials and grants access.
 	"service-account":     {agentHelpAudienceUserOwned, false},
 	"project agent setup": {agentHelpAudienceUserOwned, false},

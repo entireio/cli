@@ -638,7 +638,7 @@ func TestPartitionCheckpointRefPushes_BothShardSpellingsQueuedMakeOnePush(t *tes
 	entries := []checkpoint.PushQueueEntry{{Ref: refs[0]}, {Ref: queued}, {Ref: stored}}
 	part := partitionCheckpointRefPushes(repo, entries, checkpointRefSelection{})
 
-	require.NoError(t, batchPushCheckpointRefs(context.Background(), bareDir, part.ready),
+	require.NoError(t, batchPushCheckpointRefs(context.Background(), workDir, bareDir, part.ready),
 		"one batch must carry every queued checkpoint")
 	assert.ElementsMatch(t, entries, checkpointRefPushTokens(part.ready),
 		"both queue entries are delivered by the one push, so both must be dequeued")
@@ -792,7 +792,7 @@ func TestBatchPushCheckpointRefs_PinsVerifiedHash(t *testing.T) {
 		name:  refName,
 		hash:  verified.Hash(),
 	}
-	require.NoError(t, batchPushCheckpointRefs(t.Context(), bareDir, []checkpointRefPush{candidate}))
+	require.NoError(t, batchPushCheckpointRefs(t.Context(), workDir, bareDir, []checkpointRefPush{candidate}))
 
 	assert.Equal(t, verified.Hash().String(), remoteRefHash(t, bareDir, refName),
 		"the remote must receive the captured hash, not the ref's later tip")
@@ -804,7 +804,7 @@ func TestBatchPushCheckpointRefs_PinsVerifiedHash(t *testing.T) {
 func TestBatchPushCheckpointRefs_Empty(t *testing.T) {
 	t.Parallel()
 	// No refs → no git invocation, no error.
-	require.NoError(t, batchPushCheckpointRefs(context.Background(), "unused-target", nil))
+	require.NoError(t, batchPushCheckpointRefs(context.Background(), "", "unused-target", nil))
 }
 
 // TestBatchPushCheckpointRefs_AllowsFastForward: advancing a checkpoint ref to a
@@ -1211,7 +1211,9 @@ func pushCheckpointRefsAtTips(t *testing.T, repo *git.Repository, target string,
 			hash:  ref.Hash(),
 		})
 	}
-	return batchPushCheckpointRefs(t.Context(), target, pushes)
+	dir, err := checkpointRepoDir(repo)
+	require.NoError(t, err)
+	return batchPushCheckpointRefs(t.Context(), dir, target, pushes)
 }
 
 // enqueueRefs seeds the repo's push queue with the given refs.

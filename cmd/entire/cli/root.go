@@ -185,6 +185,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(inGroup(newDoctorCmd(), groupSetup)))) // 'doctor' (group: trace/logs/bundle)
 	cmd.AddCommand(exemptFromEntireDirCheck(newLabsCmd()))                                               // 'labs' (experimental workflow discovery)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newPluginGroupCmd(), groupSetup)))                   // 'plugin' (managed install/list/remove)
+	experimental.Register(cmd, exemptFromEntireDirCheck(newPersonalRepoGroupCmd()))                      // 'personal-repo' (experimental; upload sessions started outside a repository)
 	experimental.Register(cmd, newImportCmd())                                                           // 'import' (experimental; import pre-existing agent history)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newClusterCmd(), groupControlPlane)))                // 'cluster' — control-plane cluster catalog
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newOrgCmd(), groupControlPlane)))                    // 'org' — control-plane org management

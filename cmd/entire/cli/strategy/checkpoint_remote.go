@@ -84,6 +84,10 @@ type pushSettings struct {
 	// checkpointURL. Safe to show, unlike the URL, which can carry
 	// credentials.
 	checkpointRepo string
+	// unfilteredFetch is set for a store outside the working directory's
+	// repository (the personal store), whose recovery fetch must not follow
+	// that repository's filtered_fetches setting.
+	unfilteredFetch bool
 	// pushDisabled is true if push_sessions is explicitly set to false.
 	pushDisabled bool
 	// checkpointRemoteConfigured records that settings NAME a checkpoint_remote,
