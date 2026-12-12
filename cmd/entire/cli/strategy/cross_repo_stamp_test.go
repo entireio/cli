@@ -52,8 +52,8 @@ func TestStampedCrossRepoHome_LocalSessionIsNotCrossRepo(t *testing.T) {
 	paths.ClearWorktreeRootCache()
 	gitdir.ClearCache()
 	session.ClearGitCommonDirCache()
-	assert.NotNil(t, stampedCrossRepoHome(ctx, []string{"sess"}), "homed only in the other repository")
+	assert.NotNil(t, stampedCrossRepoSource(ctx, []string{"sess"}), "homed only in the other repository")
 
 	require.NoError(t, SaveSessionState(ctx, &SessionState{SessionID: "sess", StartedAt: time.Now()}))
-	assert.Nil(t, stampedCrossRepoHome(ctx, []string{"sess"}), "state here: the normal path stamped it")
+	assert.Nil(t, stampedCrossRepoSource(ctx, []string{"sess"}), "state here: the normal path stamped it")
 }

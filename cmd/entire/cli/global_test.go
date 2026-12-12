@@ -58,6 +58,8 @@ func TestMain(m *testing.M) {
 	// name that matches a real install would run a real `git ls-remote`.
 	// Tests that need a populated plugin dir override this with withPluginDir.
 	os.Setenv("ENTIRE_PLUGIN_DIR", filepath.Join(isolationDir, "plugins"))
+	// The per-user data directory holds the personal checkpoint store.
+	os.Setenv("ENTIRE_DATA_DIR", filepath.Join(isolationDir, "data"))
 	// Cursor import discovery reads ~/.cursor/chats; keep it off the
 	// developer's real sessions.
 	os.Setenv("ENTIRE_TEST_CURSOR_CHATS_DIR", filepath.Join(isolationDir, "cursor-chats"))

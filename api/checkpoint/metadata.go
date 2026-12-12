@@ -704,10 +704,14 @@ type CrossRepoMarker struct {
 	// a hash of its key (normalized origin, else directory name), so a public
 	// repository's pushed marker does not spell out a private home's name.
 	// Unkeyed: it obscures, and a guessed name can be confirmed against it.
-	HomeRepoID string `json:"home_repo_id"`
+	// Omitted when the session started outside any repository.
+	HomeRepoID string `json:"home_repo_id,omitempty"`
 	// SessionID and Agent identify the home session.
 	SessionID string          `json:"session_id"`
 	Agent     types.AgentType `json:"agent,omitempty"`
+	// TurnID is the session turn that made the commit, when known.
+	// Provisional.
+	TurnID string `json:"turn_id,omitempty"`
 }
 
 // LinkedCommit is one trailer-less link from a checkpoint to a commit; see

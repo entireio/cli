@@ -69,6 +69,14 @@ func newGitRefsStore(repo *git.Repository) *gitRefsStore {
 	return &gitRefsStore{treeWriter: &treeWriter{repo: repo}}
 }
 
+// OpenRefsStoreAt returns a local-only git-refs store over repo, which may be
+// bare. It is how the personal checkpoint store (a bare repository under the
+// per-user data directory) is written: same refs, trees and push queue as a
+// repository's own git-refs store, with no remote fetchers configured.
+func OpenRefsStoreAt(repo *git.Repository) PersistentStore {
+	return newGitRefsStore(repo)
+}
+
 // SetBlobFetcher configures on-demand blob fetching for reads from ref trees.
 func (s *gitRefsStore) SetBlobFetcher(f BlobFetchFunc) {
 	s.blobFetcher = f

@@ -37,9 +37,9 @@ func evidence(env []string, depths map[proclive.Identity]int) crossRepoEvidence 
 
 func TestSelectCrossRepoPointer(t *testing.T) {
 	t.Parallel()
-	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA}
-	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB}
-	ide := crossRepoPointer{SessionID: "sc", Owner: ownerC, AgentType: agent.AgentTypeCursor}
+	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA, Worktree: "/home"}
+	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB, Worktree: "/home"}
+	ide := crossRepoPointer{SessionID: "sc", Owner: ownerC, AgentType: agent.AgentTypeCursor, Worktree: "/home"}
 	both := map[proclive.Identity]int{ownerA: 1, ownerB: 0}
 	tests := map[string]struct {
 		pointers []crossRepoPointer
@@ -86,9 +86,9 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 // count, and more than one leaves the commit unlinked.
 func TestSelectCrossRepoPointer_SharedOwner(t *testing.T) {
 	t.Parallel()
-	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA}
-	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA}
-	other := crossRepoPointer{SessionID: "s3", Owner: ownerB}
+	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA, Worktree: "/home"}
+	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA, Worktree: "/home"}
+	other := crossRepoPointer{SessionID: "s3", Owner: ownerB, Worktree: "/home"}
 	activeSet := func(ids ...string) func(crossRepoPointer) bool {
 		return func(p crossRepoPointer) bool { return slices.Contains(ids, p.SessionID) }
 	}
@@ -141,7 +141,7 @@ func TestCrossRepoPointers_OneOwnerKeepsEverySession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "legacy-name.json"), []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gcCrossRepoPointers(context.Background(), crossRepoPointer{SessionID: "s2", Owner: ownerA})
+	gcCrossRepoPointers(context.Background(), crossRepoPointer{SessionID: "s2", Owner: ownerA, Worktree: "/home"})
 	for _, p := range readCrossRepoPointers() {
 		if p.SessionID == "old" {
 			t.Fatal("the ended session's pointer under a legacy name survived gc")

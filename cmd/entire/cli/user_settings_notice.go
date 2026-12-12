@@ -23,9 +23,11 @@ const userSettingsNoticeDir = "session-notices"
 
 // unreadableUserSettingsText says that the user settings file cannot be read:
 // everything in it, global_enable included, is then ignored, and nothing else
-// would say so.
+// would say so. Its user_redaction rules are not applied either; when a
+// non-symlinked file mentions them, doctor bundle and session intent are also
+// blocked, which status and doctor report.
 func unreadableUserSettingsText(err error) string {
-	return "Entire could not read your user settings, so global_enable and repos entries there are ignored (" +
+	return "Entire could not read your user settings, so global_enable and repos entries there are ignored and its user_redaction rules are not applied (" +
 		tuiutil.SanitizeDisplayText(err.Error()) + "). Run 'entire doctor' for details."
 }
 

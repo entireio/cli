@@ -367,6 +367,56 @@ rules:
 
 Putting personal lists under `.entire/redactors/local/` keeps them out of team commits (see "Distribution" below).
 
+### Surface 3: Your own rules in the user settings file (`user_redaction`)
+
+Rules that are yours rather than a repository's (your employee ID, your clients' names, a token shape you use everywhere) go in the top-level `user_redaction` block of the user settings file (`~/.config/entire/settings.json`, or `$ENTIRE_CONFIG_DIR/settings.json`):
+
+```json
+{
+  "user_redaction": {
+    "all": {
+      "custom_redactions": {"ACME_TOKEN": "acme_[a-z0-9]{32}"},
+      "pii": {"enabled": true, "email": true, "custom_patterns": {"EMP_ID": "E\\d{6}"}},
+      "goredact": {"enabled": true}
+    },
+    "repos": {
+      "gh/acme/app": {"pii": {"enabled": true, "address": true}}
+    }
+  }
+}
+```
+
+- `all` applies in every repository and outside any repository. Each `repos` entry applies where it names the repository, with the same keys as the `repos` block: a normalized origin, an absolute worktree path, or a folder (a path ending in `/`) covering the repositories beneath it.
+- When Entire cannot tell which repository it is in (git missing, dubious ownership, an unreadable origin while an origin-keyed entry exists), `all` and matching path entries still apply but the rule set counts as not loaded, so commands that send redacted content off this machine refuse to run.
+- An entry may set `custom_redactions`, `pii` and the `betterleaks`/`goredact` scanners, with the same meaning as under `redaction` in `.entire/settings.json`.
+- **Your rules only add.** They are a separate rule set applied on top of the repository's: both sets' patterns run, and a label both define keeps both patterns, with its name unchanged. PII detection is on when either side turns it on, and each category is on when either side turns it on. A repository's settings cannot switch off anything you turned on here, and this block cannot switch off anything the repository turns on: a scanner set to `"enabled": false` here is ignored with a reason, and the rest of the entry still applies.
+- `openai_privacy_filter` is refused here, because its `command` runs a program; set it in `.entire/settings.local.json`. Image settings (`images`, and the older `drop_images` and `externalize_images`) are not redaction rules and stay per repository; an entry that sets one is rejected like any unknown key.
+- **A rule that cannot be applied fails closed.** An entry with an unknown key, a wrong type or a refused key is not applied, and neither is a file that mentions `user_redaction` but cannot be read. An invalid pattern (one that does not compile or can match the empty string) is skipped on its own and the rest of its entry still applies. Checkpoints are still written with every other rule, but commands that send redacted content off the machine (`entire doctor bundle`, session intents) refuse to run until it is fixed, as they do for a repository's rules that fail to load.
+- A symlinked user settings file is not read, as for every other user setting (Entire refuses to follow the link), so none of its `user_redaction` rules apply. This does not block anything: redaction runs with the repository's and the built-in rules, and `entire status` and `entire doctor` say the user rules are not applied. Make the file a regular file to apply them.
+- A `pii.custom_patterns` label appears in checkpoint content as `[REDACTED_<LABEL>]`, which anyone who can read the checkpoints sees. Do not put a private name (a client's, say) in a PII label; use `custom_redactions`, whose matches become the bare `REDACTED`.
+- `entire status` and `entire doctor` list the rule sets in effect with their source (`repo`, `user:all`, `user:repo <key>`) and every entry that was not applied. Patterns are counted, never printed.
+- Older CLI releases (v0.13.7 and earlier) ignore the block and keep it when they rewrite the file, so `preferences` and `repos` are unaffected. They also do not apply these rules, so upgrade every `entire` binary on a machine that relies on them.
+
+### Sessions started outside a repository: the personal checkpoint store
+
+With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. Nothing about the session is pushed beyond the marker.
+
+At each marker Entire also writes the session's transcript so far as a **checkpoint in your personal checkpoint store**, under the marker's checkpoint ID:
+
+- **Where:** a bare git repository at `~/.local/share/entire/personal/checkpoints.git` (`$XDG_DATA_HOME/entire/...` when set, `%LOCALAPPDATA%\entire\...` on Windows, or under `$ENTIRE_DATA_DIR`). Each checkpoint is a standard one (`refs/entire/checkpoints/<shard>/<id>`), with this session as session 0. The directories are `0700`. Not the cache directory, which the OS may purge, and not the config directory, which holds login tokens and is often synced.
+- **Redaction:** the built-in layers plus your `user_redaction.all` rules only, in a separate process started, detached, outside any repository, so the commit does not wait for it. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, nothing is written; errors go to the user cache log (`logs/homeless/entire.log`). A separate process is needed because redaction holds one configuration per process; a per-call redaction API would remove it.
+- **Disabled inside a repository.** If the data directory is inside a git repository (dotfiles kept in git at `~`), nothing is written, because that repository's rules would apply; `entire doctor` says so.
+- **Not pushed yet.** Each checkpoint is queued in the store's own push queue, but nothing uploads it yet. Nothing derived from the transcript is written to the repositories the session committed to.
+- **Retention:** kept until you remove it: no age or size limit, and no Entire command deletes it (it is per user and holds checkpoints not yet uploaded; repository-scoped commands such as `entire clean --all` leave it alone). `entire doctor` reports where it is, how many checkpoints it holds and the disk they use; delete that directory to remove it.
+
+Limits:
+
+- Commits in repositories without Entire's hooks are not linked (there is nothing to run at commit time).
+- Agents that do not publish a session ID to the processes they start are not recorded.
+- Codex runs these hooks only after you approve them with `/hooks`.
+- Windows records nothing.
+- Only commits made while a turn is in progress are linked: commits after the turn ends (a file watcher, a tmux pane, background work, a post-turn hook) are not, and a commit whose maker is ambiguous is never guessed.
+
 ### Self-tests via `samples[]`
 
 Each rule may declare an array of `{input, redacted}` pairs. On the next process startup after editing the pack, Entire runs each sample and emits a `slog.Warn` for any mismatch:
@@ -382,7 +432,7 @@ A failing sample never disables the rule — sample validation is informational.
 
 - **Within a team:** commit `.entire/settings.json` and/or `.entire/redactors/*` to your repo. Teammates pull and the rules apply.
 - **Across teams:** copy the pack file or share a link to a gist; recipients drop the file into their `.entire/redactors/`.
-- **Personal-only:** put the file in `.entire/redactors/local/` — `entire enable` writes that path into `.entire/.gitignore` so personal rules don't pollute team commits.
+- **Personal-only:** put the file in `.entire/redactors/local/` — `entire enable` writes that path into `.entire/.gitignore` so personal rules don't pollute team commits. For rules you want in every repository, use `user_redaction` (Surface 3).
 
 ### When to write a rule vs. file an issue
 
