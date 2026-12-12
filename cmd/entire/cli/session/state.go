@@ -268,10 +268,6 @@ type State struct {
 	// Use NormalizeAfterLoad() to migrate.
 	CondensedTranscriptLines int `json:"condensed_transcript_lines,omitempty"`
 
-	// UntrackedFilesAtStart tracks files that existed at session start (so they are
-	// not attributed to the session)
-	UntrackedFilesAtStart []string `json:"untracked_files_at_start,omitempty"`
-
 	// FilesTouched tracks files modified/created/deleted during this session
 	FilesTouched []string `json:"files_touched,omitempty"`
 
