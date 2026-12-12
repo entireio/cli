@@ -810,6 +810,10 @@ func flushCheckpointRefsWith(
 	if len(existing) == 0 {
 		return result, nil
 	}
+	repoDir, err := checkpointRepoDir(repo)
+	if err != nil {
+		return result, err
+	}
 
 	// Resolved here, not by the caller: it spawns `git remote get-url` and its
 	// result is unused unless refs are actually pushed, so an ordinary push with
@@ -844,7 +848,7 @@ func flushCheckpointRefsWith(
 	if bound == batchWithinFlushBudget {
 		chunkSize = queue.ChunkSizeHint(checkpointRefPushChunkSize)
 	}
-	batch := pushRefChunks(batchCtx, dest.target, existing, chunkSize, func(landed []checkpointRefPush) {
+	batch := pushRefChunks(batchCtx, repoDir, dest.target, existing, chunkSize, func(landed []checkpointRefPush) {
 		result.pushed = append(result.pushed, landed...)
 		if removeErr := queue.RemoveEntries(checkpointRefPushTokens(landed)); removeErr != nil {
 			logging.Warn(ctx, "git-refs push: clear pushed refs from queue failed",

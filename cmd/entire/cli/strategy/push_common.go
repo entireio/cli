@@ -298,7 +298,12 @@ func listErrorAttrs(err error) []any {
 // clobber good remote history with no signal. On rejection the whole push errors;
 // the caller retries the rejected refs individually with fetch+replay recovery
 // (pushCheckpointRefWithRecovery).
-func batchPushCheckpointRefs(ctx context.Context, target string, refs []checkpointRefPush) error {
+//
+// dir is the repository the refs are pushed from (checkpointRepoDir): git runs
+// there rather than in the process's working directory, which need not be that
+// repository — the personal store's drain runs outside every repository, and a
+// same-named ref in whatever repository it ran in must never be the one sent.
+func batchPushCheckpointRefs(ctx context.Context, dir, target string, refs []checkpointRefPush) error {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -306,7 +311,7 @@ func batchPushCheckpointRefs(ctx context.Context, target string, refs []checkpoi
 	for _, ref := range refs {
 		refSpecs = append(refSpecs, ref.refSpec())
 	}
-	if _, err := remote.PushWithOptions(ctx, remote.PushOptions{Remote: target, RefSpecs: refSpecs}); err != nil {
+	if _, err := remote.PushWithOptions(ctx, remote.PushOptions{Remote: target, RefSpecs: refSpecs, Dir: dir}); err != nil {
 		return fmt.Errorf("push %d checkpoint refs: %w", len(refs), err)
 	}
 	return nil
@@ -334,7 +339,7 @@ type chunkPushResult struct {
 // row does, and so does an unreachable remote before any chunk landed: per-ref
 // retries cannot reach it either, and each would wait out its own connect
 // timeout. The first chunk is always attempted, matching the per-ref fallback.
-func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush, size int, onLanded func([]checkpointRefPush)) chunkPushResult {
+func pushRefChunks(ctx context.Context, dir, target string, refs []checkpointRefPush, size int, onLanded func([]checkpointRefPush)) chunkPushResult {
 	var res chunkPushResult
 	consecutive := 0
 	for start := 0; start < len(refs); start += size {
@@ -348,7 +353,7 @@ func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush,
 			}
 		}
 		chunk := refs[start:min(start+size, len(refs))]
-		err := batchPushCheckpointRefs(ctx, target, chunk)
+		err := batchPushCheckpointRefs(ctx, dir, target, chunk)
 		if err == nil {
 			consecutive = 0
 			res.landed += len(chunk)
@@ -421,7 +426,11 @@ func pushCheckpointRefWithRecovery(
 	ctx, cancel := context.WithTimeout(ctx, checkpointPushBudget)
 	defer cancel()
 
-	pushErr := batchPushCheckpointRefs(ctx, target, []checkpointRefPush{candidate})
+	dir, err := checkpointRepoDir(repo)
+	if err != nil {
+		return checkpointRefPush{}, err
+	}
+	pushErr := batchPushCheckpointRefs(ctx, dir, target, []checkpointRefPush{candidate})
 	if pushErr == nil {
 		return candidate, nil
 	}
@@ -437,7 +446,7 @@ func pushCheckpointRefWithRecovery(
 		// blocked, not that it diverged. Keep the push failure primary.
 		return checkpointRefPush{}, &checkpointRefRecoveryError{pushErr: pushErr, recoveryErr: err}
 	}
-	if err := batchPushCheckpointRefs(ctx, target, []checkpointRefPush{recovered}); err != nil {
+	if err := batchPushCheckpointRefs(ctx, dir, target, []checkpointRefPush{recovered}); err != nil {
 		return checkpointRefPush{}, err
 	}
 	return recovered, nil
@@ -461,24 +470,24 @@ func recoverCheckpointRef(
 		"refs/entire-fetch-tmp/" + strings.TrimPrefix(candidate.name.String(), "refs/"),
 	)
 	refSpec := fmt.Sprintf("+%s:%s", candidate.name, fetchedRefName)
-	if err := fetchCheckpointRef(ctx, fetchTarget, refSpec, 0); err != nil {
+	repoPath, err := checkpointRepoDir(repo)
+	if err != nil {
+		return checkpointRefPush{}, err
+	}
+	if err := fetchCheckpointRef(ctx, repoPath, fetchTarget, refSpec, 0); err != nil {
 		return checkpointRefPush{}, err
 	}
 	defer func() {
 		_ = repo.Storer.RemoveReference(fetchedRefName) //nolint:errcheck // cleanup is best-effort
 	}()
 
-	repoPath, err := getRepoPath(repo)
-	if err != nil {
-		return checkpointRefPush{}, fmt.Errorf("get repository path: %w", err)
-	}
 	var replay fetchedReplay
 	err = RetryAfterDeepFetch(
 		func() (replayErr error) {
 			replay, replayErr = replayFetchedCheckpointRef(ctx, repoPath, fetchedRefName, candidate.hash)
 			return replayErr
 		},
-		func() error { return fetchCheckpointRef(ctx, fetchTarget, refSpec, remote.FullRefDepth) },
+		func() error { return fetchCheckpointRef(ctx, repoPath, fetchTarget, refSpec, remote.FullRefDepth) },
 	)
 	if err != nil {
 		return checkpointRefPush{}, err
@@ -513,15 +522,28 @@ func recoverCheckpointRef(
 	return candidate, nil
 }
 
-// fetchCheckpointRef fetches refSpec from fetchTarget; a non-zero depth fetches
-// that ref's history to that absolute depth.
-func fetchCheckpointRef(ctx context.Context, fetchTarget, refSpec string, depth int) error {
+// checkpointRepoDir is the directory git commands acting on repo's checkpoint
+// refs run in: its worktree root, or the git directory of a bare repository
+// such as the personal store.
+func checkpointRepoDir(repo *git.Repository) (string, error) {
+	dir, err := checkpoint.RepositoryRoot(repo)
+	if err != nil {
+		return "", fmt.Errorf("get repository path: %w", err)
+	}
+	return dir, nil
+}
+
+// fetchCheckpointRef fetches refSpec from fetchTarget into the repository at
+// dir ("" = the process's working directory); a non-zero depth fetches that
+// ref's history to that absolute depth.
+func fetchCheckpointRef(ctx context.Context, dir, fetchTarget, refSpec string, depth int) error {
 	_, fetchSpan := perf.Start(ctx, "git_fetch")
 	_, fetchErr := remote.Fetch(ctx, remote.FetchOptions{
 		Remote:   fetchTarget,
 		RefSpecs: []string{refSpec},
 		NoTags:   true,
 		Depth:    depth,
+		Dir:      dir,
 	})
 	fetchSpan.RecordError(fetchErr)
 	fetchSpan.End()
@@ -575,9 +597,9 @@ func replayOntoRemote(
 	if localHash.Equal(remoteHash) {
 		return remoteHash, 0, nil
 	}
-	repoPath, err := getRepoPath(repo)
+	repoPath, err := checkpointRepoDir(repo)
 	if err != nil {
-		return plumbing.ZeroHash, 0, fmt.Errorf("get repository path: %w", err)
+		return plumbing.ZeroHash, 0, err
 	}
 	mergeBase, err := getMergeBase(ctx, repoPath, localHash.String(), remoteHash.String())
 	if err == nil && mergeBase.Equal(localHash) {
@@ -1140,12 +1162,14 @@ func fetchAndRebaseRefCommon(ctx context.Context, target string, ref plumbing.Re
 	// retry below deepens only this ref before trying once more.
 	// Span the fetch separately so a slow sync can be attributed to the network
 	// fetch versus the local reconcile/rebase that follows it.
-	if err := fetchCheckpointRef(ctx, fetchTarget, refSpec, 0); err != nil {
+	// The v1 branch path runs in the current repository, which syncFetchedRef
+	// reopens from the working directory too.
+	if err := fetchCheckpointRef(ctx, "", fetchTarget, refSpec, 0); err != nil {
 		return err
 	}
 	return RetryAfterDeepFetch(
 		func() error { return syncFetchedRef(ctx, ref, fetchedRefName, usedTempRef) },
-		func() error { return fetchCheckpointRef(ctx, fetchTarget, refSpec, remote.FullRefDepth) },
+		func() error { return fetchCheckpointRef(ctx, "", fetchTarget, refSpec, remote.FullRefDepth) },
 	)
 }
 
