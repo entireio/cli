@@ -69,7 +69,7 @@ type crossRepoPointer struct {
 	TurnState     string    `json:"turn_state,omitempty"`
 	TurnStartedAt time.Time `json:"turn_started_at,omitzero"`
 	// TranscriptPath is the agent's live transcript, written redacted to the
-	// personal checkpoint store at each linked commit (homeless_copy.go).
+	// personal checkpoint store at each linked commit (personal_store.go).
 	TranscriptPath string `json:"transcript_path,omitempty"`
 	// CheckpointIDs lists every marker checkpoint linked to the session, in
 	// order. Appended after each marker write and never cleared.
@@ -504,7 +504,7 @@ type crossRepoSource struct {
 	TurnID       string
 	HomeWorktree string
 	// TranscriptPath is the live transcript of a homeless session, written
-	// redacted to the personal checkpoint store (homeless_copy.go); empty
+	// redacted to the personal checkpoint store (personal_store.go); empty
 	// when homed.
 	TranscriptPath string
 	// Owner is the agent process of the homeless pointer selection chose.
@@ -686,7 +686,7 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 		logging.Warn(logCtx, "post-commit: could not record the checkpoint in the session's pointer",
 			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
 	}
-	writeHomelessLocalCopy(ctx, src, cpID)
+	writePersonalCheckpoint(ctx, src, cpID)
 	return true
 }
 

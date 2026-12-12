@@ -597,8 +597,8 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   write the checkpoint ID is appended to the pointer's `checkpoint_ids`, which
   is never cleared. `entire checkpoint explain` prints "session started
   outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
-- **Personal checkpoint** (`homeless_copy.go`): after the marker, post-commit
-  starts a detached `entire __homeless_copy` child that writes the redacted
+- **Personal checkpoint** (`personal_store.go`): after the marker, post-commit
+  starts a detached `entire __personal_checkpoint` child that writes the redacted
   transcript so far as a standard committed checkpoint, under the marker's
   checkpoint ID, to the personal checkpoint store: a bare repository at
   `userdirs.DataRoot()/personal/checkpoints.git`, written with the same

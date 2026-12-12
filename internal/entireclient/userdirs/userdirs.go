@@ -8,8 +8,9 @@
 //   - Cache: discovery caches (nodes.json, cluster_cores.json,
 //     api_discovery.json). $XDG_CACHE_HOME/entire if set, else
 //     ~/.cache/entire.
-//   - Data: managed plugins and the personal checkpoint store, data that is
-//     neither configuration nor evictable. $ENTIRE_DATA_DIR if set, else
+//   - Data: the personal checkpoint store, data that is neither
+//     configuration nor evictable. Managed plugins keep their own resolver
+//     (pluginParentDir in the cli package). $ENTIRE_DATA_DIR if set, else
 //     $XDG_DATA_HOME/entire (LOCALAPPDATA\entire on Windows), else
 //     ~/.local/share/entire.
 //

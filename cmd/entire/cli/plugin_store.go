@@ -37,15 +37,18 @@ import (
 //     so plugins installed via PATH and via the managed dir get the same
 //     contract.
 //
-// Honors ENTIRE_PLUGIN_DIR as a parent-dir override; falls back to the
-// per-user data directory (userdirs.DataDirChecked).
+// Honors ENTIRE_PLUGIN_DIR as a parent-dir override; falls back to
+// XDG_DATA_HOME, then a platform default.
 
 const (
 	pluginEnvPluginDir      = "ENTIRE_PLUGIN_DIR"
 	pluginManagedBinSubdir  = "bin"
 	pluginManagedDataSubdir = "data"
 	pluginEnvPluginData     = "ENTIRE_PLUGIN_DATA_DIR"
-	// pluginManagedSubDir names the managed plugin tree under the data directory.
+	// Path segments for the managed plugin tree. Kept as separate
+	// segments (rather than "entire/plugins") so filepath.Join produces
+	// platform-native separators on Windows.
+	pluginManagedTopDir = "entire"
 	pluginManagedSubDir = "plugins"
 )
 
@@ -53,9 +56,16 @@ const (
 // plugin storage. Resolution, in order:
 //
 //  1. ENTIRE_PLUGIN_DIR (cross-platform override).
-//  2. <data>/plugins, where <data> is the per-user data directory
-//     (userdirs.DataDirChecked: ENTIRE_DATA_DIR, else LOCALAPPDATA\entire on
-//     Windows or $XDG_DATA_HOME/entire elsewhere, else the home default).
+//  2. On Windows: LOCALAPPDATA if set, else ~\AppData\Local\entire\plugins.
+//  3. On Unix: XDG_DATA_HOME if set, else ~/.local/share/entire/plugins.
+//
+// XDG_DATA_HOME is deliberately ignored on Windows even when set (e.g. in
+// MSYS/Cygwin) — Windows users expect Windows conventions, and routing
+// through XDG would produce a surprising location.
+//
+// userdirs.Home is called only when no env-var branch resolves, so a
+// degenerate environment with $LOCALAPPDATA or $XDG_DATA_HOME but no home
+// still returns a usable path.
 func pluginParentDir() (string, error) {
 	if v := os.Getenv(pluginEnvPluginDir); v != "" {
 		if err := userdirs.RequireAbsoluteOverride(pluginEnvPluginDir, v); err != nil {
@@ -63,11 +73,30 @@ func pluginParentDir() (string, error) {
 		}
 		return v, nil
 	}
-	data, err := userdirs.DataDirChecked()
-	if err != nil {
-		return "", err //nolint:wrapcheck // the error already names the override and its value
+	if runtime.GOOS == windowsGOOS {
+		if appData := os.Getenv("LOCALAPPDATA"); appData != "" {
+			if err := userdirs.RequireAbsoluteOverride("LOCALAPPDATA", appData); err != nil {
+				return "", err //nolint:wrapcheck // the error already names the override and its value
+			}
+			return filepath.Join(appData, pluginManagedTopDir, pluginManagedSubDir), nil
+		}
+		home, err := userdirs.Home()
+		if err != nil {
+			return "", fmt.Errorf("resolve home dir: %w", err)
+		}
+		return filepath.Join(home, "AppData", "Local", pluginManagedTopDir, pluginManagedSubDir), nil
 	}
-	return filepath.Join(data, pluginManagedSubDir), nil
+	if v := os.Getenv("XDG_DATA_HOME"); v != "" {
+		if err := userdirs.RequireAbsoluteOverride("XDG_DATA_HOME", v); err != nil {
+			return "", err //nolint:wrapcheck // the error already names the override and its value
+		}
+		return filepath.Join(v, pluginManagedTopDir, pluginManagedSubDir), nil
+	}
+	home, err := userdirs.Home()
+	if err != nil {
+		return "", fmt.Errorf("resolve home dir: %w", err)
+	}
+	return filepath.Join(home, ".local", "share", pluginManagedTopDir, pluginManagedSubDir), nil
 }
 
 // PluginBinDir returns the managed install directory. Binaries (or symlinks)

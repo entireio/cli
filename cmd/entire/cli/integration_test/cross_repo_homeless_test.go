@@ -62,7 +62,7 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 	}
 	h.a = crossRepoEnv(t, filepath.Join(root, "a"), h.extra)
 	h.b = crossRepoEnv(t, filepath.Join(root, "b"), h.extra)
-	// The copy child runs detached: wait for it before asserting on the store,
+	// The personal checkpoint child runs detached: wait for it before asserting on the store,
 	// and before the temp directories it writes are removed.
 	h.waitA, h.waitB = trackDetachedChildren(t, h.a), trackDetachedChildren(t, h.b)
 	// B's own rule must not reach the personal checkpoint.
@@ -114,7 +114,7 @@ func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, c
 	return sha, env.GetCheckpointIDFromCommitMessage(sha)
 }
 
-// personalCheckpoints waits for the copy children and returns the personal
+// personalCheckpoints waits for the personal checkpoint children and returns the personal
 // store's checkpoints by ID, with session 0's content.
 func (h *homelessEnv) personalCheckpoints(t *testing.T) map[string]*checkpoint.SessionContent {
 	t.Helper()

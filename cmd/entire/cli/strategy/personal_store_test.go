@@ -24,26 +24,26 @@ import (
 // These tests set the user config and data directories, chdir, and reconfigure the
 // process-wide redact package, so none of them call t.Parallel. Which rules
 // the checkpoint is redacted with is decided by the child process
-// (the cli package's __homeless_copy) and covered by the integration tests.
+// (the cli package's __personal_checkpoint) and covered by the integration tests.
 
-const copyRepoSecret = "repoonly_123456"
+const personalRepoSecret = "repoonly_123456"
 
-// setupHomelessCopy makes a repository whose settings redact copyRepoSecret
-// and a transcript holding it, and returns the source to copy.
-func setupHomelessCopy(t *testing.T) *crossRepoSource {
+// setupPersonalCheckpoint makes a repository whose settings redact personalRepoSecret
+// and a transcript holding it, and returns the source transcript.
+func setupPersonalCheckpoint(t *testing.T) *crossRepoSource {
 	t.Helper()
 	setupUserRedaction(t, `{"enabled": true, "redaction": {"custom_redactions": {"REPO": "repoonly_[0-9]{6}"}}}`, `{"global_enable": true}`)
 	transcript := filepath.Join(t.TempDir(), "s.jsonl")
-	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"` + copyRepoSecret + `"}}` + "\n"
+	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"` + personalRepoSecret + `"}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return &crossRepoSource{SessionID: "homeless-s1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: transcript, Owner: ownerA}
 }
 
-func writeCopy(t *testing.T, src *crossRepoSource, cp string) error {
+func writePersonalCheckpointFor(t *testing.T, src *crossRepoSource, cp string) error {
 	t.Helper()
-	return WriteHomelessCopy(context.Background(), src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID(cp))
+	return WritePersonalCheckpoint(context.Background(), src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID(cp))
 }
 
 // personalStoreDirPath is the personal store's bare repository for this test.
@@ -106,14 +106,14 @@ func personalRefs(t *testing.T) []string {
 
 // A redaction error writes no checkpoint (fail closed).
 func TestPersonalCheckpoint_FailClosedOnRedactionError(t *testing.T) {
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	isolatePersonalStore(t)
 	orig := redactSessionJSONLBytes
 	redactSessionJSONLBytes = func(context.Context, []byte) (redact.RedactedBytes, error) {
-		return redact.AlreadyRedacted([]byte(copyRepoSecret + "\n")), errors.New("forced redaction failure")
+		return redact.AlreadyRedacted([]byte(personalRepoSecret + "\n")), errors.New("forced redaction failure")
 	}
 	t.Cleanup(func() { redactSessionJSONLBytes = orig })
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err == nil {
+	if err := writePersonalCheckpointFor(t, src, "aaaaaaaaaaaa"); err == nil {
 		t.Fatal("want an error")
 	}
 	if refs := personalRefs(t); len(refs) != 0 {
@@ -126,9 +126,9 @@ func TestPersonalCheckpoint_Permissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no unix permissions")
 	}
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	isolatePersonalStore(t)
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
+	if err := writePersonalCheckpointFor(t, src, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
 	repoDir := personalStoreDirPath(t)
@@ -142,31 +142,31 @@ func TestPersonalCheckpoint_Permissions(t *testing.T) {
 	}
 }
 
-// The committing process never reconfigures redaction for the copy: while
-// a copy is being written, this process's redaction keeps the repository's
+// The committing process never reconfigures redaction for a personal checkpoint: while
+// a personal checkpoint is being written, this process's redaction keeps the repository's
 // rules, and its configuration is unchanged afterwards.
 func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	if err := EnsureRedactionConfigured(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	before := redact.ConfigFingerprint()
 	started, release := make(chan struct{}), make(chan struct{})
-	orig := homelessCopySpawner
-	SetHomelessCopySpawner(func(context.Context, HomelessCopyRequest) {
+	orig := personalCheckpointSpawner
+	SetPersonalCheckpointSpawner(func(context.Context, PersonalCheckpointRequest) {
 		close(started)
 		<-release
 	})
-	t.Cleanup(func() { homelessCopySpawner = orig })
+	t.Cleanup(func() { personalCheckpointSpawner = orig })
 
 	var wg sync.WaitGroup
-	wg.Go(func() { writeHomelessLocalCopy(context.Background(), src, id.MustCheckpointID("aaaaaaaaaaaa")) })
+	wg.Go(func() { writePersonalCheckpoint(context.Background(), src, id.MustCheckpointID("aaaaaaaaaaaa")) })
 	<-started
 	var redactWG sync.WaitGroup
 	for range 8 {
 		redactWG.Go(func() {
-			if got := redact.String("x " + copyRepoSecret); strings.Contains(got, copyRepoSecret) {
-				t.Errorf("repository rule not applied during a copy: %q", got)
+			if got := redact.String("x " + personalRepoSecret); strings.Contains(got, personalRepoSecret) {
+				t.Errorf("repository rule not applied during a personal checkpoint write: %q", got)
 			}
 		})
 	}
@@ -174,7 +174,7 @@ func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
 	close(release)
 	wg.Wait()
 	if after := redact.ConfigFingerprint(); after != before {
-		t.Fatal("writing a copy changed this process's redaction configuration")
+		t.Fatal("writing a personal checkpoint changed this process's redaction configuration")
 	}
 }
 
@@ -182,16 +182,16 @@ func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
 // the transcript up to that commit, redacted, queued in the store's push
 // queue.
 func TestPersonalCheckpoint_WritesRedactedCheckpointPerMarker(t *testing.T) {
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	isolatePersonalStore(t)
 	if err := EnsureRedactionConfigured(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
+	if err := writePersonalCheckpointFor(t, src, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	appendLine(t, src.TranscriptPath, "second "+copyRepoSecret)
-	if err := writeCopy(t, src, "bbbbbbbbbbbb"); err != nil {
+	appendLine(t, src.TranscriptPath, "second "+personalRepoSecret)
+	if err := writePersonalCheckpointFor(t, src, "bbbbbbbbbbbb"); err != nil {
 		t.Fatal(err)
 	}
 	first, second := personalCheckpoint(t, "aaaaaaaaaaaa"), personalCheckpoint(t, "bbbbbbbbbbbb")
@@ -202,7 +202,7 @@ func TestPersonalCheckpoint_WritesRedactedCheckpointPerMarker(t *testing.T) {
 		if c.Metadata.SessionID != src.SessionID || c.Metadata.Agent != src.Agent {
 			t.Errorf("%s metadata = %+v", name, c.Metadata)
 		}
-		if strings.Contains(string(c.Transcript), copyRepoSecret) {
+		if strings.Contains(string(c.Transcript), personalRepoSecret) {
 			t.Errorf("%s transcript not redacted:\n%s", name, c.Transcript)
 		}
 	}
@@ -223,16 +223,16 @@ func TestPersonalCheckpoint_WritesRedactedCheckpointPerMarker(t *testing.T) {
 // `entire clean --all`, which is repository-scoped, neither lists nor deletes
 // the per-user store.
 func TestPersonalCheckpoint_UsageAndNotCleaned(t *testing.T) {
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	isolatePersonalStore(t)
 	ctx := context.Background()
-	if path, checkpoints, size, err := HomelessCopiesUsage(ctx); err != nil || path != "" || checkpoints != 0 || size != 0 {
+	if path, checkpoints, size, err := PersonalStoreUsage(ctx); err != nil || path != "" || checkpoints != 0 || size != 0 {
 		t.Fatalf("usage before any write = %q, %d, %d, %v", path, checkpoints, size, err)
 	}
-	if err := writeCopy(t, src, "aaaaaaaaaaaa"); err != nil {
+	if err := writePersonalCheckpointFor(t, src, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	path, checkpoints, size, err := HomelessCopiesUsage(ctx)
+	path, checkpoints, size, err := PersonalStoreUsage(ctx)
 	if err != nil || !paths.SameDir(path, personalStoreDirPath(t)) || checkpoints != 1 || size == 0 {
 		t.Fatalf("usage = %q, %d, %d, %v", path, checkpoints, size, err)
 	}
@@ -263,11 +263,11 @@ func appendLine(t *testing.T, path, content string) {
 
 // A cancelled (timed-out) write writes nothing.
 func TestPersonalCheckpoint_CancelledWriteWritesNothing(t *testing.T) {
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	isolatePersonalStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := WriteHomelessCopy(ctx, src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID("aaaaaaaaaaaa")); err == nil {
+	if err := WritePersonalCheckpoint(ctx, src.SessionID, src.Agent, src.TranscriptPath, id.MustCheckpointID("aaaaaaaaaaaa")); err == nil {
 		t.Fatal("cancelled write succeeded")
 	}
 	if refs := personalRefs(t); len(refs) != 0 {
@@ -277,13 +277,13 @@ func TestPersonalCheckpoint_CancelledWriteWritesNothing(t *testing.T) {
 
 // Concurrent children, one per marker, all land: one store, every checkpoint.
 func TestPersonalCheckpoint_ConcurrentWrites(t *testing.T) {
-	src := setupHomelessCopy(t)
+	src := setupPersonalCheckpoint(t)
 	isolatePersonalStore(t)
 	cps := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"}
 	var wg sync.WaitGroup
 	for _, cp := range cps {
 		wg.Go(func() {
-			if err := writeCopy(t, src, cp); err != nil {
+			if err := writePersonalCheckpointFor(t, src, cp); err != nil {
 				t.Error(err)
 			}
 		})
@@ -296,19 +296,19 @@ func TestPersonalCheckpoint_ConcurrentWrites(t *testing.T) {
 
 // Writes are refused when the store's directory is inside a git repository or
 // a repository selector is set.
-func TestHomelessCopiesRefusal(t *testing.T) {
+func TestPersonalStoreRefusal(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv(userdirs.EnvDataDir, data)
-	if err := HomelessCopiesRefusal(context.Background()); err != nil {
+	if err := PersonalStoreRefusal(context.Background()); err != nil {
 		t.Fatalf("refused outside a repository: %v", err)
 	}
 	t.Setenv("GIT_DIR", filepath.Join(data, ".git"))
-	if err := HomelessCopiesRefusal(context.Background()); err == nil {
+	if err := PersonalStoreRefusal(context.Background()); err == nil {
 		t.Fatal("not refused with GIT_DIR set")
 	}
 	os.Unsetenv("GIT_DIR")
 	testutil.InitRepo(t, data)
-	if err := HomelessCopiesRefusal(context.Background()); !errors.Is(err, ErrHomelessCopiesInRepo) {
+	if err := PersonalStoreRefusal(context.Background()); !errors.Is(err, ErrPersonalStoreInRepo) {
 		t.Fatalf("refusal inside a repository = %v", err)
 	}
 }

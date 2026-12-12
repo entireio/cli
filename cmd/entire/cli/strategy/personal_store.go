@@ -58,12 +58,12 @@ const personalStoreDir = "personal"
 // personalStoreRepo names the bare repository inside personalStoreDir.
 const personalStoreRepo = "checkpoints.git"
 
-// homelessCopyLogCap caps an error message the child logs.
-const homelessCopyLogCap = 4 << 10
+// personalCheckpointLogCap caps an error message the child logs.
+const personalCheckpointLogCap = 4 << 10
 
-// HomelessCopyRequest is what the detached child needs to write one marker's
-// checkpoint to the personal store (WriteHomelessCopy).
-type HomelessCopyRequest struct {
+// PersonalCheckpointRequest is what the detached child needs to write one marker's
+// checkpoint to the personal store (WritePersonalCheckpoint).
+type PersonalCheckpointRequest struct {
 	SessionID      string
 	Agent          types.AgentType
 	TranscriptPath string
@@ -72,32 +72,32 @@ type HomelessCopyRequest struct {
 	Dir string
 }
 
-// homelessCopySpawner starts the detached child for a request. The cli
-// package owns the command and registers it; see SetHomelessCopySpawner.
-var homelessCopySpawner func(ctx context.Context, req HomelessCopyRequest)
+// personalCheckpointSpawner starts the detached child for a request. The cli
+// package owns the command and registers it; see SetPersonalCheckpointSpawner.
+var personalCheckpointSpawner func(ctx context.Context, req PersonalCheckpointRequest)
 
-// SetHomelessCopySpawner registers the function post-commit calls to start
+// SetPersonalCheckpointSpawner registers the function post-commit calls to start
 // the detached child that writes a homeless session's personal checkpoint.
 // Unset, nothing is written.
-func SetHomelessCopySpawner(fn func(ctx context.Context, req HomelessCopyRequest)) {
-	homelessCopySpawner = fn
+func SetPersonalCheckpointSpawner(fn func(ctx context.Context, req PersonalCheckpointRequest)) {
+	personalCheckpointSpawner = fn
 }
 
-// writeHomelessLocalCopy starts the detached child that writes src's
+// writePersonalCheckpoint starts the detached child that writes src's
 // transcript to the personal store as checkpoint cpID. Best effort and
 // non-blocking: the child logs its own errors to the user cache log.
-func writeHomelessLocalCopy(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) {
-	if err := startHomelessCopy(ctx, src, cpID); err != nil {
+func writePersonalCheckpoint(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) {
+	if err := startPersonalCheckpoint(ctx, src, cpID); err != nil {
 		logging.Debug(logging.WithComponent(ctx, "cross-repo"), "no personal checkpoint started",
 			slog.String("session_id", src.SessionID), slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
 	}
 }
 
-func startHomelessCopy(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
-	spawn := homelessCopySpawner
+func startPersonalCheckpoint(ctx context.Context, src *crossRepoSource, cpID id.CheckpointID) error {
+	spawn := personalCheckpointSpawner
 	if spawn == nil {
-		return errors.New("no copy command registered")
+		return errors.New("no personal checkpoint command registered")
 	}
 	if src.TranscriptPath == "" {
 		return errors.New("no transcript recorded")
@@ -108,31 +108,31 @@ func startHomelessCopy(ctx context.Context, src *crossRepoSource, cpID id.Checkp
 	}
 	dir := root.Name()
 	_ = root.Close()
-	spawn(ctx, HomelessCopyRequest{
+	spawn(ctx, PersonalCheckpointRequest{
 		SessionID: src.SessionID, Agent: src.Agent, TranscriptPath: src.TranscriptPath, CheckpointID: cpID, Dir: dir,
 	})
 	return nil
 }
 
-// HomelessCopyLogError truncates err's message to the cap the child logs.
-func HomelessCopyLogError(err error) string {
+// PersonalCheckpointLogError truncates err's message to the cap the child logs.
+func PersonalCheckpointLogError(err error) string {
 	msg := err.Error()
-	if len(msg) > homelessCopyLogCap {
-		msg = msg[:homelessCopyLogCap] + "…(truncated)"
+	if len(msg) > personalCheckpointLogCap {
+		msg = msg[:personalCheckpointLogCap] + "…(truncated)"
 	}
 	return msg
 }
 
-// ErrHomelessCopiesInRepo reports that the personal store's directory is
+// ErrPersonalStoreInRepo reports that the personal store's directory is
 // inside a git repository, whose redaction rules would apply to a process
 // there.
-var ErrHomelessCopiesInRepo = errors.New("inside a git repository")
+var ErrPersonalStoreInRepo = errors.New("inside a git repository")
 
-// HomelessCopiesRefusal reports why the child would refuse to write: a
+// PersonalStoreRefusal reports why the child would refuse to write: a
 // repository selector in its environment, or the personal store's directory
 // (the data directory when that does not exist yet) inside a git repository.
 // Nil means it can write.
-func HomelessCopiesRefusal(ctx context.Context) error {
+func PersonalStoreRefusal(ctx context.Context) error {
 	if len(gitrepo.EnvWithoutRepoOverrides()) != len(os.Environ()) {
 		return errors.New("a git repository selector (GIT_DIR or similar) is set")
 	}
@@ -143,7 +143,7 @@ func HomelessCopiesRefusal(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	if out, err := cmd.Output(); err == nil {
-		return fmt.Errorf("%s is %w (%s)", dir, ErrHomelessCopiesInRepo, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s is %w (%s)", dir, ErrPersonalStoreInRepo, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -167,12 +167,12 @@ func personalStorePath() (string, error) {
 	return filepath.Dir(dir), nil
 }
 
-// WriteHomelessCopy is the detached child's work: it redacts the transcript,
+// WritePersonalCheckpoint is the detached child's work: it redacts the transcript,
 // with the redact package as configured (the caller has configured the
 // repository-independent set and checked it loaded), and writes it to the
 // personal store as checkpoint cpID, session sessionID. A failure writes
 // nothing; a rerun for the same marker rewrites the same checkpoint.
-func WriteHomelessCopy(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, cpID id.CheckpointID) error {
+func WritePersonalCheckpoint(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath string, cpID id.CheckpointID) error {
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return err //nolint:wrapcheck // names the session ID
 	}
@@ -204,7 +204,7 @@ func WriteHomelessCopy(ctx context.Context, sessionID string, agentType types.Ag
 		return errors.New("empty transcript")
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("copy interrupted: %w", err)
+		return fmt.Errorf("personal checkpoint interrupted: %w", err)
 	}
 	authorName, authorEmail := GetGitAuthorFromRepo(repo)
 	opts := cpkg.WriteOptions{
@@ -303,9 +303,9 @@ func removeTempPersonalStore(ctx context.Context, root *os.Root, tmp string) {
 	}
 }
 
-// HomelessCopiesUsage reports the personal store's path, its checkpoints and
+// PersonalStoreUsage reports the personal store's path, its checkpoints and
 // the bytes its files take. No store is zero checkpoints and an empty path.
-func HomelessCopiesUsage(ctx context.Context) (path string, checkpoints int, size int64, err error) {
+func PersonalStoreUsage(ctx context.Context) (path string, checkpoints int, size int64, err error) {
 	root, err := openPersonalStoreDir(false)
 	if os.IsNotExist(err) {
 		return "", 0, 0, nil

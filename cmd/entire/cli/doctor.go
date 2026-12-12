@@ -241,7 +241,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	// Disk used by local transcript copies of sessions started outside a
 	// repository, which never expire.
-	reportHomelessCopies(cmd)
+	reportPersonalStore(cmd)
 
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
@@ -2032,22 +2032,22 @@ func writeCodexTrackedHooksRemedy(w io.Writer) {
 	fmt.Fprintln(w, "  (merge to the default branch, or check that branch out there).")
 }
 
-// reportHomelessCopies reports the personal checkpoint store, which holds the
+// reportPersonalStore reports the personal checkpoint store, which holds the
 // sessions started outside a repository, when it has any checkpoints: how
 // many, the disk they use and where it is, so users can find it. No command
 // deletes it: it is per user and holds checkpoints not yet uploaded.
-func reportHomelessCopies(cmd *cobra.Command) {
+func reportPersonalStore(cmd *cobra.Command) {
 	w := cmd.OutOrStdout()
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := strategy.HomelessCopiesRefusal(ctx); errors.Is(err, strategy.ErrHomelessCopiesInRepo) {
+	if err := strategy.PersonalStoreRefusal(ctx); errors.Is(err, strategy.ErrPersonalStoreInRepo) {
 		fmt.Fprintf(w, "Checkpoints of sessions started outside a repository are disabled: %v\n", err)
 		fmt.Fprintln(w, "  Move the Entire data directory (ENTIRE_DATA_DIR) out of that repository to enable them.")
 		fmt.Fprintln(w)
 	}
-	path, checkpoints, size, err := strategy.HomelessCopiesUsage(ctx)
+	path, checkpoints, size, err := strategy.PersonalStoreUsage(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "Personal checkpoint store: could not measure (%v)\n\n", err)
 		return

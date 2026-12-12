@@ -16,7 +16,7 @@ import (
 
 // Doctor reports the personal checkpoint store's checkpoints, size and path, and
 // nothing when it has none.
-func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
+func TestDoctor_ReportsPersonalStore(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv(userdirs.EnvDataDir, data)
 	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
@@ -27,7 +27,7 @@ func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 
-	reportHomelessCopies(cmd)
+	reportPersonalStore(cmd)
 	if out.Len() != 0 {
 		t.Fatalf("reported a store when there is none: %q", out.String())
 	}
@@ -36,10 +36,10 @@ func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
 	if err := os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runHomelessCopy(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa"); err != nil {
+	if err := runPersonalCheckpoint(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	reportHomelessCopies(cmd)
+	reportPersonalStore(cmd)
 	got := out.String()
 	wantPath := filepath.Join(data, "personal", "checkpoints.git")
 	if !strings.Contains(got, "1 checkpoint of sessions started outside a repository") || !strings.Contains(got, wantPath) {
@@ -48,9 +48,9 @@ func TestDoctor_ReportsHomelessCopiesSize(t *testing.T) {
 }
 
 // With the data directory inside a git repository (dotfiles at ~), or a
-// hook's GIT_DIR in the environment, the copy child writes nothing, and
+// hook's GIT_DIR in the environment, the personal checkpoint child writes nothing, and
 // doctor says why personal checkpoints are disabled.
-func TestHomelessCopy_RefusalWritesNothing(t *testing.T) {
+func TestPersonalCheckpoint_RefusalWritesNothing(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv(userdirs.EnvDataDir, cfg)
 	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
@@ -62,7 +62,7 @@ func TestHomelessCopy_RefusalWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func() error {
-		return runHomelessCopy(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa")
+		return runPersonalCheckpoint(context.Background(), "sess-1", "Claude Code", transcript, "aaaaaaaaaaaa")
 	}
 	assertNoCopies := func() {
 		t.Helper()
@@ -87,7 +87,7 @@ func TestHomelessCopy_RefusalWritesNothing(t *testing.T) {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
-	reportHomelessCopies(cmd)
+	reportPersonalStore(cmd)
 	if !strings.Contains(out.String(), "Checkpoints of sessions started outside a repository are disabled") || !strings.Contains(out.String(), "inside a git repository") {
 		t.Fatalf("doctor output = %q", out.String())
 	}
