@@ -2064,8 +2064,17 @@ func reportPersonalStore(cmd *cobra.Command) {
 	case ps == nil:
 		fmt.Fprintln(w, "  Not uploaded; to upload them to a private Entire repository: entire personal-repo set et/<project>/<repo>")
 	default:
-		if unpushed, err := strategy.PersonalStoreUnpushed(ctx); err == nil {
-			fmt.Fprintf(w, "  Uploading to et/%s; %d waiting\n", ps.Repo, unpushed)
+		unpushed, err := strategy.PersonalStoreUnpushed(ctx)
+		if err != nil {
+			fmt.Fprintf(w, "  Uploading to et/%s; could not read the upload queue (%v)\n", ps.Repo, err)
+			break
+		}
+		fmt.Fprintf(w, "  Uploading to et/%s; %d waiting\n", ps.Repo, unpushed)
+		if held, err := strategy.PersonalStoreUploadBlocked(); err == nil && held != "" {
+			fmt.Fprintf(w, "  Last upload held back: %s\n", held)
+		}
+		if unpushed > 0 {
+			fmt.Fprintf(w, "  Upload them now: %s\n", personalRepoPushRemedy)
 		}
 	}
 	fmt.Fprintln(w)

@@ -11,6 +11,7 @@ import (
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 
 	"github.com/go-git/go-git/v6"
@@ -82,6 +83,7 @@ func PushPersonalStore(ctx context.Context, target, display string) (PersonalSto
 		checkpointRepo:             display,
 		checkpointRemoteConfigured: true,
 		primaryIsRefs:              true,
+		unfilteredFetch:            true,
 	}
 	for range maxPersonalStoreDrainPasses {
 		result, err := flushCheckpointRefsWith(ctx, repo, ps, checkpointRefSelection{}, batchUnbounded)
@@ -178,4 +180,61 @@ func PersonalStoreUnpushed(ctx context.Context) (int, error) {
 		return nil
 	})
 	return count, err
+}
+
+// personalStoreUploadBlockedFile holds why the last upload attempt sent
+// nothing on purpose (the personal repository became shared, or could not be
+// resolved), so `entire doctor`, which does not reach the network, can say why
+// checkpoints wait. Removed once an upload attempt proceeds.
+const personalStoreUploadBlockedFile = "upload-blocked"
+
+// maxUploadBlockedReason caps the stored reason.
+const maxUploadBlockedReason = 1024
+
+// SetPersonalStoreUploadBlocked records reason as why uploads are held back;
+// an empty reason clears it. Without a store there is nothing waiting and
+// nothing is recorded.
+func SetPersonalStoreUploadBlocked(reason string) error {
+	root, err := openPersonalStoreDir(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open the personal checkpoint store: %w", err)
+	}
+	defer root.Close()
+	if reason == "" {
+		if err := osroot.RemoveNoSymlinks(root, personalStoreUploadBlockedFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("clear %s: %w", personalStoreUploadBlockedFile, err)
+		}
+		return nil
+	}
+	if len(reason) > maxUploadBlockedReason {
+		reason = reason[:maxUploadBlockedReason]
+	}
+	if err := jsonutil.WriteFileAtomicIn(root, personalStoreUploadBlockedFile, []byte(reason), 0o600); err != nil {
+		return fmt.Errorf("record %s: %w", personalStoreUploadBlockedFile, err)
+	}
+	return nil
+}
+
+// PersonalStoreUploadBlocked returns the reason SetPersonalStoreUploadBlocked
+// recorded, or "".
+func PersonalStoreUploadBlocked() (string, error) {
+	root, err := openPersonalStoreDir(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("open the personal checkpoint store: %w", err)
+	}
+	defer root.Close()
+	data, err := osroot.ReadFileNoFollow(root, personalStoreUploadBlockedFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", personalStoreUploadBlockedFile, err)
+	}
+	return string(data), nil
 }

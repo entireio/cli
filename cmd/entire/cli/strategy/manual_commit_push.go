@@ -894,7 +894,7 @@ func flushCheckpointRefsWith(
 	// implies the remote answered — sends them after the wrong problem.
 	fmt.Fprintf(os.Stderr, "[entire] Checkpoint ref push failed; retrying %d ref(s) individually...", len(batch.failed))
 	stop = startProgressDots(os.Stderr)
-	retry := retryRefsIndividually(ctx, flushCtx, repo, dest.target, batch.failed, len(existing))
+	retry := retryRefsIndividually(ctx, flushCtx, repo, dest, batch.failed, len(existing))
 	return finishIndividualRetry(ctx, pushCtx, queue, existing, batch, retry, stop, result)
 }
 
@@ -1122,7 +1122,7 @@ type refRetryResult struct {
 
 // retryRefsIndividually pushes refs one at a time with fetch+replay recovery
 // under flushCtx, stopping early per flushAbortReason. ctx is used for logging.
-func retryRefsIndividually(ctx, flushCtx context.Context, repo *git.Repository, target string, refs []checkpointRefPush, queued int) refRetryResult {
+func retryRefsIndividually(ctx, flushCtx context.Context, repo *git.Repository, dest refsPushDestination, refs []checkpointRefPush, queued int) refRetryResult {
 	res := refRetryResult{errs: make(map[plumbing.ReferenceName]error)}
 	consecutiveFailures := 0
 	for i, ref := range refs {
@@ -1137,7 +1137,7 @@ func retryRefsIndividually(ctx, flushCtx context.Context, repo *git.Repository, 
 			}
 		}
 		res.attempted++
-		landed, err := pushCheckpointRefWithRecovery(flushCtx, repo, target, ref)
+		landed, err := pushCheckpointRefWithRecovery(flushCtx, repo, dest, ref)
 		if err == nil {
 			consecutiveFailures = 0
 			res.pushed = append(res.pushed, landed)
@@ -1160,7 +1160,7 @@ func retryRefsIndividually(ctx, flushCtx context.Context, repo *git.Repository, 
 			continue
 		}
 		consecutiveFailures++
-		res.recordFailure(ctx, flushCtx, target, ref, err)
+		res.recordFailure(ctx, flushCtx, dest.target, ref, err)
 	}
 	return res
 }

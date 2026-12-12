@@ -100,6 +100,20 @@ func TestPushPersonalStore_RecoversDivergedRefOnBareStore(t *testing.T) {
 	testutil.GitCommit(t, other, "other machine")
 	testutil.RunGit(t, other, "push", "--quiet", remote, "HEAD:"+ref.String())
 
+	// The working directory's repository asks for filtered fetches; the
+	// store's recovery fetch must not follow it into a promisor clone.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cwd, ".entire"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, ".entire", "settings.json"),
+		[]byte(`{"enabled": true, "strategy_options": {"filtered_fetches": true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// This machine rewrites the same checkpoint (a rerun for its marker).
 	appendLine(t, src.TranscriptPath, "more work")
 	if err := writePersonalCheckpointFor(t, src, "bbbbbbbbbbbb"); err != nil {
@@ -118,6 +132,13 @@ func TestPushPersonalStore_RecoversDivergedRefOnBareStore(t *testing.T) {
 	}
 	if got := remoteRefHash(t, remote, ref); got != personalStoreRefHash(t, ref) {
 		t.Fatalf("remote %s != recovered local %s", got, personalStoreRefHash(t, ref))
+	}
+	config, err := os.ReadFile(filepath.Join(personalStoreDirPath(t), "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lower := strings.ToLower(string(config)); strings.Contains(lower, "promisor") || strings.Contains(lower, "partialclone") {
+		t.Fatalf("the recovery fetch made the store a partial clone:\n%s", config)
 	}
 }
 

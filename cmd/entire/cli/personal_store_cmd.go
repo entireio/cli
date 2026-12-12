@@ -36,7 +36,7 @@ func newPersonalCheckpointCmd() *cobra.Command {
 			installLogger(cmd, newHomelessLogger)
 			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "cross-repo"), personalCheckpointTimeout)
 			defer cancel()
-			err := runPersonalCheckpoint(ctx, sessionID, types.AgentType(agentType), transcript, checkpoint)
+			err := runPersonalCheckpoint(ctx, sessionID, types.AgentType(agentType), transcript, checkpoint, spawnPersonalRepoDrain)
 			if err != nil {
 				logging.Warn(ctx, "personal checkpoint not written",
 					slog.String("session_id", sessionID), slog.String("checkpoint_id", checkpoint),
@@ -67,7 +67,9 @@ func spawnPersonalCheckpoint(_ context.Context, req strategy.PersonalCheckpointR
 // personalCheckpointTimeout bounds the detached child's work.
 const personalCheckpointTimeout = time.Minute
 
-func runPersonalCheckpoint(ctx context.Context, sessionID string, agentType types.AgentType, transcript, checkpoint string) error {
+// runPersonalCheckpoint writes the personal checkpoint, then calls startDrain
+// to upload it when a personal repository is set.
+func runPersonalCheckpoint(ctx context.Context, sessionID string, agentType types.AgentType, transcript, checkpoint string, startDrain func()) error {
 	if err := strategy.PersonalStoreRefusal(ctx); err != nil {
 		return fmt.Errorf("refusing to write a personal checkpoint: %w", err)
 	}
@@ -87,6 +89,6 @@ func runPersonalCheckpoint(ctx context.Context, sessionID string, agentType type
 	if err := strategy.WritePersonalCheckpoint(ctx, sessionID, agentType, transcript, cpID); err != nil {
 		return err //nolint:wrapcheck // strategy names the step
 	}
-	startPersonalRepoDrainIfSet(ctx)
+	startPersonalRepoDrainIfSet(ctx, startDrain)
 	return nil
 }

@@ -50,77 +50,215 @@ type personalRepoCheck struct {
 	Repo *coreapi.Repo
 	// URL is the repository's entire:// URL.
 	URL string
-	// Shared lists why others can read it: not private, a project the caller's
-	// account does not own, or other members. Refused without --allow-shared.
+	// Shared lists why others can read it. Refused without --allow-shared.
 	Shared []string
+	// SharingErr is why who can read it could not be checked; refused
+	// without --allow-shared, as if shared.
+	SharingErr error
 }
 
 // checkPersonalRepo resolves project/repo and checks it can hold the personal
 // store: it exists, the caller can push to it, it has a usable entire:// URL,
-// and whether anyone else can read it.
+// and who else can read it. A sharing lookup that fails is reported in
+// SharingErr: nothing is assumed private that was not checked.
 func checkPersonalRepo(ctx context.Context, c *coreapi.Client, project, repoName string) (*personalRepoCheck, error) {
 	repo, err := resolveNativeRepo(ctx, c, project, repoName)
 	if err != nil {
 		return nil, err
 	}
-	if caps, ok := repo.Capabilities.Get(); !ok || !caps.CanPush {
-		return nil, fmt.Errorf("you cannot push to %s/%s", project, repoName)
-	}
-	url, err := personalRepoURLFor(repo)
+	url, err := personalRepoUploadURL(repo)
 	if err != nil {
 		return nil, err
 	}
-	check := &personalRepoCheck{Repo: repo, URL: url}
-	if v := repo.Visibility.Or(""); v != "private" {
-		check.Shared = append(check.Shared, fmt.Sprintf("the repository is %s, not private", orDash(v)))
-	}
-	shared, err := personalProjectSharing(ctx, c, repo.OwningProjectId)
-	if err != nil {
-		return nil, err
-	}
-	check.Shared = append(check.Shared, shared...)
-	return check, nil
+	shared, err := personalRepoSharing(ctx, c, repo)
+	return &personalRepoCheck{Repo: repo, URL: url, Shared: shared, SharingErr: err}, nil
 }
 
-// personalProjectSharing lists why people other than the caller can read the
-// project's repositories: an owner other than the caller's account (an org's
-// admins can), or member grants to anyone else.
-func personalProjectSharing(ctx context.Context, c *coreapi.Client, projectID string) ([]string, error) {
+// personalRepoSharing lists why people other than the caller can read repo,
+// from every source of access: the repository's visibility, the project's
+// owner (an org's admins can read it), project members and collaborators, and
+// repository grants and collaborators. It fails closed: a lookup error, or a
+// grant whose grantee it cannot classify, is an error, never "private".
+func personalRepoSharing(ctx context.Context, c *coreapi.Client, repo *coreapi.Repo) ([]string, error) {
 	me, err := c.GetMe(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read your account: %w", err)
 	}
-	account := me.Global.AccountId
-	project, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: projectID})
+	account := strings.TrimSpace(me.Global.AccountId)
+	if account == "" {
+		return nil, errors.New("read your account: no account ID")
+	}
+	var shared []string
+	if v := repo.Visibility.Or(""); v != "private" {
+		shared = append(shared, fmt.Sprintf("the repository is %s, not private", orDash(v)))
+	}
+	project, err := c.GetProject(ctx, coreapi.GetProjectParams{ProjectId: repo.OwningProjectId})
 	if err != nil {
 		return nil, fmt.Errorf("get project: %w", err)
 	}
-	var shared []string
 	if project.OwnerType != coreapi.ProjectOwnerTypeAccount || project.OwnerId != account {
 		shared = append(shared, fmt.Sprintf("project %s is owned by %s, not your account", project.Name, orDash(project.OwnerName.Or(project.OwnerId))))
 	}
-	others := 0
-	var pageToken coreapi.OptString
-	for {
-		out, err := c.ListProjectMembers(ctx, coreapi.ListProjectMembersParams{ProjectId: projectID, PageToken: pageToken})
-		if err != nil {
-			return nil, fmt.Errorf("list project members: %w", err)
-		}
-		for _, m := range out.Members {
-			if m.GranteeId != account {
-				others++
-			}
-		}
-		next := strings.TrimSpace(out.NextPageToken.Or(""))
-		if next == "" {
-			break
-		}
-		pageToken = coreapi.NewOptString(next)
+	const grantees, collaborators = "other account or team grant", "other collaborator"
+	sources := []struct {
+		what, noun string
+		count      func() (int, error)
+	}{
+		{"project " + project.Name + " has", grantees, func() (int, error) {
+			return countOtherProjectMembers(ctx, c, project.ID, account)
+		}},
+		{"project " + project.Name + " has", collaborators, func() (int, error) {
+			return countOtherProjectCollaborators(ctx, c, project.ID, account)
+		}},
+		{"the repository has", grantees, func() (int, error) {
+			return countOtherRepoGrants(ctx, c, repo.ID, account)
+		}},
+		{"the repository has", collaborators, func() (int, error) {
+			return countOtherRepoCollaborators(ctx, c, repo.ID, account)
+		}},
 	}
-	if others > 0 {
-		shared = append(shared, fmt.Sprintf("project %s has %d other %s", project.Name, others, pluralize("member", others)))
+	for _, src := range sources {
+		n, err := src.count()
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			shared = append(shared, fmt.Sprintf("%s %d %s", src.what, n, pluralize(src.noun, n)))
+		}
 	}
 	return shared, nil
+}
+
+// classifyPersonalRepoGrantee reports whether a grant gives someone other than
+// account access. Only account and team grantees are understood; a team
+// counts as others. Anything else fails closed.
+func classifyPersonalRepoGrantee(granteeType, granteeID, account string) (bool, error) {
+	switch granteeType {
+	case "account":
+		if strings.TrimSpace(granteeID) == "" {
+			return false, errors.New("an account grant has no account ID")
+		}
+		return granteeID != account, nil
+	case "team":
+		return true, nil
+	default:
+		return false, fmt.Errorf("cannot tell who a %q grant gives access to", granteeType)
+	}
+}
+
+// classifyPersonalRepoCollaborator reports whether a collaborator is someone
+// other than account; one without an account ID fails closed.
+func classifyPersonalRepoCollaborator(accountID, account string) (bool, error) {
+	if strings.TrimSpace(accountID) == "" {
+		return false, errors.New("a collaborator has no account ID")
+	}
+	return accountID != account, nil
+}
+
+// countPages runs page until it returns no next page token, summing counts.
+func countPages(what string, page func(token coreapi.OptString) (count int, next string, err error)) (int, error) {
+	total := 0
+	var token coreapi.OptString
+	for {
+		n, next, err := page(token)
+		if err != nil {
+			return 0, fmt.Errorf("list %s: %w", what, err)
+		}
+		total += n
+		if next = strings.TrimSpace(next); next == "" {
+			return total, nil
+		}
+		token = coreapi.NewOptString(next)
+	}
+}
+
+func countOtherProjectMembers(ctx context.Context, c *coreapi.Client, projectID, account string) (int, error) {
+	return countPages("project members", func(token coreapi.OptString) (int, string, error) {
+		out, err := c.ListProjectMembers(ctx, coreapi.ListProjectMembersParams{ProjectId: projectID, PageToken: token})
+		if err != nil {
+			return 0, "", err
+		}
+		n := 0
+		for _, g := range out.Members {
+			other, err := classifyPersonalRepoGrantee(g.GranteeType, g.GranteeId, account)
+			if err != nil {
+				return 0, "", err
+			}
+			if other {
+				n++
+			}
+		}
+		return n, out.NextPageToken.Or(""), nil
+	})
+}
+
+func countOtherProjectCollaborators(ctx context.Context, c *coreapi.Client, projectID, account string) (int, error) {
+	return countPages("project collaborators", func(token coreapi.OptString) (int, string, error) {
+		out, err := c.ListProjectCollaborators(ctx, coreapi.ListProjectCollaboratorsParams{ProjectId: projectID, PageToken: token})
+		if err != nil {
+			return 0, "", err
+		}
+		n := 0
+		for _, col := range out.Response.Collaborators {
+			other, err := classifyPersonalRepoCollaborator(col.AccountId, account)
+			if err != nil {
+				return 0, "", err
+			}
+			if other {
+				n++
+			}
+		}
+		return n, out.Response.NextPageToken.Or(""), nil
+	})
+}
+
+func countOtherRepoGrants(ctx context.Context, c *coreapi.Client, repoID, account string) (int, error) {
+	return countPages("repository grants", func(token coreapi.OptString) (int, string, error) {
+		out, err := c.ListRepoGrants(ctx, coreapi.ListRepoGrantsParams{RepoId: repoID, PageToken: token})
+		if err != nil {
+			return 0, "", err
+		}
+		n := 0
+		for _, g := range out.Grants {
+			other, err := classifyPersonalRepoGrantee(g.GranteeType, g.GranteeId, account)
+			if err != nil {
+				return 0, "", err
+			}
+			if other {
+				n++
+			}
+		}
+		return n, out.NextPageToken.Or(""), nil
+	})
+}
+
+func countOtherRepoCollaborators(ctx context.Context, c *coreapi.Client, repoID, account string) (int, error) {
+	return countPages("repository collaborators", func(token coreapi.OptString) (int, string, error) {
+		out, err := c.ListRepoCollaborators(ctx, coreapi.ListRepoCollaboratorsParams{RepoId: repoID, PageToken: token})
+		if err != nil {
+			return 0, "", err
+		}
+		n := 0
+		for _, col := range out.Collaborators {
+			other, err := classifyPersonalRepoCollaborator(col.AccountId, account)
+			if err != nil {
+				return 0, "", err
+			}
+			if other {
+				n++
+			}
+		}
+		return n, out.NextPageToken.Or(""), nil
+	})
+}
+
+// personalRepoUploadURL checks the caller can push to repo and returns its
+// entire:// URL.
+func personalRepoUploadURL(repo *coreapi.Repo) (string, error) {
+	if caps, ok := repo.Capabilities.Get(); !ok || !caps.CanPush {
+		return "", fmt.Errorf("you cannot push to repository %s", repo.Name)
+	}
+	return personalRepoURLFor(repo)
 }
 
 // personalRepoURLFor is repo's entire:// URL, refusing a missing or
@@ -139,18 +277,38 @@ func personalRepoURLFor(repo *coreapi.Repo) (string, error) {
 	return url, nil
 }
 
-// personalRepoURL resolves the configured repository, by ID, to its URL. Any
-// failure leaves the checkpoints queued: nothing is pushed to a guessed URL.
-func personalRepoURL(ctx context.Context, c *coreapi.Client, ps *settings.PersonalStore) (string, error) {
+// errPersonalRepoShared marks an upload held back because the personal
+// repository can now be read by others and the user never allowed that.
+var errPersonalRepoShared = errors.New("personal repository is shared")
+
+// personalRepoTarget resolves the configured repository, by ID, to the URL to
+// upload to, re-checking on every upload that the caller can push to it and,
+// unless the user allowed a shared one, that nobody else can read it. Any
+// failure leaves the checkpoints queued: nothing is pushed to a guessed URL
+// or to a repository that became shared.
+func personalRepoTarget(ctx context.Context, c *coreapi.Client, ps *settings.PersonalStore) (string, error) {
 	out, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: ps.RepoID})
 	if err != nil {
-		return "", fmt.Errorf("get personal repository %s: %w", ps.Repo, err)
+		return "", fmt.Errorf("get personal repository et/%s: %w", ps.Repo, err)
 	}
-	return personalRepoURLFor(&out.Response)
+	repo := &out.Response
+	url, err := personalRepoUploadURL(repo)
+	if err != nil {
+		return "", err
+	}
+	if ps.AllowShared {
+		return url, nil
+	}
+	shared, err := personalRepoSharing(ctx, c, repo)
+	if err != nil {
+		return "", fmt.Errorf("could not check who can read et/%s: %w", ps.Repo, err)
+	}
+	if len(shared) > 0 {
+		return "", fmt.Errorf("%w: et/%s can now be read by others (%s); make it private again, or run `entire personal-repo set et/%s --allow-shared`",
+			errPersonalRepoShared, ps.Repo, strings.Join(shared, "; "), ps.Repo)
+	}
+	return url, nil
 }
-
-// personalRepoDrainSpawner starts the detached upload; a seam for tests.
-var personalRepoDrainSpawner = spawnPersonalRepoDrain
 
 // spawnPersonalRepoDrain starts `entire personal-repo push --background`,
 // detached, in the per-user data directory and without repository selectors,
@@ -163,10 +321,10 @@ func spawnPersonalRepoDrain() {
 	execx.SpawnDetachedEnv(dir, gitrepo.EnvWithoutRepoOverrides(), personalRepoPushArgs...)
 }
 
-// startPersonalRepoDrainIfSet starts the upload when a personal repository is
-// set. Best effort: an unreadable setting starts nothing.
-func startPersonalRepoDrainIfSet(ctx context.Context) {
+// startPersonalRepoDrainIfSet calls start when a personal repository is set.
+// Best effort: an unreadable setting starts nothing.
+func startPersonalRepoDrainIfSet(ctx context.Context, start func()) {
 	if ps, err := settings.LoadPersonalStore(ctx); err == nil && ps != nil {
-		personalRepoDrainSpawner()
+		start()
 	}
 }

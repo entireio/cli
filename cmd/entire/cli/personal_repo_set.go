@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/internal/coreapi"
@@ -33,7 +35,7 @@ func newPersonalRepoSetCmd() *cobra.Command {
 				return err
 			}
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
-				return runPersonalRepoSet(ctx, cmd.OutOrStdout(), c, project, repoName, allowShared, noBackfill)
+				return runPersonalRepoSet(ctx, cmd.OutOrStdout(), c, project, repoName, allowShared, noBackfill, spawnPersonalRepoDrain)
 			})
 		},
 	}
@@ -42,20 +44,24 @@ func newPersonalRepoSetCmd() *cobra.Command {
 	return cmd
 }
 
-func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, project, repoName string, allowShared, noBackfill bool) error {
+func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, project, repoName string, allowShared, noBackfill bool, startDrain func()) error {
 	check, err := checkPersonalRepo(ctx, c, project, repoName)
 	if err != nil {
 		return err
 	}
 	ref := project + "/" + repoName
-	if len(check.Shared) > 0 {
-		if !allowShared {
-			return fmt.Errorf("et/%s can be read by others (%s); choose a private repository in a project only you own, or pass --allow-shared",
-				ref, strings.Join(check.Shared, "; "))
-		}
+	switch {
+	case check.SharingErr != nil && !allowShared:
+		return fmt.Errorf("could not check who can read et/%s, so it is not used: %w; pass --allow-shared to use it anyway", ref, check.SharingErr)
+	case check.SharingErr != nil:
+		fmt.Fprintf(w, "Warning: could not check who can read et/%s: %v\n", ref, check.SharingErr)
+	case len(check.Shared) > 0 && !allowShared:
+		return fmt.Errorf("et/%s can be read by others (%s); choose a private repository in a project only you own, or pass --allow-shared",
+			ref, strings.Join(check.Shared, "; "))
+	case len(check.Shared) > 0:
 		fmt.Fprintf(w, "Warning: et/%s can be read by others: %s\n", ref, strings.Join(check.Shared, "; "))
 	}
-	ps := settings.PersonalStore{Provider: settings.PersonalStoreProviderEntire, Repo: ref, RepoID: check.Repo.ID}
+	ps := settings.PersonalStore{Provider: settings.PersonalStoreProviderEntire, Repo: ref, RepoID: check.Repo.ID, AllowShared: allowShared}
 	if err := settings.SavePersonalStore(ctx, ps); err != nil {
 		return err //nolint:wrapcheck // settings names the block and file
 	}
@@ -70,7 +76,10 @@ func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, pro
 				queued, pluralize("checkpoint", queued), personalStoreBackfillWindowDays)
 		}
 	}
-	personalRepoDrainSpawner()
+	if err := strategy.SetPersonalStoreUploadBlocked(""); err != nil {
+		logging.Warn(ctx, "clear personal store upload hold", slog.String("error", err.Error()))
+	}
+	startDrain()
 	return nil
 }
 

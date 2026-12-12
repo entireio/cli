@@ -22,6 +22,10 @@ type refsPushDestination struct {
 	// ignoredPushURLs counts the push URLs of a multi-URL remote that will NOT
 	// receive checkpoint refs. Zero in every single-destination topology.
 	ignoredPushURLs int
+	// unfilteredFetch makes the recovery fetch full regardless of the
+	// filtered_fetches setting, which comes from the working directory's
+	// repository and must not turn an unrelated store into a promisor clone.
+	unfilteredFetch bool
 }
 
 // resolveRefsPushDestination picks the single destination for checkpoint-ref
@@ -68,7 +72,7 @@ func resolveRefsPushDestination(ctx context.Context, ps pushSettings) refsPushDe
 	// A configured checkpoint_remote, or a push straight to a URL (git hands the
 	// hook a bare URL verbatim), is already a single explicit destination.
 	if ps.hasCheckpointURL() || remote.IsURL(target) {
-		return refsPushDestination{target: target, checkpointRemote: ps.hasCheckpointURL()}
+		return refsPushDestination{target: target, checkpointRemote: ps.hasCheckpointURL(), unfilteredFetch: ps.unfilteredFetch}
 	}
 
 	urls, err := remote.GetPushURLs(ctx, target)

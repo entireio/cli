@@ -27,7 +27,7 @@ func TestPersonalStore_SaveLoadClearKeepsOtherBlocks(t *testing.T) {
 	newUserTierRepo(t)
 	writeUserSettings(t, `{"global_enable": true, "preferences": {"telemetry": true}, "user_redaction": {"all": {}}}`)
 
-	want := PersonalStore{Provider: PersonalStoreProviderEntire, Repo: "my-sessions/checkpoints", RepoID: "01HXREPO"}
+	want := PersonalStore{Provider: PersonalStoreProviderEntire, Repo: "my-sessions/checkpoints", RepoID: "01HXREPO", AllowShared: true}
 	err := SavePersonalStore(t.Context(), want)
 	require.NoError(t, err)
 

@@ -40,6 +40,10 @@ type PersonalStore struct {
 	// Uploads resolve the repository by this ID, so a rename or a new
 	// repository taking the old name never redirects them.
 	RepoID string `json:"repo_id"`
+	// AllowShared records that the user accepted a repository others can
+	// read (`personal-repo set --allow-shared`). Without it every upload
+	// re-checks who can read the repository and holds back if anyone else can.
+	AllowShared bool `json:"allow_shared,omitempty"`
 }
 
 // Validate reports why ps cannot be used, or nil.
