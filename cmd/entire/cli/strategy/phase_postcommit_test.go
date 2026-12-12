@@ -12,6 +12,8 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -1402,9 +1404,11 @@ func TestPostCommit_IdleSession_DoesNotRecordTurnCheckpointIDs(t *testing.T) {
 func TestHandleTurnEnd_PartialFailure(t *testing.T) {
 	dir := setupGitRepo(t)
 	t.Chdir(dir)
+	t.Cleanup(osroot.ResetShared)
 
-	repo, err := git.PlainOpen(dir)
+	repo, err := gitrepo.OpenPath(dir)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, repo.Close()) })
 
 	s := &ManualCommitStrategy{}
 	sessionID := "test-partial-failure"
@@ -1458,9 +1462,8 @@ func TestHandleTurnEnd_PartialFailure(t *testing.T) {
 	state.TurnCheckpointIDs = append(state.TurnCheckpointIDs, "ffffffffffff")
 
 	// Write a full transcript file for HandleTurnEnd to read
-	fullTranscript := `{"type":"human","message":{"content":"build something"}}
-{"type":"assistant","message":{"content":"done building"}}
-{"type":"human","message":{"content":"now test it"}}
+	state.AgentType = agent.AgentTypeClaudeCode
+	fullTranscript := testTranscriptPromptResponse + `{"type":"human","message":{"content":"now test it"}}
 {"type":"assistant","message":{"content":"tests pass"}}
 `
 	transcriptPath := filepath.Join(dir, ".entire", "metadata", sessionID, "full_transcript.jsonl")

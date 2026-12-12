@@ -107,6 +107,11 @@ sequenceDiagram
 - Agent commits detected by no TTY → fast path adds trailer directly, except for a session whose live agent is provably not an ancestor of the commit (a hookless agent, script or GUI client committing while Claude is mid-turn); that session links only on staged-file overlap
 - **Deferred finalization**: PostCommit saves provisional transcript, HandleTurnEnd updates with full transcript
 - TurnCheckpointIDs tracks mid-turn checkpoints for finalization at stop
+- For append-only JSONL logs, Stop checks each checkpoint separately. If the live
+  transcript lost saved records, that checkpoint keeps its provisional transcript
+  and related data. Capture is marked degraded and a repeated Stop can retry it.
+  Other checkpoints can still finalize. A compaction summary appended after the
+  original records passes the same check as a normal append.
 - If finalize is cut short, fails before writing, or fails to write a checkpoint, the unfinalized IDs stay so a repeated Stop in the same turn retries them; the next turn start clears them
 
 ---

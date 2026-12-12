@@ -4408,6 +4408,7 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 	updateOpts := checkpoint.UpdateOptions{
 		SessionID:               state.SessionID,
 		Transcript:              redactedTranscript,
+		RequireJSONLHistory:     requireJSONLHistory(state.AgentType, redactedTranscript),
 		Assets:                  finalizeAssets,
 		PreserveAssetsWhenEmpty: preserveAssets,
 		Prompts:                 prompts,
@@ -4435,6 +4436,19 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 	state.TurnCheckpointIDs = nil
 
 	return errCount
+}
+
+// Only opt in formats that keep a log of complete records. OpenCode exports
+// a new JSON document and external agents own their own transcript formats.
+// A metadata-only update after redaction failure does not replace the log.
+func requireJSONLHistory(agentType types.AgentType, transcript redact.RedactedBytes) bool {
+	switch agentType {
+	case agent.AgentTypeClaudeCode, agent.AgentTypeCodex, agent.AgentTypeCursor,
+		agent.AgentTypeCopilotCLI, agent.AgentTypeFactoryAIDroid, agent.AgentTypePi, agent.AgentTypeAntigravity:
+		return transcript.Len() > 0
+	default:
+		return false
+	}
 }
 
 // finalizeTurnCheckpointWrites writes the finalized transcript to each
