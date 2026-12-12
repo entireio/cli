@@ -279,7 +279,9 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 // kept just before it. The version-key rule removes built-in IP matches
 // afterwards, so dropping more custom ip matches inside them would expose
 // their text ({"version":"::ffff:10.0.0.5"} with custom patterns matching
-// ffff and 0.0.5).
+// ffff and 0.0.5). For the same reason a custom ip match is never dropped for
+// lying inside a built-in IP match, even right after it (a custom pattern
+// matching 0.0.5 alone); the tally still counts the address once.
 func dropNestedPIIRegions(regions []taggedRegion) []taggedRegion {
 	if len(regions) < 2 {
 		return regions
@@ -295,7 +297,7 @@ func dropNestedPIIRegions(regions []taggedRegion) []taggedRegion {
 	for _, r := range regions {
 		i := slices.IndexFunc(ends, func(e labelEnd) bool { return e.label == r.label })
 		if r.label == labelIP {
-			if n := len(kept); n > 0 && kept[n-1].label == labelIP && r.end <= kept[n-1].end {
+			if n := len(kept); n > 0 && kept[n-1].label == labelIP && kept[n-1].builtinIP == r.builtinIP && r.end <= kept[n-1].end {
 				continue
 			}
 		} else if i >= 0 && r.end <= ends[i].end {
