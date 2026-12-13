@@ -284,7 +284,14 @@ func NormalizeOrigin(rawURL string) string {
 		return ""
 	}
 	info, err := gitremote.ParseURL(rawURL)
-	if err != nil || info == nil || info.Owner == "" || info.Repo == "" {
+	if err != nil {
+		return ""
+	}
+	return originKey(info)
+}
+
+func originKey(info *gitremote.Info) string {
+	if info == nil || info.Owner == "" || info.Repo == "" {
 		return ""
 	}
 	if !plainPathSegments(info.Owner + "/" + info.Repo) {
@@ -338,10 +345,21 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 	// A URL that names no forge repository (a local mirror, a `no_push` guard)
 	// is skipped rather than fatal: the other URLs still identify this
 	// repository, and aborting would drop the developer's `repos` entry for it.
+	ctx = gitremote.EnsureResolutionCache(ctx)
 	for _, origin := range append(fetchURLs, pushURLs...) {
-		normalized := NormalizeOrigin(origin)
-		if normalized != "" && !slices.Contains(keys, normalized) {
-			keys = append(keys, normalized)
+		info, err := gitremote.ResolveInfo(ctx, worktreeRoot, env, origin)
+		if info == nil {
+			continue
+		}
+		if err != nil {
+			return nil, true, fmt.Errorf("resolving origin identity: %w", err)
+		}
+		// New entries use the resolved forge. Keep matching settings saved
+		// under the SSH alias before the forge was known.
+		for _, key := range []string{originKey(info), NormalizeOrigin(origin)} {
+			if key != "" && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
 		}
 	}
 	if len(keys) == 0 {
