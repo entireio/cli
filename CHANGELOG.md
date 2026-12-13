@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] - 2026-12-13
+
+### Added
+
+- `entire changelog` shows the latest product announcements from entire.com and CLI releases from GitHub, newest first, and `entire changelog search <query>` searches the whole changelog. `--limit`, `--only-cli` and `--json` are supported. No login, Git repository or Entire setup is needed ([#2400](https://github.com/entireio/cli/pull/2400))
+- `entire search` finds trails. A trail result lists its matching Changes under the parent trail. `--types` limits results to some kinds (`repos`, `checkpoints`, `commits`, `prs`, `sessions`, `trails`), and `--trail-status open|closed` filters by the trail's own status, not its Changes'. `--json` and `--compact` include a `trail` object with each Change's snippets, files and URLs. When you ask for trails and a region cannot search them, the result says so instead of leaving them out ([#3340](https://github.com/entireio/cli/pull/3340))
+- GitHub mirrors can be named by path in `entire repo visibility`, `repo edit`, `repo default-branch` and `repo protection`: `gh/<owner>/<repo>`, its entire.com URL, or `<name> --project gh/<owner>`. Before, these commands reached a mirror only by its ID. A mirror that was moved into an Entire project is refused with its new path, and a forge-less `owner/repo` suggests both the `et/` and `gh/` forms ([#3323](https://github.com/entireio/cli/pull/3323))
+
+### Changed
+
+- One session intent opt-out covers every clone and worktree of a repository. `entire configure --session-intent=false` now writes `disable_session_intent` to your user settings (`~/.config/entire/settings.json`) under the repository's `repos` entry, keyed by its origin, and `--global` turns intent off for every repository. `--local` and `--project` write the same files as before, and `--session-intent` turns a repository back on at the chosen scope. A team opt-out in `.entire/settings.json` always wins, and if the user settings file cannot be read, intent is off. `entire status` names the setting that turned intent off (`session_intent_off_by` in `--json`). Note: a hand-written `"disable_session_intent": false` in `.entire/settings.local.json` no longer overrides the team's opt-out. Entire 0.13.7 ignores a `preferences` block or `repos` entry that contains `disable_session_intent`, including anything else in it such as `enabled: false`, so upgrade every `entire` on the machine before opting out this way ([#3337](https://github.com/entireio/cli/pull/3337))
+- When Claude Code's hooks are too old to send session intent (a repository enabled before the intent hook existed), Entire says so instead of reporting intent as on. The session-start banner says intent can't be sent until the missing hooks are added, the agent is not asked for an intent until they are, `entire status` shows `Session intent · on, not sent from Claude Code (hooks out of date)` (`session_intent_unsent_agents` in `--json`), and `entire doctor` offers to add the missing hooks, keeping your own ([#3333](https://github.com/entireio/cli/pull/3333))
+
+### Fixed
+
+- After you opt out of session intent, the end of a session whose intent was already sent is still reported, so that session leaves the `entire session intents` list. Nothing else is sent ([#3339](https://github.com/entireio/cli/pull/3339))
+- With global enable on, a command refused in a repository (for example, in a bare-clone root) no longer rewrites the agents' user-level hooks first. Commands exempt from the check, such as `auth`, `doctor` and `status`, still refresh them ([#3347](https://github.com/entireio/cli/pull/3347))
+- On Windows, a repository selector exported in another case, such as `Git_Dir`, is stripped like `GIT_DIR` when Entire runs git against another repository ([#3347](https://github.com/entireio/cli/pull/3347))
+- When a session's worktree was removed and re-added at the same path mid-turn, the removed worktree's prompts could reach the new worktree's next checkpoint. They are now dropped with the rest of the removed worktree's work ([#3347](https://github.com/entireio/cli/pull/3347))
+- Attaching a Codex desktop session keeps the model and the assistant's visible messages and custom-tool output, which were dropped before. Only output marked as text is kept, so structured tool payloads are not shown as transcript text. Existing checkpoints are not changed ([#2536](https://github.com/entireio/cli/pull/2536))
+- The install script works with Fish when the invoking shell differs from `$SHELL`, when Fish's config lives under `XDG_CONFIG_HOME`, or when the install directory is not yet on PATH, and it prints `fish_add_path` instructions. A failed post-install step warns and still prints the PATH instructions, and completion setup keeps backslashes and apostrophes intact in Bash, Zsh and Fish ([#1891](https://github.com/entireio/cli/pull/1891))
+
+### Housekeeping
+
+- Codex rollouts on the older `response_item` path, including subagent rollouts, are converted through a live transcript adapter, which is needed to stream Codex subagents. Converted output is the same except that a usage-only line now has `"content":null` instead of `"content":[]`, and a subagent thread is linked only to a `spawn_agent` tool result ([#3343](https://github.com/entireio/cli/pull/3343))
+
 ## [0.13.7] - 2026-12-10
 
 ### Added

@@ -49,7 +49,7 @@ An assistant line can carry usage with empty content (`"content":[]` or `"conten
 
 Claude Code (`Options.Agent` `claude-code`, and `NewClaudeAdapter`; Cursor and Droid keep legacy counts): streaming fragments of one message ID become one line carrying the whole usage row with the strictly highest `output_tokens` (earlier wins ties) and the model of the first fragment that reports one, skipping Claude Code's `<synthetic>` placeholder; `ts` is the last fragment's. The 5m/1h cache-write split is emitted only when both durations are reported. A message with no usage object on any fragment has no model or usage fields. User entries holding only tool results between fragments of one ID do not split the call: the later fragments become separate lines without usage, and the best row stays on the call's first line (the first with visible content, since a thinking-only message has no line), so a call's usage is counted once. Read per-call usage from the full converted transcript: in a checkpoint slice (`ConvertWithBoundary`), a usage row that arrives after a tool result goes to the call's first line, which can sit before the slice boundary.
 
-Codex, `response_item` path (rollouts from Codex versions that do not record items): one assistant line per model call, made of the reasoning, message and tool-call items up to the `token_count` that closes it (real order: call, output, `token_count`; outputs attach to their call by `call_id`). Usage is the difference between consecutive cumulative `info.total_token_usage` snapshots, and `ts` is the closing snapshot's when present, otherwise the last item's. Fresh input is `input - cached` clamped at zero; Codex lines carry no cache-write fields. Repeated snapshots and snapshots missing the input, cached-input or output counter are ignored, `reasoning_tokens` needs both adjacent snapshots to report it, and a decrease in any counter stops usage on later lines. A call with usage but no text or tool calls (for example reasoning-only) emits `content: []`, so consumers may see empty assistant lines; a call with neither usage nor content is omitted. Without usable `total_token_usage` snapshots (flat per-event totals are not read), no `token_count` closes a call, so consecutive assistant items merge into one line until the next user line or tool output; with usable snapshots, a tool output does not end its call. After a counter decrease, total snapshots still close calls but carry no usage, starting with the call the decrease closes. With `StartLine`, the last line before the boundary is part of the slice when its tool output or closing snapshot arrives after it (a one-line head overlap, which can repeat that call's usage); a later output for any earlier call lands only on that call's earlier line.
+Codex, `response_item` path (rollouts from Codex versions that do not record items): one assistant line per model call, made of the reasoning, message and tool-call items up to the `token_count` that closes it (real order: call, output, `token_count`; outputs attach to their call by `call_id`). Usage is the difference between consecutive cumulative `info.total_token_usage` snapshots, and `ts` is the closing snapshot's when present, otherwise the last item's. Fresh input is `input - cached` clamped at zero; Codex lines carry no cache-write fields. Repeated snapshots and snapshots missing the input, cached-input or output counter are ignored, `reasoning_tokens` needs both adjacent snapshots to report it, and a decrease in any counter stops usage on later lines. A call with usage but no text or tool calls (for example reasoning-only) emits `"content":null` (as the item path's usage-only lines do), so consumers may see assistant lines without content; a call with neither usage nor content is omitted. Without usable `total_token_usage` snapshots (flat per-event totals are not read), no `token_count` closes a call, so consecutive assistant items merge into one line until the next user line or tool output; with usable snapshots, a tool output does not end its call. After a counter decrease, total snapshots still close calls but carry no usage, starting with the call the decrease closes. With `StartLine`, the last line before the boundary is part of the slice when its tool output or closing snapshot arrives after it (a one-line head overlap, which can repeat that call's usage); a later output for any earlier call lands only on that call's earlier line.
 
 Codex, item path (current rollouts; see Blocks): one line per item, not per call. A call is the items up to the `token_count` that closes it, and its usage is computed exactly as on the `response_item` path: the same snapshot differences, fresh input, cached reads and reasoning, the model from `turn_context`, repeated snapshots ignored, and a counter decrease stopping usage. The usage goes on the call's last assistant line, so the call's earlier lines carry none. A call with usage but no assistant line (reasoning only) gets a usage-only line with `"content":null` and no `id`, whose `ts` is the closing snapshot's; other lines keep their item's `ts`. A user message ends the open call. With `StartLine`, the skipped lines seed the usage baseline, and the last line before the boundary is part of the slice when its call's closing snapshot arrives after it (a one-line head overlap).
 
@@ -141,7 +141,8 @@ or `turn_aborted`, or the next `task_started`) has a user message item.
 `NewCodexRolloutAdapter` streams an item-path rollout with the same
 mapping, and `CodexItemRolloutDecider`, fed the rollout as it grows, tells a
 live reader when it can: a rollout still undecided once final takes the
-`response_item` path.
+`response_item` path, which `NewCodexResponseRolloutAdapter` streams (see
+Records and fold).
 `CodexNotificationRecords` maps a Codex app-server `item/started` or
 `item/completed` notification to records with the same mapping, so a live
 stream of a Codex session shows a completed item exactly as it is stored.
@@ -284,15 +285,17 @@ applies records in order and returns the transcript lines.
 
 In this repository the fold is used by `Convert`: for Claude Code, Cursor and
 Droid, it runs a `JSONLAdapter` that turns the native transcript into records
-and then folds them, for Pi a `PiAdapter`, and for OpenCode the records
-`OpenCodeAdapter` sends for each message. The other converters still write
+and then folds them, for Pi a `PiAdapter`, for OpenCode the records
+`OpenCodeAdapter` sends for each message, and for Codex the records of its
+item path or a `CodexResponseRolloutAdapter`. The other converters still write
 lines directly. The fold
 is meant to be shared with a backend that folds the same records to show a live
 session, so that a live view and a checkpoint's `transcript.jsonl` match byte
 for byte.
 
 A live producer uses the same adapter (`NewClaudeAdapter`, `NewCursorAdapter`,
-`NewDroidAdapter`, `NewPiAdapter`; OpenCode's differs, see below). `Feed` accepts the transcript in chunks split anywhere and
+`NewDroidAdapter`, `NewPiAdapter`, `NewCodexRolloutAdapter`,
+`NewCodexResponseRolloutAdapter`; OpenCode's differs, see below). `Feed` accepts the transcript in chunks split anywhere and
 returns the records for the lines it completed; `Flush` consumes a trailing
 partial line and is called only once the transcript is final. Fold keys are
 stable only when the adapter is fed from the transcript's first line, so a
@@ -310,6 +313,27 @@ no line size limit: a long line is held until its newline arrives and read
 whole. `Convert` still fails on a Pi line of 10 MiB or more (newline
 excluded), as it always has, so the fold matches `Convert` wherever `Convert`
 succeeds.
+
+The Codex `response_item` adapter keys each message by the line that
+started it: `codex-user:line-N`, `codex-anchor:line-N` and
+`codex-call:line-N` for a model call. A call is sent as an empty `message`
+when it opens, which the fold hides, so it keeps its place before an anchor
+that follows it, and grows by `append`, `result` and `usage`-carrying
+records. Its text leads its content as one block, which no record can
+extend, so text that grows the call sends it whole again, at most once per
+`Feed` or `Flush`: when it closes or at the chunk's end, carrying the call's
+other changes in that chunk. Fed whole, as `Convert` feeds it, a call is
+sent with its text once; a live stream sends a call whose text grows over
+many chunks once per chunk. Until the rollout's first
+usable `total_token_usage` snapshot, a tool output ends its call; that
+snapshot regroups the calls read before it once: the calls that merged into
+an earlier one are `drop`ped and the others are sent again. A
+`SubAgentActivity` read after its `spawn_agent` call's output sends a
+`result` with the subagent's thread; only a `spawn_agent` call's result
+takes a thread, as on the item path. The adapter keeps the lines before the
+first snapshot, to replay them, and after it only the open call's content
+and what a later output or `SubAgentActivity` needs; a rollout with no usable
+snapshot keeps its lines throughout.
 
 ### OpenCode
 

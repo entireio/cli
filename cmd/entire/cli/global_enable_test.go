@@ -1212,9 +1212,9 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 		require.NoError(t, settings.SaveLocalRaw(ctx, path, raw))
 	}
 	cases := map[string]func(t *testing.T, repo string){
-		"configure --session-intent=false": func(t *testing.T, _ string) {
+		"configure --local --session-intent=false": func(t *testing.T, _ string) {
 			t.Helper()
-			out, err := runRepoCmd(t, "configure", "--session-intent=false")
+			out, err := runRepoCmd(t, "configure", "--local", "--session-intent=false")
 			require.NoError(t, err, out)
 		},
 		"configure --local --summarize-timeout-seconds 30": func(t *testing.T, _ string) {
@@ -1252,7 +1252,7 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 			[]byte(`{"repos": {"gh/acme/widgets": {"enabled": true}}}`), 0o600))
 		settings.ClearOriginKeyCache()
 		settings.ClearCheckpointBackendCache()
-		out, err := runRepoCmd(t, "configure", "--session-intent=false")
+		out, err := runRepoCmd(t, "configure", "--local", "--session-intent=false")
 		require.NoError(t, err, out)
 		assert.Equal(t, "git-refs", settings.RecordedCheckpointBackend(context.Background(), repo))
 		assert.Equal(t, "git-refs", globalOnlyBackend(t, repo))
@@ -1266,7 +1266,7 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 		testutil.GitCommit(t, repo, "init")
 		testutil.CreateBranch(t, repo, paths.MetadataBranchName)
 		settings.ClearCheckpointBackendCache()
-		out, err := runRepoCmd(t, "configure", "--session-intent=false")
+		out, err := runRepoCmd(t, "configure", "--local", "--session-intent=false")
 		require.NoError(t, err, out)
 		assert.Equal(t, "git-branch", globalOnlyBackend(t, repo))
 	})

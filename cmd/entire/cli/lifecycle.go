@@ -456,7 +456,7 @@ func globalEnableBannerSuffix(ctx context.Context, agentName types.AgentName) st
 // off for themselves.
 var sessionIntentBannerLines = []string{
 	"Session intent is on: your agent keeps a one-line goal for this session that people who can see this repo's sessions can read.",
-	"To turn it off for yourself: entire configure --local --session-intent=false",
+	"To turn it off for yourself: entire configure --session-intent=false (add --global for every repo)",
 }
 
 // sessionIntentBannerSuffix says session intent is on, for sessions that are
