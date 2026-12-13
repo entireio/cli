@@ -64,13 +64,14 @@ const (
 	flagImportHistory        = "import-history"
 	checkpointProviderGitHub = "github"
 	checkpointProviderGitLab = "gitlab"
+	checkpointProviderEntire = "entire"
 )
 
 // checkpointRemoteFlagUsage is the shared --checkpoint-remote help text. Both
 // `enable` and `configure` register the flag, so it lives here rather than being
 // spelled twice, for the same reason as checkpointBackendFlagUsage.
 const checkpointRemoteFlagUsage = "Checkpoint remote in provider:owner/repo format; providers: " +
-	checkpointProviderGitHub + ", " + checkpointProviderGitLab + " (e.g., github:org/checkpoints-repo)"
+	checkpointProviderGitHub + ", " + checkpointProviderGitLab + ", " + checkpointProviderEntire + " (e.g., entire:project/checkpoints)"
 
 // externalAgentsAutoEnabledNotice is printed when picking an external summary
 // provider implicitly turns the external_agents setting on. It tells the user
@@ -540,9 +541,7 @@ func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile str
 }
 
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
-// Supported providers: "github", "gitlab". The provider is normalized the same way
-// the resolver (remote.providerHost) reads it, so the flag cannot reject a spelling
-// the settings file would accept.
+// Entire stores use the same project/repo names as native clone references.
 func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) {
 	parts := strings.SplitN(value, ":", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -553,10 +552,16 @@ func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) 
 	repo = parts[1]
 
 	switch provider {
+	case checkpointProviderEntire:
+		project, name, parseErr := parseNativeCloneRef(nativeCloneForge + "/" + repo)
+		if parseErr != nil {
+			return "", "", fmt.Errorf("expected entire:project/repo: %w", parseErr)
+		}
+		return provider, project + "/" + name, nil
 	case checkpointProviderGitHub, checkpointProviderGitLab:
 		// valid
 	default:
-		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab)
+		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab, checkpointProviderEntire)
 	}
 
 	repoParts := strings.SplitN(repo, "/", 2)
@@ -1019,6 +1024,7 @@ Examples:
   entire configure --absolute-git-hook-path       # Reinstall git hook with absolute path
   entire configure --force                        # Reinstall git hook
   entire configure --checkpoint-remote github:org/checkpoints   # or gitlab:org/checkpoints
+  entire configure --checkpoint-remote entire:project/checkpoints
   entire configure --checkpoint-backend refs      # Move a legacy repo to per-checkpoint git refs
   entire configure --checkpoint-push-policy manual   # Keep checkpoints local until 'entire checkpoint push'
   entire configure --summarize-provider claude-code

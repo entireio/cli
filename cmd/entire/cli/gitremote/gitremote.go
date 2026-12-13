@@ -78,6 +78,22 @@ const (
 	ForgeNative = "et"
 )
 
+// Native project and repository lookup rules shared by clone and checkpoint remotes.
+var (
+	nativeProjectRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{1,30}[A-Za-z0-9]$`)
+	nativeRepoRe    = regexp.MustCompile(`^(?:[A-Za-z0-9_]|[A-Za-z0-9._][A-Za-z0-9._-]{0,98}[A-Za-z0-9_])$`)
+)
+
+// ValidNativeProjectName reports whether name can identify an Entire project.
+func ValidNativeProjectName(name string) bool {
+	return nativeProjectRe.MatchString(name)
+}
+
+// ValidNativeRepoName checks the repository name after removing any Git suffix.
+func ValidNativeRepoName(name string) bool {
+	return nativeRepoRe.MatchString(name) && !strings.Contains(name, "..")
+}
+
 // GitDirSuffix is the suffix git tools habitually append to a repo path. It is
 // never part of a repo name Entire stores — see CutGitDirSuffix, and
 // cli.gitDirSuffix for why names have to stay free of it.

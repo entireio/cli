@@ -915,6 +915,49 @@ func TestPushURL(t *testing.T) {
 	}
 }
 
+func TestEntireCheckpointRemote(t *testing.T) {
+	const origin = "entire://cluster.example.com:8443/et/acme/app"
+	const store = "entire://cluster.example.com:8443/et/acme/checkpoints"
+	for _, tc := range []struct {
+		name, origin, token, pushURL string
+		wantErr                      bool
+	}{
+		{"native", origin, "", "", false},
+		{"HTTPS token does not change the native store", origin, "ci-token", "", false},
+		{"GitHub mirror", "entire://cluster.example.com/gh/acme/app", "", "", true},
+		{"self-hosted Git", "git@git.example.com:acme/app.git", "", "", true},
+		{"different cluster", origin, "", "entire://other.example.com/et/acme/app", true},
+		{"different project", origin, "", "entire://cluster.example.com:8443/et/fork/app", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			testutil.InitRepo(t, dir)
+			testutil.AddRemote(t, dir, "origin", tc.origin)
+			if tc.pushURL != "" {
+				runGit(t, dir, "remote", "set-url", "--push", "origin", tc.pushURL)
+			}
+			writeSettings(t, dir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+			t.Chdir(dir)
+			t.Setenv(CheckpointTokenEnvVar, tc.token)
+
+			push, dedicated, pushErr := PushURL(t.Context(), "origin")
+			fetch, fetchErr := FetchURL(t.Context(), FetchURLOptions{LeadReadRemote: "origin"})
+			if tc.wantErr {
+				require.ErrorIs(t, pushErr, ErrCheckpointRemoteUnroutable)
+				require.Empty(t, push)
+				require.ErrorIs(t, fetchErr, ErrCheckpointRemoteUnroutable)
+				require.Empty(t, fetch)
+				return
+			}
+			require.NoError(t, pushErr)
+			require.NoError(t, fetchErr)
+			require.True(t, dedicated)
+			require.Equal(t, store, push)
+			require.Equal(t, store, fetch)
+		})
+	}
+}
+
 // TestPushURL_EntireOriginDerivesMirrorURL reproduces the real-world setup:
 // origin migrated to an entire:// URL (forge-prefixed /gh/owner/repo) with a
 // github checkpoint_remote. Checkpoints must follow origin through the
@@ -1050,7 +1093,7 @@ func TestPushURL_UnknownProviderOnSelfHostedOriginStillDerives(t *testing.T) {
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "https://git.corp.example/acme/app.git")
 	writeSettings(t, repoDir, `{"enabled":true}`)
-	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"custom","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	gotURL, gotEnabled, err := PushURL(context.Background(), "origin")

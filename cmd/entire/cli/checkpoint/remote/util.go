@@ -51,8 +51,8 @@ type FetchURLOptions struct {
 // remote's protocol/host and the configured checkpoint repo. Otherwise, the
 // caller-supplied read candidate or the origin remote URL is returned directly.
 //
-// If ENTIRE_CHECKPOINT_TOKEN is set and a checkpoint remote is configured, HTTPS is
-// forced so the token can be used even when origin is configured via SSH.
+// ENTIRE_CHECKPOINT_TOKEN forces HTTPS for GitHub and GitLab. Native Entire
+// stores always use the entire:// helper.
 func FetchURL(ctx context.Context, opts ...FetchURLOptions) (string, error) {
 	url, _, err := fetchURLAuthoritative(ctx, opts...)
 	return url, err
@@ -180,6 +180,10 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	} else {
 		verdict, r := checkpointRemoteIsInherited(ctx, s, config, originURL, ownershipURLs)
 		inherited, reason = verdict.Refused(), r
+	}
+	if isEntireStore(config) {
+		url, err := entireStoreURL(config, originURL, ownershipURLs, inherited)
+		return url, err == nil, false, err
 	}
 	if inherited {
 		logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
@@ -427,6 +431,9 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	// resolveRefsPushDestination sends checkpoint refs to.
 	pushRemoteURLs, err := GetPushURLs(ctx, pushRemoteName)
 	if err != nil {
+		if isEntireStore(config) {
+			return "", true, fmt.Errorf("%w: missing configured push remote", ErrCheckpointRemoteUnroutable)
+		}
 		// A push to a raw URL or an unknown remote never syncs checkpoints (the
 		// pre-push gate skips it), so there is no destination to fall back to.
 		logging.Debug(ctx, "checkpoint_remote not applied: push target is not a configured remote",
@@ -444,7 +451,12 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	// destinations say which repos we are writing to. Any one of them owned by
 	// somebody other than the checkpoint repo's owner means inherited. See
 	// checkpointRemoteIsInherited.
-	if verdict, reason := checkpointRemoteIsInherited(ctx, s, config, originURL, pushRemoteURLs); verdict.Refused() {
+	verdict, reason := checkpointRemoteIsInherited(ctx, s, config, originURL, pushRemoteURLs)
+	if isEntireStore(config) {
+		url, err := entireStoreURL(config, originURL, pushRemoteURLs, verdict.Refused())
+		return url, true, err
+	}
+	if verdict.Refused() {
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {
 			return "", false, fmt.Errorf("no push URL found: %w", fallbackErr)
@@ -531,7 +543,11 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 		slog.String("provider", config.Provider),
 		slog.String("cause", cause.Error()),
 	)
-	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
+	return "", true, unroutableProviderError(config)
+}
+
+func unroutableProviderError(config *settings.CheckpointRemoteConfig) error {
+	return fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
 		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
 		ErrCheckpointRemoteUnroutable, config.Provider)
 }
@@ -853,6 +869,33 @@ func isTokenRewritableTransport(protocol string) bool {
 	return gitremote.NamesGitHost(protocol)
 }
 
+func isEntireStore(config *settings.CheckpointRemoteConfig) bool {
+	return strings.EqualFold(strings.TrimSpace(config.Provider), ProviderEntire)
+}
+
+// Native stores use the origin's cluster and the entire:// helper's own
+// authentication. An HTTPS token must never redirect these reads or writes.
+func entireStoreURL(config *settings.CheckpointRemoteConfig, origin string, pushURLs []string, inherited bool) (string, error) {
+	if inherited {
+		return "", fmt.Errorf("%w: cannot confirm Entire checkpoint repository ownership", ErrCheckpointRemoteUnroutable)
+	}
+	info, err := ParseURL(origin)
+	if err != nil || info.Protocol != ProtocolEntire || info.Forge != gitremote.ForgeNative || info.Host == "" {
+		return "", unroutableProviderError(config)
+	}
+	for _, raw := range pushURLs {
+		push, err := ParseURL(raw)
+		if err != nil || push.Protocol != ProtocolEntire || push.Forge != gitremote.ForgeNative || !strings.EqualFold(push.HostPort(), info.HostPort()) {
+			return "", fmt.Errorf("%w: push remote must use the same Entire cluster as origin", ErrCheckpointRemoteUnroutable)
+		}
+	}
+	repo := entireStoreRepo(config.Repo)
+	if repo == "" {
+		return "", fmt.Errorf("%w: invalid Entire checkpoint repository", ErrCheckpointRemoteUnroutable)
+	}
+	return fmt.Sprintf("entire://%s/%s/%s", info.HostPort(), gitremote.ForgeNative, repo), nil
+}
+
 func deriveCheckpointURLFromInfo(info *Info, config *settings.CheckpointRemoteConfig) (string, error) {
 	if info.Protocol == ProtocolSSH || info.Protocol == ProtocolHTTPS {
 		if err := checkPublicForgeMatchesProvider(info.Host, config.Provider); err != nil {
@@ -1045,11 +1088,11 @@ func deriveTokenOriginURL(originURL string) (string, bool) {
 	return fmt.Sprintf("https://%s/%s/%s.git", hostPort, info.Owner, info.Repo), true
 }
 
-// ProviderGitHub and ProviderGitLab are the checkpoint_remote provider values
-// this package resolves (providerHost) and offers claim commands for.
+// Supported checkpoint_remote providers.
 const (
 	ProviderGitHub = "github"
 	ProviderGitLab = "gitlab"
+	ProviderEntire = "entire"
 )
 
 func providerHost(provider string) (string, bool) {
