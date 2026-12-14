@@ -13,8 +13,11 @@ import (
 // explicit user opt-in.
 
 // pluginEnvAllowed is the exact-match allowlist of OS-plumbing and
-// TUI-detection variables that virtually every program needs. Add entries
-// here only when the whole namespace is unambiguously non-credential.
+// TUI-detection variables that virtually every program needs, and of
+// variables whose values are never credentials (an agent's marker, session
+// ID or folder). Names are exact: add one only when its value can't be a
+// credential, even where its namespace holds some (CLAUDE_CODE_* has
+// CLAUDE_CODE_OAUTH_TOKEN), and never a prefix of such a namespace.
 var pluginEnvAllowed = map[string]struct{}{
 	// POSIX basics
 	"PATH": {}, "HOME": {}, "USER": {}, "LOGNAME": {},
@@ -51,6 +54,29 @@ var pluginEnvAllowed = map[string]struct{}{
 
 	// Documented in CLAUDE.md as the toggle for accessibility mode.
 	"ACCESSIBLE": {},
+
+	// Coding agents' markers in the commands their shell tools run: which
+	// agent runs this, and its session. An agent that runs `entire stream
+	// <agent>` asks to stream the session it runs in; without these the
+	// plugin can't tell, and launches the agent instead. Exact names only:
+	// the agents' namespaces also hold tokens (CLAUDE_CODE_OAUTH_TOKEN).
+	"CLAUDECODE": {}, "CODEX_THREAD_ID": {}, "CODEX_SANDBOX": {},
+	"OPENCODE": {}, "OPENCODE_SESSION_ID": {}, "PI_CODING_AGENT": {},
+	// The session IDs agents publish to the commands they run, which the
+	// CLI itself keys on: every agent.CallerSessionEnvVars() name
+	// (TestPluginEnvAllowed_EveryCallerSessionID), listed here so that a
+	// new one reaches plugins only by being added here.
+	"CLAUDE_CODE_SESSION_ID": {}, "CODEX_SESSION_ID": {}, "COPILOT_AGENT_SESSION_ID": {},
+	"CURSOR_CONVERSATION_ID": {}, "PI_SESSION_ID": {},
+	// Where an agent keeps its sessions when the user moved it from the
+	// default folder (a second account, a test home): every
+	// agent.RelocationEnvVars() name, each a folder path, never a credential
+	// (read by agent.ResolveHome; TestPluginEnvAllowed_EveryRelocationEnvVar
+	// checks them, and XDG_CONFIG_HOME passes by the XDG_ prefix). The
+	// entire-stream plugin reads these to find the session it streams;
+	// filtered out, it would look in the agent's default folder.
+	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {}, "COPILOT_HOME": {}, "FACTORY_HOME_OVERRIDE": {},
+	"PI_CODING_AGENT_DIR": {}, "PI_CODING_AGENT_SESSION_DIR": {},
 }
 
 // pluginEnvPrefixes are namespaces we either own (ENTIRE_*) or that are

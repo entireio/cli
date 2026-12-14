@@ -23,8 +23,7 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 }
 
 func TestCommitPaths_CommitsOnlyThePathsInTheEnvironmentPathStatusesUses(t *testing.T) {
-	// Not parallel: isolateGitConfig and the inherited selectors use t.Setenv.
-	isolateGitConfig(t)
+	// Not parallel: the inherited selectors use t.Setenv.
 
 	dir := initGitlinkRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("x\n"), 0o644))
@@ -59,8 +58,7 @@ func TestCommitPaths_CommitsOnlyThePathsInTheEnvironmentPathStatusesUses(t *test
 }
 
 func TestCommitPaths_CommitsAStagedDeletionWithTheOtherPaths(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 
 	dir := initGitlinkRepo(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".claude"), 0o755))

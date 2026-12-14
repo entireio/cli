@@ -135,56 +135,11 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 		Changes: []api.ChangeSummary{{ID: trail.ID, RepositoryID: "placement-primary", Repository: "cli", Branch: trail.Branch}}}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveIntegrationCellCatalog(t, w, r, true) {
+			return
+		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == pathOAuthToken:
-			writeTrailResumeIntegrationJSON(t, w, map[string]any{
-				"access_token": "trail-resume-data-token",
-				"token_type":   "Bearer",
-				"expires_in":   3600,
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos":
-			// Backs resolveRepoCellTarget/resolveRepoCellPlacement's
-			// processing-placement lookup (cell_target.go): a single placement,
-			// named as this repo's processing placement, joined to the cluster
-			// below by ClusterSlug.
-			// *ListReposOutputBody, not the value: its MarshalJSON (which
-			// correctly omits unset Opt* fields via the generated jx encoder)
-			// has a pointer receiver, and stdlib encoding/json only picks that
-			// up if the boxed value's dynamic type is the pointer.
-			writeTrailResumeIntegrationJSON(t, w, &coreapi.ListReposOutputBody{
-				Repos: []coreapi.RepoIndexEntry{
-					{
-						FullName: "entireio/cli",
-						ID:       "repo-entireio-cli",
-						Primaries: coreapi.NewOptRepoPrimaries(coreapi.RepoPrimaries{
-							Processing: "placement-primary",
-							GitData:    "placement-primary",
-						}),
-						Placements: []coreapi.RepoPlacement{
-							{
-								ID:           "placement-primary",
-								ClusterSlug:  trailResumeIntegrationClusterSlug,
-								Cell:         trailResumeIntegrationClusterSlug,
-								Jurisdiction: "us",
-								Status:       coreapi.RepoPlacementStatusReady,
-							},
-						},
-					},
-				},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clusters":
-			writeTrailResumeIntegrationJSON(t, w, &coreapi.ListClustersOutputBody{
-				Clusters: []coreapi.Cluster{
-					{
-						Slug:         trailResumeIntegrationClusterSlug,
-						Jurisdiction: "us",
-						PublicUrl:    serverURLWithPath(r, ""),
-						ApiUrl:       coreapi.NewOptString(serverURLWithPath(r, "")),
-						IsDefault:    true,
-					},
-				},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/resolve/gh/entireio":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/project-resolver/gh/entireio":
 			writeTrailResumeIntegrationJSON(t, w, map[string]any{
 				"project": map[string]string{
 					"id": projectID, "name": "entireio", "region": "us", "ownerId": projectID,
@@ -197,14 +152,14 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 			writeTrailResumeIntegrationJSON(t, w, parent)
 		case r.Method == http.MethodGet && r.URL.Path == parentPath+"/changes/"+trail.ID:
 			writeTrailResumeIntegrationJSON(t, w, api.ChangeResource{TrailResource: trail, TrailID: parentID, RepositoryID: "placement-primary"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trails/gh/entireio/cli":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/placement-primary/changes":
 			writeTrailResumeIntegrationJSON(t, w, api.TrailListResponse{
 				Trails: []api.TrailResource{trail},
 				Total:  1,
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trails/gh/entireio/cli/7":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/placement-primary/changes/7":
 			writeTrailResumeIntegrationJSON(t, w, trail)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trails/gh/entireio/cli/7/reviews/comments":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/placement-primary/changes/7/reviews/comments":
 			writeTrailResumeIntegrationJSON(t, w, map[string]any{
 				"comments": []any{},
 				"hasMore":  false,
@@ -214,6 +169,66 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 		}
 	}))
 	return server
+}
+
+// serveIntegrationCellCatalog answers the fake core's token exchange, repos
+// index and cluster catalog, which resolveRepoCellPlacement (cell_target.go)
+// reads to route entireio/cli to the fake cell at this same server. With
+// onboarded false the index holds no repos, so the repo resolves as not
+// onboarded. Reports whether it handled the request.
+func serveIntegrationCellCatalog(t *testing.T, w http.ResponseWriter, r *http.Request, onboarded bool) bool {
+	t.Helper()
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == pathOAuthToken:
+		writeTrailResumeIntegrationJSON(t, w, map[string]any{
+			"access_token": "trail-resume-data-token",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos":
+		// A single placement, named as this repo's processing placement,
+		// joined to the cluster below by ClusterSlug.
+		// *ListReposOutputBody, not the value: its MarshalJSON (which
+		// correctly omits unset Opt* fields via the generated jx encoder)
+		// has a pointer receiver, and stdlib encoding/json only picks that
+		// up if the boxed value's dynamic type is the pointer.
+		body := &coreapi.ListReposOutputBody{Repos: []coreapi.RepoIndexEntry{}}
+		if onboarded {
+			body.Repos = append(body.Repos, coreapi.RepoIndexEntry{
+				FullName: "entireio/cli",
+				ID:       "repo-entireio-cli",
+				Primaries: coreapi.NewOptRepoPrimaries(coreapi.RepoPrimaries{
+					Processing: "placement-primary",
+					GitData:    "placement-primary",
+				}),
+				Placements: []coreapi.RepoPlacement{
+					{
+						ID:           "placement-primary",
+						ClusterSlug:  trailResumeIntegrationClusterSlug,
+						Cell:         trailResumeIntegrationClusterSlug,
+						Jurisdiction: "us",
+						Status:       coreapi.RepoPlacementStatusReady,
+					},
+				},
+			})
+		}
+		writeTrailResumeIntegrationJSON(t, w, body)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clusters":
+		writeTrailResumeIntegrationJSON(t, w, &coreapi.ListClustersOutputBody{
+			Clusters: []coreapi.Cluster{
+				{
+					Slug:         trailResumeIntegrationClusterSlug,
+					Jurisdiction: "us",
+					PublicUrl:    serverURLWithPath(r, ""),
+					ApiUrl:       coreapi.NewOptString(serverURLWithPath(r, "")),
+					IsDefault:    true,
+				},
+			},
+		})
+	default:
+		return false
+	}
+	return true
 }
 
 func writeTrailResumeIntegrationJSON(t *testing.T, w http.ResponseWriter, body any) {

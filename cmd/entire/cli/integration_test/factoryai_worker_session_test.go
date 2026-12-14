@@ -253,6 +253,103 @@ func TestFactoryDroidReadOnlyWorkerReachesParentCheckpoint(t *testing.T) {
 	require.Equal(t, 10, total.SubagentTokens.OutputTokens, "each Worker turn once")
 }
 
+// TestFactoryDroidBackgroundWorkerEndsWithoutStop covers Droid 1.29+, whose
+// background Worker session fires SessionEnd without a Stop: its work must
+// still land as a completed task record on the parent.
+func TestFactoryDroidBackgroundWorkerEndsWithoutStop(t *testing.T) {
+	t.Parallel()
+
+	env := NewTestEnv(t)
+	env.InitRepo()
+	env.InitEntire()
+	env.WriteFile(".gitignore", ".entire/\n")
+	env.WriteFile("README.md", "# Test Repository")
+	env.GitAdd(".gitignore")
+	env.GitAdd("README.md")
+	env.GitCommit("Initial commit")
+
+	parent := env.NewFactoryDroidSession()
+	parent.CreateDroidTranscript("Run a Worker that writes docs/summary.md", nil)
+	require.NoError(t, env.SimulateFactoryDroidUserPromptSubmit(parent.ID))
+
+	const toolUseID = "toolu_worker_bg"
+	worker := env.NewFactoryDroidSession()
+	require.NoError(t, env.SimulateFactoryDroidUserPromptSubmit(worker.ID))
+	env.WriteFile("docs/summary.md", "A short summary.\n")
+	worker.CreateDroidTranscript("# Task Tool Invocation", []FileChange{
+		{Path: "docs/summary.md", Content: "A short summary.\n"},
+	})
+	worker.MarkAsWorkerSession(parent.ID, toolUseID, "worker: Summarize the repo")
+
+	require.NoError(t, env.SimulateFactoryDroidSessionEnd(worker.ID, worker.TranscriptPath))
+
+	state, err := env.GetSessionState(parent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, state, "parent session state must exist after the Worker ends")
+	rec := state.FindTaskRecord(toolUseID)
+	if rec == nil || rec.CompletedAt.IsZero() {
+		t.Fatalf("expected a completed task record on the parent for %s, got %+v", toolUseID, rec)
+	}
+	if !containsFile(rec.Files, "docs/summary.md") {
+		t.Errorf("the record must carry the Worker's files, got %v", rec.Files)
+	}
+
+	workerState, err := env.GetSessionState(worker.ID)
+	require.NoError(t, err)
+	require.NotNil(t, workerState, "the Worker's session state must survive its end")
+	if !workerState.IsEnded() {
+		t.Errorf("the Worker's session must end, phase %q", workerState.Phase)
+	}
+	if workerState.StepCount != 0 {
+		t.Errorf("a Worker's turn must write a task record, not a step on its own session (StepCount=%d)", workerState.StepCount)
+	}
+	env.AssertNoShadowBranches()
+}
+
+// TestFactoryDroidBackgroundWorkerCommitFinalizedAtSessionEnd: a background
+// Worker commits mid-turn, then ends without a Stop. Its SessionEnd must still
+// finalize that commit's checkpoint with the Worker's full transcript.
+func TestFactoryDroidBackgroundWorkerCommitFinalizedAtSessionEnd(t *testing.T) {
+	t.Parallel()
+
+	env := NewTestEnv(t)
+	env.InitRepo()
+	env.InitEntire()
+	env.WriteFile(".gitignore", ".entire/\n")
+	env.WriteFile("README.md", "# Test Repository")
+	env.GitAdd(".gitignore")
+	env.GitAdd("README.md")
+	env.GitCommit("Initial commit")
+
+	parent := env.NewFactoryDroidSession()
+	worker := env.NewFactoryDroidSession()
+	worker.CreateDroidTranscript("# Task Tool Invocation", []FileChange{
+		{Path: "docs/red.md", Content: "Red is warm.\n"},
+	})
+	worker.MarkAsWorkerSession(parent.ID, "toolu_worker_commit", "worker: Write red.md and commit it")
+	require.NoError(t, env.SimulateFactoryDroidUserPromptSubmitWithTranscript(worker.ID, worker.TranscriptPath))
+
+	env.WriteFile("docs/red.md", "Red is warm.\n")
+	env.GitCommitWithHooksAsAgent("Add red.md", "docs/red.md")
+	checkpointID := env.GetCheckpointIDFromCommitMessage(env.GetHeadHash())
+	require.NotEmpty(t, checkpointID, "the Worker's commit should carry an Entire-Checkpoint trailer")
+
+	const marker = "Committed docs/red.md after the checkpoint."
+	appendLines(t, worker.TranscriptPath,
+		`{"type":"message","id":"w9","message":{"role":"assistant","content":[{"type":"text","text":"`+marker+`"}]}}`)
+
+	require.NoError(t, env.SimulateFactoryDroidSessionEnd(worker.ID, worker.TranscriptPath))
+
+	transcript, found := env.ReadFileFromBranch(paths.MetadataBranchName, SessionFilePath(checkpointID, paths.TranscriptFileName))
+	require.True(t, found, "the checkpoint's transcript must exist")
+	require.Contains(t, transcript, marker, "SessionEnd must finalize the Worker's checkpoint with its full transcript")
+
+	state, err := env.GetSessionState(worker.ID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.Empty(t, state.TurnCheckpointIDs, "finalization clears the turn's checkpoints")
+}
+
 // requireCheckpointSubagentTokens checks the subagent usage a checkpoint's
 // session metadata holds: only what completed since the previous checkpoint.
 func requireCheckpointSubagentTokens(t *testing.T, env *TestEnv, checkpointID string, input, output int) {

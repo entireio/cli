@@ -53,7 +53,7 @@ func TrackedSpellings(ctx context.Context, repoRoot string, files []string) []st
 // its own index does.
 func commitTrackedSpellings(ctx context.Context, repoRoot string, files []string) []string {
 	index := gitrepo.IndexPathsIgnoringCase
-	if root, err := paths.WorktreeRoot(ctx); err == nil && sameDir(root, repoRoot) {
+	if root, err := paths.WorktreeRoot(ctx); err == nil && paths.SameDir(root, repoRoot) {
 		index = gitrepo.CommitIndexPathsIgnoringCase
 	}
 	return trackedSpellingsOf(ctx, repoRoot, index, spellingList{files: files})[0]

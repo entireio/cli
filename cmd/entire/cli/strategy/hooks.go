@@ -16,9 +16,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -483,6 +485,61 @@ func CheckGitHookStateInDir(ctx context.Context, repoDir string) GitHookState {
 	return gitHookStateInHooksDir(hooksDir)
 }
 
+// HooksDirInWorktree reports whether the active hooks directory lies in the
+// working tree outside the git directory: a core.hooksPath such as .githooks/
+// that the repository tracks. Installing there edits files the team shares,
+// so only an explicit `entire enable` may do it.
+func HooksDirInWorktree(ctx context.Context) bool {
+	hooksDir, worktree, commonDir, ok := resolvedHooksDirs(ctx)
+	return ok && paths.IsSubpath(worktree, hooksDir) && !paths.IsSubpath(commonDir, hooksDir)
+}
+
+// HooksDirOutsideGitDir reports whether the active hooks directory lies
+// outside the repository's git directory: a core.hooksPath either tracked in
+// the working tree (see HooksDirInWorktree) or elsewhere, such as a global
+// ~/.githooks that every repository on the machine runs. Either way it is not
+// this repository's own, so only an explicit `entire enable` may install there.
+func HooksDirOutsideGitDir(ctx context.Context) bool {
+	hooksDir, _, commonDir, ok := resolvedHooksDirs(ctx)
+	return ok && !paths.IsSubpath(commonDir, hooksDir)
+}
+
+// resolvedHooksDirs returns the active hooks directory, worktree root, and git
+// common directory, each absolute with symlinks resolved.
+func resolvedHooksDirs(ctx context.Context) (hooksDir, worktree, commonDir string, ok bool) {
+	hooksDir, err := GetHooksDir(ctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	worktree, err = paths.WorktreeRoot(ctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	commonDir, err = gitdir.CommonDir(ctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	hooksDir, err = absHooksDir(hooksDir)
+	if err != nil {
+		return "", "", "", false
+	}
+	// git and the process CWD can spell one directory differently (macOS
+	// /var vs /private/var), so compare resolved paths.
+	return resolvedPath(hooksDir), resolvedPath(worktree), resolvedPath(commonDir), true
+}
+
+// resolvedPath resolves symlinks in p. A leaf that does not exist yet (a fresh
+// repository has no hooks directory) keeps its name under its resolved parent.
+func resolvedPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		return filepath.Join(parent, filepath.Base(p))
+	}
+	return p
+}
+
 // IsGitHookInstalled reports whether a CURRENT set of Entire git hooks is
 // installed. Callers that need to tell "none" from "ours but stale" — uninstall,
 // doctor — must use CheckGitHookState instead, or they will treat a stale hook as
@@ -922,11 +979,11 @@ func installHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string,
 
 		reclaimed, err := reclaimFromPreCommit(root, spec.name)
 		if err != nil {
-			return installedCount, fmt.Errorf("failed to take %s back from pre-commit: %w", spec.name, err)
+			return installedCount, fmt.Errorf("failed to take %s back from pre-commit or prek: %w", spec.name, err)
 		}
 		if reclaimed {
-			fmt.Fprintf(stderrWriter, "[entire] pre-commit had moved Entire's %s hook to %s%s; Entire's hook is back and runs pre-commit's after it.\n", spec.name, spec.name, legacySuffix)
-			logging.Info(ctx, "git hook reclaimed from pre-commit", slog.String("hook", spec.name))
+			fmt.Fprintf(stderrWriter, "[entire] pre-commit or prek had moved Entire's %s hook to %s%s; Entire's hook is back and runs that manager's hook after it.\n", spec.name, spec.name, legacySuffix)
+			logging.Info(ctx, "git hook reclaimed from pre-commit or prek", slog.String("hook", spec.name))
 		}
 		wrapped, err := reclaimFromWrappers(root, spec.name)
 		if err != nil {
@@ -1176,8 +1233,8 @@ func generateChainedContent(baseContent, hookName string) string {
 }
 
 // chainCall runs <hook>.pre-entire, with stdin as redirect gives it. When
-// pre-commit's wrapper ran this hook as <hook>.legacy and is itself the
-// backup, calling it again would trip pre-commit's migration-mode guard, so
+// pre-commit's or prek's wrapper ran this hook as <hook>.legacy and is itself
+// the backup, calling it again would trip that manager's migration-mode guard, so
 // the user's hook Entire kept for .legacy (see reclaimFromPreCommit) runs
 // instead.
 //
@@ -1195,7 +1252,8 @@ _entire_hook_dir="$(dirname "$0")"
 if [ -z "${%s:-}" ]; then
     %s=1
     export %s
-    if [ -n "${PRE_COMMIT_RUNNING_LEGACY:-}" ] && grep -q '^%s' "$_entire_hook_dir/%s" 2>/dev/null; then
+    if { [ -n "${PRE_COMMIT_RUNNING_LEGACY:-}" ] && grep -q '^%s' "$_entire_hook_dir/%s" 2>/dev/null; } ||
+        { [ -n "${PREK_RUNNING_LEGACY:-}" ] && grep -q '^%s' "$_entire_hook_dir/%s" 2>/dev/null; }; then
         if [ -x "$_entire_hook_dir/%s" ]; then
             "$_entire_hook_dir/%s" "$@"%s
         fi
@@ -1203,7 +1261,7 @@ if [ -z "${%s:-}" ]; then
         "$_entire_hook_dir/%s" "$@"%s
     fi
 fi
-`, chainComment, guard, guard, guard, preCommitSignatures[0], backup, keep, keep, redirect, backup, backup, redirect)
+`, chainComment, guard, guard, guard, preCommitHeader, backup, prekHeader, backup, keep, keep, redirect, backup, backup, redirect)
 }
 
 func generatePostRewriteChainedContent(baseContent string) string {

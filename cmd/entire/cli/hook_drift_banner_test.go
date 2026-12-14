@@ -34,21 +34,28 @@ func installCurrentClaudeHooks(t *testing.T, dir string) string {
 	return filepath.Join(dir, claudeDirName, claudecode.ClaudeSettingsFileName)
 }
 
-func TestMissingHooksBannerSuffix_MissingSkillHook(t *testing.T) {
-	dir := setupGitRepoForPhaseTest(t)
-	t.Chdir(dir)
-	settingsPath := installCurrentClaudeHooks(t, dir)
-
+// removeClaudePostToolUseMatcher drops every PostToolUse entry under matcher
+// from the Claude Code settings file, as a config from an older CLI lacks it.
+func removeClaudePostToolUseMatcher(t *testing.T, settingsPath, matcher string) {
+	t.Helper()
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	var settings map[string]map[string][]map[string]any
 	require.NoError(t, json.Unmarshal(data, &settings))
+	before := len(settings["hooks"]["PostToolUse"])
 	settings["hooks"]["PostToolUse"] = slices.DeleteFunc(settings["hooks"]["PostToolUse"], func(m map[string]any) bool {
-		return m["matcher"] == "Skill"
+		return m["matcher"] == matcher
 	})
+	require.Less(t, len(settings["hooks"]["PostToolUse"]), before, "fixture should have had a %s entry", matcher)
 	data, err = json.Marshal(settings)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+}
+
+func TestMissingHooksBannerSuffix_MissingSkillHook(t *testing.T) {
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "Skill")
 
 	require.Equal(t, missingHooksWarning, missingHooksBannerSuffix(context.Background(), mustGetAgent(t, agent.AgentNameClaudeCode)))
 }
@@ -114,11 +121,26 @@ func TestMissingHooksBannerSuffix_OpenCodeOutdatedStaysSilent(t *testing.T) {
 func TestHandleLifecycleSessionStart_MissingHooksWarning(t *testing.T) {
 	t.Chdir(setupGitRepoForPhaseTest(t))
 	writeOutdatedClaudeHooks(t)
-	ag := newMockHookResponseAgent()
+	ag := &requiredHooksReportingAgent{mockHookResponseAgent: newMockHookResponseAgent()}
 	ag.name = agent.AgentNameClaudeCode
 
 	require.NoError(t, handleLifecycleSessionStart(context.Background(), ag, &agent.Event{
 		Type: agent.SessionStart, SessionID: "test-missing-hooks-warning", Timestamp: time.Now(),
 	}))
-	require.Contains(t, ag.lastMessage, "Run 'entire agent add claude-code' to add them.")
+	require.Contains(t, ag.lastMessage, "Run 'entire doctor' to add them.")
+	require.NotContains(t, ag.lastMessage, "entire agent add", "the fix is doctor, not re-adding an agent already set up")
+}
+
+// requiredHooksReportingAgent is a hook-response mock that answers
+// agent.RequiredHooksReporter the way Claude Code does.
+type requiredHooksReportingAgent struct {
+	*mockHookResponseAgent
+}
+
+func (a *requiredHooksReportingAgent) MissingRequiredHooks(ctx context.Context) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(ctx)
+}
+
+func (a *requiredHooksReportingAgent) MissingSessionIntentHook(ctx context.Context, inSession bool) bool {
+	return (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx, inSession)
 }

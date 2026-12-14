@@ -53,6 +53,25 @@ func (f *fakeMirrorGetter) GetMirror(_ context.Context, _ coreapi.GetMirrorParam
 	return m, nil
 }
 
+// scriptedMirrorGetter scripts GetMirror per call index (0-based) when a
+// status sequence is not enough: calls that block until the deadline, or a
+// mirror with no status yet. awaitMirrorReady polls sequentially, so the
+// counter needs no lock.
+type scriptedMirrorGetter struct {
+	fn    func(ctx context.Context, call int) (*coreapi.Mirror, error)
+	calls int
+}
+
+func mirrorGetterFunc(fn func(ctx context.Context, call int) (*coreapi.Mirror, error)) *scriptedMirrorGetter {
+	return &scriptedMirrorGetter{fn: fn}
+}
+
+func (g *scriptedMirrorGetter) GetMirror(ctx context.Context, _ coreapi.GetMirrorParams) (*coreapi.Mirror, error) {
+	n := g.calls
+	g.calls++
+	return g.fn(ctx, n)
+}
+
 // TestAwaitMirrorReady covers the clone-status poll that replaced the info/refs
 // probe: terminal statuses resolve, processing keeps polling, and an exhausted
 // deadline reports a timeout.
@@ -95,10 +114,131 @@ func TestAwaitMirrorReady(t *testing.T) {
 		require.Equal(t, coreapi.MirrorStatusSuspended, status)
 	})
 
-	t.Run("never-ready times out", func(t *testing.T) {
+	// The server keeps cloning after the CLI stops waiting, so a deadline whose
+	// last answer was "processing" is a clone still running, not a failure.
+	t.Run("deadline while processing reports the clone still running", func(t *testing.T) {
 		f := &fakeMirrorGetter{statuses: []coreapi.MirrorStatus{coreapi.MirrorStatusProcessing}}
-		_, err := awaitMirrorReady(ctx, f, "m", 20*time.Millisecond)
+		status, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
+		require.ErrorIs(t, err, errMirrorStillCloning)
+		require.NotErrorIs(t, err, context.DeadlineExceeded, "callers treat a bare deadline as a failure")
+		require.Equal(t, coreapi.MirrorStatusProcessing, status)
+	})
+
+	// The deadline usually lands while a GetMirror call is in flight; that
+	// call's own error must not hide the "processing" seen just before it.
+	t.Run("deadline during an in-flight poll after processing reports the clone still running", func(t *testing.T) {
+		f := mirrorGetterFunc(func(ctx context.Context, n int) (*coreapi.Mirror, error) {
+			if n == 0 {
+				return &coreapi.Mirror{Status: coreapi.NewOptMirrorStatus(coreapi.MirrorStatusProcessing)}, nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		status, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
+		require.ErrorIs(t, err, errMirrorStillCloning)
+		require.Equal(t, coreapi.MirrorStatusProcessing, status)
+	})
+
+	t.Run("deadline before any status was observed is a timeout", func(t *testing.T) {
+		f := mirrorGetterFunc(func(context.Context, int) (*coreapi.Mirror, error) {
+			return &coreapi.Mirror{}, nil // no status field yet
+		})
+		status, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, errMirrorStillCloning)
+		require.Empty(t, status)
+	})
+
+	// A poll that failed after the last "processing" means the CLI no longer
+	// knows the clone's state, so it must not vouch that it is still running.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"transport error", errors.New("transient: connection reset")},
+		{"credential deadline", fmt.Errorf("load token: keyring timed out: %w", context.DeadlineExceeded)},
+		{"independent cancellation", fmt.Errorf("load token: %w", context.Canceled)},
+	} {
+		t.Run("deadline after a failed poll/"+tc.name, func(t *testing.T) {
+			// Not parallel: the parent changes mirrorPollInterval.
+			f := mirrorGetterFunc(func(ctx context.Context, n int) (*coreapi.Mirror, error) {
+				switch n {
+				case 0:
+					return &coreapi.Mirror{Status: coreapi.NewOptMirrorStatus(coreapi.MirrorStatusProcessing)}, nil
+				case 1:
+					require.NoError(t, ctx.Err(), "the poll failure precedes the wait deadline")
+					return nil, tc.err
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+			_, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotErrorIs(t, err, errMirrorStillCloning)
+			require.GreaterOrEqual(t, f.calls, 2, "must observe the independent poll failure")
+		})
+	}
+
+	t.Run("credential timeout after the wait deadline is still a failure", func(t *testing.T) {
+		// Not parallel: the parent changes mirrorPollInterval.
+		f := mirrorGetterFunc(func(ctx context.Context, n int) (*coreapi.Mirror, error) {
+			if n == 0 {
+				return &coreapi.Mirror{Status: coreapi.NewOptMirrorStatus(coreapi.MirrorStatusProcessing)}, nil
+			}
+			// Keyring reads do not receive the request context. Their own
+			// timeout can return after the mirror wait has already expired.
+			<-ctx.Done()
+			return nil, fmt.Errorf("security BearerAuth: %w", &coreapi.CredentialError{
+				Err: fmt.Errorf("keyring timed out: %w", context.DeadlineExceeded),
+			})
+		})
+		_, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, errMirrorStillCloning)
+		require.Equal(t, 2, f.calls)
+	})
+
+	// "processing" is only as good as the answer that said it: a later answer
+	// without a status leaves the clone's state unknown.
+	t.Run("deadline after a status-less answer is a timeout even if processing was seen", func(t *testing.T) {
+		f := mirrorGetterFunc(func(_ context.Context, n int) (*coreapi.Mirror, error) {
+			if n == 0 {
+				return &coreapi.Mirror{Status: coreapi.NewOptMirrorStatus(coreapi.MirrorStatusProcessing)}, nil
+			}
+			return &coreapi.Mirror{}, nil
+		})
+		_, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, errMirrorStillCloning)
+	})
+
+	// A real error (the mirror deleted, a 5xx) that lands just as the deadline
+	// passes is still an error about the clone, not the deadline cutting a
+	// healthy poll short.
+	t.Run("a real poll error racing the deadline is a timeout", func(t *testing.T) {
+		f := mirrorGetterFunc(func(ctx context.Context, n int) (*coreapi.Mirror, error) {
+			if n == 0 {
+				return &coreapi.Mirror{Status: coreapi.NewOptMirrorStatus(coreapi.MirrorStatusProcessing)}, nil
+			}
+			<-ctx.Done()
+			return nil, errors.New("mirror not found")
+		})
+		_, err := awaitMirrorReady(ctx, f, "m", pollPhaseTimeout)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, errMirrorStillCloning)
+	})
+
+	t.Run("cancel while processing stays an interruption", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(ctx)
+		f := mirrorGetterFunc(func(context.Context, int) (*coreapi.Mirror, error) {
+			cancel()
+			return &coreapi.Mirror{Status: coreapi.NewOptMirrorStatus(coreapi.MirrorStatusProcessing)}, nil
+		})
+		_, err := awaitMirrorReady(cctx, f, "m", time.Second)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, errMirrorStillCloning)
+		var silent *SilentError
+		require.ErrorAs(t, err, &silent)
 	})
 
 	t.Run("transient errors are tolerated, then ready", func(t *testing.T) {
@@ -149,6 +289,95 @@ func TestTargetingClusterFlagsTakeAHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runMirrorVerb runs `entire repo mirror <args>` to its first failure. Every
+// call here is built to stop before any network: an unusable --cluster, or the
+// confirmation a non-interactive detach refuses.
+func runMirrorVerb(t *testing.T, args ...string) error {
+	t.Helper()
+	cmd := newRepoCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(append([]string{"mirror"}, args...))
+	return cmd.ExecuteContext(t.Context())
+}
+
+// An entire.com URL is the path it spells on every mirror verb: the same
+// outcome, the same message, whichever way the repo is typed.
+func TestMirrorVerbs_AcceptEntireComURLs(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		path, url  []string
+		wantSubstr string
+	}{
+		{
+			name:       "add",
+			path:       []string{"add", "/gh/o/r", "--cluster", "bad host"},
+			url:        []string{"add", "https://entire.com/gh/o/r", "--cluster", "bad host"},
+			wantSubstr: "invalid --cluster",
+		},
+		{
+			name:       "remove",
+			path:       []string{"remove", "/gh/o/r", "--cluster", "bad host"},
+			url:        []string{"remove", "https://entire.com/gh/o/r", "--cluster", "bad host"},
+			wantSubstr: "invalid --cluster",
+		},
+		{
+			name:       "detach",
+			path:       []string{"detach", "/gh/o/r", "--into", "/et/proj/repo"},
+			url:        []string{"detach", "https://entire.com/gh/o/r", "--into", "https://entire.com/et/proj/repo"},
+			wantSubstr: "refusing to detach gh/o/r without confirmation",
+		},
+		{
+			name:       "detach url repo only",
+			path:       []string{"detach", "/gh/o/r", "--into", "/et/proj/repo"},
+			url:        []string{"detach", "https://entire.com/gh/o/r", "--into", "/et/proj/repo"},
+			wantSubstr: "refusing to detach gh/o/r without confirmation",
+		},
+		{
+			name:       "detach url into only",
+			path:       []string{"detach", "/gh/o/r", "--into", "/et/proj/repo"},
+			url:        []string{"detach", "/gh/o/r", "--into", "entire.com/et/proj/repo"},
+			wantSubstr: "refusing to detach gh/o/r without confirmation",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pathErr := runMirrorVerb(t, tc.path...)
+			urlErr := runMirrorVerb(t, tc.url...)
+			require.ErrorContains(t, pathErr, tc.wantSubstr)
+			require.ErrorContains(t, urlErr, tc.wantSubstr)
+			require.Equal(t, pathErr.Error(), urlErr.Error())
+		})
+	}
+}
+
+// A malformed URL is echoed as typed, and a credentialed one never reaches the
+// message with its secret.
+func TestMirrorVerbs_URLErrorsEchoTypedAndRedacted(t *testing.T) {
+	t.Parallel()
+
+	const cred = "https://user:secret@entire.com/gh/o/r"
+	for _, args := range [][]string{
+		{"add", cred},
+		{"remove", cred},
+		{"resync", cred},
+		{"detach", cred, "--into", "/et/proj/repo"},
+		{"detach", "/gh/o/r", "--into", "https://user:secret@entire.com/et/proj/repo"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+			err := runMirrorVerb(t, args...)
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "secret")
+		})
+	}
+
+	err := runMirrorVerb(t, "add", "https://entire.com/gh/o")
+	require.ErrorContains(t, err, `"https://entire.com/gh/o"`)
 }
 
 // --timeout and the cluster host is --cluster, not a positional.
@@ -238,6 +467,58 @@ func TestReportMirrorResults(t *testing.T) {
 		require.NotContains(t, out.String(), "entire repo remote add")
 	})
 
+	// A clone the wait gave up on is still running on the server: the row says
+	// so, the command does not fail, the URL is not offered yet (it does not
+	// work until the clone lands), and the reader is told how to check on it.
+	t.Run("a still-syncing row exits zero and names the command to check on it", func(t *testing.T) {
+		t.Parallel()
+		var out, errW bytes.Buffer
+		err := reportMirrorResults(&out, &errW, []mirrorResult{
+			{forge: mirrorCloneForge, owner: "octocat", repo: "hello-world", regionLabel: "eu-west-1", clusterHost: "eu-west-1.entire.io", status: mirrorStatusSyncing, cloneURL: mirrorURL},
+			{forge: mirrorCloneForge, owner: "octocat", repo: "hello-world", regionLabel: "aws-us-east-2", clusterHost: "aws-us-east-2.entire.io", status: mirrorStatusSyncing, cloneURL: "entire://aws-us-east-2.entire.io/gh/octocat/hello-world"},
+		})
+		require.NoError(t, err)
+		require.Contains(t, out.String(), mirrorStatusSyncing)
+		require.NotContains(t, out.String(), mirrorStatusTimedOut)
+		require.Contains(t, out.String(), "The initial clone is still running in the background")
+		require.Equal(t, 1, strings.Count(out.String(), "entire repo view gh/octocat/hello-world\n"), "one check command per repo, not per cluster")
+		require.NotContains(t, out.String(), "git clone")
+		require.NotContains(t, out.String(), "entire repo remote add")
+		require.Empty(t, errW.String())
+	})
+
+	t.Run("several still-syncing repos each get a check command", func(t *testing.T) {
+		t.Parallel()
+		var out, errW bytes.Buffer
+		err := reportMirrorResults(&out, &errW, []mirrorResult{
+			{forge: mirrorCloneForge, owner: "octocat", repo: "hello-world", regionLabel: "eu-west-1", status: mirrorStatusSyncing, cloneURL: mirrorURL},
+			{forge: mirrorCloneForge, owner: "octocat", repo: "spoon-knife", regionLabel: "eu-west-1", status: mirrorStatusSyncing, cloneURL: "entire://eu-west-1.entire.io/gh/octocat/spoon-knife"},
+		})
+		require.NoError(t, err)
+		require.Contains(t, out.String(), "These initial clones are still running in the background")
+		require.Contains(t, out.String(), "entire repo view gh/octocat/hello-world\n")
+		require.Contains(t, out.String(), "entire repo view gh/octocat/spoon-knife\n")
+	})
+
+	// Still syncing is not a failure, but it must not mask one either: a
+	// failed row in the same run still fails the command, and only the failed
+	// row is named on stderr.
+	t.Run("a still-syncing row beside a failure still exits non-zero", func(t *testing.T) {
+		t.Parallel()
+		var out, errW bytes.Buffer
+		err := reportMirrorResults(&out, &errW, []mirrorResult{
+			{forge: mirrorCloneForge, owner: "octocat", repo: "hello-world", regionLabel: "eu-west-1", status: mirrorStatusSyncing, cloneURL: mirrorURL},
+			{forge: mirrorCloneForge, owner: "octocat", repo: "spoon-knife", regionLabel: "eu-west-1", status: mirrorStatusFailed, err: errors.New("the initial clone failed; contact support")},
+		})
+		var silent *SilentError
+		require.ErrorAs(t, err, &silent)
+		require.ErrorContains(t, err, "1 mirror(s) failed")
+		require.Contains(t, out.String(), "entire repo view gh/octocat/hello-world\n")
+		require.NotContains(t, out.String(), "entire repo view /gh/octocat/spoon-knife")
+		require.Contains(t, errW.String(), "gh/octocat/spoon-knife @ eu-west-1: the initial clone failed")
+		require.NotContains(t, errW.String(), "hello-world")
+	})
+
 	// One failure fails the command but must not hide the ones that worked:
 	// the table still lists everything, and the error names only the failures.
 	t.Run("a partial failure exits non-zero and still reports the successes", func(t *testing.T) {
@@ -251,7 +532,7 @@ func TestReportMirrorResults(t *testing.T) {
 		require.ErrorAs(t, err, &silent)
 		require.ErrorContains(t, err, "1 mirror(s) failed")
 		require.Contains(t, out.String(), "git clone "+mirrorURL, "the successful one is still usable")
-		require.Contains(t, errW.String(), "/et/acme/web @ aws-ap-south-1: the seed failed")
+		require.Contains(t, errW.String(), "et/acme/web @ aws-ap-south-1: the seed failed")
 	})
 
 	t.Run("no results prints nothing", func(t *testing.T) {
@@ -533,7 +814,7 @@ func TestRepoMirrorList_Merged(t *testing.T) {
 		require.Contains(t, stdout, "alice/dotfiles")
 		require.Contains(t, stdout, "owner-only")
 		// The NAME cell is the handle into the detail view.
-		require.Contains(t, stderr, "entire repo view /gh/<owner>/<repo>")
+		require.Contains(t, stderr, "entire repo view gh/<owner>/<repo>")
 	})
 
 	t.Run("a multi-cluster repo lists once, clusters joined in one cell", func(t *testing.T) {
@@ -913,6 +1194,7 @@ func TestRepoMirrorList_FilterSort(t *testing.T) {
 		require.Contains(t, stdout, "acme/web")
 		require.NotContains(t, stdout, "acme/mkt", "candidate dropped by --mirrored")
 		require.NotContains(t, stdout, "alice/x")
+		require.Contains(t, stdout, "ACCESS", "--mirrored keeps the mirror list's columns; only `repo list` drops ACCESS")
 
 		serveRepoList(t, both(), clusters, false)
 		stdout, _ = runMirrorList(t, "--available")
@@ -987,7 +1269,7 @@ func TestRepoMirrorList_FilterSort(t *testing.T) {
 	t.Run("--name applies to --json and keeps [] not null", func(t *testing.T) {
 		serveRepoList(t, repos(), clusters, false)
 		stdout, _ := runMirrorList(t, "--name", "cli", "--json")
-		require.Contains(t, stdout, `"repo": "/gh/acme/cli"`, "--json carries the same ref the verbs accept")
+		require.Contains(t, stdout, `"repo": "gh/acme/cli"`, "--json carries the same ref the verbs accept")
 		require.NotContains(t, stdout, `"repo": "acme/web"`)
 
 		serveRepoList(t, repos(), clusters, false)
@@ -1326,7 +1608,7 @@ func TestRepoView_Routing(t *testing.T) {
 		require.NoError(t, err)
 		var row repoDirRow
 		require.NoError(t, json.Unmarshal([]byte(out), &row))
-		require.Equal(t, repoDirRow{Repo: "/gh/entirehq/entiredb", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
+		require.Equal(t, repoDirRow{Repo: "gh/entirehq/entiredb", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
 			{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Jurisdiction: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/entirehq/entiredb"},
 		}}, row)
 	})
@@ -1433,7 +1715,7 @@ func TestRepoView_NativeCloneURL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, clusterHost, gotHost, "must resolve on the clone URL's cluster")
 	requireOrder(t, out,
-		"Name:", "/et/acme/web",
+		"Name:", "et/acme/web",
 		"Visibility:", "Private",
 		"CLUSTER", "ROLE", "CLONE URL", "STATUS",
 		clusterHost, "primary", "entire://"+clusterHost+"/et/acme/web", "ready",
@@ -1628,11 +1910,11 @@ func TestBuildRepoDir(t *testing.T) {
 			candidateEntry("alice/x", "private", coreapi.RepoCandidateAccessRead, false),
 		}, hosts, mirrorCloneForge)
 		require.Equal(t, []repoDirRow{
-			{Repo: "/gh/acme/web", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
+			{Repo: "gh/acme/web", Private: visibilityOf("private"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
-			{Repo: "/gh/acme/mkt", Private: visibilityOf("public"), Status: "available", Access: "admin"},
-			{Repo: "/gh/alice/x", Private: visibilityOf("private"), Status: "owner-only", Access: "read"},
+			{Repo: "gh/acme/mkt", Private: visibilityOf("public"), Status: "available", Access: "admin", candidate: true},
+			{Repo: "gh/alice/x", Private: visibilityOf("private"), Status: "owner-only", Access: "read", candidate: true},
 		}, rows)
 	})
 
@@ -1682,7 +1964,7 @@ func TestBuildRepoDir(t *testing.T) {
 			onboardedEntry("acme/web", "public", "us"),
 		}, hosts, mirrorCloneForge)
 		require.Equal(t, []repoDirRow{
-			{Repo: "/gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
+			{Repo: "gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
 		}, rows, "only the mirror row survives; the native repo is dropped")
@@ -1697,7 +1979,7 @@ func TestBuildRepoDir(t *testing.T) {
 			}},
 		}, hosts, mirrorCloneForge)
 		require.Equal(t, []repoDirRow{
-			{Repo: "/gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
+			{Repo: "gh/acme/web", Private: visibilityOf("public"), Status: "ready", Placements: []repoDirPlacement{
 				{Cluster: "aws-us-east-2.entire.io", ClusterSlug: "us", Status: "ready", CloneURL: "entire://aws-us-east-2.entire.io/gh/acme/web"},
 			}},
 		}, rows)
@@ -1841,7 +2123,7 @@ func TestRemoveOneMirror(t *testing.T) {
 		got := removeOneMirror(t.Context(), target, c, nil, time.Minute, nil)
 		require.NoError(t, got.err)
 		require.Equal(t, mirrorStatusRemoved, got.status)
-		require.Equal(t, "/gh/octocat/hello-world", got.ref())
+		require.Equal(t, "gh/octocat/hello-world", got.ref())
 	})
 
 	// A failure folds into the result rather than returning: one placement must
@@ -2030,7 +2312,7 @@ func TestRepoMirrorList_PageMode(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
 		require.Len(t, envelope.Items, 1, "the client-side --status filter applies to the fetched page")
-		require.Equal(t, "/gh/acme/marketing", envelope.Items[0].Repo)
+		require.Equal(t, "gh/acme/marketing", envelope.Items[0].Repo)
 		require.Equal(t, "p2", envelope.NextPageToken, "the cursor survives local filtering")
 	})
 
@@ -2231,7 +2513,7 @@ func TestRepoMirrorRemove_ClusterFlag(t *testing.T) {
 		stdout, err := run("/gh/o/r", "--cluster", "eu.example")
 		require.NoError(t, err)
 		require.Equal(t, []string{"eu.example"}, deleted)
-		require.Contains(t, stdout, "/gh/o/r")
+		require.Contains(t, stdout, "gh/o/r")
 		require.Contains(t, stdout, mirrorStatusRemoved)
 	})
 
@@ -2309,8 +2591,8 @@ func TestRepoView_NamesARepoOneWay(t *testing.T) {
 	t.Run("a bare pair is refused and offered both forges", func(t *testing.T) {
 		err := run("octocat/hello-world")
 		require.ErrorContains(t, err, "must name its forge")
-		require.ErrorContains(t, err, "/gh/octocat/hello-world")
-		require.ErrorContains(t, err, "/et/octocat/hello-world")
+		require.ErrorContains(t, err, "gh/octocat/hello-world")
+		require.ErrorContains(t, err, "et/octocat/hello-world")
 		require.Empty(t, filters, "it must not reach the control plane")
 	})
 
@@ -2335,4 +2617,81 @@ func regionSlugs(regions []regionChoice) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// Repos print without a leading slash, as projects and service accounts do,
+// and what prints is a reference every command takes back.
+func TestRepoRefsPrintWithoutLeadingSlash(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "gh/acme/web", qualifyRepoRef(mirrorCloneForge, "acme/web"))
+	assert.Equal(t, "et/acme/web", nativeRepoPath("acme/web"))
+	assert.Equal(t, "et/acme/web", nativeRepoPath("/acme/web/"))
+	assert.Equal(t, "gh/acme/web", mirrorRepoRef{forge: mirrorCloneForge, owner: "acme", repo: "web"}.qualified())
+	for _, printed := range []string{"gh/acme/web", "et/acme/web"} {
+		ref, err := parseMirrorRepoRef(printed)
+		require.NoError(t, err, printed)
+		assert.Equal(t, printed, ref.qualified(), "a printed ref parses back to itself")
+	}
+}
+
+// --name matches the NAME column, which no longer has a leading slash; a
+// filter typed in the older /gh/... form still matches, and either form stays
+// anchored at the forge rather than matching an owner that merely ends in it.
+//
+// Not parallel: serveRepoList swaps the package-level core client.
+func TestRepoMirrorList_NameFilterTakesEitherForm(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	for _, name := range []string{"gh/acme", "/gh/acme"} {
+		serveRepoList(t, []coreapi.RepoIndexEntry{
+			onboardedEntry("acme/web", "private", "us"),
+			onboardedEntry("other/web", "private", "us"),
+			onboardedEntry("xgh/acme-api", "private", "us"),
+		}, clusters, false)
+		stdout, _ := runMirrorList(t, "--name", name)
+		assert.Contains(t, stdout, "gh/acme/web", name)
+		assert.NotContains(t, stdout, "other/web", name)
+		assert.NotContains(t, stdout, "xgh/acme-api", name)
+	}
+}
+
+func TestFilterRepoDirByName(t *testing.T) {
+	t.Parallel()
+	rows := func() []repoDirRow {
+		return []repoDirRow{
+			{Repo: "gh/acme/web"},
+			{Repo: "gh/xgh/acme-api"},
+			{Repo: "et/high/acme"},
+			{Repo: "et/acme/site"},
+		}
+	}
+	names := func(rs []repoDirRow) []string {
+		out := make([]string, len(rs))
+		for i, r := range rs {
+			out[i] = r.Repo
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"gh/acme", []string{"gh/acme/web"}},
+		{"/gh/acme", []string{"gh/acme/web"}},
+		{"GH/Acme", []string{"gh/acme/web"}},
+		{"et/acme", []string{"et/acme/site"}},
+		{"/et/", []string{"et/high/acme", "et/acme/site"}},
+		{"acme", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme", "et/acme/site"}},
+		{"acme/web", []string{"gh/acme/web"}},
+		{"/gh", []string{"gh/acme/web", "gh/xgh/acme-api"}},
+		{"/et", []string{"et/high/acme", "et/acme/site"}},
+		{"/web", []string{"gh/acme/web"}},
+		{"/high", []string{"et/high/acme"}},
+		{"gh", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme"}},
+		{"", []string{"gh/acme/web", "gh/xgh/acme-api", "et/high/acme", "et/acme/site"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, names(filterRepoDirByName(rows(), tc.name)))
+		})
+	}
 }

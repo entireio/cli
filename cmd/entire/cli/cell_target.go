@@ -19,8 +19,8 @@ import (
 const cellResolveTimeout = 5 * time.Second
 
 // requiredCellResolveTimeout bounds the control-plane lookups a repo-scoped
-// cell read cannot proceed without: resolveRepoCellTarget (trails, experts)
-// and resolveRepoCellPlacement (checkpoint/explain --repo).
+// cell read cannot proceed without: resolveRepoCellPlacement (trails,
+// checkpoint/explain --repo) and resolveNativeRepoCellPlacement (/et/ repos).
 //
 // Deliberately not cellResolveTimeout: that budget bounds *best-effort*
 // lookups whose failure silently degrades to jurisdiction routing, so it can
@@ -57,83 +57,10 @@ var newCellCoreClient = func() (cellCoreClient, error) { return coreapi.New() }
 // cached GitHub index clients do not need unrelated native lookup methods.
 var newNativeRepoCellCoreClient = func() (nativeRepoCellCoreClient, error) { return coreapi.New() }
 
-// resolveRepoCellTarget resolves the entire-api cell that HOSTS the given
-// repo, plus that cell's jurisdiction, so a repo-scoped call (trails, experts)
-// reaches the region that owns the repo — mirroring how the entire.io BFF
-// selects a cell per repo (list-repos-index.ts' processingPlacement()) rather
-// than using the caller's home cell.
-//
-// This is NOT best-effort: every failure (control-plane error or timeout,
-// repo not onboarded, no/failed/suspended processing placement, missing
-// apiUrl) returns a descriptive error instead of falling back to the
-// caller's home cell. A silent wrong-region "success" is worse than a command
-// failure for repo-scoped data — that fallback is exactly how a mirrored repo
-// like entirehq/entire.io used to read (or fail to read) the wrong region's
-// trails.
-//
-// Placement source:
-//   - ulid form: coreapi.GetRepo(ulid) -> Repo.ClusterHost, mapped by host via
-//     cellTargetForClusterHost. A ULID already names one placement
-//     unambiguously, so there is no processing-placement lookup to do.
-//   - owner/repo form: delegates to resolveRepoCellPlacement (see its doc
-//     comment for why the two functions stay separate) and discards the
-//     placement id.
-func resolveRepoCellTarget(ctx context.Context, fullName, ulid string) (*auth.CellTarget, error) {
-	if strings.TrimSpace(ulid) != "" {
-		ctx, cancel := context.WithTimeout(ctx, requiredCellResolveTimeout)
-		defer cancel()
-
-		c, err := newCellCoreClient()
-		if err != nil {
-			return nil, fmt.Errorf("control plane unavailable: %w", err)
-		}
-		repo, err := c.GetRepo(ctx, coreapi.GetRepoParams{RepoId: ulid})
-		if err != nil {
-			return nil, cellPlacementError(ctx, ulid, fmt.Errorf("resolve the Entire cell for %s: %w", ulid, err))
-		}
-		clusterHost := strings.TrimSpace(repo.Response.ClusterHost.Or(""))
-		if clusterHost == "" {
-			return nil, fmt.Errorf("resolve the Entire cell for %s: repo has no cluster host", ulid)
-		}
-		target, err := cellTargetForClusterHost(ctx, c, clusterHost)
-		if err != nil {
-			return nil, cellPlacementError(ctx, ulid, fmt.Errorf("resolve the Entire cell for %s: %w", ulid, err))
-		}
-		return target, nil
-	}
-
-	placement, err := resolveRepoCellPlacementByFullName(ctx, fullName)
-	if err != nil {
-		return nil, err
-	}
-	return placement.Target, nil
-}
-
-// resolveRepoCellPlacementByFullName parses an owner/repo name and resolves
-// the processing placement. Keeping this boundary shared ensures callers that
-// need both the cell and repo ID make exactly the same placement choice as
-// callers that need only the cell.
-func resolveRepoCellPlacementByFullName(ctx context.Context, fullName string) (repoCellPlacement, error) {
-	owner, repo, ok := strings.Cut(strings.TrimSpace(fullName), "/")
-	if !ok || owner == "" || repo == "" {
-		return repoCellPlacement{}, fmt.Errorf("invalid repo %q: expected owner/repo", fullName)
-	}
-	return resolveRepoCellPlacement(ctx, owner, repo)
-}
-
-// cellTargetForClusterHost maps a known cluster host to a cell apiUrl +
-// jurisdiction via the coreapi cluster catalog, the authoritative source for a
-// jurisdiction's cell URL. Used by the ULID path only: a GetRepo response
-// names a cluster host, not a slug.
-func cellTargetForClusterHost(ctx context.Context, c cellCoreClient, clusterHost string) (*auth.CellTarget, error) {
-	clusters, err := c.ListClusters(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list clusters: %w", err)
-	}
-	return cellTargetForClusterHostInCatalog(clusters.Clusters, clusterHost)
-}
-
-// cellTargetForClusterHostInCatalog also serves callers holding the catalog.
+// cellTargetForClusterHostInCatalog maps a known cluster host to a cell
+// apiUrl + jurisdiction via the coreapi cluster catalog, the authoritative
+// source for a jurisdiction's cell URL. Used by the native-repo path: a
+// GetRepo response names a cluster host, not a slug.
 func cellTargetForClusterHostInCatalog(clusters []coreapi.Cluster, clusterHost string) (*auth.CellTarget, error) {
 	cluster, ok := matchClusterByHost(clusters, clusterHost)
 	if !ok {
@@ -153,7 +80,7 @@ func cellTargetForClusterHostInCatalog(clusters []coreapi.Cluster, clusterHost s
 // the misses it survives ("cluster not in catalog", "cell name does not appear
 // in any catalog URL"). Joining on slug alone here made the single-repo path
 // hard-fail on exactly the catalog gap the fan-out was written to tolerate,
-// leaving `entire trail`, `entire experts` and `explain --repo` strictly
+// leaving `entire trail` and `explain --repo` strictly
 // narrower than `entire search`.
 //
 // Unlike the fan-out there is deliberately no jurisdiction-default tier: that
@@ -218,7 +145,7 @@ func (e *repoNotOnboardedError) Unwrap() []error { return []error{e.inner, errRe
 
 // resolveProcessingPlacement resolves fullName's PROCESSING placement — the
 // placement id and cell entire-api and the control plane treat as
-// authoritative for repo-scoped data (trails, experts, checkpoint/explain),
+// authoritative for repo-scoped data (trails, checkpoint/explain),
 // mirroring the entire.io BFF's processingPlacement() selection
 // (list-repos-index.ts). A repo can be mirrored in several regions; only this
 // one placement is guaranteed to hold the repo's actual data.
@@ -388,15 +315,6 @@ func nativeRepoCellPlacementInCatalog(repo *coreapi.Repo, clusters []coreapi.Clu
 // mirrored elsewhere too. Taking the id from one placement and routing to a
 // cell chosen some other way asks a cell about an id it has never seen, which
 // comes back as an indistinguishable 404.
-//
-// resolveRepoCellTarget's owner/repo path delegates to this function and
-// discards RepoID, rather than the two duplicating the same resolution body:
-// the two functions exist separately only because their callers need
-// different return shapes for the same lookup. Some owner/repo callers only
-// need the cell (resolveRepoCellTarget's own callers) and go through that
-// thinner wrapper; others — explain --repo, experts --repo — also need the
-// placement id (repo_id) and call this one directly instead of re-deriving it
-// a second way.
 func resolveRepoCellPlacement(ctx context.Context, owner, repo string) (repoCellPlacement, error) {
 	ctx, cancel := context.WithTimeout(ctx, requiredCellResolveTimeout)
 	defer cancel()
@@ -425,7 +343,7 @@ func resolveRepoCellPlacement(ctx context.Context, owner, repo string) (repoCell
 // deadline surfaces as whichever "not found"/"no processing placement" error
 // the caller's lookup happened to return, and the user goes looking for a
 // missing mirror instead of a slow control plane. subject is the repo the
-// lookup was for, named however the caller addressed it (owner/repo or ULID).
+// lookup was for, as the caller named it (owner/repo or project/repo).
 //
 // Only DeadlineExceeded is relabelled. A cancelled context is a Ctrl+C, not a
 // timeout, and calling it one sends the user hunting a slow control plane that
@@ -438,22 +356,10 @@ func cellPlacementError(ctx context.Context, subject string, fallback error) err
 	return fallback
 }
 
-// isActiveMirror reports whether a mirror placement can currently serve the
-// repo: not archived, and not in a failed/suspended clone state. An unset status
-// is treated as active (older data). Shared by every caller that must ignore
-// placements a cell can't answer for.
-func isActiveMirror(m coreapi.Mirror) bool {
-	if m.IsArchived.Or(false) {
-		return false
-	}
-	st := m.Status.Or(coreapi.MirrorStatusReady)
-	return st != coreapi.MirrorStatusFailed && st != coreapi.MirrorStatusSuspended
-}
-
 // matchClusterByHost finds the catalog cluster whose public host equals
 // clusterHost (case-insensitive). The cluster's apiUrl + jurisdiction are the
-// authoritative cell coordinates. Used by the ULID path (GetRepo returns a
-// host, not a slug).
+// authoritative cell coordinates. Used by the native-repo path (GetRepo
+// returns a host, not a slug).
 func matchClusterByHost(clusters []coreapi.Cluster, clusterHost string) (coreapi.Cluster, bool) {
 	want := strings.ToLower(strings.TrimSpace(clusterHost))
 	if want == "" {

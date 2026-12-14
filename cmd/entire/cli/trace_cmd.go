@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 
-	"github.com/entireio/cli/cmd/entire/cli/entiredir"
-	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/perf"
 	"github.com/spf13/cobra"
@@ -70,13 +68,13 @@ Examples:
 			// yet" outcome as an absent log file — render an empty result
 			// rather than an error.
 			var entries []traceEntry
-			root, err := entiredir.OpenAtForRead(repoRoot)
+			root, logName, _, err := openLogForRead(cmd.Context(), repoRoot)
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 			case err != nil:
 				return fmt.Errorf("open %s: %w", paths.EntireDir, err)
 			default:
-				entries, err = collectTraceEntries(root, logging.LogName, last, hookFilter, slowOnly)
+				entries, err = collectTraceEntries(root, logName, last, hookFilter, slowOnly)
 				if err != nil {
 					return fmt.Errorf("collecting trace entries: %w", err)
 				}
