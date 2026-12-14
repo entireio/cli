@@ -3244,6 +3244,62 @@ func TestRunStatus_MalformedLocalCheckpointRemoteIsWithheld(t *testing.T) {
 	}
 }
 
+// TestRunStatus_MalformedLocalCheckpointRemoteWithheldOnEveryPath: the
+// withheld report does not depend on a push probe against the elected remote,
+// so it holds with pushing off and with no remotes, where "checkpoints use the
+// git remote instead" would misstate it.
+//
+// Not parallel: repository CWD is process-global.
+func TestRunStatus_MalformedLocalCheckpointRemoteWithheldOnEveryPath(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed string
+		addOrigin bool
+		wantText  string
+	}{
+		{name: "push_sessions_off", committed: `{"enabled": true, "strategy_options": {"push_sessions": false}}`, addOrigin: true, wantText: "Checkpoint remote configuration:"},
+		{name: "no_remotes", committed: testSettingsEnabled, wantText: "Checkpoints NOT syncing:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.IsolateGitConfigEnv(t)
+			setupTestRepo(t)
+			writeSettings(t, tc.committed)
+			writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/private-checkpoints/"}}}`)
+			if tc.addOrigin {
+				testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+			}
+
+			var text bytes.Buffer
+			if err := runStatus(t.Context(), &text, false, false); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+			out := text.String()
+			if !strings.Contains(out, tc.wantText) || !strings.Contains(out, ".entire/settings.local.json") {
+				t.Errorf("expected %q naming the local file, got:\n%s", tc.wantText, out)
+			}
+			if strings.Contains(out, "use the git remote instead") {
+				t.Errorf("a withheld store must not be reported as falling back to the git remote, got:\n%s", out)
+			}
+
+			var js bytes.Buffer
+			if err := runStatus(t.Context(), &js, false, true); err != nil {
+				t.Fatalf("runStatus(json) error = %v", err)
+			}
+			var result map[string]json.RawMessage
+			if err := json.Unmarshal(js.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := result["checkpoint_remote_malformed"]; ok {
+				t.Errorf("a withheld entry must not be reported as checkpoint_remote_malformed: %s", js.String())
+			}
+			var syncErr string
+			if err := json.Unmarshal(result["checkpoint_sync_error"], &syncErr); err != nil || !strings.Contains(syncErr, ".entire/settings.local.json") {
+				t.Errorf("checkpoint_sync_error must name the file: %s", js.String())
+			}
+		})
+	}
+}
+
 func TestRunStatus_CheckpointSyncHiddenWhenNoRemotes(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
 	setupTestRepo(t)

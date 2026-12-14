@@ -2447,7 +2447,8 @@ func (s *EntireSettings) GetCheckpointRemote() *CheckpointRemoteConfig {
 }
 
 // parseCheckpointRemote is the one reader of strategy_options.checkpoint_remote:
-// the usable config, or why the entry present is unusable. Absent is (nil, "").
+// the usable config, or why the entry present is unusable. Absent or null is
+// (nil, "").
 // GetCheckpointRemote and MalformedCheckpointRemote are both built on it, so
 // the reason status gives can never disagree with what the reader rejected.
 //
@@ -2458,7 +2459,12 @@ func (s *EntireSettings) parseCheckpointRemote() (*CheckpointRemoteConfig, strin
 		return nil, ""
 	}
 	val, ok := s.StrategyOptions["checkpoint_remote"]
-	if !ok {
+	// A JSON null names no store, so it is not a malformed one: in a
+	// developer's own layer it is how they unset the project's store for their
+	// clone (the merge copies the null over the committed value), and
+	// withholding it would keep their checkpoints local. Pushes fall back for
+	// it as on main. HasCheckpointRemoteKey still counts it as present.
+	if !ok || val == nil {
 		return nil, ""
 	}
 	m, ok := val.(map[string]any)

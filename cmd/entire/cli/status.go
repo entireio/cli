@@ -668,7 +668,7 @@ func computeCheckpointSyncInfo(ctx context.Context, s *EntireSettings) checkpoin
 // unpushed counter supplied, so a caller that already listed the outgoing
 // checkpoints does not list them again.
 func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, countUnpushed func(ctx context.Context, remoteName string) int) checkpointSyncInfo {
-	info := checkpointSyncInfo{PushDisabled: s.IsPushSessionsDisabled(), Malformed: s.MalformedCheckpointRemote()}
+	info := checkpointSyncInfo{PushDisabled: s.IsPushSessionsDisabled()}
 	// Only git-refs delivery reads the policy, so on git-branch it says nothing.
 	if refs, err := primaryBackendIsRefsAfter(ctx, ""); err == nil && refs {
 		if policy, err := settings.LoadCheckpointPushPolicy(ctx); err != nil {
@@ -676,6 +676,19 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		} else {
 			info.PushPolicy = policy
 		}
+	}
+
+	// Malformed means "falling back to the git remote", which only a
+	// committed entry does. One the developer wrote is withheld instead, on
+	// every path below (pushing off, no remotes, a failed election), so it is
+	// decided by provenance here rather than by a later push probe. Err names
+	// it; with pushing off the text words it as a configuration problem.
+	if err := checkpointremote.WithheldMalformedCheckpointRemote(ctx, s); err != nil {
+		info.Err = err.Error()
+		return info
+	}
+	if checkpointremote.MalformedCommittedCheckpointRemote(ctx, s) {
+		info.Malformed = s.MalformedCheckpointRemote()
 	}
 
 	elected, err := strategy.ResolveCheckpointSyncRemote(ctx)
@@ -723,18 +736,6 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	// follow-up metadata fetch dials, and status must stay network-free.
 	// Accepted divergence: a real push to a different named remote may derive
 	// PushURL differently than this elected-remote probe does.
-	// A malformed entry the developer wrote themselves is withheld at
-	// pre-push, not fallen back from, so naming the elected remote would
-	// misstate where checkpoints go. PushURL decides, as it does for pre-push.
-	if info.Malformed != "" && !info.PushDisabled {
-		if _, _, err := checkpointremote.PushURL(ctx, elected.Name); errors.Is(err, checkpointremote.ErrCheckpointRemoteUnroutable) {
-			// Err names the reason; Malformed means "falling back", which
-			// this entry is not, so text and --json both drop it.
-			info.Err = err.Error()
-			info.Malformed = ""
-			return info
-		}
-	}
 	if cr := s.GetCheckpointRemote(); cr != nil {
 		dedicated, done := dedicatedCheckpointStoreInUse(ctx, s, elected.Name, &info)
 		if done {
@@ -1451,9 +1452,9 @@ type statusJSON struct {
 	// CheckpointRemoteMalformed says why a configured checkpoint_remote is
 	// unusable (no provider or repo, or a repo that is not a valid owner/name
 	// path). Checkpoints then use the elected remote as if none were set.
-	// Absent when the entry is withheld instead (one in an untracked
-	// settings.local.json or the user settings file): checkpoint_sync_error
-	// carries that, with the same reason.
+	// Set only for a committed entry. One in an untracked settings.local.json
+	// or the user settings file is withheld instead, and checkpoint_sync_error
+	// carries that with the same reason, whether or not pushing is enabled.
 	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`

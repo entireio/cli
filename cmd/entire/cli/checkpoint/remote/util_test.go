@@ -1681,6 +1681,13 @@ func TestPushURL_MalformedOwnCheckpointRemoteIsWithheld(t *testing.T) {
 			local:      `{"strategy_options":{"checkpoint_remote":` + malformed + `}}`,
 			trackLocal: true,
 		},
+		{
+			// null unsets the project's store for this clone, as on main:
+			// it names no store, so there is nothing to withhold for.
+			name:      "local_null_unsets_the_committed_store",
+			committed: `{"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/checkpoints"}}}`,
+			local:     `{"strategy_options":{"checkpoint_remote":null}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configDir := t.TempDir()

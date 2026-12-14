@@ -113,7 +113,7 @@ func TestMalformedCheckpointRemote(t *testing.T) {
 	}{
 		{name: "absent", want: ""},
 		{name: "valid", entry: map[string]any{"provider": "github", "repo": "org/cp"}, set: true, want: ""},
-		{name: "null", entry: nil, set: true, want: "not an object"},
+		{name: "null", entry: nil, set: true, want: ""}, // null unsets; see TestCheckpointRemote_NullIsNotMalformed
 		{name: "string", entry: "org/cp", set: true, want: "not an object"},
 		{name: "no provider", entry: map[string]any{"repo": "org/cp"}, set: true, want: "no provider"},
 		{name: "no repo", entry: map[string]any{"provider": "github"}, set: true, want: "no repo"},
@@ -280,4 +280,17 @@ func TestHasCheckpointRemoteKey(t *testing.T) {
 	assert.True(t, (&EntireSettings{StrategyOptions: map[string]any{
 		"checkpoint_remote": nil,
 	}}).HasCheckpointRemoteKey(), "null entry still counts as present")
+}
+
+// TestCheckpointRemote_NullIsNotMalformed: a JSON null names no store. In a
+// developer's own layer it is how they unset the project's checkpoint_remote
+// for their clone (the merge copies the null over the committed value), so it
+// must not read as a malformed entry that gets withheld. The key still counts
+// as present (TestHasCheckpointRemoteKey).
+func TestCheckpointRemote_NullIsNotMalformed(t *testing.T) {
+	t.Parallel()
+	s := &EntireSettings{StrategyOptions: map[string]any{"checkpoint_remote": nil}}
+	assert.True(t, s.HasCheckpointRemoteKey())
+	assert.Nil(t, s.GetCheckpointRemote())
+	assert.Empty(t, s.MalformedCheckpointRemote())
 }

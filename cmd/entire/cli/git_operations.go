@@ -708,12 +708,13 @@ func listCheckpointRefsOnRemote(ctx context.Context, defaultTimeout time.Duratio
 	if v := s.CheckpointRefListTimeoutValue(); v > 0 {
 		candidateTimeout = v
 	}
-	if s.GetCheckpointRemote() != nil || remote.MalformedCommittedCheckpointRemote(ctx, s) {
+	if s.GetCheckpointRemote() != nil || remote.UnusableCheckpointRemoteFallsBack(ctx, s) {
 		// The elected remote joins FetchURL's ownership vote (see
 		// strategy.LeadCheckpointReadRemote); guarded by the configured
-		// checkpoint_remote above. A malformed committed entry is refused
-		// like a vetoed store, so FetchURL names the elected remote's push
-		// destination, where the fallen-back writes went.
+		// checkpoint_remote above. An entry that names no usable store
+		// (malformed committed, or null) is refused like a vetoed store, so
+		// FetchURL names the elected remote's push destination, where the
+		// fallen-back writes went.
 		url, err := remote.FetchURL(ctx, remote.FetchURLOptions{
 			WorktreeRoot:   worktreeRoot,
 			LeadReadRemote: strategy.LeadCheckpointReadRemote(ctx),

@@ -229,6 +229,18 @@ func TestFetchCheckpointRefFrom_MalformedLocalCheckpointRemoteKeepsLegacyTarget(
 	require.Equal(t, originHash, localRefHash(t, workDir, ref))
 }
 
+// A null in the developer's own settings.local.json unsets the project's store
+// for this clone. Writes fall back to the elected remote for it, as on main, so
+// reads follow them there rather than reading origin alone.
+func TestFetchCheckpointRefFrom_LocalNullCheckpointRemoteFollowsWrites(t *testing.T) {
+	workDir, ref, upstreamHash, _ := candidatesFixture(t, true, true)
+	testutil.WriteFile(t, workDir, ".entire/settings.json", `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/checkpoints"},"checkpoint_push_remote":"upstream"}}`)
+	testutil.WriteFile(t, workDir, ".entire/settings.local.json", `{"strategy_options":{"checkpoint_remote":null}}`)
+
+	require.NoError(t, FetchCheckpointRefFrom(t.Context(), ref, []string{"upstream", "origin"}, nil))
+	require.Equal(t, upstreamHash, localRefHash(t, workDir, ref), "reads must follow the writes to upstream")
+}
+
 func candidateRemoteURL(t *testing.T, dir, name string) string {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "remote", "get-url", name).Output()

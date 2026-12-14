@@ -155,7 +155,7 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	config := s.GetCheckpointRemote()
-	if config == nil && !MalformedCommittedCheckpointRemote(ctx, s) {
+	if config == nil && !UnusableCheckpointRemoteFallsBack(ctx, s) {
 		url, authoritative, err := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		return url, authoritative, false, err
 	}
@@ -398,7 +398,7 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
-		if err := withheldMalformedCheckpointRemote(ctx, s); err != nil {
+		if err := WithheldMalformedCheckpointRemote(ctx, s); err != nil {
 			return "", true, err
 		}
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
@@ -539,7 +539,10 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 // vetoed.
 func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *settings.CheckpointRemoteConfig, originURL string, ownershipURLs []string, ownershipErr error) (refused bool, reason, checkpointRepo string) {
 	if config == nil {
-		return true, s.MalformedCheckpointRemote(), ""
+		if reason := s.MalformedCheckpointRemote(); reason != "" {
+			return true, reason, ""
+		}
+		return true, "checkpoint_remote is null", ""
 	}
 	if ownershipErr != nil {
 		return true, ownershipErr.Error(), config.Repo
@@ -549,14 +552,14 @@ func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *s
 }
 
 // logFetchSideRefusal explains why reads skip the configured checkpoint_remote.
-// A malformed committed entry gets its own message: its reason is a parse
-// error, not an ownership verdict, and the settings.local.json hint would be
-// wrong for it, since a malformed entry there is withheld rather than used.
-func logFetchSideRefusal(ctx context.Context, malformed bool, checkpointRepo, reason string) {
-	if malformed {
-		logging.Warn(ctx, "checkpoint-remote: ignoring malformed committed checkpoint_remote; reading checkpoints from the elected remote instead",
+// An entry that names no usable store (malformed committed, or null) gets its
+// own message: its reason is not an ownership verdict, and the
+// settings.local.json hint would be wrong for it, since a malformed entry
+// there is withheld rather than used.
+func logFetchSideRefusal(ctx context.Context, unusable bool, checkpointRepo, reason string) {
+	if unusable {
+		logging.Warn(ctx, "checkpoint-remote: checkpoint_remote names no usable store; reading checkpoints from the elected remote, where writes fell back to",
 			slog.String("reason", reason),
-			slog.String("hint", "fix or remove strategy_options.checkpoint_remote in .entire/settings.json"),
 		)
 		return
 	}
@@ -567,17 +570,32 @@ func logFetchSideRefusal(ctx context.Context, malformed bool, checkpointRepo, re
 	)
 }
 
+// UnusableCheckpointRemoteFallsBack reports whether a checkpoint_remote key is
+// present but names no usable store, and writes fell back to the push remote
+// for it: a malformed committed entry, or a null in any layer (a developer's
+// null unsets the project's store for their clone). Reads follow those writes
+// to the elected remote, classified as for a vetoed store (fetchURLResolved).
+// A malformed entry the developer wrote is withheld instead
+// (WithheldMalformedCheckpointRemote), so nothing was written for it and it is
+// excluded.
+func UnusableCheckpointRemoteFallsBack(ctx context.Context, s *settings.EntireSettings) bool {
+	if s == nil || !s.HasCheckpointRemoteKey() || s.GetCheckpointRemote() != nil {
+		return false
+	}
+	return s.MalformedCheckpointRemote() == "" || s.OwnCheckpointRemoteSource(ctx) == ""
+}
+
 // MalformedCommittedCheckpointRemote reports whether the checkpoint_remote in
 // effect is malformed and did not come from a developer-owned file: the
 // committed settings, or a tracked "local" file. Both directions treat it as a
 // store the ownership vote refused — writes fall back to the push remote, and
 // reads follow them there — while a malformed entry the developer wrote is
-// withheld instead (withheldMalformedCheckpointRemote).
+// withheld instead (WithheldMalformedCheckpointRemote).
 func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
 	return s.MalformedCheckpointRemote() != "" && s.OwnCheckpointRemoteSource(ctx) == ""
 }
 
-// withheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
+// WithheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
 // malformed checkpoint_remote the developer wrote themselves (in
 // .entire/settings.local.json or the user settings file), and nil otherwise.
 //
@@ -587,7 +605,7 @@ func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireS
 // repository. A malformed committed entry still falls back: that is the
 // anti-bypass rule, and withholding there would let a repository switch off
 // checkpoint sync for everyone who clones it.
-func withheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) error {
+func WithheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) error {
 	reason := s.MalformedCheckpointRemote()
 	if reason == "" {
 		return nil
