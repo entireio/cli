@@ -520,7 +520,7 @@ func saveReviewProfile(ctx context.Context, profileName string, profile settings
 			defaultName = profileName
 		}
 	}
-	return writeRawReviewProfiles(path, raw, profiles, defaultName)
+	return writeRawReviewProfiles(ctx, path, raw, profiles, defaultName)
 }
 
 func lowerReviewDefaultOrProfiles(ctx context.Context, scope reviewSettingsScope) (bool, error) {
@@ -592,7 +592,7 @@ func decodeRawReviewDefault(raw map[string]json.RawMessage) string {
 	return ""
 }
 
-func writeRawReviewProfiles(path string, raw map[string]json.RawMessage, profiles map[string]settings.ReviewProfileConfig, defaultName string) error {
+func writeRawReviewProfiles(ctx context.Context, path string, raw map[string]json.RawMessage, profiles map[string]settings.ReviewProfileConfig, defaultName string) error {
 	profilesJSON, err := json.Marshal(profiles)
 	if err != nil {
 		return fmt.Errorf("encode review_profiles: %w", err)
@@ -608,7 +608,7 @@ func writeRawReviewProfiles(path string, raw map[string]json.RawMessage, profile
 	// SaveProjectRaw is path-generic despite the name, so it also serves the
 	// local settings file. It writes through the shared .entire root and creates
 	// the directory, so a repo that has not been enabled yet needs nothing here.
-	if err := settings.SaveProjectRaw(path, raw); err != nil {
+	if err := settings.SaveProjectRaw(ctx, path, raw); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil

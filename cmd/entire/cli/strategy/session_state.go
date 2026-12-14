@@ -25,6 +25,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 )
 
@@ -371,19 +372,12 @@ func StoreAgentTypeHint(ctx context.Context, sessionID string, agentType types.A
 	}
 	defer root.Close()
 
-	f, oErr := root.OpenFile(sessionID+".agent", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if oErr != nil {
-		if errors.Is(oErr, os.ErrExist) {
-			// First-writer-wins: another caller already claimed this session.
-			return false, nil
-		}
-		return false, fmt.Errorf("failed to create agent hint file: %w", oErr)
+	// First-writer-wins: another caller may already have claimed this session.
+	created, err = osroot.ClaimOnceMarker(root, sessionID+".agent", string(agentType))
+	if err != nil {
+		return false, fmt.Errorf("failed to create agent hint file: %w", err)
 	}
-	defer f.Close()
-	if _, wErr := f.WriteString(string(agentType)); wErr != nil {
-		return false, fmt.Errorf("failed to write agent hint file: %w", wErr)
-	}
-	return true, nil
+	return created, nil
 }
 
 // ClaimSessionStartBanner records that the SessionStart banner has been emitted
@@ -409,15 +403,11 @@ func ClaimSessionStartBanner(ctx context.Context, sessionID string) (claimed boo
 	}
 	defer root.Close()
 
-	f, oErr := root.OpenFile(sessionID+".banner", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if oErr != nil {
-		if errors.Is(oErr, os.ErrExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("failed to create banner marker file: %w", oErr)
+	claimed, err = osroot.ClaimOnceMarker(root, sessionID+".banner", "")
+	if err != nil {
+		return false, fmt.Errorf("failed to create banner marker file: %w", err)
 	}
-	_ = f.Close()
-	return true, nil
+	return claimed, nil
 }
 
 // LoadAgentTypeHint reads the agent type hint written by SessionStart.
@@ -563,6 +553,10 @@ func runPostSaveEffect(ctx context.Context, effect func()) {
 	effect()
 }
 
+// saveMutatedSessionState is the save MutateSessionStateOnSaved performs. It is
+// a variable only so tests can make that save fail; nothing else replaces it.
+var saveMutatedSessionState = SaveSessionState
+
 // MutateSessionStateOnSaved is MutateSessionState plus onSaved, an effect that
 // runs only once the state fn mutated has been durably written — and never
 // while the session gate is held.
@@ -651,7 +645,7 @@ func MutateSessionStateOnSaved(ctx context.Context, sessionID string, fn func(*S
 		}
 		return err
 	}
-	if err := SaveSessionState(ctx, state); err != nil {
+	if err := saveMutatedSessionState(ctx, state); err != nil {
 		return fmt.Errorf("save session state: %w", err)
 	}
 	// Copied out before the defer clears gate.afterSave, into a fresh slice so
@@ -881,6 +875,21 @@ func stateLockInCommonDir(commonDir, sessionID string) (stateLock, error) {
 	}, nil
 }
 
+// LockSessionIntentSend serializes a session's intent senders, so their
+// writes reach entire-api in the order they record them. It is not the state
+// lock: a sender holds it across network calls, and hooks must not wait on it.
+func LockSessionIntentSend(ctx context.Context, sessionID string) (release func(), err error) {
+	lock, err := stateLockForSession(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve session intent send lock: %w", err)
+	}
+	release, err = flock.AcquireContextIn(ctx, lock.root, SessionLockDirName+"/"+sessionID+".intent-send.lock")
+	if err != nil {
+		return nil, fmt.Errorf("acquire session intent send lock: %w", err)
+	}
+	return release, nil
+}
+
 // SessionLockNoticeDelay is how long a user-facing clear waits before telling
 // the user it is blocked on a session's state lock. Short enough that a real
 // stall is announced promptly, long enough that the uncontended case -- the
@@ -922,7 +931,7 @@ func withLockWaitNotice(sessionID string, errW io.Writer, notifyAfter time.Durat
 		case <-time.After(notifyAfter):
 			if errW != nil {
 				fmt.Fprintf(errW, "Waiting for session %s to release its state lock "+
-					"(a checkpoint condensation can hold it for ~30s; Ctrl-C twice to force quit)...\n", sessionID)
+					"(a checkpoint condensation can hold it for ~30s; Ctrl-C twice to force quit)...\n", tuiutil.SanitizeDisplayLine(sessionID))
 			}
 		}
 	}()

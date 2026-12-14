@@ -16,6 +16,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 )
 
@@ -103,7 +104,7 @@ func openWorktreeAdmin(ctx context.Context, root, worktreeID string) (admin *os.
 	// worktrees/<id> directory that is not root's Git directory (one in another
 	// repository whose commondir points here). That directory belongs to the
 	// real <id> worktree; reading or marking it for root would confuse the two.
-	if metadata, err := gitrepo.ResolveWorktreeMetadata(root); err != nil || !sameDir(metadata.GitDir, adminPath) {
+	if metadata, err := gitrepo.ResolveWorktreeMetadata(root); err != nil || !paths.SameDir(metadata.GitDir, adminPath) {
 		closeAdmin()
 		if err == nil {
 			err = fmt.Errorf("%s is not the Git directory of %s", adminPath, root)
@@ -193,7 +194,7 @@ func worktreeEntryCurrent(ctx context.Context, root, key string, work *session.W
 		// gets an entry, so the main worktree's record must not count in one:
 		// it is current only in the checkout it was made in. A record without
 		// a path predates both.
-		return work.Path == "" || sameDir(work.Path, root), nil
+		return work.Path == "" || paths.SameDir(work.Path, root), nil
 	}
 	if work.Incarnation == "" {
 		return false, nil

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
@@ -178,10 +180,13 @@ func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why st
 		logging.Warn(ctx, "pre-push: cannot read the checkpoint queue to check pushed commits", slog.String("error", err.Error()))
 		return nil
 	}
+	if listed == nil {
+		listed = listWaitingSpellings(ctx, repo, waiting)
+	}
 	tips := make(map[plumbing.Hash]plumbing.ReferenceName, len(waiting))
 	for ref := range waiting {
-		if hash, err := localTip(repo, listed, ref); err == nil {
-			tips[hash] = ref
+		for hash, holder := range checkpoint.SpellingTips(repo, listed, ref) {
+			tips[hash] = holder
 		}
 	}
 	if len(tips) == 0 {
@@ -201,6 +206,18 @@ func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why st
 		}
 	}
 	return nil
+}
+
+// listWaitingSpellings lists both spellings of each waiting checkpoint when
+// the queue was looked up ref by ref, so a packed spelling hidden behind a
+// loose one is still guarded. A failed listing leaves the per-ref lookups.
+func listWaitingSpellings(ctx context.Context, repo *git.Repository, waiting map[plumbing.ReferenceName]struct{}) map[plumbing.ReferenceName]plumbing.Hash {
+	listed, err := checkpoint.ListShardSpellings(ctx, repo, slices.Collect(maps.Keys(waiting)))
+	if err != nil {
+		logging.Debug(ctx, "pre-push: could not list checkpoint shard spellings, looking up each ref", slog.String("error", err.Error()))
+		return nil
+	}
+	return listed
 }
 
 // maxTagPeel bounds how many tag objects peelToCommit follows, so a cycle in a
@@ -275,24 +292,32 @@ func warnOuterPushUncheckable(ctx context.Context) {
 // CheckpointRefExists reports whether checkpointID has its own checkpoint ref
 // locally, whether or not it is queued.
 func CheckpointRefExists(ctx context.Context, checkpointID id.CheckpointID) (bool, error) {
+	_, found, err := CheckpointRefTip(ctx, checkpointID)
+	return found, err
+}
+
+// CheckpointRefTip returns the local tip of checkpointID's own checkpoint ref,
+// and whether it exists.
+func CheckpointRefTip(ctx context.Context, checkpointID id.CheckpointID) (plumbing.Hash, bool, error) {
 	ref, err := checkpoint.RefName(checkpointID)
 	if err != nil {
-		return false, fmt.Errorf("checkpoint ref for %s: %w", checkpointID, err)
+		return plumbing.ZeroHash, false, fmt.Errorf("checkpoint ref for %s: %w", checkpointID, err)
 	}
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return false, fmt.Errorf("open repository: %w", err)
+		return plumbing.ZeroHash, false, fmt.Errorf("open repository: %w", err)
 	}
 	defer repo.Close()
 	// The ref may be stored under its case-folded shard, which the canonical
 	// name stops resolving to once git packs it.
-	if _, _, err := checkpoint.StoredRef(repo, nil, ref); err != nil {
-		if errors.Is(err, plumbing.ErrReferenceNotFound) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read %s: %w", ref, err)
+	_, tip, err := checkpoint.StoredRef(repo, nil, ref)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return plumbing.ZeroHash, false, nil
 	}
-	return true, nil
+	if err != nil {
+		return plumbing.ZeroHash, false, fmt.Errorf("read %s: %w", ref, err)
+	}
+	return tip, true, nil
 }
 
 // CheckpointWaiting reports whether checkpointID has a queued ref present

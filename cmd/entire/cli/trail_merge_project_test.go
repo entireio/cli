@@ -30,7 +30,13 @@ type projectMergeRepos struct {
 
 	mu      sync.Mutex
 	posts   []string
+	bodies  []string
 	details []string
+	// stack is the /stack read's "stack" value; empty means no stack.
+	stack string
+	// mergeStatus and mergeBody answer the merge POST; zero merges it.
+	mergeStatus int
+	mergeBody   string
 }
 
 var projectMergeDetailPath = regexp.MustCompile(`^/api/v1/repos/([^/]+)/changes/([0-9]+)(/merge)?$`)
@@ -64,12 +70,26 @@ func (s *projectMergeRepos) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			projectTrailTestChange, m[2], s.mergeability)
 		assert.NoError(s.t, err)
 	case m != nil && m[3] != "" && r.Method == http.MethodPost:
-		_, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		assert.NoError(s.t, err)
 		s.mu.Lock()
 		s.posts = append(s.posts, r.URL.Path)
+		s.bodies = append(s.bodies, string(body))
 		s.mu.Unlock()
+		if s.mergeStatus != 0 {
+			w.WriteHeader(s.mergeStatus)
+			_, err = fmt.Fprint(w, s.mergeBody)
+			assert.NoError(s.t, err)
+			return
+		}
 		_, err = fmt.Fprint(w, `{"ok":true,"mergeCommitSha":"merge-example"}`)
+		assert.NoError(s.t, err)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/repos/") && strings.HasSuffix(r.URL.Path, "/stack"):
+		stack := s.stack
+		if stack == "" {
+			stack = "null"
+		}
+		_, err := fmt.Fprint(w, `{"stack":`+stack+`}`)
 		assert.NoError(s.t, err)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/repos/") &&
 		(strings.HasSuffix(r.URL.Path, "/changes") || strings.HasSuffix(r.URL.Path, "/approvals")):
@@ -264,4 +284,51 @@ func TestProjectTrailMergeRefusesDeleteBranchFlagsOnGitHub(t *testing.T) {
 			require.Empty(t, repos.details)
 		})
 	}
+}
+
+// The project path names the changes beneath a native change before merging,
+// and reads no stack for a GitHub-backed one. Not parallel: replaces client constructors.
+func TestProjectTrailMergeListsTheChangesBeneathOnNativeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		project, origin string
+		listed          bool
+	}{
+		{"et/acme", "entire://cell.example.test/et/acme/widget", true},
+		{"gh/acme", "git@github.com:acme/widget.git", false},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			cloneWithOrigin(t, tc.origin)
+			// The fixture's project reads are addressed as gh/acme.
+			setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+				r.URL.Path = strings.Replace(r.URL.Path, "/api/v1/"+tc.project+"/", "/api/v1/gh/acme/", 1)
+				if !serveWorkingProjectRead(t, w, r) {
+					t.Errorf("unexpected project request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+			repos.stack = `{"position":2,"size":2,"base":"main","pull_requests":[{"trail_number":6},{"trail_number":7,"current":true}]}`
+
+			out, _, err := executeProjectTrailTest(t, "merge", "42", "--project", tc.project)
+			require.NoError(t, err)
+			require.Len(t, repos.bodies, 1)
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, repos.bodies[0])
+			require.Equal(t, tc.listed, strings.Contains(out, "Stack:     also merges widget/6 beneath it, all into main"), out)
+		})
+	}
+}
+
+// Beside a project change "#N" is a project trail, so the change beneath that
+// blocked the merge is named <repo>/<n>. Not parallel: replaces client constructors.
+func TestProjectTrailMergeRefusalNamesTheChangeBeneath(t *testing.T) {
+	cloneWithOrigin(t, "git@github.com:acme/widget.git")
+	serveProjectMergeTrail(t)
+	repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+	repos.mergeStatus = http.StatusUnprocessableEntity
+	repos.mergeBody = `{"error":"gates failing","code":"merge_gates_failed","detail":"its checks are red","blocking_trail":5}`
+
+	_, _, err := executeProjectTrailTest(t, "merge", "42", "--project", "gh/acme")
+
+	require.ErrorContains(t, err, "change widget/5 beneath it blocks the merge: its checks are red")
+	require.NotContains(t, err.Error(), "#5")
 }

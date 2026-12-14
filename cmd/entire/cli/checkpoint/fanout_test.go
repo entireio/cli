@@ -38,6 +38,9 @@ func (f *fakePrimary) ReadSessionContent(context.Context, id.CheckpointID, int) 
 func (f *fakePrimary) ReadSessionMetadata(context.Context, id.CheckpointID, int) (*Metadata, error) {
 	return &Metadata{}, nil
 }
+func (f *fakePrimary) ReadSessionsMetadata(context.Context, id.CheckpointID) ([]SessionMetadataResult, error) {
+	return nil, nil
+}
 func (f *fakePrimary) ReadSessionPrompts(context.Context, id.CheckpointID, int) (string, error) {
 	return "", nil
 }

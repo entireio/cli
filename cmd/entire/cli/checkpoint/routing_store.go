@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -95,16 +96,28 @@ func (s *kindRoutingStore) readOrder(checkpointID id.CheckpointID) []PersistentS
 // hit (a non-absent result with no error). A non-final store that reports absent
 // OR errors falls through to the next store, so a transient failure in one
 // backend (e.g. a git-refs on-demand fetch error) does not hide a checkpoint that
-// resolves in the fallback backend. The final store's result is returned as-is
-// (hit, absent, or error), so callers still see the backend's own not-found /
-// error signal when nothing resolved.
+// resolves in the fallback backend. When nothing resolves, the final store's
+// result is returned (hit, absent, or error), except that an absent final store
+// returns the first error an earlier store reported: a checkpoint one backend
+// holds but cannot read is not absent because the fallback lacks it.
 func firstResolved[T any](stores []PersistentStore, read func(PersistentStore) (T, error), absent func(T, error) bool) (T, error) {
 	var v T
-	var err error
+	var err, firstErr error
 	for i, st := range stores {
 		v, err = read(st)
-		if i == len(stores)-1 || (err == nil && !absent(v, err)) {
+		hit := err == nil && !absent(v, err)
+		if hit {
+			return v, nil
+		}
+		if i == len(stores)-1 {
+			if firstErr != nil && absent(v, err) {
+				var zero T
+				return zero, firstErr
+			}
 			return v, err
+		}
+		if firstErr == nil && err != nil && !absent(v, err) {
+			firstErr = err
 		}
 	}
 	return v, err
@@ -185,6 +198,44 @@ func (s *kindRoutingStore) ReadSessionMetadata(ctx context.Context, checkpointID
 	)
 }
 
+// ReadSessionsMetadata routes like firstResolved, and then retries each session
+// that failed in the resolving store against the stores after it, as
+// ReadSessionMetadata does for one session. A failed session blob in refs must
+// not hide the readable branch copy of a migrated checkpoint.
+func (s *kindRoutingStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	stores := s.readOrder(checkpointID)
+	for i, st := range stores {
+		results, err := st.ReadSessionsMetadata(ctx, checkpointID)
+		if err != nil && i < len(stores)-1 {
+			continue
+		}
+		if err == nil {
+			retryFailedSessions(ctx, checkpointID, results, stores[i+1:])
+		}
+		return results, err //nolint:wrapcheck // in-package store error surfaced verbatim
+	}
+	return nil, ErrCheckpointNotFound
+}
+
+// retryFailedSessions replaces each result that carries an error with the same
+// position read from the first fallback store that reads it.
+func retryFailedSessions(ctx context.Context, checkpointID id.CheckpointID, results []SessionMetadataResult, fallbacks []PersistentStore) {
+	for _, st := range fallbacks {
+		if !slices.ContainsFunc(results, func(r SessionMetadataResult) bool { return r.Err != nil }) {
+			return
+		}
+		fallback, err := st.ReadSessionsMetadata(ctx, checkpointID)
+		if err != nil {
+			continue
+		}
+		for i := range results {
+			if results[i].Err != nil && i < len(fallback) && fallback[i].Err == nil {
+				results[i] = fallback[i]
+			}
+		}
+	}
+}
+
 func (s *kindRoutingStore) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	return firstResolved(s.readOrder(checkpointID),
 		func(st PersistentStore) (string, error) {
@@ -243,7 +294,7 @@ func (s *kindRoutingStore) ReadTaskTranscript(ctx context.Context, checkpointID 
 			}
 			return taskTranscriptResult{transcript: transcript}, readErr //nolint:wrapcheck // in-package store error surfaced verbatim
 		},
-		func(taskTranscriptResult, error) bool { return false },
+		sessionNotFound[taskTranscriptResult],
 	)
 	if err != nil {
 		return nil, err

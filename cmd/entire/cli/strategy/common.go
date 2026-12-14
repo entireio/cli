@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,30 +122,43 @@ func IsEmptyRepository(repo *git.Repository) bool {
 
 // EnsureSetup ensures the strategy is properly set up.
 func EnsureSetup(ctx context.Context) error {
+	_, err := EnsureSetupReport(ctx, true)
+	return err
+}
+
+// EnsureSetupReport is EnsureSetup that also reports whether it installed
+// Entire's git hooks where there were none. Reinstalling hooks that were
+// already there (an upgrade, a repair) does not count. With mayInstallHooks
+// false, missing hooks are left missing; everything else is still set up.
+func EnsureSetupReport(ctx context.Context, mayInstallHooks bool) (installedGitHooks bool, err error) {
 	if err := EnsureEntireGitignore(ctx); err != nil {
-		return err
+		return false, err
 	}
+	// Before EnsurePrimaryRef, which creates the v1 branch under the
+	// git-branch backend: deciding after it would always find that branch.
+	EnsureCheckpointBackendDecided(ctx)
 
 	// Ensure the entire/checkpoints/v1 orphan branch exists for permanent session storage
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to open git repository: %w", err)
+		return false, fmt.Errorf("failed to open git repository: %w", err)
 	}
 	defer repo.Close()
 	if err := vercelconfig.InitSettings(ctx); err != nil {
-		return fmt.Errorf("failed to initialize vercel settings: %w", err)
+		return false, fmt.Errorf("failed to initialize vercel settings: %w", err)
 	}
 	if err := EnsurePrimaryRef(ctx, repo); err != nil {
-		return fmt.Errorf("failed to ensure primary metadata ref: %w", err)
+		return false, fmt.Errorf("failed to ensure primary metadata ref: %w", err)
 	}
 
 	// Install generic hooks (they delegate to strategy at runtime)
-	if !IsGitHookInstalled(ctx) {
+	if mayInstallHooks && !IsGitHookInstalled(ctx) {
 		if _, err := ReinstallGitHooks(ctx); err != nil {
-			return fmt.Errorf("failed to install git hooks: %w", err)
+			return false, fmt.Errorf("failed to install git hooks: %w", err)
 		}
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // FetchTmpRefPrefix is the namespace for temporary refs used by fetch helpers
@@ -1330,8 +1344,7 @@ func isOnlySeparators(s string) bool {
 }
 
 // ReadLatestSessionPromptFromCommittedTree reads the first prompt from a committed checkpoint's
-// latest session on the metadata branch tree. This navigates the sharded directory layout:
-// <cpID.Path()>/<latestSessionIndex>/prompt.txt
+// latest session on the metadata branch tree, the last entry of the checkpoint's sessions[].
 //
 // Falls back through earlier sessions when the latest has no prompt.
 // Avoids reading full transcripts — only reads prompt.txt files.
@@ -1343,16 +1356,14 @@ func ReadLatestSessionPromptFromCommittedTree(tree *object.Tree, cpID id.Checkpo
 		return ""
 	}
 
-	// Find the latest session subdirectory with a prompt.
-	// Sessions use 0-based indexing: 0/, 1/, 2/, etc.
-	// Start from the latest and fall back through earlier sessions
-	// when the latest has no prompt (e.g. a test or empty session was
-	// condensed alongside a real one).
-	latestIndex := max(sessionCount-1, 0)
-
-	for i := latestIndex; i >= 0; i-- {
-		sessionPath := strconv.Itoa(i)
-		sessionTree, err := cpTree.Tree(sessionPath)
+	// Fall back through earlier sessions when the latest has no prompt (e.g. a
+	// test or empty session was condensed alongside a real one).
+	folders := committedSessionFolders(cpTree, sessionCount)
+	for i := len(folders) - 1; i >= 0; i-- {
+		if folders[i] == "" {
+			continue
+		}
+		sessionTree, err := cpTree.Tree(folders[i])
 		if err != nil {
 			continue
 		}
@@ -1375,12 +1386,43 @@ func ReadLatestSessionPromptFromCommittedTree(tree *object.Tree, cpID id.Checkpo
 	return ""
 }
 
+// committedSessionFolders names each session's folder in a committed
+// checkpoint tree, in sessions[] order. Folders can have gaps (0, 2, 3), so
+// they come from root metadata.json. A checkpoint without one falls back to
+// folders 0..sessionCount-1 (at least folder 0); one whose metadata.json
+// cannot be read has no folders, rather than guessed ones.
+func committedSessionFolders(cpTree *object.Tree, sessionCount int) []string {
+	folders, err := checkpoint.SessionFolders(cpTree)
+	if err != nil {
+		return nil
+	}
+	if folders != nil {
+		return folders
+	}
+	folders = make([]string, max(sessionCount, 1))
+	for i := range folders {
+		folders[i] = strconv.Itoa(i)
+	}
+	return folders
+}
+
 // ReadAllSessionPromptsFromTree reads the first prompt for all sessions in a multi-session checkpoint.
 // Returns a slice of prompts parallel to sessionIDs (oldest to newest).
 // For single-session checkpoints, returns a slice with just the session prompt.
 func ReadAllSessionPromptsFromTree(tree *object.Tree, checkpointPath string, sessionCount int, sessionIDs []string) []string {
+	var folders []string
+	if cpTree, err := tree.Tree(checkpointPath); err == nil {
+		folders = committedSessionFolders(cpTree, sessionCount)
+	}
+	sessionPrompt := func(i int) string {
+		if i >= len(folders) || folders[i] == "" {
+			return ""
+		}
+		return ReadSessionPromptFromTree(tree, checkpointPath+"/"+folders[i])
+	}
+
 	if sessionCount <= 1 || len(sessionIDs) <= 1 {
-		prompt := ReadSessionPromptFromTree(tree, checkpointPath+"/0")
+		prompt := sessionPrompt(0)
 		if prompt == "" {
 			prompt = ReadSessionPromptFromTree(tree, checkpointPath)
 		}
@@ -1392,10 +1434,9 @@ func ReadAllSessionPromptsFromTree(tree *object.Tree, checkpointPath string, ses
 
 	prompts := make([]string, len(sessionIDs))
 
-	sessionLimit := min(sessionCount, len(prompts))
+	sessionLimit := min(len(folders), len(prompts))
 	for i := range sessionLimit {
-		sessionPath := fmt.Sprintf("%s/%d", checkpointPath, i)
-		prompts[i] = ReadSessionPromptFromTree(tree, sessionPath)
+		prompts[i] = sessionPrompt(i)
 	}
 
 	// Older committed metadata stored the latest prompt at the checkpoint root.
@@ -1512,30 +1553,51 @@ func EnsureEntireGitignore(ctx context.Context) error {
 		redact.RedactorsDirName + "/local/",
 	}
 
-	// Track what needs to be added
-	var toAdd []string
-	for _, entry := range requiredEntries {
-		if !strings.Contains(content, entry) {
-			toAdd = append(toAdd, entry)
-		}
-	}
-
-	// Nothing to add
-	if len(toAdd) == 0 {
-		return nil
-	}
+	original := content
+	content = withGitignoreSelfIgnore(content, !settings.IsSetUp(ctx) && !settings.IsSetUpLocal(ctx))
 
 	// Append missing entries to gitignore
 	var sb strings.Builder
-	for _, entry := range toAdd {
-		sb.WriteString(entry + "\n")
+	for _, entry := range requiredEntries {
+		if !strings.Contains(content, entry) {
+			sb.WriteString(entry + "\n")
+		}
 	}
 	content += sb.String()
+	if content == original {
+		return nil
+	}
 
 	if err := entiredir.WriteFile(root, gitignoreName, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("failed to write gitignore: %w", err)
 	}
 	return nil
+}
+
+// gitignoreSelfIgnore is the .entire/.gitignore line that makes the file
+// ignore itself.
+const gitignoreSelfIgnore = ".gitignore"
+
+// withGitignoreSelfIgnore adds or removes the self-ignore line. A repository
+// set up only through global enable has no settings file, and its
+// .entire/.gitignore ignores itself so the repository shows nothing
+// untracked; once a settings file exists the line goes, so the file is there
+// to commit as `entire enable` has always left it. A tracked file is
+// unaffected by ignoring itself.
+func withGitignoreSelfIgnore(content string, selfIgnore bool) string {
+	lines := strings.SplitAfter(content, "\n")
+	present := slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) == gitignoreSelfIgnore })
+	switch {
+	case selfIgnore && !present:
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			content += "\n"
+		}
+		return content + gitignoreSelfIgnore + "\n"
+	case !selfIgnore && present:
+		lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == gitignoreSelfIgnore })
+		return strings.Join(lines, "")
+	}
+	return content
 }
 
 // fileExists checks if a file exists at the given path.

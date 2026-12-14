@@ -50,6 +50,13 @@ import (
 // transcript fed from its first line, so a stream that resumes must replay
 // from line 1 rather than start a fresh adapter mid-file.
 //
+// NewClaudeAdapter also turns the context Entire injected for a turn into an
+// anchor record (OpAnchor) when the context starts with a turn anchor
+// (ParseTurnAnchor). Claude Code stores that context as an attachment of
+// type hook_additional_context right after the turn's user entry; the record
+// is keyed by the attachment's uuid and changes nothing else the adapter
+// tracks, so the messages around it fold as they would without it.
+//
 // Folding every record from Feed and a final Flush reproduces Convert's
 // output for the same bytes, with Options.StartLine 0 and the Options.Agent
 // that selects this constructor ("claude-code" for NewClaudeAdapter). Records carry no
@@ -57,6 +64,7 @@ import (
 type JSONLAdapter struct {
 	preprocess   linePreprocessor
 	perCallUsage bool // emit per-call usage snapshots (Claude Code)
+	anchors      bool // emit turn anchors from injected context (Claude Code)
 
 	lines lineSplitter
 	line  int             // source lines consumed so far
@@ -91,6 +99,7 @@ type openAssistant struct {
 func NewClaudeAdapter() *JSONLAdapter {
 	a := newJSONLAdapter(nil)
 	a.perCallUsage = true
+	a.anchors = true
 	return a
 }
 
@@ -145,6 +154,11 @@ func (a *JSONLAdapter) consumeLine(lineBytes []byte, out []Record) []Record {
 	a.line++
 	if len(bytes.TrimSpace(lineBytes)) == 0 {
 		return out
+	}
+	if a.anchors && bytes.Contains(lineBytes, turnAnchorMarker) {
+		if anchor, ok := claudeTurnAnchor(lineBytes); ok {
+			return append(out, anchorRecord(a.newKey(anchor.uuid), anchor.uuid, anchor.ts, anchor.TurnAnchor))
+		}
 	}
 	e, ok := parseLine(lineBytes, a.preprocess)
 	if !ok {
@@ -258,6 +272,63 @@ func (a *JSONLAdapter) user(e parsedEntry, out []Record) []Record {
 		TS:      e.ts,
 		Content: content,
 	})
+}
+
+// turnAnchorMarker is in every line that holds a turn anchor; a byte search
+// for it skips the other lines without parsing them. JSON encoders may
+// escape the anchor's '<' but not this.
+var turnAnchorMarker = []byte("entire-anchor")
+
+// claudeAttachmentHookContext is the attachment type under which Claude Code
+// stores the context a hook added.
+const claudeAttachmentHookContext = "hook_additional_context"
+
+// claudeAnchor is a turn anchor read from a Claude Code attachment.
+type claudeAnchor struct {
+	TurnAnchor
+
+	uuid string
+	ts   json.RawMessage
+}
+
+// claudeTurnAnchor reads the turn anchor from a hook_additional_context
+// attachment line: the first of its content strings that starts with one.
+// Claude Code stores each hook's context as one string of a content array.
+func claudeTurnAnchor(line []byte) (claudeAnchor, bool) {
+	var entry struct {
+		Type       string          `json:"type"`
+		UUID       string          `json:"uuid"`
+		Timestamp  json.RawMessage `json:"timestamp"`
+		Attachment struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		} `json:"attachment"`
+	}
+	if json.Unmarshal(line, &entry) != nil || entry.Type != "attachment" || entry.Attachment.Type != claudeAttachmentHookContext {
+		return claudeAnchor{}, false
+	}
+	for _, text := range ClaudeHookContextTexts(entry.Attachment.Content) {
+		if a, ok := ParseTurnAnchor(text); ok {
+			return claudeAnchor{TurnAnchor: a, uuid: entry.UUID, ts: entry.Timestamp}, true
+		}
+	}
+	return claudeAnchor{}, false
+}
+
+// ClaudeHookContextTexts returns the strings in the content of a Claude Code
+// hook_additional_context attachment, which holds an array of strings or a
+// single string; nil when it holds neither. The stored-copy sanitizer and the
+// converter both read anchors through it, so they agree on which exist.
+func ClaudeHookContextTexts(content json.RawMessage) []string {
+	var texts []string
+	if json.Unmarshal(content, &texts) == nil {
+		return texts
+	}
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return []string{text}
+	}
+	return nil
 }
 
 // newKey returns an unused fold key for a message starting on the current
