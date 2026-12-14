@@ -794,6 +794,10 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 		// RefFetcher: the summary backfill's absence probe fetches a ref that
 		// exists remotely but not locally (written/migrated on another
 		// machine), bounded by the write-probe budget.
+		// The backfill writes, so settle and record this clone's backend
+		// first, as every other checkpoint write does; otherwise fetching v1
+		// below could flip a later process to the branch and hide the summary.
+		strategy.EnsureCheckpointBackendDecided(ctx)
 		writeStores, openErr := checkpoint.Open(ctx, lookup.repo, checkpoint.OpenOptions{
 			RefFetcher:  remote.BoundedCheckpointRefFetcher(remote.WriteProbeFetchBudget),
 			ReadRemotes: strategy.CheckpointReadRemotes(ctx),
@@ -817,7 +821,7 @@ func runExplainCheckpointWithLookup(ctx context.Context, w, errW io.Writer, chec
 			return fmt.Errorf("open checkpoint store: %w", openErr)
 		}
 		lookup.store = reopened.Persistent
-		content, err = checkpoint.ReadLatestSessionContent(ctx, lookup.store, fullCheckpointID, summary)
+		content, err = checkpoint.ReadLatestSessionContent(ctx, transcriptOptionalReader{lookup.store}, fullCheckpointID, summary)
 		if err != nil {
 			stopLoad(false)
 			return fmt.Errorf("failed to reload checkpoint %s: %w", fullCheckpointID, err)
@@ -877,11 +881,31 @@ func loadCheckpointForExplain(ctx context.Context, lookup *explainCheckpointLook
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read checkpoint %s: %w", cpID, err)
 	}
-	content, contentErr := checkpoint.ReadLatestSessionContent(ctx, store, cpID, summary)
+	content, contentErr := checkpoint.ReadLatestSessionContent(ctx, transcriptOptionalReader{store}, cpID, summary)
 	if contentErr != nil {
 		return nil, nil, fmt.Errorf("failed to read checkpoint content for %s: %w", cpID, contentErr)
 	}
 	return summary, content, nil
+}
+
+// transcriptOptionalReader reads a session for explain even when its
+// checkpoint holds no transcript. Such a checkpoint is written on purpose when
+// the transcript could not be read at commit (a files/prompt-only checkpoint),
+// and still records the session's metadata and prompts, which explain shows.
+type transcriptOptionalReader struct {
+	checkpoint.SessionReader
+}
+
+func (r transcriptOptionalReader) ReadSessionContent(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*checkpoint.SessionContent, error) {
+	content, err := r.SessionReader.ReadSessionContent(ctx, checkpointID, sessionIndex)
+	if !errors.Is(err, checkpoint.ErrNoTranscript) {
+		return content, err //nolint:wrapcheck // callers wrap with checkpoint context
+	}
+	meta, prompts, metaErr := r.ReadSessionMetadataAndPrompts(ctx, checkpointID, sessionIndex)
+	if metaErr != nil || meta == nil {
+		return nil, err //nolint:wrapcheck // the reader's ErrNoTranscript, as without this fallback
+	}
+	return &checkpoint.SessionContent{Metadata: *meta, Prompts: prompts}, nil
 }
 
 // prefetchCheckpointBlobs navigates to the checkpoint's local subtree(s),
@@ -1965,6 +1989,7 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	scopedPrompts := extractPromptsFromTranscript(scopedTranscript, meta.Agent)
 
 	sb.WriteString(formatCheckpointHeader(summary, meta, checkpointID, associatedCommits, author, styles))
+	sb.WriteString(formatCrossRepoLine(meta))
 	sb.WriteString(styles.horizontalRule(styles.width))
 	sb.WriteString("\n")
 
@@ -2022,6 +2047,19 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	}
 
 	return sb.String()
+}
+
+// formatCrossRepoLine describes a cross-repository marker (global enable):
+// the commit here was made by a session whose log is in another repository.
+// Every field comes from checkpoint metadata a remote can supply, so all are
+// sanitized for the terminal.
+func formatCrossRepoLine(meta checkpoint.Metadata) string {
+	m := meta.CrossRepo
+	if m == nil {
+		return ""
+	}
+	return fmt.Sprintf("Linked commit %s; session %s's log is in another repository (id %s)\n",
+		tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), tuiutil.SanitizeDisplayText(m.HomeRepoID))
 }
 
 // appendTranscriptSection appends the appropriate transcript section to the builder

@@ -23,7 +23,7 @@ func TestSABind(t *testing.T) {
 			"--pin", "repository=acme/web", "--pin", "ref=refs/heads/main")
 		require.NoError(t, err)
 		require.JSONEq(t, `{"providerId":"`+saTestProviderID+`","attributeFilter":{"repository":"acme/web","ref":"refs/heads/main"}}`, f.body(saBindRoute))
-		require.Contains(t, out, "✓ Bound acme/ci ("+saTestID+") to GitHub Actions ("+saTestBindingID+")")
+		require.Contains(t, out, "✓ Bound et/acme/ci ("+saTestID+") to GitHub Actions ("+saTestBindingID+")")
 		require.Contains(t, out, "audience  "+srv.URL+"/api/authz/sts")
 		require.Contains(t, out, "endpoint  "+srv.URL+"/oauth/token")
 		require.Contains(t, out, "resource  "+saTestID)

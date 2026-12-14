@@ -212,6 +212,11 @@ type Event struct {
 	// these fields directly parse them from ToolInput).
 	ToolInput json.RawMessage
 
+	// SessionIntent is the intent a ToolUse event's shell call published
+	// (transcript.SessionIntentFromCommand), already normalized but not yet
+	// redacted. Empty when the call published none.
+	SessionIntent string
+
 	// SubagentType is the kind of subagent (for SubagentStart/SubagentEnd events).
 	// Used with TaskDescription instead of ToolInput
 	SubagentType    string

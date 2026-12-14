@@ -183,6 +183,15 @@ merged and prod US serves these fields. Every new field is optional, so a core
 that predates them still decodes. Replace both schemas with the published ones
 at the next spec refresh.
 
+`MeGlobal.kind`, `MeGlobal.service_account`, the `MeServiceAccount` schema and
+the `MeGlobal.homeJurisdiction` description are written by hand from
+`api/corev1/identity.go` (https://entire.com/gh/entirehq/-/trails/27060,
+entiredb#6042). That change is merged; prod US does not serve the fields yet.
+`kind` is in `readModelEnumFields` and `readModelOptionalFields`: `auth status`
+reports it verbatim and omits `account_type` without it, so a core that
+predates it still decodes. Replace the fragment with the published one at the
+next spec refresh.
+
 `CreateProjectInputBody.cell` is spliced from the entiredb change in
 https://entire.com/gh/entirehq/-/trails/23479. A core without it ignores the
 field and assigns the default cell, so `project create` prints the cell the

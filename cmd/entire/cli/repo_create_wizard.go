@@ -243,7 +243,7 @@ func (s *repoCreateState) summary() string {
 	rows := []wizardRow{
 		{"Project", req.projectName},
 		{"Name", req.name},
-		{"Path", "/" + nativeCloneForge + "/" + req.projectName + "/" + req.name},
+		{"Path", nativeRepoPath(req.projectName + "/" + req.name)},
 		{"Visibility", string(req.visibility)},
 		{"Object format", s.objectFormatDisplay()},
 		{"Command", s.command()},

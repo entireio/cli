@@ -412,7 +412,7 @@ func TestDataAPIHTTPDiscoveryTransport_RewritesOnlyDataOrigin(t *testing.T) {
 		schemes = append(schemes, req.URL.Scheme+"://"+req.URL.Host)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
 	})}
-	for _, target := range []string{"https://127.0.0.1:8080/.well-known/entire-api.json", "https://us.console.entire.io/api/v1/clusters"} {
+	for _, target := range []string{"https://127.0.0.1:8080/.well-known/entire-api.json", "https://us.auth.entire.io/api/v1/clusters"} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -423,7 +423,7 @@ func TestDataAPIHTTPDiscoveryTransport_RewritesOnlyDataOrigin(t *testing.T) {
 		}
 		_ = resp.Body.Close()
 	}
-	want := []string{"http://127.0.0.1:8080", "https://us.console.entire.io"}
+	want := []string{"http://127.0.0.1:8080", "https://us.auth.entire.io"}
 	if strings.Join(schemes, " ") != strings.Join(want, " ") {
 		t.Fatalf("dialed %v, want %v", schemes, want)
 	}

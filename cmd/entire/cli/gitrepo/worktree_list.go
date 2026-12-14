@@ -47,6 +47,12 @@ func ParseWorktreeBranches(porcelain string) []WorktreeBranch {
 // printed it and in output order. A bare repository's block is skipped: it has
 // no working tree and so no .entire.
 func ParseWorktreePaths(porcelain string) []string {
+	return parseWorktreePaths(porcelain, "\n")
+}
+
+// parseWorktreePaths splits porcelain records on sep: "\n" for plain
+// --porcelain, "\x00" for --porcelain -z, whose paths git leaves unquoted.
+func parseWorktreePaths(porcelain, sep string) []string {
 	var out []string
 	var curPath string
 	var bare bool
@@ -56,7 +62,7 @@ func ParseWorktreePaths(porcelain string) []string {
 		}
 		curPath, bare = "", false
 	}
-	for _, line := range strings.Split(porcelain, "\n") {
+	for _, line := range strings.Split(porcelain, sep) {
 		line = strings.TrimSuffix(line, "\r")
 		switch {
 		case line == "":
@@ -74,8 +80,13 @@ func ParseWorktreePaths(porcelain string) []string {
 
 // ListWorktreePaths returns the worktrees git has registered for the
 // repository worktreeRoot belongs to (ParseWorktreePaths), via `git worktree
-// list --porcelain` run with -C worktreeRoot.
+// list --porcelain -z` run with -C worktreeRoot. -z keeps paths as they are on
+// disk (a newline, or non-ASCII that older git C-quotes). Git before 2.36 has
+// no -z, so a rejected -z falls back to plain --porcelain.
 func ListWorktreePaths(ctx context.Context, worktreeRoot string) ([]string, error) {
+	if out, err := worktreeGitCommand(ctx, worktreeRoot, "worktree", "list", "--porcelain", "-z").Output(); err == nil {
+		return parseWorktreePaths(string(out), "\x00"), nil
+	}
 	out, err := worktreeGitCommand(ctx, worktreeRoot, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		return nil, fmt.Errorf("git worktree list: %w", err)

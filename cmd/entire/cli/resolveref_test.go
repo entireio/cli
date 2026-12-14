@@ -245,8 +245,8 @@ func TestResolveProjectRef(t *testing.T) {
 			}
 		})
 		_, err := resolveProjectRef(context.Background(), c, "nope")
-		if err == nil || !strings.Contains(err.Error(), "no project named") {
-			t.Errorf("resolveProjectRef unknown name: err = %v, want a \"no project named\" error", err)
+		if err == nil || !strings.Contains(err.Error(), `no Entire project named "nope"`) {
+			t.Errorf("resolveProjectRef unknown name: err = %v, want a \"no Entire project named\" error", err)
 		}
 	})
 }
@@ -365,7 +365,7 @@ func TestResolveRepoRef(t *testing.T) {
 		})
 		_, err := resolveRepoRef(context.Background(), c, "nope", "widgets")
 		require.ErrorIs(t, err, errNamedRefNotFound)
-		require.EqualError(t, err, "repo /et/widgets/nope not found or not shared with you")
+		require.EqualError(t, err, "repo et/widgets/nope not found or not shared with you")
 	})
 }
 
@@ -412,7 +412,7 @@ func TestResolveRepoByProjectName_GitSuffixMissCarriesHint(t *testing.T) {
 			t.Parallel()
 			_, err := resolveRepoRef(context.Background(), c, name, "widgets")
 			require.ErrorIs(t, err, errNamedRefNotFound)
-			require.EqualError(t, err, `repo /et/widgets/`+name+` not found or not shared with you; ".git" is never part of a repo name, so if you meant "web", drop the suffix`)
+			require.EqualError(t, err, `repo et/widgets/`+name+` not found or not shared with you; ".git" is never part of a repo name, so if you meant "web", drop the suffix`)
 		})
 	}
 }
@@ -531,8 +531,8 @@ func TestResolveRepoRef_NativePathEchoesOnlyTheServersName(t *testing.T) {
 		got, err := resolveRepoRefResolved(context.Background(), c, ref, "")
 		require.NoError(t, err)
 		require.Equal(t, ulidRepoWeb, got.ID)
-		require.Equal(t, "/et/audit1/renamed", got.Name, "the label must carry the name the server matched")
-		require.Equal(t, "/et/audit1/renamed ("+ulidRepoWeb+")", resolvedRefLabel(ref, got))
+		require.Equal(t, "et/audit1/renamed", got.Name, "the label must carry the name the server matched")
+		require.Equal(t, "et/audit1/renamed ("+ulidRepoWeb+")", resolvedRefLabel(ref, got))
 	})
 
 	t.Run("no server name leaves the label to the typed ref", func(t *testing.T) {
@@ -585,7 +585,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		})
 		_, err := resolveRepoRef(context.Background(), c, "/et/widgets/web", "")
 		require.ErrorIs(t, err, errNamedRefNotFound)
-		require.EqualError(t, err, "repo /et/widgets/web not found or not shared with you")
+		require.EqualError(t, err, "repo et/widgets/web not found or not shared with you")
 	})
 
 	t.Run("--project agreeing with the path is allowed", func(t *testing.T) {
@@ -653,34 +653,6 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		}
 	}
 
-	t.Run("a /gh/ mirror ref is refused, never read as a name", func(t *testing.T) {
-		t.Parallel()
-		refuseLocally(t, "/gh/entirehq/entire-api", "entire repo mirror")
-	})
-
-	// The message describes the REF, not the command. Several commands sharing
-	// this resolver do address mirror repos by ULID — `repo protection list`
-	// answers one with protectionMirrorNote — so claiming the command is
-	// native-only was false, and `entire repo mirror` has no visibility or
-	// protection counterpart to send those callers to. Naming the ULID is the
-	// part that is true everywhere and actually unblocks the user.
-	t.Run("the mirror refusal names the ULID as the way through", func(t *testing.T) {
-		t.Parallel()
-		c, _ := resolveTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-		})
-		_, err := resolveRepoRef(context.Background(), c, "/gh/entirehq/entire-api", "")
-		if err == nil {
-			t.Fatal("a /gh/ ref must be refused")
-		}
-		if !strings.Contains(err.Error(), "ULID") {
-			t.Errorf("mirror refusal = %q, want it to offer the ULID", err)
-		}
-		if strings.Contains(err.Error(), "addresses Entire-native repos") {
-			t.Errorf("mirror refusal must not claim the command is native-only: %q", err)
-		}
-	})
-
 	// Following the suggestion with the flag still set would fail the agreement
 	// check on the very next run, so the suggestion has to mention it.
 	t.Run("the forge suggestion says to drop a --project that would then clash", func(t *testing.T) {
@@ -693,7 +665,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		if err == nil {
 			t.Fatal("a forge-less pair must be refused")
 		}
-		for _, want := range []string{"/et/acme/tool", "--project", "widgets"} {
+		for _, want := range []string{"et/acme/tool", "--project", "widgets"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("suggestion = %q, want it to contain %q", err, want)
 			}
@@ -705,7 +677,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 
 	t.Run("a bare pair names no forge and is refused with the /et/ suggestion", func(t *testing.T) {
 		t.Parallel()
-		refuseLocally(t, "widgets/web", "/et/widgets/web")
+		refuseLocally(t, "widgets/web", "et/widgets/web")
 	})
 
 	t.Run("a malformed /et/ ref keeps the native parser's reason", func(t *testing.T) {
@@ -719,7 +691,7 @@ func TestResolveRepoRef_NativePath(t *testing.T) {
 		// slash first would send it to the by-name lookup slash and all — a
 		// guaranteed 404, since names can never contain '/'.
 		for _, ref := range []string{"a/b/c/d", "/web", "web/"} {
-			refuseLocally(t, ref, "/et/<project>/<repo>")
+			refuseLocally(t, ref, "et/<project>/<repo>")
 		}
 	})
 }
@@ -780,7 +752,7 @@ func TestResolveRepoPath(t *testing.T) {
 					w.WriteHeader(http.StatusInternalServerError)
 				})
 				_, err := resolveRepoPath(context.Background(), c, ref)
-				require.EqualError(t, err, "repo "+strconv.Quote(ref)+" must be a /et/<project>/<repo> path")
+				require.EqualError(t, err, "repo "+strconv.Quote(ref)+" must be an et/<project>/<repo> path")
 				require.Zero(t, calls.Load())
 			})
 		}
@@ -820,7 +792,7 @@ func TestResolveRepoRefResolved_ReportsServerPath(t *testing.T) {
 	got, err := resolveRepoRefResolved(context.Background(), c, "/et/widgets/web", "")
 	require.NoError(t, err)
 	require.Equal(t, ulidRepoWeb, got.ID)
-	require.Equal(t, "/et/widgets/web", got.Name)
+	require.Equal(t, "et/widgets/web", got.Name)
 }
 
 // TestResolveRepoRefResolved_FallsBackToName pins the project-scoped lookup,

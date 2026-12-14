@@ -103,6 +103,7 @@ func resolveProjectTrailWorkingContext(cmd *cobra.Command, selector, branch stri
 		if err != nil {
 			return nil, err
 		}
+		ctx = cmd.Context() // a --project ID pins it
 		target, err = resolveProjectTrailCollectionFor(ctx, forge, project, trailInsecureHTTP(cmd))
 		if err != nil {
 			return nil, renderDataAPIAuthError(ctx, cmd.ErrOrStderr(), "", err)

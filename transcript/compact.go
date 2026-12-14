@@ -251,7 +251,12 @@ func userContentBlocks(e parsedEntry) (json.RawMessage, error) {
 }
 
 // appendLine marshals a transcriptLine and appends it (with newline) to result.
+// Assistant lines get their session intent blocks here, as folded lines do in
+// Folder.line.
 func appendLine(result *[]byte, line transcriptLine) {
+	if line.Type == TypeAssistant {
+		line.Content = annotateSessionIntents(line.Content)
+	}
 	b, err := json.Marshal(line)
 	if err != nil {
 		return

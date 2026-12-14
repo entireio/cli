@@ -189,6 +189,10 @@ func hasExplicitBatchMode(sshCmd string) bool {
 // same forms batchModeOptionRe accepts.
 var connectTimeoutOptionRe = regexp.MustCompile(`(?i)\bConnectTimeout\s*=\s*\S+`)
 
+// plinkBatchArgRe matches plink's own non-interactive flag as a whole word;
+// plink's flags are case-sensitive.
+var plinkBatchArgRe = regexp.MustCompile(`(^|\s)-batch(\s|$)`)
+
 // nonInteractiveSSHConnectTimeout bounds the TCP connect to an unreachable host,
 // whose kernel default (~75-130s) would otherwise spend most of the pre-push
 // checkpoint budget on one attempt. Generous for any reachable host, including
@@ -196,60 +200,42 @@ var connectTimeoutOptionRe = regexp.MustCompile(`(?i)\bConnectTimeout\s*=\s*\S+`
 // ConnectTimeout also bounds.
 const nonInteractiveSSHConnectTimeout = "60"
 
-// isOpenSSHCommand reports whether sshCmd runs OpenSSH, by the basename of its
-// program — the same guess git makes for its ssh variant. Options are only
-// added for OpenSSH: other clients (plink, custom wrappers) may reject -o.
-func isOpenSSHCommand(sshCmd string) bool {
-	prog, ok := firstCmdlineWord(sshCmd)
-	if !ok {
-		return false
-	}
-	base := strings.ToLower(prog[strings.LastIndexAny(prog, `/\`)+1:])
-	return base == "ssh" || base == "ssh.exe"
-}
-
-// firstCmdlineWord returns the program of a shell-style command line, unquoted
-// the way git's split_cmdline does it: single and double quotes group, and a
-// backslash outside single quotes escapes the next character. ok is false for
-// an empty or unterminated command line.
-func firstCmdlineWord(cmdline string) (string, bool) {
-	var word strings.Builder
-	var quote rune
-	started, escaped := false, false
-	for _, c := range strings.TrimLeftFunc(cmdline, unicode.IsSpace) {
-		switch {
-		case escaped:
-			word.WriteRune(c)
-			escaped = false
-		case c == '\\' && quote != '\'':
-			escaped, started = true, true
-		case quote == 0 && unicode.IsSpace(c):
-			return word.String(), true
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote, started = c, true
-		case c == quote:
-			quote = 0
-		default:
-			word.WriteRune(c)
-			started = true
-		}
-	}
-	if quote != 0 || escaped || !started {
-		return "", false
-	}
-	return word.String(), true
-}
-
-// withBatchModeSSH returns env with GIT_SSH_COMMAND set so ssh runs with
-// BatchMode=yes and, for OpenSSH, a ConnectTimeout. The base ssh invocation is resolved via gitremote.EffectiveSSHCommand
-// (env GIT_SSH_COMMAND > core.sshCommand > GIT_SSH > plain "ssh") so a custom
-// ssh command configured via core.sshCommand isn't silently discarded. The
-// flag is only appended when BatchMode isn't already explicitly set — an
-// existing BatchMode=no is a deliberate user choice and is left untouched —
-// so the result is idempotent.
+// withBatchModeSSH returns env with GIT_SSH_COMMAND set so the ssh client git
+// runs cannot prompt: OpenSSH and unrecognized clients get BatchMode=yes, plink
+// gets its equivalent -batch, and OpenSSH also gets a ConnectTimeout. The base
+// invocation is resolved via gitremote.ResolveSSH, so a custom ssh command
+// isn't silently discarded, and only options the client accepts are added. An
+// option already set explicitly is left as the user chose it — an existing
+// BatchMode=no is deliberate — so the result is idempotent. env is returned
+// unchanged when nothing needs adding, including when git config can't be read.
 func withBatchModeSSH(ctx context.Context, env []string) []string {
 	const key = "GIT_SSH_COMMAND="
-	base := gitremote.EffectiveSSHCommand(ctx, "", env)
+	ssh, ok := gitremote.ResolveSSH(ctx, "", env)
+	if !ok {
+		return env
+	}
+	var opts string
+	switch ssh.Variant {
+	case gitremote.SSHVariantOpenSSH, gitremote.SSHVariantAuto:
+		if !hasExplicitBatchMode(ssh.Command) {
+			opts += " -o BatchMode=yes"
+		}
+		// Command-line -o beats ~/.ssh/config, so a ConnectTimeout set there is
+		// overridden here; one set on the command itself is left alone.
+		// Unrecognized clients get BatchMode only, as before: wrappers that
+		// exec ssh "$@" need it, but a timeout is not ours to impose on them.
+		if ssh.Variant == gitremote.SSHVariantOpenSSH && !connectTimeoutOptionRe.MatchString(ssh.Command) {
+			opts += " -o ConnectTimeout=" + nonInteractiveSSHConnectTimeout
+		}
+	case gitremote.SSHVariantPlink:
+		if !plinkBatchArgRe.MatchString(ssh.Command) {
+			opts += " -batch"
+		}
+	case gitremote.SSHVariantNoOptions:
+	}
+	if opts == "" {
+		return env
+	}
 	out := make([]string, 0, len(env)+1)
 	for _, e := range env {
 		if strings.HasPrefix(e, key) {
@@ -257,15 +243,7 @@ func withBatchModeSSH(ctx context.Context, env []string) []string {
 		}
 		out = append(out, e)
 	}
-	if !hasExplicitBatchMode(base) {
-		base += " -o BatchMode=yes"
-	}
-	// Command-line -o beats ~/.ssh/config, so a ConnectTimeout set there is
-	// overridden here; one set on the command itself is left alone.
-	if isOpenSSHCommand(base) && !connectTimeoutOptionRe.MatchString(base) {
-		base += " -o ConnectTimeout=" + nonInteractiveSSHConnectTimeout
-	}
-	return append(out, key+base)
+	return append(out, key+ssh.Command+opts)
 }
 
 // applyNonInteractiveSSH sets BatchMode SSH on cmd when ctx is marked

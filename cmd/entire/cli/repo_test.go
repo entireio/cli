@@ -127,7 +127,7 @@ func TestRepoCreateOutput_StampsRemote(t *testing.T) {
 		ClusterHost:     coreapi.NewOptString("aws-us-east-2.entire.io"),
 		Path:            coreapi.NewOptString("acme/web"),
 	}
-	out, err := repoCreateOutput(repo)
+	out, err := repoCreateOutput(repo, "")
 	if err != nil {
 		t.Fatalf("repoCreateOutput() error = %v", err)
 	}
@@ -168,7 +168,7 @@ func TestRepoCreateOutput_PreservesServerProvidedRemote(t *testing.T) {
 			"remote": jx.Raw(`"` + serverRemote + `"`),
 		},
 	}
-	out, err := repoCreateOutput(repo)
+	out, err := repoCreateOutput(repo, "")
 	if err != nil {
 		t.Fatalf("repoCreateOutput() error = %v", err)
 	}
@@ -190,7 +190,7 @@ func TestRepoCreateOutput_NilRepoErrors(t *testing.T) {
 	// Defends the contract rather than a real path (the caller only passes a
 	// repo after a nil-error create): a nil pointer must return an error, not
 	// panic on the later dereference.
-	if _, err := repoCreateOutput(nil); err == nil {
+	if _, err := repoCreateOutput(nil, ""); err == nil {
 		t.Fatal("expected an error for a nil repo, got nil")
 	}
 }
@@ -205,7 +205,7 @@ func TestRepoCreateOutput_OmitsRemoteWhenUnresolvable(t *testing.T) {
 		OwningProjectId: "01KS6KFJR2XS6PZ188MVYE07AP",
 		ClusterHost:     coreapi.NewOptString("aws-us-east-2.entire.io"),
 	}
-	out, err := repoCreateOutput(repo)
+	out, err := repoCreateOutput(repo, "")
 	if err != nil {
 		t.Fatalf("repoCreateOutput() error = %v", err)
 	}
@@ -672,12 +672,6 @@ func TestRepoList_ProjectFlag(t *testing.T) {
 		require.Contains(t, stdout, "r-0000")
 	})
 
-	t.Run("no --project is refused", func(t *testing.T) {
-		serveProjectRepos(t, nil)
-		_, _, err := execRepoListRaw(t)
-		require.ErrorContains(t, err, `required flag(s) "project" not set`)
-	})
-
 	t.Run("a positional project is refused", func(t *testing.T) {
 		serveProjectRepos(t, nil)
 		_, _, err := execRepoListRaw(t, testProjectULID)
@@ -777,12 +771,13 @@ func TestRepoList_PageMode(t *testing.T) {
 		stdout, _, err := execRepoList(t, "--json", "--page-size", "2")
 		require.NoError(t, err)
 		var envelope struct {
-			Items         []coreapi.Repo `json:"items"`
-			NextPageToken string         `json:"nextPageToken"`
+			Items         []map[string]any `json:"items"`
+			NextPageToken string           `json:"nextPageToken"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
 		require.Len(t, envelope.Items, 2)
 		require.Equal(t, "p2", envelope.NextPageToken)
+		require.Contains(t, envelope.Items[0], "owningProjectId", "--json keeps the server's record whole")
 	})
 
 	t.Run("page mode excludes the walk flags", func(t *testing.T) {
@@ -796,6 +791,58 @@ func TestRepoList_PageMode(t *testing.T) {
 			_, _, err := execRepoList(t, combo...)
 			require.Error(t, err, "combo %v must be rejected", combo)
 		}
+	})
+}
+
+// TestRepoList_ObjectFormat pins that the object format column is opt-in on
+// the table, while --json always carries the server's objectFormat.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_ObjectFormat(t *testing.T) {
+	repos := func() []coreapi.Repo {
+		r := bulkRepos("fmt", 3)
+		r[0].ObjectFormat = coreapi.NewOptString("sha256")
+		r[1].ObjectFormat = coreapi.NewOptString("sha1")
+		return r
+	}
+
+	t.Run("the table leaves the column out by default", func(t *testing.T) {
+		serveProjectRepos(t, []coreapi.ListProjectReposOutputBody{{Repos: repos()}})
+		stdout, _, err := execRepoList(t)
+		require.NoError(t, err)
+		require.NotContains(t, stdout, colHeaderObjectFormat)
+		require.NotContains(t, stdout, "sha256")
+	})
+
+	t.Run("--show-object-format adds the column and dashes an unknown format", func(t *testing.T) {
+		serveProjectRepos(t, []coreapi.ListProjectReposOutputBody{{Repos: repos()}})
+		stdout, _, err := execRepoList(t, "--show-object-format")
+		require.NoError(t, err)
+		require.Contains(t, stdout, colHeaderObjectFormat)
+		lines := strings.Split(strings.TrimSpace(stdout), "\n")
+		require.Len(t, lines, 4)
+		require.Regexp(t, `fmt-0000\s.*\ssha256\s*$`, lines[1])
+		require.Regexp(t, `fmt-0001\s.*\ssha1\s*$`, lines[2])
+		require.Regexp(t, `fmt-0002\s.*\s-\s*$`, lines[3], "a format the server did not send is unknown, not sha1")
+	})
+
+	t.Run("--show-object-format without --project is refused", func(t *testing.T) {
+		// The repo directory has no object formats, so the column would dash
+		// on every row; the flag is refused rather than silently ignored.
+		_, _, err := execRepoListRaw(t, "--show-object-format")
+		require.ErrorContains(t, err, "--show-object-format needs --project")
+	})
+
+	t.Run("--json carries objectFormat without the flag", func(t *testing.T) {
+		serveProjectRepos(t, []coreapi.ListProjectReposOutputBody{{Repos: repos()}})
+		stdout, _, err := execRepoList(t, "--json")
+		require.NoError(t, err)
+		var got []map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &got))
+		require.Len(t, got, 3)
+		require.Equal(t, "sha256", got[0]["objectFormat"])
+		require.Equal(t, "sha1", got[1]["objectFormat"])
+		require.NotContains(t, got[2], "objectFormat", "an unknown format stays absent rather than guessed")
 	})
 }
 
@@ -813,7 +860,7 @@ func TestRepoList_GroupedFlagHelp(t *testing.T) {
 	requireOrder(t, stdout[idx:],
 		"Scope Flags:", "--project",
 		"Navigation Flags:", "--all", "--limit", "--page-size", "--page-token",
-		"Formatting Flags:", "--json", "--no-pager",
+		"Formatting Flags:", "--json", "--no-pager", "--show-object-format",
 	)
 	require.NotContains(t, stdout, "Filtering & Sorting Flags:")
 }
@@ -1020,7 +1067,111 @@ func TestRepoDelete_GitSuffixResolvesToTheSuffixFreeRepo(t *testing.T) {
 
 	require.Equal(t, victimName, askedName, "the suffix must be dropped before the server is asked")
 	require.Equal(t, victimID, deletedID, "the ULID deleted must be the suffix-free repo's")
-	require.Contains(t, stdout, victimPath, "the confirmation names what the server resolved")
+	require.Contains(t, stdout, strings.TrimPrefix(victimPath, "/"), "the confirmation names what the server resolved")
 	require.NotContains(t, stdout, victimID, "the path names the repo; its ULID stays internal")
 	require.NotContains(t, stdout, strangerID)
+}
+
+// TestRepoList_NoProjectListsEverything pins `repo list` without --project:
+// the repo directory's existing repositories, native and mirrored, with
+// onboarding candidates and their ACCESS column left out.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectListsEverything(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	recCh := serveRepoList(t, []coreapi.RepoIndexEntry{
+		onboardedEntry("acme/web", "private", "us"),
+		candidateEntry("acme/marketing", "public", coreapi.RepoCandidateAccessAdmin, true),
+	}, clusters, false)
+	stdout, _, err := execRepoListRaw(t)
+	require.NoError(t, err)
+	rec := <-recCh
+	require.Equal(t, "all", rec.query.Get("scope"))
+	require.Contains(t, stdout, "gh/acme/web")
+	require.NotContains(t, stdout, "acme/marketing", "a candidate is not a repository yet")
+	require.NotContains(t, stdout, "ACCESS")
+}
+
+// A repository with no placement yet (still provisioning, or failed before
+// one) is still a repository: `repo list` shows it with no cluster, though
+// `repo mirror list`, which lists clone sources, does not.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	unplaced := coreapi.RepoIndexEntry{FullName: "acme/pending", Visibility: "public", Provider: coreapi.NewOptString(repoProviderEntire)}
+	entries := func() []coreapi.RepoIndexEntry {
+		return []coreapi.RepoIndexEntry{nativeEntry("acme/web", "private", "us"), unplaced}
+	}
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err := execRepoListRaw(t)
+	require.NoError(t, err)
+	require.Contains(t, stdout, "et/acme/web")
+	require.Regexp(t, `(?m)^et/acme/pending +- +Public +-$`, stdout)
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err = execRepoListRaw(t, "--json")
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
+	require.Len(t, rows, 2)
+	require.Contains(t, []any{rows[0]["repo"], rows[1]["repo"]}, "et/acme/pending")
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err = execRepoListRaw(t, "--page-size", "10")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "et/acme/pending", "page mode keeps it too")
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _ = runMirrorList(t)
+	require.NotContains(t, stdout, "acme/pending", "repo mirror list lists clone sources only")
+}
+
+// Page mode keeps the server's order, as the --project path does, so pages
+// join up whatever the page size; walk mode still sorts by name.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectPageKeepsServerOrder(t *testing.T) {
+	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
+	entries := func() []coreapi.RepoIndexEntry {
+		return []coreapi.RepoIndexEntry{onboardedEntry("zeta/web", "private", "us"), onboardedEntry("alpha/web", "private", "us")}
+	}
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err := execRepoListRaw(t, "--page-size", "10")
+	require.NoError(t, err)
+	require.Less(t, strings.Index(stdout, "gh/zeta/web"), strings.Index(stdout, "gh/alpha/web"))
+
+	serveRepoList(t, entries(), clusters, false)
+	stdout, _, err = execRepoListRaw(t)
+	require.NoError(t, err)
+	require.Less(t, strings.Index(stdout, "gh/alpha/web"), strings.Index(stdout, "gh/zeta/web"))
+}
+
+// A page that holds only onboarding candidates is not the end of the list:
+// it says so, and the resume cursor still prints.
+//
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectEmptyPage(t *testing.T) {
+	serveRepoListPaged(t, []coreapi.ListReposOutputBody{
+		{
+			Repos:         []coreapi.RepoIndexEntry{candidateEntry("acme/marketing", "public", coreapi.RepoCandidateAccessAdmin, true)},
+			NextPageToken: coreapi.NewOptString("p2"),
+		},
+		{Repos: []coreapi.RepoIndexEntry{onboardedEntry("acme/web", "private", "us")}},
+	}, []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}})
+	stdout, stderr, err := execRepoListRaw(t, "--page-size", "1")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "No repos on this page.")
+	require.Contains(t, stderr, "--page-token p2")
+}
+
+// Not parallel: swaps the package-level activeCoreClient seam.
+func TestRepoList_NoProjectEmpty(t *testing.T) {
+	serveRepoList(t, []coreapi.RepoIndexEntry{
+		candidateEntry("acme/marketing", "public", coreapi.RepoCandidateAccessAdmin, true),
+	}, nil, false)
+	stdout, _, err := execRepoListRaw(t)
+	require.NoError(t, err)
+	require.Contains(t, stdout, "No repos found.")
 }

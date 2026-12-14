@@ -16,9 +16,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -481,6 +483,61 @@ func CheckGitHookStateInDir(ctx context.Context, repoDir string) GitHookState {
 		return GitHooksAbsent
 	}
 	return gitHookStateInHooksDir(hooksDir)
+}
+
+// HooksDirInWorktree reports whether the active hooks directory lies in the
+// working tree outside the git directory: a core.hooksPath such as .githooks/
+// that the repository tracks. Installing there edits files the team shares,
+// so only an explicit `entire enable` may do it.
+func HooksDirInWorktree(ctx context.Context) bool {
+	hooksDir, worktree, commonDir, ok := resolvedHooksDirs(ctx)
+	return ok && paths.IsSubpath(worktree, hooksDir) && !paths.IsSubpath(commonDir, hooksDir)
+}
+
+// HooksDirOutsideGitDir reports whether the active hooks directory lies
+// outside the repository's git directory: a core.hooksPath either tracked in
+// the working tree (see HooksDirInWorktree) or elsewhere, such as a global
+// ~/.githooks that every repository on the machine runs. Either way it is not
+// this repository's own, so only an explicit `entire enable` may install there.
+func HooksDirOutsideGitDir(ctx context.Context) bool {
+	hooksDir, _, commonDir, ok := resolvedHooksDirs(ctx)
+	return ok && !paths.IsSubpath(commonDir, hooksDir)
+}
+
+// resolvedHooksDirs returns the active hooks directory, worktree root, and git
+// common directory, each absolute with symlinks resolved.
+func resolvedHooksDirs(ctx context.Context) (hooksDir, worktree, commonDir string, ok bool) {
+	hooksDir, err := GetHooksDir(ctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	worktree, err = paths.WorktreeRoot(ctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	commonDir, err = gitdir.CommonDir(ctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	hooksDir, err = absHooksDir(hooksDir)
+	if err != nil {
+		return "", "", "", false
+	}
+	// git and the process CWD can spell one directory differently (macOS
+	// /var vs /private/var), so compare resolved paths.
+	return resolvedPath(hooksDir), resolvedPath(worktree), resolvedPath(commonDir), true
+}
+
+// resolvedPath resolves symlinks in p. A leaf that does not exist yet (a fresh
+// repository has no hooks directory) keeps its name under its resolved parent.
+func resolvedPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		return filepath.Join(parent, filepath.Base(p))
+	}
+	return p
 }
 
 // IsGitHookInstalled reports whether a CURRENT set of Entire git hooks is

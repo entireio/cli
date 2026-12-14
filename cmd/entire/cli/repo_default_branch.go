@@ -20,7 +20,7 @@ func newRepoDefaultBranchCmd() *cobra.Command {
 			"<branch> is a branch name such as main, or a full refs/heads/ ref. " +
 			"The branch must already exist. A GitHub mirror follows GitHub's default branch. " +
 			"Requires manage permission on the repo.",
-		Example: "  entire repo default-branch /et/my-project/my-repo master",
+		Example: "  entire repo default-branch et/my-project/my-repo master",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			branch := args[1]

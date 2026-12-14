@@ -54,7 +54,7 @@ func TestSAGrantRevoke_EntireComURLs(t *testing.T) {
 			}}}
 			out, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", ref, "--role", "writer")
 			require.NoError(t, err, ref)
-			require.Contains(t, out, "✓ Granted writer on repo /et/acme/web ("+saTestRepoID+") to ", ref)
+			require.Contains(t, out, "✓ Granted writer on repo et/acme/web ("+saTestRepoID+") to ", ref)
 			require.NotContains(t, out, "entire.com", ref)
 		}
 	})

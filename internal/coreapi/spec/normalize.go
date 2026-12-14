@@ -57,7 +57,7 @@
 // Run via `go generate ./internal/coreapi/...` (the first generate step in
 // gen.go), or by hand after refreshing the spec:
 //
-//	curl -fsSL https://us.console.entire.io/api/v1/openapi.json \
+//	curl -fsSL https://us.auth.entire.io/api/v1/openapi.json \
 //	    | jq . > internal/coreapi/spec/core.openapi.json
 //	go run spec/normalize.go
 package main
@@ -248,14 +248,16 @@ var readModelEnumFields = map[string][]string{
 	"DetachPrecondition": {"precondition"},
 	"DetachRepoResult":   {"status"},
 	"Invitation":         {"role", "status"},
-	"Membership":         {"role", "status"},
-	"OrgMemberListItem":  {"role", "status"},
-	"Repo":               {"objectFormat", "provider", "state", "visibility"},
-	"RepoDetachState":    {"status"},
-	"RepoIDResolution":   {"provider"},
-	"RepoIndexEntry":     {"permission", "provider"},
-	"RepoReference":      {"provider"},
-	"RepoResolution":     {"provider"},
+	// `auth status` reports the kind verbatim as account_type.
+	"MeGlobal":          {"kind"},
+	"Membership":        {"role", "status"},
+	"OrgMemberListItem": {"role", "status"},
+	"Repo":              {"objectFormat", "provider", "state", "visibility"},
+	"RepoDetachState":   {"status"},
+	"RepoIDResolution":  {"provider"},
+	"RepoIndexEntry":    {"permission", "provider"},
+	"RepoReference":     {"provider"},
+	"RepoResolution":    {"provider"},
 	// `project invite list` and `repo invite list` display these, as `org
 	// invite list` displays Invitation's.
 	"ResourceInvitation": {"role", "scope", "status"},
@@ -284,10 +286,12 @@ var readModelOptionalFields = map[string][]string{
 	"CreatedRepo":         {"capabilities", "provider"},
 	"DetachRepoResult":    {"access"},
 	"ListReposOutputBody": {"candidatesIncomplete"},
-	"Org":                 {"capabilities"},
-	"Project":             {"capabilities"},
-	"Repo":                {"capabilities", "provider"},
-	"RepoIndexEntry":      {"org", "provider"},
+	// `auth status` omits account_type when the login server sends no kind.
+	"MeGlobal":       {"kind"},
+	"Org":            {"capabilities"},
+	"Project":        {"capabilities"},
+	"Repo":           {"capabilities", "provider"},
+	"RepoIndexEntry": {"org", "provider"},
 }
 
 // readModelNullableFields lists response read-model $ref fields the server

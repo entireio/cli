@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/entireio/cli/cmd/entire/cli/experimental"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	cliReview "github.com/entireio/cli/cmd/entire/cli/review"
@@ -113,12 +114,18 @@ func NewRootCmd() *cobra.Command {
 		// stop the command. Everything below that check reads or writes through
 		// `.entire` — IsSetUpAny stats .entire/settings.json and ensureLogger
 		// opens .entire/logs/entire.log — so it has to precede them. Only
-		// checkConfigBeforeRun and validateContextFlag are allowed above it,
-		// because they touch nothing under `.entire`: they read config.json,
-		// the flag, and the saved logins in the user's config dir.
+		// checkConfigBeforeRun, validateContextFlag and followSessionHome are
+		// allowed above it, because they touch nothing under `.entire`: they
+		// read config.json, the flag, and the saved logins in the user's config
+		// dir, and followSessionHome reads session state in the git common dir
+		// and moves an agent hook into its session's home worktree, whose
+		// `.entire` the check then validates. ensureGlobalEnableHooks, which
+		// writes only the agents' user-level config dirs, runs right after the
+		// check, before the early return for exempt commands.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			cmd.SetContext(gitremote.WithResolutionCache(cmd.Context()))
 			if isShellCompletion(cmd) {
 				return nil
 			}
@@ -128,10 +135,16 @@ func NewRootCmd() *cobra.Command {
 			if err := validateContextFlag(cmd); err != nil {
 				return err
 			}
+			if err := followSessionHome(cmd); err != nil {
+				return err
+			}
 			safe, err := checkEntireDirBeforeRun(cmd)
 			if err != nil {
 				return err
 			}
+			// After the check, so a command that refuses leaves the hooks
+			// alone too; exempt commands still get them.
+			ensureGlobalEnableHooks(cmd)
 			if !safe {
 				return nil
 			}
@@ -141,34 +154,7 @@ func NewRootCmd() *cobra.Command {
 			ensureLogger(cmd)
 			return nil
 		},
-		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
-			for c := cmd; c != nil; c = c.Parent() {
-				if c.Hidden {
-					return
-				}
-			}
-
-			// Load settings once for telemetry and version check
-			var telemetryEnabled *bool
-			settings, err := LoadEntireSettings(cmd.Context())
-			if err == nil {
-				telemetryEnabled = settings.Telemetry
-			}
-
-			if telemetryEnabled != nil && *telemetryEnabled {
-				installedAgents := GetAgentsWithHooksInstalled(cmd.Context())
-				agentStr := JoinAgentNames(installedAgents)
-				telemetry.TrackCommandDetached(cmd, agentStr, settings.Enabled, versioninfo.Version)
-			}
-
-			// Version check and notification (synchronous with 2s timeout)
-			// Runs AFTER command completes to avoid interfering with interactive modes.
-			// Stderr, never stdout: this hook also fires after --json commands whose
-			// stdout is piped into jq or captured by scripts — a notice on stdout
-			// corrupts that output while staying invisible in the caller's logs.
-			versioncheck.CheckAndNotify(cmd.Context(), cmd.ErrOrStderr(), versioninfo.Version)
-		},
+		PersistentPostRun: rootPostRun,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			// If we're in a git repo but Entire isn't set up yet, start the setup flow
@@ -213,12 +199,13 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(inGroup(newSetupCmd(), groupSetup)) // 'configure' — non-agent settings; agent CRUD lives under 'agent'
 	cmd.AddCommand(inGroup(newEnableCmd(), groupSetup))
 	cmd.AddCommand(inGroup(newDisableCmd(), groupSetup))
-	cmd.AddCommand(inGroup(newStatusCmd(), groupSetup))
+	cmd.AddCommand(inGroup(allowWithoutWorkTree(newStatusCmd()), groupSetup))
 	experimental.Register(cmd, newBlameCmd()) // 'blame' (experimental)
 	experimental.Register(cmd, newWhyCmd())   // 'why' (experimental)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLoginCmd(), groupAccount)))
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLogoutCmd(), groupAccount)))
 	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newVersionCmd())))
+	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newChangelogCmd())))
 	cmd.AddCommand(inGroup(newDispatchCmd(), groupSessions))
 	cmd.AddCommand(inGroup(newActivityCmd(), groupSessions))
 	cmd.AddCommand(inGroup(newRecapCmd(), groupSessions))
@@ -233,6 +220,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newCurlBashPostInstallCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRefreshTrailEnablementCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSweepSessionsCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
 
 	cmd.SetVersionTemplate(versionString())
 
@@ -318,4 +306,34 @@ func newSweepSessionsCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// rootPostRun performs optional telemetry and update checks.
+func rootPostRun(cmd *cobra.Command, _ []string) {
+	// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Hidden {
+			return
+		}
+	}
+
+	// Load settings once for telemetry and version check
+	var telemetryEnabled *bool
+	settings, err := LoadEntireSettings(cmd.Context())
+	if err == nil {
+		telemetryEnabled = settings.Telemetry
+	}
+
+	if telemetryEnabled != nil && *telemetryEnabled {
+		installedAgents := GetAgentsWithHooksInstalled(cmd.Context())
+		agentStr := JoinAgentNames(installedAgents)
+		telemetry.TrackCommandDetached(cmd, agentStr, settings.Enabled, versioninfo.Version)
+	}
+
+	// Version check and notification (synchronous with 2s timeout)
+	// Runs AFTER command completes to avoid interfering with interactive modes.
+	// Stderr, never stdout: this hook also fires after --json commands whose
+	// stdout is piped into jq or captured by scripts — a notice on stdout
+	// corrupts that output while staying invisible in the caller's logs.
+	versioncheck.CheckAndNotify(cmd.Context(), cmd.ErrOrStderr(), versioninfo.Version)
 }

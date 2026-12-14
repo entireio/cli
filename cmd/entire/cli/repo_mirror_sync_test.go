@@ -260,7 +260,7 @@ func TestRepoMirrorResync(t *testing.T) {
 		require.Equal(t, coreapi.ResyncMirrorInputBodyProviderGithub, got.Provider)
 		require.Equal(t, "octocat", got.Owner)
 		require.Equal(t, "hello-world", got.Repo)
-		require.Equal(t, "Resync queued for /gh/octocat/hello-world on every cluster it is mirrored on.\n", stdout)
+		require.Equal(t, "Resync queued for gh/octocat/hello-world on every cluster it is mirrored on.\n", stdout)
 	})
 
 	t.Run("an entire.com URL is the same repo as its path", func(t *testing.T) {
@@ -270,7 +270,7 @@ func TestRepoMirrorResync(t *testing.T) {
 			require.NoError(t, err, in)
 			require.Equal(t, "octocat", got.Owner)
 			require.Equal(t, "hello-world", got.Repo)
-			require.Equal(t, "Resync queued for /gh/octocat/hello-world on every cluster it is mirrored on.\n", stdout, "success output is canonical")
+			require.Equal(t, "Resync queued for gh/octocat/hello-world on every cluster it is mirrored on.\n", stdout, "success output is canonical")
 		}
 	})
 
@@ -280,7 +280,7 @@ func TestRepoMirrorResync(t *testing.T) {
 		require.NoError(t, err)
 		var res map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdout), &res))
-		require.Equal(t, map[string]any{"repo": "/gh/octocat/hello-world", "mirrorId": "01MIRROR", "status": "queued", "later": "kept"}, res)
+		require.Equal(t, map[string]any{"repo": "gh/octocat/hello-world", "mirrorId": "01MIRROR", "status": "queued", "later": "kept"}, res)
 	})
 
 	t.Run("a still-blocked installation reports the reason and the fix, in the view's words", func(t *testing.T) {
@@ -314,7 +314,7 @@ func TestRepoMirrorResync(t *testing.T) {
 		_, _, err := runCoreCmd(t, newRepoMirrorResyncCmd, srv.URL, "/et/acme/web")
 		require.ErrorContains(t, err, "/et/")
 		_, _, err = runCoreCmd(t, newRepoMirrorResyncCmd, srv.URL, "octocat/hello-world")
-		require.ErrorContains(t, err, "/gh/octocat/hello-world")
+		require.ErrorContains(t, err, "gh/octocat/hello-world")
 	})
 }
 
@@ -384,11 +384,11 @@ func TestRepoView_SyncBlock(t *testing.T) {
 		out, err := runRepoView(t, "/gh/acme/web")
 		require.NoError(t, err)
 		requireOrder(t, out,
-			"Name:", "/gh/acme/web",
+			"Name:", "gh/acme/web",
 			"Sync:", "Blocked (observed",
 			syncBlockProblem("acme", syncBlockOrgIPAllowlist),
 			syncBlockFix("acme", syncBlockOrgIPAllowlist),
-			"entire repo mirror resync /gh/acme/web",
+			"entire repo mirror resync gh/acme/web",
 			"CLUSTER", defaultClusterHost, "ready",
 		)
 		require.NotContains(t, out, syncBlockOrgIPAllowlist, "the enum stays off the record; the sentence says what it means")
@@ -416,7 +416,7 @@ func TestRepoView_SyncBlock(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, out, "Sync:")
 		require.Contains(t, out, syncBlockFix("gh", syncBlockOrgIPAllowlist))
-		require.Contains(t, out, "entire repo mirror resync /gh/gh/web")
+		require.Contains(t, out, "entire repo mirror resync gh/gh/web")
 	})
 
 	t.Run("an unblocked owner shows no Sync section and no syncBlock key", func(t *testing.T) {

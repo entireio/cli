@@ -164,7 +164,10 @@ func SetupRepo(t *testing.T, agent agents.Agent) *RepoState {
 	// a setting that skips the decision. Every E2E commit is made by an agent or
 	// the harness, so a prompt shown is always a failure; see
 	// failIfPrompted.
-	PatchSettings(t, dir, map[string]any{"log_level": "debug"})
+	//
+	// Session intent is on by default and asks the agent for an extra echo
+	// tool call; off here, so tests see the agent's work alone.
+	PatchSettings(t, dir, map[string]any{"log_level": "debug", "disable_session_intent": true})
 	t.Cleanup(func() { failIfPrompted(t, dir) })
 
 	// Agents that need files planted before their first run in a repo get them

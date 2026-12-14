@@ -113,10 +113,10 @@ func clusterSlugs(clusters []coreapi.Cluster) []string {
 	return out
 }
 
-// nativeRefOf renders a parsed native ref back into the /et/<project>/<repo>
+// nativeRefOf renders a parsed native ref back into the et/<project>/<repo>
 // spelling, so every message names the repo the way the user must type it.
 func nativeRefOf(ref mirrorRepoRef) string {
-	return "/" + nativeCloneForge + "/" + ref.owner + "/" + ref.repo
+	return qualifyRepoRef(nativeCloneForge, ref.owner+"/"+ref.repo)
 }
 
 // errNativeMirrorSuspended and errNativeMirrorFailed are the terminal
@@ -445,7 +445,7 @@ func runNativeRepoView(cmd *cobra.Command, ref, clusterHost string, authoritativ
 		// found this repo carries the server's full name for it and covers that
 		// window. When the resolution carried no name either, the repo's own
 		// name is all there is.
-		name := strings.TrimSpace(repo.Path.Or(""))
+		name := trimRefPrefix(strings.TrimSpace(repo.Path.Or("")))
 		if name == "" {
 			name = resolved.Name
 		}
