@@ -518,3 +518,21 @@ func TestStatusClaim_DirtyTrackedBaselineWindows(t *testing.T) {
 	modified, _, _ = claim.narrow(ctx, []string{"src/app/main.txt"}, nil, nil)
 	require.Equal(t, []string{"src/app/main.txt"}, modified)
 }
+
+// TestNameThroughSameDir: a volume that ignores case or Unicode normalization
+// opens one directory under two spellings, and EvalSymlinks leaves that alias
+// alone, so the lexical containment check in resolvedName rejects a path the
+// filesystem says is inside. The ancestor walk asks the filesystem instead.
+func TestNameThroughSameDir(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a.txt", "b"), 0o755))
+
+	name, ok := nameThroughSameDir(root, filepath.Join(root, "a.txt", "b"))
+	require.True(t, ok)
+	require.Equal(t, "a.txt/b", name)
+
+	_, ok = nameThroughSameDir(root, filepath.Join(t.TempDir(), "x.txt"))
+	require.False(t, ok, "another directory is not the root")
+}

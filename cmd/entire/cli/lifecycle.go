@@ -805,6 +805,12 @@ func physicalAgentPath(p, repoRoot string) string {
 	name, err := resolvedName(repoRoot, p[:i])
 	switch {
 	case errors.Is(err, errOutsideWorktree):
+		// The directory is outside, but the file itself may be a link into
+		// the worktree, as a tracked dotfile named through a home directory
+		// that is not: resolve the leaf before dropping its name.
+		if leaf, leafErr := resolvedName(repoRoot, p); leafErr == nil {
+			return leaf
+		}
 		return ""
 	case err != nil:
 		return p

@@ -335,9 +335,38 @@ func resolvedName(repoRoot, abs string) (string, error) {
 	}
 	name, err := worktreedir.Name(root, target)
 	if err != nil {
+		// A case-insensitive volume opens one directory under two spellings,
+		// and EvalSymlinks leaves that alias in place: the lexical check above
+		// then rejects a path the filesystem says is inside. Ask the
+		// filesystem which ancestor is the root before rejecting it.
+		if same, ok := nameThroughSameDir(root, target); ok {
+			return same, nil
+		}
 		return "", errOutsideWorktree
 	}
 	return name, nil
+}
+
+// nameThroughSameDir returns target's name relative to the nearest ancestor
+// that is the same directory as root (os.SameFile), which is what a spelling
+// that differs only in case, or in Unicode normalization, looks like on a
+// volume that ignores both. It fails when no ancestor is root.
+func nameThroughSameDir(root, target string) (string, bool) {
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return "", false
+	}
+	sep := string(filepath.Separator)
+	for dir := filepath.Dir(target); len(dir) > 1; dir = filepath.Dir(dir) {
+		info, statErr := os.Stat(dir)
+		if statErr == nil && os.SameFile(rootInfo, info) {
+			return filepath.ToSlash(target[len(dir)+len(sep):]), true
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	return "", false
 }
 
 // evalSymlinksOfExisting is filepath.EvalSymlinks for a path whose entries

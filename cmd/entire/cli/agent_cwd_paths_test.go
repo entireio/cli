@@ -190,6 +190,13 @@ func TestPhysicalAgentPath(t *testing.T) {
 	require.Equal(t, "real/file.txt", physicalAgentPath(outside+"/real/file.txt", root), "a link to a directory in it")
 	require.Equal(t, "real/gone/file.txt", physicalAgentPath(outside+"/repo/real/gone/file.txt", root), "a directory that no longer exists, after a link")
 	require.Empty(t, physicalAgentPath(outside+"/sub/file.txt", root), "a file outside the worktree")
+
+	// A tracked dotfile named through a home directory that is not the
+	// worktree: the directory is outside, but the file is a link into it.
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dotfiles"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "dotfiles", "bashrc"), []byte("export A=1\n"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(root, "dotfiles", "bashrc"), filepath.Join(outside, "bashrc")))
+	require.Equal(t, "dotfiles/bashrc", physicalAgentPath(outside+"/bashrc", root), "a file link into the worktree")
 }
 
 // TestNormalizeAgentPaths_AliasedWorkingDirectory: an agent whose working
