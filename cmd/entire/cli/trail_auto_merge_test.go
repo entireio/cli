@@ -95,6 +95,9 @@ func TestAutoMergeRefusal_PutsEachCodeInPlainWords(t *testing.T) {
 	} {
 		err := autoMergeRefusal(fmt.Errorf("trail API: %w", &api.HTTPError{StatusCode: 422, Code: tc.code, Message: "cannot push"}), tc.on)
 		require.ErrorContains(t, err, tc.says, tc.code)
+		var he *api.HTTPError
+		require.ErrorAs(t, err, &he, "%s: entire-api's error stays in the chain", tc.code)
+		assert.Equal(t, tc.code, he.Code)
 	}
 	other := &api.HTTPError{StatusCode: 409, Code: "conflict"}
 	require.ErrorIs(t, autoMergeRefusal(other, true), other, "other refusals pass through")
@@ -165,15 +168,7 @@ func TestProjectTrailLink_AutoMergeLinksThenSwitchesOn(t *testing.T) {
 
 func TestProjectTrailLink_AutoMergeRefusalKeepsTheChange(t *testing.T) {
 	// Serial: replaces global clients.
-	_, patches := linkTestServer(t, nil, func(w http.ResponseWriter, _ map[string]any) {
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		// entire-api's problem document for this refusal (autoMergeUnavailable).
-		_, err := w.Write([]byte(`{"type":"https://entire.com/errors/auto_merge_needs_session","title":"Unprocessable Entity","status":422,` +
-			`"detail":"Auto-merge can only be switched on with your own sign-in to Entire, not a plugin, connector or API token",` +
-			`"code":"auto_merge_needs_session","request_id":"req-1"}`))
-		assert.NoError(t, err)
-	})
+	_, patches := linkTestServer(t, nil, refuseNeedsSession(t))
 	out, errOut, err := executeProjectTrailTest(t, linkArgs("--auto-merge", "--json")...)
 	require.NoError(t, err, "the change was linked; the refusal is a warning")
 	require.Len(t, *patches, 1)
@@ -182,6 +177,99 @@ func TestProjectTrailLink_AutoMergeRefusalKeepsTheChange(t *testing.T) {
 	assert.Contains(t, errOut, "with your own sign-in to Entire")
 	assert.Contains(t, errOut, "switch it on on entire.com")
 	assert.NotContains(t, errOut, "Auto-merge is on")
+}
+
+// refuseNeedsSession answers the switch-on with entire-api's problem
+// document for auto_merge_needs_session (autoMergeUnavailable).
+func refuseNeedsSession(t *testing.T) func(http.ResponseWriter, map[string]any) {
+	t.Helper()
+	return func(w http.ResponseWriter, _ map[string]any) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, err := w.Write([]byte(`{"type":"https://entire.com/errors/auto_merge_needs_session","title":"Unprocessable Entity","status":422,` +
+			`"detail":"Auto-merge can only be switched on with your own sign-in to Entire, not a plugin, connector or API token",` +
+			`"code":"auto_merge_needs_session","request_id":"req-1"}`))
+		assert.NoError(t, err)
+	}
+}
+
+func TestProjectTrailLink_RefusalKeepsTheRepositoryDefault(t *testing.T) {
+	// Serial: replaces global clients.
+	byDefault := autoMergeSourceRepoDefault
+	_, patches := linkTestServer(t, &api.ChangeAutoMerge{Enabled: true, Available: true, Source: &byDefault}, refuseNeedsSession(t))
+	out, errOut, err := executeProjectTrailTest(t, linkArgs("--auto-merge", "--json")...)
+	require.NoError(t, err)
+	require.Len(t, *patches, 1)
+	assert.Contains(t, errOut, "Warning: the change was created, but entire refused auto-merge (auto_merge_needs_session)")
+	assert.Contains(t, errOut, "Auto-merge is on for this change because the repository switches it on by default")
+	assert.Contains(t, errOut, "entire trail auto-merge widget/7 --repo=gh/acme/widget --project=gh/acme --off")
+	assert.Contains(t, out, `"autoMerge"`)
+}
+
+func TestProjectTrailLink_WarnsWhenTheSwitchOnDidNotTakeHold(t *testing.T) {
+	// Serial: replaces global clients.
+	for name, tc := range map[string]struct {
+		answer *api.TrailAutoMerge
+		says   string
+	}{
+		"still off":  {&api.TrailAutoMerge{Available: true}, "auto-merge is still off for the new change"},
+		"not stated": {nil, "the server did not report it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			linkTestServer(t, nil, func(w http.ResponseWriter, _ map[string]any) {
+				assert.NoError(t, json.NewEncoder(w).Encode(api.TrailUpdateResponse{Trail: api.TrailResource{Number: 7, AutoMerge: tc.answer}}))
+			})
+			_, errOut, err := executeProjectTrailTest(t, linkArgs("--auto-merge")...)
+			require.NoError(t, err)
+			assert.Contains(t, errOut, "Warning: ")
+			assert.Contains(t, errOut, tc.says)
+			assert.NotContains(t, errOut, "Auto-merge is on")
+		})
+	}
+}
+
+func TestProjectTrailCreate_AutoMergeSwitchesOnTheNewChange(t *testing.T) {
+	// Serial: replaces global clients.
+	var patches []map[string]any
+	handler := repositoryTrailCreationHandler(t, "gh", func(change api.ChangeCreateRequest) {
+		assert.Nil(t, change.AutoMerge, "the link does not ask; a refusal would fail it")
+	})
+	setupRepositoryTrailCreation(t, "gh", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == projectTrailTestPath:
+			item := projectTrailTestResource()
+			item.Changes[0].Repository = "widget"
+			assert.NoError(t, json.NewEncoder(w).Encode(item))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/"+projectTrailTestChange+"/changes/7":
+			assert.Equal(t, "Bearer repo-token", r.Header.Get("Authorization"))
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			patches = append(patches, body)
+			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailUpdateResponse{Trail: api.TrailResource{Number: 7, AutoMerge: &api.TrailAutoMerge{Enabled: true, Available: true}}}))
+		default:
+			handler(w, r)
+		}
+	})
+	out, errOut, err := executeProjectTrailTest(t, "create", "--project", "gh/acme", "--repo", "gh/acme/widget", "--title", "Intent", "--branch", "feature/new", "--auto-merge", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"auto_merge": map[string]any{"enabled": true}}}, patches)
+	assert.Contains(t, errOut, "Auto-merge is on for this change as requested")
+	assert.Contains(t, errOut, "entire trail auto-merge widget/7")
+	var created api.ProjectTrail
+	require.NoError(t, json.Unmarshal([]byte(out), &created))
+	require.NotEmpty(t, created.Changes)
+	require.NotNil(t, created.Changes[0].AutoMerge, "the switch-on's state reaches the printed trail")
+	assert.True(t, created.Changes[0].AutoMerge.Enabled)
+}
+
+func TestTrailMerge_PendingGatesHintAtAutoMerge(t *testing.T) {
+	// Serial: replaces newTrailAPIClient.
+	stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, checksWait),
+		trailJSON: `{"id":"trail-example","number":7,"status":"open","branch":"feature/example","base":"trunk","title":"Example","auto_merge":{"enabled":false,"available":true}}`}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget")
+	require.Error(t, err)
+	assert.Contains(t, out, "Auto-merge: off")
+	assert.Contains(t, err.Error(), "hint: to have Entire merge it once the gates pass, run 'entire trail auto-merge 7")
 }
 
 func TestProjectTrailLink_NoAutoMergeDeclinesTheRepositoryDefault(t *testing.T) {

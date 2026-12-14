@@ -118,8 +118,18 @@ func autoMergeRefusal(err error, on bool) error {
 	case "auto_merge_branches_changed":
 		msg += ". Nothing was switched on; try again"
 	}
-	return errors.New(msg)
+	return &autoMergeRefusalError{msg: msg, err: err}
 }
+
+// autoMergeRefusalError prints the refusal in plain words and keeps
+// entire-api's error in the chain.
+type autoMergeRefusalError struct {
+	msg string
+	err error
+}
+
+func (e *autoMergeRefusalError) Error() string { return e.msg }
+func (e *autoMergeRefusalError) Unwrap() error { return e.err }
 
 // autoMergeShowLine is the trail show line for a change's auto-merge, or ""
 // when auto-merge is off and cannot be switched on there.
@@ -243,17 +253,25 @@ func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string
 	if err != nil {
 		if on {
 			fmt.Fprintf(errW, "Warning: auto-merge was not switched on: reading the trail failed: %v; run entire trail auto-merge\n", err)
-		} else {
-			autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, "", 0))
 		}
+		autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, "", 0))
 		return got
 	}
 	change := changeByID(trail, linked.ID)
 	if on {
-		var warning string
-		if got, warning = switchOnAutoMergeAfterLink(cmd.Context(), target.Client, repoID, trail, linked.ID); warning != "" {
+		// On a refusal the link's own state stands: the repository default
+		// may already have switched auto-merge on.
+		switched, warning := switchOnAutoMergeAfterLink(cmd.Context(), target.Client, repoID, trail, linked.ID)
+		switch {
+		case warning != "":
 			fmt.Fprintf(errW, "Warning: %s\n", warning)
-			return got
+		case switched == nil:
+			fmt.Fprintln(errW, "Warning: auto-merge was requested for the new change, but the server did not report it; run entire trail show to check")
+		default:
+			if !switched.Enabled {
+				fmt.Fprintln(errW, "Warning: the server accepted the request but auto-merge is still off for the new change; run entire trail show to check")
+			}
+			got = switched
 		}
 	}
 	autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, change.Repository, change.Number))
