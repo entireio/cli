@@ -27,6 +27,12 @@ func projectTrailLinkRetry(cmd *cobra.Command, target *projectTrailTarget, chang
 	if change.Status != "" {
 		add(cmdStatus, change.Status)
 	}
+	switch on, off := autoMergeFlags(cmd); {
+	case on:
+		args = append(args, "--"+flagAutoMerge)
+	case off:
+		args = append(args, "--"+flagNoAutoMerge)
+	}
 	add("idempotency-key", key)
 	if flag := cmd.Flags().Lookup(contextFlagName); flag != nil && flag.Value.String() != "" {
 		add(contextFlagName, flag.Value.String())
