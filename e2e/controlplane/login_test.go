@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -24,8 +26,9 @@ import (
 // GitHub sign-in as the test user with its password and authenticator code,
 // then the Authorize button on Entire's device page. The login runs in dir, outside any repository checkout. The
 // returned error never carries the password, the TOTP secret, the device
-// code, or the approval URL.
-func deviceLogin(ctx context.Context, dir, username, password, totpSecret string) error {
+// code, or the approval URL. GitHub consent pages the login answered are
+// summarized, redacted the same way, into login-consent.txt under runDir.
+func deviceLogin(ctx context.Context, dir, runDir, username, password, totpSecret string) error {
 	cmd := execx.NonInteractive(ctx, entire.BinPath(), "login", "--device")
 	cmd.Dir = dir
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -52,7 +55,12 @@ func deviceLogin(ctx context.Context, dir, username, password, totpSecret string
 		_ = cmd.Wait()
 		return fmt.Errorf("%w\nstderr:\n%s", err, stderr.String())
 	}
-	redact := strings.NewReplacer(code, "[device code]", approvalURL, "[approval url]", password, "[password]", totpSecret, "[totp secret]")
+	redact := credentialRedactor{
+		exact: strings.NewReplacer(code, "[device code]", approvalURL, "[approval url]", password, "[password]", totpSecret, "[totp secret]"),
+		// GitHub shows a login in its own capitalization, which can differ
+		// from the secret's.
+		username: regexp.MustCompile("(?i)" + regexp.QuoteMeta(username)),
+	}
 
 	go func() {
 		// Drain before Wait: Wait closes the pipe.
@@ -61,7 +69,11 @@ func deviceLogin(ctx context.Context, dir, username, password, totpSecret string
 		close(exited)
 	}()
 
-	approveErr := approveInBrowser(ctx, exited, approvalURL, code, username, password, totpSecret)
+	consent, approveErr := approveInBrowser(ctx, exited, approvalURL, code, username, password, totpSecret)
+	if len(consent) > 0 {
+		// Best effort: the summary is evidence for CI, not part of the login.
+		_ = os.WriteFile(filepath.Join(runDir, "login-consent.txt"), []byte(redact.Replace(strings.Join(consent, "\n\n"))+"\n"), 0o644)
+	}
 	if approveErr != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -80,6 +92,17 @@ func deviceLogin(ctx context.Context, dir, username, password, totpSecret string
 	}
 	fmt.Println("control-plane e2e: logged in")
 	return nil
+}
+
+// credentialRedactor removes the login's secrets from text bound for CI
+// logs and artifacts.
+type credentialRedactor struct {
+	exact    *strings.Replacer
+	username *regexp.Regexp
+}
+
+func (r credentialRedactor) Replace(s string) string {
+	return r.username.ReplaceAllLiteralString(r.exact.Replace(s), "[username]")
 }
 
 // readDevicePrompt reads the device code and the approval URL from the login
@@ -108,28 +131,39 @@ func readDevicePrompt(stdout *bufio.Reader) (code, approvalURL string, err error
 	}
 }
 
-// approveInBrowser drives the approval page until the login process exits.
-func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, code, username, password, totpSecret string) error {
+// approveInBrowser drives the approval page until the login process exits. It
+// returns an unredacted summary of each GitHub consent page it answered.
+func approveInBrowser(ctx context.Context, exited <-chan struct{}, approvalURL, code, username, password, totpSecret string) ([]string, error) {
 	pw, err := playwright.Run()
 	if err != nil {
-		return fmt.Errorf("start playwright (install it with `go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium`): %w", err)
+		return nil, fmt.Errorf("start playwright (install it with `go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium`): %w", err)
 	}
 	defer func() { _ = pw.Stop() }()
 	browser, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{Headless: playwright.Bool(true)})
 	if err != nil {
-		return fmt.Errorf("launch chromium: %w", err)
+		return nil, fmt.Errorf("launch chromium: %w", err)
 	}
 	defer func() { _ = browser.Close() }()
 	page, err := browser.NewPage()
 	if err != nil {
-		return fmt.Errorf("open page: %w", err)
+		return nil, fmt.Errorf("open page: %w", err)
 	}
 	page.SetDefaultTimeout(10_000)
 	if _, err := page.Goto(approvalURL, playwright.PageGotoOptions{WaitUntil: playwright.WaitUntilStateDomcontentloaded}); err != nil {
-		return fmt.Errorf("open approval page: %w", err)
+		return nil, fmt.Errorf("open approval page: %w", err)
 	}
 
 	a := &approver{page: page, code: code, username: username, password: password, totpSecret: totpSecret}
+	if err := driveApproval(ctx, exited, a); err != nil {
+		// The page is the only evidence of why the flow stopped (a GitHub
+		// interstitial, a disabled button); the caller redacts the summary.
+		return a.consent, fmt.Errorf("%w\n%s", err, describePage(page))
+	}
+	return a.consent, nil
+}
+
+// driveApproval steps through the login pages until the login process exits.
+func driveApproval(ctx context.Context, exited <-chan struct{}, a *approver) error {
 	tick := time.NewTicker(750 * time.Millisecond)
 	defer tick.Stop()
 	// A page the stepper cannot advance (a sign-in form shown again, an
@@ -178,6 +212,8 @@ type approver struct {
 	username, password, totpSecret string
 	submitted, otpSubmitted        bool
 	chosenProvider, visitedGitHub  bool
+	// consent summarizes each GitHub OAuth page answered, unredacted.
+	consent []string
 }
 
 var (
@@ -188,8 +224,9 @@ var (
 	gitHubSignIn         = regexp.MustCompile(`(?i)^sign in$`)
 	gitHubVerify         = regexp.MustCompile(`(?i)^verify$`)
 	gitHubAuthenticator  = regexp.MustCompile(`(?i)authenticator app`)
-	gitHubAuthorizeApp   = regexp.MustCompile(`(?i)^authorize .*entire`)
+	gitHubAuthorizeApp   = regexp.MustCompile(`(?i)^(re)?authorize\b`)
 	entireContinueGitHub = regexp.MustCompile(`(?i)^continue with github$`)
+	entireOAuthApp       = regexp.MustCompile(`(?i)\bentire\b`)
 )
 
 func (a *approver) step() error {
@@ -204,7 +241,7 @@ func (a *approver) step() error {
 	case current.Scheme == "https" && current.Host == "github.com":
 		a.visitedGitHub = true
 		stepErr = a.stepGitHub(current)
-	case current.Scheme == "https" && (current.Host == "entire.io" || strings.HasSuffix(current.Host, ".entire.io")):
+	case isEntireURL(current):
 		stepErr = a.stepEntire()
 	default:
 		return fmt.Errorf("login redirected outside GitHub or Entire: %s", current.Host)
@@ -243,14 +280,50 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		a.submitted = true
 		return a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubSignIn}).Click()
 	}
-	// First-time OAuth consent for the Entire app.
-	authorize := a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubAuthorizeApp}).First()
+	// OAuth consent for the Entire app: the first-time grant, and possibly the
+	// page some CI runs stall on. Those stalls cluster in busy CI hours, which
+	// suggests GitHub's reauthorization after ten OAuth sign-ins in an hour,
+	// but twelve sign-ins in an hour did not reproduce it, so the stalled page
+	// is unknown; describePage names it in the failure. A consent form submits
+	// the grant with its name="authorize" value="1" button, whose label names
+	// the app's owner rather than the app. Only the OAuth page is answered.
+	if current.Path != "/login/oauth/authorize" {
+		return nil
+	}
+	// Grant only Entire's app: a flow sent to another OAuth app stalls and
+	// reports the page instead of handing it the test user's account.
+	if !a.grantsToEntire(current, body) {
+		return nil
+	}
+	authorize := a.page.Locator(`form button[name="authorize"][value="1"]`).
+		Or(a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubAuthorizeApp})).First()
 	if visible, _ := authorize.IsVisible(); visible {
 		if enabled, _ := authorize.IsEnabled(); enabled {
+			a.consent = append(a.consent, describePage(a.page))
 			return authorize.Click()
 		}
 	}
 	return nil
+}
+
+// grantsToEntire reports whether the OAuth page on current hands its grant to
+// Entire. The redirect_uri decides when the request carries one: the grant
+// goes where it points, whatever the page says. Without it, the page must name
+// Entire as a word apart from the signed-in login, which the page also shows
+// and which could itself contain the word.
+func (a *approver) grantsToEntire(current *url.URL, body string) bool {
+	if raw := current.Query().Get("redirect_uri"); raw != "" {
+		redirect, err := url.Parse(raw)
+		return err == nil && isEntireURL(redirect)
+	}
+	withoutLogin := regexp.MustCompile("(?i)"+regexp.QuoteMeta(a.username)).ReplaceAllLiteralString(body, " ")
+	return entireOAuthApp.MatchString(withoutLogin)
+}
+
+// isEntireURL reports an https URL on entire.io or one of its subdomains.
+func isEntireURL(u *url.URL) bool {
+	host := u.Hostname()
+	return u.Scheme == "https" && (host == "entire.io" || strings.HasSuffix(host, ".entire.io"))
 }
 
 // stepTwoFactor answers GitHub's authenticator-app prompt with the current
@@ -333,6 +406,45 @@ func (a *approver) stepEntire() error {
 		}
 	}
 	return nil
+}
+
+// describePageJS summarizes the visible page: its title, headings, and
+// buttons (marking disabled ones). Free page text and input values are never
+// read; GitHub pages can show the account's display name or email.
+const describePageJS = `() => {
+  const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const lines = ["title: " + clean(document.title)];
+  for (const h of document.querySelectorAll("h1, h2, h3")) {
+    if (visible(h)) lines.push("heading: " + clean(h.innerText).slice(0, 120));
+  }
+  for (const b of document.querySelectorAll("button, input[type=submit], [role=button]")) {
+    if (!visible(b)) continue;
+    const label = clean(b.innerText || b.value || b.getAttribute("aria-label"));
+    lines.push("button: " + label.slice(0, 80) + (b.disabled ? " (disabled)" : ""));
+  }
+  return lines.join("\n");
+}`
+
+// describePage names the page the login stopped on and summarizes what it
+// shows, for the failure message. The caller redacts it before printing.
+func describePage(page playwright.Page) string {
+	name := pageName(page.URL())
+	// Where an OAuth page sends its grant decides whether the stepper answers
+	// it; only the host is shown, as the rest can carry state.
+	if u, err := url.Parse(page.URL()); err == nil {
+		if raw := u.Query().Get("redirect_uri"); raw != "" {
+			if redirect, err := url.Parse(raw); err == nil {
+				name += " (redirect_uri host " + redirect.Hostname() + ")"
+			}
+		}
+	}
+	summary, err := page.Evaluate(describePageJS)
+	if err != nil {
+		return fmt.Sprintf("page %s (summary unavailable: %v)", name, err)
+	}
+	text, _ := summary.(string)
+	return fmt.Sprintf("page %s:\n%s", name, text)
 }
 
 func isContextDestroyed(err error) bool {
