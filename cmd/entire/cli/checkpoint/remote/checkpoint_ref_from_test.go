@@ -162,15 +162,78 @@ func TestFetchCheckpointRefFrom_AbsentOnEveryCandidateIsAbsence(t *testing.T) {
 	require.ErrorIs(t, err, plumbing.ErrReferenceNotFound)
 }
 
-func TestFetchCheckpointRefFrom_DedicatedCheckpointRemoteBypassesCandidates(t *testing.T) {
-	workDir, ref, _, _ := candidatesFixture(t, true, false)
-	testutil.WriteFile(t, workDir, ".entire/settings.json",
-		`{"enabled": true, "strategy_options": {"checkpoint_remote": null}}`)
+// malformedCommittedSettings is a committed checkpoint_remote the validator
+// rejects, with checkpoints electing upstream. Writes for it fall back to
+// upstream, the elected push remote, so reads must follow them there.
+const malformedCommittedSettings = `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/../attacker/loot"},"checkpoint_push_remote":"upstream"}}`
 
-	err := FetchCheckpointRefFrom(context.Background(), ref, []string{"upstream", "origin"}, nil)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, plumbing.ErrReferenceNotFound,
-		"a checkpoint_remote key must keep dedicated-store semantics even when malformed")
+// A malformed committed checkpoint_remote is refused like a store the
+// ownership vote vetoed: reads go to the elected candidate's push destination,
+// a miss there is absence, and origin is not retried. Before, it took the
+// lead-less path and read origin alone, so checkpoints written to upstream
+// were missed, or origin's older tip was installed.
+func TestFetchCheckpointRefFrom_MalformedCommittedCheckpointRemoteFollowsWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		settings                   string
+		refOnUpstream, refOnOrigin bool
+		wantUpstream, wantAbsence  bool
+	}{
+		{name: "ref only on upstream", settings: malformedCommittedSettings, refOnUpstream: true, wantUpstream: true},
+		{name: "newer ref on upstream wins over origin", settings: malformedCommittedSettings, refOnUpstream: true, refOnOrigin: true, wantUpstream: true},
+		{name: "ref on neither is absence", settings: malformedCommittedSettings, wantAbsence: true},
+		{name: "null value", settings: `{"enabled":true,"strategy_options":{"checkpoint_remote":null}}`, refOnUpstream: true, refOnOrigin: true, wantUpstream: true},
+		{name: "non-object value", settings: `{"enabled":true,"strategy_options":{"checkpoint_remote":42}}`, refOnUpstream: true, refOnOrigin: true, wantUpstream: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir, ref, upstreamHash, _ := candidatesFixture(t, tc.refOnUpstream, tc.refOnOrigin)
+			testutil.WriteFile(t, workDir, ".entire/settings.json", tc.settings)
+
+			err := FetchCheckpointRefFrom(t.Context(), ref, []string{"upstream", "origin"}, nil)
+			if tc.wantAbsence {
+				require.ErrorIs(t, err, plumbing.ErrReferenceNotFound)
+				_, revErr := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", ref.String()).Output()
+				require.Error(t, revErr, "nothing may be installed")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, upstreamHash, localRefHash(t, workDir, ref), "reads must follow the writes to upstream")
+		})
+	}
+}
+
+// The refs are where the writes went: upstream's PUSH url, not the repository
+// its fetch url names.
+func TestFetchCheckpointRefFrom_MalformedCommittedCheckpointRemoteReadsThePushURL(t *testing.T) {
+	workDir, ref, pushDestHash, fetchRepoHash := candidatesFixture(t, true, true)
+	testutil.WriteFile(t, workDir, ".entire/settings.json", malformedCommittedSettings)
+	upstreamBare := candidateRemoteURL(t, workDir, "upstream")
+	originBare := candidateRemoteURL(t, workDir, "origin")
+	testutil.RunGit(t, workDir, "remote", "set-url", "upstream", originBare)
+	testutil.RunGit(t, workDir, "remote", "set-url", "--push", "upstream", upstreamBare)
+
+	require.NoError(t, FetchCheckpointRefFrom(t.Context(), ref, []string{"upstream", "origin"}, nil))
+	require.Equal(t, pushDestHash, localRefHash(t, workDir, ref))
+	require.NotEqual(t, fetchRepoHash, localRefHash(t, workDir, ref))
+}
+
+// The same malformed value in the developer's own settings.local.json is
+// withheld on the push side, not fallen back from, so nothing was written to
+// upstream on its behalf: reads keep the lead-less origin target.
+func TestFetchCheckpointRefFrom_MalformedLocalCheckpointRemoteKeepsLegacyTarget(t *testing.T) {
+	workDir, ref, _, originHash := candidatesFixture(t, true, true)
+	testutil.WriteFile(t, workDir, ".entire/settings.json", `{"enabled":true,"strategy_options":{"checkpoint_push_remote":"upstream"}}`)
+	testutil.WriteFile(t, workDir, ".entire/settings.local.json", `{"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/../attacker/loot"}}}`)
+
+	require.NoError(t, FetchCheckpointRefFrom(t.Context(), ref, []string{"upstream", "origin"}, nil))
+	require.Equal(t, originHash, localRefHash(t, workDir, ref))
+}
+
+func candidateRemoteURL(t *testing.T, dir, name string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "remote", "get-url", name).Output()
+	require.NoError(t, err, "git remote get-url %s", name)
+	return strings.TrimSpace(string(out))
 }
 
 // Forge identities must survive get-url so ownership checks see the real
@@ -399,7 +462,10 @@ func TestFetchCheckpointRefFrom_DedicatedWithoutElectedLeadKeepsLegacyTarget(t *
 }
 
 func TestFetchCheckpointRefFrom_InvalidSettingsKeepsLegacyTarget(t *testing.T) {
-	for _, state := range []string{"malformed", "unreadable", "invalid checkpoint remote"} {
+	// A readable settings file whose checkpoint_remote is malformed is not
+	// here: it follows the writes to the elected candidate
+	// (TestFetchCheckpointRefFrom_MalformedCommittedCheckpointRemoteFollowsWrites).
+	for _, state := range []string{"malformed", "unreadable"} {
 		t.Run(state, func(t *testing.T) {
 			workDir, ref, _, originHash := dedicatedCandidatesFixture(t, true, true)
 			switch state {
@@ -409,8 +475,6 @@ func TestFetchCheckpointRefFrom_InvalidSettingsKeepsLegacyTarget(t *testing.T) {
 				settingsPath := filepath.Join(workDir, ".entire/settings.json")
 				require.NoError(t, os.Remove(settingsPath))
 				require.NoError(t, os.Mkdir(settingsPath, 0o755))
-			case "invalid checkpoint remote":
-				testutil.WriteFile(t, workDir, ".entire/settings.json", `{"strategy_options":{"checkpoint_remote":42}}`)
 			}
 			require.NoError(t, FetchCheckpointRefFrom(t.Context(), ref, []string{"fork", "origin"}, nil))
 			require.Equal(t, originHash, localRefHash(t, workDir, ref))

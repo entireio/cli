@@ -155,7 +155,8 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	config := s.GetCheckpointRemote()
-	if config == nil {
+	malformedCommitted := config == nil && malformedCommittedCheckpointRemote(ctx, s)
+	if config == nil && !malformedCommitted {
 		url, authoritative, err := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		return url, authoritative, false, err
 	}
@@ -172,18 +173,31 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	// owner cannot be determined, and omitting it would fail OPEN, trusting a
 	// checkpoint_remote that a healthy read of the same candidate might have
 	// vetoed.
+	//
+	// A malformed COMMITTED entry is refused outright, as the vote would
+	// refuse a store it could not confirm: the push side falls back to the
+	// push remote for it, so reads must follow those writes to the
+	// candidate's push destination, exactly as for a vetoed store. The plain
+	// no-config path above would read the candidate's FETCH url and certify
+	// it, which queries the wrong repository when remote.<name>.pushurl
+	// points elsewhere. The malformed store itself is never contacted.
 	ownershipURLs, ownershipErr := fetchOwnershipURLs(ctx, opt)
 	var inherited bool
-	var reason string
-	if ownershipErr != nil {
+	var reason, checkpointRepo string
+	switch {
+	case malformedCommitted:
+		inherited, reason = true, s.MalformedCheckpointRemote()
+	case ownershipErr != nil:
 		inherited, reason = true, ownershipErr.Error()
-	} else {
+		checkpointRepo = config.Repo
+	default:
 		verdict, r := checkpointRemoteIsInherited(ctx, s, config, originURL, ownershipURLs)
 		inherited, reason = verdict.Refused(), r
+		checkpointRepo = config.Repo
 	}
 	if inherited {
 		logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
-			slog.String("checkpoint_repo", config.Repo),
+			slog.String("checkpoint_repo", checkpointRepo),
 			slog.String("reason", reason),
 			slog.String("hint", "if this checkpoint repo is yours, configure checkpoint_remote in .entire/settings.local.json"),
 		)
@@ -537,6 +551,16 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
 		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
 		ErrCheckpointRemoteUnroutable, config.Provider)
+}
+
+// malformedCommittedCheckpointRemote reports whether the checkpoint_remote in
+// effect is malformed and did not come from a developer-owned file: the
+// committed settings, or a tracked "local" file. Both directions treat it as a
+// store the ownership vote refused — writes fall back to the push remote, and
+// reads follow them there — while a malformed entry the developer wrote is
+// withheld instead (withheldMalformedCheckpointRemote).
+func malformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
+	return s.MalformedCheckpointRemote() != "" && s.OwnCheckpointRemoteSource(ctx) == ""
 }
 
 // withheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
