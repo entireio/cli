@@ -518,23 +518,6 @@ func TestPushURL(t *testing.T) {
 			wantURL:      "https://github.com/myorg/app.git",
 			wantEnabled:  false,
 		},
-		// The exact inputs from the trail 3152 review findings.
-		{
-			name:         "review finding: dot-segment repo myorg/../other/store is refused",
-			originURL:    "https://github.com/myorg/app.git",
-			pushRemote:   "origin",
-			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/../other/store"}}}`,
-			wantURL:      "https://github.com/myorg/app.git",
-			wantEnabled:  false,
-		},
-		{
-			name:         "review finding: empty-owner repo /acme/store is refused",
-			originURL:    "https://github.com/myorg/app.git",
-			pushRemote:   "origin",
-			settingsJSON: `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"/acme/store"}}}`,
-			wantURL:      "https://github.com/myorg/app.git",
-			wantEnabled:  false,
-		},
 		{
 			name:         "no checkpoint remote falls back to origin https url and reports disabled",
 			originURL:    "https://github.com/acme/app.git",

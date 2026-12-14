@@ -155,7 +155,7 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	config := s.GetCheckpointRemote()
-	if config == nil && !malformedCommittedCheckpointRemote(ctx, s) {
+	if config == nil && !MalformedCommittedCheckpointRemote(ctx, s) {
 		url, authoritative, err := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		return url, authoritative, false, err
 	}
@@ -170,11 +170,7 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	ownershipURLs, ownershipErr := fetchOwnershipURLs(ctx, opt)
 	inherited, reason, checkpointRepo := fetchSideRefusal(ctx, s, config, originURL, ownershipURLs, ownershipErr)
 	if inherited {
-		logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
-			slog.String("checkpoint_repo", checkpointRepo),
-			slog.String("reason", reason),
-			slog.String("hint", "if this checkpoint repo is yours, configure checkpoint_remote in .entire/settings.local.json"),
-		)
+		logFetchSideRefusal(ctx, config == nil, checkpointRepo, reason)
 		fallbackURL, servedByCandidate, fallbackErr := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		if fallbackErr != nil {
 			return "", false, true, fallbackErr
@@ -552,20 +548,32 @@ func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *s
 	return verdict.Refused(), r, config.Repo
 }
 
-// MalformedCommittedCheckpointRemote is malformedCommittedCheckpointRemote for
-// callers outside this package that must route reads the same way, such as
-// checkpoint ref discovery.
-func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
-	return malformedCommittedCheckpointRemote(ctx, s)
+// logFetchSideRefusal explains why reads skip the configured checkpoint_remote.
+// A malformed committed entry gets its own message: its reason is a parse
+// error, not an ownership verdict, and the settings.local.json hint would be
+// wrong for it, since a malformed entry there is withheld rather than used.
+func logFetchSideRefusal(ctx context.Context, malformed bool, checkpointRepo, reason string) {
+	if malformed {
+		logging.Warn(ctx, "checkpoint-remote: ignoring malformed committed checkpoint_remote; reading checkpoints from the elected remote instead",
+			slog.String("reason", reason),
+			slog.String("hint", "fix or remove strategy_options.checkpoint_remote in .entire/settings.json"),
+		)
+		return
+	}
+	logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
+		slog.String("checkpoint_repo", checkpointRepo),
+		slog.String("reason", reason),
+		slog.String("hint", "if this checkpoint repo is yours, configure checkpoint_remote in .entire/settings.local.json"),
+	)
 }
 
-// malformedCommittedCheckpointRemote reports whether the checkpoint_remote in
+// MalformedCommittedCheckpointRemote reports whether the checkpoint_remote in
 // effect is malformed and did not come from a developer-owned file: the
 // committed settings, or a tracked "local" file. Both directions treat it as a
 // store the ownership vote refused — writes fall back to the push remote, and
 // reads follow them there — while a malformed entry the developer wrote is
 // withheld instead (withheldMalformedCheckpointRemote).
-func malformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
+func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
 	return s.MalformedCheckpointRemote() != "" && s.OwnCheckpointRemoteSource(ctx) == ""
 }
 
