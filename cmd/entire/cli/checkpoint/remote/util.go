@@ -155,8 +155,7 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	config := s.GetCheckpointRemote()
-	malformedCommitted := config == nil && malformedCommittedCheckpointRemote(ctx, s)
-	if config == nil && !malformedCommitted {
+	if config == nil && !malformedCommittedCheckpointRemote(ctx, s) {
 		url, authoritative, err := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		return url, authoritative, false, err
 	}
@@ -167,34 +166,9 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	// refs are populated from. The fetch side's identity set is origin plus
 	// the caller-supplied read candidate, and it reuses the push side's
 	// predicate rather than a second one so the two directions cannot drift.
-	//
-	// A read candidate that fails to resolve counts as inherited rather than
-	// being silently omitted from the identity set: it is an identity whose
-	// owner cannot be determined, and omitting it would fail OPEN, trusting a
-	// checkpoint_remote that a healthy read of the same candidate might have
-	// vetoed.
-	//
-	// A malformed COMMITTED entry is refused outright, as the vote would
-	// refuse a store it could not confirm: the push side falls back to the
-	// push remote for it, so reads must follow those writes to the
-	// candidate's push destination, exactly as for a vetoed store. The plain
-	// no-config path above would read the candidate's FETCH url and certify
-	// it, which queries the wrong repository when remote.<name>.pushurl
-	// points elsewhere. The malformed store itself is never contacted.
+	// See fetchSideRefusal, which also refuses a malformed committed entry.
 	ownershipURLs, ownershipErr := fetchOwnershipURLs(ctx, opt)
-	var inherited bool
-	var reason, checkpointRepo string
-	switch {
-	case malformedCommitted:
-		inherited, reason = true, s.MalformedCheckpointRemote()
-	case ownershipErr != nil:
-		inherited, reason = true, ownershipErr.Error()
-		checkpointRepo = config.Repo
-	default:
-		verdict, r := checkpointRemoteIsInherited(ctx, s, config, originURL, ownershipURLs)
-		inherited, reason = verdict.Refused(), r
-		checkpointRepo = config.Repo
-	}
+	inherited, reason, checkpointRepo := fetchSideRefusal(ctx, s, config, originURL, ownershipURLs, ownershipErr)
 	if inherited {
 		logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
 			slog.String("checkpoint_repo", checkpointRepo),
@@ -551,6 +525,38 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
 		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
 		ErrCheckpointRemoteUnroutable, config.Provider)
+}
+
+// fetchSideRefusal decides whether the fetch side refuses the checkpoint_remote
+// in effect, and why. config is nil only for a malformed committed entry,
+// which is refused outright, as the vote refuses a store it cannot confirm:
+// the push side falls back to the push remote for it, so reads must follow
+// those writes to the candidate's push destination, exactly as for a vetoed
+// store. The plain no-config path would read the candidate's FETCH url and
+// certify it, which queries the wrong repository when remote.<name>.pushurl
+// points elsewhere. The malformed store itself is never contacted.
+//
+// A read candidate that fails to resolve counts as inherited rather than
+// being silently omitted from the identity set: it is an identity whose
+// owner cannot be determined, and omitting it would fail OPEN, trusting a
+// checkpoint_remote that a healthy read of the same candidate might have
+// vetoed.
+func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *settings.CheckpointRemoteConfig, originURL string, ownershipURLs []string, ownershipErr error) (refused bool, reason, checkpointRepo string) {
+	if config == nil {
+		return true, s.MalformedCheckpointRemote(), ""
+	}
+	if ownershipErr != nil {
+		return true, ownershipErr.Error(), config.Repo
+	}
+	verdict, r := checkpointRemoteIsInherited(ctx, s, config, originURL, ownershipURLs)
+	return verdict.Refused(), r, config.Repo
+}
+
+// MalformedCommittedCheckpointRemote is malformedCommittedCheckpointRemote for
+// callers outside this package that must route reads the same way, such as
+// checkpoint ref discovery.
+func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
+	return malformedCommittedCheckpointRemote(ctx, s)
 }
 
 // malformedCommittedCheckpointRemote reports whether the checkpoint_remote in
