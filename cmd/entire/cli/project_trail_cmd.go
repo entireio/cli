@@ -343,7 +343,7 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 			if *c.ReadyForReview {
 				review = styles.render(styles.green, "ready for review")
 			}
-			fmt.Fprintf(&block, "  %s%s\n", label("Review:    "), review)
+			fmt.Fprintf(&block, "  %s%s\n", label("Review:     "), review)
 		}
 		if line := autoMergeShowLine(c.AutoMerge); line != "" {
 			fmt.Fprintf(&block, "  %s%s\n", label("Auto-merge: "), line)
