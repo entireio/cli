@@ -28,10 +28,26 @@ func TestEnvWithoutRepoOverrides_StripsRepoSelectors(t *testing.T) {
 	}
 }
 
+// Windows environment names are case-insensitive, so git there honours a
+// selector exported as Git_Dir; the filter must drop it too.
+func TestEnvWithoutRepoOverrides_StripsSelectorsInAnyCase(t *testing.T) {
+	t.Setenv("Git_Dir", "/decoy/.git")
+	t.Setenv("git_index_file", "/decoy/.git/index")
+
+	env := EnvWithoutRepoOverrides()
+
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(name, "GIT_DIR") || strings.EqualFold(name, "GIT_INDEX_FILE") {
+			t.Errorf("EnvWithoutRepoOverrides kept %s", name)
+		}
+	}
+}
+
 // TestEnvWithoutRepoOverrides_DoesNotStripPrefixMatches guards against a
 // substring-style filter: GIT_DIRECTORY and GIT_INDEX_VERSION are not repo
-// selectors and must survive. The filter matches on "NAME=" for exactly this
-// reason.
+// selectors and must survive. The filter compares whole variable names for
+// exactly this reason.
 func TestEnvWithoutRepoOverrides_DoesNotStripPrefixMatches(t *testing.T) {
 	t.Setenv("GIT_DIRECTORY", "unrelated")
 	t.Setenv("GIT_WORK_TREES_CACHE", "unrelated")

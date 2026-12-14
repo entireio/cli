@@ -12,6 +12,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -182,6 +183,7 @@ are listed and installed after a single confirmation (or with --yes);
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Installed plugin %q → %s\n", p.Name, p.Path)
 				warnIfShadowsBuiltin(cmd, p.Name)
+				recordPluginInstalls(ctx, telemetry.PluginInstall{Name: p.Name, Method: pluginInstallMethodPath})
 				return nil
 			}
 			return silencePluginCancel(ctx, runRemoteInstall(ctx, cmd, src, remoteInstallFlags{
@@ -210,6 +212,22 @@ func addIndexFlag(cmd *cobra.Command, target *string) {
 type remoteInstallFlags struct {
 	force, yes, noDeps, allowUnverified bool
 	pin, index                          string
+	// method overrides the install_method telemetry property, for callers
+	// the source kind does not describe (an on-demand install is an index
+	// install). Empty derives it from the source.
+	method string
+}
+
+// telemetryMethod is the install_method property for an install of src.
+func (f remoteInstallFlags) telemetryMethod(src installSource) string {
+	switch {
+	case f.method != "":
+		return f.method
+	case src.Kind == installFromIndex:
+		return pluginInstallMethodIndex
+	default:
+		return pluginInstallMethodURL
+	}
 }
 
 func runRemoteInstall(ctx context.Context, cmd *cobra.Command, src installSource, flags remoteInstallFlags) error {
@@ -301,6 +319,9 @@ func runRemoteInstall(ctx context.Context, cmd *cobra.Command, src installSource
 		fmt.Fprintf(errOut, "Warning: %s published no %s; the download was not authenticated.\n", res.Manifest.Tag, checksumsFileName)
 	}
 	warnIfShadowsBuiltin(cmd, res.Manifest.Name)
+	recordPluginInstalls(ctx, telemetry.PluginInstall{
+		Name: res.Manifest.Name, Version: res.Manifest.Tag, Method: flags.telemetryMethod(src),
+	})
 
 	if flags.noDeps || res.Metadata == nil || len(res.Metadata.Requires) == 0 {
 		return nil
@@ -372,6 +393,15 @@ func installPlannedDeps(ctx context.Context, cmd *cobra.Command, reqs []PluginRe
 		return nil
 	}
 	results, err := ExecuteDepPlan(ctx, plan, flags.allowUnverified)
+	// Record what landed before looking at the error: a failure partway
+	// through still returns the dependencies installed before it.
+	installs := make([]telemetry.PluginInstall, 0, len(results))
+	for _, res := range results {
+		installs = append(installs, telemetry.PluginInstall{
+			Name: res.Manifest.Name, Version: res.Manifest.Tag, Method: pluginInstallMethodDependency,
+		})
+	}
+	recordPluginInstalls(ctx, installs...)
 	if err != nil {
 		return err
 	}
@@ -461,9 +491,7 @@ func warnIfShadowsBuiltin(cmd *cobra.Command, name string) {
 	if root == nil {
 		return
 	}
-	root.InitDefaultHelpCmd()
-	root.InitDefaultCompletionCmd(name)
-	if c, _, err := root.Find([]string{name}); err == nil && c != root {
+	if shadowsBuiltinCommand(root, name) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %q shadows the built-in command; the built-in will take precedence at runtime.\n", name)
 	}
 }
@@ -587,6 +615,7 @@ installed with --pin are skipped until reinstalled without the pin.`,
 				return errors.New("specify a plugin name or --all")
 			}
 			var firstErr error
+			var upgraded []telemetry.PluginInstall
 			for _, name := range names {
 				o, err := UpgradeInstalledPlugin(ctx, name)
 				if err != nil {
@@ -603,8 +632,12 @@ installed with --pin are skipped until reinstalled without the pin.`,
 					fmt.Fprintf(out, "%-20s up to date\n", name)
 				default:
 					fmt.Fprintf(out, "%-20s %s → %s\n", name, o.FromTag, o.ToTag)
+					upgraded = append(upgraded, telemetry.PluginInstall{
+						Name: name, Version: o.ToTag, PreviousVersion: o.FromTag, Method: pluginInstallMethodUpgrade,
+					})
 				}
 			}
+			recordPluginInstalls(ctx, upgraded...)
 			return silencePluginCancel(ctx, firstErr)
 		},
 	}

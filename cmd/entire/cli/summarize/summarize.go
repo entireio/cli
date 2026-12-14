@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/antigravity"
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/factoryaidroid"
 	"github.com/entireio/cli/cmd/entire/cli/agent/opencode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -458,7 +459,21 @@ func extractGenericToolDetail(input map[string]interface{}) string {
 			return v
 		}
 	}
+	if v, ok := input["input"].(string); ok && v != "" {
+		return customToolInputDetail(v)
+	}
 	return ""
+}
+
+// customToolInputDetail condenses the free-form "input" of a Codex custom tool
+// call. An apply_patch envelope carries whole file bodies, which would crowd
+// the bounded summary prompt, so it is reduced to the paths it touches; other
+// inputs (exec scripts) are kept like a shell command.
+func customToolInputDetail(v string) string {
+	if files := codex.ApplyPatchFiles(v); len(files) > 0 {
+		return strings.Join(files, ", ")
+	}
+	return v
 }
 
 func splitCompactJSONL(data []byte) [][]byte {

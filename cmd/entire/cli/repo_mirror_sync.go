@@ -207,16 +207,17 @@ func newRepoMirrorResyncCmd() *cobra.Command {
 			"server probes GitHub first: if the block has been lifted " +
 			"it clears the block and queues the sync; if not, nothing is queued and " +
 			"the command reports what still needs fixing.\n\n" +
-			"Requires write access to the GitHub repository. Serves /gh/ references " +
+			"Requires write access to the GitHub repository. Serves gh/ references " +
 			"only: an Entire-native repository has no upstream to sync from.\n\n" +
 			"--json prints the server's response (mirrorId, status) plus the repo.",
-		Example: "  entire repo mirror resync /gh/octocat/hello-world\n" +
-			"  entire repo mirror resync /gh/octocat/hello-world --json",
+		Example: "  entire repo mirror resync gh/octocat/hello-world\n" +
+			"  entire repo mirror resync gh/octocat/hello-world --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ref, err := parseMirrorRepoRef(args[0], mirrorCloneForge)
+			tr := newTypedRef(args[0])
+			ref, err := parseMirrorRepoRef(tr.canon, mirrorCloneForge)
 			if err != nil {
-				return err
+				return tr.wrapErr(err)
 			}
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				out, err := c.ResyncMirror(ctx, &coreapi.ResyncMirrorInputBody{

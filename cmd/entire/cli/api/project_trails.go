@@ -37,7 +37,7 @@ type ProjectTrail struct {
 	Number    int           `json:"number"`
 	URL       string        `json:"url,omitempty"`
 	Title     string        `json:"title"`
-	Body      string        `json:"body"`
+	Body      string        `json:"body"` // Trail intent; keep the CLI JSON key stable.
 	Status    string        `json:"status"`
 	// Phase is derived by the server on read (planning, building, complete,
 	// closed); it complements Status rather than replacing it.
@@ -113,6 +113,8 @@ type ProjectTrailListResponse struct {
 	Capabilities  map[string]bool          `json:"capabilities,omitempty"`
 }
 
+// ProjectTrailCreateRequest sends intent as body so older cells can still
+// accept it. ProjectTrailUpdateRequest uses the same wire key.
 type ProjectTrailCreateRequest struct {
 	Title         string                `json:"title"`
 	Body          string                `json:"body,omitempty"`
@@ -125,7 +127,7 @@ type ProjectTrailCreateRequest struct {
 }
 
 // ChangeCreateRequest places a branch: its title is the branch name, and the
-// description, type, priority, and assignees belong to the project trail.
+// intent, type, priority, and assignees belong to the project trail.
 type ChangeCreateRequest struct {
 	RepositoryID string `json:"repositoryId"`
 	Title        string `json:"title"`
@@ -150,7 +152,7 @@ type ChangeResource struct {
 	RepositoryID string `json:"repositoryId"`
 }
 
-// ProjectTrailUpdateRequest can update the description and intent atomically.
+// ProjectTrailUpdateRequest can update intent and metadata atomically.
 // Pointers preserve explicit clears, unlike omitempty on a plain string/slice.
 type ProjectTrailUpdateRequest struct {
 	Title     *string   `json:"title,omitempty"`

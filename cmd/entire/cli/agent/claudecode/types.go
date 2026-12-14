@@ -56,7 +56,13 @@ type ClaudeHookEntry struct {
 	// Timeout is the hook's timeout in seconds. Omitted (0) leaves Claude Code's
 	// default in place; set only where a hook needs an explicit budget.
 	Timeout int `json:"timeout,omitempty"`
-	extra   map[string]json.RawMessage
+	// If is a permission rule (such as "Bash(echo *)") that limits the hook to
+	// matching tool calls (hooks.md, Claude Code 2.1.85 and later).
+	If string `json:"if,omitempty"`
+	// Async runs the hook in the background without Claude Code waiting on it.
+	// A pointer so an explicit false a user wrote survives a rewrite.
+	Async *bool `json:"async,omitempty"`
+	extra map[string]json.RawMessage
 	// raw holds the entry as the user wrote it when a modeled field has a value
 	// Entire does not model: a fractional timeout, or an explicit 0 that would
 	// otherwise read and re-encode as no timeout. It is written back unchanged,
@@ -71,7 +77,7 @@ func (e *ClaudeHookEntry) UnmarshalJSON(data []byte) error {
 	// encoding/json reuses slice elements without zeroing them, so bytes kept
 	// from a previous decode must not survive into this one.
 	*e = ClaudeHookEntry{}
-	extra, present, err := unmarshalKeepingExtra(data, (*claudeHookEntryFields)(e), "type", "command", "timeout")
+	extra, present, err := unmarshalKeepingExtra(data, (*claudeHookEntryFields)(e), "type", "command", "timeout", "if", "async")
 	e.extra = extra
 	if typeErr := (*json.UnmarshalTypeError)(nil); errors.As(err, &typeErr) {
 		// The other modeled fields still decoded, so Entire can recognise its own
@@ -175,12 +181,15 @@ type taskHookInputRaw struct {
 
 // postToolHookInputRaw is the JSON structure from PostToolUse hooks
 type postToolHookInputRaw struct {
-	SessionID      string          `json:"session_id"`
-	TranscriptPath string          `json:"transcript_path"`
-	ToolName       string          `json:"tool_name"`
-	ToolUseID      string          `json:"tool_use_id"`
-	ToolInput      json.RawMessage `json:"tool_input"`
-	ToolResponse   struct {
+	SessionID      string `json:"session_id"`
+	TranscriptPath string `json:"transcript_path"`
+	// AgentID is set when the call ran inside a subagent (hooks.md, common
+	// input fields); empty for the main conversation's own calls.
+	AgentID      string          `json:"agent_id"`
+	ToolName     string          `json:"tool_name"`
+	ToolUseID    string          `json:"tool_use_id"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	ToolResponse struct {
 		AgentID string `json:"agentId"`
 		// Status and IsAsync report how Claude Code actually ran an Agent
 		// call: "completed" once a foreground subagent finished,
@@ -193,6 +202,9 @@ type postToolHookInputRaw struct {
 		Background *bool `json:"background"`
 	} `json:"tool_response"`
 }
+
+// bashToolName is Claude Code's shell tool.
+const bashToolName = "Bash"
 
 // skillToolName is the tool Claude Code runs skills with.
 const skillToolName = "Skill"

@@ -38,9 +38,25 @@ type taskHook struct {
 func (h taskHook) key() string { return h.Hook + ":" + h.ToolUseID }
 
 // runPluginTaskScenario replays steps against the plugin and returns the
-// subagent hooks it fired, in order. A fake `entire` on PATH records each
-// hook name and its stdin payload.
+// subagent hooks it fired, in order.
 func runPluginTaskScenario(t *testing.T, steps []map[string]any) []taskHook {
+	t.Helper()
+	var hooks []taskHook
+	for _, h := range runPluginV1Scenario(t, steps) {
+		if !strings.HasPrefix(h.Name, "subagent-") {
+			continue
+		}
+		str := func(key string) string { s, _ := h.Payload[key].(string); return s } //nolint:errcheck // absent means empty
+		startedAt, _ := h.Payload["started_at"].(float64)                            //nolint:errcheck // absent means zero
+		hooks = append(hooks, taskHook{h.Name, str("tool_use_id"), str("session_id"), str("subagent_id"), int64(startedAt)})
+	}
+	return hooks
+}
+
+// runPluginV1Scenario replays steps against the OpenCode 1 plugin and returns
+// every hook it fired, in order. A fake `entire` on PATH records each hook
+// name and its stdin payload.
+func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not installed")
@@ -86,23 +102,18 @@ func runPluginTaskScenario(t *testing.T, steps []map[string]any) []taskHook {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var hooks []taskHook
+	var hooks []v2Hook
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		name, body, ok := strings.Cut(sc.Text(), "\t")
-		if !ok || !strings.HasPrefix(name, "subagent-") {
+		if !ok {
 			continue
 		}
-		var p struct {
-			SessionID  string `json:"session_id"`
-			ToolUseID  string `json:"tool_use_id"`
-			SubagentID string `json:"subagent_id"`
-			StartedAt  int64  `json:"started_at"`
-		}
-		if err := json.Unmarshal([]byte(body), &p); err != nil {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(body), &payload); err != nil {
 			t.Fatalf("bad %s payload %q: %v", name, body, err)
 		}
-		hooks = append(hooks, taskHook{name, p.ToolUseID, p.SessionID, p.SubagentID, p.StartedAt})
+		hooks = append(hooks, v2Hook{name, payload})
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)

@@ -7,9 +7,9 @@ import "encoding/json"
 // emits records; it never revises a record it has emitted, so records can be
 // streamed and stored as plain appends. The fold (Fold, Folder) is
 // agent-agnostic: applying records in order produces the lines Convert writes.
-// Convert sends Claude Code, Cursor, Droid, Pi and OpenCode transcripts
-// through an adapter's records and the fold; the other converters still write
-// lines directly. The fold is
+// Convert sends Claude Code, Cursor, Droid, Pi, OpenCode and Codex
+// transcripts through an adapter's records and the fold; the other
+// converters still write lines directly. The fold is
 // meant to be shared with a backend that folds the same records to show a
 // live session. README.md specifies the record wire format.
 
@@ -33,10 +33,16 @@ const (
 	OpUsage Op = "usage"
 	// OpDrop hides a message.
 	OpDrop Op = "drop"
+	// OpAnchor creates a turn anchor, or replaces a known one, from the
+	// record's Anchor, and restores it if it was dropped. It folds to an
+	// anchor line (TypeAnchor). Of the other ops only OpDrop and
+	// OpMessage change an anchor; append, result and usage records leave it
+	// as it is.
+	OpAnchor Op = "anchor"
 )
 
 // Record is one transcript record. Which fields apply depends on Op; Role is
-// TypeUser or TypeAssistant.
+// TypeUser or TypeAssistant, and Anchor applies to OpAnchor only.
 //
 // ID is the fold key. It is unique within a session and stable: the same
 // transcript yields the same IDs on every run. SourceID is the agent's own ID
@@ -76,6 +82,9 @@ type Record struct {
 	// snapshot, zeros included. An assistant message with a snapshot ignores
 	// the token counts above.
 	Usage *CallUsage `json:"usage,omitempty"`
+
+	// Anchor is an OpAnchor's turn anchor.
+	Anchor *TurnAnchor `json:"anchor,omitempty"`
 }
 
 // CallUsage is an authoritative per-call usage snapshot for an assistant

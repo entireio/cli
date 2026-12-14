@@ -62,9 +62,9 @@ func TestControlPlane_CreateCloneDelete(t *testing.T) {
 	assert.Contains(t, remotes, "origin\t"+remote+" (push)")
 
 	// The server refuses to delete a project with repos or an org with projects.
-	assertDeleted(t, dir, "repo", repo.ID)
-	assertDeleted(t, dir, "project", project.ID)
-	assertDeleted(t, dir, "org", org.ID)
+	assertDeleted(t, dir, "repo", repo.ID, repo.ID)
+	assertDeleted(t, dir, "project", project.ID, "et/"+name)
+	assertDeleted(t, dir, "org", org.ID, org.ID)
 }
 
 // repoJSON decodes `entire repo view --json`. Every coordinate a repo used to
@@ -135,10 +135,13 @@ func waitForRepoClonable(t *testing.T, dir, ref string) repoJSON {
 	}
 }
 
-func assertDeleted(t *testing.T, dir, noun, id string) {
+// assertDeleted deletes by ID and checks the success line names label: the
+// ID itself, except a project, which is named by its et/<name> reference
+// (project IDs are not shown).
+func assertDeleted(t *testing.T, dir, noun, id, label string) {
 	t.Helper()
 	stdout, _ := mustRunEntire(t, dir, noun, "delete", id, "--force")
-	assert.Contains(t, stdout, "✓ Deleted "+noun+" "+id)
+	assert.Contains(t, stdout, "✓ Deleted "+noun+" "+label)
 }
 
 // deleteResource is the cleanup for a resource the test body normally deletes

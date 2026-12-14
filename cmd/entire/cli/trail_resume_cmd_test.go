@@ -354,6 +354,17 @@ func (f fakeTrailResumeCheckpointReader) ReadSessionMetadata(_ context.Context, 
 	return &content.Metadata, nil
 }
 
+func (f fakeTrailResumeCheckpointReader) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]checkpoint.SessionMetadataResult, error) {
+	if f.summary == nil {
+		return nil, checkpoint.ErrCheckpointNotFound
+	}
+	results := make([]checkpoint.SessionMetadataResult, len(f.summary.Sessions))
+	for i := range results {
+		results[i].Metadata, results[i].Err = f.ReadSessionMetadata(ctx, checkpointID, i)
+	}
+	return results, nil
+}
+
 func (f fakeTrailResumeCheckpointReader) ReadSessionMetadataAndPrompts(_ context.Context, checkpointID id.CheckpointID, sessionIndex int) (*checkpoint.Metadata, string, error) {
 	content, err := f.sessionContent(checkpointID, sessionIndex)
 	if err != nil {

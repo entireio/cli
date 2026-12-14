@@ -20,9 +20,10 @@ import (
 // is a different question with a different answer whenever more than one
 // session shares a checkpoint store (see strategy.ResolveCallerSession).
 //
-// Not every agent publishes one. opencode's shell tool performs no environment
-// augmentation at all; it is absent here on purpose rather than by omission,
-// and callers must degrade rather than assume.
+// Not every agent publishes one, and callers must degrade rather than assume.
+// OpenCode 1's shell tool sets nothing. OpenCode 2 sets OPENCODE_SESSION_ID,
+// which plugins receive (pluginEnvAllowed) but caller resolution doesn't use
+// yet: OpenCode isn't a CallerSessionIdentifier.
 //
 // Deliberately built-in only, so it has no DeclaredCaps entry: the external
 // agent protocol has no field for it, and an external plugin already receives

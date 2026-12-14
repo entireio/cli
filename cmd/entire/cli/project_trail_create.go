@@ -189,6 +189,9 @@ func resolveRepositoryProjectTrailTarget(cmd *cobra.Command) (*projectTrailTarge
 	if repository == nil || repository.Response.ID != repoID || !looksLikeULID(repoID) {
 		return nil, "", errors.New("repository response identity does not match the request")
 	}
+	if err := checkTrailProjectPin(cmd.Context(), repository.Response.OwningProjectId); err != nil {
+		return nil, "", err
+	}
 	target, err := projectTrailTargetForReference(api.TrailParentReference{
 		ProjectID: repository.Response.OwningProjectId, Host: host, Project: project,
 	})

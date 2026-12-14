@@ -82,6 +82,14 @@ type trailMergeStub struct {
 	noActions    bool
 	mergeStatus  int
 	mergeBody    string
+	// stack is the /stack read's "stack" value; empty means no stack.
+	stack            string
+	stackUnavailable bool
+	// onStack runs while the server handles the /stack read.
+	onStack    func()
+	stackReads int
+	// beneath is the mergeability of each trail beneath, by its detail path.
+	beneath map[string]string
 
 	canPrompt bool     // what the TTY probe reports
 	confirm   bool     // the answer to the bypass prompt
@@ -119,6 +127,23 @@ func (s *trailMergeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, trail)
 	case "GET " + s.lookupBase:
 		_, _ = fmt.Fprint(w, `{"items":[{"id":"trail-example","number":7,"status":"open","branch":"feature/example","base":"trunk","title":"Example"}]}`)
+	case "GET " + trailMergeRepoPath + "/stack":
+		s.mu.Lock()
+		s.stackReads++
+		s.mu.Unlock()
+		if s.onStack != nil {
+			s.onStack()
+		}
+		stack := s.stack
+		if stack == "" {
+			stack = "null"
+		}
+		if err := json.NewEncoder(w).Encode(struct {
+			Stack       json.RawMessage `json:"stack"`
+			Unavailable bool            `json:"unavailable,omitempty"`
+		}{Stack: json.RawMessage(stack), Unavailable: s.stackUnavailable}); err != nil {
+			s.t.Errorf("encode stack response: %v", err)
+		}
 	case "POST " + trailMergeRepoPath + "/merge":
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -132,6 +157,10 @@ func (s *trailMergeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprint(w, s.mergeBody)
 	default:
+		if m, ok := s.beneath[r.URL.Path]; ok && r.Method == http.MethodGet {
+			_, _ = fmt.Fprint(w, `{"mergeability":`+m+`}`)
+			return
+		}
 		s.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -905,8 +934,305 @@ func TestConfirmTrailMergeBypassCancelledContextIsAnError(t *testing.T) {
 	rationale := "main is red: acme/app build #1 failed"
 	gates := []api.TrailGate{{GateType: "base_checks", Status: "failed", Rationale: &rationale}}
 
-	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailMergeRef(7), gates, false, true)
+	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailMergeRef(7), gates, "", false, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, ok)
 	require.NotContains(t, out.String(), "Trail merge cancelled.", "an interruption is not reported as a decline")
+}
+
+// Trail #7 on top of #5 and #6.
+const trailMergeTestStack = `{"position":3,"size":3,"base":"main","pull_requests":[{"trail_number":5},{"trail_number":6},{"trail_number":7,"current":true}]}`
+
+func TestTrailMerge_StackMergesTheTrailsBeneath(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeBody: `{"ok":true,"mergeCommitSha":"merge-example","mergedTrails":[5,6,7],"mergedBase":"main"}`,
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget")
+
+	require.NoError(t, err)
+	posts := stub.mergePosts()
+	require.Len(t, posts, 1)
+	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, posts[0])
+	require.Contains(t, out, "Stack:     also merges #5, #6 beneath it, all into main")
+	require.Contains(t, out, "Merged trail #7 and the 2 beneath it in the stack (#5, #6) into main (merge-example)")
+}
+
+func TestTrailMerge_StackWithNothingBeneathReadsAsAPlainMerge(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeBody: `{"ok":true,"mergeCommitSha":"merge-example","mergedBase":"release"}`,
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget")
+
+	require.NoError(t, err)
+	require.Contains(t, out, "Merged trail #7 into release (merge-example)")
+}
+
+func TestTrailMerge_StackRefusalNamesTheTrailBeneath(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeStatus: http.StatusUnprocessableEntity,
+		mergeBody:   `{"error":"The Trail's merge gates are failing; resolve them before merging","code":"merge_gates_failed","detail":"a gate of the trail under this one is red","blocking_trail":5}`,
+	}
+	_, err := runTrailMergeTest(t, stub, "et/acme/widget")
+
+	require.ErrorContains(t, err, "cannot merge trail #7 with its stack: trail #5 beneath it blocks the merge: a gate of the trail under this one is red")
+	require.NotContains(t, err.Error(), "--dry-run", "a dry run reads this trail's gates, not the one beneath")
+}
+
+// GitHub decides what a stacked merge takes, so the CLI reads no stack there.
+func TestTrailMerge_GitHubTrailReadsNoStack(t *testing.T) {
+	stub := &trailMergeStub{t: t, lookupBase: "/api/v1/repos/repo_example/changes", mergeability: trailMergeability(t), mergeBody: `{"ok":true}`}
+	_, err := runTrailMergeTest(t, stub, "gh/acme/widget")
+
+	require.NoError(t, err)
+	require.Len(t, stub.mergePosts(), 1)
+	require.Zero(t, stub.stackReads)
+}
+
+// Not parallel: runTrailMergeTest replaces client constructors and prompt seams.
+func TestTrailMerge_StackJSONReportsMergedMembersAndDestination(t *testing.T) {
+	for _, members := range []string{`[5,6,7]`, `[]`} {
+		t.Run(members, func(t *testing.T) {
+			stub := &trailMergeStub{t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+				mergeBody: `{"ok":true,"mergedTrails":` + members + `,"mergedBase":"release"}`}
+			out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--json")
+			require.NoError(t, err)
+			var result trailMergeResultJSON
+			require.NoError(t, json.Unmarshal([]byte(out), &result))
+			var want []int
+			require.NoError(t, json.Unmarshal([]byte(members), &want))
+			require.Equal(t, want, append([]int{}, result.MergedTrails...))
+			require.Equal(t, "release", result.MergedBase)
+			require.True(t, result.Merged)
+			require.Len(t, stub.mergePosts(), 1)
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
+		})
+	}
+}
+
+// Not parallel: runTrailMergeTest replaces process-global client constructors.
+func TestTrailMerge_StackRefusalPreservesRecoveryHints(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   string
+	}{
+		{"login", http.StatusUnauthorized, "unauthenticated", "entire login"},
+		{"permission", http.StatusForbidden, "merge_forbidden", "permission to merge"},
+		{"bypass", http.StatusForbidden, trailMergeOverrideDenied, "does not allow you to bypass"},
+		{"head", http.StatusConflict, "merge_head_mismatch", "merge 7' to merge the new head"},
+		{"reserved", http.StatusConflict, "merge_in_progress", "already being merged"},
+		{"failed gates", http.StatusUnprocessableEntity, "merge_gates_failed", "merge 7 --force"},
+		{"pending gates", http.StatusUnprocessableEntity, "merge_gates_pending", "wait for it to finish"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"error": "Merge refused", "code": tc.code, "detail": "The selected trail cannot be merged"})
+			require.NoError(t, err)
+			stub := &trailMergeStub{t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeStatus: tc.status, mergeBody: string(body)}
+			_, err = runTrailMergeTest(t, stub, "et/acme/widget")
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "with its stack")
+		})
+	}
+}
+
+// The CLI reads the blocking trail from its field, never from the detail's
+// wording. Not parallel: runTrailMergeTest replaces client constructors.
+func TestTrailMerge_StackRefusalIgnoresDetailWording(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+		mergeStatus: http.StatusUnprocessableEntity,
+		mergeBody:   `{"error":"gates failing","code":"merge_gates_failed","detail":"trail #5 below this one in the stack blocks the merge"}`,
+	}
+	_, err := runTrailMergeTest(t, stub, "et/acme/widget")
+
+	require.ErrorContains(t, err, "entire trail merge 7 --dry-run")
+	require.NotContains(t, err.Error(), "with its stack")
+}
+
+// A trail at the bottom of its stack takes nothing with it, so the report has
+// no Stack line. Not parallel: replaces client constructors.
+func TestTrailMerge_BottomOfStackPrintsNoStackLine(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`,
+		stack: `{"position":1,"size":2,"base":"main","pull_requests":[{"trail_number":7,"current":true},{"trail_number":8}]}`,
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget")
+
+	require.NoError(t, err)
+	require.NotContains(t, out, "Stack:")
+	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
+}
+
+// The server merges the trails beneath whatever the CLI could read, so an
+// unreadable stack is said, not hidden. Not parallel: replaces client constructors.
+func TestTrailMerge_UnreadableStackIsReported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stack       string
+		unavailable bool
+	}{
+		"no current member":         {stack: `{"position":2,"size":2,"pull_requests":[{"trail_number":6}]}`},
+		"a failed lookup":           {unavailable: true},
+		"a member with no trail":    {stack: `{"position":2,"size":2,"pull_requests":[{"pr_number":41},{"trail_number":7,"current":true}]}`},
+		"a member that cannot read": {stack: `{"position":2,"size":2,"pull_requests":["?",{"trail_number":7,"current":true}]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), mergeBody: `{"ok":true}`, stack: tc.stack, stackUnavailable: tc.unavailable}
+			out, err := runTrailMergeTest(t, stub, "et/acme/widget")
+
+			require.NoError(t, err)
+			require.Contains(t, out, "Stack:     could not be read; any trails beneath this one merge too")
+			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
+		})
+	}
+}
+
+func TestTrailMergeRef_MembersUseTheRefsNumbering(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "#5, #6", legacyTrailMergeRef(7).members([]int{5, 6}))
+	require.Equal(t, "widget/5, widget/6", projectTrailMergeRef("widget", 7, 42, "et/acme").members([]int{5, 6}))
+}
+
+// An interrupt during the stack read stops the command; it is not reported as
+// an unreadable stack.
+func TestMergeResolvedTrail_InterruptDuringStackReadStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	stub := &trailMergeStub{t: t, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t), onStack: cancel}
+	srv := httptest.NewServer(stub)
+	t.Cleanup(srv.Close)
+	found := &api.TrailResource{Number: 7, Branch: "feature/example", Base: "trunk"}
+
+	err := mergeResolvedTrail(ctx, io.Discard, io.Discard, api.NewClientWithBaseURL("token", srv.URL), trailMergeTestRepoID,
+		found, legacyTrailMergeRef(7), trailMergeOptions{DryRun: true, ReadStack: true})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, stub.mergePosts())
+}
+
+// A GitHub-backed merge sweeps the pull requests beneath without being asked,
+// so a refusal one of them caused names it too. Not parallel: replaces client
+// constructors.
+func TestTrailMerge_GitHubRefusalNamesTheTrailBeneath(t *testing.T) {
+	stub := &trailMergeStub{
+		t: t, lookupBase: "/api/v1/repos/repo_example/changes", mergeability: trailMergeability(t),
+		mergeStatus: http.StatusUnprocessableEntity,
+		mergeBody:   `{"error":"gates failing","code":"merge_gates_failed","detail":"its checks are red","blocking_trail":5}`,
+	}
+	_, err := runTrailMergeTest(t, stub, "gh/acme/widget")
+
+	require.ErrorContains(t, err, "trail #5 beneath it blocks the merge: its checks are red")
+	require.NotContains(t, err.Error(), "--force", "bypassing this trail's gates cannot clear the one beneath")
+}
+
+func TestTrailMerge_BypassConfirmsTheStackAndRechecksIt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		after   string
+		wantErr string
+	}{
+		{name: "unchanged stack merges", after: trailMergeTestStack},
+		{
+			name:    "changed stack refuses",
+			after:   `{"position":2,"size":2,"base":"main","pull_requests":[{"trail_number":6},{"trail_number":7,"current":true}]}`,
+			wantErr: "the stack of trail #7 changed while you were confirming the bypass; nothing was merged",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &trailMergeStub{
+				t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, baseChecksRed),
+				mergeBody: `{"ok":true,"mergeCommitSha":"merge-example"}`, canPrompt: true, confirm: true,
+			}
+			stub.onStack = func() {
+				stub.mu.Lock()
+				defer stub.mu.Unlock()
+				if len(stub.prompts) > 0 {
+					stub.stack = tc.after
+				}
+			}
+			_, err := runTrailMergeTest(t, stub, "et/acme/widget", "--force")
+
+			require.Len(t, stub.prompts, 1)
+			require.Contains(t, stub.prompts[0], "Bypass 1 blocking gate and merge trail #7?\nStack: also merges #5, #6 beneath it, all into main")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Empty(t, stub.mergePosts())
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, stub.mergePosts(), 1)
+		})
+	}
+}
+
+func TestTrailMerge_DryRunChecksTheTrailsBeneath(t *testing.T) {
+	changes := "/api/v1/repos/" + trailMergeTestRepoID + "/changes/"
+	for _, tc := range []struct {
+		name    string
+		stack   string
+		six     string
+		wantErr string
+	}{
+		{name: "all mergeable passes", stack: trailMergeTestStack, six: trailMergeability(t)},
+		{
+			name: "a blocked trail beneath fails", stack: trailMergeTestStack, six: trailMergeability(t, blocked, baseChecksRed),
+			wantErr: "cannot merge trail #7 with its stack: trail #6 beneath it blocks the merge: base_checks: trunk is red",
+		},
+		{
+			name: "a blocked trail beneath with no gate names no other trail", stack: trailMergeTestStack, six: trailMergeability(t, blocked),
+			wantErr: "trail #6 beneath it blocks the merge: a blocking gate failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &trailMergeStub{
+				t: t, stack: tc.stack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t),
+				beneath: map[string]string{changes + "5": trailMergeability(t), changes + "6": tc.six},
+			}
+			out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--dry-run")
+
+			require.Empty(t, stub.mergePosts())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "entire trail show 7")
+				require.NotContains(t, out, "is mergeable")
+
+				jsonOut, err := runTrailMergeTest(t, stub, "et/acme/widget", "--dry-run", "--json")
+				require.Error(t, err)
+				var got struct {
+					Mergeable bool     `json:"mergeable"`
+					Reasons   []string `json:"reasons"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+				require.False(t, got.Mergeable)
+				require.Len(t, got.Reasons, 1)
+				require.Contains(t, got.Reasons[0], tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, out, "Trail #7 is mergeable (dry run; no merge performed).")
+		})
+	}
+}
+
+func TestTrailMerge_DryRunFailsWhenTheStackIsUnreadable(t *testing.T) {
+	stub := &trailMergeStub{t: t, stack: `{"position":1}`, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t)}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--dry-run")
+
+	require.ErrorContains(t, err, "cannot tell whether trail #7 can be merged: its stack could not be read")
+	require.NotContains(t, out, "is mergeable")
+}
+
+func TestTrailMerge_DryRunReportsThisTrailsBlockersBeforeTheStack(t *testing.T) {
+	changes := "/api/v1/repos/" + trailMergeTestRepoID + "/changes/"
+	stub := &trailMergeStub{
+		t: t, stack: trailMergeTestStack, lookupBase: trailMergeLookupBase, mergeability: trailMergeability(t, blocked, baseChecksRed),
+		beneath: map[string]string{changes + "5": trailMergeability(t), changes + "6": trailMergeability(t, blocked)},
+	}
+	out, err := runTrailMergeTest(t, stub, "et/acme/widget", "--dry-run")
+
+	require.ErrorContains(t, err, "trail #7 is not mergeable")
+	require.Contains(t, out, "base_checks: trunk is red")
 }

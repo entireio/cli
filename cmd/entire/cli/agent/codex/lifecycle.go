@@ -21,6 +21,7 @@ var (
 	_ agent.EffectiveHookDiagnostics = (*CodexAgent)(nil)
 	_ agent.HookResponseWriter       = (*CodexAgent)(nil)
 	_ agent.ContextInjector          = (*CodexAgent)(nil)
+	_ agent.TurnAnchorInjector       = (*CodexAgent)(nil)
 	_ agent.SessionEndBudgeter       = (*CodexAgent)(nil)
 	_ agent.TaskTranscriptMatcher    = (*CodexAgent)(nil)
 )
@@ -55,6 +56,11 @@ func (c *CodexAgent) RenderContextInjection(inj agent.ContextInjection) ([]byte,
 	}
 	return out, nil
 }
+
+// StoresInjectedContext reports that Codex stores each injection in its rollout
+// as a developer message, so the per-turn anchor can be found again in the
+// session log.
+func (c *CodexAgent) StoresInjectedContext() bool { return true }
 
 // Codex hook names — these become subcommands under `entire hooks codex`
 const (
@@ -233,7 +239,8 @@ const (
 )
 
 // parsePostToolUse turns a Codex PostToolUse hook into a ToolUse lifecycle event.
-// Non-mutating tools (shell, MCP) produce a nil event so the dispatcher skips
+// A shell call yields an event only when it publishes the session intent; other
+// non-mutating tools (shell, MCP) produce a nil event so the dispatcher skips
 // them — extracting files from arbitrary shell commands would be unreliable.
 func (c *CodexAgent) parsePostToolUse(stdin io.Reader) (*agent.Event, error) {
 	raw, err := agent.ReadAndParseHookInput[postToolUseRaw](stdin)
@@ -241,6 +248,9 @@ func (c *CodexAgent) parsePostToolUse(stdin io.Reader) (*agent.Event, error) {
 		return nil, err
 	}
 
+	if raw.ToolName == toolNameShell {
+		return sessionIntentEvent(raw), nil
+	}
 	if !isApplyPatchTool(raw.ToolName) {
 		return nil, nil //nolint:nilnil // non-mutating tools have no lifecycle action
 	}
@@ -267,6 +277,32 @@ func (c *CodexAgent) parsePostToolUse(stdin io.Reader) (*agent.Event, error) {
 		DeletedFiles:  deleted,
 		Timestamp:     time.Now(),
 	}, nil
+}
+
+// toolNameShell is the tool_name Codex reports for every shell call
+// (codex-rs HookToolName::bash), including one made inside code mode. Its
+// tool_input is {"command": "<string>"}.
+const toolNameShell = "Bash"
+
+// sessionIntentEvent returns the event for a shell call that publishes the
+// session intent, or nil. A subagent's call is ignored: its echo states the
+// subagent's goal, not the session's.
+func sessionIntentEvent(raw *postToolUseRaw) *agent.Event {
+	if raw.AgentID != "" {
+		return nil
+	}
+	command, ok := agent.ShellCommandWithSessionIntent(raw.ToolInput)
+	if !ok {
+		return nil
+	}
+	event := agent.SessionIntentToolUse(raw.SessionID, command)
+	if event != nil {
+		event.SessionRef = derefString(raw.TranscriptPath)
+		event.Model = raw.Model
+		event.ToolUseID = raw.ToolUseID
+		event.CWD = raw.CWD
+	}
+	return event
 }
 
 func isApplyPatchTool(name string) bool {
