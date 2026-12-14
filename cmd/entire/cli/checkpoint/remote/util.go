@@ -542,7 +542,7 @@ func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *s
 		if reason := s.MalformedCheckpointRemote(); reason != "" {
 			return true, reason, ""
 		}
-		return true, "checkpoint_remote is null", ""
+		return true, nullCheckpointRemoteReason, ""
 	}
 	if ownershipErr != nil {
 		return true, ownershipErr.Error(), config.Repo
@@ -551,12 +551,23 @@ func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *s
 	return verdict.Refused(), r, config.Repo
 }
 
+// nullCheckpointRemoteReason is fetchSideRefusal's reason for a null
+// checkpoint_remote, which logFetchSideRefusal logs at debug level.
+const nullCheckpointRemoteReason = "checkpoint_remote is null"
+
 // logFetchSideRefusal explains why reads skip the configured checkpoint_remote.
 // An entry that names no usable store (malformed committed, or null) gets its
 // own message: its reason is not an ownership verdict, and the
 // settings.local.json hint would be wrong for it, since a malformed entry
 // there is withheld rather than used.
 func logFetchSideRefusal(ctx context.Context, unusable bool, checkpointRepo, reason string) {
+	if unusable && reason == nullCheckpointRemoteReason {
+		// A null is how a developer unsets the project's store for their
+		// clone: a supported choice, not a fault, so it must not warn on
+		// every checkpoint read.
+		logging.Debug(ctx, "checkpoint-remote: checkpoint_remote is null; reading checkpoints from the elected remote, where writes fell back to")
+		return
+	}
 	if unusable {
 		logging.Warn(ctx, "checkpoint-remote: checkpoint_remote names no usable store; reading checkpoints from the elected remote, where writes fell back to",
 			slog.String("reason", reason),

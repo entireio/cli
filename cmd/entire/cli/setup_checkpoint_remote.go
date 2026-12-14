@@ -619,8 +619,8 @@ func reportIgnoredCheckpointRemote(ctx context.Context, w io.Writer, s *settings
 		// A malformed entry is ignored too, and says so in the same words
 		// `entire status` uses. One the developer wrote themselves is withheld
 		// instead, and the caller reports PushURL's error for it.
-		if reason := s.MalformedCheckpointRemote(); reason != "" && s.OwnCheckpointRemoteSource(ctx) == "" {
-			fmt.Fprintln(w, malformedCheckpointRemoteLine(reason))
+		if remote.MalformedCommittedCheckpointRemote(ctx, s) {
+			fmt.Fprintln(w, malformedCheckpointRemoteLine(s.MalformedCheckpointRemote()))
 		}
 		return false
 	}
