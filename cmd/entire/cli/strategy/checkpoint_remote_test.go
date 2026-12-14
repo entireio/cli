@@ -2082,3 +2082,66 @@ func TestFetchMetadataBranch_DeepFetchesWhenShallowHistoryHidesTheMergeBase(t *t
 		strings.TrimSpace(testutil.RunGit(t, cloneDir, "rev-parse", ref.String())),
 		"the deep fetch reveals the merge base, so the local ref fast-forwards to the teammate's update")
 }
+
+// Not parallel: uses t.Chdir()
+//
+// An Entire-native checkpoint store takes only refs/entire/checkpoints/*
+// refs: on the git-branch backend the v1 branch is never pushed or fetched
+// there, and checkpoints stay local until the clone switches to git-refs.
+func TestResolvePushSettings_EntireStoreNeedsGitRefs(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		checkpoints string
+		withheld    bool
+	}{
+		{name: "default git-branch", checkpoints: "", withheld: true},
+		{name: "explicit git-branch", checkpoints: `, "checkpoints": {"primary": {"type": "git-branch"}}`, withheld: true},
+		{name: "git-refs", checkpoints: `, "checkpoints": {"primary": {"type": "git-refs"}}`, withheld: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localDir := t.TempDir()
+			testutil.InitRepo(t, localDir)
+			testutil.WriteFile(t, localDir, "f.txt", "init")
+			testutil.GitAdd(t, localDir, "f.txt")
+			testutil.GitCommit(t, localDir, "init")
+			testutil.RunGit(t, localDir, "remote", "add", "origin", "entire://app.entire.io/et/org/main-repo")
+
+			entireDir := filepath.Join(localDir, ".entire")
+			require.NoError(t, os.MkdirAll(entireDir, 0o755))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(entireDir, "settings.json"),
+				[]byte(`{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "org/checkpoints"}}`+tc.checkpoints+`}`),
+				0o644,
+			))
+			t.Chdir(localDir)
+
+			ps := resolvePushSettings(context.Background(), "origin")
+			if tc.withheld {
+				require.Error(t, ps.withheld)
+				assert.Contains(t, ps.withheld.Error(), "takes only the git-refs checkpoint backend")
+				assert.False(t, ps.hasCheckpointURL(), "the v1 branch must not go to an Entire checkpoint repository")
+				return
+			}
+			require.NoError(t, ps.withheld)
+			assert.Equal(t, "entire://app.entire.io/et/org/checkpoints", ps.pushTarget())
+		})
+	}
+}
+
+// Not parallel: uses t.Chdir()
+//
+// The enable bootstrap and empty-orphan heal fetch the v1 branch, which an
+// Entire checkpoint repository never holds: no fetch URL is resolved for one.
+func TestResolveCheckpointFetchURL_EntireStoreHasNoV1(t *testing.T) {
+	localDir := t.TempDir()
+	testutil.InitRepo(t, localDir)
+	testutil.RunGit(t, localDir, "remote", "add", "origin", "entire://app.entire.io/et/org/main-repo")
+	require.NoError(t, os.MkdirAll(filepath.Join(localDir, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(localDir, ".entire", "settings.json"),
+		[]byte(`{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "org/checkpoints"}}}`), 0o644))
+	t.Chdir(localDir)
+
+	url, ok := resolveCheckpointFetchURL(context.Background(), localDir)
+	assert.False(t, ok)
+	assert.Empty(t, url)
+}

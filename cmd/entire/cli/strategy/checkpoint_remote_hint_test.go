@@ -249,7 +249,7 @@ func withheldStoreRepo(t *testing.T) (dir, bare string, refs []plumbing.Referenc
 	require.NoError(t, os.WriteFile(filepath.Join(entireDir, "settings.json"),
 		[]byte(`{"enabled": true, "checkpoints": {"primary": {"type": "git-refs"}}}`), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(entireDir, "settings.local.json"),
-		[]byte(`{"strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "acme/checkpoints"}}}`), 0o644))
+		[]byte(`{"strategy_options": {"checkpoint_remote": {"provider": "bitbucket", "repo": "acme/checkpoints"}}}`), 0o644))
 	t.Chdir(dir)
 	paths.ClearWorktreeRootCache()
 	// Should the withhold regress into routing to a provider host instead,
@@ -277,7 +277,7 @@ func TestPrePushWithholdsCheckpointsWhenTheCheckpointRemoteHasNoURL(t *testing.T
 	require.NoError(t, NewManualCommitStrategy().PrePush(ctx, "origin"))
 	assertRefsAbsentFromRemote(t, bare, refs, "a withheld store's checkpoints must not reach the push remote")
 	assert.Contains(t, out.String(), "Checkpoints were not pushed and stay local")
-	assert.Contains(t, out.String(), `provider "entire"`)
+	assert.Contains(t, out.String(), `provider "bitbucket"`)
 
 	ps := resolvePushSettings(ctx, "origin")
 	require.ErrorIs(t, ps.withheld, remote.ErrCheckpointRemoteUnroutable)

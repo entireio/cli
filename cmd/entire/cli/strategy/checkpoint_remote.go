@@ -14,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -166,6 +167,11 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		return ps
 	}
 
+	if !ps.primaryIsRefs && isNativeStoreURL(checkpointURL) {
+		ps.withheld = entireStoreNeedsGitRefsError(config.Repo)
+		return ps
+	}
+
 	ps.checkpointURL = checkpointURL
 	ps.checkpointRepo = config.Repo
 
@@ -189,6 +195,22 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 	}
 
 	return ps
+}
+
+// isNativeStoreURL reports whether url addresses an Entire-native repository
+// (entire://<cluster>/et/...).
+func isNativeStoreURL(url string) bool {
+	info, err := gitremote.ParseURL(url)
+	return err == nil && info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative
+}
+
+// entireStoreNeedsGitRefsError is why checkpoints stay local when an
+// Entire-native checkpoint store is configured on the git-branch backend: an
+// Entire checkpoint repository takes only refs/entire/checkpoints/* refs, so
+// the entire/checkpoints/v1 branch is never pushed (or fetched) there.
+func entireStoreNeedsGitRefsError(repo string) error {
+	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes only the git-refs checkpoint backend, not the entire/checkpoints/v1 branch this repository uses; run `entire configure --checkpoint-backend %s`, then `entire doctor migrate-checkpoints` to copy existing checkpoints",
+		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs)
 }
 
 // FetchMetadataBranch fetches the metadata branch from the checkpoint remote URL
@@ -612,6 +634,14 @@ func resolveCheckpointFetchURL(ctx context.Context, worktreeRoot string) (string
 	}
 	if !urlTargetsCheckpointRepo(url, config) {
 		logging.Debug(ctx, "checkpoint-remote: fetch URL did not resolve to the configured checkpoint repo; not adopting from origin",
+			slog.String("repo", config.Repo))
+		return "", false
+	}
+	// Both callers fetch the entire/checkpoints/v1 branch, which an Entire
+	// checkpoint repository never holds (it takes refs/entire/checkpoints/*
+	// only), so there is nothing to bootstrap or heal from one.
+	if isNativeStoreURL(url) {
+		logging.Debug(ctx, "checkpoint-remote: an Entire checkpoint repository holds no v1 branch; not fetching it",
 			slog.String("repo", config.Repo))
 		return "", false
 	}

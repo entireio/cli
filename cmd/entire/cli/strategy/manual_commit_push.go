@@ -985,6 +985,10 @@ func reportUnpushableDestination(dest refsPushDestination, batch chunkPushResult
 	// and this runs inside the user's `git push`. The hint below is the
 	// actionable part; the full error reaches .entire/logs via the caller, which
 	// logs the error this branch returns.
+	if batch.nativeAccessDenied {
+		printNativeStoreAccessHint(dest.target, queued)
+		return true
+	}
 	if batch.sshAuthFailed {
 		fmt.Fprintln(os.Stderr, "[entire] Warning: couldn't push checkpoint refs (SSH authentication failed).")
 		printNonInteractiveSSHAuthHint()

@@ -1,0 +1,174 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
+)
+
+// Configure-time checks for an Entire checkpoint repository
+// (--checkpoint-remote entire:<project>/<repo>). For now one is supported
+// only when the code repository is itself Entire-native; checkpoints then go
+// to entire://<origin's cluster>/et/<project>/<repo>, and only as git-refs
+// refs (refs/entire/checkpoints/*), never on the entire/checkpoints/v1 branch.
+
+// nativeStoreDryRunTimeout bounds the write-access probe.
+const nativeStoreDryRunTimeout = 30 * time.Second
+
+// nativeStoreDryRunPush probes write access to the checkpoint repository.
+// Swapped in tests.
+var nativeStoreDryRunPush = dryRunPushToStore
+
+// checkEntireCheckpointRemote runs, once per invocation and before anything
+// is written, the checks that belong to setting --checkpoint-remote: the note
+// that switching stores hides the old store's history on entire.io and, for
+// an Entire checkpoint repository, the Entire-native origin and git-refs
+// backend it requires (refused), whether entire.io will link it (warned) and
+// write access (probed). backend is the checkpoint backend this invocation
+// applies, "" when it leaves the current one in place.
+func (opts *EnableOptions) checkEntireCheckpointRemote(ctx context.Context, w io.Writer, backend string) error {
+	if opts.CheckpointRemote == "" || opts.checkpointRemoteChecked {
+		return nil
+	}
+	opts.checkpointRemoteChecked = true
+	repo, ok := entireStoreRepo(opts.CheckpointRemote)
+	if !ok {
+		warnCheckpointRemoteSwitch(ctx, w, opts.CheckpointRemote)
+		return nil
+	}
+	if err := remote.EntireStoreOriginError(ctx); err != nil {
+		return fmt.Errorf("%w; use a github: or gitlab: checkpoint repository instead", err)
+	}
+	if err := entireStoreBackendError(ctx, opts.CheckpointRemote, backend); err != nil {
+		return err
+	}
+	warnCheckpointRemoteSwitch(ctx, w, opts.CheckpointRemote)
+
+	originURL, err := remote.GetRemoteURL(ctx, "origin")
+	if err != nil {
+		return nil //nolint:nilerr // EntireStoreOriginError just read origin; nothing more to check
+	}
+	origin, err := gitremote.ParseURL(originURL)
+	if err != nil {
+		return nil //nolint:nilerr // EntireStoreOriginError just parsed origin; nothing more to check
+	}
+	if project, _, _ := strings.Cut(repo, "/"); !strings.EqualFold(project, origin.Owner) {
+		fmt.Fprintln(w, tuiutil.SanitizeDisplayText(fmt.Sprintf(
+			"Warning: checkpoints in %s/%s won't appear on entire.io: entire.io links a checkpoint repository only in the code repository's own project (%s). Clones that haven't confirmed %s/%s for themselves (entire configure --local) push checkpoints to origin instead.",
+			gitremote.ForgeNative, repo, origin.Owner, gitremote.ForgeNative, repo)))
+		return nil
+	}
+	storeURL := "entire://" + origin.HostPort() + "/" + gitremote.ForgeNative + "/" + repo
+	if err := nativeStoreDryRunPush(ctx, storeURL); err != nil {
+		fmt.Fprintln(w, tuiutil.SanitizeDisplayText(fmt.Sprintf("Warning: couldn't confirm you can push to %s/%s: %v", gitremote.ForgeNative, repo, err)))
+	}
+	return nil
+}
+
+// entireStoreRepo returns the project/repo of an entire:<project>/<repo>
+// --checkpoint-remote value; ok is false for any other provider or a
+// malformed value.
+func entireStoreRepo(flagValue string) (repo string, ok bool) {
+	provider, repo, err := parseCheckpointRemoteFlag(flagValue)
+	return repo, err == nil && provider == checkpointProviderEntire
+}
+
+// entireStoreBackendError refuses an Entire checkpoint repository on the
+// git-branch backend: it takes only the git-refs backend's
+// refs/entire/checkpoints/* refs, never the entire/checkpoints/v1 branch.
+// backend is the backend this invocation applies, "" for the one in effect.
+// nil for other providers, the git-refs backend, and an unreadable
+// checkpoints config (that error surfaces when checkpoints are opened).
+func entireStoreBackendError(ctx context.Context, flagValue, backend string) error {
+	repo, ok := entireStoreRepo(flagValue)
+	if !ok {
+		return nil
+	}
+	if typ, err := resolveCheckpointBackendType(backend); backend != "" && err == nil {
+		backend = typ // the "refs"/"branch" aliases name the same backends
+	}
+	if backend == checkpoint.BackendTypeGitRefs || (backend == "" && !branchBackendInEffect(ctx)) {
+		return nil
+	}
+	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes checkpoints only as refs/entire/checkpoints/* refs, not on the entire/checkpoints/v1 branch this repository uses; switch first with `entire configure --checkpoint-backend %s` (`entire doctor migrate-checkpoints` then copies existing checkpoints), or pass --checkpoint-backend %s with --checkpoint-remote",
+		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs, checkpoint.BackendTypeGitRefs)
+}
+
+// branchBackendInEffect reports whether the checkpoints config in effect
+// selects the git-branch backend (none configured does). An unreadable config
+// is not reported: that error surfaces when checkpoints are opened.
+func branchBackendInEffect(ctx context.Context) bool {
+	cfg, err := settings.LoadCheckpointsConfig(ctx)
+	return err == nil && !checkpoint.PrimaryIsRefs(cfg)
+}
+
+// warnCheckpointRemoteSwitch tells the user that replacing a configured
+// checkpoint_remote leaves the old store's checkpoints behind: entire.io shows
+// a repository's checkpoints from its current store only.
+func warnCheckpointRemoteSwitch(ctx context.Context, w io.Writer, next string) {
+	provider, repo, err := parseCheckpointRemoteFlag(next)
+	if err != nil {
+		return
+	}
+	s, err := settings.Load(ctx)
+	if err != nil {
+		return
+	}
+	old := s.GetCheckpointRemote()
+	if old == nil || (strings.EqualFold(strings.TrimSpace(old.Provider), provider) && strings.EqualFold(strings.TrimSpace(old.Repo), repo)) {
+		return
+	}
+	fmt.Fprintf(w, "Note: checkpoints already saved to %s:%s stay there, and entire.io will stop showing them for this repository. New checkpoints go to %s:%s.\n",
+		tuiutil.SanitizeDisplayText(strings.TrimSpace(old.Provider)), tuiutil.SanitizeDisplayText(strings.TrimSpace(old.Repo)), provider, repo)
+}
+
+// noteEntireStoreSavedLocally tells the user that an Entire checkpoint
+// repository saved to settings.local.json applies to this clone only:
+// entire.io reads checkpoint_remote from the committed settings.json.
+func noteEntireStoreSavedLocally(w io.Writer, flagValue, targetFile string) {
+	if _, ok := entireStoreRepo(flagValue); !ok || targetFile != settings.EntireSettingsLocalFile {
+		return
+	}
+	fmt.Fprintf(w, "Note: entire.io reads checkpoint_remote only from %s, so it won't show these checkpoints until the setting is there: run the same command with --project and commit the file.\n", settings.EntireSettingsFile)
+}
+
+// dryRunPushToStore runs a dry-run push to the checkpoint repository through
+// git-remote-entire, which asks the server for push access without sending
+// objects. --no-verify keeps our own pre-push hook out of it.
+func dryRunPushToStore(ctx context.Context, pushURL string) error {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		// No repository to probe from; nothing to report.
+		return nil
+	}
+	if _, err := gitRunner(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		// No commit to name in the refspec yet (fresh repository).
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, nativeStoreDryRunTimeout)
+	defer cancel()
+	cmd := execx.NonInteractive(ctx, "git", "push", "--dry-run", "--no-verify", "--quiet", pushURL, "HEAD:refs/entire/checkpoints/preflight")
+	cmd.Dir = root
+	cmd.WaitDelay = execx.KillWaitDelay
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	stderr := &limitedWriter{limit: maxGitStderr}
+	cmd.Stdout, cmd.Stderr = io.Discard, stderr
+	if err := cmd.Run(); err != nil {
+		if detail := redactGitStderr(stderr.buf.String()); detail != "" {
+			return fmt.Errorf("%s", detail)
+		}
+		return fmt.Errorf("git push --dry-run: %w", err)
+	}
+	return nil
+}

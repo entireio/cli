@@ -1,0 +1,180 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseCheckpointRemoteFlag_Entire(t *testing.T) {
+	t.Parallel()
+	provider, repo, err := parseCheckpointRemoteFlag("entire:acme/checkpoints.git")
+	require.NoError(t, err)
+	assert.Equal(t, checkpointProviderEntire, provider)
+	assert.Equal(t, "acme/checkpoints", repo)
+	for _, bad := range []string{"entire:acme", "entire:a/b/c", "entire:ab/checkpoints", "entire:acme/../x"} {
+		_, _, err := parseCheckpointRemoteFlag(bad)
+		require.Error(t, err, bad)
+	}
+}
+
+// entireStoreTestRepo is a repository with origin and an optional checkpoints
+// config, with the write-access probe swapped. Not parallel: t.Chdir and a
+// package-level seam.
+func entireStoreTestRepo(t *testing.T, origin, settingsJSON string) (dir string, probed *string) {
+	t.Helper()
+	dir = t.TempDir()
+	testutil.InitRepo(t, dir)
+	if origin != "" {
+		testutil.RunGit(t, dir, "remote", "add", "origin", origin)
+	}
+	if settingsJSON != "" {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".entire", "settings.json"), []byte(settingsJSON), 0o600))
+	}
+	t.Chdir(dir)
+	var got string
+	orig := nativeStoreDryRunPush
+	t.Cleanup(func() { nativeStoreDryRunPush = orig })
+	nativeStoreDryRunPush = func(_ context.Context, url string) error {
+		got = url
+		return errors.New("you do not have access to et/acme/checkpoints")
+	}
+	return dir, &got
+}
+
+const refsBackendSettings = `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}}}`
+
+// Not parallel: t.Chdir.
+func TestCheckEntireCheckpointRemote_ProbesStoreOnOriginCluster(t *testing.T) {
+	_, probed := entireStoreTestRepo(t, "entire://aws-us-east-2.entire.io/et/acme/app", refsBackendSettings)
+	opts := EnableOptions{CheckpointRemote: "entire:ACME/checkpoints"}
+	var out bytes.Buffer
+	require.NoError(t, opts.checkEntireCheckpointRemote(context.Background(), &out, ""))
+	assert.Equal(t, "entire://aws-us-east-2.entire.io/et/ACME/checkpoints", *probed)
+	assert.Contains(t, out.String(), "couldn't confirm you can push to et/ACME/checkpoints")
+
+	// Runs once per invocation.
+	out.Reset()
+	*probed = ""
+	require.NoError(t, opts.checkEntireCheckpointRemote(context.Background(), &out, ""))
+	assert.Empty(t, out.String())
+	assert.Empty(t, *probed)
+}
+
+// Not parallel: t.Chdir.
+func TestCheckEntireCheckpointRemote_RefusesNonNativeOrigin(t *testing.T) {
+	for _, origin := range []string{"", "https://github.com/acme/app.git", "entire://aws-us-east-2.entire.io/gh/acme/app"} {
+		t.Run(origin, func(t *testing.T) {
+			_, probed := entireStoreTestRepo(t, origin, refsBackendSettings)
+			opts := EnableOptions{CheckpointRemote: "entire:acme/checkpoints"}
+			err := opts.checkEntireCheckpointRemote(context.Background(), io.Discard, "")
+			require.ErrorIs(t, err, remote.ErrEntireStoreNeedsNativeOrigin)
+			assert.Contains(t, err.Error(), "use a github: or gitlab: checkpoint repository instead")
+			assert.Empty(t, *probed)
+		})
+	}
+}
+
+// Not parallel: t.Chdir.
+func TestCheckEntireCheckpointRemote_RefusesBranchBackend(t *testing.T) {
+	const origin = "entire://aws-us-east-2.entire.io/et/acme/app"
+	for _, tc := range []struct{ name, settings, backend string }{
+		{"default backend", `{"enabled":true}`, ""},
+		{"explicit branch", refsBackendSettings, checkpointBackendBranchAlias},
+		{"configured branch", `{"enabled":true,"checkpoints":{"primary":{"type":"git-branch"}}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, probed := entireStoreTestRepo(t, origin, tc.settings)
+			opts := EnableOptions{CheckpointRemote: "entire:acme/checkpoints"}
+			err := opts.checkEntireCheckpointRemote(context.Background(), io.Discard, tc.backend)
+			require.ErrorContains(t, err, "not on the entire/checkpoints/v1 branch")
+			assert.Empty(t, *probed)
+		})
+	}
+	_, _ = entireStoreTestRepo(t, origin, `{"enabled":true}`)
+	opts := EnableOptions{CheckpointRemote: "entire:acme/checkpoints"}
+	require.NoError(t, opts.checkEntireCheckpointRemote(context.Background(), io.Discard, checkpointBackendRefsAlias), "passing --checkpoint-backend refs with the store is enough")
+}
+
+// Not parallel: t.Chdir.
+func TestCheckEntireCheckpointRemote_OtherProjectWarnsWithoutProbe(t *testing.T) {
+	_, probed := entireStoreTestRepo(t, "entire://aws-us-east-2.entire.io/et/other/app", refsBackendSettings)
+	opts := EnableOptions{CheckpointRemote: "entire:acme/checkpoints"}
+	var out bytes.Buffer
+	require.NoError(t, opts.checkEntireCheckpointRemote(context.Background(), &out, ""))
+	assert.Contains(t, out.String(), "checkpoints in et/acme/checkpoints won't appear on entire.io")
+	assert.Contains(t, out.String(), "project (other)")
+	assert.Empty(t, *probed)
+}
+
+// Not parallel: t.Chdir.
+func TestCheckpointRemoteSwitchAndLocalNotes(t *testing.T) {
+	_, _ = entireStoreTestRepo(t, "entire://aws-us-east-2.entire.io/et/proj/app",
+		`{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"proj/old-checkpoints"}}}`)
+
+	var out bytes.Buffer
+	opts := EnableOptions{CheckpointRemote: "entire:proj/checkpoints"}
+	require.NoError(t, opts.checkEntireCheckpointRemote(context.Background(), &out, ""))
+	assert.Contains(t, out.String(), "checkpoints already saved to github:proj/old-checkpoints stay there, and entire.io will stop showing them")
+
+	out.Reset()
+	warnCheckpointRemoteSwitch(context.Background(), &out, "github:PROJ/old-checkpoints")
+	assert.Empty(t, out.String(), "re-setting the same store is not a switch")
+
+	out.Reset()
+	noteEntireStoreSavedLocally(&out, "entire:proj/checkpoints", settings.EntireSettingsLocalFile)
+	assert.Contains(t, out.String(), "entire.io reads checkpoint_remote only from .entire/settings.json")
+	out.Reset()
+	noteEntireStoreSavedLocally(&out, "entire:proj/checkpoints", settings.EntireSettingsFile)
+	noteEntireStoreSavedLocally(&out, "github:proj/checkpoints", settings.EntireSettingsLocalFile)
+	assert.Empty(t, out.String())
+}
+
+// Not parallel: t.Chdir.
+func TestUpdateStrategyOptions_RefusedEntireStoreSavesNothing(t *testing.T) {
+	dir, _ := entireStoreTestRepo(t, "https://github.com/acme/app.git", refsBackendSettings)
+	err := updateStrategyOptions(context.Background(), io.Discard, EnableOptions{CheckpointRemote: "entire:acme/checkpoints", errOut: io.Discard})
+	require.ErrorIs(t, err, remote.ErrEntireStoreNeedsNativeOrigin)
+	data, err := os.ReadFile(filepath.Join(dir, ".entire", "settings.json"))
+	require.NoError(t, err)
+	assert.JSONEq(t, refsBackendSettings, string(data))
+}
+
+// An Entire checkpoint repository takes only refs/entire/checkpoints/* refs:
+// switching a clone that pushes to one onto the v1 branch is refused and
+// leaves settings unchanged, while other stores still switch.
+//
+// Not parallel: t.Chdir.
+func TestUpdateCheckpointBackend_EntireStoreRefusesGitBranch(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		provider string
+		refused  bool
+	}{{"entire", true}, {"github", false}} {
+		t.Run(tc.provider, func(t *testing.T) {
+			_, _ = entireStoreTestRepo(t, "", `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"`+tc.provider+`","repo":"proj/checkpoints"}}}`)
+			err := updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpointBackendBranchAlias})
+			cfg, cfgErr := settings.LoadCheckpointsConfig(ctx)
+			require.NoError(t, cfgErr)
+			if tc.refused {
+				require.ErrorContains(t, err, "entire/checkpoints/v1")
+				assert.True(t, checkpoint.PrimaryIsRefs(cfg), "a refused switch leaves the backend unchanged")
+				return
+			}
+			require.NoError(t, err)
+			assert.False(t, checkpoint.PrimaryIsRefs(cfg))
+		})
+	}
+}

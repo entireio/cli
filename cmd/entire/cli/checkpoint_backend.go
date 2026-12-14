@@ -126,6 +126,16 @@ func updateCheckpointBackend(ctx context.Context, w io.Writer, opts EnableOption
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 
+	// Entire checkpoint repositories take git-refs only: refuse to move a
+	// clone that pushes to one onto the v1 branch.
+	if merged, err := settings.Load(ctx); err == nil {
+		if cr := merged.GetCheckpointRemote(); cr != nil {
+			if err := entireStoreBackendError(ctx, strings.TrimSpace(cr.Provider)+":"+strings.TrimSpace(cr.Repo), typ); err != nil {
+				return err
+			}
+		}
+	}
+
 	applyCheckpointBackend(s, typ)
 
 	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
