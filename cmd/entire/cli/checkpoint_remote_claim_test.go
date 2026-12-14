@@ -34,6 +34,9 @@ func TestClaimCommandParsesAsACheckpointRemoteFlag(t *testing.T) {
 		{"empty repo", settings.CheckpointRemoteConfig{Provider: "github", Repo: ""}, ""},
 		{"empty provider", settings.CheckpointRemoteConfig{Provider: "", Repo: "acme/checkpoints"}, ""},
 		{"provider carrying the separator", settings.CheckpointRemoteConfig{Provider: "git:hub", Repo: "acme/checkpoints"}, ""},
+		{"Entire native", settings.CheckpointRemoteConfig{Provider: "entire", Repo: "acme/checkpoints"}, "entire:acme/checkpoints"},
+		{"invalid Entire project", settings.CheckpointRemoteConfig{Provider: "entire", Repo: "a/checkpoints"}, ""},
+		{"invalid Entire repo", settings.CheckpointRemoteConfig{Provider: "entire", Repo: "acme/.."}, ""},
 		{"gitlab", settings.CheckpointRemoteConfig{Provider: "gitlab", Repo: "acme/checkpoints"}, "gitlab:acme/checkpoints"},
 		// GitLab projects can live in nested groups; GitHub repos cannot.
 		{"gitlab nested group", settings.CheckpointRemoteConfig{Provider: "gitlab", Repo: "acme/platform/checkpoints"}, "gitlab:acme/platform/checkpoints"},
@@ -41,9 +44,8 @@ func TestClaimCommandParsesAsACheckpointRemoteFlag(t *testing.T) {
 		{"gitlab trailing slash", settings.CheckpointRemoteConfig{Provider: "gitlab", Repo: "acme/checkpoints/"}, ""},
 		// The parser lowercases the provider, so the command may too.
 		{"provider in another case", settings.CheckpointRemoteConfig{Provider: "GitLab", Repo: "acme/checkpoints"}, "gitlab:acme/checkpoints"},
-		// GetCheckpointRemote validates no provider, and the flag takes only
-		// github and gitlab, so a command naming anything else would fail when
-		// pasted.
+		// GetCheckpointRemote validates no provider, and a command naming an
+		// unsupported provider would fail when pasted.
 		{"provider the flag rejects", settings.CheckpointRemoteConfig{Provider: "bitbucket", Repo: "acme/checkpoints"}, ""},
 		// The repo field is read from the COMMITTED settings.json — the
 		// inherited-from-upstream case this feature is about — and the output

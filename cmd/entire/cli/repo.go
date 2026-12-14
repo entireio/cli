@@ -243,7 +243,7 @@ func suggestRepoName(rest string) (string, bool) {
 	if _, stillCarriesSuffix := gitremote.CutGitDirSuffix(s); stillCarriesSuffix {
 		return "", false
 	}
-	if s == "" || !nativeRepoRe.MatchString(s) || strings.Contains(s, "..") || looksLikeULID(s) {
+	if s == "" || !gitremote.ValidNativeRepoName(s) || looksLikeULID(s) {
 		return "", false
 	}
 	return s, true

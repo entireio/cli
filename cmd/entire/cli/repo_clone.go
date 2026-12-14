@@ -81,7 +81,16 @@ func forgeCloneURL(forge, host, owner, repo string) string {
 // definition rather than spelled twice.
 const nativeCloneForge = gitremote.ForgeNative
 
-// nativeProjectRe / nativeRepoRe are the server's project- and repo-name shape,
+// parseNativeCloneRef turns a native clone ref — `/et/<project>/<repo>`,
+// leading slash optional — into its project and repo names. The `et/` token is
+// required: the bare `<project>/<repo>` shorthand was removed because nothing
+// in it says which forge was meant, and both take that shape (#2252).
+//
+// A non-nil error is not necessarily user-facing: for a ref that never named
+// `et/` it only means "try the mirror grammar", and the caller discards it (see
+// invalidCloneRefError, which decides when a parser's reason is shown).
+//
+// Native clone references use the server's project- and repo-name shape,
 // as enforced by entiredb `core/resource/project_name.go` (normalizeName, behind
 // both the repo-create path and the admin handlers):
 //
@@ -91,7 +100,7 @@ const nativeCloneForge = gitremote.ForgeNative
 //     "entire-trails.el", "advent_of_code" and ".github" are names, matching
 //     GitHub's repo names since entiredb #5699), no leading or trailing '-',
 //     no trailing '.', and no consecutive dots — that last rule is checked
-//     separately in parseNativeCloneRef, since RE2 has no negative lookahead
+//     separately in gitremote.ValidNativeRepoName, since RE2 has no negative lookahead
 //
 // Uppercase is accepted even though the server rejects it when a name is
 // CREATED, because both lookups the native path performs fold case (the project
@@ -114,19 +123,6 @@ const nativeCloneForge = gitremote.ForgeNative
 // only a ULID or a full entire:// URL gets past. `repo create` does not run
 // this check, so a loosening the server ships first yields repos it creates
 // but no /et/ path command can name: update this alongside the server rule.
-var (
-	nativeProjectRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{1,30}[A-Za-z0-9]$`)
-	nativeRepoRe    = regexp.MustCompile(`^(?:[A-Za-z0-9_]|[A-Za-z0-9._][A-Za-z0-9._-]{0,98}[A-Za-z0-9_])$`)
-)
-
-// parseNativeCloneRef turns a native clone ref — `/et/<project>/<repo>`,
-// leading slash optional — into its project and repo names. The `et/` token is
-// required: the bare `<project>/<repo>` shorthand was removed because nothing
-// in it says which forge was meant, and both take that shape (#2252).
-//
-// A non-nil error is not necessarily user-facing: for a ref that never named
-// `et/` it only means "try the mirror grammar", and the caller discards it (see
-// invalidCloneRefError, which decides when a parser's reason is shown).
 func parseNativeCloneRef(ref string) (project, repo string, err error) {
 	segs := strings.Split(trimRefPrefix(ref), "/")
 	if segs[0] != nativeCloneForge {
@@ -146,10 +142,10 @@ func parseNativeCloneRef(ref string) (project, repo string, err error) {
 	// admits uppercase (the server folds it on resolution), so `.GIT` is a ref
 	// a user can actually reach here.
 	repo, _ = gitremote.CutGitDirSuffix(repo)
-	if !nativeProjectRe.MatchString(project) {
+	if !gitremote.ValidNativeProjectName(project) {
 		return "", "", fmt.Errorf("project %q is not a name the server accepts: 3-32 characters of letters, digits and '-', not starting or ending with '-'", project)
 	}
-	if !nativeRepoRe.MatchString(repo) || strings.Contains(repo, "..") {
+	if !gitremote.ValidNativeRepoName(repo) {
 		return "", "", fmt.Errorf("repo %q is not a name the server accepts: 1-100 characters of letters, digits, '.', '_' and '-', not starting or ending with '-', not ending with '.', and with no consecutive dots", repo)
 	}
 	return project, repo, nil

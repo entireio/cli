@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 )
 
@@ -23,6 +24,15 @@ var claimRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 // (CheckpointRemoteConfig.Owner, gitremote's splitOwnerRepo).
 var claimNestedRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`)
 
+func entireStoreRepo(repo string) string {
+	project, name, ok := strings.Cut(repo, "/")
+	name, _ = gitremote.CutGitDirSuffix(name)
+	if !ok || !gitremote.ValidNativeProjectName(project) || !gitremote.ValidNativeRepoName(name) {
+		return ""
+	}
+	return project + "/" + name
+}
+
 // ClaimCheckpointRemoteFlagValue returns the validated `provider:repo` value for
 // `entire enable --checkpoint-remote`, or empty when the configured entry is not
 // something that flag would accept. The single source of truth for both the
@@ -30,8 +40,8 @@ var claimNestedRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-
 // them separately let a field with surrounding whitespace pass the check and
 // fail the write.
 //
-// The providers are exactly the ones parseCheckpointRemoteFlag accepts (github
-// and gitlab); GetCheckpointRemote validates no provider at all, so anything
+// The providers are exactly the ones parseCheckpointRemoteFlag accepts.
+// GetCheckpointRemote validates no provider at all, so anything
 // else would print a command that fails when pasted. Keep the two in step:
 // TestClaimCommandParsesAsACheckpointRemoteFlag runs every offered value
 // through the real parser.
@@ -41,6 +51,12 @@ func ClaimCheckpointRemoteFlagValue(config *settings.CheckpointRemoteConfig) str
 	}
 	repo := strings.TrimSpace(config.Repo)
 	switch provider := strings.ToLower(strings.TrimSpace(config.Provider)); provider {
+	case ProviderEntire:
+		repo = entireStoreRepo(repo)
+		if repo == "" {
+			return ""
+		}
+		return provider + ":" + repo
 	case ProviderGitHub:
 		if !claimRepoPattern.MatchString(repo) {
 			return ""
