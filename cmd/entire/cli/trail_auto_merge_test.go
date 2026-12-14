@@ -391,7 +391,7 @@ func TestPrintProjectTrailChangeGates_ShowsAutoMergeWithoutGates(t *testing.T) {
 		"a change that will merge by itself says so even when its gates were not read")
 }
 
-func TestAutoMergeOffCommand(t *testing.T) {
+func TestAutoMergeCommand(t *testing.T) {
 	t.Parallel()
 	command := func(flags ...string) *cobra.Command {
 		cmd := &cobra.Command{}
@@ -413,7 +413,8 @@ func TestAutoMergeOffCommand(t *testing.T) {
 		"repo of another owner": {command("--repo", "gh/other/api"), "api", 7, "feature/x", "entire trail auto-merge api/7 --repo=gh/other/api --project=gh/other --off"},
 		"typed project kept":    {command("--repo", "gh/other/api", "--project", "gh/other"), "", 0, "feature/x", "entire trail auto-merge --branch=feature/x --repo=gh/other/api --project=gh/other --off"},
 	} {
-		assert.Equal(t, tc.want, autoMergeOffCommand(tc.cmd, other, tc.repo, tc.number, tc.branch), name)
+		assert.Equal(t, tc.want, autoMergeCommand(tc.cmd, other, tc.repo, tc.number, tc.branch, true), name)
+		assert.Equal(t, strings.TrimSuffix(tc.want, " --off"), autoMergeCommand(tc.cmd, other, tc.repo, tc.number, tc.branch, false), name)
 	}
 }
 
@@ -434,4 +435,12 @@ func TestPrintReviewStreamEvent_AutoMerge(t *testing.T) {
 		printReviewStreamEvent(&out, tc.ev)
 		assert.Equal(t, tc.want, out.String())
 	}
+}
+
+func TestSwitchOnAutoMergeAfterLink_NamesTheLinkedChangeWhenNotListed(t *testing.T) {
+	t.Parallel()
+	onCmd := "entire trail auto-merge --branch=feature/b --repo=gh/acme/widget --project=gh/acme"
+	got, warning := switchOnAutoMergeAfterLink(t.Context(), nil, "repo", api.ProjectTrail{}, "missing", onCmd)
+	assert.Nil(t, got)
+	assert.Contains(t, warning, "once it is, run "+onCmd, "a bare command would switch the checked-out branch instead")
 }

@@ -163,11 +163,11 @@ func autoMergeCreatedNotice(w io.Writer, a *api.ChangeAutoMerge, offCmd string) 
 	fmt.Fprintf(w, "Auto-merge is on for this change %s: Entire merges it%s once its blocking gates pass. To switch it off: %s\n", why, autoMergeAs(a), offCmd)
 }
 
-// autoMergeOffCommand is the copy-paste command that switches auto-merge off
-// for the change just linked: change number of repo when the trail read named
-// it, else the linked branch. With --repo it names the project the link used,
-// which may not be origin's.
-func autoMergeOffCommand(cmd *cobra.Command, target *projectTrailTarget, repo string, number int, branch string) string {
+// autoMergeCommand is the copy-paste command that switches auto-merge on, or
+// with off switches it off, for the change just linked: change number of repo
+// when the trail read named it, else the linked branch. With --repo it names
+// the project the link used, which may not be origin's.
+func autoMergeCommand(cmd *cobra.Command, target *projectTrailTarget, repo string, number int, branch string, off bool) string {
 	args := []string{entireBinaryName, cmdTrail, flagAutoMerge}
 	switch {
 	case repo != "" && number > 0:
@@ -186,7 +186,10 @@ func autoMergeOffCommand(cmd *cobra.Command, target *projectTrailTarget, repo st
 	if project != "" {
 		args = append(args, "--project="+quoteHintArg(project))
 	}
-	return strings.Join(append(args, "--off"), " ")
+	if off {
+		args = append(args, "--off")
+	}
+	return strings.Join(args, " ")
 }
 
 // quoteHintArg quotes a copy-paste argument for the user's shell only when
@@ -209,11 +212,11 @@ func addAutoMergeCreationFlags(cmd *cobra.Command) {
 // switchOnAutoMergeAfterLink switches auto-merge on for the change id that
 // was just linked to trail. The change stays when entire-api refuses, so a
 // refusal is returned as a warning rather than an error.
-func switchOnAutoMergeAfterLink(ctx context.Context, client *api.Client, repoID string, trail api.ProjectTrail, id string) (*api.ChangeAutoMerge, string) {
+func switchOnAutoMergeAfterLink(ctx context.Context, client *api.Client, repoID string, trail api.ProjectTrail, id, onCmd string) (*api.ChangeAutoMerge, string) {
 	change := changeByID(trail, id)
 	number := change.Number
 	if number <= 0 {
-		return nil, "auto-merge was not switched on: the new change is not listed on the trail yet; run entire trail auto-merge once it is"
+		return nil, "auto-merge was not switched on: the new change is not listed on the trail yet; once it is, run " + onCmd
 	}
 	path, err := trailRepoIDNumberPath(repoID, number)
 	if err != nil {
@@ -263,16 +266,16 @@ func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string
 	trail, _, err := target.read(cmd.Context())
 	if err != nil {
 		if on {
-			fmt.Fprintf(errW, "Warning: auto-merge was not switched on: reading the trail failed: %v; run entire trail auto-merge\n", err)
+			fmt.Fprintf(errW, "Warning: auto-merge was not switched on: reading the trail failed: %v; run %s\n", err, autoMergeCommand(cmd, target, "", 0, branch, false))
 		}
-		autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, target, "", 0, branch))
+		autoMergeCreatedNotice(errW, got, autoMergeCommand(cmd, target, "", 0, branch, true))
 		return got
 	}
 	change := changeByID(trail, linked.ID)
 	if on {
 		// On a refusal the link's own state stands: the repository default
 		// may already have switched auto-merge on.
-		switched, warning := switchOnAutoMergeAfterLink(cmd.Context(), target.Client, repoID, trail, linked.ID)
+		switched, warning := switchOnAutoMergeAfterLink(cmd.Context(), target.Client, repoID, trail, linked.ID, autoMergeCommand(cmd, target, "", 0, branch, false))
 		switch {
 		case warning != "":
 			fmt.Fprintf(errW, "Warning: %s\n", warning)
@@ -285,7 +288,7 @@ func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string
 			got = switched
 		}
 	}
-	autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, target, change.Repository, change.Number, branch))
+	autoMergeCreatedNotice(errW, got, autoMergeCommand(cmd, target, change.Repository, change.Number, branch, true))
 	return got
 }
 
