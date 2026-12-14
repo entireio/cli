@@ -164,17 +164,27 @@ func autoMergeCreatedNotice(w io.Writer, a *api.ChangeAutoMerge, offCmd string) 
 }
 
 // autoMergeOffCommand is the copy-paste command that switches auto-merge off
-// for change number of repo on trail.
-func autoMergeOffCommand(cmd *cobra.Command, repo string, number int) string {
+// for the change just linked: change number of repo when the trail read named
+// it, else the linked branch. With --repo it names the project the link used,
+// which may not be origin's.
+func autoMergeOffCommand(cmd *cobra.Command, target *projectTrailTarget, repo string, number int, branch string) string {
 	args := []string{entireBinaryName, cmdTrail, flagAutoMerge}
-	if repo != "" && number > 0 {
+	switch {
+	case repo != "" && number > 0:
 		args = append(args, quoteHintArg(fmt.Sprintf("%s/%d", repo, number)))
+	case branch != "":
+		args = append(args, "--branch="+quoteHintArg(branch))
 	}
-	if r := trailRepoFlag(cmd); r != "" {
-		args = append(args, "--repo="+quoteHintArg(r))
+	repoFlag := trailRepoFlag(cmd)
+	if repoFlag != "" {
+		args = append(args, "--repo="+quoteHintArg(repoFlag))
 	}
-	if p := projectTrailProjectFlag(cmd); p != "" {
-		args = append(args, "--project="+quoteHintArg(p))
+	project := projectTrailProjectFlag(cmd)
+	if project == "" && repoFlag != "" && target != nil && target.Host != "" && target.Project != "" {
+		project = target.Host + "/" + target.Project
+	}
+	if project != "" {
+		args = append(args, "--project="+quoteHintArg(project))
 	}
 	return strings.Join(append(args, "--off"), " ")
 }
@@ -189,9 +199,10 @@ func quoteHintArg(value string) string {
 }
 
 // addAutoMergeCreationFlags registers the auto-merge choice for a new change.
-func addAutoMergeCreationFlags(cmd *cobra.Command, on, off *bool) {
-	cmd.Flags().BoolVar(on, flagAutoMerge, false, "Switch auto-merge on for the new change, so Entire merges it as you once its blocking gates pass")
-	cmd.Flags().BoolVar(off, flagNoAutoMerge, false, "Create the change with auto-merge off, even where the repository switches it on by default")
+// autoMergeFlags is the one place that reads it.
+func addAutoMergeCreationFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool(flagAutoMerge, false, "Switch auto-merge on for the new change, so Entire merges it as you once its blocking gates pass")
+	cmd.Flags().Bool(flagNoAutoMerge, false, "Create the change with auto-merge off, even where the repository switches it on by default")
 	cmd.MarkFlagsMutuallyExclusive(flagAutoMerge, flagNoAutoMerge)
 }
 
@@ -242,7 +253,7 @@ func autoMergeFlags(cmd *cobra.Command) (on, off bool) {
 // linkAutoMerge finishes a link that may involve auto-merge: it switches
 // auto-merge on when --auto-merge asked for it, and tells the user on stderr
 // when the new change will merge by itself. It returns the change's state.
-func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string, linked api.ChangeCreateResponse) *api.ChangeAutoMerge {
+func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string, linked api.ChangeCreateResponse, branch string) *api.ChangeAutoMerge {
 	on, _ := autoMergeFlags(cmd)
 	got := linked.AutoMerge
 	if !on && (got == nil || !got.Enabled) {
@@ -254,7 +265,7 @@ func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string
 		if on {
 			fmt.Fprintf(errW, "Warning: auto-merge was not switched on: reading the trail failed: %v; run entire trail auto-merge\n", err)
 		}
-		autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, "", 0))
+		autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, target, "", 0, branch))
 		return got
 	}
 	change := changeByID(trail, linked.ID)
@@ -274,7 +285,7 @@ func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string
 			got = switched
 		}
 	}
-	autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, change.Repository, change.Number))
+	autoMergeCreatedNotice(errW, got, autoMergeOffCommand(cmd, target, change.Repository, change.Number, branch))
 	return got
 }
 

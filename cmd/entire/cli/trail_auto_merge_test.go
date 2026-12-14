@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -376,6 +377,44 @@ func TestPrintProjectTrailChangeGates_ShowsAutoMerge(t *testing.T) {
 	printProjectTrailChangeGates(&out, styles, label, changes)
 	assert.Equal(t, 1, strings.Count(out.String(), "Auto-merge: "), out.String())
 	assert.Contains(t, out.String(), "Auto-merge: off")
+}
+
+func TestPrintProjectTrailChangeGates_ShowsAutoMergeWithoutGates(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	changes := []projectTrailChangeJSON{
+		{ChangeSummary: api.ChangeSummary{Branch: "a", AutoMerge: &api.ChangeAutoMerge{Enabled: true, Available: true}}, selector: "widget/7"},
+		{ChangeSummary: api.ChangeSummary{Branch: "b"}, selector: "widget/8"},
+	}
+	printProjectTrailChangeGates(&out, newStatusStyles(&out), func(s string) string { return s }, changes)
+	assert.Equal(t, "  Auto-merge for widget/7: on; merges once its blocking gates pass\n", out.String(),
+		"a change that will merge by itself says so even when its gates were not read")
+}
+
+func TestAutoMergeOffCommand(t *testing.T) {
+	t.Parallel()
+	command := func(flags ...string) *cobra.Command {
+		cmd := &cobra.Command{}
+		cmd.Flags().String("repo", "", "")
+		cmd.Flags().String("project", "", "")
+		require.NoError(t, cmd.ParseFlags(flags))
+		return cmd
+	}
+	other := &projectTrailTarget{Host: "gh", Project: "other"}
+	for name, tc := range map[string]struct {
+		cmd    *cobra.Command
+		repo   string
+		number int
+		branch string
+		want   string
+	}{
+		"change known":          {command(), "widget", 7, "feature/x", "entire trail auto-merge widget/7 --off"},
+		"change unknown":        {command(), "", 0, "feature/x", "entire trail auto-merge --branch=feature/x --off"},
+		"repo of another owner": {command("--repo", "gh/other/api"), "api", 7, "feature/x", "entire trail auto-merge api/7 --repo=gh/other/api --project=gh/other --off"},
+		"typed project kept":    {command("--repo", "gh/other/api", "--project", "gh/other"), "", 0, "feature/x", "entire trail auto-merge --branch=feature/x --repo=gh/other/api --project=gh/other --off"},
+	} {
+		assert.Equal(t, tc.want, autoMergeOffCommand(tc.cmd, other, tc.repo, tc.number, tc.branch), name)
+	}
 }
 
 func TestPrintReviewStreamEvent_AutoMerge(t *testing.T) {
