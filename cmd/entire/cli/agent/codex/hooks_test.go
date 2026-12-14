@@ -728,3 +728,80 @@ func missingEntireHooks(repoRoot string) []string {
 	}
 	return missing
 }
+
+// A Windows host where the sh probe fails cannot run the sh wrapper at all, so
+// the entry also carries Codex's native Windows form: Codex prefers that field
+// on Windows, and a host with no sh has nothing else it can run.
+func TestInstallHooks_WindowsWithoutSHWritesCommandWindows(t *testing.T) {
+	restore := agentpkg.SetWindowsHookProbeForTesting(testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	t.Cleanup(restore)
+	tempDir := setupTestEnv(t)
+
+	if _, err := (&CodexAgent{}).InstallHooks(context.Background(), false); err != nil {
+		t.Fatalf("InstallHooks() error = %v", err)
+	}
+
+	hooksFile, _ := readHooksFile(t, tempDir)
+	want := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	for _, group := range hooksFile.Hooks.Stop {
+		for _, hook := range group.Hooks {
+			require.Equal(t, want, hook.Command)
+			require.Equal(t, want, hook.CommandWindows)
+		}
+	}
+}
+
+// A second install on that host writes nothing: the entry already has both
+// fields, so `entire enable` does not rewrite the file and Codex does not ask
+// for approval again.
+func TestInstallHooks_WindowsWithoutSHIsIdempotent(t *testing.T) {
+	restore := agentpkg.SetWindowsHookProbeForTesting(testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	t.Cleanup(restore)
+	setupTestEnv(t)
+
+	ag := &CodexAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatalf("InstallHooks() error = %v", err)
+	}
+	count, err := ag.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, 0, count)
+}
+
+// A host that runs the sh wrapper writes one form, and an entry that carries a
+// Windows form from another host is rewritten back to it — main's "one form per
+// host" still holds wherever the wrapper runs.
+func TestInstallHooks_ShHostWritesNoCommandWindows(t *testing.T) {
+	restore := agentpkg.SetWindowsHookProbeForTesting(testWindowsOS, func(context.Context, string) bool {
+		return true
+	})
+	t.Cleanup(restore)
+	tempDir := setupTestEnv(t)
+
+	if _, err := (&CodexAgent{}).InstallHooks(context.Background(), false); err != nil {
+		t.Fatalf("InstallHooks() error = %v", err)
+	}
+	hooksFile, _ := readHooksFile(t, tempDir)
+	for _, group := range hooksFile.Hooks.Stop {
+		for _, hook := range group.Hooks {
+			require.Empty(t, hook.CommandWindows)
+		}
+	}
+}
+
+// The inspection treats an entry whose Windows field does not match the form
+// this host writes as not current, so `entire doctor` offers the fix.
+func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
+	forms := hookForms{command: "entire hooks codex stop", commandWindows: "entire hooks codex stop"}
+	groups := []MatcherGroup{{
+		Hooks: []HookEntry{{Type: codexCommandHandlerType, Command: forms.command, Timeout: defaultHookTimeoutSec}},
+	}}
+	require.False(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
+
+	groups[0].Hooks[0].CommandWindows = forms.commandWindows
+	require.True(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
+}
