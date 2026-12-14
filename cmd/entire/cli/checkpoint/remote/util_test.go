@@ -1708,3 +1708,26 @@ func TestEntireStoreOriginError(t *testing.T) {
 	runGit(t, repoDir, "remote", "set-url", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
 	require.NoError(t, EntireStoreOriginError(context.Background()))
 }
+
+func TestValidEntireStoreRepo(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"proj/checkpoints", "proj/my.repo_1-x"} {
+		require.True(t, validEntireStoreRepo(ok), ok)
+	}
+	for _, bad := range []string{"proj", "proj/a/b", "proj/x/../../other/repo", "proj/..", "proj/.", "proj/a..b", "/repo", "proj/", "proj/a b"} {
+		require.False(t, validEntireStoreRepo(bad), bad)
+	}
+}
+
+// Not parallel: t.Chdir.
+func TestPushURL_EntireStoreWithholdsMalformedRepo(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/proj/app")
+	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"proj/x/../../other/repo"}}}`)
+	t.Chdir(repoDir)
+
+	gotURL, _, err := PushURL(context.Background(), "origin")
+	require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+	require.Empty(t, gotURL)
+}

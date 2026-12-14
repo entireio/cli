@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
@@ -177,4 +178,26 @@ func TestUpdateCheckpointBackend_EntireStoreRefusesGitBranch(t *testing.T) {
 			assert.False(t, checkpoint.PrimaryIsRefs(cfg))
 		})
 	}
+}
+
+// Not parallel: t.Chdir.
+func TestDryRunPushToStore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	bare := filepath.Join(t.TempDir(), "store.git")
+	testutil.RunGit(t, dir, "init", "--bare", bare)
+
+	require.NoError(t, dryRunPushToStore(ctx, bare), "a repository without HEAD has nothing to probe with")
+
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	require.NoError(t, dryRunPushToStore(ctx, bare), "a writable store")
+	out := testutil.RunGit(t, bare, "for-each-ref")
+	assert.Empty(t, strings.TrimSpace(out), "a dry run writes nothing")
+
+	err := dryRunPushToStore(ctx, filepath.Join(t.TempDir(), "missing.git"))
+	require.Error(t, err)
 }

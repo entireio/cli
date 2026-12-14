@@ -1648,8 +1648,6 @@ func scopeExplicitlyDisabled(ctx context.Context, useProject bool) bool {
 	return !enabled
 }
 
-// runEnableInteractive runs the interactive enable flow.
-// agents must be provided by the caller (via detectOrSelectAgent).
 // selectAndCheckCheckpointRemote runs the checkpoint remote selection, then
 // checks an Entire checkpoint_remote before anything is written, and reports
 // whether this is the first setup. firstRun is captured before any settings
@@ -1667,6 +1665,8 @@ func (opts *EnableOptions) selectAndCheckCheckpointRemote(ctx context.Context) (
 	return firstRun, nil
 }
 
+// runEnableInteractive runs the interactive enable flow.
+// agents must be provided by the caller (via detectOrSelectAgent).
 func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent, opts EnableOptions) error {
 	// Agents have been chosen, but no setup settings or hooks have been changed.
 	opts.snapshotCleanConfig(ctx)

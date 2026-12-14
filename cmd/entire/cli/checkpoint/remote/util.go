@@ -863,6 +863,12 @@ func deriveCheckpointURLFromInfo(info *Info, config *settings.CheckpointRemoteCo
 		if !isNativeIdentity(info) || info.Host == "" {
 			return "", errors.New("an entire checkpoint_remote needs an Entire-native remote (entire://<cluster>/et/<project>/<repo>)")
 		}
+		if !validEntireStoreRepo(config.Repo) {
+			// git-remote-entire sends the path verbatim: a dot segment or an
+			// extra name could reach another project's repository than the
+			// one the ownership vote compared.
+			return "", fmt.Errorf("entire checkpoint_remote repo %q is not <project>/<repo>", config.Repo)
+		}
 		return fmt.Sprintf("entire://%s/%s/%s", info.HostPort(), gitremote.ForgeNative, config.Repo), nil
 	}
 	if info.Protocol == ProtocolSSH || info.Protocol == ProtocolHTTPS {
@@ -1125,6 +1131,21 @@ func entireStorePushURL(originURL string, config *settings.CheckpointRemoteConfi
 		return "", true, fmt.Errorf("%w: %w", ErrCheckpointRemoteUnroutable, err)
 	}
 	return storeURL, true, nil
+}
+
+// validEntireStoreRepo reports whether repo is exactly <project>/<repo> with
+// names git-remote-entire cannot read as another path: two segments of
+// [A-Za-z0-9._-], neither a dot segment nor containing "..".
+func validEntireStoreRepo(repo string) bool {
+	if !claimRepoPattern.MatchString(repo) {
+		return false
+	}
+	for _, name := range strings.Split(repo, "/") {
+		if name == "." || strings.Contains(name, "..") {
+			return false
+		}
+	}
+	return true
 }
 
 // isEntireProvider reports whether provider names an Entire checkpoint
