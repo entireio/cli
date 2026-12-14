@@ -49,10 +49,10 @@ func userHooksPath() (string, error) {
 // every hook in one form keeps it without re-running the Windows sh probe: a
 // slow or failed probe would otherwise flip the form, rewrite every command,
 // and make Codex ask for approval again.
-func userHookCommand(ctx context.Context, existing []byte, exists bool, binary string) (func(managedHook) string, error) {
+func userHookCommand(ctx context.Context, existing []byte, exists bool, binary string) (func(managedHook) hookForms, error) {
 	prefix := userHookCommandPrefix()
-	formFor := func(windows bool) func(managedHook) string {
-		return func(h managedHook) string { return h.command(binary, prefix+h.verb, windows) }
+	formFor := func(windows bool) func(managedHook) hookForms {
+		return func(h managedHook) hookForms { return h.forms(binary, prefix+h.verb, windows) }
 	}
 	windows := false
 	found := false
@@ -77,7 +77,7 @@ func userHookCommand(ctx context.Context, existing []byte, exists bool, binary s
 
 // allHooksInstalled reports whether data holds every managed hook as
 // commandFor writes it.
-func allHooksInstalled(data []byte, commandFor func(managedHook) string) bool {
+func allHooksInstalled(data []byte, formsFor func(managedHook) hookForms) bool {
 	document, err := decodeHooksDocument("", data)
 	if err != nil {
 		return false
@@ -85,7 +85,7 @@ func allHooksInstalled(data []byte, commandFor func(managedHook) string) bool {
 	for _, h := range managedHooks {
 		var groups []MatcherGroup
 		if parseHookType(document.rawHooks, h.event, &groups) != nil ||
-			!hookCommandExists(groups, commandFor(h), h.timeout) {
+			!hookCommandExists(groups, formsFor(h), h.timeout) {
 			return false
 		}
 	}

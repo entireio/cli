@@ -29,7 +29,11 @@ type MatcherGroup struct {
 type HookEntry struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
-	Timeout int    `json:"timeout,omitempty"`
+	// CommandWindows is Codex's native Windows form. It is written only when
+	// this host cannot run the sh wrapper at all (see agent.UseWindowsProductionHooks),
+	// so Codex has a field it runs on Windows even where `command` does not.
+	CommandWindows string `json:"commandWindows,omitempty"`
+	Timeout        int    `json:"timeout,omitempty"`
 }
 
 // sessionInfoRaw is the JSON structure shared by the session-scoped hooks,
