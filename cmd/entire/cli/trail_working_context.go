@@ -103,6 +103,7 @@ func resolveProjectTrailWorkingContext(cmd *cobra.Command, selector, branch stri
 		if err != nil {
 			return nil, err
 		}
+		ctx = cmd.Context() // a --project ID pins it
 		target, err = resolveProjectTrailCollectionFor(ctx, forge, project, trailInsecureHTTP(cmd))
 		if err != nil {
 			return nil, renderDataAPIAuthError(ctx, cmd.ErrOrStderr(), "", err)
@@ -150,7 +151,7 @@ func resolveProjectTrailWorkingContext(cmd *cobra.Command, selector, branch stri
 // the change it selects, after its agents have spent their budget.
 var trailChangeWriteCommands = map[string]bool{
 	"approve": true, "unlink": true, "merge": true,
-	"ready": true, "retarget": true,
+	"ready": true, "retarget": true, "auto-merge": true,
 	"update-branch": true, "ci-pr": true, "rerun-review": true,
 	"review": true,
 }

@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
 func TestPluginEnv(t *testing.T) {
@@ -61,6 +64,22 @@ func TestPluginEnv(t *testing.T) {
 			parent:   []string{"PATH=/bin"},
 			extra:    []string{"ENTIRE_CLI_VERSION=1.0", "ENTIRE_REPO_ROOT=/r"},
 			wantHave: []string{"ENTIRE_CLI_VERSION", "ENTIRE_REPO_ROOT", "PATH"},
+		},
+		{
+			name: "coding agents' markers, session IDs and folders pass, their tokens don't",
+			parent: []string{
+				"CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt",
+				"OPENCODE=1", "OPENCODE_SESSION_ID=ses_x", "PI_CODING_AGENT=true",
+				"CODEX_SESSION_ID=r", "PI_SESSION_ID=p", "CURSOR_CONVERSATION_ID=c", "COPILOT_AGENT_SESSION_ID=g",
+				"CLAUDE_CONFIG_DIR=/c", "CODEX_HOME=/x", "PI_CODING_AGENT_DIR=/p", "PI_CODING_AGENT_SESSION_DIR=/s",
+				"CLAUDE_CODE_OAUTH_TOKEN=secret", "CODEX_API_KEY=secret", "OPENCODE_API_KEY=secret",
+			},
+			wantHave: []string{
+				"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "OPENCODE", "OPENCODE_SESSION_ID", "PI_CODING_AGENT",
+				"CODEX_SESSION_ID", "PI_SESSION_ID", "CURSOR_CONVERSATION_ID", "COPILOT_AGENT_SESSION_ID",
+				"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR",
+			},
+			wantMiss: []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENCODE_API_KEY"},
 		},
 		{
 			name:     "override admits an exact name",
@@ -158,4 +177,44 @@ func splitKV(kv string) (key, value string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// On Windows, where variable names ignore case, an allowed name passes
+// whatever its case (here an agent's session ID and PATH).
+func TestPluginEnv_AllowedNamesIgnoreCaseOnWindows(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != windowsGOOS {
+		t.Skip("variable names are case-sensitive here")
+	}
+	got := envNames(pluginEnv([]string{"Codex_Session_Id=r", "Path=C:\\bin"}))
+	for _, name := range []string{"Codex_Session_Id", "Path"} {
+		if !slices.Contains(got, name) {
+			t.Fatalf("%s filtered out: %v", name, got)
+		}
+	}
+}
+
+// Every session ID an agent publishes (agent.CallerSessionEnvVars) is in
+// pluginEnvAllowed: a new agent's ID fails here until it is added there,
+// rather than reaching plugins without the allowlist changing.
+func TestPluginEnvAllowed_EveryCallerSessionID(t *testing.T) {
+	t.Parallel()
+	for _, name := range agent.CallerSessionEnvVars() {
+		if _, ok := pluginEnvAllowed[name]; !ok {
+			t.Errorf("%s (agent.CallerSessionEnvVars) isn't in pluginEnvAllowed", name)
+		}
+	}
+}
+
+// Every folder an agent can be moved to (agent.RelocationEnvVars) reaches
+// plugins, by name in pluginEnvAllowed or by an allowed prefix (XDG_): a
+// plugin reading an agent's sessions finds them where the agent keeps them,
+// and a new agent's folder variable fails here until it is allowed.
+func TestPluginEnvAllowed_EveryRelocationEnvVar(t *testing.T) {
+	t.Parallel()
+	for _, name := range agent.RelocationEnvVars() {
+		if !isPluginEnvAllowed(name, nil, nil) {
+			t.Errorf("%s (agent.RelocationEnvVars) doesn't reach plugins", name)
+		}
+	}
 }

@@ -20,7 +20,7 @@ func newRepoDefaultBranchCmd() *cobra.Command {
 			"<branch> is a branch name such as main, or a full refs/heads/ ref. " +
 			"The branch must already exist. A GitHub mirror follows GitHub's default branch. " +
 			"Requires manage permission on the repo.",
-		Example: "  entire repo default-branch /et/my-project/my-repo master",
+		Example: "  entire repo default-branch et/my-project/my-repo master",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			branch := args[1]
@@ -29,9 +29,10 @@ func newRepoDefaultBranchCmd() *cobra.Command {
 				return errors.New("branch must not be empty")
 			}
 			return runCoreMutation(cmd, func(ctx context.Context, c *coreapi.Client) (string, any, error) {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return "", nil, err
+					return "", nil, tr.wrapErr(err)
 				}
 				body := &coreapi.SetDefaultBranchInputBody{Branch: branch}
 				out, err := c.SetDefaultBranch(ctx, body, coreapi.SetDefaultBranchParams{RepoId: repoID})

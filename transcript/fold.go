@@ -139,6 +139,9 @@ func (f *Folder) line(m *message) ([]byte, bool) {
 	if m.usage != nil && m.role == TypeAssistant {
 		applyCallUsage(&line, m.usage)
 	}
+	if m.role == TypeAssistant {
+		content = annotateSessionIntents(content)
+	}
 	line.Content = content
 	b, err := json.Marshal(line)
 	if err != nil {
@@ -148,16 +151,36 @@ func (f *Folder) line(m *message) ([]byte, bool) {
 }
 
 func (f *Folder) validate(records []Record) error {
-	created := make(map[string]bool)
+	// created maps each ID this batch creates or restates to its role.
+	created := make(map[string]string)
 	for i, r := range records {
 		if err := validateRecord(r); err != nil {
 			return fmt.Errorf("record %d: %w", i, err)
 		}
-		if r.Op == OpMessage {
-			created[r.ID] = true
+		switch r.Op {
+		case OpMessage:
+			created[r.ID] = r.Role
 			continue
+		case OpAnchor:
+			// An anchor never takes over a message: the agent stores the
+			// anchor in an entry of its own, so an anchor on a message's ID
+			// is a producer bug that would silently replace the message.
+			role, ok := created[r.ID]
+			if !ok {
+				if m := f.byID[r.ID]; m != nil {
+					role, ok = m.role, true
+				}
+			}
+			if ok && role != TypeAnchor {
+				return fmt.Errorf("record %d: anchor on %q, which is a %s message", i, r.ID, role)
+			}
+			created[r.ID] = TypeAnchor
+			continue
+		case OpAppend, OpResult, OpUsage, OpDrop:
+			// Must target a message that exists; checked below.
 		}
-		if _, ok := f.byID[r.ID]; !ok && !created[r.ID] {
+		_, isNew := created[r.ID]
+		if _, ok := f.byID[r.ID]; !ok && !isNew {
 			return fmt.Errorf("record %d: %s targets unknown message %q", i, r.Op, r.ID)
 		}
 	}
@@ -183,6 +206,10 @@ func validateRecord(r Record) error {
 		if r.Result == nil {
 			return errors.New("result record without result")
 		}
+	case OpAnchor:
+		if r.Anchor == nil || !validTurnAnchor(*r.Anchor) {
+			return errors.New("anchor record without a valid anchor")
+		}
 	case OpAppend, OpUsage, OpDrop:
 	default:
 		return fmt.Errorf("unknown op %q", r.Op)
@@ -195,7 +222,22 @@ func validateRecord(r Record) error {
 // of a stream into the same variable.
 func (f *Folder) apply(r Record) {
 	m := f.byID[r.ID]
+	if m != nil && m.role == TypeAnchor && (r.Op == OpAppend || r.Op == OpResult || r.Op == OpUsage) {
+		return // an anchor has no blocks to extend and no usage
+	}
 	switch r.Op {
+	case OpAnchor:
+		if m == nil {
+			m = &message{id: r.ID}
+			f.byID[r.ID] = m
+			f.msgs = append(f.msgs, m)
+		}
+		m.sourceID = r.SourceID
+		m.role = TypeAnchor
+		m.ts = cloneRaw(r.TS)
+		m.setContent(anchorContent(*r.Anchor))
+		m.dropped = false
+		m.inputTokens, m.outputTokens, m.usage = 0, 0, nil
 	case OpMessage:
 		if m == nil {
 			m = &message{id: r.ID}

@@ -30,6 +30,7 @@ type TrailResource struct {
 	Body               string                `json:"body,omitempty"`
 	Status             string                `json:"status"`
 	ReadyForReview     *bool                 `json:"ready_for_review,omitempty"` // nil when the server omits it
+	AutoMerge          *TrailAutoMerge       `json:"auto_merge,omitempty"`
 	Phase              string                `json:"phase,omitempty"`
 	Author             *trail.Author         `json:"author"`
 	Labels             []string              `json:"labels,omitempty"`
@@ -107,6 +108,8 @@ type TrailUpdateRequest struct {
 	ReadyForReview *bool `json:"ready_for_review,omitempty"`
 	// Base retargets the change onto another base branch.
 	Base *string `json:"base,omitempty"`
+	// AutoMerge switches auto-merge on or off for the change.
+	AutoMerge *TrailAutoMergeUpdate `json:"auto_merge,omitempty"`
 }
 
 type TrailUpdateResponse struct {
@@ -231,4 +234,10 @@ type TrailMergeResponse struct {
 	// BranchKeptReason says why a native trail's branch was kept; empty when
 	// it was deleted and for a GitHub-backed trail.
 	BranchKeptReason string `json:"branchKeptReason,omitempty"`
+	// MergedTrails are the numbers a stack merge landed, bottom first and
+	// ending with this trail; empty when this trail merged alone.
+	MergedTrails []int `json:"mergedTrails,omitempty"`
+	// MergedBase is the branch the merge landed on: the stack's base for a
+	// stack merge.
+	MergedBase string `json:"mergedBase,omitempty"`
 }

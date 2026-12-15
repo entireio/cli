@@ -107,7 +107,7 @@ fi
 HELP_OUTPUT=$("$AGENT_BIN" --help 2>&1 || true)
 HOOK_KEYWORDS=0
 for kw in hook lifecycle callback event trigger plugin extension; do
-    if echo "$HELP_OUTPUT" | grep -qi "$kw"; then
+    if grep -qi "$kw" <<<"$HELP_OUTPUT"; then
         HOOK_KEYWORDS=$((HOOK_KEYWORDS + 1))
     fi
 done
@@ -120,7 +120,7 @@ fi
 # Session keywords
 SESSION_KEYWORDS=0
 for kw in session resume continue history transcript context; do
-    if echo "$HELP_OUTPUT" | grep -qi "$kw"; then
+    if grep -qi "$kw" <<<"$HELP_OUTPUT"; then
         SESSION_KEYWORDS=$((SESSION_KEYWORDS + 1))
     fi
 done

@@ -20,6 +20,7 @@ func TestWatchDecodesDocumentedCellEvents(t *testing.T) {
 		{"comment.created", "finding created by actor-example on example.go (low)"},
 		{"comment.updated", "finding target-example updated by actor-example"},
 		{"comment.status_changed", "finding target-example status open → resolved"},
+		{"change.status_changed", "change status changed by actor-example (open → resolved, head head-exa)"},
 		{"comment.stale_checked", "finding target-example marked current (unchanged)"},
 		{"suggested_change.created", "suggested change target-example created for finding comment-example (manual_instruction)"},
 		{"gate.updated", "gate.updated resource/target-example by actor-example"},
@@ -74,13 +75,13 @@ func TestWatchCellRoutesPreserveReconnectCursor(t *testing.T) {
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 	client.SetTrailRoute("trail-example", base)
 	var out, errOut bytes.Buffer
-	reason, cursor, err := streamOnce(t.Context(), client, reviewEventsPath("trail-example"), "", false, false, &out, &errOut)
+	reason, cursor, err := streamOnce(t.Context(), client, reviewEventsPath("trail-example"), "", false, false, &out, &errOut, nil)
 	require.NoError(t, err)
 	require.Equal(t, streamCloseReconnect, reason)
 	require.Equal(t, "42", cursor)
 	require.Contains(t, out.String(), "connected to trail trail-example")
 	out.Reset()
-	reason, cursor, err = streamOnce(t.Context(), client, reviewEventsPath("trail-example"), cursor, true, false, &out, &errOut)
+	reason, cursor, err = streamOnce(t.Context(), client, reviewEventsPath("trail-example"), cursor, true, false, &out, &errOut, nil)
 	require.NoError(t, err)
 	require.Equal(t, streamCloseForbidden, reason)
 	require.Equal(t, "43", cursor)

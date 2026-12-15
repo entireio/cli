@@ -59,7 +59,7 @@ func TestParseMirrorRepoRef_GitHubURLIsRefused(t *testing.T) {
 		t.Run(ref, func(t *testing.T) {
 			t.Parallel()
 			_, err := parseMirrorRepoRef(ref, mirrorCloneForge)
-			require.ErrorContains(t, err, "pass GitHub repositories as /gh/acme/widget")
+			require.ErrorContains(t, err, "pass GitHub repositories as gh/acme/widget")
 		})
 	}
 }
@@ -129,12 +129,12 @@ func TestResolveRemoteRepoRef_BothForges(t *testing.T) {
 func TestBareRefSuggestions_OnlyOffersRefsTheCallerAccepts(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, []string{"/et/octocat/hello-world", "/gh/octocat/hello-world"},
+	require.Equal(t, []string{"et/octocat/hello-world", "gh/octocat/hello-world"},
 		bareRefSuggestions("octocat/hello-world"),
 		"naming no forge means every grammar, which is repo clone")
-	require.Equal(t, []string{"/gh/octocat/hello-world"},
+	require.Equal(t, []string{"gh/octocat/hello-world"},
 		bareRefSuggestions("octocat/hello-world", mirrorCloneForge))
-	require.Equal(t, []string{"/et/octocat/hello-world"},
+	require.Equal(t, []string{"et/octocat/hello-world"},
 		bareRefSuggestions("octocat/hello-world", nativeCloneForge))
 
 	// Every suggestion must parse for the same caller that printed it, which is

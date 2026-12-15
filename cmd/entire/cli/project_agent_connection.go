@@ -99,6 +99,9 @@ func resolveProjectAgentServeTarget(cmd *cobra.Command) (*projectAgentTarget, er
 		}
 		return t, nil
 	}
+	if err := checkTrailProjectPin(cmd.Context(), c.ProjectID); err != nil {
+		return nil, err
+	}
 	client, err := newProjectTrailCellClient(cmd.Context(), insecureHTTPRequested(cmd), &auth.CellTarget{BaseURL: c.APIURL, Jurisdiction: c.Jurisdiction})
 	if err != nil {
 		return nil, fmt.Errorf("open saved worker connection: %w", err)
