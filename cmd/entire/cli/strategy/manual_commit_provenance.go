@@ -828,12 +828,15 @@ func takeStampsIn(ctx context.Context, root *os.Root, carried map[id.CheckpointI
 		}
 	}
 
+	// A rewrite that fails leaves this commit's records behind. Post-commit
+	// goes on with what it took, and a later take drops them as stamps of a
+	// commit that is not in flight.
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	if err := writeStampedSessionsIn(root, keptEntries); err != nil {
-		logging.Debug(logCtx, "post-commit: could not rewrite the stamped sessions", slog.String("error", err.Error()))
+		logging.Warn(logCtx, "post-commit: could not rewrite the stamped sessions", slog.String("error", err.Error()))
 	}
 	if err := writeStampedTrailersIn(root, kept); err != nil {
-		logging.Debug(logCtx, "post-commit: could not rewrite the stamped trailers", slog.String("error", err.Error()))
+		logging.Warn(logCtx, "post-commit: could not rewrite the stamped trailers", slog.String("error", err.Error()))
 	}
 	return stamped, sessions
 }
@@ -854,7 +857,7 @@ func takeInheritedMarkerIn(ctx context.Context, root *os.Root, parent string, pe
 		return nil, nil, false
 	}
 	if err := removeRecord(root, inheritedTrailersFile); err != nil {
-		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "post-commit: could not remove the inherited trailers marker",
+		logging.Warn(logging.WithComponent(ctx, "checkpoint"), "post-commit: could not remove the inherited trailers marker",
 			slog.String("error", err.Error()))
 	}
 	if !mine {
