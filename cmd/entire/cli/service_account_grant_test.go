@@ -63,6 +63,16 @@ func TestSAGrant(t *testing.T) {
 		require.NotContains(t, f.callList(), "POST /api/v1/repos/resolve")
 	})
 
+	// A pair valid on one forge only is suggested for that forge alone.
+	for ref, want := range map[string]string{"ab/web": "gh/ab/web", "acme/web.": "gh/acme/web."} {
+		t.Run("forgeless "+ref+" suggests one forge", func(t *testing.T) {
+			f, srv := newSAFakeCore(t)
+			_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", ref, "--role", "reader")
+			require.EqualError(t, err, `repo ref "`+ref+`" must name its forge — did you mean `+want+`?`)
+			require.NotContains(t, f.callList(), route)
+		})
+	}
+
 	t.Run("a forgeless path suggests both forges", func(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		_, err := runSA(t, srv.URL, "grant", "acme/ci", "--repo", "acme/web", "--role", "reader")

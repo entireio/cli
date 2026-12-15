@@ -18,7 +18,7 @@ const (
 )
 
 // saRepoPathShapes names the repo paths --repo accepts.
-const saRepoPathShapes = nativeCloneForge + "/<project>/<repo> or " + mirrorCloneForge + "/<owner>/<repo> path"
+const saRepoPathShapes = nativeCloneForge + "/<project>/<repo> or " + mirrorCloneForge + "/<owner>/<repo>"
 
 // saTarget is a grant's repo or project.
 type saTarget struct {
@@ -29,7 +29,7 @@ type saTarget struct {
 
 // addSATargetFlags wires --repo and --project.
 func addSATargetFlags(cmd *cobra.Command, repo, project *string) {
-	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its "+saRepoPathShapes+" or entire.com URL")
+	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its "+saRepoPathShapes+" path or entire.com URL")
 	cmd.Flags().StringVar(project, "project", "", "The service account's own project: et/<name> or gh/<owner>")
 	cmd.MarkFlagsOneRequired("repo", "project")
 	cmd.MarkFlagsMutuallyExclusive("repo", "project")
@@ -48,15 +48,13 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 	labelRef := repo
 	var err error
 	if strings.Contains(repo, "/") {
-		// A path names its own project. A forgeless <owner>/<repo> gets the
-		// forge-qualified suggestions.
+		// A path names its own project. The shared resolver suggests
+		// forges for a forgeless pair; a ref with no reading on either forge
+		// gets this command's own message.
 		tr := newTypedRef(repo)
 		labelRef = trimRefPrefix(redactRefForError(tr.canon))
-		if !declaresForge(tr.canon, nativeCloneForge) && !declaresForge(tr.canon, mirrorCloneForge) {
-			if s := bareRefSuggestions(tr.canon); len(s) > 0 {
-				return saTarget{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?", labelRef, strings.Join(s, " or "))
-			}
-			return saTarget{}, fmt.Errorf("invalid repo ref %q: expected a repo name or its %s", labelRef, saRepoPathShapes)
+		if !declaresForge(tr.canon, nativeCloneForge) && !declaresForge(tr.canon, mirrorCloneForge) && len(bareRefSuggestions(tr.canon)) == 0 {
+			return saTarget{}, fmt.Errorf("invalid repo ref %q: expected a repo name or its %s path", labelRef, saRepoPathShapes)
 		}
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
@@ -70,7 +68,7 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		r, err = resolveRepoInProject(ctx, c, repo, sa.ProjectID)
 		// The generic miss says "or pass a ULID", which is what they did.
 		if looksLikeULID(repo) && errors.Is(err, errNamedRefNotFound) {
-			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s, not a ULID", repo, saRepoPathShapes)
+			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s path, not a ULID", repo, saRepoPathShapes)
 		}
 	}
 	if err != nil {
