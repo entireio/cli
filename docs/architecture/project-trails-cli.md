@@ -75,13 +75,23 @@ Both select a change like the other branch-level commands (`<repo>/<number>`,
 a project trail number with `--repo`/`--branch`, or the current branch's
 change); `set` is in `trailChangeWriteCommands`, so a trail with several
 changes is never narrowed by the checked-out branch. Requests go to the
-repository's processing placement through `newTrailAPIClient`, on the
-repository-ID route (`repo_<group ULID>`):
+repository's processing primary cell through `newTrailAPIClient`, which also
+returns the bare processing-placement ID. The two routes name the repository
+differently:
 
-- `show` reads `GET /api/v1/repos/{repo_id}/changes/{number}` and prints
-  `body_document.text_snapshot`; `--json` adds `contentJson` (the editor
-  document) and `etag`.
-- `set` sends `PUT /api/v1/repos/{repo_id}/changes/{number}/body` with
+- `show` reads `GET /api/v1/repos/{placement}/changes/{number}`, like every
+  other Change read, and prints `body_document.text_snapshot`; `--json` adds
+  `contentJson` (the editor document) and `etag`.
+- `set` sends `PUT /api/v1/repos/repo_<group ULID>/changes/{number}/body`. The
+  body route rejects a bare placement ID, and `repo_<placement ULID>` would
+  name a different repository, so `set` first reads the placement from Core
+  (`GET /api/v1/repos/{placement}`), requires the response to name that same
+  placement and carry a ULID `repoGroupId`, and addresses the write as
+  `repo_<repoGroupId>`. A failed or unverifiable lookup refuses the write;
+  nothing falls back to the placement. `api.ChangeBodyPath` also refuses any
+  ID that is not `repo_<ULID>` before sending. The request still goes to the
+  placement's cell (a `wrong_cell` refusal says to retry against the
+  processing primary). The body is
   `{"markdown": …}`, always present so `--body=` clears. A description that is
   empty is set directly. A non-empty one is replaced only with `--if-match
   <etag>` (sent as `If-Match`; 412 when it changed since) or `--overwrite`

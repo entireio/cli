@@ -149,6 +149,12 @@ uses the following routing shapes, mirroring the entire.io BFF:
   `/api/v1/trails/{id}/...` internal keys onto this Change route before sending
   requests (including SSE). CLI Trail names, payloads, browser URLs, and the
   project-scoped Trail APIs below are unchanged.
+  Exception: the Change description write
+  (`PUT /repos/{repo_id}/changes/{number}/body`, `trail description set`)
+  rejects a bare placement ID and takes the public `repo_<repoGroupId>`,
+  read from Core's `GET /repos/{placement}`; it is still sent to the
+  placement's cell. Never build `repo_<placement>`, which names another
+  repository.
 - **Project-scoped trails → assigned project cell**:
   Core resolves the required `--project`; list uses
   `GET /api/v1/trails?projectId=<ID>` at its assigned API URL, and a numeric

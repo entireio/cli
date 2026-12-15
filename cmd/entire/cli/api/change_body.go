@@ -49,13 +49,37 @@ type changeDetailBody struct {
 
 // ChangeBodyPath is the description route of a Change on the repository-ID
 // route: /api/v1/repos/{repo_id}/changes/{number}/body. repo_id is the
-// repository's public ID (repo_<group ULID>).
+// repository's public ID (repo_<group ULID>). The route rejects a bare
+// placement ID, and repo_<placement ULID> would name another repository, so
+// anything else is refused before a request is sent.
 func ChangeBodyPath(repoID string, number int) (string, error) {
+	repoID = strings.TrimSpace(repoID)
+	if !IsPublicRepoID(repoID) {
+		return "", fmt.Errorf("change description needs the repository's public ID (repo_<group ULID>), not %q; resolve the placement's repoGroupId through Core", repoID)
+	}
 	path, err := changeNumberPath(repoID, number)
 	if err != nil {
 		return "", err
 	}
 	return path + "/body", nil
+}
+
+// IsPublicRepoID reports whether id is a public repository ID: repo_
+// followed by a 26-character Crockford ULID. A bare placement ULID is not.
+func IsPublicRepoID(id string) bool {
+	group, ok := strings.CutPrefix(id, "repo_")
+	if !ok || len(group) != 26 || group[0] < '0' || group[0] > '7' {
+		return false
+	}
+	for _, r := range strings.ToUpper(group) {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'A' && r <= 'Z' && r != 'I' && r != 'L' && r != 'O' && r != 'U':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // changeNumberPath is one Change on the repository-ID route.

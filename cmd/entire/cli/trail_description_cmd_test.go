@@ -2,9 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +20,15 @@ import (
 	"github.com/entireio/cli/internal/coreapi"
 )
 
-const trailDescriptionTestETag = `W/"2026-12-15T10:00:00.123456789Z"`
+const (
+	trailDescriptionTestETag = `W/"2026-12-15T10:00:00.123456789Z"`
+	// The repository's processing placement and its repository group are
+	// different ULIDs. Reads and routing use the bare placement; the body
+	// PUT is addressed as repo_<group>, which the server requires.
+	trailDescriptionTestPlacement = "01JF0P1ACEMENT0000000000AA"
+	trailDescriptionTestGroup     = "01JF0GR0VP000000000000000B"
+	trailDescriptionTestBodyPath  = "/api/v1/repos/repo_" + trailDescriptionTestGroup + "/changes/7/body"
+)
 
 // trailDescriptionPut is one recorded PUT to a change's body route.
 type trailDescriptionPut struct {
@@ -26,23 +37,68 @@ type trailDescriptionPut struct {
 	body    map[string]any
 }
 
+// recordingRepoCore is the control plane for description tests: it records
+// which placement the CLI asked about and answers with repo.
+type recordingRepoCore struct {
+	fakeCellCore
+
+	asked []string
+}
+
+func (c *recordingRepoCore) GetRepo(ctx context.Context, params coreapi.GetRepoParams) (*coreapi.RepoHeaders, error) {
+	c.asked = append(c.asked, params.RepoId)
+	return c.fakeCellCore.GetRepo(ctx, params)
+}
+
+// trailDescriptionCoreRepo is Core's record of the placement: its own ID
+// and the repository group it belongs to.
+func trailDescriptionCoreRepo() *coreapi.Repo {
+	return &coreapi.Repo{ID: trailDescriptionTestPlacement, RepoGroupId: coreapi.NewOptString(trailDescriptionTestGroup)}
+}
+
 // runTrailDescription runs `trail description <args...> 42 --repo
-// gh/acme/widget` against a project trail whose only change is widget/7, and
-// a repository cell that serves that change's description and records writes.
-// respond answers each PUT; nil saves it.
+// gh/acme/widget` against a project trail whose only change is widget/7 on a
+// repository whose placement and group IDs differ, and a repository cell that
+// serves that change's description and records writes. Only the group-addressed
+// body route is accepted: a PUT naming the bare placement or repo_<placement>
+// fails the test. respond answers each PUT; nil saves it.
 func runTrailDescription(t *testing.T, stdin string, respond func(w http.ResponseWriter, put trailDescriptionPut), args ...string) (puts []trailDescriptionPut, stdout string, err error) {
+	t.Helper()
+	puts, stdout, _, err = runTrailDescriptionWithCore(t, trailDescriptionCoreRepo(), nil, stdin, respond, args...)
+	return puts, stdout, err
+}
+
+func runTrailDescriptionWithCore(t *testing.T, repo *coreapi.Repo, repoErr error, stdin string, respond func(w http.ResponseWriter, put trailDescriptionPut), args ...string) (puts []trailDescriptionPut, stdout string, core *recordingRepoCore, err error) {
 	t.Helper()
 	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
 		// The parent trail is only read: a description never touches intent.
-		if !serveWorkingProjectRead(t, w, r) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected project request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/gh/acme/trails/42", projectTrailTestPath:
+			parent := projectTrailTestResource()
+			parent.Changes = []api.ChangeSummary{{ID: projectTrailTestChange, RepositoryID: trailDescriptionTestPlacement, Repository: "widget", Branch: "feature/work"}}
+			w.Header().Set("ETag", `W/"parent-version"`)
+			assert.NoError(t, json.NewEncoder(w).Encode(parent))
+		case projectTrailTestPath + "/changes/" + projectTrailTestChange:
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": projectTrailTestChange, "number": 7, "trailId": projectTrailTestID,
+				"repositoryId": trailDescriptionTestPlacement, "branch": "feature/work", "base": "main", "status": "open"}))
+		default:
 			t.Errorf("unexpected project request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
 	})
-	withFakeCellCore(t, &fakeCellCore{repo: &coreapi.Repo{ID: "repo-id", RepoGroupId: coreapi.NewOptString("01ARZ3NDEKTSV4RRFFQ69G5FAV")}})
-	setupWorkingRepoClient(t, func(w http.ResponseWriter, r *http.Request) {
+	core = &recordingRepoCore{fakeCellCore: fakeCellCore{repo: repo, repoErr: repoErr}}
+	prevCore := newCellCoreClient
+	newCellCoreClient = func() (cellCoreClient, error) { return core, nil }
+	t.Cleanup(func() { newCellCoreClient = prevCore })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/repos/repo-id/changes/7":
+		case "GET /api/v1/repos/" + trailDescriptionTestPlacement + "/changes/7":
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"id": projectTrailTestChange, "number": 7, "branch": "feature/work",
 				"body_document": map[string]any{
@@ -50,7 +106,7 @@ func runTrailDescription(t *testing.T, stdin string, respond func(w http.Respons
 					"text_snapshot": "Adds the widget.", "updated_at": "2026-12-15T10:00:00.123Z", "etag": trailDescriptionTestETag,
 				},
 			}))
-		case "PUT /api/v1/repos/repo_01ARZ3NDEKTSV4RRFFQ69G5FAV/changes/7/body":
+		case "PUT " + trailDescriptionTestBodyPath:
 			put := trailDescriptionPut{path: r.URL.Path, ifMatch: r.Header.Get("If-Match")}
 			assert.Equal(t, "Bearer repo-token", r.Header.Get("Authorization"))
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&put.body))
@@ -68,7 +124,15 @@ func runTrailDescription(t *testing.T, stdin string, respond func(w http.Respons
 			t.Errorf("unexpected repository request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
-	})
+	}))
+	t.Cleanup(server.Close)
+	prevTrail := newTrailAPIClient
+	newTrailAPIClient = func(context.Context, bool, string, string, string) (*api.Client, string, error) {
+		// Repository routing resolves the processing placement, bare.
+		return api.NewClientWithBaseURL("repo-token", server.URL), trailDescriptionTestPlacement, nil
+	}
+	t.Cleanup(func() { newTrailAPIClient = prevTrail })
+
 	cmd := newTrailCmdForMode(true)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -79,7 +143,44 @@ func runTrailDescription(t *testing.T, stdin string, respond func(w http.Respons
 	verb := args[0]
 	cmd.SetArgs(append([]string{"description", verb, "42", "--repo", "gh/acme/widget"}, args[1:]...))
 	err = cmd.Execute()
-	return puts, out.String(), err
+	return puts, out.String(), core, err
+}
+
+func TestTrailDescriptionSet_AddressesTheRepositoryGroupNotThePlacement(t *testing.T) {
+	// Serial: replaces global clients.
+	require.NotEqual(t, trailDescriptionTestPlacement, trailDescriptionTestGroup)
+	puts, _, core, err := runTrailDescriptionWithCore(t, trailDescriptionCoreRepo(), nil, "", nil, "set", "-m", "New")
+	require.NoError(t, err)
+	assert.Equal(t, []string{trailDescriptionTestPlacement}, core.asked, "Core is asked about the bare placement")
+	require.Len(t, puts, 1)
+	assert.Equal(t, trailDescriptionTestBodyPath, puts[0].path)
+	assert.NotContains(t, puts[0].path, trailDescriptionTestPlacement)
+
+	_, _, core, err = runTrailDescriptionWithCore(t, trailDescriptionCoreRepo(), nil, "", nil, "show")
+	require.NoError(t, err)
+	assert.Empty(t, core.asked, "show reads through the placement and needs no group")
+}
+
+func TestTrailDescriptionSet_RefusesWithoutAVerifiedGroup(t *testing.T) {
+	// Serial: replaces global clients.
+	for _, tc := range []struct {
+		name    string
+		repo    *coreapi.Repo
+		repoErr error
+		want    string
+	}{
+		{"core error", nil, errors.New("core down"), "resolve repository group: core down"},
+		{"no group", &coreapi.Repo{ID: trailDescriptionTestPlacement}, nil, "cannot resolve the selected repository's public group ID"},
+		{"malformed group", &coreapi.Repo{ID: trailDescriptionTestPlacement, RepoGroupId: coreapi.NewOptString("repo_" + trailDescriptionTestGroup)}, nil, "cannot resolve"},
+		{"another placement", &coreapi.Repo{ID: "01JF0OTHER0000000000000000", RepoGroupId: coreapi.NewOptString(trailDescriptionTestGroup)}, nil, "cannot resolve"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			puts, out, _, err := runTrailDescriptionWithCore(t, tc.repo, tc.repoErr, "", nil, "set", "-m", "New")
+			require.ErrorContains(t, err, tc.want)
+			assert.Empty(t, puts, "nothing is written without the group ID")
+			assert.Empty(t, out)
+		})
+	}
 }
 
 func TestTrailDescriptionSet_PutsMarkdownOnTheSelectedChange(t *testing.T) {
@@ -87,7 +188,7 @@ func TestTrailDescriptionSet_PutsMarkdownOnTheSelectedChange(t *testing.T) {
 	puts, out, err := runTrailDescription(t, "", nil, "set", "--body", "## Summary\n\nAdds the widget.")
 	require.NoError(t, err)
 	require.Len(t, puts, 1)
-	assert.Equal(t, "/api/v1/repos/repo_01ARZ3NDEKTSV4RRFFQ69G5FAV/changes/7/body", puts[0].path)
+	assert.Equal(t, trailDescriptionTestBodyPath, puts[0].path)
 	assert.Equal(t, map[string]any{"markdown": "## Summary\n\nAdds the widget."}, puts[0].body, "no overwrite unless asked")
 	assert.Empty(t, puts[0].ifMatch)
 	assert.Contains(t, out, "Set the description of trail #42 (gh/acme/widget / feature/work)")
