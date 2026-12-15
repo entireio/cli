@@ -63,7 +63,7 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	hookCtx := func() context.Context {
 		return logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
 	}
-	event, err := handler.ParseHookEvent(agent.WithReadOnlyParse(hookCtx()), hookName, cmd.InOrStdin())
+	event, err := handler.ParseHookEvent(hookCtx(), hookName, cmd.InOrStdin())
 	if err != nil || event == nil || event.SessionID == "" {
 		return
 	}

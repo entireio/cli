@@ -201,17 +201,8 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// strategy has a stable transcript reference even if the user later
 		// deletes Pi sessions. The pi/ subdir avoids colliding with paths
 		// other agents (or test harnesses) stage under .entire/tmp/.
-		// Outside a repository nothing is staged or read
-		// (agent.WithReadOnlyParse): the pointer recorded there needs
-		// neither the captured transcript nor the model.
-		if agent.IsReadOnlyParse(ctx) {
-			return &agent.Event{
-				Type:       agent.TurnEnd,
-				SessionID:  sessionID,
-				SessionRef: payload.SessionFile,
-				Timestamp:  now,
-			}, nil
-		}
+		// Outside a repository nothing is staged, so there is no reference
+		// and the model is not read.
 		sessionRef := captureTranscript(ctx, sessionID, payload.SessionFile)
 		return &agent.Event{
 			Type:       agent.TurnEnd,
@@ -263,15 +254,13 @@ const piHookCacheSubdir = "pi"
 // firing; the framework records the cached path as SessionRef in
 // checkpoint metadata, so subsequent operations on hooked sessions go
 // through the recorded path rather than re-resolving via GetSessionDir.
+//
+// Outside a repository it reports false: there is no .entire to stage in,
+// and the current directory is the user's, so nothing is written there.
 func resolveSessionDir(ctx context.Context) (worktreeRoot string, ok bool) {
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		//nolint:forbidigo // fallback when no git repo (tests run outside repos)
-		wd, wdErr := os.Getwd()
-		if wdErr != nil {
-			return "", false
-		}
-		root = wd
+		return "", false
 	}
 	return root, true
 }
