@@ -92,8 +92,14 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 
 // homelessPointerEnded reports whether p's session is over: its session end
 // was recorded, its owner exited, or (for an owner that runs one session at a
-// time) the owner recorded another session since, as Claude Code does on
-// /clear without a session end. all is every homeless pointer read.
+// time) the owner recorded another session since. Claude Code fires a session
+// end on /clear, so the last rule is not for that; it covers a session end
+// that never landed (the hook was killed or timed out) and an agent that
+// switches sessions in one process without a session end hook, so a stale
+// pointer does not stay live until its owner exits. all is the pointers the
+// caller read, not every pointer: gcHomelessPointers passes at most
+// crossRepoGCMaxFiles, so a newer session outside that sample does not end p
+// in that pass.
 func homelessPointerEnded(p crossRepoPointer, all []crossRepoPointer, check func(proclive.Identity) proclive.Liveness) bool {
 	if p.Ended || check(p.Owner) == proclive.LivenessDead {
 		return true

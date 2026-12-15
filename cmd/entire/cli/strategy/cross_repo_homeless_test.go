@@ -128,9 +128,9 @@ func TestHomelessPointer_InvisibleToV0137(t *testing.T) {
 	}
 }
 
-// Claude Code's /clear starts a new session in the same process without a
-// session end: the older session ends when its owner records the new one.
-func TestHomelessEnded_ClearWithoutSessionEnd(t *testing.T) {
+// A session whose end never landed (or an agent that switches sessions
+// without a session end hook) ends when its owner records a newer session.
+func TestHomelessEnded_NewerSessionOfSameOwner(t *testing.T) {
 	t.Parallel()
 	old := crossRepoPointer{SessionID: "s1", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, UpdatedAt: t0}
 	cleared := crossRepoPointer{SessionID: "s2", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, UpdatedAt: t0.Add(time.Minute)}
