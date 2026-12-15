@@ -26,6 +26,13 @@ mise run test
 mise run test:integration
 ```
 
+### Running the Bash Installer Tests
+
+`scripts/install_test.go` is a Go test package, included in `mise run test`
+(`go test ./...`) on Unix. It exercises the Bash installer with local archives
+and stub executables, including post-install failures, shell detection, and PATH
+instructions. Run it directly with `go test ./scripts`.
+
 ### Running the Windows Installer Tests
 
 `scripts/install.ps1` has its own Pester suite and PSScriptAnalyzer pass under

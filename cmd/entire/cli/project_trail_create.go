@@ -70,12 +70,19 @@ func createRepositoryScopedProjectTrail(cmd *cobra.Command, request api.ProjectT
 		target.TrailID, target.Number = out.ID, out.Number
 		fmt.Fprintf(cmd.ErrOrStderr(), "Created trail #%d (%s); linking branch\n", out.Number, out.ID)
 		key = projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)
-		if _, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key); err != nil {
+		linked, err := linkProjectTrailChange(cmd.Context(), target, change, etag, key)
+		if err != nil {
 			return api.ProjectTrail{}, fmt.Errorf("trail %s was created but branch linking did not complete: %w; do not rerun trail create\n%s", out.ID, err, projectTrailLinkRetry(cmd, target, change, key))
 		}
+		autoMerge := linkAutoMerge(cmd, target, repoID, linked, change.BranchName)
 		out, _, err = target.read(cmd.Context())
 		if err != nil {
 			return api.ProjectTrail{}, fmt.Errorf("trail %s was created and branch linked, but reading the result failed: %w; do not rerun trail create", target.TrailID, err)
+		}
+		for i := range out.Changes {
+			if out.Changes[i].ID == linked.ID && autoMerge != nil {
+				out.Changes[i].AutoMerge = autoMerge
+			}
 		}
 	}
 	return out, nil

@@ -232,6 +232,30 @@ func TestTurnStart_RehomesInAReaddedHome(t *testing.T) {
 	assert.NotNil(t, after.FindTaskRecord("bg-old"), "a background task from before finishes on its own")
 }
 
+// A turn ending in the re-added worktree before the agent resumed there left
+// the session's stored copy in it, since no home was confirmed. Re-homing
+// drops that copy with the rest of the removed home's work, so its prompts do
+// not reach this worktree's next checkpoint.
+func TestTurnStart_RehomeDropsTheStoredCopyLeftBeforeIt(t *testing.T) {
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	transcript := filepath.Join(t.TempDir(), "rehome-copy.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600))
+	state := linkedHomeState(t, s, "rehome-copy", linkedDir)
+	state.AgentType = agent.AgentTypeClaudeCode
+	state.TranscriptPath = transcript
+	require.NoError(t, s.saveSessionState(t.Context(), state))
+	readdLinked(t, mainDir, linkedDir)
+	writeStoredCopy(t, linkedDir, "rehome-copy", "removed home")
+
+	chdirWorktree(t, linkedDir)
+	require.NoError(t, s.startTurn(t.Context(), "rehome-copy", agent.AgentTypeClaudeCode, transcript, "prompt", ""))
+
+	metadataDir := filepath.Join(linkedDir, paths.SessionMetadataDirFromSessionID("rehome-copy"))
+	assert.NoFileExists(t, filepath.Join(metadataDir, paths.PromptFileName))
+	assert.NoFileExists(t, filepath.Join(metadataDir, paths.TranscriptFileName))
+}
+
 // G2: background tasks launched before a re-home ran in the removed
 // worktree: they claim nothing in the new home, and don't stop its tasks
 // claiming.

@@ -144,6 +144,8 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail unlink":    {agentHelpAudienceUserOwned, false},
 	"trail ready":     {agentHelpAudienceUserOwned, false},
 	"trail retarget":  {agentHelpAudienceUserOwned, false},
+	// Entire then merges the change as the user, without them looking again.
+	"trail auto-merge": {agentHelpAudienceUserOwned, false},
 	// Each acts on shared state or spends the repository's agent budget.
 	"trail update-branch": {agentHelpAudienceUserOwned, false},
 	"trail ci-pr":         {agentHelpAudienceUserOwned, false},
@@ -159,12 +161,14 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail attachment remove": {agentHelpAudienceTaskDriven, false},
 
 	// ---- Unlisted: real commands, just not the default view. ---------------
-	"activity": {agentHelpAudienceReadOnly, false},
-	"blame":    {agentHelpAudienceReadOnly, false},
-	"labs":     {agentHelpAudienceReadOnly, false},
-	"recap":    {agentHelpAudienceReadOnly, false},
-	"version":  {agentHelpAudienceReadOnly, false},
-	"tokens":   {agentHelpAudienceReadOnly, false},
+	"changelog":        {agentHelpAudienceReadOnly, false},
+	"changelog search": {agentHelpAudienceReadOnly, false},
+	"activity":         {agentHelpAudienceReadOnly, false},
+	"blame":            {agentHelpAudienceReadOnly, false},
+	"labs":             {agentHelpAudienceReadOnly, false},
+	"recap":            {agentHelpAudienceReadOnly, false},
+	"version":          {agentHelpAudienceReadOnly, false},
+	"tokens":           {agentHelpAudienceReadOnly, false},
 	// tokens is read-only, which is a claim about its children too — classified
 	// rather than assumed, so a future mutating child cannot inherit the claim.
 	"tokens profile": {agentHelpAudienceReadOnly, false},
@@ -336,7 +340,16 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"  <forge>/<project>/<repo>/trails/<n>                change <repo>/<n>\n" +
 		"  <forge>/<project>/-/trails/<P>                     project trail <P>\n" +
 		"Add --project <forge>/<project> unless <project> is origin's owner.\n" +
-		"To link a trail or change, use the url `entire trail show` prints.",
+		"To link a trail or change, use the url `entire trail show` prints.\n" +
+		"Auto-merge has Entire merge a change as the user once its blocking\n" +
+		"gates pass. Pass --auto-merge to create or link, or run trail\n" +
+		"auto-merge, only when the user asked. When create or link prints that\n" +
+		"auto-merge is on, tell the user; switching it off is always fine.",
+	"trail auto-merge": "Switch auto-merge on only when the user asked for it; switching it\n" +
+		"off (--off) is always fine. --head takes the full commit id of the head\n" +
+		"the user saw. A refusal names Entire's auto_merge_* reason: tell the\n" +
+		"user. auto_merge_head_moved means the change has new commits: show them\n" +
+		"to the user before switching on again.",
 	// Inherits the group's URL mapping above, so an agent that goes straight
 	// to `agent-help trail show` still gets it.
 	"trail show": "To list a project trail's changes, run `entire trail show <P>\n" +
@@ -355,7 +368,9 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"is null for merged or closed changes other than the current one, when\n" +
 		"the server has no snapshot yet, and when it could not be read; only a\n" +
 		"failed read prints a warning on stderr. Null is unknown, never\n" +
-		"mergeable.",
+		"mergeable. changes[].autoMerge.enabled true means the change merges by\n" +
+		"itself once its blocking gates pass; autoMerge.available says whether\n" +
+		"it can be switched on.",
 }
 
 // agentHelpTrailSandboxGuidance is shared by both trail models. Agent sandboxes

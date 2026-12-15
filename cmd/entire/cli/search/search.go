@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,10 +80,22 @@ const (
 	// and tally them without string literals.
 	TypeRepo = "repo"
 	TypePR   = "pr"
+	// TypeTrail is a Trail result: the matched Changes of one parent Trail on
+	// the page, or one Change with no parent. Returned when the types sent
+	// include trails and the server has trail search on.
+	TypeTrail = "trail"
 )
 
 // DefaultLimit is the default number of results to fetch per request, matching the UI.
 const DefaultLimit = 100
+
+// GroupingPage is Response.Grouping when trail results were served.
+const GroupingPage = "page"
+
+// MatchTypeExact is the matchType of a known-item row: a pasted Trail or
+// Change id, commit SHA or checkpoint id the search service looked up
+// exactly. Such rows carry no relevance score.
+const MatchTypeExact = "exact"
 
 // Meta contains search ranking metadata for a result.
 type Meta struct {
@@ -159,14 +172,111 @@ type SessionResult struct {
 	CreatedAt           string  `json:"createdAt"`
 }
 
+// TrailRef is a Trail result's parent project Trail.
+type TrailRef struct {
+	ID     string `json:"id"`
+	Number int    `json:"number"`
+	// Status is the Trail's own status, open or closed; see TrailStatuses.
+	Status string `json:"status,omitempty"`
+	Title  string `json:"title"`
+	// Intent is the Trail's narrative, called intent on every Trail surface;
+	// the search service sends it as body (see UnmarshalJSON).
+	Intent          string `json:"intent"`
+	IntentTruncated bool   `json:"intentTruncated"`
+}
+
+// UnmarshalJSON reads the narrative from intent or from the search service's
+// body.
+func (t *TrailRef) UnmarshalJSON(b []byte) error {
+	type plain TrailRef
+	var w struct {
+		plain
+
+		Body          string `json:"body"`
+		BodyTruncated bool   `json:"bodyTruncated"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return fmt.Errorf("decoding trail: %w", err)
+	}
+	*t = TrailRef(w.plain)
+	if t.Intent == "" {
+		t.Intent = w.Body
+	}
+	t.IntentTruncated = t.IntentTruncated || w.BodyTruncated
+	return nil
+}
+
+// TrailAuthor is a Change's author.
+type TrailAuthor struct {
+	AccountID string `json:"accountId"`
+	Login     string `json:"login"`
+}
+
+// TrailMatchedSection is one section of a Change that matched the query.
+type TrailMatchedSection struct {
+	Section string  `json:"section"`
+	Snippet string  `json:"snippet"`
+	Score   float64 `json:"score"`
+}
+
+// TrailChange is one matched Change of a Trail result. CommitShas and
+// CheckpointIDs are references: those commits and checkpoints are separate
+// top-level results, never nested here.
+type TrailChange struct {
+	ID                   string                `json:"id"`
+	Number               int                   `json:"number"`
+	Title                string                `json:"title"`
+	HTMLURL              string                `json:"htmlUrl"`
+	Status               string                `json:"status"`
+	Branch               string                `json:"branch"`
+	Base                 string                `json:"base"`
+	HeadSha              string                `json:"headSha"`
+	MergedAt             *string               `json:"mergedAt"`
+	Author               TrailAuthor           `json:"author"`
+	Org                  string                `json:"org"`
+	Repo                 string                `json:"repo"`
+	Provider             string                `json:"provider"`
+	RepoID               string                `json:"repoId"`
+	CreatedAt            string                `json:"createdAt"`
+	FilesTouched         []string              `json:"filesTouched"`
+	FilesTouchedComplete bool                  `json:"filesTouchedComplete"`
+	CommitShas           []string              `json:"commitShas"`
+	CheckpointIDs        []string              `json:"checkpointIds"`
+	LinksComplete        bool                  `json:"linksComplete"`
+	MatchedSections      []TrailMatchedSection `json:"matchedSections"`
+	SearchMeta           Meta                  `json:"searchMeta"`
+}
+
+// TrailResult is the payload of a TypeTrail result, grouped by parent Trail
+// within the returned page: ProjectTrail is nil for a Change with no parent,
+// and Changes lists only the matched Changes, best first.
+type TrailResult struct {
+	ProjectTrail    *TrailRef     `json:"projectTrail"`
+	Changes         []TrailChange `json:"changes"`
+	ChangesComplete bool          `json:"changesComplete"`
+}
+
+// fromLead reads a field of a trail result's best-matched Change, or "" when
+// it carries none.
+func fromLead(get func(*TrailChange) string) func(*TrailResult) string {
+	return func(t *TrailResult) string {
+		if len(t.Changes) == 0 {
+			return ""
+		}
+		return get(&t.Changes[0])
+	}
+}
+
 // Result wraps a search result with its type and ranking metadata.
-// Exactly one of Checkpoint, Commit, or Session is non-nil based on Type.
+// Exactly one of Checkpoint, Commit, Session, or Trail is non-nil based on
+// Type.
 type Result struct {
 	Type       string            `json:"-"`
 	Meta       Meta              `json:"-"`
 	Checkpoint *CheckpointResult `json:"-"`
 	Commit     *CommitResult     `json:"-"`
 	Session    *SessionResult    `json:"-"`
+	Trail      *TrailResult      `json:"-"`
 
 	// rawData preserves the original JSON for unknown types (repo, pr).
 	rawData json.RawMessage
@@ -193,6 +303,8 @@ func (r *Result) MarshalJSON() ([]byte, error) {
 		data = r.Commit
 	case TypeSession:
 		data = r.Session
+	case TypeTrail:
+		data = r.Trail
 	default:
 		data = r.rawData
 	}
@@ -222,7 +334,7 @@ func (r *Result) UnmarshalJSON(b []byte) error {
 	r.rawData = raw.Data
 	// Clear any previously-decoded payloads so a reused Result keeps the
 	// "exactly one typed pointer is non-nil" invariant.
-	r.Checkpoint, r.Commit, r.Session = nil, nil, nil
+	r.Checkpoint, r.Commit, r.Session, r.Trail = nil, nil, nil, nil
 	r.rawFields = nil
 
 	switch raw.Type {
@@ -244,6 +356,12 @@ func (r *Result) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("unmarshaling session data: %w", err)
 		}
 		r.Session = &d
+	case TypeTrail:
+		var d TrailResult
+		if err := json.Unmarshal(raw.Data, &d); err != nil {
+			return fmt.Errorf("unmarshaling trail data: %w", err)
+		}
+		r.Trail = &d
 	default:
 		// Unknown types (repo, pr): decode the payload once so accessors can
 		// read identifying fields without re-parsing per call (the TUI calls
@@ -255,7 +373,7 @@ func (r *Result) UnmarshalJSON(b []byte) error {
 
 // resultField dispatches to the accessor matching the result's type, guarding
 // against a nil payload (returns "" for nil or unknown types like repo/pr).
-func resultField(r *Result, fromCheckpoint func(*CheckpointResult) string, fromCommit func(*CommitResult) string, fromSession func(*SessionResult) string) string {
+func resultField(r *Result, fromCheckpoint func(*CheckpointResult) string, fromCommit func(*CommitResult) string, fromSession func(*SessionResult) string, fromTrail func(*TrailResult) string) string {
 	switch r.Type {
 	case TypeCheckpoint:
 		if r.Checkpoint != nil {
@@ -268,6 +386,10 @@ func resultField(r *Result, fromCheckpoint func(*CheckpointResult) string, fromC
 	case TypeSession:
 		if r.Session != nil {
 			return fromSession(r.Session)
+		}
+	case TypeTrail:
+		if r.Trail != nil {
+			return fromTrail(r.Trail)
 		}
 	}
 	return ""
@@ -293,7 +415,8 @@ func (r *Result) ResultOrg() string {
 	if v := resultField(r,
 		func(c *CheckpointResult) string { return c.Org },
 		func(c *CommitResult) string { return c.Org },
-		func(s *SessionResult) string { return s.Org }); v != "" {
+		func(s *SessionResult) string { return s.Org },
+		fromLead(func(c *TrailChange) string { return c.Org })); v != "" {
 		return v
 	}
 	if v := r.rawString("org"); v != "" {
@@ -310,7 +433,8 @@ func (r *Result) ResultRepo() string {
 	if v := resultField(r,
 		func(c *CheckpointResult) string { return c.Repo },
 		func(c *CommitResult) string { return c.Repo },
-		func(s *SessionResult) string { return s.Repo }); v != "" {
+		func(s *SessionResult) string { return s.Repo },
+		fromLead(func(c *TrailChange) string { return c.Repo })); v != "" {
 		return v
 	}
 	if v := r.rawString("repo", "name"); v != "" {
@@ -340,7 +464,8 @@ func (r *Result) ResultBranch() string {
 				return *s.Branch
 			}
 			return ""
-		}); v != "" {
+		},
+		fromLead(func(c *TrailChange) string { return c.Branch })); v != "" {
 		return v
 	}
 	return r.rawString("headBranch")
@@ -351,7 +476,8 @@ func (r *Result) ResultCreatedAt() string {
 	if v := resultField(r,
 		func(c *CheckpointResult) string { return c.CreatedAt },
 		func(c *CommitResult) string { return c.CreatedAt },
-		func(s *SessionResult) string { return s.CreatedAt }); v != "" {
+		func(s *SessionResult) string { return s.CreatedAt },
+		fromLead(func(c *TrailChange) string { return c.CreatedAt })); v != "" {
 		return v
 	}
 	return r.rawString("createdAt")
@@ -378,7 +504,8 @@ func (r *Result) ResultAuthor() string {
 				return *s.AuthorUsername
 			}
 			return ""
-		}); v != "" {
+		},
+		fromLead(func(c *TrailChange) string { return c.Author.Login })); v != "" {
 		return v
 	}
 	return r.rawString("userLogin")
@@ -398,6 +525,12 @@ func (r *Result) ResultID() string {
 				return s.SessionID
 			}
 			return s.MatchedCheckpointID // server-folded legacy session (ENT-1595)
+		},
+		func(t *TrailResult) string {
+			if t.ProjectTrail != nil && t.ProjectTrail.ID != "" {
+				return t.ProjectTrail.ID
+			}
+			return fromLead(func(c *TrailChange) string { return c.ID })(t)
 		}); id != "" {
 		return id
 	}
@@ -466,7 +599,14 @@ func (r *Result) ResultTitle() string {
 			}
 			return c.CommitMessage
 		},
-		func(s *SessionResult) string { return s.DisplayName }); v != "" {
+		func(s *SessionResult) string { return s.DisplayName },
+		func(t *TrailResult) string {
+			// The parent title can be withheld; the Change's title stands in.
+			if t.ProjectTrail != nil && t.ProjectTrail.Title != "" {
+				return t.ProjectTrail.Title
+			}
+			return fromLead(func(c *TrailChange) string { return c.Title })(t)
+		}); v != "" {
 		return v
 	}
 	return r.rawString("title", "name", "fullName")
@@ -489,6 +629,9 @@ type TypeCounts struct {
 	Commits     int `json:"commits"`
 	PRs         int `json:"prs"`
 	Sessions    int `json:"sessions"`
+	// Trails is present only when trails were requested and served, so
+	// responses without trails keep their shape.
+	Trails *int `json:"trails,omitempty"`
 }
 
 // Timing holds search performance timing data.
@@ -522,6 +665,15 @@ type Response struct {
 	TruncatedTypes     map[string]bool `json:"truncated_types,omitempty"`
 	CountsLowerBound   map[string]bool `json:"counts_lower_bound,omitempty"`
 
+	// Grouping is "page" when trail results were served: a Trail's matched
+	// Changes are grouped under it within the returned page only. Empty when
+	// trails were not requested or the server has trail search off.
+	Grouping string `json:"grouping,omitempty"`
+
+	// TrailsUnavailable marks a 200 from a server that dropped a requested
+	// trails type because it has trail search off. Never on the wire.
+	TrailsUnavailable bool `json:"-"`
+
 	// Warnings are client-side completeness notes (e.g. a truncated repo
 	// index or a failed region in a cross-cell fan-out) surfaced to the user
 	// on stderr. Never part of the wire format.
@@ -544,6 +696,31 @@ type Config struct {
 	Date     string // Filter by time period: "week" or "month"
 	Branch   string // Filter by branch name
 	Page     int    // 1-based page number (0 means omit, API defaults to 1)
+
+	// Types limits the result types (repos, checkpoints, commits, prs,
+	// sessions, trails); empty asks for every type, trails included (see
+	// requestTypes).
+	Types []string
+	// TrailStatuses is a trail-only filter on the parent Trail's status (open,
+	// closed); the server refuses it unless the types sent include trails.
+	TrailStatuses []string
+}
+
+// requestTypes is the types list sent to the search service: the caller's
+// list, or every type including trails. The service's own default leaves
+// trails out.
+func (c Config) requestTypes() []string {
+	if len(c.Types) > 0 {
+		return c.Types
+	}
+	return searchTypes
+}
+
+// wantsTrails reports whether the caller named trails in Types. Only then is a
+// server with trail search off reported: a default search that also gets
+// trails says nothing when that server leaves them out.
+func (c Config) wantsTrails() bool {
+	return slices.Contains(c.Types, TypesTrails)
 }
 
 // ScopeSlugs resolves the repo scope of a search: the explicit repo filters
@@ -578,7 +755,7 @@ func (c Config) ScopeSlugs() (slugs []string, allRepos bool) {
 
 // HasFilters reports whether any filter fields are set on the config.
 func (c Config) HasFilters() bool {
-	return c.Author != "" || c.Date != "" || c.Branch != "" || len(c.Repos) > 0 || c.AllRepos
+	return c.Author != "" || c.Date != "" || c.Branch != "" || len(c.Repos) > 0 || c.AllRepos || len(c.TrailStatuses) > 0
 }
 
 // ParsedInput holds the parsed query and optional filters extracted from search input.
@@ -790,7 +967,34 @@ func CellV4(ctx context.Context, client *api.Client, cfg Config, repoIDs []strin
 		}
 		return nil, ErrCellUnavailable
 	}
-	return parseSearchResponse(status, body)
+	resp, err := parseSearchResponse(status, body)
+	if cfg.wantsTrails() {
+		return classifyTrailsOff(resp, err)
+	}
+	return resp, err
+}
+
+// ErrTrailSearchUnavailable reports that a cell's search service does not
+// know the trails type (trail search is off there). Only returned when the
+// request named trails.
+var ErrTrailSearchUnavailable = errors.New("trail search is not enabled on the search service")
+
+// classifyTrailsOff recognises a server with trail search off: a 400 "invalid
+// types" (the cli validated every other entry, so only trails can be unknown),
+// or a 200 without the grouping every trail-serving response carries. Both
+// follow entire-search: parseSearchTypes (internal/searchapi) drops unknown
+// types and 400s only when none is left, and Response.Grouping
+// (internal/searcher) is "page" whenever trails were served.
+func classifyTrailsOff(resp *Response, err error) (*Response, error) {
+	var statusErr *HTTPStatusError
+	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusBadRequest &&
+		strings.Contains(statusErr.Message, "invalid types") {
+		return nil, fmt.Errorf("%w: %s", ErrTrailSearchUnavailable, statusErr.Message)
+	}
+	if err == nil && resp.Grouping == "" {
+		resp.TrailsUnavailable = true
+	}
+	return resp, err
 }
 
 // Shed-retry policy for a 429 from query-serve's admission gate (entire-search
@@ -862,8 +1066,8 @@ func jitter(d time.Duration) time.Duration {
 }
 
 // addCommonSearchParams sets the query params other than the repo scoping
-// (repo IDs are added by CellV4's caller). types is deliberately never sent —
-// the backend returns all types.
+// (repo IDs are added by CellV4's caller). types is always sent: the
+// caller's list, or every type including trails (requestTypes).
 func addCommonSearchParams(q url.Values, cfg Config) {
 	if cfg.Limit > 0 {
 		q.Set("limit", strconv.Itoa(cfg.Limit))
@@ -879,6 +1083,10 @@ func addCommonSearchParams(q url.Values, cfg Config) {
 	}
 	if cfg.Page > 0 {
 		q.Set("page", strconv.Itoa(cfg.Page))
+	}
+	q.Set("types", strings.Join(cfg.requestTypes(), ","))
+	for _, st := range cfg.TrailStatuses {
+		q.Add("trail_status", st)
 	}
 }
 
