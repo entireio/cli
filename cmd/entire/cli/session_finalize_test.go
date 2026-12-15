@@ -139,10 +139,7 @@ func TestFinalizeExitedSessions_EndsSentIntent(t *testing.T) {
 	setupAttachTestRepo(t)
 	writeSessionIntentSetting(t, true)
 	ctx := context.Background()
-	var spawned []string
-	spawn := sessionIntentSpawn
-	sessionIntentSpawn = func(_, sessionID string) { spawned = append(spawned, sessionID) }
-	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	spawned := recordIntentSpawns(t)
 
 	store, err := session.NewStateStore(ctx)
 	require.NoError(t, err)
@@ -166,7 +163,7 @@ func TestFinalizeExitedSessions_EndsSentIntent(t *testing.T) {
 	require.NotNil(t, got.SessionIntent.EndedAt, "the sent intent must be ended")
 	assert.WithinDuration(t, time.Now(), *got.SessionIntent.EndedAt, 5*time.Second, "the intent ends when Entire learned of it")
 	assert.False(t, got.SessionIntent.EndedSent)
-	assert.Equal(t, []string{id}, spawned, "one sender reports the end")
+	assert.Equal(t, []string{id}, *spawned, "one sender reports the end")
 }
 
 // Imported sessions are immutable historical records. Even a malformed legacy

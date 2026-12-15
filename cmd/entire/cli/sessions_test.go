@@ -220,10 +220,7 @@ func stopSessionWithIntent(t *testing.T, intentEnabled bool, intent *session.Int
 	t.Helper()
 	setupStopTestRepo(t)
 	writeSessionIntentSetting(t, intentEnabled)
-	var spawned []string
-	spawn := sessionIntentSpawn
-	sessionIntentSpawn = func(_, sessionID string) { spawned = append(spawned, sessionID) }
-	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	spawned := recordIntentSpawns(t)
 
 	const id = "test-stop-intent-session"
 	state := makeSessionState(id, session.PhaseActive)
@@ -248,7 +245,7 @@ func stopSessionWithIntent(t *testing.T, intentEnabled bool, intent *session.Int
 	if loaded == nil || loaded.Phase != session.PhaseEnded {
 		t.Fatalf("expected the session to be stopped, got: %+v", loaded)
 	}
-	return loaded.SessionIntent, spawned
+	return loaded.SessionIntent, *spawned
 }
 
 // Stopping a session ends its sent intent and starts a sender to report the
