@@ -3627,18 +3627,30 @@ func isRepeatedTurnStart(state *SessionState, dedupe turnDedupe, now time.Time) 
 
 // IsRepeatedTurnStart reports whether InitializeSessionForPrompt would refuse
 // this turn start as a repeat (ErrDuplicateTurnStart), read without the
-// session lock. The caller asks before it replaces the prompt-start snapshot:
-// a repeat can arrive after the agent has already changed files, which would
-// then read as the turn's starting point and drop out of its attribution. A
-// false answer promises nothing, since the decision under the lock still
-// follows: installs firing at once each take a snapshot before the agent
-// has done anything, and one turn starts.
+// session lock and without changing the state it reads. The caller asks before
+// it replaces the prompt-start snapshot: a repeat can arrive after the agent
+// has already changed files, which would then read as the turn's starting
+// point and drop out of its attribution. The answer is only a hint, and the
+// decision under the lock follows: installs firing at once each take a
+// snapshot before the agent has done anything, and one turn starts. A state
+// that cannot be read answers false, so the snapshot is taken as before.
 func IsRepeatedTurnStart(ctx context.Context, sessionID, userPrompt, agentTurnID string, mayRepeat bool) bool {
 	if !mayRepeat {
 		return false
 	}
-	state, err := LoadSessionState(ctx, sessionID)
-	if err != nil || state == nil {
+	store, err := session.NewStateStore(ctx)
+	if err != nil {
+		logging.Debug(logging.WithComponent(ctx, "hooks"), "repeat check: no session state store",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return false
+	}
+	state, err := store.LoadReadOnly(ctx, sessionID)
+	if err != nil {
+		logging.Debug(logging.WithComponent(ctx, "hooks"), "repeat check: session state unreadable",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return false
+	}
+	if state == nil {
 		return false
 	}
 	dedupe := turnDedupe{key: turnStartKey(sessionID, userPrompt, agentTurnID), mayRepeat: true}

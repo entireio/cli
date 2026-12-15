@@ -382,27 +382,40 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 // reports the started turn and whether it repeats one already handled: a second Entire install
 // (user-level beside project hooks) fired for it, and the first turn-start
 // does the rest. Any other failure is logged; it must not block the prompt.
-func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat bool) (strategy.StartedTurn, bool) {
+//
+// snapshotTaken is false when takePromptStartSnapshot took this turn start
+// for a repeat. If the check under the lock finds otherwise (the running turn
+// ended in between), this is a new turn, and its snapshot is taken now, before
+// the agent acts on the prompt; a failure there is logged.
+func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat, snapshotTaken bool) (strategy.StartedTurn, bool) {
 	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
 		mayRepeat)
 	if errors.Is(err, strategy.ErrDuplicateTurnStart) {
-		logRepeatedTurnStart(logCtx, event.SessionID)
+		logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
+			slog.String("session_id", event.SessionID))
 		return strategy.StartedTurn{}, true
 	}
 	if err != nil {
 		logging.Warn(logCtx, "failed to initialize session state",
 			slog.String("error", err.Error()))
 	}
+	if !snapshotTaken {
+		if capErr := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef); capErr != nil {
+			logging.Warn(logCtx, "failed to capture pre-prompt state after the repeat check",
+				slog.String("session_id", event.SessionID), slog.String("error", capErr.Error()))
+		}
+	}
 	return started, false
 }
 
-// takePromptStartSnapshot captures the pre-prompt state and reports whether
-// the turn start goes on: not after an error, which it returns, and not for a
-// repeat of the prompt the running turn started from, which leaves that turn's
-// snapshot alone (see strategy.IsRepeatedTurnStart).
+// takePromptStartSnapshot captures the pre-prompt state, and reports whether
+// it did. It leaves the running turn's snapshot alone for what reads as a
+// repeat of the prompt that turn started from (strategy.IsRepeatedTurnStart);
+// initializeTurnSession makes the final call under the lock.
 func takePromptStartSnapshot(ctx, logCtx context.Context, ag agent.Agent, event *agent.Event, mayRepeat bool) (bool, error) {
 	if strategy.IsRepeatedTurnStart(ctx, event.SessionID, event.Prompt, event.TurnID, mayRepeat) {
-		logRepeatedTurnStart(logCtx, event.SessionID)
+		logging.Debug(logCtx, "keeping the running turn's pre-prompt state for a repeated turn-start",
+			slog.String("session_id", event.SessionID))
 		return false, nil
 	}
 	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
@@ -412,11 +425,6 @@ func takePromptStartSnapshot(ctx, logCtx context.Context, ag agent.Agent, event 
 		return false, err
 	}
 	return true, nil
-}
-
-func logRepeatedTurnStart(logCtx context.Context, sessionID string) {
-	logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
-		slog.String("session_id", sessionID))
 }
 
 // turnStartMayRepeat reports whether this turn-start may be a second Entire
@@ -1131,14 +1139,15 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 
 	// Capture pre-prompt state (including transcript position via TranscriptAnalyzer)
 	mayRepeat := turnStartMayRepeat(ctx, ag, event)
-	if goOn, err := takePromptStartSnapshot(ctx, logCtx, ag, event, mayRepeat); !goOn {
+	snapshotTaken, err := takePromptStartSnapshot(ctx, logCtx, ag, event, mayRepeat)
+	if err != nil {
 		return err
 	}
 
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event, mayRepeat)
+	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event, mayRepeat, snapshotTaken)
 	if repeated {
 		initSpan.End()
 		return nil

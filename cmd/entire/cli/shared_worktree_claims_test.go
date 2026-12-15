@@ -556,10 +556,32 @@ func TestHandleLifecycleTurnStart_RepeatKeepsTheSnapshot(t *testing.T) {
 	require.NotNil(t, before)
 	require.NotContains(t, before.DirtyTrackedFileStats, "c.txt")
 
+	require.NotContains(t, before.UntrackedFiles, "added.txt")
+
 	testutil.WriteFile(t, dir, "c.txt", "c, edited by the agent\n")
+	testutil.WriteFile(t, dir, "added.txt", "made by the agent\n")
 	require.NoError(t, handleLifecycleTurnStart(ctx, ag, start))
 
 	after, err := LoadPrePromptState(ctx, start.SessionID)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "the repeat replaced the prompt-start snapshot")
+}
+
+// The unlocked repeat check is a hint: when the check under the lock finds a
+// new turn instead (the running one ended in between), the turn still gets
+// its prompt-start snapshot.
+func TestInitializeTurnSession_TakesTheSnapshotTheHintSkipped(t *testing.T) {
+	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
+	newDirtyTrackedRepo(t)
+	ctx := context.Background()
+	ag := newMockAgent()
+	event := &agent.Event{
+		Type: agent.TurnStart, SessionID: "late-snapshot", Prompt: "edit c.txt", TurnID: "turn-1", Timestamp: time.Now(),
+	}
+	_, repeated := initializeTurnSession(ctx, ctx, GetStrategy(ctx), ag, event, true, false)
+	require.False(t, repeated)
+
+	state, err := LoadPrePromptState(ctx, event.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state, "a new turn the hint took for a repeat has no prompt-start snapshot")
 }
