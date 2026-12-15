@@ -271,51 +271,63 @@ func TestExtension_SessionShutdownNamesSessionAndReason(t *testing.T) {
 	}, got[1])
 }
 
-// heldIntentEntire holds session_intent open until agent_end releases it, so
-// the order does not depend on timing. tool_result must return while the hook
-// is held, or agent_end never runs and the hook gives up. session_shutdown
-// logs whether the intent hook had finished when it started.
-const heldIntentEntire = `#!/bin/sh
-cat >/dev/null
+// heldIntentsEntire holds two session_intent hooks open until agent_end
+// releases them, the second first, so the order does not depend on timing.
+// tool_result must return while a hook is held, or agent_end never runs and
+// the hook gives up. session_shutdown logs whether both intent hooks had
+// finished when it started.
+const heldIntentsEntire = `#!/bin/sh
+body=$(cat)
 log="$ENTIRE_TEST_HOOK_LOG"
 dir=$(dirname "$log")
-case "$3" in
-session_intent)
+wait_for() {
   i=0
-  while [ ! -f "$dir/released" ]; do
+  while [ ! -f "$1" ]; do
     i=$((i+1))
-    if [ "$i" -gt 100 ]; then echo "session_intent never released" >> "$log"; exit 0; fi
+    if [ "$i" -gt 100 ]; then return 1; fi
     sleep 0.05
   done
+}
+case "$3" in
+session_intent)
+  name=first
+  case "$body" in *"second goal"*) name=second ;; esac
+  if ! wait_for "$dir/release-$name"; then echo "session_intent $name never released" >> "$log"; exit 0; fi
   sleep 0.3
-  echo session_intent >> "$log"
-  : > "$dir/intent-done"
+  echo "session_intent $name" >> "$log"
+  : > "$dir/done-$name"
   ;;
 agent_end)
+  : > "$dir/release-second"
+  wait_for "$dir/done-second"
+  : > "$dir/release-first"
   echo agent_end >> "$log"
-  : > "$dir/released"
   ;;
 session_shutdown)
-  if [ -f "$dir/intent-done" ]; then echo session_shutdown >> "$log"; else echo "session_shutdown before session_intent finished" >> "$log"; fi
+  if [ -f "$dir/done-first" ] && [ -f "$dir/done-second" ]; then echo session_shutdown >> "$log"; else echo "session_shutdown before every intent hook finished" >> "$log"; fi
   ;;
 esac
 `
 
 // An intent stated just before Pi quits must be recorded before the shutdown
 // hook runs: a shutdown that finds no intent ends nothing, and the late intent
-// would then stay listed for a session that has already closed. Pi's own
-// handlers must not wait for the intent hook.
+// would then stay listed for a session that has already closed. Shutdown waits
+// for every intent hook still running, not only the latest, and for its own
+// hook, since Pi may exit as soon as the handler returns. Pi's own handlers
+// must not wait for the intent hook.
 func TestExtension_SessionShutdownWaitsForIntentHooks(t *testing.T) {
 	t.Parallel()
+	const secondEcho = `echo "Entire-Session-Intent: second goal"`
 	res := runExtension(t, driverConfig{
 		Instances: 1,
 		Fire: []fireEvent{
 			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			bashCall("c2", secondEcho), bashResult("c2", secondEcho, false),
 			{Event: "agent_end"},
-			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}},
+			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}, LogReturn: true},
 		},
-	}, heldIntentEntire)
-	require.Equal(t, "agent_end\nsession_intent\nsession_shutdown\n", res.HookLog)
+	}, heldIntentsEntire)
+	require.Equal(t, "session_intent second\nagent_end\nsession_intent first\nsession_shutdown\nsession_shutdown returned\n", res.HookLog)
 }
 
 // session_shutdown ends the closing session's intent and nothing else: it is
