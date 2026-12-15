@@ -252,11 +252,11 @@ func TestTrailMerge_HeaderUsesTrailShowView(t *testing.T) {
 	require.Error(t, err)
 	for _, want := range []string{
 		"Trail #7 (feature/example → trunk)",
-		"Mergeable: no",
+		"Mergeable:  no",
 		"✗ checks  failed  build failed",
-		"Checks:    1 passed · 1 running · 1 failed (3 total)",
+		"Checks:     1 passed · 1 running · 1 failed (3 total)",
 		"✗ build  failure",
-		"Behind:    2 commits behind its base",
+		"Behind:     2 commits behind its base",
 	} {
 		require.Contains(t, out, want)
 	}
@@ -431,12 +431,12 @@ func TestTrailMerge_ReadinessShowsBranchPlan(t *testing.T) {
 		trail string
 		want  string
 	}{
-		{name: "repo deletes", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, want: "Branch:    delete after merge (repo default); open trails based on it move to trunk\n"},
-		{name: "repo keeps", edits: []func(map[string]any){withField("delete_branch_on_merge", false)}, want: "Branch:    keep after merge (repo default)\n"},
-		{name: "flag deletes", edits: []func(map[string]any){withField("delete_branch_on_merge", false)}, args: []string{"--delete-branch"}, want: "Branch:    delete after merge (requested); open trails based on it move to trunk\n"},
-		{name: "flag keeps", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, args: []string{"--no-delete-branch"}, want: "Branch:    keep after merge (requested)\n"},
-		{name: "negated delete flag keeps", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, args: []string{"--delete-branch=false"}, want: "Branch:    keep after merge (requested)\n"},
-		{name: "negated keep flag defers", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, args: []string{"--no-delete-branch=false"}, want: "Branch:    delete after merge (repo default); open trails based on it move to trunk\n"},
+		{name: "repo deletes", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, want: "Branch:     delete after merge (repo default); open trails based on it move to trunk\n"},
+		{name: "repo keeps", edits: []func(map[string]any){withField("delete_branch_on_merge", false)}, want: "Branch:     keep after merge (repo default)\n"},
+		{name: "flag deletes", edits: []func(map[string]any){withField("delete_branch_on_merge", false)}, args: []string{"--delete-branch"}, want: "Branch:     delete after merge (requested); open trails based on it move to trunk\n"},
+		{name: "flag keeps", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, args: []string{"--no-delete-branch"}, want: "Branch:     keep after merge (requested)\n"},
+		{name: "negated delete flag keeps", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, args: []string{"--delete-branch=false"}, want: "Branch:     keep after merge (requested)\n"},
+		{name: "negated keep flag defers", edits: []func(map[string]any){withField("delete_branch_on_merge", true)}, args: []string{"--no-delete-branch=false"}, want: "Branch:     delete after merge (repo default); open trails based on it move to trunk\n"},
 		{
 			name: "base is sanitized", edits: []func(map[string]any){withField("delete_branch_on_merge", true)},
 			trail: `{"id":"trail-example","number":7,"status":"open","branch":"feature/example","base":"tru\u001b[2Jnk","title":"Example"}`,
@@ -954,7 +954,7 @@ func TestTrailMerge_StackMergesTheTrailsBeneath(t *testing.T) {
 	posts := stub.mergePosts()
 	require.Len(t, posts, 1)
 	require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, posts[0])
-	require.Contains(t, out, "Stack:     also merges #5, #6 beneath it, all into main")
+	require.Contains(t, out, "Stack:      also merges #5, #6 beneath it, all into main")
 	require.Contains(t, out, "Merged trail #7 and the 2 beneath it in the stack (#5, #6) into main (merge-example)")
 }
 
@@ -1084,7 +1084,7 @@ func TestTrailMerge_UnreadableStackIsReported(t *testing.T) {
 			out, err := runTrailMergeTest(t, stub, "et/acme/widget")
 
 			require.NoError(t, err)
-			require.Contains(t, out, "Stack:     could not be read; any trails beneath this one merge too")
+			require.Contains(t, out, "Stack:      could not be read; any trails beneath this one merge too")
 			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, stub.mergePosts()[0])
 		})
 	}

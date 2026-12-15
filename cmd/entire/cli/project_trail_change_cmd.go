@@ -53,23 +53,43 @@ func newTrailLinkCmd() *cobra.Command {
 				return err
 			}
 			request := projectTrailChangeRequest(status, repoID, branch, base, action)
+			_, noAutoMerge := autoMergeFlags(cmd)
+			request.AutoMerge = declineAutoMerge(noAutoMerge)
 			key = projectTrailIdempotencyKey(cmd.ErrOrStderr(), key)
 			out, err := linkProjectTrailChange(cmd.Context(), target, request, etag, key)
 			if err != nil {
 				return fmt.Errorf("link branch (retry with --idempotency-key %s and the same fields): %w", key, err)
 			}
-			if jsonRequested(cmd) {
-				return printJSON(cmd.OutOrStdout(), map[string]string{"trailId": out.TrailID, "repositoryId": out.RepositoryID, "branch": branch})
+			if !jsonRequested(cmd) {
+				fmt.Fprintf(cmd.OutOrStdout(), "Linked branch %s to trail #%d\n", tuiutil.SanitizeTerminalLabel(branch), parent.Number)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Linked branch %s to trail #%d\n", tuiutil.SanitizeTerminalLabel(branch), parent.Number)
+			autoMergeState := linkAutoMerge(cmd, target, repoID, out, branch)
+			if jsonRequested(cmd) {
+				result := map[string]any{"trailId": out.TrailID, "repositoryId": out.RepositoryID, "branch": branch}
+				if autoMergeState != nil {
+					result["autoMerge"] = autoMergeState
+				}
+				return printJSON(cmd.OutOrStdout(), result)
+			}
 			return nil
 		},
 	}
 	// Title, description, type, priority, and assignees belong to the trail.
 	cmd.Flags().StringVar(&status, cmdStatus, "", "Lifecycle status (open, closed)")
 	addProjectTrailCreationFlags(cmd, &branch, &base, &action, &key)
+	addAutoMergeCreationFlags(cmd)
 	addJSONFlag(cmd)
 	return cmd
+}
+
+// declineAutoMerge is the create request's autoMerge for --no-auto-merge:
+// false declines the repository default, nil leaves it to the repository.
+func declineAutoMerge(decline bool) *bool {
+	if !decline {
+		return nil
+	}
+	off := false
+	return &off
 }
 
 func linkProjectTrailChange(ctx context.Context, target *projectTrailTarget, request api.ChangeCreateRequest, etag, key string) (api.ChangeCreateResponse, error) {
