@@ -38,10 +38,14 @@ var nativeStoreDryRunPush = dryRunPushToStore
 // write access (probed). backend is the checkpoint backend this invocation
 // applies, "" when it leaves the current one in place.
 func (opts *EnableOptions) checkEntireCheckpointRemote(ctx context.Context, w io.Writer, backend string) error {
-	if opts.CheckpointRemote == "" || opts.checkpointRemoteChecked {
+	if opts.checkpointRemoteChecked {
 		return nil
 	}
 	opts.checkpointRemoteChecked = true
+	if opts.CheckpointRemote == "" {
+		// enable can change the backend without repeating the store.
+		return configuredEntireStoreBackendError(ctx, backend)
+	}
 	repo, ok := entireStoreRepo(opts.CheckpointRemote)
 	if !ok {
 		warnCheckpointRemoteSwitch(ctx, w, opts.CheckpointRemote)
@@ -82,6 +86,27 @@ func (opts *EnableOptions) checkEntireCheckpointRemote(ctx context.Context, w io
 func entireStoreRepo(flagValue string) (repo string, ok bool) {
 	provider, repo, err := parseCheckpointRemoteFlag(flagValue)
 	return repo, err == nil && provider == checkpointProviderEntire
+}
+
+// configuredEntireStoreBackendError is entireStoreBackendError for the
+// checkpoint_remote already in effect, when backend changes without the store
+// being named again. nil when backend is "" (nothing changes), when no entire
+// store is configured, and for unreadable settings. The configured repo is
+// used as is: a malformed one is still an Entire store and must not slip past
+// this check by failing to parse.
+func configuredEntireStoreBackendError(ctx context.Context, backend string) error {
+	if backend == "" {
+		return nil
+	}
+	merged, err := settings.Load(ctx)
+	if err != nil {
+		return nil //nolint:nilerr // unreadable settings surface when they are next loaded
+	}
+	cr := merged.GetCheckpointRemote()
+	if cr == nil || !strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
+		return nil
+	}
+	return entireStoreBackendError(ctx, strings.TrimSpace(cr.Repo), backend)
 }
 
 // entireStoreBackendError refuses an Entire checkpoint repository on the

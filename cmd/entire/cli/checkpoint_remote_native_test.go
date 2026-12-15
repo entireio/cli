@@ -215,3 +215,33 @@ func TestEntireStoreBackendError_SanitizesRepo(t *testing.T) {
 	assert.NotContains(t, err.Error(), "\x1b")
 	assert.NotContains(t, err.Error(), "\x07")
 }
+
+// enable --checkpoint-backend git-branch without repeating --checkpoint-remote
+// is refused while an Entire store is configured; other stores, git-refs and
+// no backend change pass.
+//
+// Not parallel: t.Chdir.
+func TestCheckEntireCheckpointRemote_BackendChangeChecksConfiguredStore(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, provider, backend string
+		refused                 bool
+	}{
+		{"entire git-branch", "entire", checkpoint.BackendTypeGitBranch, true},
+		{"entire branch alias", "entire", checkpointBackendBranchAlias, true},
+		{"entire git-refs", "entire", checkpoint.BackendTypeGitRefs, false},
+		{"entire unchanged", "entire", "", false},
+		{"github git-branch", "github", checkpoint.BackendTypeGitBranch, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = entireStoreTestRepo(t, "", `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"`+tc.provider+`","repo":"proj/checkpoints"}}}`)
+			opts := EnableOptions{CheckpointBackend: tc.backend}
+			err := opts.checkEntireCheckpointRemote(ctx, io.Discard, tc.backend)
+			if tc.refused {
+				require.ErrorContains(t, err, "entire/checkpoints/v1")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
