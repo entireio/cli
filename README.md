@@ -107,7 +107,7 @@ A **Trail** follows a change from intent to merge. Instead of reviewing a diff, 
 
 ```bash
 entire trail create --title "Add rate limiting" --type feature   # publishes the current branch
-entire trail list --project et/acme --status open
+entire trail list --project et/acme --phase building
 entire trail show                       # the Trail for the current branch
 entire trail watch                      # stream reviews, findings, and agent run events live
 
