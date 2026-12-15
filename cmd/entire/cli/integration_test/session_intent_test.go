@@ -815,6 +815,156 @@ func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
 	})
 }
 
+// An opt-out that lands while a sender waits its turn, or while it runs the
+// privacy filter, holds back what that sender was about to send: a new intent
+// or a "still here". The end of an intent entire-api may hold still goes out.
+func TestSessionIntent_OptOutDuringSendIsHonored(t *testing.T) {
+	t.Parallel()
+
+	t.Run("during the lock wait", func(t *testing.T) {
+		t.Parallel()
+		env, server, sessionID := sendWhileSecondSenderWaits(t, func(env *TestEnv, sessionID string) {
+			restateSessionIntent(t, env, sessionID, "ship C")
+			optOutOfSessionIntent(t, env)
+		})
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2, "the waiting sender must not send after the opt-out")
+		for _, p := range posts {
+			require.NotEqual(t, "ship C", p.Body["intent"])
+		}
+		si := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "ship C", si.Text)
+		require.True(t, si.Pending(), "the held back intent stays pending")
+	})
+
+	t.Run("session ends during the lock wait", func(t *testing.T) {
+		t.Parallel()
+		env, server, sessionID := sendWhileSecondSenderWaits(t, func(env *TestEnv, sessionID string) {
+			restateSessionIntent(t, env, sessionID, "ship C")
+			optOutOfSessionIntent(t, env)
+			require.NoError(t, env.SimulateSessionEnd(sessionID))
+		})
+		posts := server.recordedPosts()
+		require.Len(t, posts, 3)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[2].Body), "only the end goes out after the opt-out")
+		si := sessionIntentState(t, env, sessionID)
+		require.True(t, si.EndedSent)
+		require.Equal(t, "ship B", si.SentText)
+	})
+
+	t.Run("during the privacy filter", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		marker := filepath.Join(t.TempDir(), "opf-ran")
+		stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\nsleep 5\n" +
+			`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
+		env.WriteFile(".entire/settings.local.json",
+			`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+				`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+
+		errs := make(chan error, 1)
+		go func() { errs <- runSenderErr(env, sessionID) }()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			require.True(t, time.Now().Before(deadline), "the sender never ran the privacy filter")
+			time.Sleep(50 * time.Millisecond)
+		}
+		optOutOfSessionIntent(t, env)
+		local, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "settings.local.json"))
+		require.NoError(t, err)
+		require.Contains(t, string(local), "openai_privacy_filter", "the opt-out must keep the filter's settings")
+		select {
+		case err := <-errs:
+			require.NoError(t, err)
+		case <-time.After(time.Minute):
+			t.Fatal("the sender never finished")
+		}
+
+		require.Empty(t, server.recordedPosts(), "nothing may be sent after the opt-out")
+		si := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "pair with Alice on the deploy key", si.Text)
+		require.True(t, si.Pending(), "the held back intent stays pending")
+	})
+}
+
+// sendWhileSecondSenderWaits sends "ship A", then holds the send of "ship B"
+// in flight while a second sender starts and waits its turn, and runs during
+// before letting both finish. It returns once both senders have exited.
+func sendWhileSecondSenderWaits(t *testing.T, during func(env *TestEnv, sessionID string)) (*TestEnv, *sessionIntentServer, string) {
+	t.Helper()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship A"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship B"))
+
+	held, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	server.set(func(s *sessionIntentServer) {
+		s.onPost = func() {
+			holdOnce.Do(func() {
+				close(held)
+				select {
+				case <-release:
+				case <-time.After(time.Minute):
+				}
+			})
+		}
+	})
+
+	errs := make(chan error, 2)
+	send := func() { errs <- runSenderErr(env, sessionID) }
+	go send()
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		close(release)
+		t.Fatal("the first sender never posted")
+	}
+	go send()
+	// The second sender starts while the setting is still on and is waiting
+	// for the first one's lock when during runs.
+	time.Sleep(3 * time.Second)
+	during(env, sessionID)
+	close(release)
+	for range 2 {
+		select {
+		case err := <-errs:
+			require.NoError(t, err)
+		case <-time.After(3 * time.Minute):
+			t.Fatal("a sender never finished")
+		}
+	}
+	return env, server, sessionID
+}
+
+// restateSessionIntent records a new intent the way the hook would, without
+// starting a sender.
+func restateSessionIntent(t *testing.T, env *TestEnv, sessionID, text string) {
+	t.Helper()
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.NotNil(t, state.SessionIntent)
+	state.SessionIntent.Text = text
+	state.SessionIntent.SetAt = time.Now()
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+}
+
+func runSenderErr(env *TestEnv, sessionID string) error {
+	out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
+}
+
 // Claude's intent hook runs asynchronously, so an echo can land after the
 // session ended. It must not undo the end or revive the session; only a new
 // turn resumes it.
