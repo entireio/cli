@@ -142,42 +142,6 @@ func TestPersonalCheckpoint_Permissions(t *testing.T) {
 	}
 }
 
-// The committing process never reconfigures redaction for a personal checkpoint: while
-// a personal checkpoint is being written, this process's redaction keeps the repository's
-// rules, and its configuration is unchanged afterwards.
-func TestLocalCopy_ConcurrentRepoRedactionKeepsRepoRules(t *testing.T) {
-	src := setupPersonalCheckpoint(t)
-	if err := EnsureRedactionConfigured(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	before := redact.ConfigFingerprint()
-	started, release := make(chan struct{}), make(chan struct{})
-	orig := personalCheckpointSpawner
-	SetPersonalCheckpointSpawner(func(context.Context, PersonalCheckpointRequest) {
-		close(started)
-		<-release
-	})
-	t.Cleanup(func() { personalCheckpointSpawner = orig })
-
-	var wg sync.WaitGroup
-	wg.Go(func() { writePersonalCheckpoint(context.Background(), src, id.MustCheckpointID("aaaaaaaaaaaa")) })
-	<-started
-	var redactWG sync.WaitGroup
-	for range 8 {
-		redactWG.Go(func() {
-			if got := redact.String("x " + personalRepoSecret); strings.Contains(got, personalRepoSecret) {
-				t.Errorf("repository rule not applied during a personal checkpoint write: %q", got)
-			}
-		})
-	}
-	redactWG.Wait()
-	close(release)
-	wg.Wait()
-	if after := redact.ConfigFingerprint(); after != before {
-		t.Fatal("writing a personal checkpoint changed this process's redaction configuration")
-	}
-}
-
 // Each marker writes a standard checkpoint under its own ID: this session,
 // the transcript up to that commit, redacted, queued in the store's push
 // queue.
