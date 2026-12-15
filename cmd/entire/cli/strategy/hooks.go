@@ -796,12 +796,15 @@ func isCurrentPrePushHook(content string) bool {
 	return false
 }
 
-// isRunnableHookFile reports whether name in root is a regular file (not
-// followed if it is a symlink) that this process may execute, which is what
-// git and a [ -x ] guard need: not just any execute bit, but one the kernel
-// grants us (see canExecuteHook). Windows has no execute bit, so there it only
-// has to be a regular file.
+// isRunnableHookFile reports whether name, a file directly in root (one path
+// element), is a regular file (not followed if it is a symlink) that this
+// process may execute, which is what git and a [ -x ] guard need: not just any
+// execute bit, but one the kernel grants us (see canExecuteHook). Windows has
+// no execute bit, so there it only has to be a regular file.
 func isRunnableHookFile(root *os.Root, name string) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
 	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
 		return false

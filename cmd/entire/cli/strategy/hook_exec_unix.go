@@ -4,7 +4,6 @@ package strategy
 
 import (
 	"os"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,14 +16,18 @@ import (
 // ACLs and root count as they do for them. (On a Linux kernel before 5.8,
 // x/sys answers from the mode bits instead, as glibc does.)
 //
-// No path is resolved outside the root: name is one path element, and
-// AT_SYMLINK_NOFOLLOW keeps the kernel from following a symlink swapped in at
-// name after the caller's Lstat. The answer would then describe that link, not
-// the file info shows, so name must still be that file afterwards.
+// No path is resolved outside the root: name is one path element (the caller,
+// isRunnableHookFile, refuses anything else), and AT_SYMLINK_NOFOLLOW keeps the
+// kernel from following a symlink swapped in at name after the caller's Lstat.
+// The answer would then describe that link, not the file info shows, so name
+// must still be that regular file afterwards.
+//
+// The probe and that check are two lookups of name, not one of a pinned file:
+// a writer who swaps another file in for the probe and the original back
+// before the check gets the other file's answer for the original. Only a
+// writer to the hooks directory can do that, and it can replace the hook
+// outright, so that race is accepted.
 func canExecuteHook(root *os.Root, name string, info os.FileInfo) bool {
-	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
-		return false
-	}
 	dir, err := root.Open(".")
 	if err != nil {
 		return false
@@ -34,5 +37,5 @@ func canExecuteHook(root *os.Root, name string, info os.FileInfo) bool {
 		return false
 	}
 	after, err := root.Lstat(name)
-	return err == nil && os.SameFile(info, after)
+	return err == nil && after.Mode().IsRegular() && os.SameFile(info, after)
 }

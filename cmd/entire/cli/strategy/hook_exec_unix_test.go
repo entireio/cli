@@ -12,7 +12,7 @@ import (
 
 // The execute probe never follows a symlink out of the hooks root: a hook
 // swapped for a link to an executable elsewhere after the caller's Lstat does
-// not read as runnable, and neither does a name that is not one path element.
+// not read as runnable, and neither does another file swapped in.
 func TestCanExecuteHook_RefusesSymlinkSwappedInAfterLstat(t *testing.T) {
 	t.Parallel()
 	hooks := t.TempDir()
@@ -41,11 +41,19 @@ func TestCanExecuteHook_RefusesSymlinkSwappedInAfterLstat(t *testing.T) {
 	require.NoError(t, os.Remove(hookPath))
 	require.NoError(t, os.WriteFile(hookPath, []byte("#!/bin/sh\n"), 0o755))
 	require.False(t, canExecuteHook(root, prePushHook, info), "a different file at the same name is not the file the Lstat saw")
+}
 
-	sub := filepath.Join(hooks, "sub")
-	require.NoError(t, os.Mkdir(sub, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(sub, "hook"), []byte("#!/bin/sh\n"), 0o755))
-	nested, err := root.Lstat("sub/hook")
+// A regular hook without any execute bit is not runnable, for root too.
+func TestCanExecuteHook_NoExecuteBit(t *testing.T) {
+	t.Parallel()
+	hooks := t.TempDir()
+	hookPath := filepath.Join(hooks, prePushHook)
+	require.NoError(t, os.WriteFile(hookPath, []byte("#!/bin/sh\n"), 0o644))
+	require.NoError(t, os.Chmod(hookPath, 0o644))
+	root, err := os.OpenRoot(hooks)
 	require.NoError(t, err)
-	require.False(t, canExecuteHook(root, "sub/hook", nested), "only a file directly in the root is probed")
+	t.Cleanup(func() { _ = root.Close() })
+	info, err := root.Lstat(prePushHook)
+	require.NoError(t, err)
+	require.False(t, canExecuteHook(root, prePushHook, info))
 }

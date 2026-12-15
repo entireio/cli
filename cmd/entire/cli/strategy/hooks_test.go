@@ -2133,6 +2133,26 @@ func TestInstallGitHooks_BrainPrePushWrapperRefreshesOtherMovedCopies(t *testing
 	require.Equal(t, current, read(prePushHook+".old"), "the older copy no longer chains back")
 }
 
+// Only a file directly in the hooks directory is judged: a name that is not
+// one path element never reads as runnable, on any platform.
+func TestIsRunnableHookFile_OnlyAFileDirectlyInRoot(t *testing.T) {
+	t.Parallel()
+	hooks := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, prePushHook), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, os.Chmod(filepath.Join(hooks, prePushHook), 0o755))
+	require.NoError(t, os.Mkdir(filepath.Join(hooks, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "sub", prePushHook), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, os.Chmod(filepath.Join(hooks, "sub", prePushHook), 0o755))
+	root, err := os.OpenRoot(hooks)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	require.True(t, isRunnableHookFile(root, prePushHook))
+	for _, name := range []string{"", ".", "..", "sub/" + prePushHook, `sub\` + prePushHook} {
+		require.False(t, isRunnableHookFile(root, name), "%q", name)
+	}
+}
+
 // Brain only wraps pre-push, so its wrapper in another hook's place is foreign.
 func TestCheckGitHookState_BrainWrapperOnlyCountsForPrePush(t *testing.T) {
 	t.Parallel()
