@@ -63,7 +63,6 @@ func TestSAGrant(t *testing.T) {
 		require.NotContains(t, f.callList(), "POST /api/v1/repos/resolve")
 	})
 
-	// A pair valid on one forge only is suggested for that forge alone.
 	for ref, want := range map[string]string{"ab/web": "gh/ab/web", "acme/web.": "gh/acme/web."} {
 		t.Run("forgeless "+ref+" suggests one forge", func(t *testing.T) {
 			f, srv := newSAFakeCore(t)

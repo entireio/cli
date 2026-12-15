@@ -17,7 +17,6 @@ const (
 	saResourceProject = "project"
 )
 
-// saRepoPathShapes names the repo paths --repo accepts.
 const saRepoPathShapes = nativeCloneForge + "/<project>/<repo> or " + mirrorCloneForge + "/<owner>/<repo>"
 
 // saTarget is a grant's repo or project.
@@ -48,9 +47,8 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 	labelRef := repo
 	var err error
 	if strings.Contains(repo, "/") {
-		// A path names its own project. The shared resolver suggests
-		// forges for a forgeless pair; a ref with no reading on either forge
-		// gets this command's own message.
+		// The shared resolver suggests forges for a forgeless pair; only a ref
+		// with no reading on either forge needs this command's message.
 		tr := newTypedRef(repo)
 		labelRef = trimRefPrefix(redactRefForError(tr.canon))
 		if !declaresForge(tr.canon, nativeCloneForge) && !declaresForge(tr.canon, mirrorCloneForge) && len(bareRefSuggestions(tr.canon)) == 0 {
