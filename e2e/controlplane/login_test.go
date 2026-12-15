@@ -280,13 +280,12 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		a.submitted = true
 		return a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubSignIn}).Click()
 	}
-	// OAuth consent for the Entire app: the first-time grant, and possibly the
-	// page some CI runs stall on. Those stalls cluster in busy CI hours, which
-	// suggests GitHub's reauthorization after ten OAuth sign-ins in an hour,
-	// but twelve sign-ins in an hour did not reproduce it, so the stalled page
-	// is unknown; describePage names it in the failure. A consent form submits
-	// the grant with its name="authorize" value="1" button, whose label names
-	// the app's owner rather than the app. Only the OAuth page is answered.
+	// OAuth consent for the Entire app: the first-time grant, and GitHub's
+	// reauthorization prompt, which it shows to an already-authorized user
+	// after frequent sign-ins (the shared CI account in busy hours). A consent
+	// form submits the grant with its name="authorize" value="1" button, whose
+	// label names the app's owner rather than the app. Only the OAuth page is
+	// answered.
 	if current.Path != "/login/oauth/authorize" {
 		return nil
 	}
@@ -298,6 +297,12 @@ func (a *approver) stepGitHub(current *url.URL) error {
 	authorize := a.page.Locator(`form button[name="authorize"][value="1"]`).
 		Or(a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubAuthorizeApp})).First()
 	if visible, _ := authorize.IsVisible(); visible {
+		// GitHub's oauth.js keeps Authorize disabled until its button row is
+		// entirely inside the viewport (an IntersectionObserver), besides window
+		// focus, visibility, and a minimum size. On the default 1280x720
+		// viewport the row sits below the fold, and this step clicks only once
+		// the button is enabled, so without the scroll it stays disabled.
+		_ = authorize.ScrollIntoViewIfNeeded()
 		if enabled, _ := authorize.IsEnabled(); enabled {
 			a.consent = append(a.consent, describePage(a.page))
 			return authorize.Click()
