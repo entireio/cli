@@ -5986,3 +5986,24 @@ func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *test
 		})
 	}
 }
+
+// The target file is checked before any hook is installed, so a refused
+// enable changes nothing: a repository whose local file does not parse is
+// left without agent hooks it was not asked to keep.
+func TestRunEnableInteractive_RefusesUnparseableTargetBeforeInstallingHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeLocalSettings(t, `{"log_level": `)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	err = runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("runEnableInteractive() error = %v, want a refusal naming the unparseable file", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(".claude", "settings.json")); !os.IsNotExist(statErr) {
+		t.Errorf("agent hooks were installed before the refusal: %v", statErr)
+	}
+}

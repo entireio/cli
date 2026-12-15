@@ -1672,6 +1672,31 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	// uses this so the import offer only fires on the very first enable.
 	firstRun := !settings.IsSetUpAny(ctx)
 
+	// Determine which settings file to write to
+	// First run always creates settings.json (no prompt)
+	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+
+	if showNotification {
+		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
+		fmt.Fprintln(w, "  Use --project to update the project settings file.")
+	}
+
+	targetFile, configDisplay := EntireSettingsFile, configDisplayProject
+	if shouldUseLocal {
+		targetFile, configDisplay = EntireSettingsLocalFile, configDisplayLocal
+	}
+
+	// Loaded from the target file only, to keep the options already set
+	// there. A merged Load folds clone preferences, the user settings file
+	// and the local file on top of the project file, and saving that struct
+	// wrote a person's preferences and private checkpoint destination into
+	// the committed file this first run creates (see setEnabledFlag). Loaded
+	// before any hook is installed, so a refused target changes nothing.
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
+	if err != nil {
+		return err
+	}
+
 	// Uninstall hooks for agents that were previously active but are no longer selected
 	if err := uninstallDeselectedAgentHooks(ctx, w, agents); err != nil {
 		return fmt.Errorf("failed to clean up deselected agents: %w", err)
@@ -1699,29 +1724,6 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Determine which settings file to write to
-	// First run always creates settings.json (no prompt)
-	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-
-	if showNotification {
-		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
-		fmt.Fprintln(w, "  Use --project to update the project settings file.")
-	}
-
-	targetFile, configDisplay := EntireSettingsFile, configDisplayProject
-	if shouldUseLocal {
-		targetFile, configDisplay = EntireSettingsLocalFile, configDisplayLocal
-	}
-
-	// Loaded from the target file only, to keep the options already set
-	// there. A merged Load folds clone preferences, the user settings file
-	// and the local file on top of the project file, and saving that struct
-	// wrote a person's preferences and private checkpoint destination into
-	// the committed file this first run creates (see setEnabledFlag).
-	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
-	if err != nil {
-		return err
-	}
 	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
 		targetSettings.AbsoluteGitHookPath = true
