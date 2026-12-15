@@ -80,7 +80,7 @@ func TestClassifySemanticCells_SkipCausesClassify(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pages, _, lastErr := classifySemanticCells(context.Background(), tc.results)
+			pages, _, _, lastErr := classifySemanticCells(context.Background(), tc.results)
 			if len(pages) != 0 || lastErr == nil {
 				t.Fatalf("pages = %d, lastErr = %v; want no pages and an error", len(pages), lastErr)
 			}

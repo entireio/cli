@@ -698,7 +698,7 @@ const projectFlagName = "project"
 // wrong project was accepted in silence; warnRedundantProjectFlag is what ends
 // that.
 func bindRepoProjectFlag(cmd *cobra.Command, project *string) {
-	cmd.Flags().StringVar(project, projectFlagName, "", "Owning project, as et/<name>; required when <repo> is a bare name, redundant with a /"+nativeCloneForge+"/<project>/<repo> path or a ULID")
+	cmd.Flags().StringVar(project, projectFlagName, "", "Owning project, as et/<name> or gh/<owner>; required when <repo> is a bare name, redundant with a /"+nativeCloneForge+"/<project>/<repo> or /"+mirrorCloneForge+"/<owner>/<repo> path or a ULID")
 	warnRedundantProjectFlag(cmd, project)
 }
 

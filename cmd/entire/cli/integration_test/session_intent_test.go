@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
 
@@ -389,6 +390,21 @@ func TestSessionIntent_HookRecordsNothing(t *testing.T) {
 		require.Nil(t, sessionIntentState(t, env, sessionID))
 	})
 
+	t.Run("user settings off for this repository", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		// The opt-out lives only in the user settings file, keyed by the
+		// repository's origin, so it reaches a worktree with no local file.
+		userSettings, err := json.Marshal(map[string]any{
+			"repos": map[string]any{"gh/entireio/cli": map[string]any{"disable_session_intent": true}},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire-test-config", "settings.json"), userSettings, 0o600))
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		require.Nil(t, sessionIntentState(t, env, sessionID))
+	})
+
 	t.Run("review session", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newSessionIntentEnv(t)
@@ -634,6 +650,170 @@ func TestSessionIntent_SessionEndBeforeFirstSendIsKept(t *testing.T) {
 	si := sessionIntentState(t, env, sessionID)
 	require.True(t, si.EndedSent)
 	require.Equal(t, "ship it", si.SentText)
+}
+
+func optOutOfSessionIntent(t *testing.T, env *TestEnv) {
+	t.Helper()
+	out, err := env.RunCLIWithError("configure", "--local", "--session-intent=false")
+	require.NoError(t, err, "output: %s", out)
+}
+
+// Opting out leaves an intent already sent listed, but a session that then
+// ends still reports the end, so the list does not keep showing it for a day.
+// Nothing else goes out once opted out: no new intent, no "still here", and
+// no end for an intent entire-api never had.
+func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sent intent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		optOutOfSessionIntent(t, env)
+		ageSpawn(t, env, sessionID)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		endedAt := sessionIntentState(t, env, sessionID).EndedAt
+		require.NotNil(t, endedAt, "the end of a session whose intent was sent must be kept")
+		require.True(t, spawnedRecently(t, env, sessionID), "session end must start a sender for the end")
+
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out")
+		sentEnd, err := time.Parse(time.RFC3339Nano, bodyString(t, posts[1].Body, "ended_at"))
+		require.NoError(t, err)
+		require.True(t, endedAt.Equal(sentEnd))
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	t.Run("newer intent pending", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it and the docs"))
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "the newer intent is not sent after opting out")
+		require.Equal(t, "ship it", sessionIntentState(t, env, sessionID).SentText)
+	})
+
+	// The person opts out and the session ends while the first send is in
+	// flight. entire-api accepts it, so its end must still go out.
+	t.Run("send in flight", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		var optOutOut string
+		var optOutErr, endErr error
+		server.set(func(s *sessionIntentServer) {
+			s.onPost = func() {
+				server.set(func(s *sessionIntentServer) { s.onPost = nil })
+				optOutOut, optOutErr = env.RunCLIWithError("configure", "--local", "--session-intent=false")
+				endErr = env.SimulateSessionEnd(sessionID)
+			}
+		})
+		runSender(t, env, sessionID)
+		require.NoError(t, optOutErr, "output: %s", optOutOut)
+		require.NoError(t, endErr)
+		si := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "ship it", si.SentText)
+		require.NotNil(t, si.EndedAt, "an end during the send must be kept")
+
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body))
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	// The first send may have landed even though no answer came back, so its
+	// end still goes out.
+	t.Run("send unanswered", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err)
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		require.NotNil(t, sessionIntentState(t, env, sessionID).EndedAt)
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out, never the intent")
+	})
+
+	// A failed end send must not erase that entire-api may hold the intent:
+	// another sender already queued still sends the end.
+	t.Run("end send fails", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err)
+		optOutOfSessionIntent(t, env)
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		_, err = env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err, "the end send fails too")
+
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 3, "the next sender retries the end")
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[2].Body))
+		require.Equal(t, posts[1].Key, posts[2].Key, "the retry resends the end under its key")
+		require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+	})
+
+	t.Run("intent never sent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		optOutOfSessionIntent(t, env)
+
+		require.NoError(t, env.SimulateSessionEnd(sessionID))
+		require.Nil(t, sessionIntentState(t, env, sessionID).EndedAt, "no end for an intent entire-api never had")
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts())
+	})
+
+	t.Run("no still here", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		runSender(t, env, sessionID)
+		optOutOfSessionIntent(t, env)
+
+		state, err := env.GetSessionState(sessionID)
+		require.NoError(t, err)
+		old := time.Now().Add(-20 * time.Minute)
+		state.SessionIntent.SeenAt = &old
+		state.SessionIntent.SpawnedAt = &old
+		require.NoError(t, env.WriteSessionState(sessionID, state))
+
+		require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sessionID, "next"))
+		require.False(t, spawnedRecently(t, env, sessionID), "an opted-out session says no still here")
+		runSender(t, env, sessionID)
+		require.Len(t, server.recordedPosts(), 1)
+	})
 }
 
 // Claude's intent hook runs asynchronously, so an echo can land after the
@@ -1248,4 +1428,50 @@ func TestSessionIntents_ListEdgeCases(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, out, "entire login")
 	})
+}
+
+// claudeHooksWithoutIntentHook is a Claude Code config an older CLI wrote:
+// Entire's hooks are installed, but none catches the intent echo.
+const claudeHooksWithoutIntentHook = `{
+  "hooks": {
+    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}],
+    "PreToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code pre-task"}]}],
+    "PostToolUse": [{"matcher": "Task", "hooks": [{"type": "command", "command": "entire hooks claude-code post-task"}]}]
+  }
+}`
+
+// Through the real binary: with hooks that cannot catch the intent echo, the
+// banner says the intent is not sent live and points at `entire doctor`, and
+// prompts still ask for it, since checkpoints record the echo from the
+// transcript. After `entire doctor --force` adds the hooks, the banner drops
+// the warning.
+func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
+	t.Parallel()
+	env := NewRepoWithCommit(t)
+	// Claude Code runs hooks with its launch directory set; launched here,
+	// it loads this repo's .claude/settings.json.
+	launchDir := "CLAUDE_PROJECT_DIR=" + env.RepoDir
+	env.ExtraEnv = append(env.ExtraEnv, launchDir)
+	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
+	sess := env.NewSession()
+
+	start := env.SimulateSessionStartWithOutput(sess.ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	var banner struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	require.NoError(t, json.Unmarshal(start.Stdout, &banner), "stdout: %s", start.Stdout)
+	require.Contains(t, banner.SystemMessage, "Teammates won't see it live in 'entire session intents' until the missing hooks are added.")
+	require.Contains(t, banner.SystemMessage, "Run 'entire doctor' to add them.")
+
+	prompt := func(text string) string {
+		input := map[string]any{"session_id": sess.ID, "transcript_path": "", "prompt": text}
+		return additionalContextFrom(t, runTurnStartHookOutput(t, env, agentClaudeCode, "user-prompt-submit", input, launchDir))
+	}
+	require.Contains(t, prompt("first"), transcriptlib.SessionIntentMarker, "checkpoints record the echo without the hook, so prompts still ask")
+
+	env.RunCLI("doctor", "--force")
+	start = env.SimulateSessionStartWithOutput(env.NewSession().ID)
+	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	require.NotContains(t, string(start.Stdout), "won't see it live", "with the hooks added, the banner drops the warning")
 }

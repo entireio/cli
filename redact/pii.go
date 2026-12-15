@@ -42,6 +42,11 @@ type PIIConfig struct {
 	// Example: {"employee_id": `EMP-\d{6}`} produces [REDACTED_EMPLOYEE_ID].
 	CustomPatterns map[string]string
 
+	// UserPatterns are custom patterns from the user settings file
+	// (user_redaction), compiled alongside CustomPatterns. A label that appears
+	// in both keeps both patterns; each produces [REDACTED_<LABEL>].
+	UserPatterns []LabeledPattern
+
 	// Logger receives diagnostics (invalid CustomPatterns regexes). nil
 	// means slog.Default(); the CLI injects its entry-point-initialized
 	// logger so warnings land in .entire/logs/.
@@ -367,6 +372,17 @@ func compilePIIPatterns(cfg *PIIConfig) []piiPattern {
 			continue
 		}
 		patterns = append(patterns, piiPattern{regex: compiled, label: strings.ToUpper(label)})
+	}
+	for _, p := range cfg.UserPatterns {
+		compiled, err := compileUserPattern(p.Pattern)
+		if err != nil {
+			logger.Warn("skipping invalid user_redaction PII pattern",
+				componentAttr,
+				slog.String("label", p.Label),
+				compileErrorAttr(err))
+			continue
+		}
+		patterns = append(patterns, piiPattern{regex: compiled, label: strings.ToUpper(p.Label)})
 	}
 	return patterns
 }

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -193,9 +195,14 @@ func resolveInstallRepoRoot(ctx context.Context) (string, error) {
 // loadRawClaudeSettingsForInstall reads cfg (if present) and returns
 // its top-level fields as raw JSON maps, ready for InstallHooks to mutate.
 // rawHooks and rawPermissions are always non-nil (empty maps when absent) so
-// callers never need a nil check before indexing them.
+// callers never need a nil check before indexing them. Only a missing file
+// counts as no settings: any other read error fails, since writing a fresh
+// file over one that could not be read would drop everything in it.
 func loadRawClaudeSettingsForInstall(cfg claudeSettingsFile) (rawSettings, rawHooks, rawPermissions map[string]json.RawMessage, err error) {
 	existingData, readErr := cfg.Read()
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, nil, nil, fmt.Errorf("failed to read existing settings.json: %w", readErr)
+	}
 	if readErr == nil {
 		if err := json.Unmarshal(existingData, &rawSettings); err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to parse existing settings.json: %w", err)
@@ -762,7 +769,8 @@ const (
 	// HooksCurrent means the installed hooks match the current config.
 	HooksCurrent = agent.HooksCurrent
 	// HooksOutdated means the installed hooks are stale.
-	// Fix: `entire agent add claude-code`; add --force if that does not fix it.
+	// Fix: `entire doctor`, which offers to add missing hooks; otherwise
+	// `entire agent add claude-code`, with --force if that does not fix it.
 	HooksOutdated = agent.HooksOutdated
 )
 
@@ -814,12 +822,62 @@ func (c *ClaudeCodeAgent) MissingRequiredHooks(ctx context.Context) bool {
 	return err == nil && hasEntireHook(settings.Hooks.Stop) && missingRequiredHooks(settings)
 }
 
+// MissingSessionIntentHook implements agent.RequiredHooksReporter: it reports
+// whether Entire is installed in this repo's Claude Code settings without a
+// PostToolUse hook that catches the session intent echo, so no intent is sent
+// however often the agent echoes one. Read-only; an unreadable file reports
+// false.
+//
+// The shared settings file must lack the hook, so `entire doctor` can add it,
+// and so must every project settings file Claude Code loads for this session:
+// launched from a subdirectory, the root's shared file is not loaded and
+// user-level hooks may catch the echo instead, and the local file can carry
+// the hook (see loadedSettingsCatchSessionIntent).
+func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context, inSession bool) bool {
+	settings, err := loadClaudeSettings(ctx)
+	if err != nil || !hasEntireHook(settings.Hooks.Stop) || hasSessionIntentHook(settings.Hooks.PostToolUse) {
+		return false
+	}
+	return !loadedSettingsCatchSessionIntent(ctx, inSession)
+}
+
+// hasSessionIntentHook reports whether a hook catches the intent echo:
+// Entire's session-intent command under a matcher that covers Bash. Another
+// Entire command under Bash does not count: only the session-intent verb
+// parses the echo.
+func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
+	for _, matcher := range matchers {
+		if !matcherCoversTool(matcher.Matcher, sessionIntentToolMatcher) {
+			continue
+		}
+		for _, hook := range matcher.Hooks {
+			if isSessionIntentCommand(hook.Command) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sessionIntentVerb matches the session-intent verb after the agent, and the
+// --scope flag user-level commands carry, and before whatever ends it in each
+// command shape Entire writes: the end of the command, a space, the sh
+// wrapper's closing quote or the Windows wrapper's parenthesis. A longer verb
+// that starts with the same words does not match.
+var sessionIntentVerb = regexp.MustCompile(`claude-code (?:--scope=[^\s'"]+ )?` + HookNameSessionIntent + `(?:$|[\s'")])`)
+
+// isSessionIntentCommand reports whether command is Entire's session-intent
+// hook for Claude Code.
+func isSessionIntentCommand(command string) bool {
+	return isEntireHook(command) && sessionIntentVerb.MatchString(command)
+}
+
 func missingRequiredHooks(settings ClaudeSettings) bool {
 	subagentTools := splitMatcherTools(subagentToolMatcher)
 	return !hasEntireHookCoveringTools(settings.Hooks.PreToolUse, subagentTools) ||
 		!hasEntireHookCoveringTools(settings.Hooks.PostToolUse, subagentTools) ||
 		!hasEntireHookCoveringTools(settings.Hooks.PostToolUse, []string{skillToolMatcher}) ||
-		!hasEntireHookCoveringTools(settings.Hooks.PostToolUse, []string{sessionIntentToolMatcher}) ||
+		!hasSessionIntentHook(settings.Hooks.PostToolUse) ||
 		!hasEntireHookCoveringTools(settings.Hooks.SubagentStart, []string{workflowAgentMatcher}) ||
 		!hasEntireHook(settings.Hooks.SubagentStop) ||
 		!hasEntireHook(settings.Hooks.StopFailure)
@@ -864,22 +922,36 @@ func splitMatcherTools(matcher string) []string {
 	return tools
 }
 
+// matcherCoversTool reports whether a Claude Code tool matcher runs its hooks
+// for tool. An empty or "*" matcher runs for every tool, and a list of tool
+// names (letters, digits, underscores and hyphens, separated by | or ,)
+// matches its names exactly. Anything else is a JavaScript regular expression;
+// it counts when it matches anywhere in the name. One Go cannot compile, such
+// as a lookahead, counts as covering the tool: reporting a working hook
+// missing would lead doctor to add a second one.
+func matcherCoversTool(matcher, tool string) bool {
+	if matcher == "" || matcher == "*" {
+		return true
+	}
+	isList := strings.IndexFunc(matcher, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-|, ", r)
+	}) < 0
+	if isList {
+		return slices.Contains(splitMatcherTools(matcher), tool)
+	}
+	re, err := regexp.Compile(matcher)
+	return err != nil || re.MatchString(tool)
+}
+
 // hasEntireHookCoveringTools reports whether an Entire hook is installed under a
-// matcher that covers every tool in want. A widened matcher still counts: a
-// matcher of "TaskCreate|TaskUpdate|TaskGet" covers {TaskCreate, TaskUpdate},
-// so users who broaden a matcher aren't falsely flagged as outdated. The same
-// exact-string rules apply to SubagentStart's agent-type matchers.
+// matcher that covers every tool in want, read as matcherCoversTool reads it.
+// A widened matcher still counts: "TaskCreate|TaskUpdate|TaskGet" or "*"
+// covers {TaskCreate, TaskUpdate}, so users who broaden a matcher aren't
+// falsely flagged as outdated. SubagentStart's agent-type matchers follow the
+// same rules.
 func hasEntireHookCoveringTools(matchers []ClaudeHookMatcher, want []string) bool {
 	for _, matcher := range matchers {
-		have := splitMatcherTools(matcher.Matcher)
-		coversAll := true
-		for _, w := range want {
-			if !slices.Contains(have, w) {
-				coversAll = false
-				break
-			}
-		}
-		if !coversAll {
+		if slices.ContainsFunc(want, func(w string) bool { return !matcherCoversTool(matcher.Matcher, w) }) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {

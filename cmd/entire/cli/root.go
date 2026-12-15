@@ -114,13 +114,14 @@ func NewRootCmd() *cobra.Command {
 		// stop the command. Everything below that check reads or writes through
 		// `.entire` — IsSetUpAny stats .entire/settings.json and ensureLogger
 		// opens .entire/logs/entire.log — so it has to precede them. Only
-		// checkConfigBeforeRun, validateContextFlag, ensureGlobalEnableHooks and
-		// followSessionHome are allowed above it, because they touch nothing
-		// under `.entire`: they read config.json, the flag, and the saved logins
-		// in the user's config dir, ensureGlobalEnableHooks writes the agents'
-		// user-level config dirs, and followSessionHome reads session state in
-		// the git common dir and moves an agent hook into its session's home
-		// worktree, whose `.entire` the check then validates.
+		// checkConfigBeforeRun, validateContextFlag and followSessionHome are
+		// allowed above it, because they touch nothing under `.entire`: they
+		// read config.json, the flag, and the saved logins in the user's config
+		// dir, and followSessionHome reads session state in the git common dir
+		// and moves an agent hook into its session's home worktree, whose
+		// `.entire` the check then validates. ensureGlobalEnableHooks, which
+		// writes only the agents' user-level config dirs, runs right after the
+		// check, before the early return for exempt commands.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -134,7 +135,6 @@ func NewRootCmd() *cobra.Command {
 			if err := validateContextFlag(cmd); err != nil {
 				return err
 			}
-			ensureGlobalEnableHooks(cmd)
 			if err := followSessionHome(cmd); err != nil {
 				return err
 			}
@@ -142,6 +142,9 @@ func NewRootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// After the check, so a command that refuses leaves the hooks
+			// alone too; exempt commands still get them.
+			ensureGlobalEnableHooks(cmd)
 			if !safe {
 				return nil
 			}

@@ -49,6 +49,20 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		// /et/ suggestion.
 		tr := newTypedRef(repo)
 		labelRef = trimRefPrefix(redactRefForError(tr.canon))
+		if declaresForge(tr.canon, mirrorCloneForge) {
+			// Core refuses service-account access to a GitHub mirror, whose
+			// access follows GitHub; say so before asking.
+			return saTarget{}, fmt.Errorf("repo %s is a GitHub mirror; service accounts can be granted Entire repos only", labelRef)
+		}
+		if !declaresForge(tr.canon, nativeCloneForge) {
+			// Only the /et/ reading can work here, so only it is suggested.
+			// With no valid et/ reading there is nothing to suggest: the
+			// gh/ reading would be refused above.
+			if s := bareRefSuggestions(tr.canon, nativeCloneForge); len(s) > 0 {
+				return saTarget{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?", labelRef, s[0])
+			}
+			return saTarget{}, fmt.Errorf("invalid repo ref %q: expected a repo name or its %s/<project>/<repo> path", labelRef, nativeCloneForge)
+		}
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
 	} else {
