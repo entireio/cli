@@ -239,8 +239,8 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// entry that could not be applied.
 	checkUserRedaction(cmd)
 
-	// Disk used by local transcript copies of sessions started outside a
-	// repository, which never expire.
+	// The personal checkpoint store (sessions started outside a repository):
+	// how many checkpoints, the disk they use and where it is.
 	reportPersonalStore(cmd)
 
 	// Checkpoint refs whose shard directory case-collided. Before the
