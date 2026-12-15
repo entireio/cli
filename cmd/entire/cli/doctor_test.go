@@ -1129,7 +1129,7 @@ func TestCheckHookDrift_SilentWhenNotInstalled(t *testing.T) {
 	t.Chdir(dir)
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
+	checkHookDrift(cmd)
 	require.NotContains(t, stdout.String(), "Claude Code hook")
 }
 
@@ -1144,7 +1144,7 @@ func TestCheckHookDrift_ClaudeCodeOKWhenCurrent(t *testing.T) {
 	}
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
+	checkHookDrift(cmd)
 	require.Contains(t, stdout.String(), "✓ Claude Code hook config: OK")
 }
 
@@ -1163,11 +1163,35 @@ func writeClaudeHooksMissingIntentHook(t *testing.T, dir string) string {
 	return settingsPath
 }
 
+// addClaudePostToolUseHook appends a hook under matcher to the PostToolUse
+// list in the settings file at settingsPath, as a newer CLI would.
+func addClaudePostToolUseHook(t *testing.T, settingsPath, matcher, command string) {
+	t.Helper()
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	var settings map[string]map[string][]map[string]any
+	require.NoError(t, json.Unmarshal(data, &settings))
+	settings["hooks"]["PostToolUse"] = append(settings["hooks"]["PostToolUse"], map[string]any{
+		"matcher": matcher,
+		"hooks":   []map[string]any{{"type": "command", "command": command, "timeout": 5}},
+	})
+	data, err = json.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+}
+
+const (
+	doctorAskFromTerminal = "Run `entire doctor` from a terminal to be asked first."
+	doctorForceFixesToo   = "`entire doctor --force` fixes these too, but applies every other doctor fix without asking."
+	doctorSettingsChanged = "The settings file changed. Commit or revert it as you prefer."
+)
+
 // Missing hooks are offered as a fix, not a command to run: without --force
 // and nobody to ask, doctor changes nothing and says how to be asked. It warns
 // that --force applies every other fix too, since that can discard sessions.
 // It says intents are not sent, because the missing hook is the intent one.
-func TestCheckHookDrift_ClaudeCodeMissingHooksWithoutForce(t *testing.T) {
+// The drift check then stays quiet: the finding was already reported.
+func TestCheckAgentSettings_MissingHooksWithoutForce(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	t.Setenv(interactive.EnvTestTTY, "0")
 	dir := setupGitRepoForPhaseTest(t)
@@ -1177,35 +1201,42 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksWithoutForce(t *testing.T) {
 	require.NoError(t, err)
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
+	require.NoError(t, checkAgentSettings(cmd, false))
 
 	out := stdout.String()
 	require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
 	require.Contains(t, out, "Session intents aren't sent live until they are added.")
-	require.Contains(t, out, "Run `entire doctor` from a terminal to be asked first.")
-	require.Contains(t, out, "`entire doctor --force` adds them too, but applies every other doctor fix without asking.")
+	require.Contains(t, out, "Fix: add the missing hooks. Nothing else in the file changes.")
+	require.Contains(t, out, doctorAskFromTerminal)
+	require.Contains(t, out, doctorForceFixesToo)
 	require.NotContains(t, out, "entire agent add")
+	require.NotContains(t, out, "✓ Fixed")
 	after, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	require.Equal(t, string(before), string(after), "nothing changes without --force or a yes")
+
+	cmd, stdout = newTestCmd(t)
+	checkHookDrift(cmd)
+	require.NotContains(t, stdout.String(), "OUT OF DATE", "the settings step already reported it")
+	require.NotContains(t, stdout.String(), "hook config: OK")
 }
 
 // With --force doctor adds the missing hooks, keeps the user's own, and the
-// config then reads as current.
-func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
+// config then reads as current; the next run finds nothing to fix.
+func TestCheckAgentSettings_ForceAddsMissingHooks(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, true))
+	require.NoError(t, checkAgentSettings(cmd, true))
 
 	out := stdout.String()
 	require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
 	require.Contains(t, out, "✓ Fixed: missing hooks added")
 	require.NotContains(t, out, "Updated outdated Entire hooks", "only the missing hooks changed")
-	require.Contains(t, out, "The settings file changed. Commit or revert it as you prefer.")
+	require.Contains(t, out, doctorSettingsChanged)
 	ctx := context.Background()
 	require.Equal(t, claudecode.HooksCurrent, claudecode.CheckHookConfig(ctx))
 	require.False(t, (&claudecode.ClaudeCodeAgent{}).MissingSessionIntentHook(ctx, false))
@@ -1214,13 +1245,93 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksForceAddsThem(t *testing.T) {
 	require.Contains(t, string(data), "echo mine", "the user's own hook is kept")
 
 	cmd, stdout = newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, true))
+	require.NoError(t, checkAgentSettings(cmd, true))
+	require.Empty(t, stdout.String())
+	cmd, stdout = newTestCmd(t)
+	checkHookDrift(cmd)
 	require.Contains(t, stdout.String(), "✓ Claude Code hook config: OK")
 }
 
-// The install that adds missing hooks also drops the retired deny rule, so
-// doctor removes the rule first, through the check that says so, rather than
-// letting the install remove it unannounced.
+// A config a newer CLI wrote carries an Entire hook this CLI does not know.
+// Adding the missing hooks keeps it: the fix adds and never removes, so a
+// teammate's newer hooks survive a doctor run on an older CLI.
+func TestCheckAgentSettings_ForceKeepsNewerHooks(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
+	newer := agent.WrapProductionSilentHookCommand("entire hooks claude-code new-thing")
+	addClaudePostToolUseHook(t, settingsPath, "Edit", newer)
+
+	cmd, stdout := newTestCmd(t)
+	require.NoError(t, checkAgentSettings(cmd, true))
+
+	out := stdout.String()
+	require.Contains(t, out, "✓ Fixed: missing hooks added")
+	require.NotContains(t, out, "Updated outdated Entire hooks")
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), newer, "the newer hook was dropped")
+	require.False(t, (&claudecode.ClaudeCodeAgent{}).MissingRequiredHooks(context.Background()))
+}
+
+// Every repair to Entire's own entries in one agent's settings is reported
+// together and fixed on one answer: missing hooks, missing timeouts and the
+// retired deny rule. Without a terminal nothing changes and the hint comes
+// once; with --force all three are applied and the file reads exactly as
+// `entire enable` writes it today.
+func TestCheckAgentSettings_OneAnswerCoversEveryRepair(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	t.Setenv(interactive.EnvTestTTY, "0")
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	_, err := (&claudecode.ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	settingsPath := filepath.Join(dir, claudeDirName, claudecode.ClaudeSettingsFileName)
+	want, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	removeClaudePostToolUseMatcher(t, settingsPath, "")
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	untimed := regexp.MustCompile(`,\s*"timeout":\s*\d+`).ReplaceAll(data, nil)
+	require.NotEqual(t, data, untimed, "fixture should have had timeouts to strip")
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal(untimed, &settings))
+	settings["permissions"] = map[string]any{"deny": []string{agent.MetadataDenyRule}}
+	broken, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(settingsPath, broken, 0o600))
+
+	cmd, stdout := newTestCmd(t)
+	require.NoError(t, checkAgentSettings(cmd, false))
+	out := stdout.String()
+	require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
+	require.Contains(t, out, "Claude Code hooks: MISSING TIMEOUTS")
+	require.Contains(t, out, "Claude Code permissions: STALE RULE")
+	require.Equal(t, 1, strings.Count(out, doctorAskFromTerminal), "one hint for the one answer:\n%s", out)
+	require.NotContains(t, out, "✓ Fixed")
+	after, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Equal(t, string(broken), string(after), "nothing changes without --force or a yes")
+
+	cmd, stdout = newTestCmd(t)
+	require.NoError(t, checkAgentSettings(cmd, true))
+	out = stdout.String()
+	require.Contains(t, out, "✓ Fixed: missing hooks added")
+	require.Contains(t, out, "✓ Fixed: timeouts added (your own hooks and timeouts are untouched).")
+	require.Contains(t, out, "✓ Fixed: rule removed (your other deny rules are untouched).")
+	require.Equal(t, 1, strings.Count(out, doctorSettingsChanged), "one note for the one file:\n%s", out)
+	got, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(got))
+
+	cmd, stdout = newTestCmd(t)
+	require.NoError(t, checkAgentSettings(cmd, true))
+	require.Empty(t, stdout.String())
+}
+
+// Through the whole fix run: the settings step precedes the drift check, so a
+// repaired config reads OK instead of being sent to `entire agent add`.
 func TestRunSessionsFix_MissingHooksAndRetiredDenyRule(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
@@ -1240,7 +1351,10 @@ func TestRunSessionsFix_MissingHooksAndRetiredDenyRule(t *testing.T) {
 
 	out := stdout.String()
 	require.Contains(t, out, "Claude Code permissions: STALE RULE")
+	require.Contains(t, out, "✓ Fixed: rule removed")
 	require.Contains(t, out, "✓ Fixed: missing hooks added")
+	require.Contains(t, out, "✓ Claude Code hook config: OK")
+	require.NotContains(t, out, "entire agent add")
 	data, err = os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), agent.MetadataDenyRule)
@@ -1248,7 +1362,7 @@ func TestRunSessionsFix_MissingHooksAndRetiredDenyRule(t *testing.T) {
 
 // A failed install is doctor's error: it reports no fix, and the settings file
 // is left as it was.
-func TestCheckHookDrift_ClaudeCodeMissingHooksInstallFails(t *testing.T) {
+func TestCheckAgentSettings_InstallFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not honor the permission bits this test removes")
 	}
@@ -1266,7 +1380,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksInstallFails(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, os.Chmod(claudeDir, 0o750)) })
 
 	cmd, stdout := newTestCmd(t)
-	require.Error(t, checkHookDrift(cmd, true))
+	require.Error(t, checkAgentSettings(cmd, true))
 
 	require.NotContains(t, stdout.String(), "✓ Fixed")
 	after, err := os.ReadFile(settingsPath)
@@ -1274,10 +1388,12 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksInstallFails(t *testing.T) {
 	require.Equal(t, string(before), string(after))
 }
 
-// The install that adds missing hooks also replaces outdated Entire hooks, as
-// in a config from before the Agent and Skill matchers. Doctor says so, so
-// the user reviewing the settings diff is not surprised by it.
-func TestCheckHookDrift_ClaudeCodeMissingHooksReportsOtherChanges(t *testing.T) {
+// A config from before the Agent and Skill matchers, with bare commands and
+// the retired post-todo hook, gets its missing hooks and keeps the rest: the
+// add-only fix cannot tell an outdated Entire hook from a newer one. The drift
+// check then reports the leftovers and names `entire agent add`, which is the
+// user's call.
+func TestCheckAgentSettings_OldShapesStayAndDriftSaysSo(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
@@ -1293,20 +1409,30 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksReportsOtherChanges(t *testing.T) 
     ]
   }
 }`
-	require.NoError(t, os.WriteFile(filepath.Join(claudeDir, claudecode.ClaudeSettingsFileName), []byte(stale), 0o600))
+	settingsPath := filepath.Join(claudeDir, claudecode.ClaudeSettingsFileName)
+	require.NoError(t, os.WriteFile(settingsPath, []byte(stale), 0o600))
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, true))
+	require.NoError(t, checkAgentSettings(cmd, true))
 
 	out := stdout.String()
 	require.Contains(t, out, "✓ Fixed: missing hooks added")
-	require.Contains(t, out, "Updated outdated Entire hooks for Claude Code")
-	require.Equal(t, claudecode.HooksCurrent, claudecode.CheckHookConfig(context.Background()))
+	require.NotContains(t, out, "Updated outdated Entire hooks")
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "entire hooks claude-code post-todo", "the add-only fix keeps what it does not know")
+	require.Equal(t, claudecode.HooksOutdated, claudecode.CheckHookConfig(context.Background()))
+
+	cmd, stdout = newTestCmd(t)
+	checkHookDrift(cmd)
+	out = stdout.String()
+	require.Contains(t, out, "Claude Code hooks: OUT OF DATE")
+	require.Contains(t, out, "Run `entire agent add claude-code` to update it.")
 }
 
 // An older config missing other hooks gets the same fix, without the intent
 // line when its intent hook is present, and none when intent is off.
-func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
+func TestCheckAgentSettings_IntentLine(t *testing.T) {
 	tests := []struct {
 		name       string
 		remove     string
@@ -1332,7 +1458,7 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
 			removeClaudePostToolUseMatcher(t, filepath.Join(dir, claudeDirName, claudecode.ClaudeSettingsFileName), tt.remove)
 
 			cmd, stdout := newTestCmd(t)
-			require.NoError(t, checkHookDrift(cmd, false))
+			require.NoError(t, checkAgentSettings(cmd, false))
 			out := stdout.String()
 			require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
 			require.Equal(t, tt.wantIntent, strings.Contains(out, "Session intents aren't sent live"), "output: %s", out)
@@ -1340,10 +1466,11 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
 	}
 }
 
-// TestCheckHookTimeouts_RestoresWhatEnableWrites — a Claude Code config from
-// before hook timeouts existed is repaired to exactly what `entire enable`
-// writes today, and a repaired config is left alone on the next run.
-func TestCheckHookTimeouts_RestoresWhatEnableWrites(t *testing.T) {
+// A Claude Code config from before hook timeouts existed is reported, left
+// alone without an answer, and on --force repaired to exactly what
+// `entire enable` writes today; a repaired config is left alone on the next run.
+func TestCheckAgentSettings_RestoresTimeoutsEnableWrites(t *testing.T) {
+	t.Setenv(interactive.EnvTestTTY, "0")
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 
@@ -1359,25 +1486,34 @@ func TestCheckHookTimeouts_RestoresWhatEnableWrites(t *testing.T) {
 	require.NoError(t, os.WriteFile(settingsPath, untimed, 0o600))
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
-	require.Contains(t, stdout.String(), "Claude Code hooks: OUT OF DATE")
-
-	cmd, stdout = newTestCmd(t)
-	checkHookTimeouts(cmd)
+	require.NoError(t, checkAgentSettings(cmd, false))
 	out := stdout.String()
 	require.Contains(t, out, "Claude Code hooks: MISSING TIMEOUTS")
-	require.Contains(t, out, "✓ Fixed: timeouts added (your own hooks and timeouts are untouched).")
-
+	require.Contains(t, out, doctorAskFromTerminal)
+	require.NotContains(t, out, "✓ Fixed")
 	got, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Equal(t, string(untimed), string(got), "nothing changes without --force or a yes")
+
+	cmd, stdout = newTestCmd(t)
+	checkHookDrift(cmd)
+	require.NotContains(t, stdout.String(), "OUT OF DATE", "the settings step already reported it")
+
+	cmd, stdout = newTestCmd(t)
+	require.NoError(t, checkAgentSettings(cmd, true))
+	out = stdout.String()
+	require.Contains(t, out, "Claude Code hooks: MISSING TIMEOUTS")
+	require.Contains(t, out, "✓ Fixed: timeouts added (your own hooks and timeouts are untouched).")
+	got, err = os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(got))
 
 	cmd, stdout = newTestCmd(t)
-	checkHookTimeouts(cmd)
+	require.NoError(t, checkAgentSettings(cmd, true))
 	require.Empty(t, stdout.String())
 
 	cmd, stdout = newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
+	checkHookDrift(cmd)
 	require.Contains(t, stdout.String(), "Claude Code hook config: OK")
 }
 
@@ -2369,7 +2505,7 @@ func TestCheckHookDrift_AntigravityWarnsWithoutSessionStart(t *testing.T) {
 	writeAntigravityPreInvocationEntryForDoctor(t, dir, agent.HookHostIsWindows())
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
+	checkHookDrift(cmd)
 
 	out := stdout.String()
 	require.Contains(t, out, "hooks: OUT OF DATE")
@@ -2392,7 +2528,7 @@ func TestCheckHookDrift_DroidWrittenForAnotherOS(t *testing.T) {
 	t.Cleanup(agent.SetWindowsHookProbeForTesting("linux", nil))
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkHookDrift(cmd, false))
+	checkHookDrift(cmd)
 
 	out := stdout.String()
 	require.Contains(t, out, "Factory AI Droid hooks: WRITTEN FOR ANOTHER OS")
