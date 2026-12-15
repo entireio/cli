@@ -3563,6 +3563,10 @@ type StartedTurn struct {
 	// AgentType is the session's owner after this turn start's corrections;
 	// empty when no owner is known.
 	AgentType types.AgentType
+	// PreviousTurnRunning: the session's last turn had not ended when this one
+	// started, read under the lock (TurnStartHint.TurnRunning is the unlocked
+	// reading of the same).
+	PreviousTurnRunning bool
 }
 
 // ErrDuplicateTurnStart is InitializeSessionForPrompt finding that this
@@ -3637,7 +3641,11 @@ type TurnStartHint struct {
 	Repeat bool
 	// TurnRunning: the session's last turn never ended, as when the user
 	// interrupted it and the agent sent no Stop. The edits that turn made were
-	// never saved, so they must not read as dirty before the new prompt.
+	// never saved, so they must not read as dirty before the new prompt. It
+	// has no time bound: a prompt sent an hour after an interrupt still finds
+	// that turn's edits unsaved. A session whose agent died stays active until
+	// the session sweep ends it, and carrying over attributes no more than
+	// before the dirty-file baseline, which counted every dirty file.
 	TurnRunning bool
 }
 
@@ -3738,6 +3746,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	// start won the race and saved its own; either way the saved one is the
 	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
+		previousTurnRunning := state.Phase.IsActive()
 		if err := claimTurnStart(state, dedupe); err != nil {
 			return err
 		}
@@ -3748,7 +3757,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 		}
 		captureSessionBranch(repo, state)
 		captureSessionOwner(state)
-		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType, PreviousTurnRunning: previousTurnRunning}
 		return nil
 	})
 	if errors.Is(mutErr, ErrDuplicateTurnStart) {
@@ -3796,6 +3805,7 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 			slog.String("adopted_into_worktree", state.AdoptedIntoWorktreePath))
 		return out, ErrMutationSkip
 	}
+	previousTurnRunning := state.Phase.IsActive()
 	if err := claimTurnStart(state, in.dedupe); err != nil {
 		return out, err
 	}
@@ -3860,7 +3870,7 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 
 	state.LastCheckpointID = ""
 	state.TurnCheckpointIDs = nil
-	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
+	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType, PreviousTurnRunning: previousTurnRunning}
 	return out, nil
 }
 

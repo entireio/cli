@@ -22,8 +22,10 @@ func TestInitializeSessionForPrompt_SkipsARepeatOfTheRunningTurn(t *testing.T) {
 	ctx := context.Background()
 	s := &ManualCommitStrategy{}
 	const sessionID = "dedupe-session"
+	var started StartedTurn
 	start := func(prompt, agentTurnID string) error {
-		_, err := s.InitializeSessionForPrompt(ctx, sessionID, agent.AgentTypeCodex, "", prompt, "", agentTurnID, true)
+		var err error
+		started, err = s.InitializeSessionForPrompt(ctx, sessionID, agent.AgentTypeCodex, "", prompt, "", agentTurnID, true)
 		return err
 	}
 	turnID := func() string {
@@ -34,6 +36,7 @@ func TestInitializeSessionForPrompt_SkipsARepeatOfTheRunningTurn(t *testing.T) {
 
 	assert.Equal(t, TurnStartHint{}, ReadTurnStartHint(ctx, sessionID, "fix the bug", "", true), "no turn yet")
 	require.NoError(t, start("fix the bug", ""))
+	assert.False(t, started.PreviousTurnRunning, "the session's first turn")
 	first := turnID()
 	assert.Equal(t, TurnStartHint{Repeat: true, TurnRunning: true}, ReadTurnStartHint(ctx, sessionID, "fix the bug", "", true))
 	assert.Equal(t, TurnStartHint{TurnRunning: true}, ReadTurnStartHint(ctx, sessionID, "fix the bug", "", false), "cannot repeat")
@@ -42,6 +45,7 @@ func TestInitializeSessionForPrompt_SkipsARepeatOfTheRunningTurn(t *testing.T) {
 	assert.Equal(t, first, turnID(), "the repeat leaves the running turn alone")
 
 	require.NoError(t, start("fix the bug", "turn-2"), "a new agent turn ID is a new prompt")
+	assert.True(t, started.PreviousTurnRunning, "the first turn never ended")
 	second := turnID()
 	assert.NotEqual(t, first, second)
 
@@ -53,6 +57,7 @@ func TestInitializeSessionForPrompt_SkipsARepeatOfTheRunningTurn(t *testing.T) {
 	state.Phase = session.PhaseIdle
 	require.NoError(t, s.saveSessionState(ctx, state))
 	require.NoError(t, start("another prompt", ""), "the same prompt after its turn ended is a new turn")
+	assert.False(t, started.PreviousTurnRunning, "the turn before ended")
 	fourth := turnID()
 	assert.NotEqual(t, third, fourth)
 

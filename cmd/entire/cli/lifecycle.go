@@ -386,7 +386,10 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 // snapshotTaken is false when takePromptStartSnapshot took this turn start
 // for a repeat. If the check under the lock finds otherwise (the running turn
 // ended in between), this is a new turn, and its snapshot is taken now, before
-// the agent acts on the prompt; a failure there is logged.
+// the agent acts on the prompt; a failure there is logged. Whether the dirty-file
+// baseline carries over is the lock's answer (StartedTurn.PreviousTurnRunning),
+// as the turn may have ended since the hint; a turn start that failed keeps
+// the hint's, a running turn.
 func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat, snapshotTaken bool) (strategy.StartedTurn, bool) {
 	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
 		mayRepeat)
@@ -400,8 +403,8 @@ func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCo
 			slog.String("error", err.Error()))
 	}
 	if !snapshotTaken {
-		// The hint saw the running turn, so its dirty-file baseline carries over.
-		if capErr := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, true); capErr != nil {
+		turnRunning := err != nil || started.PreviousTurnRunning
+		if capErr := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, turnRunning); capErr != nil {
 			logging.Warn(logCtx, "failed to capture pre-prompt state after the repeat check",
 				slog.String("session_id", event.SessionID), slog.String("error", capErr.Error()))
 		}

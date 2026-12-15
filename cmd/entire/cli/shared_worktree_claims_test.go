@@ -586,8 +586,9 @@ func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
 	require.Contains(t, before.DirtyTrackedFileStats, "a.txt")
 	require.NotContains(t, before.DirtyTrackedFileStats, "c.txt")
 
-	// A shell edit, then an interrupt: no turn end.
+	// Shell edits, one to a file already dirty, then an interrupt: no turn end.
 	testutil.WriteFile(t, dir, "c.txt", "c, edited by the agent\n")
+	testutil.WriteFile(t, dir, "a.txt", "a, edited again by the agent\n")
 	second := &agent.Event{
 		Type: agent.TurnStart, SessionID: first.SessionID, Prompt: "now something else", TurnID: "turn-2", Timestamp: time.Now(),
 	}
@@ -598,11 +599,17 @@ func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
 	require.NotNil(t, after)
 	require.NotContains(t, after.DirtyTrackedFileStats, "c.txt", "the interrupted turn's edit reads as dirty before the new prompt")
 	require.Equal(t, before.DirtyTrackedFileStats, after.DirtyTrackedFileStats, "files dirty before the interrupted turn keep their stats")
+
+	// The next turn end claims both edits, and not the deletion from before.
+	modified, _, deleted := after.statusClaim(dir, first.SessionID, nil).narrow(ctx, []string{"a.txt", "c.txt"}, nil, []string{"b.txt"})
+	require.Equal(t, []string{"a.txt", "c.txt"}, modified)
+	require.Empty(t, deleted)
 }
 
 // The unlocked repeat check is a hint: when the check under the lock finds a
 // new turn instead (the running one ended in between), the turn still gets
-// its prompt-start snapshot.
+// its prompt-start snapshot, with a fresh dirty-file baseline, as no turn was
+// running when it started.
 func TestInitializeTurnSession_TakesTheSnapshotTheHintSkipped(t *testing.T) {
 	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
 	newDirtyTrackedRepo(t)
@@ -617,4 +624,5 @@ func TestInitializeTurnSession_TakesTheSnapshotTheHintSkipped(t *testing.T) {
 	state, err := LoadPrePromptState(ctx, event.SessionID)
 	require.NoError(t, err)
 	require.NotNil(t, state, "a new turn the hint took for a repeat has no prompt-start snapshot")
+	require.Contains(t, state.DirtyTrackedFileStats, "a.txt", "the files dirty before the turn are its baseline")
 }

@@ -150,6 +150,9 @@ func statDirtyTrackedFiles(ctx context.Context, files []string) map[string]Untra
 // dirty before this prompt; a file dirty before that turn and unchanged since
 // keeps its stat and stays out. Without an earlier snapshot, or one written
 // before the baseline existed, every dirty file counts as changed, as before.
+// Untracked files do not carry over, as before: one the unfinished turn
+// created through a shell command reads as present before this prompt, and
+// is saved only if this turn changes it.
 func interruptedTurnDirtyBaseline(ctx context.Context, sessionID string, dirty []string) map[string]UntrackedFileStat {
 	previous, err := LoadPrePromptState(ctx, sessionID)
 	if err != nil {
