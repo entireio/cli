@@ -376,6 +376,31 @@ func TestSharedCheckout_InterruptedTurnsShellEditIsClaimed(t *testing.T) {
 	assertFilesTouched(t, env, sess, "a.txt")
 }
 
+// TestSharedCheckout_InterruptedTurnsShellEditSurvivesAResume covers a turn
+// the user interrupts and then closes the session: the session ends and is
+// resumed, so its turn no longer reads as running when the next prompt
+// arrives, but the shell edit is still unsaved and must not read as dirty
+// before that prompt.
+func TestSharedCheckout_InterruptedTurnsShellEditSurvivesAResume(t *testing.T) {
+	t.Parallel()
+	env := newSharedCheckoutEnv(t)
+
+	sess := env.NewSession()
+	startTurn(t, env, sess)
+	env.WriteFile("a.txt", "a, edited by the agent's shell\n")
+	if err := env.SimulateSessionEnd(sess.ID); err != nil {
+		t.Fatalf("SimulateSessionEnd failed: %v", err)
+	}
+	if out := env.SimulateSessionStartWithOutput(sess.ID); out.Err != nil {
+		t.Fatalf("SimulateSessionStart failed: %v", out.Err)
+	}
+	promptAgain(t, env, sess)
+	sess.CreateTranscript("now something else", nil)
+	endTurn(t, env, sess)
+
+	assertFilesTouched(t, env, sess, "a.txt")
+}
+
 // TestSharedCheckout_TurnAfterAnInterruptedOneSkipsTheOverlapRule pins a
 // known limit: another session's turn runs and ends while a turn is
 // interrupted. The next turn end saves the interrupted turn's edits too, and

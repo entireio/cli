@@ -153,8 +153,8 @@ func statDirtyTrackedFiles(ctx context.Context, files []string) map[string]Untra
 }
 
 // followUnfinishedTurn adjusts s, the snapshot for a prompt sent while the
-// session's last turn never ended (strategy.StartedTurn.PreviousTurnRunning),
-// given previous, the snapshot that turn started from. Its dirty-file baseline
+// session's last turn never ended (see savePromptStartSnapshot), given
+// previous, the snapshot that turn started from. Its dirty-file baseline
 // keeps only the files previous recorded with the same stat: a file the
 // unfinished turn changed then reads as changed at turn end, which saves it,
 // and one dirty before that turn and unchanged since stays out. With no
@@ -433,17 +433,19 @@ func (s *PrePromptState) save(ctx context.Context) error {
 
 // savePromptStartSnapshot saves snapshot, taken before the session lock
 // started the turn, as the turn's pre-prompt state. A prompt sent while the
-// session's last turn never ended (started.PreviousTurnRunning) keeps that
-// turn's unsaved edits (followUnfinishedTurn); the state it started from is
-// still on disk, since only a turn end removes it.
+// session's last turn never ended keeps that turn's unsaved edits
+// (followUnfinishedTurn). Only a turn end removes the pre-prompt state, so
+// the state that turn started from is still on disk, also when the session
+// ended and was resumed since, which leaves the turn no longer running
+// (started.PreviousTurnRunning is false then).
 func savePromptStartSnapshot(ctx context.Context, snapshot *PrePromptState, started strategy.StartedTurn) error {
-	if started.PreviousTurnRunning {
-		previous, err := LoadPrePromptState(ctx, snapshot.SessionID)
-		if err != nil {
-			logging.Debug(logging.WithComponent(ctx, "state"), "cannot load the unfinished turn's pre-prompt state",
-				slog.String("error", err.Error()))
-			previous = nil
-		}
+	previous, err := LoadPrePromptState(ctx, snapshot.SessionID)
+	if err != nil {
+		logging.Debug(logging.WithComponent(ctx, "state"), "cannot load the unfinished turn's pre-prompt state",
+			slog.String("error", err.Error()))
+		previous = nil
+	}
+	if started.PreviousTurnRunning || previous != nil {
 		snapshot.followUnfinishedTurn(previous)
 	}
 	return snapshot.save(ctx)
