@@ -21,6 +21,12 @@ type CustomRulesConfig struct {
 	// mismatches are logged but do not drop the rule.
 	Packs []*Pack
 
+	// User are the developer's own rules from the user settings file
+	// (user_redaction). A list rather than a map, and compiled separately from
+	// Inline, so a label defined both there and in the repository's settings
+	// keeps both patterns: neither rule set can replace or shadow the other.
+	User []LabeledPattern
+
 	// Logger receives this package's diagnostics (rule compile errors,
 	// sample mismatches). The CLI injects the logger its entry point
 	// initialized so warnings reach .entire/logs/ instead of the
@@ -28,6 +34,24 @@ type CustomRulesConfig struct {
 	// nil means slog.Default(), preserving standalone behavior for
 	// library consumers and tests.
 	Logger *slog.Logger
+}
+
+// ValidatePattern reports why a user-supplied pattern would be skipped by
+// ConfigureCustomRules or ConfigurePII (it fails to compile or can match the
+// empty string), or nil when it would be used. The error never contains the
+// pattern, which may be the very value the rule exists to keep out of logs.
+func ValidatePattern(pattern string) error {
+	_, err := compileUserPattern(pattern)
+	if err == nil {
+		return nil
+	}
+	return errors.New(compileErrorAttr(err).Value.String())
+}
+
+// LabeledPattern is one user-supplied regex and the label that names it.
+type LabeledPattern struct {
+	Label   string
+	Pattern string
 }
 
 // compiledCustomRule is a compiled regex retained across calls.
@@ -168,6 +192,19 @@ func ConfigureCustomRules(cfg CustomRulesConfig) {
 			pattern,
 			"skipping invalid custom_redactions pattern",
 			slog.String("label", label),
+		)
+		if ok {
+			state.rules = append(state.rules, compiled)
+		}
+	}
+
+	for _, rule := range cfg.User {
+		compiled, ok := compileCustomRule(
+			logger,
+			rule.Label,
+			rule.Pattern,
+			"skipping invalid user_redaction pattern",
+			slog.String("label", rule.Label),
 		)
 		if ok {
 			state.rules = append(state.rules, compiled)
