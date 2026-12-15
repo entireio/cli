@@ -5,8 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,4 +58,109 @@ func TestOpenSessionIntentRepoClient_GitFailureIsNotNoRepo(t *testing.T) {
 	_, _, err := openSessionIntentRepoClient(t.Context(), false)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, errSessionIntentNoRepo)
+}
+
+// recordIntentSpawns replaces the sender spawn with a recorder of the session
+// IDs it was started for.
+func recordIntentSpawns(t *testing.T) *[]string {
+	t.Helper()
+	var spawned []string
+	spawn := sessionIntentSpawn
+	sessionIntentSpawn = func(_, sessionID string) { spawned = append(spawned, sessionID) }
+	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	return &spawned
+}
+
+func saveEndedIntentSession(t *testing.T, sessionID string, si session.IntentState) {
+	t.Helper()
+	now := time.Now()
+	ended := now.Add(-10 * time.Minute)
+	require.NoError(t, strategy.SaveSessionState(context.Background(), &strategy.SessionState{
+		SessionID:           sessionID,
+		BaseCommit:          testBaseCommit,
+		Phase:               session.PhaseEnded,
+		StartedAt:           now.Add(-time.Hour),
+		EndedAt:             &ended,
+		LastInteractionTime: &ended,
+		SessionIntent:       &si,
+	}))
+}
+
+func loadIntentState(t *testing.T, sessionID string) *session.IntentState {
+	t.Helper()
+	st, err := strategy.LoadSessionState(context.Background(), sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, st)
+	return st.SessionIntent
+}
+
+// No hook runs for an ended session again, so a later session's start sends
+// any end still owed to entire-api: not one already sent, held back, or whose
+// sender just started, and never the starting session's own.
+func TestResendOverdueSessionIntentEnds(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
+	t.Chdir(setupGitRepoForPhaseTest(t))
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+
+	now := time.Now()
+	endedAt := now.Add(-10 * time.Minute)
+	oldSpawn := now.Add(-time.Hour)
+	recentSpawn := now.Add(-10 * time.Second)
+	blockedUntil := now.Add(time.Hour)
+	sentEnd := func() session.IntentState {
+		return session.IntentState{
+			Text: "ship it", SetAt: endedAt, SentText: "ship it", SentSetAt: &endedAt,
+			EndedAt: &endedAt, SpawnedAt: &oldSpawn,
+		}
+	}
+
+	due := sentEnd()
+	saveEndedIntentSession(t, "2026-12-15-intent-end-due", due)
+	alreadySent := sentEnd()
+	alreadySent.EndedSent = true
+	saveEndedIntentSession(t, "2026-12-15-intent-end-sent", alreadySent)
+	blocked := sentEnd()
+	blocked.BlockedUntil = &blockedUntil
+	saveEndedIntentSession(t, "2026-12-15-intent-end-blocked", blocked)
+	throttled := sentEnd()
+	throttled.SpawnedAt = &recentSpawn
+	saveEndedIntentSession(t, "2026-12-15-intent-end-throttled", throttled)
+	saveEndedIntentSession(t, "2026-12-15-intent-end-starting", sentEnd())
+
+	before := time.Now()
+	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-starting")
+
+	require.Equal(t, []string{"2026-12-15-intent-end-due"}, *spawned)
+	got := loadIntentState(t, "2026-12-15-intent-end-due").SpawnedAt
+	require.NotNil(t, got)
+	require.False(t, got.Before(before), "the spawn is recorded, so the next start does not repeat it")
+	require.True(t, loadIntentState(t, "2026-12-15-intent-end-throttled").SpawnedAt.Equal(recentSpawn),
+		"a throttled session is left as it was")
+
+	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-starting")
+	require.Len(t, *spawned, 1, "a sender just started for the end, so another start waits")
+}
+
+// Opted out, the end of an intent entire-api may hold still goes out, so it
+// leaves the list; an intent that was never sent has no end to send.
+func TestResendOverdueSessionIntentEnds_OptedOut(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
+	t.Chdir(setupGitRepoForPhaseTest(t))
+	writeSessionIntentSetting(t, false)
+	spawned := recordIntentSpawns(t)
+
+	endedAt := time.Now().Add(-10 * time.Minute)
+	oldSpawn := time.Now().Add(-time.Hour)
+	saveEndedIntentSession(t, "2026-12-15-intent-end-held", session.IntentState{
+		Text: "ship it", SetAt: endedAt, SentText: "ship it", SentSetAt: &endedAt,
+		EndedAt: &endedAt, SpawnedAt: &oldSpawn,
+	})
+	saveEndedIntentSession(t, "2026-12-15-intent-end-never-sent", session.IntentState{
+		Text: "ship it", SetAt: endedAt, EndedAt: &endedAt, SpawnedAt: &oldSpawn,
+	})
+
+	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-other")
+
+	require.Equal(t, []string{"2026-12-15-intent-end-held"}, *spawned)
 }

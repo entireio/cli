@@ -654,6 +654,42 @@ func TestSessionIntent_SessionStopSendsEnded(t *testing.T) {
 	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
 }
 
+// No hook runs for an ended session again, so an end that failed to send is
+// retried from the start of a later session in the same repository, under the
+// failed attempt's Idempotency-Key. The session changes a file: an ended
+// session with nothing to condense is removed from session state.
+func TestSessionIntent_LaterSessionStartResendsFailedEnd(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sess := env.NewSession()
+	sessionID := sess.ID
+	require.NoError(t, env.SimulateUserPromptSubmitWithTranscriptPath(sessionID, sess.TranscriptPath))
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	env.WriteFile("button.js", "red\n")
+	sess.CreateTranscript("make the button red", []FileChange{{Path: "button.js", Content: "red\n"}})
+	require.NoError(t, env.SimulateStop(sessionID, sess.TranscriptPath))
+	runSender(t, env, sessionID)
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.Error(t, err, "the end send fails")
+	require.False(t, sessionIntentState(t, env, sessionID).EndedSent)
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+	ageSpawn(t, env, sessionID)
+	out := env.SimulateSessionStartWithOutput(env.NewSession().ID)
+	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
+	require.True(t, spawnedRecently(t, env, sessionID), "a later session start must start a sender for the failed end")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[2].Body))
+	require.Equal(t, posts[1].Key, posts[2].Key, "the retry resends the end under its key")
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+}
+
 // A session can end while its first send is still in flight, or after it
 // failed. The end is kept either way: the next send carries the intent and
 // the end together, so the row the server may hold does not stay listed.
