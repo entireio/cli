@@ -201,7 +201,8 @@ type projectHooks struct {
 //     rather than step aside for a file Claude Code may not load.
 //   - .claude/settings.local.json is read from the repository root, the
 //     main checkout's root in a linked worktree; a file older versions left
-//     in the launch directory is still read alongside it.
+//     in the launch directory is still read alongside it when that is a
+//     subdirectory or a linked worktree's root.
 //
 // A project file that is the user-level one (a repository at the home
 // directory) is skipped, as is one that is absent, unreadable, or malformed:
@@ -347,14 +348,16 @@ const claudeLocalSettingsRel = ".claude/settings.local.json"
 // projectSettingsLocations lists the project settings files Claude Code
 // loads for this session; see projectEntireHookEvents.
 func projectSettingsLocations(ctx context.Context, repoRoot string, cwdIsLaunchDir bool) []projectSettingsLocation {
-	locs := []projectSettingsLocation{{root: claudeMainCheckoutRoot(ctx, repoRoot), rel: claudeLocalSettingsRel}}
+	mainRoot := claudeMainCheckoutRoot(ctx, repoRoot)
+	locs := []projectSettingsLocation{{root: mainRoot, rel: claudeLocalSettingsRel}}
 	launchRel, ok := claudeLaunchDirRel(repoRoot, cwdIsLaunchDir)
 	if !ok {
 		return locs
 	}
 	locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, ".claude", ClaudeSettingsFileName)})
-	if launchRel != "." {
-		// The legacy local file in a subdirectory launch directory.
+	if launchRel != "." || mainRoot != repoRoot {
+		// The legacy local file in a launch directory that is not the main
+		// checkout's root: a subdirectory or a linked worktree's root.
 		locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, claudeLocalSettingsRel)})
 	}
 	return locs

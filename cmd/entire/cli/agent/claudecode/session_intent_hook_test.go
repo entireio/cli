@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	agentpkg "github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -247,11 +248,7 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			}
 			writeUserSettings(t, tt.user)
 			if tt.local {
-				local := ClaudeSettings{}
-				local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
-				data, err := json.Marshal(local)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".claude", "settings.local.json"), data, 0o600))
+				writeLocalIntentHook(t, filepath.Join(tempDir, ".claude"))
 			}
 
 			ctx := context.Background()
@@ -259,6 +256,72 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
 		})
 	}
+}
+
+// In a linked worktree Claude Code reads settings.local.json at the main
+// checkout's root, and still reads a legacy file in the launch directory
+// alongside it. A worktree's own local file therefore catches the echo when
+// the session was launched at the worktree's root, but not when it was
+// launched from a subdirectory. The missing-required-hooks check still
+// reports the shared file.
+func TestMissingSessionIntentHook_LinkedWorktreeLocalFile(t *testing.T) {
+	tests := []struct {
+		name      string
+		launchDir string // relative to the worktree; "" leaves $CLAUDE_PROJECT_DIR unset
+		inSession bool
+		inMain    bool // the local file sits at the main checkout's root, not the worktree's
+		want      bool
+	}{
+		{name: "worktree's own local file, launched at its root", launchDir: ".", inSession: true},
+		{name: "worktree's own local file, run by hand at its root"},
+		{name: "worktree's own local file, launched from a subdirectory", launchDir: "sub", inSession: true, want: true},
+		{name: "main checkout's local file, launched at the worktree root", launchDir: ".", inSession: true, inMain: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			main := t.TempDir()
+			testutil.InitRepo(t, main)
+			testutil.WriteFile(t, main, "f.txt", "x")
+			testutil.GitAdd(t, main, "f.txt")
+			testutil.GitCommit(t, main, "init")
+			wt := filepath.Join(t.TempDir(), "wt")
+			testutil.RunGit(t, main, "worktree", "add", "-q", wt)
+			t.Chdir(wt)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			removePostToolUseMatcher(t, wt, sessionIntentToolMatcher)
+			if tt.launchDir != "" {
+				launchDir := filepath.Join(wt, tt.launchDir)
+				require.NoError(t, os.MkdirAll(launchDir, 0o750))
+				t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			}
+			localDir := filepath.Join(wt, ".claude")
+			if tt.inMain {
+				localDir = filepath.Join(main, ".claude")
+			}
+			writeLocalIntentHook(t, localDir)
+
+			ctx := context.Background()
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, tt.inSession))
+			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
+		})
+	}
+}
+
+// writeLocalIntentHook writes a settings.local.json in dir whose only hook is
+// Entire's session-intent hook under Bash.
+func writeLocalIntentHook(t *testing.T, dir string) {
+	t.Helper()
+	local := ClaudeSettings{}
+	local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
+	data, err := json.Marshal(local)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.local.json"), data, 0o600))
 }
 
 // userSettingsState is the user-level Claude Code settings a test sets up.

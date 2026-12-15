@@ -287,16 +287,20 @@ func TestProjectHookSupersedesVerb_LaunchDirectory(t *testing.T) {
 }
 
 // In a linked worktree Claude Code reads settings.local.json at the main
-// checkout's root, not the worktree's, so a hook there covers the session and
-// one left only in the worktree's own .claude does not.
+// checkout's root, so a hook there covers the session. The worktree's own
+// file counts only when the session was launched there, since Claude Code
+// still reads a legacy file in the starting directory; with the launch
+// directory unknown it does not.
 func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 	older := "entire hooks claude-code user-prompt-submit"
 	for name, tc := range map[string]struct {
-		inMain bool
-		want   bool
+		inMain         bool
+		launchedAtRoot bool
+		want           bool
 	}{
-		"local file at the main checkout root": {true, true},
-		"local file only in the worktree":      {false, false},
+		"local file at the main checkout root":                  {true, false, true},
+		"local file only in the worktree":                       {false, false, false},
+		"local file only in the worktree, launched at its root": {false, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -309,6 +313,9 @@ func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 			wt := filepath.Join(t.TempDir(), "wt")
 			testutil.RunGit(t, main, "worktree", "add", "-q", wt)
 			t.Chdir(wt)
+			if tc.launchedAtRoot {
+				t.Setenv("CLAUDE_PROJECT_DIR", wt)
+			}
 			dir := filepath.Join(wt, ".claude")
 			if tc.inMain {
 				dir = filepath.Join(main, ".claude")
