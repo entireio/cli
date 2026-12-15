@@ -217,8 +217,9 @@ func TestNormalizeAgentPaths_AliasedWorkingDirectory(t *testing.T) {
 }
 
 // TestNormalizeAgentPaths_RootedPathsWindows: a transcript can spell an
-// absolute path without its drive letter (/Users/...) or the MSYS way
-// (/c/Users/...). Neither is a name to place in the agent's directory.
+// absolute path without its drive letter, with slashes (/Users/...) or
+// backslashes (\Users\...), or the MSYS way (/c/Users/...). None is a name to
+// place in the agent's directory.
 func TestNormalizeAgentPaths_RootedPathsWindows(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != windowsGOOS {
@@ -227,7 +228,8 @@ func TestNormalizeAgentPaths_RootedPathsWindows(t *testing.T) {
 	root := t.TempDir()
 	slashed := filepath.ToSlash(root)
 	driveless := slashed[2:] + "/docs/red.md"
+	backslashed := root[2:] + `\docs\red.md`
 	msys := "/" + strings.ToLower(slashed[:1]) + slashed[2:] + "/docs/red.md"
-	require.Equal(t, []string{"docs/red.md", "docs/red.md", "sub/docs/red.md"},
-		normalizeAgentPaths([]string{driveless, msys, "docs/red.md"}, filepath.Join(root, "sub"), root))
+	require.Equal(t, []string{"docs/red.md", "docs/red.md", "docs/red.md", "sub/docs/red.md"},
+		normalizeAgentPaths([]string{driveless, backslashed, msys, "docs/red.md"}, filepath.Join(root, "sub"), root))
 }
