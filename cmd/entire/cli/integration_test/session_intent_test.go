@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
@@ -285,6 +286,20 @@ func startClaudeSession(t *testing.T, env *TestEnv) string {
 	sess := env.NewSession()
 	require.NoError(t, env.SimulateUserPromptSubmitWithPrompt(sess.ID, "make the button red"))
 	return sess.ID
+}
+
+// A detached sender runs without --insecure-http-auth and would only refuse a
+// plain-HTTP data URL, so the hook starts none and logs why instead.
+func TestSessionIntent_InsecureDataURLStartsNoSender(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+
+	require.True(t, spawnedRecently(t, env, sessionID), "a sender was due")
+	logData, err := os.ReadFile(filepath.Join(env.RepoDir, filepath.FromSlash(logging.LogsDir), logging.LogFileName))
+	require.NoError(t, err)
+	require.Contains(t, string(logData), "session intent sender not started")
 }
 
 // The hook records the redacted intent in session state, never the secret,
