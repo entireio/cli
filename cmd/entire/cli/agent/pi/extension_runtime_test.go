@@ -20,6 +20,7 @@ import (
 const extensionDriver = `
 import { pathToFileURL } from "node:url"
 import { spawnSync } from "node:child_process"
+import { appendFileSync } from "node:fs"
 
 // advanceMs entries move this clock forward.
 // wallMs steps move only the wall clock, as a system clock correction does.
@@ -51,6 +52,7 @@ for (const f of cfg.fire ?? []) {
   if (f.wallMs) { wallSkew += f.wallMs; continue }
   const event = f.data ?? { prompt: "x".repeat(f.promptBytes ?? 1) }
   for (const h of last[f.event] ?? []) await h(event, ctx)
+  if (f.logReturn) appendFileSync(process.env.ENTIRE_TEST_HOOK_LOG, f.event + " returned\n")
 }
 if (cfg.spawnChild) {
   const r = spawnSync(process.execPath, [...process.execArgv, process.argv[1], process.argv[2], JSON.stringify({ instances: 2 })], { encoding: "utf8" })
@@ -85,6 +87,9 @@ type fireEvent struct {
 	// WallMs, when set, moves only the wall clock, as a system clock
 	// correction does, instead of firing an event.
 	WallMs int `json:"wallMs,omitempty"`
+	// LogReturn appends "<event> returned" to the hook log once every
+	// handler for the event has returned.
+	LogReturn bool `json:"logReturn,omitempty"`
 }
 
 type driverResult struct {

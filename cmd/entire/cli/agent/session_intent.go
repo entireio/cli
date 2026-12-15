@@ -42,6 +42,13 @@ func SessionIntentOrActivity(sessionID, command string) *Event {
 	return ToolActivity(sessionID)
 }
 
+// SessionIntentEnd returns the ToolUse event that ends sessionID's intent
+// without ending the session, for an agent whose close signal cannot safely
+// be a SessionEnd.
+func SessionIntentEnd(sessionID string) *Event {
+	return &Event{Type: ToolUse, SessionID: sessionID, EndsSessionIntent: true, Timestamp: time.Now()}
+}
+
 // ShellCommandWithSessionIntent returns the command from a shell tool's input
 // ({"command": "<string>"}) when the input mentions the session intent marker.
 // The marker check comes before decoding, so the common shell call costs one
