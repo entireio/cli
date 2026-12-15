@@ -525,18 +525,31 @@ func fixedNames(t *testing.T, byProject map[string][]string) *repoNameIndex {
 func TestRepoCreateProjects_OnlyCreatableSortedByName(t *testing.T) {
 	t.Parallel()
 	projects := append(wizardTestProjects(), coreapi.Project{ID: "01ARZ3NDEKTSV4RRFFQ69G5FA4", Name: "nocaps"})
-	rows, hidden := repoCreateProjects(projects)
+	rows := repoCreateProjects(projects)
 	names := make([]string, len(rows))
 	for i, r := range rows {
 		names[i] = r.name
 	}
 	require.Equal(t, []string{"Acme", "beta", "nocaps"}, names, "a project reporting no capabilities is offered; the server decides")
-	require.Equal(t, 1, hidden)
+}
+
+func TestRepoCreateProjects_LeavesOutMirrorProjects(t *testing.T) {
+	t.Parallel()
+	mirror := coreapi.Project{
+		ID: "01KSAMGR8YW1KR3RF03RC70K93", Name: mirrorProjectNamePrefix + "01KSAMGR8YW1KR3RF03RC70K93",
+		OwnerName:    coreapi.NewOptString("acme-inc"),
+		Capabilities: coreapi.NewOptProjectCapabilities(coreapi.ProjectCapabilities{CanCreateRepository: true}),
+	}
+	rows := repoCreateProjects(append(wizardTestProjects(), mirror))
+	for _, r := range rows {
+		require.NotEqual(t, mirror.ID, r.id, "a GitHub owner's project holds mirrors only, as the flag form says")
+	}
+	require.Len(t, rows, 2)
 }
 
 func TestRepoProject_LabelsAlign(t *testing.T) {
 	t.Parallel()
-	rows, _ := repoCreateProjects(wizardTestProjects())
+	rows := repoCreateProjects(wizardTestProjects())
 	require.Equal(t, "Acme    (acme-inc, us, 3 repos)", rows[0].label(6))
 	require.Equal(t, "beta    (acme-inc, us, 1 repo)", rows[1].label(6))
 	require.Equal(t, "bare", repoProject{name: "bare"}.label(6))
@@ -824,7 +837,7 @@ func TestRepoCreateWizard_AccessibleRun(t *testing.T) {
 	require.Contains(t, shown, "1. acme")
 	require.Contains(t, shown, "2. beta")
 	require.NotContains(t, shown, "locked")
-	require.Contains(t, shown, "1 project hidden: you can't create repositories in it.")
+	require.NotContains(t, shown, "hidden", "left-out projects go unmentioned")
 	require.Contains(t, shown, "Command        entire repo create web --project beta --visibility public --object-format sha256")
 	require.NotContains(t, shown, testCreateProjectBeta, "no id is ever shown")
 

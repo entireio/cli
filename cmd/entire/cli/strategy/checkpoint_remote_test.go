@@ -342,8 +342,10 @@ func TestResolvePushSettings_WithCheckpointRemote_EntireMirror(t *testing.T) {
 // Not parallel: uses t.Chdir()
 //
 // When origin is an entire:// mirror of a different forge (et) than the
-// configured checkpoint provider (github), it must not route through the
-// mirror; it falls back to the provider's canonical host.
+// configured checkpoint provider (github), an owned store must not route
+// through the mirror; it falls back to the provider's canonical host. The
+// store is declared in settings.local.json: committed, the et owner could not
+// vouch for a github namespace and the store would be refused.
 func TestResolvePushSettings_EntireMirrorForgeMismatchFallsBackToProvider(t *testing.T) {
 	ctx := context.Background()
 
@@ -357,9 +359,10 @@ func TestResolvePushSettings_EntireMirrorForgeMismatchFallsBackToProvider(t *tes
 
 	entireDir := filepath.Join(localDir, ".entire")
 	require.NoError(t, os.MkdirAll(entireDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(entireDir, "settings.json"), []byte(`{"enabled": true}`), 0o644))
 	require.NoError(t, os.WriteFile(
-		filepath.Join(entireDir, "settings.json"),
-		[]byte(`{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "org/checkpoints"}}}`),
+		filepath.Join(entireDir, "settings.local.json"),
+		[]byte(`{"strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "org/checkpoints"}}}`),
 		0o644,
 	))
 
