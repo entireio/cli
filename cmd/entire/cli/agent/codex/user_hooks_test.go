@@ -360,3 +360,93 @@ func TestUserHooks_WindowsFormNeedsEntireExe(t *testing.T) {
 	require.ErrorContains(t, err, "entire.exe")
 	assert.NoFileExists(t, filepath.Join(home, HooksFileName))
 }
+
+// A Windows-form file written before Entire added commandWindows still counts
+// as the Windows form: the next install adds the field without running the sh
+// probe, so a probe that now finds sh does not flip every command, and the
+// user's own handlers keep the fields Entire does not model.
+func TestEnsureUserHooks_AddsCommandWindowsToAnOlderWindowsInstall(t *testing.T) {
+	home := userCodexHome(t)
+	probes := 0
+	works := false
+	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
+		probes++
+		return works
+	})
+	ag := &CodexAgent{}
+	_, err := ag.EnsureUserHooks(context.Background(), nil)
+	require.NoError(t, err)
+	installed := readUserHooksJSON(t, home)
+	require.Contains(t, installed, `"commandWindows"`)
+
+	userHook := `{"type": "command", "command": "my-hook", "async": true, "statusMessage": "Checking"}`
+	older := olderWindowsInstall(t, installed, userHook)
+	require.NoError(t, os.WriteFile(filepath.Join(home, HooksFileName), older, 0o600))
+	probed := probes
+	works = true
+
+	install, err := ag.EnsureUserHooks(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, len(managedHooks), install.Changed)
+	assert.Equal(t, probed, probes, "the probe ran again for an installed Windows file")
+	var document struct {
+		Hooks map[string][]codexRawMatcherGroup `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(readUserHooksJSON(t, home)), &document))
+	stop := document.Hooks["Stop"]
+	require.Len(t, stop, 1)
+	require.Len(t, stop[0].Hooks, 2)
+	assert.JSONEq(t, userHook, string(stop[0].Hooks[0]))
+	var before, after HooksFile
+	require.NoError(t, json.Unmarshal([]byte(installed), &before))
+	require.NoError(t, json.Unmarshal([]byte(readUserHooksJSON(t, home)), &after))
+	after.Hooks.Stop[0].Hooks = after.Hooks.Stop[0].Hooks[1:]
+	assert.Equal(t, entireHandlerForms(before), entireHandlerForms(after), "the Windows form was kept")
+}
+
+// entireHandlerForms lists each handler's modeled fields, event by event.
+func entireHandlerForms(file HooksFile) [][]string {
+	events := [][]MatcherGroup{
+		file.Hooks.SessionStart, file.Hooks.SessionEnd, file.Hooks.UserPromptSubmit, file.Hooks.Stop,
+		file.Hooks.PostToolUse, file.Hooks.SubagentStart, file.Hooks.SubagentStop,
+	}
+	forms := make([][]string, 0, len(events))
+	for _, groups := range events {
+		var event []string
+		for _, group := range groups {
+			for _, hook := range group.Hooks {
+				event = append(event, fmt.Sprintf("%s|%s|%s|%d", hook.Type, hook.Command, hook.CommandWindows, hook.Timeout))
+			}
+		}
+		forms = append(forms, event)
+	}
+	return forms
+}
+
+// olderWindowsInstall is installed as an Entire release before commandWindows
+// wrote it, with userHook put first in the Stop group.
+func olderWindowsInstall(t *testing.T, installed, userHook string) []byte {
+	t.Helper()
+	var document map[string]map[string][]map[string]any
+	require.NoError(t, json.Unmarshal([]byte(installed), &document))
+	for _, groups := range document["hooks"] {
+		for _, group := range groups {
+			hooks, ok := group["hooks"].([]any)
+			require.True(t, ok)
+			for _, hook := range hooks {
+				handler, ok := hook.(map[string]any)
+				require.True(t, ok)
+				delete(handler, "commandWindows")
+			}
+		}
+	}
+	var user map[string]any
+	require.NoError(t, json.Unmarshal([]byte(userHook), &user))
+	stop := document["hooks"]["Stop"][0]
+	hooks, ok := stop["hooks"].([]any)
+	require.True(t, ok)
+	stop["hooks"] = append([]any{user}, hooks...)
+	data, err := json.Marshal(document)
+	require.NoError(t, err)
+	return data
+}

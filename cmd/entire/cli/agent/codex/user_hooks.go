@@ -75,8 +75,10 @@ func userHookCommand(ctx context.Context, existing []byte, exists bool, binary s
 	return formFor(windows), nil
 }
 
-// allHooksInstalled reports whether data holds every managed hook as
-// commandFor writes it.
+// allHooksInstalled reports whether data holds every managed hook running the
+// command formsFor writes, with its timeout. commandWindows is not compared: a
+// Windows-form file from a release that did not write that field is still in
+// the Windows form, and the merge adds the field without re-running the probe.
 func allHooksInstalled(data []byte, formsFor func(managedHook) hookForms) bool {
 	document, err := decodeHooksDocument("", data)
 	if err != nil {
@@ -84,8 +86,11 @@ func allHooksInstalled(data []byte, formsFor func(managedHook) hookForms) bool {
 	}
 	for _, h := range managedHooks {
 		var groups []MatcherGroup
-		if parseHookType(document.rawHooks, h.event, &groups) != nil ||
-			!hookCommandExists(groups, formsFor(h), h.timeout) {
+		if parseHookType(document.rawHooks, h.event, &groups) != nil {
+			return false
+		}
+		command := formsFor(h).command
+		if !containsHook(groups, func(e HookEntry) bool { return e.Command == command && e.Timeout == h.timeout }) {
 			return false
 		}
 	}

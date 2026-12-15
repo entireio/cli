@@ -1,6 +1,11 @@
 package codex
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+)
 
 // HooksFile represents the .codex/hooks.json structure.
 type HooksFile struct {
@@ -34,6 +39,37 @@ type HookEntry struct {
 	// so Codex has a field it runs on Windows even where `command` does not.
 	CommandWindows string `json:"commandWindows,omitempty"`
 	Timeout        int    `json:"timeout,omitempty"`
+
+	// read is the handler exactly as hooks.json held it. Entire models only
+	// the fields it writes, so re-encoding a user's own handler would drop
+	// async, statusMessage, a "timeout": 0 and anything Codex adds later
+	// whenever Entire rewrites the file. A handler whose modeled fields still
+	// match read is written back as read.
+	read json.RawMessage
+}
+
+// hookEntryJSON is HookEntry without its JSON methods.
+type hookEntryJSON HookEntry
+
+func (e *HookEntry) UnmarshalJSON(data []byte) error {
+	var fields hookEntryJSON
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err //nolint:wrapcheck // returned to encoding/json, which adds the context
+	}
+	*e = HookEntry(fields)
+	e.read = slices.Clone(data)
+	return nil
+}
+
+func (e HookEntry) MarshalJSON() ([]byte, error) {
+	if e.read != nil {
+		var read hookEntryJSON
+		if json.Unmarshal(e.read, &read) == nil && read.Type == e.Type && read.Command == e.Command &&
+			read.CommandWindows == e.CommandWindows && read.Timeout == e.Timeout {
+			return e.read, nil
+		}
+	}
+	return jsonutil.MarshalWithNoHTMLEscape(hookEntryJSON(e)) //nolint:wrapcheck // returned to encoding/json, which adds the context
 }
 
 // sessionInfoRaw is the JSON structure shared by the session-scoped hooks,

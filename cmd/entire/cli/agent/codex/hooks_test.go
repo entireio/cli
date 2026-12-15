@@ -796,6 +796,7 @@ func TestInstallHooks_ShHostWritesNoCommandWindows(t *testing.T) {
 // The inspection treats an entry whose Windows field does not match the form
 // this host writes as not current, so `entire doctor` offers the fix.
 func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
+	t.Parallel()
 	forms := hookForms{command: "entire hooks codex stop", commandWindows: "entire hooks codex stop"}
 	groups := []MatcherGroup{{
 		Hooks: []HookEntry{{Type: codexCommandHandlerType, Command: forms.command, Timeout: defaultHookTimeoutSec}},
@@ -804,4 +805,40 @@ func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
 
 	groups[0].Hooks[0].CommandWindows = forms.commandWindows
 	require.True(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
+}
+
+// An install from before Entire wrote commandWindows is rewritten on a Windows
+// host with no sh, and the rewrite leaves the user's own handler beside it as
+// it was: Entire models only the fields it writes, so re-encoding the handler
+// would drop async, statusMessage and a "timeout": 0.
+func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHookFields(t *testing.T) {
+	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	tempDir := setupTestEnv(t)
+	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
+	require.NoError(t, err)
+	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
+	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + userHook + `, ` + string(oldEntire) + `]}]}}`
+	codexDir := filepath.Join(tempDir, ".codex")
+	require.NoError(t, os.MkdirAll(codexDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
+
+	_, err = (&CodexAgent{}).InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	_, data := readHooksFile(t, tempDir)
+	var document struct {
+		Hooks map[string][]codexRawMatcherGroup `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &document))
+	require.Len(t, document.Hooks["Stop"], 1)
+	handlers := document.Hooks["Stop"][0].Hooks
+	require.Len(t, handlers, 2)
+	require.JSONEq(t, userHook, string(handlers[0]))
+	var entire HookEntry
+	require.NoError(t, json.Unmarshal(handlers[1], &entire))
+	require.Equal(t, stop, entire.Command)
+	require.Equal(t, stop, entire.CommandWindows)
 }

@@ -95,10 +95,6 @@ func buildManagedHooks() []managedHook {
 	return managed
 }
 
-// command is h's hook command for cmd running binary: wrap's bare form when
-// binary is "", else the pinned form of the same wrapper (see
-// agent.UserHookBinary). binary must have passed agent.ValidateHookBinary for
-// the chosen form.
 // hookForms is the pair of command fields one managed hook is written as:
 // Command always, and CommandWindows only on a host that cannot run the sh
 // wrapper (see agent.UseWindowsProductionHooks). Codex prefers CommandWindows
@@ -117,6 +113,10 @@ func (h managedHook) forms(binary, cmd string, windows bool) hookForms {
 	return forms
 }
 
+// command is h's hook command for cmd running binary: wrap's bare form when
+// binary is "", else the pinned form of the same wrapper (see
+// agent.UserHookBinary). binary must have passed agent.ValidateHookBinary for
+// the chosen form.
 func (h managedHook) command(binary, cmd string, windows bool) string {
 	switch {
 	case binary == "":
@@ -772,11 +772,16 @@ func marshalHookType(rawHooks map[string]json.RawMessage, hookType string, group
 // notably SessionEnd, where a leftover 30s makes Codex print a clamping warning
 // at every startup.
 func hookCommandExists(groups []MatcherGroup, forms hookForms, timeoutSec int) bool {
+	return containsHook(groups, func(e HookEntry) bool {
+		return e.Command == forms.command && e.CommandWindows == forms.commandWindows && e.Timeout == timeoutSec
+	})
+}
+
+// containsHook reports whether any handler in groups satisfies match.
+func containsHook(groups []MatcherGroup, match func(HookEntry) bool) bool {
 	for _, group := range groups {
-		for _, hook := range group.Hooks {
-			if hook.Command == forms.command && hook.CommandWindows == forms.commandWindows && hook.Timeout == timeoutSec {
-				return true
-			}
+		if slices.ContainsFunc(group.Hooks, match) {
+			return true
 		}
 	}
 	return false
