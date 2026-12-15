@@ -2851,6 +2851,48 @@ func TestEnableCmd_ForceOnConfiguredRepo_UsesConfigureFlow(t *testing.T) {
 	}
 }
 
+// TestEnableCmd_ForceWithoutTTY_RewritesOutdatedHooks pins the #2535 symptom,
+// not just the summary line: a Claude Code config under the stale Task/TodoWrite
+// matchers must be current after a non-interactive `entire enable --force`.
+func TestEnableCmd_ForceWithoutTTY_RewritesOutdatedHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	writeOutdatedClaudeHooks(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	hf, ok := agent.AsHookFreshness(ag)
+	if !ok {
+		t.Fatal("claude-code does not implement HookFreshness")
+	}
+	if got := hf.CheckHookConfig(context.Background()); got != agent.HooksOutdated {
+		t.Fatalf("fixture CheckHookConfig() = %v, want HooksOutdated", got)
+	}
+
+	cmd := newEnableCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--force"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("enable --force error = %v", err)
+	}
+
+	if got := hf.CheckHookConfig(context.Background()); got != agent.HooksCurrent {
+		t.Fatalf("CheckHookConfig() after enable --force = %v, want HooksCurrent; output: %s", got, stdout.String())
+	}
+	data, err := os.ReadFile(filepath.Join(".claude", "settings.json"))
+	if err != nil {
+		t.Fatalf("read .claude/settings.json: %v", err)
+	}
+	if strings.Contains(string(data), `"TodoWrite"`) {
+		t.Fatalf("expected the stale TodoWrite matcher to be stripped, got: %s", data)
+	}
+}
+
 func TestEnableCmd_ForceWithoutInstalledAgents_ShowsSelectionGuidance(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)

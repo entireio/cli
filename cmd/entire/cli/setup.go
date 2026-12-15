@@ -722,33 +722,37 @@ func runManageAgentsWithPreflight(
 	// When no selectFn is provided, check if we can prompt interactively.
 	// A selectFn (e.g. from --yes) bypasses the interactive prompt entirely.
 	if selectFn == nil && !interactive.CanPromptInteractively() {
-		if opts.SearchSkill || opts.AgentHelpSkill || opts.ForceHooks {
-			if len(installedNames) > 0 {
-				// Named lookups over the agents already installed here, not a
-				// full sweep: this branch is non-interactive, so there is no
-				// picker to populate and no reason to execute binaries for
-				// agents this repo never enabled. Each call is a no-op for a
-				// built-in, and errors are dropped — applyAgentChanges reports
-				// an agent it cannot resolve.
-				selectedAgentNames := make([]string, 0, len(installedNames))
-				for _, name := range installedNames {
-					discoverNamedExternalAgent(ctx, name)
-					selectedAgentNames = append(selectedAgentNames, string(name))
-				}
-				if err := runPreflight(); err != nil {
-					return err
-				}
-				return applyAgentChanges(ctx, w, selectedAgentNames, installedNames, opts)
+		// Without a picker, the skill flags and --force act on the agents
+		// already installed here: there is nothing to choose. --force then
+		// rebuilds those agents' Entire hooks, as confirming the picker's
+		// preselection would, so timeouts and fields the user set on them
+		// are dropped.
+		skillRequested := opts.SearchSkill || opts.AgentHelpSkill
+		if (skillRequested || opts.ForceHooks) && len(installedNames) > 0 {
+			// Named lookups over the agents already installed here, not a
+			// full sweep: this branch is non-interactive, so there is no
+			// picker to populate and no reason to execute binaries for
+			// agents this repo never enabled. Each call is a no-op for a
+			// built-in, and errors are dropped — applyAgentChanges reports
+			// an agent it cannot resolve.
+			selectedAgentNames := make([]string, 0, len(installedNames))
+			for _, name := range installedNames {
+				discoverNamedExternalAgent(ctx, name)
+				selectedAgentNames = append(selectedAgentNames, string(name))
 			}
-			if opts.SearchSkill {
-				printSkillNonInteractiveNoAgentsGuidance(w, "search skill", flagSearchSkill)
+			if err := runPreflight(); err != nil {
+				return err
 			}
-			if opts.AgentHelpSkill {
-				printSkillNonInteractiveNoAgentsGuidance(w, "agent-help skill", flagAgentHelpSkill)
-			}
-			if opts.SearchSkill || opts.AgentHelpSkill {
-				return NewSilentError(errors.New("skill install requires an agent in non-interactive mode"))
-			}
+			return applyAgentChanges(ctx, w, selectedAgentNames, installedNames, opts)
+		}
+		if opts.SearchSkill {
+			printSkillNonInteractiveNoAgentsGuidance(w, "search skill", flagSearchSkill)
+		}
+		if opts.AgentHelpSkill {
+			printSkillNonInteractiveNoAgentsGuidance(w, "agent-help skill", flagAgentHelpSkill)
+		}
+		if skillRequested {
+			return NewSilentError(errors.New("skill install requires an agent in non-interactive mode"))
 		}
 		fmt.Fprintln(w, "Cannot show agent selection in non-interactive mode.")
 		fmt.Fprintln(w, "Use: entire agent add <name>")
