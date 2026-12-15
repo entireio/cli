@@ -88,3 +88,24 @@ func TestConfigFingerprint_ChangesWithPIIConfig(t *testing.T) {
 	ConfigurePII(PIIConfig{Enabled: true, Categories: map[PIICategory]bool{PIIEmail: false}})
 	require.NotEqual(t, enabled, ConfigFingerprint(), "toggling a category must change the fingerprint")
 }
+
+func TestConfigFingerprint_ChangesWithUserRules(t *testing.T) {
+	t.Cleanup(func() {
+		ConfigureCustomRules(CustomRulesConfig{})
+		ConfigurePII(PIIConfig{})
+	})
+
+	ConfigureCustomRules(CustomRulesConfig{Inline: map[string]string{"emp": `EMP-\d{6}`}})
+	ConfigurePII(PIIConfig{Enabled: true})
+	repoOnly := ConfigFingerprint()
+
+	ConfigureCustomRules(CustomRulesConfig{
+		Inline: map[string]string{"emp": `EMP-\d{6}`},
+		User:   []LabeledPattern{{Label: "user:all/acme", Pattern: `acme_[a-z]{8}`}},
+	})
+	withUserRule := ConfigFingerprint()
+	require.NotEqual(t, repoOnly, withUserRule, "a user custom rule must change the fingerprint")
+
+	ConfigurePII(PIIConfig{Enabled: true, UserPatterns: []LabeledPattern{{Label: "emp", Pattern: `E\d{6}`}}})
+	require.NotEqual(t, withUserRule, ConfigFingerprint(), "a user PII pattern must change the fingerprint")
+}

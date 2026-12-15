@@ -313,7 +313,7 @@ func TestProjectTrailMergeListsTheChangesBeneathOnNativeOnly(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, repos.bodies, 1)
 			require.JSONEq(t, `{"expectedHeadSha":"`+trailMergeTestHead+`"}`, repos.bodies[0])
-			require.Equal(t, tc.listed, strings.Contains(out, "Stack:     also merges widget/6 beneath it, all into main"), out)
+			require.Equal(t, tc.listed, strings.Contains(out, "Stack:      also merges widget/6 beneath it, all into main"), out)
 		})
 	}
 }

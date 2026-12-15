@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -475,7 +474,10 @@ func RedactionRulesUnloaded() error {
 
 // EnsureRedactionConfigured loads redaction settings and configures the
 // redact package: scanner engines, PII detection (opt-in), inline
-// custom_redactions, and rule packs auto-discovered from .entire/redactors/.
+// custom_redactions, rule packs auto-discovered from .entire/redactors/, and
+// the developer's own user_redaction rules for this repository (the user
+// settings file's "all" entry plus matching "repos" entries), merged in
+// additively: they can add rules, never remove the repository's.
 //
 // Must be called at each process entry point before checkpoint writes.
 // Returns an error ONLY for scanner-specific failures (invalid scanner
@@ -502,35 +504,35 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 		// rest of the process. Keep the ctx values, not its cancellation.
 		ctx := context.WithoutCancel(ctx)
 
-		s, err := settings.Load(ctx)
-		if err != nil {
-			if errors.Is(err, settings.ErrScannerConfig) {
-				errRedactionScanner = err
-				return
-			}
-			logCtx := logging.WithComponent(ctx, "redaction")
-			logging.Warn(logCtx, "failed to load settings for redaction", slog.String("error", err.Error()))
-			// Only a settings file that declares redaction can hold inline
-			// rules or PII that now will not apply. Anything else (an
-			// unknown key from a newer CLI, an unrelated invalid field)
-			// leaves the built-ins and packs, which still load below.
-			if settings.DeclaresRedaction(ctx) {
-				errRedactionRulesUnloaded = fmt.Errorf("load settings: %w", err)
-			}
-			s = &settings.EntireSettings{}
+		res := ResolveRedactionConfig(ctx, logger)
+		if res.ScannerErr != nil {
+			errRedactionScanner = res.ScannerErr
+			return
 		}
+		if res.SettingsLoadErr != nil {
+			logCtx := logging.WithComponent(ctx, "redaction")
+			logging.Warn(logCtx, "failed to load settings for redaction", slog.String("error", res.SettingsLoadErr.Error()))
+		}
+		if res.User.Unloaded != nil {
+			warnUser(ctx, "redaction",
+				"user_redaction rules not applied",
+				fmt.Sprintf("some of your user_redaction rules could not be applied (%v); run `entire status` for details.", res.User.Unloaded),
+				slog.String("error", res.User.Unloaded.Error()),
+			)
+		}
+		errRedactionRulesUnloaded = res.RulesUnloadedErr
 
-		if err := redact.ConfigureScanners(redact.ScannersConfig{
-			Betterleaks: s.BetterleaksEnabled(),
-			Goredact:    s.GoredactEnabled(),
-		}); err != nil {
+		s := res.Settings
+		user := res.User
+
+		if err := redact.ConfigureScanners(res.Scanners); err != nil {
 			// Keep configuring the rest: the sticky error still fails the
 			// callers that fail closed, and the one caller that only logs must
 			// not also lose the user's PII and custom rules for the whole
 			// process. No narrowed-coverage notice — the selection that would
 			// have narrowed coverage never took effect.
 			errRedactionScanner = fmt.Errorf("%w: %w", settings.ErrScannerConfig, err)
-		} else {
+		} else if !user.EnablesBetterleaks() {
 			maybeWarnNarrowedScanners(ctx, s)
 		}
 
@@ -546,51 +548,23 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			)
 		}
 
-		// PII detection (opt-in).
-		if s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled {
-			redact.ConfigurePII(piiConfigFromSettings(s.Redaction.PII, logger))
+		// PII detection (opt-in): on when the repository or the user turns it on.
+		if res.PIIEnabled {
+			redact.ConfigurePII(res.PII)
 		}
 
-		// Custom rules: inline + packs.
-		var inline map[string]string
-		if s.Redaction != nil {
-			inline = s.Redaction.CustomRedactions
-		}
-		var packs []*redact.Pack
-		var lerr error
-		if root, rerr := entiredir.OpenForRead(ctx); rerr == nil {
-			var skipped int
-			packs, skipped, lerr = redact.LoadPacksCountingSkipped(root.FS(), redact.RedactorsDirName, logger)
-			if skipped > 0 && errRedactionRulesUnloaded == nil {
-				errRedactionRulesUnloaded = fmt.Errorf("%d redactor pack file(s) skipped as unreadable or invalid", skipped)
-			}
-		} else if !errors.Is(rerr, fs.ErrNotExist) {
-			errRedactionRulesUnloaded = fmt.Errorf("open .entire for redactor packs: %w", rerr)
+		if res.PackOpenErr != nil {
 			logCtx := logging.WithComponent(ctx, "redaction")
-			logging.Warn(logCtx, "failed to open .entire for redactor packs", slog.String("error", rerr.Error()))
+			logging.Warn(logCtx, "failed to open .entire for redactor packs", slog.String("error", res.PackOpenErr.Error()))
 		}
-		if lerr != nil {
-			errRedactionRulesUnloaded = fmt.Errorf("load redactor packs: %w", lerr)
+		if res.PackLoadErr != nil {
 			warnUser(ctx, "redaction",
 				"failed to load redactor packs",
-				fmt.Sprintf("redactor packs failed to load (%v); see .entire/logs/entire.log or run `entire doctor`.", lerr),
-				slog.String("error", lerr.Error()),
+				fmt.Sprintf("redactor packs failed to load (%v); see .entire/logs/entire.log or run `entire doctor`.", res.PackLoadErr),
+				slog.String("error", res.PackLoadErr.Error()),
 			)
 		}
-		if len(inline) > 0 || len(packs) > 0 {
-			redact.ConfigureCustomRules(redact.CustomRulesConfig{
-				Inline: inline,
-				Packs:  packs,
-				Logger: logger,
-			})
-			configured := len(inline)
-			for _, p := range packs {
-				configured += len(p.Rules)
-			}
-			if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
-				errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
-			}
-		}
+		configureCustomRedactions(res.Inline, res.Packs, res.UserRules, logger)
 
 		// OpenAI Privacy Filter (opt-in 9th layer).
 		if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
@@ -626,19 +600,19 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 		// showing wherever it can be shown.
 		if logger != nil {
 			packRules := 0
-			for _, p := range packs {
+			for _, p := range res.Packs {
 				packRules += len(p.Rules)
 			}
-			piiEnabled := s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled
 			logging.Info(logging.WithComponent(ctx, "redaction"), "redaction configured",
-				slog.Int("packs", len(packs)),
+				slog.Int("packs", len(res.Packs)),
 				slog.Int("pack_rules", packRules),
-				slog.Int("inline_patterns", len(inline)),
+				slog.Int("inline_patterns", len(res.Inline)),
+				slog.Int("user_patterns", len(res.UserRules)),
 				// Configured counts above, compiled below: a gap between
 				// them means a rule was rejected: it failed to compile or can
 				// match the empty string (warned separately).
 				slog.Int("active_rules", redact.ActiveCustomRules()),
-				slog.Bool("pii", piiEnabled),
+				slog.Bool("pii", res.PIIEnabled),
 				slog.Bool("opf", redact.OPFEnabled()),
 			)
 		}
@@ -1821,16 +1795,73 @@ func prepareTranscriptIfNeeded(ctx context.Context, ag agent.Agent, transcriptPa
 	}
 }
 
+// configureCustomRedactions installs the repository's and the user's custom
+// rules, recording in errRedactionRulesUnloaded any that failed to compile.
+// Called inside initRedactionOnce.
+func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, userRules []redact.LabeledPattern, logger *slog.Logger) {
+	if len(inline) == 0 && len(packs) == 0 && len(userRules) == 0 {
+		return
+	}
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{
+		Inline: inline,
+		Packs:  packs,
+		User:   userRules,
+		Logger: logger,
+	})
+	configured := len(inline) + len(userRules)
+	for _, p := range packs {
+		configured += len(p.Rules)
+	}
+	if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
+		errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
+	}
+}
+
+// mergedPIIConfig is the PII configuration for the repository's settings and
+// the user's rule set together: each category is on when either side turns
+// it on, and the user's custom patterns are compiled as their own list, so a
+// label both sides define keeps both patterns.
+func mergedPIIConfig(s *settings.EntireSettings, user *settings.UserRedaction, logger *slog.Logger) redact.PIIConfig {
+	cfg := redact.PIIConfig{Enabled: true, Categories: map[redact.PIICategory]bool{}, Logger: logger}
+	if s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled {
+		cfg = piiConfigFromSettings(s.Redaction.PII, logger)
+	}
+	email, phone, address, ip := user.PIICategories()
+	cfg.Categories[redact.PIIEmail] = cfg.Categories[redact.PIIEmail] || email
+	cfg.Categories[redact.PIIPhone] = cfg.Categories[redact.PIIPhone] || phone
+	cfg.Categories[redact.PIIAddress] = cfg.Categories[redact.PIIAddress] || address
+	cfg.Categories[redact.PIIIP] = cfg.Categories[redact.PIIIP] || ip
+	for _, p := range user.PIIPatterns() {
+		cfg.UserPatterns = append(cfg.UserPatterns, redact.LabeledPattern{Label: p.Label, Pattern: p.Pattern})
+	}
+	return cfg
+}
+
+// userCustomRules is the user's custom_redactions as redact rules, labeled
+// with their source for diagnostics (custom rules always emit REDACTED).
+func userCustomRules(user *settings.UserRedaction) []redact.LabeledPattern {
+	patterns := user.CustomRedactions()
+	if len(patterns) == 0 {
+		return nil
+	}
+	rules := make([]redact.LabeledPattern, 0, len(patterns))
+	for _, p := range patterns {
+		rules = append(rules, redact.LabeledPattern{Label: p.Source + "/" + p.Label, Pattern: p.Pattern})
+	}
+	return rules
+}
+
 // piiConfigFromSettings maps enabled PII settings to the redaction config.
 // Email, phone and ip default on when unset; address defaults off.
 func piiConfigFromSettings(pii *settings.PIISettings, logger *slog.Logger) redact.PIIConfig {
+	email, phone, address, ip := pii.Categories()
 	return redact.PIIConfig{
 		Enabled: true,
 		Categories: map[redact.PIICategory]bool{
-			redact.PIIEmail:   pii.Email == nil || *pii.Email,
-			redact.PIIPhone:   pii.Phone == nil || *pii.Phone,
-			redact.PIIAddress: pii.Address != nil && *pii.Address,
-			redact.PIIIP:      pii.IP == nil || *pii.IP,
+			redact.PIIEmail:   email,
+			redact.PIIPhone:   phone,
+			redact.PIIAddress: address,
+			redact.PIIIP:      ip,
 		},
 		CustomPatterns: pii.CustomPatterns,
 		Logger:         logger,
