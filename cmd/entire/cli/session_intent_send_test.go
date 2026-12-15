@@ -253,3 +253,94 @@ func TestResendOverdueSessionIntentEnds_SkipsALockedSession(t *testing.T) {
 	require.Greater(t, time.Since(*loadIntentState(t, locked).SpawnedAt), 30*time.Minute,
 		"the skipped session is left for a later start")
 }
+
+// A session's home is the worktree it recorded, compared after cleaning, and a
+// state written before worktrees were recorded counts as home, as it does for
+// every other agent hook.
+func TestSessionIntentHome(t *testing.T) {
+	t.Parallel()
+	const root = "/repo/wt"
+	for _, tc := range []struct {
+		name     string
+		recorded string
+		want     bool
+	}{
+		{"empty recorded worktree counts as home", "", true},
+		{"same worktree", root, true},
+		{"trailing slash", root + "/", true},
+		{"dot segment", "/repo/./wt", true},
+		{"another worktree", "/repo/other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, sessionIntentHome(&strategy.SessionState{WorktreePath: tc.recorded}, root))
+		})
+	}
+}
+
+func saveActiveIntentSession(t *testing.T, sessionID, worktree string, si *session.IntentState) {
+	t.Helper()
+	require.NoError(t, strategy.SaveSessionState(context.Background(), &strategy.SessionState{
+		SessionID: sessionID, BaseCommit: testBaseCommit, StartedAt: time.Now(), Phase: session.PhaseActive,
+		WorktreePath: worktree, SessionIntent: si,
+	}))
+}
+
+// An intent stated in another worktree than the session's home is not stored:
+// the home holds the opt-out and privacy rules it would be sent under. A
+// session with no recorded worktree is home.
+func TestRecordSessionIntent_OnlyAtHome(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	const foreign, legacy = "2026-12-15-intent-foreign", "2026-12-15-intent-legacy"
+	saveActiveIntentSession(t, foreign, t.TempDir(), nil)
+	saveActiveIntentSession(t, legacy, "", nil)
+
+	recordSessionIntent(context.Background(), foreign, "ship it")
+	recordSessionIntent(context.Background(), legacy, "ship it")
+
+	require.Nil(t, loadIntentState(t, foreign), "another worktree stores no intent")
+	require.Equal(t, "ship it", loadIntentState(t, legacy).Text, "empty recorded worktree counts as home")
+	require.Equal(t, []string{legacy}, *spawned)
+}
+
+// Empty recorded worktree counts as home for sends: the sender may send its
+// pending intent.
+func TestLoadSessionIntentToSend_EmptyRecordedWorktreeCountsAsHome(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir is process-global.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	const id = "2026-12-15-intent-legacy-send"
+	saveActiveIntentSession(t, id, "", &session.IntentState{Text: "ship it", SetAt: time.Now()})
+
+	st, enabled, err := loadSessionIntentToSend(context.Background(), id)
+	require.NoError(t, err)
+	require.NotNil(t, st)
+	require.True(t, enabled)
+}
+
+// A turn in another worktree starts no sender for a "still here", and does not
+// revive an ended session's intent there; an end still owed goes out.
+func TestMaybeSendSessionIntent_FromAnotherWorktree(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	elsewhere := t.TempDir()
+	sentAt := time.Now().Add(-time.Hour)
+	const stillHere, ended = "2026-12-15-intent-foreign-still-here", "2026-12-15-intent-foreign-ended"
+	saveActiveIntentSession(t, stillHere, elsewhere, &session.IntentState{
+		Text: "ship it", SetAt: sentAt, SentText: "ship it", SentSetAt: &sentAt, SeenAt: &sentAt,
+	})
+	saveActiveIntentSession(t, ended, elsewhere, &session.IntentState{
+		Text: "ship it", SetAt: sentAt, SentText: "ship it", SentSetAt: &sentAt, EndedAt: &sentAt,
+	})
+
+	maybeSendSessionIntent(context.Background(), stillHere, false)
+	maybeSendSessionIntent(context.Background(), ended, true)
+
+	require.Equal(t, []string{ended}, *spawned, "only the owed end starts a sender")
+	require.NotNil(t, loadIntentState(t, ended).EndedAt, "the end is kept, not revived")
+}
