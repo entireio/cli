@@ -94,7 +94,7 @@ Updated cells return `body` and `intent` with the same value.
   creating a Change cannot extend scope without project management.
   `--no-branch` skips the Change. `--no-branch --project` without `--repo`
   instead creates unscoped intent, which requires project management.
-- `attachment add|list|remove` work on the trail's inline intent images through
+- `attachment add|list|download|remove` work on trail attachments through
   `/{host}/{project}/trails/{trail}/attachments`. `add` reads the type from the
   file's bytes and accepts only PNG, JPEG, GIF, and WebP up to 10 MiB, since
   the cell trusts the declared type and only those render inline. It
@@ -102,6 +102,10 @@ Updated cells return `body` and `intent` with the same value.
   caller's token (HTTPS only, except loopback), and completes it, then
   prints `![image](attachment:<id>)`: the line that displays the image in
   the intent. Keep these lines when editing intent read from `show --json`. `remove` requires `--force`.
+  `download` saves all ready attachments or just the one selected by `--id`.
+  It uses the same trail selector as `list`, requests a fresh authorized redirect
+  per file and fetches storage bytes without the API bearer. Files in the current
+  directory use `<attachment-id>-<filename>` and existing files are never replaced.
 - Project intent has only `open` and `closed` lifecycle states. `draft` is
   rejected locally by project create/update/link/list; legacy branch-work
   lifecycle values are unchanged.
