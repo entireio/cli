@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
@@ -535,4 +536,30 @@ func TestNameThroughSameDir(t *testing.T) {
 
 	_, ok = nameThroughSameDir(root, filepath.Join(t.TempDir(), "x.txt"))
 	require.False(t, ok, "another directory is not the root")
+}
+
+// A repeat of the running turn's turn-start (a second install firing for the
+// same prompt) can arrive after the agent has already edited a file. It leaves
+// the turn's prompt-start snapshot alone: replaced, the edit would read as
+// dirty before the prompt, and turn end would leave it out of the turn.
+func TestHandleLifecycleTurnStart_RepeatKeepsTheSnapshot(t *testing.T) {
+	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
+	dir := newDirtyTrackedRepo(t)
+	ctx := context.Background()
+	ag := newMockAgent()
+	start := &agent.Event{
+		Type: agent.TurnStart, SessionID: "repeat-snapshot", Prompt: "edit c.txt", TurnID: "turn-1", Timestamp: time.Now(),
+	}
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, start))
+	before, err := LoadPrePromptState(ctx, start.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, before)
+	require.NotContains(t, before.DirtyTrackedFileStats, "c.txt")
+
+	testutil.WriteFile(t, dir, "c.txt", "c, edited by the agent\n")
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, start))
+
+	after, err := LoadPrePromptState(ctx, start.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the repeat replaced the prompt-start snapshot")
 }

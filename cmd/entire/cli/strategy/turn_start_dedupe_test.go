@@ -32,8 +32,12 @@ func TestInitializeSessionForPrompt_SkipsARepeatOfTheRunningTurn(t *testing.T) {
 		return state.TurnID
 	}
 
+	assert.False(t, IsRepeatedTurnStart(ctx, sessionID, "fix the bug", "", true), "no turn yet")
 	require.NoError(t, start("fix the bug", ""))
 	first := turnID()
+	assert.True(t, IsRepeatedTurnStart(ctx, sessionID, "fix the bug", "", true))
+	assert.False(t, IsRepeatedTurnStart(ctx, sessionID, "fix the bug", "", false), "cannot repeat")
+	assert.False(t, IsRepeatedTurnStart(ctx, sessionID, "fix the bug", "turn-2", true), "another agent turn")
 	require.ErrorIs(t, start("fix the bug", ""), ErrDuplicateTurnStart)
 	assert.Equal(t, first, turnID(), "the repeat leaves the running turn alone")
 

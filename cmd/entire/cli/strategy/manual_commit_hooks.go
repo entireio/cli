@@ -3625,6 +3625,26 @@ func isRepeatedTurnStart(state *SessionState, dedupe turnDedupe, now time.Time) 
 		state.Phase.IsActive()
 }
 
+// IsRepeatedTurnStart reports whether InitializeSessionForPrompt would refuse
+// this turn start as a repeat (ErrDuplicateTurnStart), read without the
+// session lock. The caller asks before it replaces the prompt-start snapshot:
+// a repeat can arrive after the agent has already changed files, which would
+// then read as the turn's starting point and drop out of its attribution. A
+// false answer promises nothing, since the decision under the lock still
+// follows: installs firing at once each take a snapshot before the agent
+// has done anything, and one turn starts.
+func IsRepeatedTurnStart(ctx context.Context, sessionID, userPrompt, agentTurnID string, mayRepeat bool) bool {
+	if !mayRepeat {
+		return false
+	}
+	state, err := LoadSessionState(ctx, sessionID)
+	if err != nil || state == nil {
+		return false
+	}
+	dedupe := turnDedupe{key: turnStartKey(sessionID, userPrompt, agentTurnID), mayRepeat: true}
+	return isRepeatedTurnStart(state, dedupe, time.Now())
+}
+
 // claimTurnStart refuses a repeat with ErrDuplicateTurnStart, else remembers
 // this prompt as the one the session handled last.
 func claimTurnStart(state *SessionState, dedupe turnDedupe) error {

@@ -382,12 +382,11 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 // reports the started turn and whether it repeats one already handled: a second Entire install
 // (user-level beside project hooks) fired for it, and the first turn-start
 // does the rest. Any other failure is logged; it must not block the prompt.
-func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event) (strategy.StartedTurn, bool) {
+func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat bool) (strategy.StartedTurn, bool) {
 	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
-		turnStartMayRepeat(ctx, ag, event))
+		mayRepeat)
 	if errors.Is(err, strategy.ErrDuplicateTurnStart) {
-		logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
-			slog.String("session_id", event.SessionID))
+		logRepeatedTurnStart(logCtx, event.SessionID)
 		return strategy.StartedTurn{}, true
 	}
 	if err != nil {
@@ -395,6 +394,29 @@ func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCo
 			slog.String("error", err.Error()))
 	}
 	return started, false
+}
+
+// takePromptStartSnapshot captures the pre-prompt state and reports whether
+// the turn start goes on: not after an error, which it returns, and not for a
+// repeat of the prompt the running turn started from, which leaves that turn's
+// snapshot alone (see strategy.IsRepeatedTurnStart).
+func takePromptStartSnapshot(ctx, logCtx context.Context, ag agent.Agent, event *agent.Event, mayRepeat bool) (bool, error) {
+	if strategy.IsRepeatedTurnStart(ctx, event.SessionID, event.Prompt, event.TurnID, mayRepeat) {
+		logRepeatedTurnStart(logCtx, event.SessionID)
+		return false, nil
+	}
+	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
+	defer captureSpan.End()
+	if err := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef); err != nil {
+		captureSpan.RecordError(err)
+		return false, err
+	}
+	return true, nil
+}
+
+func logRepeatedTurnStart(logCtx context.Context, sessionID string) {
+	logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
+		slog.String("session_id", sessionID))
 }
 
 // turnStartMayRepeat reports whether this turn-start may be a second Entire
@@ -1108,18 +1130,15 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	setupSpan.End()
 
 	// Capture pre-prompt state (including transcript position via TranscriptAnalyzer)
-	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
-	if err := CapturePrePromptState(ctx, ag, sessionID, event.SessionRef); err != nil {
-		captureSpan.RecordError(err)
-		captureSpan.End()
+	mayRepeat := turnStartMayRepeat(ctx, ag, event)
+	if goOn, err := takePromptStartSnapshot(ctx, logCtx, ag, event, mayRepeat); !goOn {
 		return err
 	}
-	captureSpan.End()
 
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event)
+	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event, mayRepeat)
 	if repeated {
 		initSpan.End()
 		return nil
