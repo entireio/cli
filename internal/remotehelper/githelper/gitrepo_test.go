@@ -17,6 +17,13 @@ import (
 // That mutates process-global state, so callers cannot run in parallel.
 func newRealGitRepo(t *testing.T) (string, func(args ...string) string) {
 	t.Helper()
+	return newRealGitRepoFormat(t, "sha1")
+}
+
+// newRealGitRepoFormat is newRealGitRepo for a repository in the given object
+// format.
+func newRealGitRepoFormat(t *testing.T, objectFormat string) (string, func(args ...string) string) {
+	t.Helper()
 	gitenv.IsolateRepository(t)
 	dir := t.TempDir()
 	run := func(args ...string) string {
@@ -30,6 +37,6 @@ func newRealGitRepo(t *testing.T) (string, func(args ...string) string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	run("init", "-q")
+	run("init", "-q", "--object-format="+objectFormat)
 	return dir, run
 }

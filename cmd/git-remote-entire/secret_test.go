@@ -66,9 +66,12 @@ func TestResolveCreds_ServiceAccountSecretUsesExchangedJWT(t *testing.T) {
 	}))
 	client, clusterHost := wellKnownServer(t, []string{core}, "", "")
 
-	creds, _, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: clusterHost}, false, client)
+	creds, _, coreURL, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: clusterHost}, false, client)
 	if err != nil {
 		t.Fatalf("resolveCreds: %v", err)
+	}
+	if coreURL != "" {
+		t.Errorf("coreURL = %q, want none: the exchanged token is for the data plane", coreURL)
 	}
 	got, err := creds(t.Context())
 	if err != nil {
@@ -86,7 +89,7 @@ func TestResolveCreds_RefusedServiceAccountSecretFailsClosed(t *testing.T) {
 		return secretReply(http.StatusBadRequest, `{"error":"invalid_grant","error_description":"refused"}`), nil
 	}))
 	// A nil client panics if discovery runs.
-	creds, _, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: "cluster.example.com"}, false, nil)
+	creds, _, _, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: "cluster.example.com"}, false, nil)
 	if err == nil || creds != nil {
 		t.Fatalf("resolveCreds = %v, %v; want an error and no creds", creds, err)
 	}
@@ -111,7 +114,7 @@ func TestResolveCreds_ServiceAccountSecretReexchangesAfter401(t *testing.T) {
 	}))
 	client, clusterHost := wellKnownServer(t, []string{core}, "", "")
 
-	creds, onUnauthorized, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: clusterHost}, false, client)
+	creds, onUnauthorized, _, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: clusterHost}, false, client)
 	if err != nil {
 		t.Fatalf("resolveCreds: %v", err)
 	}
@@ -150,7 +153,7 @@ func TestResolveCreds_ServiceAccountSecret401KeepsReplacement(t *testing.T) {
 	}))
 	client, clusterHost := wellKnownServer(t, []string{core}, "", "")
 
-	creds, onUnauthorized, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: clusterHost}, false, client)
+	creds, onUnauthorized, _, err := resolveCreds(t.Context(), &url.URL{Scheme: "entire", Host: clusterHost}, false, client)
 	if err != nil {
 		t.Fatalf("resolveCreds: %v", err)
 	}

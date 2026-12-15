@@ -47,6 +47,7 @@ The project is the current repository's (gh/<owner> or et/<project>) unless
 	cmd.AddCommand(newProjectAgentListCmd())
 	cmd.AddCommand(newProjectAgentAddCmd())
 	cmd.AddCommand(newProjectAgentRunCmd())
+	cmd.AddCommand(newProjectAgentSetupCmd(), newProjectAgentServeCmd())
 	return cmd
 }
 
@@ -59,6 +60,8 @@ type projectAgentTarget struct {
 	project   string
 	// base is /api/v1/{host}/{project}; agents and environments hang off it.
 	base string
+	// jurisdiction routes service-account tokens, which carry no home claim.
+	jurisdiction string
 	// repoForge/repoOwner/repoName are the repository the project was
 	// derived from; empty when --project named it and no repository was read.
 	repoForge, repoOwner, repoName string
@@ -77,27 +80,27 @@ func (t *projectAgentTarget) environmentsPath() string { return t.base + "/envir
 // resolveProjectAgentTarget resolves --project, or the current repository's
 // project, to its processing cell. A test replaces it to point at a fake.
 var resolveProjectAgentTarget = func(cmd *cobra.Command) (*projectAgentTarget, error) {
-	ctx := cmd.Context()
 	t := &projectAgentTarget{}
 	if ref := projectAgentProjectFlag(cmd); ref != "" {
-		host, project, err := parseTrailProjectRef(ref)
+		host, project, err := parseTrailProjectFlag(cmd, ref)
 		if err != nil {
 			return nil, err
 		}
 		t.host, t.project = host, project
 	} else {
-		forge, owner, repo, err := resolveTrailRemote(ctx)
+		forge, owner, repo, err := resolveTrailRemote(cmd.Context())
 		if err != nil {
 			return nil, fmt.Errorf("%w (or pass --project gh/<owner> or et/<project>)", err)
 		}
 		t.host, t.project = forge, strings.ToLower(owner)
 		t.repoForge, t.repoOwner, t.repoName = forge, owner, repo
 	}
+	ctx := cmd.Context() // after the flag: a project ID pins the context
 	resolved, err := resolveProjectTrailCollectionFor(ctx, t.host, t.project, insecureHTTPRequested(cmd))
 	if err != nil {
 		return nil, renderDataAPIAuthError(ctx, cmd.ErrOrStderr(), "", err)
 	}
-	t.client, t.projectID = resolved.Client, resolved.ProjectID
+	t.client, t.projectID, t.jurisdiction = resolved.Client, resolved.ProjectID, resolved.Jurisdiction
 	t.base = "/api/v1/" + url.PathEscape(t.host) + "/" + url.PathEscape(t.project)
 	return t, nil
 }

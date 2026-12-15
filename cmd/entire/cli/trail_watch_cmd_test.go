@@ -64,7 +64,7 @@ func TestStreamOnce_PrintsReadyAndReviewEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestStreamOnce_JSONOutputEnvelope(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if _, _, err := streamOnce(ctx, client, "/stream", "", true, false, &stdout, &stderr); err != nil {
+	if _, _, err := streamOnce(ctx, client, "/stream", "", true, false, &stdout, &stderr, nil); err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
 
@@ -128,7 +128,7 @@ func TestStreamOnce_ShowPingsTrimsSSECommentWhitespace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, _, err := streamOnce(ctx, client, "/stream", "", false, true, &stdout, &stderr)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, true, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestStreamOnce_ReconnectEvent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, lastID, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestStreamOnce_ForbiddenEvent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestStreamOnce_TerminalHTTPStatusesDoNotReconnect(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 
-			reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+			reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 			if reason != streamCloseTerminal {
 				t.Errorf("reason = %d, want streamCloseTerminal for %d", reason, tc.code)
 			}
@@ -244,7 +244,7 @@ func TestStreamOnce_TooManyRequestsIsRecoverable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr)
+	reason, _, err := streamOnce(ctx, client, "/stream", "", false, false, &stdout, &stderr, nil)
 	if reason != streamCloseTransport {
 		t.Errorf("reason = %d, want streamCloseTransport (429 should be retryable)", reason)
 	}
@@ -311,7 +311,7 @@ func TestStreamOnce_SendsLastEventIDHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if _, _, err := streamOnce(ctx, client, "/stream", "42", false, false, &stdout, &stderr); err != nil {
+	if _, _, err := streamOnce(ctx, client, "/stream", "42", false, false, &stdout, &stderr, nil); err != nil {
 		t.Fatalf("streamOnce error: %v", err)
 	}
 	if *gotLastID != "42" {

@@ -188,6 +188,22 @@ func TestAPICheckpointReader_ReadSessionMetadataAndPrompts(t *testing.T) {
 	assert.Nil(t, meta.TokenUsage)
 }
 
+// Every session's metadata comes from the one envelope, in sessions[] order.
+func TestAPICheckpointReader_ReadSessionsMetadata(t *testing.T) {
+	t.Parallel()
+
+	reader, paths := newTestAPIReader(t, defaultAPIHandler)
+	results, err := reader.ReadSessionsMetadata(context.Background(), testAPICheckpointID)
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	for i, want := range []string{"session-one", "session-two"} {
+		require.NoError(t, results[i].Err, "session %d", i)
+		assert.Equal(t, want, results[i].Metadata.SessionID, "session %d", i)
+	}
+	assert.Equal(t, 7, results[0].Metadata.GetTranscriptStart(), "fields map as in a single-session read")
+	assert.Len(t, *paths, 1, "one envelope fetch serves every session")
+}
+
 func TestAPICheckpointReader_SessionIndexOutOfRange(t *testing.T) {
 	t.Parallel()
 

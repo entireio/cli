@@ -50,7 +50,7 @@ func TestTelemetryMachineID_ResolvesOncePerProcess(t *testing.T) {
 		}
 	}
 	// Other event types share the same cache.
-	if p := BuildPluginEventPayload("entire-review", true, "1.0.0"); p == nil {
+	if p := BuildPluginEventPayload("entire-review", "", true, "1.0.0"); p == nil {
 		t.Fatal("BuildPluginEventPayload returned nil")
 	}
 

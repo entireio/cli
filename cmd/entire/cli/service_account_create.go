@@ -19,7 +19,7 @@ func newSACreateCmd() *cobra.Command {
 		Long: "Creates a service account owned by the project. You need manage " +
 			"access to the project. Names are unique within a project, and each " +
 			"project owner has a service account limit.",
-		Example: "  entire service-account create acme ci",
+		Example: "  entire service-account create et/acme ci",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			project, name := args[0], strings.TrimSpace(args[1])
@@ -32,9 +32,7 @@ func newSACreateCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if proj.Name != "" {
-					project = proj.Name
-				}
+				project = resolvedRefLabel(project, proj)
 				sa, err := c.CreateServiceAccount(ctx, &coreapi.CreateServiceAccountInputBody{ProjectID: proj.ID, Name: name})
 				if err != nil {
 					return saCreateErr(err, project, name)

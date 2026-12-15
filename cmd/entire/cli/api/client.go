@@ -253,7 +253,8 @@ func (c *Client) Request(ctx context.Context, method, path string, headers http.
 
 // SetTrailRoute registers the entire-api base path for a resolved trail, so
 // later requests spelled with the trail's ID are rewritten onto its
-// forge/owner/repo/number route (see rewriteTrailRoute).
+// /api/v1/repos/{repo_id}/changes/{number} route (see rewriteTrailRoute).
+// The ID-based paths are internal rewrite keys, not outgoing wire routes.
 func (c *Client) SetTrailRoute(trailID, path string) {
 	trailID = strings.TrimSpace(trailID)
 	path = strings.TrimRight(strings.TrimSpace(path), "/")
@@ -345,11 +346,13 @@ func DecodeJSON(resp *http.Response, dest any) error {
 // extension entire-api sets on every error; it is what support needs to find
 // the server-side trace, so it is carried through to HTTPError.
 type ErrorResponse struct {
-	Error     any    `json:"error"`
-	Detail    string `json:"detail"`
-	Title     string `json:"title"`
-	Code      string `json:"code"`
-	RequestID string `json:"request_id"`
+	Error  any    `json:"error"`
+	Detail string `json:"detail"`
+	// BlockingTrail is the number of another trail that caused the refusal.
+	BlockingTrail int    `json:"blocking_trail"`
+	Title         string `json:"title"`
+	Code          string `json:"code"`
+	RequestID     string `json:"request_id"`
 }
 
 // ErrorCode extracts the stable machine-readable code, if the server sent one.
@@ -400,6 +403,11 @@ type HTTPError struct {
 	Code string
 	// RequestID is the RFC 9457 request_id extension when the server sent one.
 	RequestID string
+	// Detail is the server's specific reason when it sent one besides Message.
+	Detail string
+	// BlockingTrail is the number of another trail the server named as the
+	// cause, such as one beneath the trail in a stack merge; 0 when none.
+	BlockingTrail int
 }
 
 func (e *HTTPError) Error() string {
@@ -440,8 +448,12 @@ func CheckResponse(resp *http.Response) error {
 	if err := json.Unmarshal(body, &parsed); err == nil {
 		apiError.RequestID = strings.TrimSpace(parsed.RequestID)
 		apiError.Code = parsed.ErrorCode()
+		apiError.BlockingTrail = parsed.BlockingTrail
 		if message := parsed.Message(); message != "" {
 			apiError.Message = message
+			if detail := strings.TrimSpace(parsed.Detail); detail != message {
+				apiError.Detail = detail
+			}
 			return apiError
 		}
 	}

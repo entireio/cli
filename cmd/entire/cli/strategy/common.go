@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,30 +122,43 @@ func IsEmptyRepository(repo *git.Repository) bool {
 
 // EnsureSetup ensures the strategy is properly set up.
 func EnsureSetup(ctx context.Context) error {
+	_, err := EnsureSetupReport(ctx, true)
+	return err
+}
+
+// EnsureSetupReport is EnsureSetup that also reports whether it installed
+// Entire's git hooks where there were none. Reinstalling hooks that were
+// already there (an upgrade, a repair) does not count. With mayInstallHooks
+// false, missing hooks are left missing; everything else is still set up.
+func EnsureSetupReport(ctx context.Context, mayInstallHooks bool) (installedGitHooks bool, err error) {
 	if err := EnsureEntireGitignore(ctx); err != nil {
-		return err
+		return false, err
 	}
+	// Before EnsurePrimaryRef, which creates the v1 branch under the
+	// git-branch backend: deciding after it would always find that branch.
+	EnsureCheckpointBackendDecided(ctx)
 
 	// Ensure the entire/checkpoints/v1 orphan branch exists for permanent session storage
 	repo, err := OpenRepository(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to open git repository: %w", err)
+		return false, fmt.Errorf("failed to open git repository: %w", err)
 	}
 	defer repo.Close()
 	if err := vercelconfig.InitSettings(ctx); err != nil {
-		return fmt.Errorf("failed to initialize vercel settings: %w", err)
+		return false, fmt.Errorf("failed to initialize vercel settings: %w", err)
 	}
 	if err := EnsurePrimaryRef(ctx, repo); err != nil {
-		return fmt.Errorf("failed to ensure primary metadata ref: %w", err)
+		return false, fmt.Errorf("failed to ensure primary metadata ref: %w", err)
 	}
 
 	// Install generic hooks (they delegate to strategy at runtime)
-	if !IsGitHookInstalled(ctx) {
+	if mayInstallHooks && !IsGitHookInstalled(ctx) {
 		if _, err := ReinstallGitHooks(ctx); err != nil {
-			return fmt.Errorf("failed to install git hooks: %w", err)
+			return false, fmt.Errorf("failed to install git hooks: %w", err)
 		}
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // FetchTmpRefPrefix is the namespace for temporary refs used by fetch helpers
@@ -459,27 +473,12 @@ func RedactionRulesUnloaded() error {
 	return errRedactionRulesUnloaded
 }
 
-// settingsDeclareRedaction reports whether either settings file has a top-level
-// "redaction" key, read raw because the typed load just failed. Unreadable
-// files count as declaring it: they could.
-func settingsDeclareRedaction(ctx context.Context) bool {
-	for _, load := range []func(context.Context) (string, map[string]json.RawMessage, bool, error){
-		settings.LoadProjectRaw, settings.LoadLocalRaw,
-	} {
-		_, raw, _, err := load(ctx)
-		if err != nil {
-			return true
-		}
-		if _, ok := raw["redaction"]; ok {
-			return true
-		}
-	}
-	return false
-}
-
 // EnsureRedactionConfigured loads redaction settings and configures the
 // redact package: scanner engines, PII detection (opt-in), inline
-// custom_redactions, and rule packs auto-discovered from .entire/redactors/.
+// custom_redactions, rule packs auto-discovered from .entire/redactors/, and
+// the developer's own user_redaction rules for this repository (the user
+// settings file's "all" entry plus matching "repos" entries), merged in
+// additively: they can add rules, never remove the repository's.
 //
 // Must be called at each process entry point before checkpoint writes.
 // Returns an error ONLY for scanner-specific failures (invalid scanner
@@ -518,15 +517,22 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			// rules or PII that now will not apply. Anything else (an
 			// unknown key from a newer CLI, an unrelated invalid field)
 			// leaves the built-ins and packs, which still load below.
-			if settingsDeclareRedaction(ctx) {
+			if settings.DeclaresRedaction(ctx) {
 				errRedactionRulesUnloaded = fmt.Errorf("load settings: %w", err)
 			}
 			s = &settings.EntireSettings{}
 		}
 
+		// The developer's own rules. One that cannot be applied fails closed
+		// like a repository rule that cannot be loaded.
+		user := loadUserRedactionForRedaction(ctx)
+		if user.Unloaded != nil && errRedactionRulesUnloaded == nil {
+			errRedactionRulesUnloaded = fmt.Errorf("user_redaction: %w", user.Unloaded)
+		}
+
 		if err := redact.ConfigureScanners(redact.ScannersConfig{
-			Betterleaks: s.BetterleaksEnabled(),
-			Goredact:    s.GoredactEnabled(),
+			Betterleaks: s.BetterleaksEnabled() || user.EnablesBetterleaks(),
+			Goredact:    s.GoredactEnabled() || user.EnablesGoredact(),
 		}); err != nil {
 			// Keep configuring the rest: the sticky error still fails the
 			// callers that fail closed, and the one caller that only logs must
@@ -534,7 +540,7 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			// process. No narrowed-coverage notice — the selection that would
 			// have narrowed coverage never took effect.
 			errRedactionScanner = fmt.Errorf("%w: %w", settings.ErrScannerConfig, err)
-		} else {
+		} else if !user.EnablesBetterleaks() {
 			maybeWarnNarrowedScanners(ctx, s)
 		}
 
@@ -550,12 +556,13 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			)
 		}
 
-		// PII detection (opt-in).
-		if s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled {
-			redact.ConfigurePII(piiConfigFromSettings(s.Redaction.PII, logger))
+		// PII detection (opt-in): on when the repository or the user turns it on.
+		piiEnabled := (s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled) || user.PIIEnabled()
+		if piiEnabled {
+			redact.ConfigurePII(mergedPIIConfig(s, user, logger))
 		}
 
-		// Custom rules: inline + packs.
+		// Custom rules: inline + packs, plus the user's as their own list.
 		var inline map[string]string
 		if s.Redaction != nil {
 			inline = s.Redaction.CustomRedactions
@@ -581,20 +588,8 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 				slog.String("error", lerr.Error()),
 			)
 		}
-		if len(inline) > 0 || len(packs) > 0 {
-			redact.ConfigureCustomRules(redact.CustomRulesConfig{
-				Inline: inline,
-				Packs:  packs,
-				Logger: logger,
-			})
-			configured := len(inline)
-			for _, p := range packs {
-				configured += len(p.Rules)
-			}
-			if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
-				errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
-			}
-		}
+		userRules := userCustomRules(user)
+		configureCustomRedactions(inline, packs, userRules, logger)
 
 		// OpenAI Privacy Filter (opt-in 9th layer).
 		if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil { //nolint:staticcheck // OPF is deprecated but still honored until it is removed
@@ -633,11 +628,11 @@ func EnsureRedactionConfigured(ctx context.Context) error {
 			for _, p := range packs {
 				packRules += len(p.Rules)
 			}
-			piiEnabled := s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled
 			logging.Info(logging.WithComponent(ctx, "redaction"), "redaction configured",
 				slog.Int("packs", len(packs)),
 				slog.Int("pack_rules", packRules),
 				slog.Int("inline_patterns", len(inline)),
+				slog.Int("user_patterns", len(userRules)),
 				// Configured counts above, compiled below: a gap between
 				// them means a rule was rejected: it failed to compile or can
 				// match the empty string (warned separately).
@@ -1348,8 +1343,7 @@ func isOnlySeparators(s string) bool {
 }
 
 // ReadLatestSessionPromptFromCommittedTree reads the first prompt from a committed checkpoint's
-// latest session on the metadata branch tree. This navigates the sharded directory layout:
-// <cpID.Path()>/<latestSessionIndex>/prompt.txt
+// latest session on the metadata branch tree, the last entry of the checkpoint's sessions[].
 //
 // Falls back through earlier sessions when the latest has no prompt.
 // Avoids reading full transcripts — only reads prompt.txt files.
@@ -1361,16 +1355,14 @@ func ReadLatestSessionPromptFromCommittedTree(tree *object.Tree, cpID id.Checkpo
 		return ""
 	}
 
-	// Find the latest session subdirectory with a prompt.
-	// Sessions use 0-based indexing: 0/, 1/, 2/, etc.
-	// Start from the latest and fall back through earlier sessions
-	// when the latest has no prompt (e.g. a test or empty session was
-	// condensed alongside a real one).
-	latestIndex := max(sessionCount-1, 0)
-
-	for i := latestIndex; i >= 0; i-- {
-		sessionPath := strconv.Itoa(i)
-		sessionTree, err := cpTree.Tree(sessionPath)
+	// Fall back through earlier sessions when the latest has no prompt (e.g. a
+	// test or empty session was condensed alongside a real one).
+	folders := committedSessionFolders(cpTree, sessionCount)
+	for i := len(folders) - 1; i >= 0; i-- {
+		if folders[i] == "" {
+			continue
+		}
+		sessionTree, err := cpTree.Tree(folders[i])
 		if err != nil {
 			continue
 		}
@@ -1393,12 +1385,43 @@ func ReadLatestSessionPromptFromCommittedTree(tree *object.Tree, cpID id.Checkpo
 	return ""
 }
 
+// committedSessionFolders names each session's folder in a committed
+// checkpoint tree, in sessions[] order. Folders can have gaps (0, 2, 3), so
+// they come from root metadata.json. A checkpoint without one falls back to
+// folders 0..sessionCount-1 (at least folder 0); one whose metadata.json
+// cannot be read has no folders, rather than guessed ones.
+func committedSessionFolders(cpTree *object.Tree, sessionCount int) []string {
+	folders, err := checkpoint.SessionFolders(cpTree)
+	if err != nil {
+		return nil
+	}
+	if folders != nil {
+		return folders
+	}
+	folders = make([]string, max(sessionCount, 1))
+	for i := range folders {
+		folders[i] = strconv.Itoa(i)
+	}
+	return folders
+}
+
 // ReadAllSessionPromptsFromTree reads the first prompt for all sessions in a multi-session checkpoint.
 // Returns a slice of prompts parallel to sessionIDs (oldest to newest).
 // For single-session checkpoints, returns a slice with just the session prompt.
 func ReadAllSessionPromptsFromTree(tree *object.Tree, checkpointPath string, sessionCount int, sessionIDs []string) []string {
+	var folders []string
+	if cpTree, err := tree.Tree(checkpointPath); err == nil {
+		folders = committedSessionFolders(cpTree, sessionCount)
+	}
+	sessionPrompt := func(i int) string {
+		if i >= len(folders) || folders[i] == "" {
+			return ""
+		}
+		return ReadSessionPromptFromTree(tree, checkpointPath+"/"+folders[i])
+	}
+
 	if sessionCount <= 1 || len(sessionIDs) <= 1 {
-		prompt := ReadSessionPromptFromTree(tree, checkpointPath+"/0")
+		prompt := sessionPrompt(0)
 		if prompt == "" {
 			prompt = ReadSessionPromptFromTree(tree, checkpointPath)
 		}
@@ -1410,10 +1433,9 @@ func ReadAllSessionPromptsFromTree(tree *object.Tree, checkpointPath string, ses
 
 	prompts := make([]string, len(sessionIDs))
 
-	sessionLimit := min(sessionCount, len(prompts))
+	sessionLimit := min(len(folders), len(prompts))
 	for i := range sessionLimit {
-		sessionPath := fmt.Sprintf("%s/%d", checkpointPath, i)
-		prompts[i] = ReadSessionPromptFromTree(tree, sessionPath)
+		prompts[i] = sessionPrompt(i)
 	}
 
 	// Older committed metadata stored the latest prompt at the checkpoint root.
@@ -1530,30 +1552,51 @@ func EnsureEntireGitignore(ctx context.Context) error {
 		redact.RedactorsDirName + "/local/",
 	}
 
-	// Track what needs to be added
-	var toAdd []string
-	for _, entry := range requiredEntries {
-		if !strings.Contains(content, entry) {
-			toAdd = append(toAdd, entry)
-		}
-	}
-
-	// Nothing to add
-	if len(toAdd) == 0 {
-		return nil
-	}
+	original := content
+	content = withGitignoreSelfIgnore(content, !settings.IsSetUp(ctx) && !settings.IsSetUpLocal(ctx))
 
 	// Append missing entries to gitignore
 	var sb strings.Builder
-	for _, entry := range toAdd {
-		sb.WriteString(entry + "\n")
+	for _, entry := range requiredEntries {
+		if !strings.Contains(content, entry) {
+			sb.WriteString(entry + "\n")
+		}
 	}
 	content += sb.String()
+	if content == original {
+		return nil
+	}
 
 	if err := entiredir.WriteFile(root, gitignoreName, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("failed to write gitignore: %w", err)
 	}
 	return nil
+}
+
+// gitignoreSelfIgnore is the .entire/.gitignore line that makes the file
+// ignore itself.
+const gitignoreSelfIgnore = ".gitignore"
+
+// withGitignoreSelfIgnore adds or removes the self-ignore line. A repository
+// set up only through global enable has no settings file, and its
+// .entire/.gitignore ignores itself so the repository shows nothing
+// untracked; once a settings file exists the line goes, so the file is there
+// to commit as `entire enable` has always left it. A tracked file is
+// unaffected by ignoring itself.
+func withGitignoreSelfIgnore(content string, selfIgnore bool) string {
+	lines := strings.SplitAfter(content, "\n")
+	present := slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) == gitignoreSelfIgnore })
+	switch {
+	case selfIgnore && !present:
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			content += "\n"
+		}
+		return content + gitignoreSelfIgnore + "\n"
+	case !selfIgnore && present:
+		lines = slices.DeleteFunc(lines, func(l string) bool { return strings.TrimSpace(l) == gitignoreSelfIgnore })
+		return strings.Join(lines, "")
+	}
+	return content
 }
 
 // fileExists checks if a file exists at the given path.
@@ -1777,16 +1820,88 @@ func prepareTranscriptIfNeeded(ctx context.Context, ag agent.Agent, transcriptPa
 	}
 }
 
+// configureCustomRedactions installs the repository's and the user's custom
+// rules, recording in errRedactionRulesUnloaded any that failed to compile.
+// Called inside initRedactionOnce.
+func configureCustomRedactions(inline map[string]string, packs []*redact.Pack, userRules []redact.LabeledPattern, logger *slog.Logger) {
+	if len(inline) == 0 && len(packs) == 0 && len(userRules) == 0 {
+		return
+	}
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{
+		Inline: inline,
+		Packs:  packs,
+		User:   userRules,
+		Logger: logger,
+	})
+	configured := len(inline) + len(userRules)
+	for _, p := range packs {
+		configured += len(p.Rules)
+	}
+	if active := redact.ActiveCustomRules(); active < configured && errRedactionRulesUnloaded == nil {
+		errRedactionRulesUnloaded = fmt.Errorf("%d of %d custom redaction rule(s) failed to compile", configured-active, configured)
+	}
+}
+
+// loadUserRedactionForRedaction resolves the user rule set for the current
+// repository, or user_redaction.all alone outside one, and warns when part of
+// it cannot be applied.
+func loadUserRedactionForRedaction(ctx context.Context) *settings.UserRedaction {
+	user := settings.LoadUserRedactionHere(ctx)
+	if user.Unloaded != nil {
+		warnUser(ctx, "redaction",
+			"user_redaction rules not applied",
+			fmt.Sprintf("some of your user_redaction rules could not be applied (%v); run `entire status` for details.", user.Unloaded),
+			slog.String("error", user.Unloaded.Error()),
+		)
+	}
+	return user
+}
+
+// mergedPIIConfig is the PII configuration for the repository's settings and
+// the user's rule set together: each category is on when either side turns
+// it on, and the user's custom patterns are compiled as their own list, so a
+// label both sides define keeps both patterns.
+func mergedPIIConfig(s *settings.EntireSettings, user *settings.UserRedaction, logger *slog.Logger) redact.PIIConfig {
+	cfg := redact.PIIConfig{Enabled: true, Categories: map[redact.PIICategory]bool{}, Logger: logger}
+	if s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled {
+		cfg = piiConfigFromSettings(s.Redaction.PII, logger)
+	}
+	email, phone, address, ip := user.PIICategories()
+	cfg.Categories[redact.PIIEmail] = cfg.Categories[redact.PIIEmail] || email
+	cfg.Categories[redact.PIIPhone] = cfg.Categories[redact.PIIPhone] || phone
+	cfg.Categories[redact.PIIAddress] = cfg.Categories[redact.PIIAddress] || address
+	cfg.Categories[redact.PIIIP] = cfg.Categories[redact.PIIIP] || ip
+	for _, p := range user.PIIPatterns() {
+		cfg.UserPatterns = append(cfg.UserPatterns, redact.LabeledPattern{Label: p.Label, Pattern: p.Pattern})
+	}
+	return cfg
+}
+
+// userCustomRules is the user's custom_redactions as redact rules, labeled
+// with their source for diagnostics (custom rules always emit REDACTED).
+func userCustomRules(user *settings.UserRedaction) []redact.LabeledPattern {
+	patterns := user.CustomRedactions()
+	if len(patterns) == 0 {
+		return nil
+	}
+	rules := make([]redact.LabeledPattern, 0, len(patterns))
+	for _, p := range patterns {
+		rules = append(rules, redact.LabeledPattern{Label: p.Source + "/" + p.Label, Pattern: p.Pattern})
+	}
+	return rules
+}
+
 // piiConfigFromSettings maps enabled PII settings to the redaction config.
 // Email, phone and ip default on when unset; address defaults off.
 func piiConfigFromSettings(pii *settings.PIISettings, logger *slog.Logger) redact.PIIConfig {
+	email, phone, address, ip := pii.Categories()
 	return redact.PIIConfig{
 		Enabled: true,
 		Categories: map[redact.PIICategory]bool{
-			redact.PIIEmail:   pii.Email == nil || *pii.Email,
-			redact.PIIPhone:   pii.Phone == nil || *pii.Phone,
-			redact.PIIAddress: pii.Address != nil && *pii.Address,
-			redact.PIIIP:      pii.IP == nil || *pii.IP,
+			redact.PIIEmail:   email,
+			redact.PIIPhone:   phone,
+			redact.PIIAddress: address,
+			redact.PIIIP:      ip,
 		},
 		CustomPatterns: pii.CustomPatterns,
 		Logger:         logger,

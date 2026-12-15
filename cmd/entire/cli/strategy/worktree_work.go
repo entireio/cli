@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"path/filepath"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
@@ -25,7 +26,7 @@ import (
 // (dropped once empty). Call leave before the state is saved.
 func enterWorktreeView(ctx context.Context, state *SessionState, root string) (leave func(), ok bool) {
 	if root == "" || state.WorktreePath == "" || len(state.OtherWorktrees) == 0 ||
-		isSessionHomeWorktree(root, state) || sameDir(root, state.WorktreePath) {
+		isSessionHomeWorktree(root, state) || paths.SameDir(root, state.WorktreePath) {
 		return nil, false
 	}
 	worktreeID, err := paths.GetWorktreeID(root)
@@ -53,7 +54,7 @@ func enterWorktreeView(ctx context.Context, state *SessionState, root string) (l
 	state.BaseCommit = entry.BaseCommit
 	state.FilesTouched, state.TouchedFileHashes = entry.FilesTouched, entry.TouchedFileHashes
 	state.InWorktreeView = true
-	state.ViewHomePath = home.Path
+	state.ViewHomePath, state.ViewHomeID = home.Path, homeID
 
 	return func() {
 		// The entry as it was, with what processing left in the view.
@@ -68,7 +69,7 @@ func enterWorktreeView(ctx context.Context, state *SessionState, root string) (l
 		state.WorktreePath, state.WorktreeID = home.Path, homeID
 		state.BaseCommit = home.BaseCommit
 		state.FilesTouched, state.TouchedFileHashes = home.FilesTouched, home.TouchedFileHashes
-		state.InWorktreeView, state.ViewHomePath = false, ""
+		state.InWorktreeView, state.ViewHomePath, state.ViewHomeID = false, "", ""
 		if len(left.FilesTouched) > 0 {
 			state.OtherWorktrees[key] = &left
 		}
@@ -81,7 +82,7 @@ func enterWorktreeView(ctx context.Context, state *SessionState, root string) (l
 // hasWorktreeEntry reports whether state recorded edits in the worktree at
 // root other than its home, while root is the worktree they were made in.
 func hasWorktreeEntry(ctx context.Context, state *SessionState, root string) bool {
-	if len(state.OtherWorktrees) == 0 || state.WorktreePath == "" || isSessionHomeWorktree(root, state) || sameDir(root, state.WorktreePath) {
+	if len(state.OtherWorktrees) == 0 || state.WorktreePath == "" || isSessionHomeWorktree(root, state) || paths.SameDir(root, state.WorktreePath) {
 		return false
 	}
 	worktreeID, err := paths.GetWorktreeID(root)
@@ -110,7 +111,7 @@ func overlapsFiles(files []string, set map[string]struct{}) bool {
 // a worktree re-added at its home path (reconcileWorktreePathForResumedTurn).
 // A home moved mid-turn, after turn start, is homeMovedTo's case.
 func homedAt(state *SessionState, root string) bool {
-	return state.WorktreePath == "" || isSessionHomeWorktree(root, state) || sameDir(root, state.WorktreePath)
+	return state.WorktreePath == "" || isSessionHomeWorktree(root, state) || paths.SameDir(root, state.WorktreePath)
 }
 
 // homeMovedTo reports whether root is state's linked home moved there
@@ -129,9 +130,10 @@ func homeMovedTo(ctx context.Context, state *SessionState, root string) bool {
 
 // enterStepWorktree is enterWorktreeView for a turn-end step recorded in
 // root, creating root's entry when the session has none yet, or only one
-// left from an earlier worktree git gave root's ID to. A session with
-// no recorded home is first homed in the hook's worktree, so a step elsewhere
-// can't make that worktree its home by default.
+// left from an earlier worktree git gave root's ID to. An unregistered
+// checkout gets no entry (its step is skipped, see recordUnhomedStepTokens).
+// A session with no recorded home is first homed in the hook's worktree, so a
+// step elsewhere can't make that worktree its home by default.
 func enterStepWorktree(ctx context.Context, state *SessionState, root string) (leave func(), ok bool) {
 	if state.WorktreePath == "" {
 		hookRoot, err := paths.WorktreeRoot(ctx)
@@ -149,6 +151,22 @@ func enterStepWorktree(ctx context.Context, state *SessionState, root string) (l
 	worktreeID, err := paths.GetWorktreeID(root)
 	if err != nil {
 		return nil, false
+	}
+	if worktreeID == "" {
+		// The main worktree and every unregistered checkout sharing the
+		// repository through commondir have the empty ID. Only the main
+		// worktree gets the entry under it: git never lists such a checkout,
+		// so pruning would drop its record in the same hook, and nothing could
+		// tell a checkout from a later one at the same path.
+		metadata, metaErr := gitrepo.ResolveWorktreeMetadata(root)
+		if metaErr != nil {
+			logging.Debug(logging.WithComponent(ctx, "session"), "could not resolve worktree metadata; its edits are not recorded",
+				slog.String("worktree", root), slog.String("error", metaErr.Error()))
+			return nil, false
+		}
+		if metadata.Unregistered {
+			return nil, false
+		}
 	}
 	key := session.WorktreeKey(worktreeID)
 	if state.OtherWorktrees == nil {
