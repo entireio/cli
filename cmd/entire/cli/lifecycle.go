@@ -363,6 +363,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	// spawn one detached sweep to fix it. Detached, so the hook's timeout
 	// budget is untouched; see runSessionSweep for the safety contract.
 	maybeSpawnSessionSweep(ctx)
+	resendOverdueSessionIntentEnds(ctx, event.SessionID)
 
 	return nil
 }

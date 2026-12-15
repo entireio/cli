@@ -206,6 +206,72 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	}
 }
 
+// resendOverdueSessionIntentEnds starts a sender for each other session whose
+// end entire-api has not heard: a send that failed, or one held back while
+// sends were blocked. No hook runs for an ended session again, so the start of
+// a later session in the repository is what retries it. Each session's spawn
+// throttle bounds how often. It makes no network call, and reads the settings
+// only when an end is due.
+func resendOverdueSessionIntentEnds(ctx context.Context, startingSessionID string) {
+	logCtx := logging.WithComponent(ctx, "session-intent")
+	states, err := strategy.ListSessionStates(ctx)
+	if err != nil {
+		logging.Debug(logCtx, "session intent end check failed", slog.String("error", err.Error()))
+		return
+	}
+	now := time.Now()
+	var due []string
+	for _, st := range states {
+		// Enabled is the wider check; the setting is read once one passes it.
+		if st.SessionID != startingSessionID && sessionIntentEndOverdue(st, now, true) {
+			due = append(due, st.SessionID)
+		}
+	}
+	if len(due) == 0 {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	enabled := settings.IsSessionIntentEnabled(ctx)
+	for _, sessionID := range due {
+		resendSessionIntentEnd(ctx, root, sessionID, now, enabled)
+	}
+}
+
+// sessionIntentEndOverdue reports whether st owes entire-api its end, with no
+// sender started for it within sessionIntentRespawnAfter.
+func sessionIntentEndOverdue(st *strategy.SessionState, now time.Time, enabled bool) bool {
+	si := st.SessionIntent
+	if si == nil || st.Kind != "" || !si.EndedDue() || !si.SendDueFor(now, enabled) {
+		return false
+	}
+	return si.SpawnedAt == nil || now.Sub(*si.SpawnedAt) >= sessionIntentRespawnAfter
+}
+
+// resendSessionIntentEnd starts a sender for sessionID's end if, under its
+// state lock, the end is still overdue.
+func resendSessionIntentEnd(ctx context.Context, root, sessionID string, now time.Time, enabled bool) {
+	spawn := false
+	err := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
+		if !sessionIntentEndOverdue(st, now, enabled) {
+			return strategy.ErrMutationSkip
+		}
+		st.SessionIntent.SpawnedAt = &now
+		spawn = true
+		return nil
+	}, func() {
+		if spawn {
+			sessionIntentSpawn(root, sessionID)
+		}
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end resend failed",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
 // newSendSessionIntentCmd is the hidden command hooks start detached to send a
 // session's intent, "still here" or "ended" to entire-api.
 func newSendSessionIntentCmd() *cobra.Command {
