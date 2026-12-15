@@ -17,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	transcriptlib "github.com/entireio/cli/transcript"
 	"github.com/stretchr/testify/require"
 )
@@ -1029,6 +1031,46 @@ func TestSessionIntent_OptOutDuringSendIsHonored(t *testing.T) {
 		require.Equal(t, "pair with Alice on the deploy key", si.Text)
 		require.True(t, si.Pending(), "the held back intent stays pending")
 	})
+}
+
+// A sender settles its body under the session's state lock, which a
+// condensation can hold for tens of seconds at session end. An opt-out that
+// lands while the sender waits for that lock holds back the new intent.
+func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it and the docs"))
+
+	release, err := flock.Acquire(filepath.Join(env.RepoDir, ".git", strategy.SessionLockDirName, sessionID+".lock"))
+	require.NoError(t, err)
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	errs := make(chan error, 1)
+	go func() { errs <- runSenderErr(env, sessionID) }()
+	// Long enough for the sender to read the setting and reach the lock.
+	time.Sleep(5 * time.Second)
+	optOutOfSessionIntent(t, env)
+	release()
+	released = true
+	select {
+	case err := <-errs:
+		require.NoError(t, err)
+	case <-time.After(time.Minute):
+		t.Fatal("the sender never finished")
+	}
+
+	require.Len(t, server.recordedPosts(), 1, "nothing may be sent after the opt-out")
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "ship it and the docs", si.Text)
+	require.True(t, si.Pending(), "the held back intent stays pending")
+	require.Nil(t, si.Attempt, "no attempt is saved for a body that is not sent")
 }
 
 // sendWhileSecondSenderWaits sends "ship A", then holds the send of "ship B"
