@@ -148,11 +148,7 @@ func (a *piAccountingReader) consume(line []byte) error {
 		return nil //nolint:nilerr // Invalid topology is omitted, matching PiAdapter.
 	}
 	if a.result.Entries >= a.opts.MaxEntries {
-		observed := int64(a.result.Entries)
-		if observed < math.MaxInt64 {
-			observed++
-		}
-		return &PiAccountingLimitError{Resource: "entries", Line: a.result.Lines, Limit: int64(a.opts.MaxEntries), Observed: observed}
+		return &PiAccountingLimitError{Resource: "entries", Line: a.result.Lines, Limit: int64(a.opts.MaxEntries), Observed: int64(a.result.Entries) + 1}
 	}
 	charge := int64(256) + int64(len(n.ID))
 	if n.ParentID != nil {

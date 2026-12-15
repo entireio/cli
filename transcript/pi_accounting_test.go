@@ -307,12 +307,13 @@ func TestReadPiAccounting_DisplayAgreement(t *testing.T) {
 			}
 			var actual, want []PiAccountingMessage
 			for _, m := range got.Messages {
-				if m.Role == "assistant" {
-					actual = append(actual, m)
+				if m.Role == "user" {
+					m.ID = "" // Compact user lines omit IDs; native IDs are asserted directly above.
 				}
+				actual = append(actual, m)
 			}
 			for _, line := range lines {
-				if line.Type != "assistant" {
+				if line.Type != "assistant" && line.Type != "user" {
 					continue
 				}
 				m := PiAccountingMessage{ID: line.ID, Role: line.Type, Timestamp: line.Timestamp}
