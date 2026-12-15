@@ -66,7 +66,7 @@ func (e HookEntry) MarshalJSON() ([]byte, error) {
 		var read hookEntryJSON
 		if json.Unmarshal(e.read, &read) == nil && read.Type == e.Type && read.Command == e.Command &&
 			read.CommandWindows == e.CommandWindows && read.Timeout == e.Timeout {
-			return e.read, nil
+			return slices.Clone(e.read), nil
 		}
 	}
 	return jsonutil.MarshalWithNoHTMLEscape(hookEntryJSON(e)) //nolint:wrapcheck // returned to encoding/json, which adds the context

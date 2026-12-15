@@ -807,11 +807,12 @@ func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
 	require.True(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
 }
 
-// An install from before Entire wrote commandWindows is rewritten on a Windows
-// host with no sh, and the rewrite leaves the user's own handler beside it as
-// it was: Entire models only the fields it writes, so re-encoding the handler
-// would drop async, statusMessage and a "timeout": 0.
-func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHookFields(t *testing.T) {
+// An install from before Entire wrote commandWindows gets the field on a
+// Windows host with no sh, and the user's own handler after it stays as it
+// was, in the same slot: Entire models only the fields it writes, so
+// re-encoding the handler would drop async, statusMessage and a "timeout": 0,
+// and Codex keys each handler's approval on its slot.
+func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
 		return false
 	})
@@ -820,7 +821,7 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHookFields(t *testing.T) {
 	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
 	require.NoError(t, err)
 	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
-	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + userHook + `, ` + string(oldEntire) + `]}]}}`
+	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + string(oldEntire) + `, ` + userHook + `]}]}}`
 	codexDir := filepath.Join(tempDir, ".codex")
 	require.NoError(t, os.MkdirAll(codexDir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
@@ -836,9 +837,49 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHookFields(t *testing.T) {
 	require.Len(t, document.Hooks["Stop"], 1)
 	handlers := document.Hooks["Stop"][0].Hooks
 	require.Len(t, handlers, 2)
-	require.JSONEq(t, userHook, string(handlers[0]))
 	var entire HookEntry
-	require.NoError(t, json.Unmarshal(handlers[1], &entire))
+	require.NoError(t, json.Unmarshal(handlers[0], &entire))
 	require.Equal(t, stop, entire.Command)
 	require.Equal(t, stop, entire.CommandWindows)
+	require.JSONEq(t, userHook, string(handlers[1]))
+}
+
+// A rewrite that would take hooks.json past the size every reader accepts is
+// refused, leaving the file as it was rather than replacing a file Entire can
+// read with one it cannot.
+func TestInstallHooks_RefusesToWriteAnOversizedHooksFile(t *testing.T) {
+	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	tempDir := setupTestEnv(t)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooksPath), 0o750))
+	contents := `{"padding":"` + strings.Repeat("x", maxHooksFileBytes-100) + `"}`
+	require.NoError(t, os.WriteFile(hooksPath, []byte(contents), 0o600))
+
+	_, err := (&CodexAgent{}).InstallHooks(context.Background(), false)
+	require.ErrorContains(t, err, "would exceed 1048576 bytes")
+	data, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.Equal(t, contents, string(data))
+}
+
+// A handler read from hooks.json is written back as read while its modeled
+// fields are unchanged. Once one of them changes it is encoded from the
+// modeled fields alone, so the unmodeled ones are dropped rather than written
+// beside a definition they were not part of.
+func TestHookEntryMarshalJSON_KeepsReadHandlerUntilAModeledFieldChanges(t *testing.T) {
+	t.Parallel()
+	const handler = `{"type": "command", "command": "my-hook", "async": true, "statusMessage": "Checking", "timeout": 0}`
+	var entry HookEntry
+	require.NoError(t, json.Unmarshal([]byte(handler), &entry))
+
+	kept, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, handler, string(kept))
+
+	entry.Timeout = 5
+	changed, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "timeout": 5}`, string(changed))
 }

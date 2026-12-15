@@ -659,7 +659,7 @@ func managedHookIsCurrent(groups []MatcherGroup, forms hookForms, timeoutSec int
 // projectHookCommandPrefix starts every hook command in a project hooks.json.
 const projectHookCommandPrefix = "entire hooks codex "
 
-// mergeEntireHooks merges Entire's managed hooks, each running commandFor(h),
+// mergeEntireHooks merges Entire's managed hooks, each written as formsFor(h),
 // into a hooks.json document, keeping everything else in it. It returns the
 // new document and how many events changed; 0 means nothing to write.
 func mergeEntireHooks(existing []byte, exists, force bool, formsFor func(managedHook) hookForms) ([]byte, int, error) {
@@ -701,6 +701,11 @@ func mergeEntireHooks(existing []byte, exists, force bool, formsFor func(managed
 	output, err := jsonutil.MarshalIndentWithNewline(topLevel, "", "  ")
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to marshal hooks.json: %w", err)
+	}
+	// Every reader refuses a larger file, so writing one would replace a file
+	// Entire can still read with one it cannot.
+	if len(output) > maxHooksFileBytes {
+		return nil, 0, fmt.Errorf("codex hooks file would exceed %d bytes with Entire's hooks", maxHooksFileBytes)
 	}
 	return output, count, nil
 }
@@ -790,17 +795,41 @@ func containsHook(groups []MatcherGroup, match func(HookEntry) bool) bool {
 // syncHookCommand ensures groups contains exactly the requested Entire hook and
 // removes stale commands left by an older install.
 func syncHookCommand(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]MatcherGroup, bool) {
+	groups, set := setCommandWindows(groups, forms, timeoutSec)
 	groups, dropped := dropStaleEntireHooks(groups, forms, timeoutSec)
 	if hookCommandExists(groups, forms, timeoutSec) {
-		return groups, dropped
+		return groups, set || dropped
 	}
 	return addHook(groups, forms, timeoutSec), true
 }
 
-func dropStaleEntireHooks(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]MatcherGroup, bool) {
-	staleTimeout := func(e HookEntry) bool {
-		return e.Command == forms.command && (e.Timeout != timeoutSec || e.CommandWindows != forms.commandWindows)
+// setCommandWindows gives the wanted commandWindows, in place, to each handler
+// that already runs forms.command with timeoutSec, such as one written before
+// Entire wrote that field. Codex keys a handler's approval on its slot in the
+// file, so updating it where it stands, rather than dropping it and appending a
+// new one, keeps the handlers after it in their slots.
+func setCommandWindows(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]MatcherGroup, bool) {
+	needsField := func(e HookEntry) bool {
+		return e.Command == forms.command && e.Timeout == timeoutSec && e.CommandWindows != forms.commandWindows
 	}
+	if !containsHook(groups, needsField) {
+		return groups, false
+	}
+	result := slices.Clone(groups)
+	for gi := range result {
+		hooks := slices.Clone(result[gi].Hooks)
+		for hi := range hooks {
+			if needsField(hooks[hi]) {
+				hooks[hi].CommandWindows = forms.commandWindows
+			}
+		}
+		result[gi].Hooks = hooks
+	}
+	return result, true
+}
+
+func dropStaleEntireHooks(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]MatcherGroup, bool) {
+	staleTimeout := func(e HookEntry) bool { return e.Command == forms.command && e.Timeout != timeoutSec }
 	result := make([]MatcherGroup, 0, len(groups))
 	dropped := false
 	for _, group := range groups {
