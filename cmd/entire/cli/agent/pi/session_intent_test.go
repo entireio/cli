@@ -271,23 +271,51 @@ func TestExtension_SessionShutdownNamesSessionAndReason(t *testing.T) {
 	}, got[1])
 }
 
-// slowIntentEntire logs each hook name when it finishes, taking a second over
-// session_intent, as a hook still starting up when Pi quits would.
-const slowIntentEntire = "#!/bin/sh\ncat >/dev/null\n[ \"$3\" = session_intent ] && sleep 1\nprintf '%s\\n' \"$3\" >> \"$ENTIRE_TEST_HOOK_LOG\"\n"
+// heldIntentEntire holds session_intent open until agent_end releases it, so
+// the order does not depend on timing. tool_result must return while the hook
+// is held, or agent_end never runs and the hook gives up. session_shutdown
+// logs whether the intent hook had finished when it started.
+const heldIntentEntire = `#!/bin/sh
+cat >/dev/null
+log="$ENTIRE_TEST_HOOK_LOG"
+dir=$(dirname "$log")
+case "$3" in
+session_intent)
+  i=0
+  while [ ! -f "$dir/released" ]; do
+    i=$((i+1))
+    if [ "$i" -gt 100 ]; then echo "session_intent never released" >> "$log"; exit 0; fi
+    sleep 0.05
+  done
+  sleep 0.3
+  echo session_intent >> "$log"
+  : > "$dir/intent-done"
+  ;;
+agent_end)
+  echo agent_end >> "$log"
+  : > "$dir/released"
+  ;;
+session_shutdown)
+  if [ -f "$dir/intent-done" ]; then echo session_shutdown >> "$log"; else echo "session_shutdown before session_intent finished" >> "$log"; fi
+  ;;
+esac
+`
 
 // An intent stated just before Pi quits must be recorded before the shutdown
 // hook runs: a shutdown that finds no intent ends nothing, and the late intent
-// would then stay listed for a session that has already closed.
+// would then stay listed for a session that has already closed. Pi's own
+// handlers must not wait for the intent hook.
 func TestExtension_SessionShutdownWaitsForIntentHooks(t *testing.T) {
 	t.Parallel()
 	res := runExtension(t, driverConfig{
 		Instances: 1,
 		Fire: []fireEvent{
 			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			{Event: "agent_end"},
 			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}},
 		},
-	}, slowIntentEntire)
-	require.Equal(t, "session_intent\nsession_shutdown\n", res.HookLog)
+	}, heldIntentEntire)
+	require.Equal(t, "agent_end\nsession_intent\nsession_shutdown\n", res.HookLog)
 }
 
 // session_shutdown ends the closing session's intent and nothing else: it is
