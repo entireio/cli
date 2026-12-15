@@ -679,15 +679,22 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 	}
 }
 
-// An activity event keeps the call's transcript path, which is how a hook
-// Cursor forwards to Claude Code's settings is told apart.
+// Every session-intent event keeps the call's transcript path, which is how a
+// hook Cursor forwards to Claude Code's settings is told apart.
 func TestParseHookEvent_SessionIntent_KeepsTranscriptPath(t *testing.T) {
 	t.Parallel()
-	event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent,
-		strings.NewReader(`{"session_id":"s1","transcript_path":"/home/u/.cursor/t.jsonl","tool_name":"Read","tool_input":{}}`))
-	require.NoError(t, err)
-	require.NotNil(t, event)
-	require.Equal(t, "/home/u/.cursor/t.jsonl", event.SessionRef)
+	for name, input := range map[string]string{
+		"activity":    `{"session_id":"s1","transcript_path":"/home/u/.cursor/t.jsonl","tool_name":"Read","tool_input":{}}`,
+		"intent echo": `{"session_id":"s1","transcript_path":"/home/u/.cursor/t.jsonl","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: ship it\""}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent, strings.NewReader(input))
+			require.NoError(t, err)
+			require.NotNil(t, event)
+			require.Equal(t, "/home/u/.cursor/t.jsonl", event.SessionRef)
+		})
+	}
 }
 
 // The hook is registered as a subcommand.
