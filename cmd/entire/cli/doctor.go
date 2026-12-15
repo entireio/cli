@@ -1478,11 +1478,9 @@ func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOut
 				fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
 				fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
 				fmt.Fprintf(w, "  run `entire agent add %s` to rewrite Entire's hooks to this version's.\n", ag.Name())
-			case settingsRepaired:
-				// Timeouts or the deny rule: no unknown hook was kept, so what
-				// is left is plain drift.
-				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
-			default:
+			case settingsRepaired, settingsNone:
+				// Timeouts or the deny rule keep no unknown hook, so what is
+				// left is plain drift, as when nothing needed repair.
 				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
 			}
 			fmt.Fprintln(w, "  If that does not fix it, add --force, which rebuilds Entire's hooks and")
@@ -1543,9 +1541,11 @@ var confirmAgentSettingsFix = confirmDoctorFix
 type settingsOutcome int
 
 const (
+	// settingsNone: no repair was needed, the map's zero value.
+	settingsNone settingsOutcome = iota
 	// settingsPending: reported but not fixed (no terminal, a no, a failed
 	// prompt or a failed repair).
-	settingsPending settingsOutcome = iota + 1
+	settingsPending
 	// settingsRepaired: doctor's repairs were applied and no hook was added.
 	settingsRepaired
 	// settingsHooksAdded: the repairs included the add-only hook install,

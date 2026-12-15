@@ -1771,6 +1771,7 @@ func TestCheckAgentSettings_PromptErrorMovesOnToTheNextAgent(t *testing.T) {
 			pending++
 		case settingsRepaired, settingsHooksAdded:
 			repaired++
+		case settingsNone:
 		}
 	}
 	require.Equal(t, 1, pending, "the agent whose prompt failed is pending: %v", outcomes)
