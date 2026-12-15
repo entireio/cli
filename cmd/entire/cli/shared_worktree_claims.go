@@ -14,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 )
 
 // git status shows every dirty file in the worktree, not which session
@@ -97,7 +98,11 @@ func (c statusClaim) narrow(ctx context.Context, modified, created, deleted []st
 	if !overlapped {
 		return modified, created, deleted
 	}
-	named := c.namedThroughFilesystem(exact, modified, created, deleted)
+	named, ok := c.namedThroughFilesystem(exact, modified, created, deleted)
+	if !ok {
+		logging.Info(logCtx, "another session was active in the worktree, but the transcript's paths cannot be checked in it; claiming every file git status shows")
+		return modified, created, deleted
+	}
 	claimedModified = onlyNamed(modified, named)
 	claimedCreated = onlyNamed(created, named)
 	claimedDeleted = onlyNamed(deleted, named)
@@ -125,56 +130,65 @@ func (c statusClaim) withoutUnchangedDirty(files []string) []string {
 }
 
 // namedThroughFilesystem returns which of modified, created and deleted the
-// transcript names. That is each file in exact, and each one that an agent
-// path matching no listed file reaches on the filesystem: a transcript can
-// spell a file otherwise than git status does, in another case or Unicode
-// form where the filesystem ignores them (the macOS and Windows defaults),
-// through a symlink to a directory (alias/data.txt for real/data.txt), or
-// through a symlink to the file (AGENTS.md -> CLAUDE.md). Rather than model
-// those rules, it asks the filesystem whether the two names open the same file
-// (os.SameFile). A name is lstat'ed first, so a link git status lists (a new
-// or retargeted one, the session's own change) matches as itself and not as
-// the file it leads to, which may be another session's. Only a link that
-// matches no listed file is followed.
+// transcript names, and whether it can tell. That is each file in exact, and
+// each one that an agent path matching no listed file reaches on the
+// filesystem: a transcript can spell a file otherwise than git status does,
+// in another case or Unicode form where the filesystem ignores them (the
+// macOS and Windows defaults), through a symlink to a directory
+// (alias/data.txt for real/data.txt), or through a symlink to the file
+// (AGENTS.md -> CLAUDE.md). Rather than model those rules, it asks the
+// filesystem whether the two names open the same file (os.SameFile). A name
+// is lstat'ed first, so a link git status lists (a new or retargeted one, the
+// session's own change) matches as itself and not as the file it leads to,
+// which may be another session's. Only a link that matches no listed file,
+// named or not, is followed.
 //
 // A deleted file opens nothing, so the filesystem cannot match its other
 // spellings. A listed deletion counts as named when some unmatched name opens
 // nothing either: that over-claims a deletion only when the transcript names
 // a file that is gone.
 //
-// The agent's paths can lie outside the worktree (a cwd spelled in another
-// case than the repository root, for one), so they are lstat'ed directly;
-// only their stat is read, never their content.
-func (c statusClaim) namedThroughFilesystem(exact map[string]struct{}, modified, created, deleted []string) map[string]struct{} {
+// Every probe goes through the worktree root (worktreedir). A name outside
+// the worktree as spelled is a file outside the repository, and names nothing
+// listed. It cannot tell when the agent's directory is outside the worktree
+// as spelled (another case or Unicode form than git's), so that its names
+// cannot be placed, or when the root refuses a probe: a link that leaves the
+// worktree, or one with an absolute target, which os.Root refuses even inside
+// it.
+func (c statusClaim) namedThroughFilesystem(exact map[string]struct{}, modified, created, deleted []string) (map[string]struct{}, bool) {
 	named := make(map[string]struct{}, len(exact))
 	for file := range exact {
 		named[file] = struct{}{}
 	}
 	names := c.agent.unmatched(c.repoRoot, modified, created, deleted)
 	if len(names) == 0 {
-		return named
+		return named, true
 	}
-	listed := c.lstatUnnamed(named, modified, created)
+	root, err := worktreedir.OpenAt(c.repoRoot)
+	if err != nil {
+		return named, false
+	}
+	if _, inside := worktreeRelName(c.repoRoot, c.agent.cwd); c.agent.cwd != "" && !inside {
+		return named, false
+	}
+	listed := c.lstatListed(modified, created)
 	opensNothing := false
 	for _, name := range names {
-		info, err := os.Lstat(name)
+		rel, inside := worktreeRelName(c.repoRoot, name)
+		if !inside || rel == "" {
+			continue
+		}
+		info, err := root.Lstat(rel)
+		if err == nil && !matchListed(info, listed, named) && info.Mode()&fs.ModeSymlink != 0 {
+			info, err = root.Stat(rel)
+			if err == nil {
+				matchListed(info, listed, named)
+			}
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			opensNothing = true
-			continue
-		}
-		if err != nil {
-			continue
-		}
-		if matchListed(info, listed, named) || info.Mode()&fs.ModeSymlink == 0 {
-			continue
-		}
-		target, err := os.Stat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			opensNothing = true
-			continue
-		}
-		if err == nil {
-			matchListed(target, listed, named)
+		} else if err != nil {
+			return named, false
 		}
 	}
 	if opensNothing {
@@ -182,24 +196,48 @@ func (c statusClaim) namedThroughFilesystem(exact map[string]struct{}, modified,
 			named[file] = struct{}{}
 		}
 	}
-	return named
+	return named, true
 }
 
-// lstatUnnamed lstats each file of the lists that is present in the worktree
-// and not in named.
-func (c statusClaim) lstatUnnamed(named map[string]struct{}, lists ...[]string) map[string]fs.FileInfo {
+// lstatListed lstats each file of the lists that is present in the worktree.
+func (c statusClaim) lstatListed(lists ...[]string) map[string]fs.FileInfo {
 	listed := make(map[string]fs.FileInfo)
 	for _, files := range lists {
 		for _, file := range files {
-			if _, ok := named[file]; ok {
-				continue
-			}
 			if info, err := lstatWorktreeFile(c.repoRoot, file); err == nil {
 				listed[file] = info
 			}
 		}
 	}
 	return listed
+}
+
+// worktreeRelName returns name, an absolute path from agentAbsPath, relative
+// to the worktree root ("" for the root itself), and whether it lies inside
+// the worktree as spelled. Up to its first ".." it is placed by spelling
+// (worktreedir.Name); the rest is kept as written, so the root takes a ".."
+// after a symlink to a directory from the link's target, as the agent's tools
+// did.
+func worktreeRelName(repoRoot, name string) (string, bool) {
+	parts := strings.Split(filepath.ToSlash(name), "/")
+	i := slices.Index(parts, "..")
+	if i < 0 {
+		i = len(parts)
+	}
+	prefix, rest := filepath.FromSlash(strings.Join(parts[:i], "/")), strings.Join(parts[i:], "/")
+	if base, err := filepath.Abs(repoRoot); err == nil {
+		if rel, err := filepath.Rel(base, prefix); err == nil && rel == "." {
+			return "", rest == ""
+		}
+	}
+	rel, err := worktreedir.Name(repoRoot, prefix)
+	if err != nil {
+		return "", false
+	}
+	if rest != "" {
+		rel += "/" + rest
+	}
+	return rel, true
 }
 
 // matchListed adds to named each listed file that info is the same file as,

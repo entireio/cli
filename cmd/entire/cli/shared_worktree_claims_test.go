@@ -135,12 +135,25 @@ func newNamedFiles(dir string, transcript []string, lists ...[]string) testNamed
 			}
 		}
 	}
-	c := statusClaim{repoRoot: dir, agent: agentPaths{paths: transcript, cwd: dir}}
+	return namedFilesIn(dir, dir, transcript, present, gone)
+}
+
+// namedFilesIn runs namedThroughFilesystem on dir for an agent that ran in
+// cwd. When it cannot tell, every listed file counts as named, as narrow
+// then claims them all.
+func namedFilesIn(dir, cwd string, transcript, present, gone []string) testNamedFiles {
+	c := statusClaim{repoRoot: dir, agent: agentPaths{paths: transcript, cwd: cwd}}
 	exact := make(map[string]struct{})
-	for _, file := range normalizeToolUsePaths(transcript, dir, dir) {
+	for _, file := range normalizeToolUsePaths(transcript, cwd, dir) {
 		exact[file] = struct{}{}
 	}
-	return c.namedThroughFilesystem(exact, present, nil, gone)
+	named, ok := c.namedThroughFilesystem(exact, present, nil, gone)
+	if !ok {
+		for _, file := range slices.Concat(present, gone) {
+			named[file] = struct{}{}
+		}
+	}
+	return named
 }
 
 func (n testNamedFiles) only(all []string) []string {
@@ -257,7 +270,7 @@ func TestNamedFiles_ThroughDirectoryLink(t *testing.T) {
 	named := newNamedFiles(dir, []string{"alias/data.txt", "alias/gone.txt"}, modified, deleted)
 	require.Equal(t, modified, named.only(modified))
 	require.Equal(t, deleted, named.only(deleted), "a deletion through the link")
-	require.Equal(t, modified, newNamedFiles(dir, []string{"absolute/data.txt"}, modified).only(modified))
+	require.Equal(t, modified, newNamedFiles(dir, []string{"absolute/data.txt"}, modified).only(modified), "the root refuses an absolute link, so nothing is dropped")
 	require.Empty(t, newNamedFiles(dir, []string{"elsewhere/data.txt"}, modified).only(modified))
 	atRoot := []string{"notes.txt"}
 	require.Equal(t, atRoot, newNamedFiles(dir, []string{"top/notes.txt"}, atRoot).only(atRoot), "a link to the root")
@@ -342,6 +355,32 @@ func TestNamedFiles_ListedLinkThroughDirectoryLink(t *testing.T) {
 	require.NoError(t, os.Symlink("real", filepath.Join(dir, "alias")))
 	modified := []string{"real/AGENTS.md", "real/CLAUDE.md"}
 	require.Equal(t, []string{"real/AGENTS.md"}, newNamedFiles(dir, []string{"alias/AGENTS.md"}, modified).only(modified))
+	require.Equal(t, []string{"real/AGENTS.md"}, newNamedFiles(dir, []string{"real/AGENTS.md", "alias/AGENTS.md"}, modified).only(modified),
+		"the link is named already; the alias still stops at it")
+}
+
+// TestNamedFiles_OutsideTheWorktree: every probe goes through the worktree
+// root. A name outside the worktree names nothing, even one that leads into
+// it through a link. A name the root refuses, here through a link with an
+// absolute target, or an agent directory outside the worktree as spelled,
+// cannot be checked, so every listed file is kept, as main keeps them.
+func TestNamedFiles_OutsideTheWorktree(t *testing.T) {
+	t.Parallel()
+	dir, outside := t.TempDir(), t.TempDir()
+	forgetSharedRoot(t, dir)
+	testutil.WriteFile(t, dir, "real/data.txt", "edited\n")
+	testutil.WriteFile(t, dir, "other.txt", "another session's\n")
+	if err := os.Symlink(filepath.Join(dir, "real", "data.txt"), filepath.Join(outside, "into.txt")); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	modified := []string{"other.txt", "real/data.txt"}
+	require.Empty(t, newNamedFiles(dir, []string{filepath.Join(outside, "into.txt")}, modified).only(modified), "a link outside the worktree")
+	require.Empty(t, newNamedFiles(dir, []string{"../" + filepath.Base(outside) + "/into.txt"}, modified).only(modified), "a relative name that leaves the worktree")
+
+	require.NoError(t, os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "absolute")))
+	require.Equal(t, modified, newNamedFiles(dir, []string{"absolute/data.txt"}, modified).only(modified), "a link with an absolute target")
+	require.Equal(t, modified, namedFilesIn(dir, outside, []string{"data.txt"}, modified, nil).only(modified), "an agent directory outside the worktree")
+	require.Equal(t, []string{"real/data.txt"}, namedFilesIn(dir, filepath.Join(dir, "real"), []string{"data.txt"}, modified, nil).only(modified), "a subdirectory")
 }
 
 // TestNamedFiles_ListedLinkInOtherCase: on a case-insensitive filesystem
