@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -184,6 +185,8 @@ func TestToolUse_NoStillHere(t *testing.T) {
 			st.Phase = session.PhaseEnded
 			st.EndedAt = &ended
 		}},
+		{name: "phase ended only", mutate: func(st *strategy.SessionState) { ageStillHere(st); st.Phase = session.PhaseEnded }},
+		{name: "end time only", mutate: func(st *strategy.SessionState) { ageStillHere(st); st.EndedAt = &ended }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -217,6 +220,21 @@ func TestToolUse_EndedSessionStillSendsItsEnd(t *testing.T) {
 	runToolUse(t, toolActivityEvent())
 
 	require.Equal(t, int32(1), spawns.Load())
+}
+
+// The locked re-check refuses a still-here too: a session can be stopped
+// between a tool hook's lock-free read and its lock.
+func TestStillHereLockedCheck_SkipsStoppedSession(t *testing.T) {
+	ended := time.Now().Add(-time.Minute)
+	spawns := setupStillHereRepo(t, func(st *strategy.SessionState) {
+		ageStillHere(st)
+		st.Phase = session.PhaseEnded
+		st.EndedAt = &ended
+	})
+
+	maybeSendSessionIntent(context.Background(), stillHereSessionID, false)
+
+	require.Zero(t, spawns.Load())
 }
 
 func sessionStateFilePath(t *testing.T) string {

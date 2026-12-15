@@ -147,7 +147,9 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 		// sending the end right now, and no later hook may come to send the
 		// resumed intent. Senders take turns, so this one sends after it.
 		throttled := !revived && si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter
-		if !si.SendDue(now) || throttled {
+		// The caller's own check may have read the session before it stopped.
+		gone := !revived && sessionGoneWithNoEndToSend(st)
+		if !si.SendDue(now) || throttled || gone {
 			if revived {
 				return nil
 			}
@@ -257,7 +259,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("load session state: %w", err)
 	}
 	now := time.Now()
-	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDueFor(now, enabled) {
+	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDueFor(now, enabled) || sessionGoneWithNoEndToSend(st) {
 		return nil
 	}
 	ag, err := agent.GetByAgentType(st.AgentType)

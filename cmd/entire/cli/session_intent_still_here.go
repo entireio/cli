@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
-	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
 
@@ -26,13 +25,19 @@ func sendSessionIntentIfDue(ctx context.Context, sessionID string) {
 		return
 	}
 	si, now := st.SessionIntent, time.Now()
-	// A session that ended, by its agent or by `entire session stop`, is no
-	// longer here, whatever a late tool hook says; only a pending end is sent.
-	if (st.Phase == session.PhaseEnded || st.EndedAt != nil) && !si.EndedDue() {
+	if sessionGoneWithNoEndToSend(st) {
 		return
 	}
 	if !si.SendDue(now) || (si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter) {
 		return
 	}
 	maybeSendSessionIntent(ctx, sessionID, false)
+}
+
+// sessionGoneWithNoEndToSend reports whether st's session has ended, by its
+// agent or by `entire session stop` (which leaves the intent's own end unset),
+// with no "ended" left to send. Such a session is no longer here, whatever a
+// late hook says.
+func sessionGoneWithNoEndToSend(st *strategy.SessionState) bool {
+	return st.IsEnded() && !st.SessionIntent.EndedDue()
 }

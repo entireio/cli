@@ -233,3 +233,22 @@ func TestSessionIntent_ToolCallSendsNothing(t *testing.T) {
 		require.ErrorIs(t, err, os.ErrNotExist, "a tool call creates no session state")
 	})
 }
+
+// A sender started before the session was stopped sends nothing once it reads
+// the stopped state: no "still here" for a session that is gone.
+func TestSessionIntent_SenderSendsNothingForStoppedSession(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	seedSentIntent(t, env, sessionID)
+	state, err := env.GetSessionState(sessionID)
+	require.NoError(t, err)
+	ended := time.Now().Add(-time.Minute)
+	state.Phase = session.PhaseEnded
+	state.EndedAt = &ended
+	require.NoError(t, env.WriteSessionState(sessionID, state))
+
+	runSender(t, env, sessionID)
+
+	require.Empty(t, server.recordedPosts())
+}
