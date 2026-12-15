@@ -1341,7 +1341,7 @@ func TestReclaimFromPreCommit_KeepCopyFollowsUserEdit(t *testing.T) {
 	f := newHooksFixture(t)
 	f.write("commit-msg"+legacySuffix, userHookV2)
 	f.write("commit-msg"+keepSuffix, userHookV1)
-	if _, err := reclaimFromPreCommit(f.root, "commit-msg"); err != nil {
+	if _, err := reclaimFromPreCommit(f.root, "commit-msg", false); err != nil {
 		t.Fatal(err)
 	}
 	assertHooks(t, f, map[string]string{"commit-msg" + keepSuffix: userHookV2})

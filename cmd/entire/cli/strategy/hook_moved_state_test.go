@@ -256,3 +256,46 @@ func TestInstallHooks_KeepHookRechecksTheHookUnderTheLock(t *testing.T) {
 		t.Errorf("commit-msg = %q, want Entire's hook", f.read("commit-msg"))
 	}
 }
+
+// The per-turn reinstall runs for a current hook when a moved copy is stale,
+// and then takes back only stale copies. Behind pre-commit's wrapper,
+// .legacy holding Entire's current hook may hold lines the user added, so it
+// stays as it is, as in a reinstall with no stale copy at all; `entire enable`
+// still repairs it (TestInstallHooks_RepairsEntireInLegacyBehindWrapper). A
+// stale .legacy there is repaired.
+func TestInstallHooks_StaleOnlyKeepsCurrentLegacy(t *testing.T) {
+	t.Parallel()
+	spec := specFor(t, "commit-msg")
+	entireHook := generateChainedContent(spec.content, spec.name)
+	legacy := "commit-msg" + legacySuffix
+	for name, tc := range map[string]struct {
+		legacy string
+		kept   bool
+	}{
+		"current .legacy with the user's line": {spec.content + "echo mine\n", true},
+		"stale .legacy":                        {preGuardChained(spec), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newHooksFixture(t)
+			f.write("commit-msg", entireHook)
+			f.write("commit-msg"+backupSuffix, preCommitWrapper("commit-msg"))
+			f.write(legacy, tc.legacy)
+			f.write("commit-msg.tool-old", preGuardChained(spec))
+			stale := spec
+			stale.keepHook, stale.staleCopiesOnly = true, true
+
+			f.install(stale)
+
+			if kept := f.exists(legacy) && f.read(legacy) == tc.legacy; kept != tc.kept {
+				t.Errorf("%s kept = %v, want %v", legacy, kept, tc.kept)
+			}
+			if got := f.read("commit-msg.tool-old"); movedEntireHookOutdated(spec.name, got) {
+				t.Errorf("commit-msg.tool-old = %q, want it repaired", got)
+			}
+			if got := f.read("commit-msg"); got != entireHook {
+				t.Errorf("commit-msg = %q, want it kept", got)
+			}
+		})
+	}
+}

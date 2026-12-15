@@ -430,10 +430,17 @@ func isHookNameByte(b byte) bool {
 // .legacy goes back to the user's own hook (which pre-commit runs from there),
 // and the caller then backs up the wrapper and writes Entire's hook, giving
 // Entire -> pre-commit -> the user's hook. Reports whether it changed anything.
-func reclaimFromPreCommit(root *os.Root, hook string) (bool, error) {
+//
+// staleOnly is reclaimFromWrappers': for a hook that is still current, it
+// takes .legacy back only when .legacy is stale, since a current copy may hold
+// lines the user added.
+func reclaimFromPreCommit(root *os.Root, hook string, staleOnly bool) (bool, error) {
 	legacy, backup := hook+legacySuffix, hook+backupSuffix
 	if !carriesEntireMarker(root, legacy) {
 		return false, refreshKeepCopy(root, legacy)
+	}
+	if keepCurrentMovedCopies(root, hook, staleOnly) && !isStaleMovedEntireHook(root, hook, legacy) {
+		return false, nil
 	}
 	if info, err := root.Lstat(hook); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		// Possibly a linked pre-commit wrapper, which runs .legacy: backing it up
@@ -593,10 +600,7 @@ func isFileNameByte(b byte) bool {
 // install runs because of them, and a current copy may hold lines the user
 // added. Reports the moved copies it changed.
 func reclaimFromWrappers(root *os.Root, hook string, staleOnly bool) (wrapperReclaim, error) {
-	// The caller decided staleOnly before taking the lock, which a hook manager
-	// does not take. If one has since moved Entire's hook aside and put its
-	// wrapper in the hook's place, every moved copy is that manager's again.
-	staleOnly = staleOnly && ownHookStateIn(root, hook) == GitHooksCurrent
+	staleOnly = keepCurrentMovedCopies(root, hook, staleOnly)
 	var reclaimed wrapperReclaim
 	moved, err := movedHookCopies(root, hook)
 	if err != nil {
@@ -636,6 +640,14 @@ func reclaimFromWrappers(root *os.Root, hook string, staleOnly bool) (wrapperRec
 		}
 	}
 	return reclaimed, nil
+}
+
+// keepCurrentMovedCopies is the reclaims' staleOnly checked under the lock.
+// The caller decided it before taking the lock, which a hook manager does not
+// take. If one has since moved Entire's hook aside and put its wrapper in the
+// hook's place, every moved copy is that manager's again.
+func keepCurrentMovedCopies(root *os.Root, hook string, staleOnly bool) bool {
+	return staleOnly && ownHookStateIn(root, hook) == GitHooksCurrent
 }
 
 // wrapperReclaim is what reclaimFromWrappers changed: the moved copies that

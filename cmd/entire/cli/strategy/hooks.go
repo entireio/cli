@@ -1038,7 +1038,7 @@ func installHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string,
 	for _, spec := range specs {
 		backupName := spec.name + backupSuffix
 
-		reclaimed, err := reclaimFromPreCommit(root, spec.name)
+		reclaimed, err := reclaimFromPreCommit(root, spec.name, spec.keepHook)
 		if err != nil {
 			return installedCount, fmt.Errorf("failed to take %s back from pre-commit or prek: %w", spec.name, err)
 		}
