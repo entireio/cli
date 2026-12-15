@@ -355,9 +355,11 @@ func projectSettingsLocations(ctx context.Context, repoRoot string, cwdIsLaunchD
 		return locs
 	}
 	locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, ".claude", ClaudeSettingsFileName)})
-	if launchRel != "." || mainRoot != repoRoot {
+	if launchRel != "." || !sameExistingFile(mainRoot, repoRoot) {
 		// The legacy local file in a launch directory that is not the main
-		// checkout's root: a subdirectory or a linked worktree's root.
+		// checkout's root: a subdirectory or a linked worktree's root. The
+		// roots are compared by identity, since git may spell the same
+		// checkout two ways through a symlink.
 		locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, claudeLocalSettingsRel)})
 	}
 	return locs
@@ -404,7 +406,8 @@ func claudeMainCheckoutRoot(ctx context.Context, repoRoot string) string {
 	return filepath.Dir(common)
 }
 
-// sameExistingFile reports whether a and b name one existing file.
+// sameExistingFile reports whether a and b name one existing file or
+// directory.
 func sameExistingFile(a, b string) bool {
 	ai, err := os.Stat(a)
 	if err != nil {

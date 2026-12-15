@@ -286,6 +286,35 @@ func TestProjectHookSupersedesVerb_LaunchDirectory(t *testing.T) {
 	}
 }
 
+// In a main checkout the launch directory's legacy local file is the root
+// file itself, so it is listed once: the two roots are compared by identity,
+// since a checkout reached through a symlink has git name its root by the
+// resolved path while the common directory keeps the path the process used.
+func TestProjectSettingsLocations_MainCheckoutThroughSymlink(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	t.Chdir(link)
+	t.Setenv("CLAUDE_PROJECT_DIR", link)
+	ctx := context.Background()
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rels []string
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, false) {
+		rels = append(rels, loc.rel)
+	}
+	want := []string{claudeLocalSettingsRel, ".claude/" + ClaudeSettingsFileName}
+	if !slices.Equal(rels, want) {
+		t.Errorf("projectSettingsLocations() rels = %q, want %q", rels, want)
+	}
+}
+
 // In a linked worktree Claude Code reads settings.local.json at the main
 // checkout's root, so a hook there covers the session. The worktree's own
 // file counts only when the session was launched there, since Claude Code
