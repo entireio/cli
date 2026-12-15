@@ -2093,3 +2093,51 @@ func TestPermissionConfigOwner_UnparseableConfig(t *testing.T) {
 		t.Error("RepairRetiredMetadataDenyRule() error = nil, want a parse error")
 	}
 }
+
+// TestHasMissingHookTimeouts: the read-only half of RepairHookTimeouts, so
+// `entire doctor` can say what the repair would do before asking. It reports
+// true exactly when the repair would write, and never writes itself.
+func TestHasMissingHookTimeouts(t *testing.T) {
+	stopCmd := agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code stop")
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{name: "no_file"},
+		{name: "missing_timeout", content: fmt.Sprintf(`{"hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": %q}]}]}}`, stopCmd), want: true},
+		{name: "own_timeout_kept", content: fmt.Sprintf(`{"hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": %q, "timeout": 45}]}]}}`, stopCmd)},
+		{name: "user_hook_without_timeout", content: `{"hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "echo mine"}]}]}}`},
+		{name: "unparseable_hook_type", content: `{"hooks": {"Stop": {"not": "a matcher list"}}}`},
+		{name: "not_json", content: `{not json`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			if tc.content != "" {
+				writeSettingsFile(t, tempDir, tc.content)
+			}
+
+			got := (&ClaudeCodeAgent{}).HasMissingHookTimeouts(context.Background())
+			require.Equal(t, tc.want, got)
+			if tc.content == "" {
+				_, err := os.Stat(filepath.Join(tempDir, ".claude"))
+				require.ErrorIs(t, err, fs.ErrNotExist, ".claude created by a read-only check")
+				return
+			}
+			data, err := os.ReadFile(filepath.Join(tempDir, ".claude", "settings.json"))
+			require.NoError(t, err)
+			require.Equal(t, tc.content, string(data), "a read-only check wrote the file")
+		})
+	}
+}
+
+// A fresh install carries every timeout, so there is nothing to repair.
+func TestHasMissingHookTimeouts_FreshInstall(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	c := &ClaudeCodeAgent{}
+	_, err := c.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	require.False(t, c.HasMissingHookTimeouts(context.Background()))
+}

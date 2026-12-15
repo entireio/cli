@@ -348,9 +348,25 @@ func setMissingTimeout(matchers []ClaudeHookMatcher, timeouts map[string]int) bo
 	return changed
 }
 
+// HasMissingHookTimeouts implements agent.HookTimeoutRepairer: whether
+// RepairHookTimeouts would rewrite the settings file. It runs the repair's
+// own pass on a loaded copy and discards it, so the two cannot disagree.
+func (c *ClaudeCodeAgent) HasMissingHookTimeouts(ctx context.Context) bool {
+	cfg, err := claudeHookConfig(ctx)
+	if err != nil {
+		return false
+	}
+	_, rawHooks, _, err := loadRawClaudeSettingsForInstall(cfg)
+	if err != nil {
+		return false
+	}
+	changed, err := fillMissingHookTimeouts(rawHooks)
+	return err == nil && changed
+}
+
 // RepairHookTimeouts implements agent.HookTimeoutRepairer. Unlike an install,
-// it adds, removes and moves no hook, so `entire doctor` can run it without
-// asking. A hook type that does not parse is skipped rather than rewritten.
+// it adds, removes and moves no hook, so `entire doctor` offers it on its
+// own. A hook type that does not parse is skipped rather than rewritten.
 // The write goes through writeClaudeSettingsFile, so an emptied permissions
 // block is dropped as an install would drop it.
 func (c *ClaudeCodeAgent) RepairHookTimeouts(ctx context.Context) (bool, error) {
@@ -362,7 +378,19 @@ func (c *ClaudeCodeAgent) RepairHookTimeouts(ctx context.Context) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	changed, err := fillMissingHookTimeouts(rawHooks)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := writeClaudeSettingsFile(cfg, rawSettings, rawHooks, rawPermissions); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
+// fillMissingHookTimeouts gives every Entire hook in rawHooks that has no
+// timeout the one this CLI writes, in place, and reports whether any changed.
+func fillMissingHookTimeouts(rawHooks map[string]json.RawMessage) (bool, error) {
 	timeouts := entireHookTimeouts(projectHookCommands)
 	changed := false
 	for hookType := range EntireHookCommands() {
@@ -381,13 +409,7 @@ func (c *ClaudeCodeAgent) RepairHookTimeouts(ctx context.Context) (bool, error) 
 		rawHooks[hookType] = updated
 		changed = true
 	}
-	if !changed {
-		return false, nil
-	}
-	if err := writeClaudeSettingsFile(cfg, rawSettings, rawHooks, rawPermissions); err != nil {
-		return false, err
-	}
-	return true, nil
+	return changed, nil
 }
 
 // retiredPostTodoHookCommand is the post-todo command older CLIs installed.

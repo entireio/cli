@@ -187,12 +187,17 @@ type StaleHookReporter interface {
 }
 
 // HookTimeoutRepairer is implemented by agents whose Entire hooks carry
-// timeouts that configs written by older CLIs lack. `entire doctor` runs the
-// repair without asking, because a user who already enabled Entire has no
-// reason to run enable again. The repair must only give Entire's own hooks a
-// missing timeout and leave everything the user chose as it is.
+// timeouts that configs written by older CLIs lack. `entire doctor` offers
+// the repair, because a user who already enabled Entire has no reason to run
+// enable again. The repair must only give Entire's own hooks a missing
+// timeout and leave everything the user chose as it is.
 type HookTimeoutRepairer interface {
 	Agent
+
+	// HasMissingHookTimeouts reports whether RepairHookTimeouts would rewrite
+	// the hook config, so doctor can say so before asking. Read-only; an
+	// absent or unreadable config reports false.
+	HasMissingHookTimeouts(ctx context.Context) bool
 
 	// RepairHookTimeouts adds the missing timeouts and reports whether it
 	// rewrote the hook config. An absent config is not an error.

@@ -308,9 +308,25 @@ var (
 	_ agent.HookFreshness       = (*AntigravityAgent)(nil)
 )
 
+// HasMissingHookTimeouts implements agent.HookTimeoutRepairer: whether
+// RepairHookTimeouts would rewrite hooks.json. It runs the repair's own pass
+// on the file's bytes and discards the result, so the two cannot disagree.
+func (a *AntigravityAgent) HasMissingHookTimeouts(ctx context.Context) bool {
+	cfg, err := a.hookConfig(ctx)
+	if err != nil {
+		return false
+	}
+	data, err := cfg.Read()
+	if err != nil {
+		return false
+	}
+	_, changed, err := withMissingStopTimeouts(data)
+	return err == nil && changed
+}
+
 // RepairHookTimeouts implements agent.HookTimeoutRepairer. Installs from before
 // stopHookTimeoutSeconds leave agy's 30s default on Stop, which is shorter than
-// the turn-end budget derived from it. Doctor runs this without asking, so it
+// the turn-end budget derived from it. Doctor offers this on its own, so it
 // only adds a timeout to Entire's own Stop handler (matched by command) when
 // that handler has none in any key case, the decoder being case-insensitive.
 // Other handlers, null entries, a user-disabled entry, and an entry that does
