@@ -383,6 +383,8 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	// recorded what it sent, so the server and the state agree on what was
 	// sent last. A sender waits out one that is running the privacy filter.
 	lockCtx, cancelLock := context.WithTimeout(ctx, sessionIntentLockWait)
+	logging.Debug(ctx, "session intent sender waiting for its turn", slog.String("session_id", sessionID))
+	logging.Flush(ctx)
 	release, err := strategy.LockSessionIntentSend(lockCtx, sessionID)
 	cancelLock()
 	if err != nil {

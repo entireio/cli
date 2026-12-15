@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	transcriptlib "github.com/entireio/cli/transcript"
@@ -1132,18 +1135,22 @@ func sendWhileSecondSenderWaits(t *testing.T, during func(env *TestEnv, sessionI
 	})
 
 	errs := make(chan error, 2)
-	send := func() { errs <- runSenderErr(env, sessionID) }
-	go send()
+	go func() { errs <- runSenderErr(env, sessionID) }()
 	select {
 	case <-held:
 	case <-time.After(30 * time.Second):
 		close(release)
 		t.Fatal("the first sender never posted")
 	}
-	go send()
-	// The second sender starts while the setting is still on and is waiting
-	// for the first one's lock when during runs.
-	time.Sleep(3 * time.Second)
+	// Only the second sender logs at debug, so its line in the log shows it
+	// is waiting for the first one's lock, with the setting still on, when
+	// during runs.
+	go func() { errs <- runSenderErr(env, sessionID, logging.LogLevelEnvVar+"=debug") }()
+	logPath := filepath.Join(env.RepoDir, ".entire", "logs", "entire.log")
+	waitUntil(t, "the second sender never waited for its turn", func() bool {
+		data, err := os.ReadFile(logPath)
+		return err == nil && strings.Contains(string(data), "session intent sender waiting for its turn")
+	})
 	during(env, sessionID)
 	close(release)
 	for range 2 {
@@ -1170,8 +1177,12 @@ func restateSessionIntent(t *testing.T, env *TestEnv, sessionID, text string) {
 	require.NoError(t, env.WriteSessionState(sessionID, state))
 }
 
-func runSenderErr(env *TestEnv, sessionID string) error {
-	out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+// runSenderErr runs the sender with extraEnv added to the CLI's environment.
+func runSenderErr(env *TestEnv, sessionID string, extraEnv ...string) error {
+	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "__send_session_intent", sessionID, "--insecure-http-auth")
+	cmd.Dir = env.RepoDir
+	cmd.Env = append(env.cliEnv(), extraEnv...)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, out)
 	}
