@@ -738,7 +738,8 @@ func TestParseCheckpointRefNames_RealLsRemote(t *testing.T) {
 
 // TestListCheckpointRefsOnRemote_NotConfigured: with no checkpoint_remote and
 // no git remotes at all (empty read-candidate chain), enumeration is a no-op
-// (nil, no error, no network) so List stays local-only.
+// (nil, no error, no network) so List stays local-only. A malformed committed
+// checkpoint_remote then lists the remote its writes fall back to.
 // Not parallel: uses t.Chdir.
 func TestListCheckpointRefsOnRemote_NotConfigured(t *testing.T) {
 	dir := t.TempDir()
@@ -761,9 +762,13 @@ func TestListCheckpointRefsOnRemote_NotConfigured(t *testing.T) {
 	testutil.WriteFile(t, dir, ".entire/settings.json",
 		`{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github"}}}`)
 
+	// A malformed committed checkpoint_remote is refused like a vetoed store:
+	// discovery lists the single remote its fallen-back writes went to
+	// (origin here), not the merged candidate chain.
 	names, err = ListCheckpointRefsOnRemote(context.Background())
 	require.NoError(t, err)
-	assert.Nil(t, names, "a malformed checkpoint_remote must not activate candidate discovery")
+	require.Len(t, names, 1)
+	assert.Equal(t, ref, names[0].String())
 }
 
 // TestListCheckpointRefsOnRemote_MergesReadCandidateListings: without a
@@ -994,6 +999,38 @@ func TestListCheckpointRefsOnRemote_ConfiguredTimeoutBoundsDedicatedRemote(t *te
 	require.ErrorContains(t, err, "deadline exceeded")
 	assert.Less(t, elapsed, 20*time.Second,
 		"the configured 1s budget, not the injected 1m default, must bound the dedicated remote (elapsed %s)", elapsed)
+}
+
+// TestListCheckpointRefsOnRemote_MalformedCommittedCheckpointRemoteFollowsWrites:
+// a malformed committed checkpoint_remote is refused like a vetoed store, so
+// writes fall back to the elected remote and discovery must list it there.
+// It used to return nothing, so those checkpoints were never discovered.
+// Not parallel: uses t.Chdir.
+func TestListCheckpointRefsOnRemote_MalformedCommittedCheckpointRemoteFollowsWrites(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	originBare := t.TempDir()
+	gitRun(t, originBare, "init", "--bare", "-q", originBare)
+	upstreamBare := t.TempDir()
+	gitRun(t, upstreamBare, "init", "--bare", "-q", upstreamBare)
+
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.WriteFile(t, dir, "f.txt", "init")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	head := gitOutput(t, dir, "rev-parse", "HEAD")
+	gitRun(t, dir, "remote", "add", "origin", originBare)
+	gitRun(t, dir, "remote", "add", "upstream", upstreamBare)
+	upstreamRef := "refs/entire/checkpoints/f6/a1b2c3d4e5f6"
+	gitRun(t, dir, "push", "-q", "upstream", head+":"+upstreamRef)
+	testutil.WriteFile(t, dir, ".entire/settings.json",
+		`{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"myorg/../attacker/loot"},"checkpoint_push_remote":"upstream"}}`)
+	t.Chdir(dir)
+
+	names, err := listCheckpointRefsOnRemote(context.Background(), time.Minute)
+	require.NoError(t, err)
+	require.Len(t, names, 1, "the elected remote, where the fallen-back writes went, must be listed")
+	assert.Equal(t, upstreamRef, names[0].String())
 }
 
 // TestFetchBlobsByHash_ChainBudgetBoundsTheWholeOperation pins the ceiling that

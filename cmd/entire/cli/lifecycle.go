@@ -707,7 +707,9 @@ func handleLifecycleModelUpdate(ctx context.Context, ag agent.Agent, event *agen
 // handleLifecycleToolUse merges files reported by a per-tool-use hook into
 // the session's FilesTouched. Lightweight by design: no SaveStep — just
 // enough so PostCommit's carry-forward decision sees an accurate file list
-// mid-turn.
+// mid-turn. It also records a session intent the call stated, and since any
+// tool call shows the session is still running, starts a session intent send
+// when one is due.
 func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Event) error {
 	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
 
@@ -720,6 +722,7 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if event.SessionIntent != "" {
 		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
 	}
+	sendSessionIntentIfDue(ctx, event.SessionID)
 
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {

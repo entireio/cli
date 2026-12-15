@@ -461,21 +461,23 @@ func TestSessionIntent_HookRecordsNothing(t *testing.T) {
 	})
 }
 
+// writeAgentState writes a minimal session state for an agent whose turn hooks
+// these tests do not drive.
+func writeAgentState(t *testing.T, env *TestEnv, sessionID, agentType string) {
+	t.Helper()
+	statePath := filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o755))
+	data, err := json.Marshal(map[string]any{
+		"session_id": sessionID, "agent_type": agentType, "base_commit": env.GetHeadHash(),
+		"started_at": time.Now().Format(time.RFC3339Nano), "branch": "feature",
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(statePath, data, 0o600))
+}
+
 // Codex, OpenCode and Pi reach the same recording through their own hooks.
 func TestSessionIntent_OtherAgentsRecordIntent(t *testing.T) {
 	t.Parallel()
-
-	writeAgentState := func(t *testing.T, env *TestEnv, sessionID, agentType string) {
-		t.Helper()
-		statePath := filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".json")
-		require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o755))
-		data, err := json.Marshal(map[string]any{
-			"session_id": sessionID, "agent_type": agentType, "base_commit": env.GetHeadHash(),
-			"started_at": time.Now().Format(time.RFC3339Nano), "branch": "feature",
-		})
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(statePath, data, 0o600))
-	}
 
 	cases := []struct {
 		agentName, agentType, hook, sessionID string
@@ -1866,7 +1868,9 @@ func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
 	// Claude Code runs hooks with its launch directory set; launched here,
 	// it loads this repo's .claude/settings.json.
 	launchDir := "CLAUDE_PROJECT_DIR=" + env.RepoDir
-	env.ExtraEnv = append(env.ExtraEnv, launchDir)
+	// Its own user-level settings, with no session-intent hook to catch the
+	// echo instead: other tests install user-level hooks in the shared one.
+	env.ExtraEnv = append(env.ExtraEnv, launchDir, "CLAUDE_CONFIG_DIR="+t.TempDir())
 	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
 	sess := env.NewSession()
 

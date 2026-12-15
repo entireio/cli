@@ -193,8 +193,9 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 		// A resume always starts a sender: the one the end started may be
 		// sending the end right now, and no later hook may come to send the
 		// resumed intent. Senders take turns, so this one sends after it.
-		throttled := !revived && si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter
-		if !si.SendDueFor(now, home) || throttled {
+		// Rechecked here because the caller's own check may have read the
+		// session before another hook started a sender or the session stopped.
+		if !si.SendDueFor(now, home) || !hookShouldStartSender(st, now, revived) {
 			if revived {
 				return nil
 			}
@@ -468,7 +469,7 @@ func loadSessionIntentToSend(ctx context.Context, sessionID string) (*strategy.S
 		logging.Info(ctx, "session intent send held back outside the session's worktree", awayFromHomeAttrs(sessionID, root, st.WorktreePath)...)
 	}
 	enabled := on && home
-	if !st.SessionIntent.SendDueFor(now, enabled) {
+	if !st.SessionIntent.SendDueFor(now, enabled) || sessionGoneWithNoEndToSend(st) {
 		return nil, false, nil
 	}
 	return st, enabled, nil
