@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,7 @@ func TestSessionIntent_ToolCallSendsStillHere(t *testing.T) {
 
 			runStillHereHook(t, env, tc)
 			require.True(t, spawnedRecently(t, env, tc.sessionID), "a tool call must start a sender for a due still-here")
+			waitForRefusedHookSender(t, env)
 
 			runSender(t, env, tc.sessionID)
 			posts := server.recordedPosts()
@@ -145,6 +147,7 @@ func TestSessionIntent_CodexPatchTracksFilesAndSendsStillHere(t *testing.T) {
 	runStillHereHook(t, env, tc)
 
 	require.True(t, spawnedRecently(t, env, tc.sessionID))
+	waitForRefusedHookSender(t, env)
 	state, err := env.GetSessionState(tc.sessionID)
 	require.NoError(t, err)
 	require.Contains(t, state.FilesTouched, "patched.txt")
@@ -251,4 +254,23 @@ func TestSessionIntent_SenderSendsNothingForStoppedSession(t *testing.T) {
 	runSender(t, env, sessionID)
 
 	require.Empty(t, server.recordedPosts())
+}
+
+// waitForRefusedHookSender waits for the detached sender a hook started to log
+// its refusal (see newSessionIntentEnv), so it is no longer writing into the
+// repository when the test's temp directories are removed.
+func waitForRefusedHookSender(t *testing.T, env *TestEnv) {
+	t.Helper()
+	logPath := filepath.Join(env.RepoDir, ".entire", "logs", "entire.log")
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		data, err := os.ReadFile(logPath)
+		if err == nil && strings.Contains(string(data), "session intent send refused") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the hook's detached sender logged no refusal; log:\n%s", data)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
