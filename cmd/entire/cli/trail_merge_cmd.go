@@ -487,7 +487,7 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	bypass := !m.Mergeable
 	if bypass {
 		if !opts.Force || bypassable == 0 {
-			return trailMergeBlockedError(ref, v, gates)
+			return withAutoMergeHint(trailMergeBlockedError(ref, v, gates), found, ref, gates)
 		}
 		if !v.allowed {
 			return fmt.Errorf("cannot merge %s with --force: %s", ref.Label, v.denial)
@@ -971,13 +971,16 @@ func printTrailMergeReadiness(w io.Writer, t *api.TrailResource, ref trailMergeR
 		tuiutil.SanitizeDisplayText(t.Branch), tuiutil.SanitizeDisplayText(t.Base))))
 	printTrailMergeability(w, styles, label, &m.TrailMergeability)
 	if m.ComparisonStatus == trailComparisonAvailable && m.BehindBy > 0 {
-		fmt.Fprintf(w, "  %s%d %s behind its base\n", label("Behind:    "), m.BehindBy, pluralize("commit", m.BehindBy))
+		fmt.Fprintf(w, "  %s%d %s behind its base\n", label("Behind:     "), m.BehindBy, pluralize("commit", m.BehindBy))
 	}
 	if stackPlan != "" {
-		fmt.Fprintf(w, "  %s%s\n", label("Stack:     "), stackPlan)
+		fmt.Fprintf(w, "  %s%s\n", label("Stack:      "), stackPlan)
 	}
 	if branchPlan != "" {
-		fmt.Fprintf(w, "  %s%s\n", label("Branch:    "), branchPlan)
+		fmt.Fprintf(w, "  %s%s\n", label("Branch:     "), branchPlan)
+	}
+	if line := autoMergeShowLine(t.AutoMerge.Project()); line != "" {
+		fmt.Fprintf(w, "  %s%s\n", label("Auto-merge: "), line)
 	}
 }
 
