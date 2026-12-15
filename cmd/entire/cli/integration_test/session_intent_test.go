@@ -1007,18 +1007,9 @@ func TestSessionIntent_OptOutDuringSendIsHonored(t *testing.T) {
 
 		errs := make(chan error, 1)
 		go func() { errs <- runSenderErr(env, sessionID) }()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, err := os.Stat(marker); err == nil {
-				break
-			}
-			require.True(t, time.Now().Before(deadline), "the sender never ran the privacy filter")
-			time.Sleep(50 * time.Millisecond)
-		}
+		waitUntil(t, "the sender never ran the privacy filter", fileExists(marker))
 		optOutOfSessionIntent(t, env)
-		local, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "settings.local.json"))
-		require.NoError(t, err)
-		require.Contains(t, string(local), "openai_privacy_filter", "the opt-out must keep the filter's settings")
+		requirePrivacyFilterKept(t, env)
 		select {
 		case err := <-errs:
 			require.NoError(t, err)
@@ -1042,6 +1033,9 @@ func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
 	sessionID := startClaudeSession(t, env)
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
 	runSender(t, env, sessionID)
+	// The sender runs the privacy filter after it read the setting and before
+	// it waits for the state lock, so the filter's marker shows it saw intent on.
+	marker := usePrivacyFilterMarker(t, env)
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it and the docs"))
 
 	release, err := flock.Acquire(filepath.Join(env.RepoDir, ".git", strategy.SessionLockDirName, sessionID+".lock"))
@@ -1054,9 +1048,9 @@ func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
 	}()
 	errs := make(chan error, 1)
 	go func() { errs <- runSenderErr(env, sessionID) }()
-	// Long enough for the sender to read the setting and reach the lock.
-	time.Sleep(5 * time.Second)
+	waitUntil(t, "the sender never ran the privacy filter", fileExists(marker))
 	optOutOfSessionIntent(t, env)
+	requirePrivacyFilterKept(t, env)
 	release()
 	released = true
 	select {
@@ -1071,6 +1065,45 @@ func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
 	require.Equal(t, "ship it and the docs", si.Text)
 	require.True(t, si.Pending(), "the held back intent stays pending")
 	require.Nil(t, si.Attempt, "no attempt is saved for a body that is not sent")
+}
+
+// usePrivacyFilterMarker configures a privacy filter stub that redacts nothing
+// and touches the returned marker each time a sender runs it.
+func usePrivacyFilterMarker(t *testing.T, env *TestEnv) string {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "opf-ran")
+	stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\n" + `printf '{"detected_spans":[]}'` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
+	env.WriteFile(".entire/settings.local.json",
+		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
+			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+	return marker
+}
+
+// requirePrivacyFilterKept checks that a local opt-out kept the privacy
+// filter's settings beside it.
+func requirePrivacyFilterKept(t *testing.T, env *TestEnv) {
+	t.Helper()
+	local, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "settings.local.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(local), "openai_privacy_filter", "the opt-out must keep the filter's settings")
+}
+
+// waitUntil polls done until it reports true, failing after 30 seconds.
+func waitUntil(t *testing.T, failure string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !done() {
+		require.True(t, time.Now().Before(deadline), failure)
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func fileExists(path string) func() bool {
+	return func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
 }
 
 // sendWhileSecondSenderWaits sends "ship A", then holds the send of "ship B"
