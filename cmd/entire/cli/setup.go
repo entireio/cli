@@ -528,6 +528,25 @@ func settingsTargetFile(ctx context.Context, useLocal, useProject bool) (string,
 	return settings.EntireSettingsFile, configDisplayProject
 }
 
+// loadEnableTarget loads the settings file an enable writes, and only that
+// file, so the struct saved back holds nothing from the other layers (see
+// setEnabledFlag). A missing file loads as defaults, so a first-time enable
+// still works. A file that does not parse is refused rather than replaced:
+// enable used to start from defaults and write a bare {"enabled": true} over
+// a settings.json holding real content (strategy_options, log_level, and,
+// under DisallowUnknownFields, any key written by a newer CLI).
+func loadEnableTarget(ctx context.Context, targetFile, configDisplay string) (*EntireSettings, error) {
+	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
+	if err != nil {
+		targetFileAbs = targetFile
+	}
+	s, err := settings.LoadFromFile(targetFileAbs)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to enable: %s could not be parsed (invalid JSON, or written by a newer entire version); fix or remove it, or upgrade the CLI, then retry: %w", configDisplay, err)
+	}
+	return s, nil
+}
+
 func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
@@ -1679,16 +1698,32 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Load existing settings to preserve other options (like strategy_options.push)
-	settings, err := LoadEntireSettings(ctx)
-	if err != nil {
-		// If we can't load, start with defaults
-		settings = &EntireSettings{}
+	// Determine which settings file to write to
+	// First run always creates settings.json (no prompt)
+	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+
+	if showNotification {
+		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
+		fmt.Fprintln(w, "  Use --project to update the project settings file.")
 	}
-	// Update the specific fields
-	settings.Enabled = true
+
+	targetFile, configDisplay := EntireSettingsFile, configDisplayProject
+	if shouldUseLocal {
+		targetFile, configDisplay = EntireSettingsLocalFile, configDisplayLocal
+	}
+
+	// Loaded from the target file only, to keep the options already set
+	// there. A merged Load folds clone preferences, the user settings file
+	// and the local file on top of the project file, and saving that struct
+	// wrote a person's preferences and private checkpoint destination into
+	// the committed file this first run creates (see setEnabledFlag).
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
+	if err != nil {
+		return err
+	}
+	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
-		settings.AbsoluteGitHookPath = true
+		targetSettings.AbsoluteGitHookPath = true
 	}
 
 	// Auto-enable external_agents if any selected agent is external. Deferred
@@ -1702,28 +1737,14 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		}
 	}
 
-	opts.applyStrategyOptions(settings)
+	opts.applyStrategyOptions(targetSettings)
 
-	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+	if err := applyCheckpointBackendFlag(targetSettings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
-	// Determine which settings file to write to
-	// First run always creates settings.json (no prompt)
-	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-
-	if showNotification {
-		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
-		fmt.Fprintln(w, "  Use --project to update the project settings file.")
-	}
-
-	// Save settings to the appropriate file.
-	targetFile := EntireSettingsFile
-	if shouldUseLocal {
-		targetFile = EntireSettingsLocalFile
-	}
 	saveSettings := func() error {
-		return saveSettingsToTarget(ctx, settings, targetFile)
+		return saveSettingsToTarget(ctx, targetSettings, targetFile)
 	}
 	if err := saveSettings(); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
@@ -1739,18 +1760,21 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		warnIneffectiveExternalAgentsGrant(w, grant)
 	}
 
-	// Use settings values (merged from existing config + flags) for hook installation
-	// This ensures re-running `entire enable` without flags preserves existing settings
-	if _, err := strategy.InstallGitHook(ctx, true, settings.AbsoluteGitHookPath); err != nil {
+	// The git hook is decided from the merged view, not the target file:
+	// absolute_git_hook_path may sit only in the local file while this
+	// enable writes settings.json. Only the write above stays scoped.
+	hookAbsoluteGitHookPath := targetSettings.AbsoluteGitHookPath
+	if mergedSettings, err := LoadEntireSettings(ctx); err != nil {
+		logging.Warn(ctx, "could not load merged settings for hook installation; proceeding with target-scoped settings only, so a local override (absolute_git_hook_path) may not be applied to the generated git hook", "error", err)
+	} else {
+		hookAbsoluteGitHookPath = hookAbsoluteGitHookPath || mergedSettings.AbsoluteGitHookPath
+	}
+	if _, err := strategy.InstallGitHook(ctx, true, hookAbsoluteGitHookPath); err != nil {
 		return fmt.Errorf("failed to install git hooks: %w", err)
 	}
-	strategy.CheckAndWarnHookManagers(ctx, w, settings.AbsoluteGitHookPath)
+	strategy.CheckAndWarnHookManagers(ctx, w, hookAbsoluteGitHookPath)
 	fmt.Fprintln(w, "  ✓ Installed hooks")
 
-	configDisplay := configDisplayProject
-	if shouldUseLocal {
-		configDisplay = configDisplayLocal
-	}
 	fmt.Fprintln(w, "  ✓ Configured project")
 	fmt.Fprintf(w, "    %s\n", configDisplay)
 
@@ -1768,12 +1792,12 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	if opts.Yes {
 		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
 			f := false
-			settings.Telemetry = &f
-		} else if settings.Telemetry == nil {
+			targetSettings.Telemetry = &f
+		} else if targetSettings.Telemetry == nil {
 			t := true
-			settings.Telemetry = &t
+			targetSettings.Telemetry = &t
 		}
-	} else if err := promptTelemetryConsent(settings, opts.Telemetry); err != nil {
+	} else if err := promptTelemetryConsent(targetSettings, opts.Telemetry); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
 	// Save again to persist telemetry choice
@@ -2534,28 +2558,12 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	// Resolve the target file up front so the load below is scoped to that
 	// file's own content rather than the merged view (see setEnabledFlag for
 	// why: writing the merged struct back into a single scope leaks the other
-	// scope's fields into it).
+	// scope's fields into it). The local var is named targetSettings so it
+	// does not shadow the settings package for the rest of the function.
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
 	if err != nil {
-		targetFileAbs = targetFile
-	}
-
-	// Load existing settings from the target file only, to preserve other
-	// options already set there (like strategy_options.push) without pulling
-	// in the other scope's overrides. The local var is named targetSettings so
-	// it does not shadow the settings package for the rest of the function.
-	//
-	// On a parse/validation failure we refuse rather than start from defaults:
-	// the previous behavior silently replaced a settings.json holding real
-	// content (strategy_options, log_level, and — under DisallowUnknownFields —
-	// any key written by a newer CLI) with a bare {"enabled": true}, destroying
-	// the user's config. A missing file is NOT an error here (LoadFromFile
-	// returns defaults for it), so first-time enable still works. This mirrors
-	// updateStrategyOptions, which already refuses on an unparseable target file.
-	targetSettings, err := settings.LoadFromFile(targetFileAbs)
-	if err != nil {
-		return fmt.Errorf("refusing to enable: %s could not be parsed (invalid JSON, or written by a newer entire version); fix or remove it, or upgrade the CLI, then retry: %w", configDisplay, err)
+		return err
 	}
 	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {

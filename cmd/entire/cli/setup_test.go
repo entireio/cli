@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,8 +27,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/spf13/cobra"
 )
 
@@ -5778,5 +5781,167 @@ func TestConfirmUninstall_NamesUserTierExclusionScope(t *testing.T) {
 		if got := strings.Contains(out, "user settings") && strings.Contains(out, "every clone and worktree of this repository"); got != exclusion {
 			t.Errorf("exclusion=%v: summary names the cross-clone scope=%v, got:\n%s", exclusion, got, out)
 		}
+	}
+}
+
+// firstRunRepoWithLowerLayers is a repository no tier has set up, with every
+// layer a merged Load folds on top of the project file populated: the user
+// settings file's preferences and this repository's repos entry, clone
+// preferences, and, with local, a local file without an enabled key, which
+// does not claim the repository. A first-time enable used to write all of
+// them into the file it created.
+func firstRunRepoWithLowerLayers(t *testing.T, local bool) {
+	t.Helper()
+	dir := setupTestRepo(t)
+	testutil.WriteFile(t, dir, "README.md", "x")
+	testutil.GitAdd(t, dir, "README.md")
+	testutil.GitCommit(t, dir, "init")
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	settings.ClearOriginKeyCache()
+	t.Cleanup(settings.ClearOriginKeyCache)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	if err := os.WriteFile(userFile, []byte(`{
+		"preferences": {
+			"log_level": "debug",
+			"summary_timeout_seconds": 42,
+			"review_default_profile": "mine",
+			"review_profiles": {"mine": {"task": "look hard"}}
+		},
+		"repos": {
+			"gh/acme/widgets": {"checkpoint_remote": {"provider": "github", "repo": "me/private-transcripts"}}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prefsPath, err := settings.ClonePreferencesPath(context.Background())
+	if err != nil {
+		t.Fatalf("ClonePreferencesPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(prefsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prefsPath, []byte(`{"review_profiles": {"clone": {"task": "clone task"}}, "review_fix_agent": "codex"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if local {
+		writeLocalSettings(t, `{"log_level": "warn", "absolute_git_hook_path": true, "vercel": true, "sign_checkpoint_commits": false, "commit_linking": "always"}`)
+	}
+	writeClaudeHooksFixture(t)
+}
+
+// rawKeys returns a settings file's top-level keys, sorted.
+func rawKeys(t *testing.T, load rawSettingsLoader) []string {
+	t.Helper()
+	return slices.Sorted(maps.Keys(rawSettings(t, load)))
+}
+
+func enableInteractively(t *testing.T, opts EnableOptions) {
+	t.Helper()
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	if err := runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, opts); err != nil {
+		t.Fatalf("runEnableInteractive() error = %v\n%s", err, buf.String())
+	}
+}
+
+// A first-time enable creates the committed settings.json from nothing but
+// what it decides itself. It used to save the merged Load, so a person's
+// preferences, their private checkpoint destination, the clone's review
+// profiles and the local file's keys all became team settings.
+func TestRunEnableInteractive_FirstRun_DoesNotCopyLowerLayersIntoProject(t *testing.T) {
+	firstRunRepoWithLowerLayers(t, true)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true})
+
+	if got, want := rawKeys(t, settings.LoadProjectRaw), []string{"checkpoints", "enabled", "telemetry"}; !slices.Equal(got, want) {
+		t.Errorf("project settings keys = %v, want %v", got, want)
+	}
+	if got, want := rawSettings(t, settings.LoadLocalRaw)["log_level"], `"warn"`; string(got) != want {
+		t.Errorf("local log_level = %s, want %s: the local file was rewritten", got, want)
+	}
+	merged, err := LoadEntireSettings(context.Background())
+	if err != nil {
+		t.Fatalf("LoadEntireSettings: %v", err)
+	}
+	if merged.LogLevel != "warn" || merged.ReviewProfiles["mine"].Task == "" || merged.ReviewProfiles["clone"].Task == "" {
+		t.Errorf("the lower layers no longer apply after enable: log_level %q, profiles %v", merged.LogLevel, merged.ReviewProfiles)
+	}
+}
+
+// --local on a first run creates settings.local.json; the user and clone
+// preferences stay in their own files rather than being copied into it, where
+// a stale copy would shadow every later change to them.
+func TestRunEnableInteractive_LocalTarget_DoesNotCopyLowerLayersIntoLocal(t *testing.T) {
+	firstRunRepoWithLowerLayers(t, false)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true})
+
+	if got, want := rawKeys(t, settings.LoadLocalRaw), []string{"checkpoints", "enabled", "telemetry"}; !slices.Equal(got, want) {
+		t.Errorf("local settings keys = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(EntireSettingsFile); !os.IsNotExist(err) {
+		t.Errorf("project settings file written on a --local enable: %v", err)
+	}
+}
+
+// The git hook still honors absolute_git_hook_path from the local file when
+// the enable writes the project file: the merged view decides the hook, only
+// the write stays scoped to the target.
+func TestRunEnableInteractive_UsesMergedAbsoluteHookPathForHookInstall(t *testing.T) {
+	firstRunRepoWithLowerLayers(t, true)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true})
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() error = %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatalf("EvalSymlinks() error = %v", err)
+	}
+	hooksDir, err := strategy.GetHooksDir(context.Background())
+	if err != nil {
+		t.Fatalf("GetHooksDir() error = %v", err)
+	}
+	hookContent, err := os.ReadFile(filepath.Join(hooksDir, "post-commit"))
+	if err != nil {
+		t.Fatalf("failed to read post-commit hook: %v", err)
+	}
+	if !strings.Contains(string(hookContent), resolved) {
+		t.Errorf("expected hook to embed absolute binary path %q from the merged view, got: %s", resolved, hookContent)
+	}
+	if _, has := rawSettings(t, settings.LoadProjectRaw)["absolute_git_hook_path"]; has {
+		t.Error("local-only absolute_git_hook_path override leaked into project settings")
+	}
+}
+
+// A target file that does not parse is refused, as the --agent path refuses
+// it, instead of being replaced by defaults.
+func TestRunEnableInteractive_RefusesUnparseableTarget(t *testing.T) {
+	setupTestRepo(t)
+	const broken = `{"enabled": true, "log_level": `
+	writeSettings(t, broken)
+	writeClaudeHooksFixture(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	err = runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Yes: true, Telemetry: true, UseProjectSettings: true})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("runEnableInteractive() error = %v, want a refusal naming the unparseable file", err)
+	}
+	got, readErr := os.ReadFile(EntireSettingsFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(got) != broken {
+		t.Errorf("the unparseable file was rewritten: %s", got)
 	}
 }
