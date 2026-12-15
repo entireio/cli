@@ -36,3 +36,27 @@ func TestRecordDetachedPID_NoopWhenEnvUnset(t *testing.T) {
 		t.Fatalf("unexpected files written: %v", entries)
 	}
 }
+
+// An existing entry is left alone: a reused PID name is a no-op, and a planted
+// symlink must not truncate the file it points at.
+func TestRecordDetachedPID_LeavesExistingEntryAlone(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(DetachedPIDDirEnv, dir)
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "4242")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	recordDetachedPID(4242)
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "keep" {
+		t.Fatalf("symlink target = %q, want it untouched", data)
+	}
+}

@@ -23,6 +23,7 @@ const detachedChildExitTimeout = 30 * time.Second
 func trackDetachedChildren(t *testing.T, env *TestEnv) {
 	t.Helper()
 	pidDir := t.TempDir()
+	env.DetachedPIDDir = pidDir
 	env.ExtraEnv = append(env.ExtraEnv, execx.DetachedPIDDirEnv+"="+pidDir)
 	t.Cleanup(func() {
 		deadline := time.Now().Add(detachedChildExitTimeout)

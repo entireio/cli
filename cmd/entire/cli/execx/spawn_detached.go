@@ -68,13 +68,19 @@ func newDetachedCmd(executable, dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// recordDetachedPID writes an empty file named pid into DetachedPIDDirEnv's
-// directory when that variable is set; otherwise it does nothing. Best effort.
+// recordDetachedPID creates an empty file named pid in DetachedPIDDirEnv's
+// directory when that variable is set; otherwise it does nothing. O_EXCL makes
+// an existing entry, including a planted symlink, a no-op instead of a
+// truncation of whatever it points at. Best effort.
 func recordDetachedPID(pid int) {
 	pidDir := os.Getenv(DetachedPIDDirEnv)
 	if pidDir == "" {
 		return
 	}
-	//nolint:errcheck,gosec // test-harness bookkeeping in a harness-chosen directory; best effort
-	_ = os.WriteFile(filepath.Join(pidDir, strconv.Itoa(pid)), nil, 0o600)
+	//nolint:gosec // test-harness bookkeeping in a harness-chosen directory
+	f, err := os.OpenFile(filepath.Join(pidDir, strconv.Itoa(pid)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return
+	}
+	_ = f.Close() // empty file; nothing to flush
 }
