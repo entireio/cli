@@ -341,6 +341,9 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"  <forge>/<project>/-/trails/<P>                     project trail <P>\n" +
 		"Add --project <forge>/<project> unless <project> is origin's owner.\n" +
 		"To link a trail or change, use the url `entire trail show` prints.\n" +
+		"Read phase, not status, for the trail lifecycle. `trail update --status`\n" +
+		"only dismisses or restores plans without changes. Linked changes set\n" +
+		"the phase automatically. Do not close the trail after a merge.\n" +
 		"Auto-merge has Entire merge a change as the user once its blocking\n" +
 		"gates pass. Pass --auto-merge to create or link, or run trail\n" +
 		"auto-merge, only when the user asked. When create or link prints that\n" +

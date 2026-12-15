@@ -323,7 +323,7 @@ func TestProjectTrailShowOmitsURLWithoutOne(t *testing.T) {
 }
 
 // projectTrailWireJSON is a project trail as the server sends it: a derived
-// phase next to the lifecycle status, lastActivityAt, and no updatedAt key.
+// phase next to the stored status, lastActivityAt, and no updatedAt key.
 func projectTrailWireJSON(phase string) string {
 	phaseField := ""
 	if phase != "" {
@@ -342,7 +342,8 @@ func TestProjectTrailShowPhaseAndLastActivity(t *testing.T) {
 	})
 	out, _, err := executeProjectTrailTest(t, "show", "42", "--project", "gh/acme")
 	require.NoError(t, err)
-	require.Regexp(t, `(?m)^  Status:\s+open\n  Phase:\s+complete$`, out, "phase follows the lifecycle status it does not replace")
+	require.Regexp(t, `(?m)^  Phase:\s+complete$`, out)
+	require.NotContains(t, out, "Status:")
 	require.Regexp(t, `(?m)^  Last activity:\s+2026-10-29T17:52:10Z$`, out)
 	require.NotContains(t, out, "0001-01-01")
 	require.NotContains(t, out, "Updated:")
@@ -394,6 +395,33 @@ func TestProjectTrailUpdateAtomicConditionalPatch(t *testing.T) {
 	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--title", "New intent", "--intent=", "--remove-assignee", "alice", "--add-assignee", "bob")
 	require.NoError(t, err)
 	require.Equal(t, []string{http.MethodGet, http.MethodPatch}, methods)
+}
+
+func TestProjectTrailDismissAndRestorePlan(t *testing.T) {
+	item := projectTrailTestResource()
+	item.Changes, item.Phase = nil, "planning"
+	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"plan"`)
+		if r.Method == http.MethodPatch {
+			var patch api.ProjectTrailUpdateRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&patch))
+			if !assert.NotNil(t, patch.Status) {
+				return
+			}
+			item.Status = *patch.Status
+			if item.Status == "closed" {
+				item.Phase = "closed"
+			} else {
+				item.Phase = "planning"
+			}
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(item))
+	})
+	for _, step := range []struct{ status, phase string }{{"closed", "closed"}, {"open", "planning"}} {
+		out, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--status", step.status)
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^  Phase:\s+`+step.phase+`$`, out)
+	}
 }
 
 func TestProjectTrailUpdateRefusesMissingETagAndConflicts(t *testing.T) {
@@ -504,6 +532,7 @@ func TestProjectTrailValidationBeforeIO(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
 		{"create", "--title", ""}, {"create", "--title", "Intent", "--status", "merged"},
+		{"create", "--title", "Intent", "--status", "closed"},
 		{"update", "--status", "merged"}, {"update"}, {"show", "feature/a"},
 		{"show", projectTrailTestID, "extra"},
 		{"create", "--title", "Intent", "--no-branch", "--base", "main"},
