@@ -43,7 +43,7 @@ const (
 // The session-intent hook runs for every tool call, because any call shows the
 // session is still running, and in the background, so the agent never waits on
 // it. Its handler reads a session intent only from a Bash echo. The empty
-// matcher matches every tool (hooks.md). CLIs up to v0.13.7 wrote it under the
+// matcher matches every tool (hooks.md). CLIs up to v0.14.1 wrote it under the
 // Bash matcher with `if: "Bash(echo *)"`; installs move that entry here, and
 // missingRequiredHooks accepts either shape so the old one raises no banner.
 const sessionIntentToolMatcher = ""
@@ -843,7 +843,7 @@ func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context, inSessio
 
 // hasSessionIntentHook reports whether a hook catches the intent echo:
 // Entire's session-intent command under a matcher that covers Bash, the
-// match-all one installed now or Bash as CLIs up to v0.13.7 installed it.
+// match-all one installed now or Bash as CLIs up to v0.14.1 installed it.
 // Another Entire command under Bash does not count: only the session-intent
 // verb parses the echo.
 func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {

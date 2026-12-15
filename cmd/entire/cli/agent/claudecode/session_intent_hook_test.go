@@ -463,7 +463,7 @@ func editPostToolUseAt(t *testing.T, settingsPath string, edit func([]ClaudeHook
 	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
 }
 
-// bashEchoSessionIntentConfig is the session-intent entry CLIs up to v0.13.7
+// bashEchoSessionIntentConfig is the session-intent entry CLIs up to v0.14.1
 // wrote: limited to Bash echo calls. extra is appended to its Bash group.
 func bashEchoSessionIntentConfig(extra string) string {
 	return fmt.Sprintf(`{
