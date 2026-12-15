@@ -853,10 +853,12 @@ func TestRunAuthStatus_MarksTheCallersOwnSession(t *testing.T) {
 
 	token := makeTestJWT(t, `{"iss":"https://eu.auth.entire.io","fid":"fam-2"}`)
 	target := statusTarget{coreURL: testCoreURL, token: token, activeContext: "eu.auth.entire.io", totalContexts: 1}
+	// Relative, so the caller's session never lapses: a lapsed one prints "expired".
+	ownExpiry := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	listSessions := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{
 			{ID: "fam-1", Name: "other login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z"},
-			{ID: "fam-2", Name: "this login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: "2026-12-15T00:00:00Z"},
+			{ID: "fam-2", Name: "this login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: ownExpiry},
 		}, nil
 	}
 
@@ -874,7 +876,7 @@ func TestRunAuthStatus_MarksTheCallersOwnSession(t *testing.T) {
 			t.Fatalf("marker landed on the wrong row: %q", line)
 		}
 	}
-	if !strings.Contains(got, "expires "+formatAuthTimestamp("2026-12-15T00:00:00Z")) {
+	if !strings.Contains(got, "expires "+formatAuthTimestamp(ownExpiry)) {
 		t.Fatalf("output = %q, want the verdict line to carry the caller's own expiry", got)
 	}
 }

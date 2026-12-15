@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,14 +18,29 @@ import (
 
 const secondAttachmentID = "01ARZ3NDEKTSV4RRFFQ69G5ATV"
 
-// Serial tests below replace global clients and change the working directory.
+func attachmentDownloadTestList() []api.ProjectTrailAttachment {
+	return []api.ProjectTrailAttachment{
+		{ID: trailAttachmentTestID, Filename: "image.png", IsReady: true, SizeBytes: 26},
+		{ID: secondAttachmentID, Filename: "image.png", IsReady: true, SizeBytes: 26},
+		{ID: projectTrailTestID, Filename: "unfinished.png"},
+	}
+}
+
 func setupAttachmentDownloads(t *testing.T, denied string) {
+	t.Helper()
+	serveAttachmentDownloads(t, denied, attachmentDownloadTestList(), func() {})
+}
+
+// Serial tests below replace global clients and change the working directory.
+// onStorage runs before storage answers each download.
+func serveAttachmentDownloads(t *testing.T, denied string, list []api.ProjectTrailAttachment, onStorage func()) {
 	t.Helper()
 	t.Chdir(t.TempDir())
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("Authorization"))
 		assert.Empty(t, r.Header.Get("Referer"))
 		assert.Equal(t, "signed", r.URL.Query().Get("sig"))
+		onStorage()
 		_, err := w.Write([]byte(r.URL.Path[1:]))
 		assert.NoError(t, err)
 	}))
@@ -39,11 +57,7 @@ func setupAttachmentDownloads(t *testing.T, denied string) {
 		case projectTrailTestPath:
 			assert.NoError(t, json.NewEncoder(w).Encode(projectTrailTestResource()))
 		case collection:
-			assert.NoError(t, json.NewEncoder(w).Encode(api.ProjectTrailAttachmentList{Attachments: []api.ProjectTrailAttachment{
-				{ID: trailAttachmentTestID, Filename: "image.png", IsReady: true, SizeBytes: 26},
-				{ID: secondAttachmentID, Filename: "image.png", IsReady: true, SizeBytes: 26},
-				{ID: projectTrailTestID, Filename: "unfinished.png"},
-			}}))
+			assert.NoError(t, json.NewEncoder(w).Encode(api.ProjectTrailAttachmentList{Attachments: list}))
 		case collection + "/" + trailAttachmentTestID, collection + "/" + secondAttachmentID:
 			http.Redirect(w, r, storage.URL+r.URL.Path[len(collection):]+"?sig=signed", http.StatusFound)
 		default:
@@ -99,6 +113,36 @@ func TestTrailAttachmentDownloadRevokedAfterListing(t *testing.T) {
 	assert.FileExists(t, secondAttachmentID+"-image.png")
 }
 
+func TestTrailAttachmentDownloadUnfinishedSelection(t *testing.T) {
+	setupAttachmentDownloads(t, "/unused")
+	_, _, err := executeProjectTrailTest(t, trailAttachmentArgs("download", "--id", projectTrailTestID)...)
+	require.EqualError(t, err, "attachment is not ready")
+}
+
+func TestTrailAttachmentDownloadEmptyList(t *testing.T) {
+	serveAttachmentDownloads(t, "/unused", nil, func() {})
+	out, _, err := executeProjectTrailTest(t, trailAttachmentArgs("download")...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "No attachments on ")
+}
+
+func TestTrailAttachmentDownloadStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var storageRequests atomic.Int32
+	serveAttachmentDownloads(t, "/unused", attachmentDownloadTestList(), func() {
+		storageRequests.Add(1)
+		cancel()
+	})
+	cmd := newTrailCmdForMode(true)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(trailAttachmentArgs("download"))
+	require.ErrorIs(t, cmd.ExecuteContext(ctx), context.Canceled)
+	assert.Equal(t, int32(1), storageRequests.Load())
+	assert.NoFileExists(t, secondAttachmentID+"-image.png")
+}
+
 func TestTrailAttachmentDownloadInvalidSelection(t *testing.T) {
 	setupAttachmentDownloads(t, "/unused")
 	for _, id := range []string{"", "34", projectTrailTestID, "01ARZ3NDEKTSV4RRFFQ69G5ATX"} {
@@ -121,7 +165,7 @@ func TestFetchTrailAttachmentRefusesUnsafeStorage(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	defer server.Close()
-	for _, raw := range []string{"http://example.com/?sig=private", server.URL + "/redirect?sig=private", server.URL + "/data?sig=private"} {
+	for _, raw := range []string{"http://example.com/?sig=private", "https://user:private@example.com/data", server.URL + "/redirect?sig=private", server.URL + "/data?sig=private"} {
 		_, err := fetchTrailAttachment(t.Context(), raw, 3)
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "private")

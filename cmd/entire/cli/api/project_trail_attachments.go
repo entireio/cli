@@ -24,13 +24,20 @@ func (c *Client) ProjectTrailAttachmentURL(ctx context.Context, path string) (st
 		return "", fmt.Errorf("request attachment: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusFound {
-		if err := CheckResponse(resp); err != nil {
-			return "", fmt.Errorf("request attachment: %w", err)
+	// A redirect body can repeat the signed URL, so never report it as an error.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Location resolves a relative target against the request. Its parse
+		// error would repeat the target, so it is not reported either.
+		location, err := resp.Location()
+		if err != nil {
+			return "", errors.New("missing or invalid attachment redirect")
 		}
-		return "", errors.New("missing attachment redirect")
+		return location.String(), nil
 	}
-	return resp.Header.Get("Location"), nil
+	if err := CheckResponse(resp); err != nil {
+		return "", fmt.Errorf("request attachment: %w", err)
+	}
+	return "", errors.New("missing attachment redirect")
 }
 
 // ProjectTrailAttachmentIntent is POST /{host}/{project}/trails/{trail}/attachments:

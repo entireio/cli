@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -132,11 +131,11 @@ var trailAttachmentDownloadClient = httpclient.New(httpclient.Options{
 })
 
 func fetchTrailAttachment(ctx context.Context, raw string, size int64) ([]byte, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != schemeHTTPS && (u.Scheme != schemeHTTP || !isLoopbackHost(u.Hostname()))) {
-		return nil, errors.New("invalid or insecure attachment download URL")
+	u, err := parseSignedStorageURL(raw, "download")
+	if err != nil {
+		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, errors.New("invalid attachment download request")
 	}
