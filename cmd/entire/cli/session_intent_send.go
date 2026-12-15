@@ -407,12 +407,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return err
 	}
 
-	// The deadline covers the network calls only: the privacy filter above
-	// has its own, longer timeout.
-	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
-	defer cancel()
-
-	client, repoID, err := openSessionIntentRepoClient(ctx, insecureHTTP)
+	client, repoID, err := openSessionIntentRepoClientWithin(ctx, insecureHTTP)
 	if err != nil {
 		if errors.Is(err, errSessionIntentNoRepo) || errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
 			blockSessionIntent(ctx, sessionID, now)
@@ -422,6 +417,8 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("open repo client: %w", err)
 	}
 
+	// No deadline on the wait for the state lock: a condensation holds it for
+	// tens of seconds at session end, and the hook holding it finishes.
 	body, key, err := prepareSessionIntentAttempt(ctx, sessionID, body, enabled)
 	if errors.Is(err, errSessionIntentOptedOut) {
 		logging.Debug(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", "opted out"))
@@ -430,11 +427,22 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if err != nil {
 		return err
 	}
-	status, err := postSessionIntent(ctx, client, repoID, string(ag.Name()), sessionID, key, body)
+	postCtx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	status, err := postSessionIntent(postCtx, client, repoID, string(ag.Name()), sessionID, key, body)
+	cancel()
 	if err != nil {
 		return err
 	}
 	return settleSessionIntentSend(ctx, sessionID, stored, body, now, status)
+}
+
+// openSessionIntentRepoClientWithin opens the repository's API client under
+// the network deadline. Each network step gets its own deadline, which covers
+// neither the privacy filter nor the wait for the state lock.
+func openSessionIntentRepoClientWithin(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	defer cancel()
+	return openSessionIntentRepoClient(ctx, insecureHTTP)
 }
 
 // loadSessionIntentToSend loads sessionID's state, or nil when it has nothing
