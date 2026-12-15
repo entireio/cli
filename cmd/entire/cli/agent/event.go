@@ -44,8 +44,9 @@ const (
 	// for subsequent TurnStart/TurnEnd events in the same session.
 	ModelUpdate
 
-	// ToolUse indicates the agent ran a tool that touched files mid-turn.
-	// Carries ModifiedFiles/NewFiles/DeletedFiles so the framework can populate
+	// ToolUse indicates the agent ran a tool mid-turn, which shows the session
+	// is still running. A tool that touched files carries
+	// ModifiedFiles/NewFiles/DeletedFiles so the framework can populate
 	// state.FilesTouched incrementally — without this, agents like Codex that
 	// commit mid-turn (before TurnEnd fires) have no per-tool file accounting,
 	// and the carry-forward path falls back to whole-transcript extraction.
@@ -216,6 +217,12 @@ type Event struct {
 	// (transcript.SessionIntentFromCommand), already normalized but not yet
 	// redacted. Empty when the call published none.
 	SessionIntent string
+
+	// EndsSessionIntent marks a ToolUse event that ends the session's intent
+	// without ending the session: an agent whose close signal cannot safely
+	// be a SessionEnd still removes its session from the intents list. The
+	// handler then ignores every other ToolUse field.
+	EndsSessionIntent bool
 
 	// SubagentType is the kind of subagent (for SubagentStart/SubagentEnd events).
 	// Used with TaskDescription instead of ToolInput

@@ -293,6 +293,13 @@ func TestSessionSweepNeeded(t *testing.T) {
 		"one zombie among healthy sessions → sweep")
 }
 
+func listSessionStates(t *testing.T) []*strategy.SessionState {
+	t.Helper()
+	states, err := strategy.ListSessionStates(context.Background())
+	require.NoError(t, err)
+	return states
+}
+
 // TestMaybeSpawnSessionSweep_SeamAndThrottle pins the spawn decision end to
 // end through the sweepSpawn seam: no zombies → no spawn; a zombie → exactly
 // one spawn, handed the worktree root; a fresh throttle marker → no second
@@ -320,7 +327,7 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 
 	// No zombies: no spawn (and no throttle marker written — the throttle is
 	// only consulted once a zombie nominates).
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	assert.Equal(t, int32(0), spawns.Load(), "no zombies must not spawn a sweep")
 
 	old := time.Now().Add(-48 * time.Hour)
@@ -339,12 +346,12 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 	sweepGitCommonDir = func(context.Context) (string, error) {
 		return "", errors.New("common dir unavailable")
 	}
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	assert.Equal(t, int32(0), spawns.Load(), "common-dir failure must not spawn a sweep")
 	sweepGitCommonDir = prevGitCommonDir
 
 	// Zombie present: exactly one spawn, with the worktree root.
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	require.Equal(t, int32(1), spawns.Load(), "a zombie must spawn exactly one sweep")
 	got, okRoot := gotRoot.Load().(string)
 	require.True(t, okRoot, "seam must have been handed a worktree root")
@@ -357,7 +364,7 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 
 	// Throttle marker is now fresh: the zombie still nominates, but no second
 	// child is forked within the window.
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	assert.Equal(t, int32(1), spawns.Load(),
 		"a second session start within the throttle window must not spawn another sweep")
 }
