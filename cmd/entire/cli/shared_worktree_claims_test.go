@@ -14,6 +14,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -619,11 +620,67 @@ func TestInitializeTurnSession_TakesTheSnapshotTheHintSkipped(t *testing.T) {
 	event := &agent.Event{
 		Type: agent.TurnStart, SessionID: "late-snapshot", Prompt: "edit c.txt", TurnID: "turn-1", Timestamp: time.Now(),
 	}
-	_, repeated := initializeTurnSession(ctx, ctx, GetStrategy(ctx), ag, event, true, false)
+	_, repeated := initializeTurnSession(ctx, ctx, GetStrategy(ctx), ag, event, true, promptStartSnapshot{turnRunning: true})
 	require.False(t, repeated)
 
 	state, err := LoadPrePromptState(ctx, event.SessionID)
 	require.NoError(t, err)
 	require.NotNil(t, state, "a new turn the hint took for a repeat has no prompt-start snapshot")
 	require.Contains(t, state.DirtyTrackedFileStats, "a.txt", "the files dirty before the turn are its baseline")
+}
+
+// A snapshot that carried over the running turn's baseline is taken again
+// when the lock finds that turn ended: its Stop finished in between, and
+// removed the snapshot the carry-over needed, leaving no baseline.
+func TestInitializeTurnSession_RetakesTheSnapshotForATurnThatEnded(t *testing.T) {
+	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
+	newDirtyTrackedRepo(t)
+	ctx := context.Background()
+	ag := newMockAgent()
+	event := &agent.Event{
+		Type: agent.TurnStart, SessionID: "stop-raced", Prompt: "edit c.txt", TurnID: "turn-2", Timestamp: time.Now(),
+	}
+	require.NoError(t, CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, true))
+	carried, err := LoadPrePromptState(ctx, event.SessionID)
+	require.NoError(t, err)
+	require.Empty(t, carried.DirtyTrackedFileStats, "no earlier snapshot to carry over")
+
+	_, repeated := initializeTurnSession(ctx, ctx, GetStrategy(ctx), ag, event, true, promptStartSnapshot{taken: true, turnRunning: true})
+	require.False(t, repeated)
+
+	state, err := LoadPrePromptState(ctx, event.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.Contains(t, state.DirtyTrackedFileStats, "a.txt", "the turn started after the last one ended, from a fresh baseline")
+}
+
+func TestPromptStartSnapshot_Retake(t *testing.T) {
+	t.Parallel()
+	running := strategy.StartedTurn{PreviousTurnRunning: true}
+	ended := strategy.StartedTurn{}
+	for _, tc := range []struct {
+		name                string
+		snapshot            promptStartSnapshot
+		started             strategy.StartedTurn
+		failed              bool
+		turnRunning, retake bool
+	}{
+		{"taken, the hint agreed", promptStartSnapshot{taken: true, turnRunning: true}, running, false, true, false},
+		{"taken fresh, no turn running", promptStartSnapshot{taken: true}, ended, false, false, false},
+		{"carried over a turn that ended", promptStartSnapshot{taken: true, turnRunning: true}, ended, false, false, true},
+		{"fresh, but a turn was running", promptStartSnapshot{taken: true}, running, false, true, true},
+		{"skipped, the turn still runs", promptStartSnapshot{turnRunning: true}, running, false, true, true},
+		{"skipped, the turn ended", promptStartSnapshot{turnRunning: true}, ended, false, false, true},
+		{"skipped, the turn start failed", promptStartSnapshot{turnRunning: true}, ended, true, true, true},
+		{"taken, the turn start failed", promptStartSnapshot{taken: true, turnRunning: true}, ended, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			turnRunning, retake := tc.snapshot.retake(tc.started, tc.failed)
+			require.Equal(t, tc.retake, retake, "retake")
+			if retake {
+				require.Equal(t, tc.turnRunning, turnRunning, "turnRunning")
+			}
+		})
+	}
 }

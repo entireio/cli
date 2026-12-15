@@ -383,14 +383,11 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 // (user-level beside project hooks) fired for it, and the first turn-start
 // does the rest. Any other failure is logged; it must not block the prompt.
 //
-// snapshotTaken is false when takePromptStartSnapshot took this turn start
-// for a repeat. If the check under the lock finds otherwise (the running turn
-// ended in between), this is a new turn, and its snapshot is taken now, before
-// the agent acts on the prompt; a failure there is logged. Whether the dirty-file
-// baseline carries over is the lock's answer (StartedTurn.PreviousTurnRunning),
-// as the turn may have ended since the hint; a turn start that failed keeps
-// the hint's, a running turn.
-func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat, snapshotTaken bool) (strategy.StartedTurn, bool) {
+// snapshot is what takePromptStartSnapshot did with the hint. Once the lock
+// has started the turn, the snapshot is taken again where the hint was wrong
+// (promptStartSnapshot.retake), before the agent acts on the prompt; a
+// failure there is logged.
+func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat bool, snapshot promptStartSnapshot) (strategy.StartedTurn, bool) {
 	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
 		mayRepeat)
 	if errors.Is(err, strategy.ErrDuplicateTurnStart) {
@@ -402,8 +399,7 @@ func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCo
 		logging.Warn(logCtx, "failed to initialize session state",
 			slog.String("error", err.Error()))
 	}
-	if !snapshotTaken {
-		turnRunning := err != nil || started.PreviousTurnRunning
+	if turnRunning, retake := snapshot.retake(started, err != nil); retake {
 		if capErr := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, turnRunning); capErr != nil {
 			logging.Warn(logCtx, "failed to capture pre-prompt state after the repeat check",
 				slog.String("session_id", event.SessionID), slog.String("error", capErr.Error()))
@@ -412,25 +408,48 @@ func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCo
 	return started, false
 }
 
-// takePromptStartSnapshot captures the pre-prompt state, and reports whether
-// it did. It leaves the running turn's snapshot alone for what reads as a
-// repeat of the prompt that turn started from, and carries over the dirty-file
+// promptStartSnapshot is what takePromptStartSnapshot did: whether it took the
+// snapshot, and whether the hint saw a running turn, whose dirty-file baseline
+// then carried over.
+type promptStartSnapshot struct {
+	taken       bool
+	turnRunning bool
+}
+
+// retake reports whether the snapshot is taken again now that the lock has
+// started the turn, and whether a running turn's baseline carries over then.
+// The lock's answer (StartedTurn.PreviousTurnRunning) wins over the hint's: a
+// snapshot the hint skipped as a repeat is taken, and one that carried over a
+// turn whose Stop finished in between, or the reverse, is taken again. A turn
+// start that failed keeps the hint's answer.
+func (s promptStartSnapshot) retake(started strategy.StartedTurn, failed bool) (turnRunning, retake bool) {
+	if failed {
+		return s.turnRunning, !s.taken
+	}
+	return started.PreviousTurnRunning, !s.taken || started.PreviousTurnRunning != s.turnRunning
+}
+
+// takePromptStartSnapshot captures the pre-prompt state, and reports what it
+// did. It leaves the running turn's snapshot alone for what reads as a repeat
+// of the prompt that turn started from, and carries over the dirty-file
 // baseline of a turn that never ended (strategy.ReadTurnStartHint);
 // initializeTurnSession makes the final call under the lock.
-func takePromptStartSnapshot(ctx, logCtx context.Context, ag agent.Agent, event *agent.Event, mayRepeat bool) (bool, error) {
+func takePromptStartSnapshot(ctx, logCtx context.Context, ag agent.Agent, event *agent.Event, mayRepeat bool) (promptStartSnapshot, error) {
 	hint := strategy.ReadTurnStartHint(ctx, event.SessionID, event.Prompt, event.TurnID, mayRepeat)
+	snapshot := promptStartSnapshot{turnRunning: hint.TurnRunning}
 	if hint.Repeat {
 		logging.Debug(logCtx, "keeping the running turn's pre-prompt state for a repeated turn-start",
 			slog.String("session_id", event.SessionID))
-		return false, nil
+		return snapshot, nil
 	}
 	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
 	defer captureSpan.End()
 	if err := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, hint.TurnRunning); err != nil {
 		captureSpan.RecordError(err)
-		return false, err
+		return snapshot, err
 	}
-	return true, nil
+	snapshot.taken = true
+	return snapshot, nil
 }
 
 // turnStartMayRepeat reports whether this turn-start may be a second Entire
@@ -1145,7 +1164,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 
 	// Capture pre-prompt state (including transcript position via TranscriptAnalyzer)
 	mayRepeat := turnStartMayRepeat(ctx, ag, event)
-	snapshotTaken, err := takePromptStartSnapshot(ctx, logCtx, ag, event, mayRepeat)
+	snapshot, err := takePromptStartSnapshot(ctx, logCtx, ag, event, mayRepeat)
 	if err != nil {
 		return err
 	}
@@ -1153,7 +1172,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event, mayRepeat, snapshotTaken)
+	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event, mayRepeat, snapshot)
 	if repeated {
 		initSpan.End()
 		return nil
