@@ -25,6 +25,7 @@ const detachedChildExitTimeout = 30 * time.Second
 func trackDetachedChildren(t *testing.T, env *TestEnv) (wait func()) {
 	t.Helper()
 	pidDir := t.TempDir()
+	env.DetachedPIDDir = pidDir
 	env.ExtraEnv = append(slices.Clip(env.ExtraEnv), execx.DetachedPIDDirEnv+"="+pidDir)
 	waited := map[string]bool{}
 	wait = func() { waitDetachedChildren(t, pidDir, waited) }

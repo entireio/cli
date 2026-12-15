@@ -222,6 +222,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newSweepSessionsCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newPersonalCheckpointCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newRedactionConfigCmd()))
 
 	cmd.SetVersionTemplate(versionString())
 
