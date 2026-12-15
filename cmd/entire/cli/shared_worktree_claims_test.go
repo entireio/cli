@@ -599,6 +599,7 @@ func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
 	require.NotNil(t, after)
 	require.NotContains(t, after.DirtyTrackedFileStats, "c.txt", "the interrupted turn's edit reads as dirty before the new prompt")
 	require.Equal(t, before.DirtyTrackedFileStats, after.DirtyTrackedFileStats, "files dirty before the interrupted turn keep their stats")
+	require.Equal(t, before.Timestamp, after.Timestamp, "other sessions' overlap counts from the interrupted turn's start")
 
 	// The next turn end claims both edits, and not the deletion from before.
 	modified, _, deleted := after.statusClaim(dir, first.SessionID, nil).narrow(ctx, []string{"a.txt", "c.txt"}, nil, []string{"b.txt"})

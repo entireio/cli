@@ -350,6 +350,58 @@ func TestSharedCheckout_ShellEditToDirtyFileIsStillClaimed(t *testing.T) {
 	}
 }
 
+// promptAgain sends sess a new prompt without a Stop for its running turn,
+// as after the user interrupts it.
+func promptAgain(t *testing.T, env *TestEnv, sess *Session) {
+	t.Helper()
+	if err := env.SimulateUserPromptSubmitWithPromptAndTranscriptPath(sess.ID, "now something else", sess.TranscriptPath); err != nil {
+		t.Fatalf("SimulateUserPromptSubmit(%s) failed: %v", sess.ID, err)
+	}
+}
+
+// TestSharedCheckout_InterruptedTurnsShellEditIsClaimed covers a turn the
+// user interrupts, which ends with no Stop: a shell edit it made must not read
+// as dirty before the next prompt, or no turn end ever records it.
+func TestSharedCheckout_InterruptedTurnsShellEditIsClaimed(t *testing.T) {
+	t.Parallel()
+	env := newSharedCheckoutEnv(t)
+
+	sess := env.NewSession()
+	startTurn(t, env, sess)
+	env.WriteFile("a.txt", "a, edited by the agent's shell\n")
+	promptAgain(t, env, sess)
+	sess.CreateTranscript("now something else", nil)
+	endTurn(t, env, sess)
+
+	assertFilesTouched(t, env, sess, "a.txt")
+}
+
+// TestSharedCheckout_InterruptedTurnKeepsItsOverlap covers another session's
+// turn that runs and ends while a turn is interrupted: the next prompt
+// continues the interrupted turn's window, so a file only git status shows,
+// which either session could have changed, is still not claimed.
+func TestSharedCheckout_InterruptedTurnKeepsItsOverlap(t *testing.T) {
+	t.Parallel()
+	env := newSharedCheckoutEnv(t)
+
+	sessA := env.NewSession()
+	startTurn(t, env, sessA)
+	sessB := env.NewSession()
+	startTurn(t, env, sessB)
+	env.WriteFile("b.txt", "b, edited by B\n")
+	sessB.CreateTranscript("edit b.txt", []FileChange{{Path: "b.txt", Content: "b, edited by B\n"}})
+	endTurn(t, env, sessB)
+
+	promptAgain(t, env, sessA)
+	sessA.CreateTranscript("now something else", nil)
+	endTurn(t, env, sessA)
+
+	assertFilesTouched(t, env, sessB, "b.txt")
+	if got := filesTouched(t, env, sessA); len(got) != 0 {
+		t.Errorf("session A FilesTouched = %v, want none: B changed b.txt while A's interrupted turn ran", got)
+	}
+}
+
 // runForegroundTask runs a foreground Task call in sess's turn, with during
 // standing for whatever happens in the worktree while the subagent runs, and
 // returns the task record's files: none when the task changed nothing, which

@@ -31,7 +31,10 @@ import (
 
 // PrePromptState stores the state captured before a user prompt
 type PrePromptState struct {
-	SessionID      string   `json:"session_id"`
+	SessionID string `json:"session_id"`
+	// Timestamp is when the snapshot was taken, or, for a prompt sent while
+	// the last turn never ended, when that turn's was (interruptedTurnBaseline).
+	// Turn end checks other sessions' turns for overlap from it (statusClaim).
 	Timestamp      string   `json:"timestamp"`
 	UntrackedFiles []string `json:"untracked_files"`
 
@@ -142,7 +145,7 @@ func statDirtyTrackedFiles(ctx context.Context, files []string) map[string]Untra
 	return statFilesForState(ctx, "dirty tracked", files, statTrackedFile)
 }
 
-// interruptedTurnDirtyBaseline is the dirty-file baseline for a prompt that
+// interruptedTurnBaseline is the dirty-file baseline for a prompt that
 // arrives while the session's last turn never ended, as when the user
 // interrupted it and the agent sent no Stop: that turn's own baseline, for the
 // files git status still lists as dirty. A file the unfinished turn changed
@@ -150,20 +153,25 @@ func statDirtyTrackedFiles(ctx context.Context, files []string) map[string]Untra
 // dirty before this prompt; a file dirty before that turn and unchanged since
 // keeps its stat and stays out. Without an earlier snapshot, or one written
 // before the baseline existed, every dirty file counts as changed, as before.
+//
+// since is when that turn started ("" without an earlier snapshot). The
+// overlap check at the next turn end (statusClaim) starts from it: another
+// session's turn that ran while the unfinished one did could have changed a
+// file the carried baseline does not list.
+//
 // Untracked files do not carry over, as before: one the unfinished turn
 // created through a shell command reads as present before this prompt, and
 // is saved only if this turn changes it.
-func interruptedTurnDirtyBaseline(ctx context.Context, sessionID string, dirty []string) map[string]UntrackedFileStat {
+func interruptedTurnBaseline(ctx context.Context, sessionID string, dirty []string) (carried map[string]UntrackedFileStat, since string) {
 	previous, err := LoadPrePromptState(ctx, sessionID)
 	if err != nil {
 		logging.Debug(logging.WithComponent(ctx, "state"), "no earlier dirty-file baseline to carry over",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return nil
+		return nil, ""
 	}
-	if previous == nil || len(previous.DirtyTrackedFileStats) == 0 {
-		return nil
+	if previous == nil {
+		return nil, ""
 	}
-	var carried map[string]UntrackedFileStat
 	for _, file := range dirty {
 		if stat, ok := previous.DirtyTrackedFileStats[file]; ok {
 			if carried == nil {
@@ -172,7 +180,10 @@ func interruptedTurnDirtyBaseline(ctx context.Context, sessionID string, dirty [
 			carried[file] = stat
 		}
 	}
-	return carried
+	if parseCaptureTime(previous.Timestamp).IsZero() {
+		return carried, ""
+	}
+	return carried, previous.Timestamp
 }
 
 // statFilesForState runs one bounded prompt-start stat pass over files (see
@@ -324,8 +335,9 @@ const unknownSessionID = "unknown"
 // The sessionRef parameter is optional — if empty, transcript position won't be captured.
 //
 // turnRunning is true when the session's last turn never ended (see
-// strategy.TurnStartHint): the dirty-file baseline then carries over from the
-// snapshot that turn started from (interruptedTurnDirtyBaseline).
+// strategy.TurnStartHint): the dirty-file baseline and the time it was taken
+// then carry over from the snapshot that turn started from
+// (interruptedTurnBaseline).
 //
 // Works correctly from any subdirectory within the repository.
 func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionRef string, turnRunning bool) error {
@@ -353,9 +365,14 @@ func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessi
 	// the snapshot (transcript position) is still worth capturing. The
 	// skipped-scan marker tells turn-end to disable new-file detection.
 	untrackedFiles, dirtyTrackedFiles, scanSkipped := statusFilesOrSkip(ctx)
+	timestamp := capturedAt.Format(time.RFC3339Nano)
 	var dirtyTrackedStats map[string]UntrackedFileStat
 	if turnRunning {
-		dirtyTrackedStats = interruptedTurnDirtyBaseline(ctx, sessionID, dirtyTrackedFiles)
+		var since string
+		dirtyTrackedStats, since = interruptedTurnBaseline(ctx, sessionID, dirtyTrackedFiles)
+		if since != "" {
+			timestamp = since
+		}
 	} else {
 		dirtyTrackedStats = statDirtyTrackedFiles(ctx, dirtyTrackedFiles)
 	}
@@ -375,7 +392,7 @@ func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessi
 	// Create state file using os.Root for traversal-resistant write
 	state := PrePromptState{
 		SessionID:             sessionID,
-		Timestamp:             capturedAt.Format(time.RFC3339Nano),
+		Timestamp:             timestamp,
 		UntrackedFiles:        untrackedFiles,
 		UntrackedScanSkipped:  scanSkipped,
 		UntrackedFileStats:    statUntrackedFiles(ctx, untrackedFiles),
