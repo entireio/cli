@@ -155,10 +155,11 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail finding edit-reply":   {agentHelpAudienceTaskDriven, false},
 	"trail finding delete-reply": {agentHelpAudienceTaskDriven, false},
 	// Attachments are images for the intent, which trail update edits.
-	"trail attachment":        {agentHelpAudienceTaskDriven, false},
-	"trail attachment list":   {agentHelpAudienceReadOnly, false},
-	"trail attachment add":    {agentHelpAudienceTaskDriven, false},
-	"trail attachment remove": {agentHelpAudienceTaskDriven, false},
+	"trail attachment":          {agentHelpAudienceTaskDriven, false},
+	"trail attachment list":     {agentHelpAudienceReadOnly, false},
+	"trail attachment download": {agentHelpAudienceTaskDriven, false},
+	"trail attachment add":      {agentHelpAudienceTaskDriven, false},
+	"trail attachment remove":   {agentHelpAudienceTaskDriven, false},
 
 	// ---- Unlisted: real commands, just not the default view. ---------------
 	"changelog":        {agentHelpAudienceReadOnly, false},

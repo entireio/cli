@@ -48,8 +48,8 @@ func trailAttachmentMarkdown(id string) string {
 func newProjectTrailAttachmentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attachment",
-		Short: "Upload, list, and remove images for a trail's intent",
-		Long: `Upload, list, and remove images embedded in a trail's intent.
+		Short: "Upload, list, download, and remove trail attachments",
+		Long: `Upload, list, download, and remove attachments on a trail.
 
 Reference an uploaded image in the intent on a line of its own:
 
@@ -65,7 +65,7 @@ accepted.`,
 	}
 	cmd.PersistentFlags().String("trail", "", "Project trail number, ID, or <repo>/<number> (defaults to the current branch's parent)")
 	cmd.PersistentFlags().String("branch", "", "Discover the trail through this repository branch")
-	cmd.AddCommand(newProjectTrailAttachmentAddCmd(), newProjectTrailAttachmentListCmd(), newProjectTrailAttachmentRemoveCmd())
+	cmd.AddCommand(newProjectTrailAttachmentAddCmd(), newProjectTrailAttachmentListCmd(), newProjectTrailAttachmentDownloadCmd(), newProjectTrailAttachmentRemoveCmd())
 	return cmd
 }
 

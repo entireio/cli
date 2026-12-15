@@ -23,6 +23,17 @@ import (
 	"sync"
 )
 
+// SharedWorkingDirectory anchors command output in the caller's current
+// directory, including outside a repository. It accepts no path from the
+// payload. Repository-relative operations must use worktreedir instead.
+func SharedWorkingDirectory() (*os.Root, error) {
+	dir, err := filepath.Abs(".")
+	if err != nil {
+		return nil, fmt.Errorf("resolve current directory: %w", err)
+	}
+	return Shared(dir)
+}
+
 // ReadFile reads the named file relative to root using os.Root for
 // traversal-resistant access. The kernel enforces that the read cannot
 // escape the root directory, preventing symlink and TOCTOU attacks.

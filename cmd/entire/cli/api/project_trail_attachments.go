@@ -1,6 +1,37 @@
 package api
 
-import "time"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/entireio/cli/internal/entireclient/httpclient"
+)
+
+// ProjectTrailAttachmentURL gets a fresh signed URL without letting the
+// authenticated transport follow the redirect, even to the same host.
+func (c *Client) ProjectTrailAttachmentURL(ctx context.Context, path string) (string, error) {
+	client := *c
+	client.httpClient = httpclient.New(httpclient.Options{
+		Transport:     c.httpClient.Transport,
+		Timeout:       c.httpClient.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	})
+	resp, err := client.Get(ctx, path)
+	if err != nil {
+		return "", fmt.Errorf("request attachment: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		if err := CheckResponse(resp); err != nil {
+			return "", fmt.Errorf("request attachment: %w", err)
+		}
+		return "", errors.New("missing attachment redirect")
+	}
+	return resp.Header.Get("Location"), nil
+}
 
 // ProjectTrailAttachmentIntent is POST /{host}/{project}/trails/{trail}/attachments:
 // it registers an upload and returns where to PUT the bytes.
