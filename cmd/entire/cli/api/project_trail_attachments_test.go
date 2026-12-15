@@ -52,6 +52,12 @@ func TestProjectTrailAttachmentURL(t *testing.T) {
 		assert.Equal(t, want, got, path)
 	}
 
+	// Only the attachment handler interprets Location on a 300 response.
+	resp, err := client.Get(t.Context(), "/malformed-unfollowed")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusMultipleChoices, resp.StatusCode)
+
 	for _, path := range []string{"/malformed", "/malformed-unfollowed", "/no-location"} {
 		_, err := client.ProjectTrailAttachmentURL(t.Context(), path)
 		require.Error(t, err, path)
@@ -59,7 +65,7 @@ func TestProjectTrailAttachmentURL(t *testing.T) {
 		assert.NotContains(t, err.Error(), "storage.example", path)
 	}
 
-	_, err := client.ProjectTrailAttachmentURL(t.Context(), "/missing")
+	_, err = client.ProjectTrailAttachmentURL(t.Context(), "/missing")
 	assert.True(t, IsHTTPErrorStatus(err, http.StatusNotFound))
 }
 

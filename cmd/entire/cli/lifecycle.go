@@ -358,13 +358,26 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			slog.String("error", mutErr.Error()))
 	}
 
+	checkOtherSessionsOnStart(ctx, event.SessionID)
+
+	return nil
+}
+
+// checkOtherSessionsOnStart lists the repository's session states once for the
+// session-start checks that read every session. Best effort: a failure never
+// fails the hook.
+func checkOtherSessionsOnStart(ctx context.Context, startingSessionID string) {
+	states, err := strategy.ListSessionStates(ctx)
+	if err != nil {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "skipping session checks on start", slog.String("error", err.Error()))
+		return
+	}
 	// Opportunistic self-heal: if any session in this repo is a zombie
 	// (agent died without a stop hook, or ended >24h ago without condensing),
 	// spawn one detached sweep to fix it. Detached, so the hook's timeout
 	// budget is untouched; see runSessionSweep for the safety contract.
-	maybeSpawnSessionSweep(ctx)
-
-	return nil
+	maybeSpawnSessionSweep(ctx, states)
+	resendOverdueSessionIntentEnds(ctx, states, startingSessionID)
 }
 
 // codexSessionStartNotice is the Codex SessionStart warning: a project hook
@@ -694,7 +707,9 @@ func handleLifecycleModelUpdate(ctx context.Context, ag agent.Agent, event *agen
 // handleLifecycleToolUse merges files reported by a per-tool-use hook into
 // the session's FilesTouched. Lightweight by design: no SaveStep — just
 // enough so PostCommit's carry-forward decision sees an accurate file list
-// mid-turn.
+// mid-turn. It also records a session intent the call stated, and since any
+// tool call shows the session is still running, starts a session intent send
+// when one is due.
 func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Event) error {
 	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
 
@@ -704,9 +719,14 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if err := validation.ValidateSessionID(event.SessionID); err != nil {
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
 	}
+	if event.EndsSessionIntent {
+		markSessionIntentEnded(ctx, event.SessionID)
+		return nil
+	}
 	if event.SessionIntent != "" {
 		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
 	}
+	sendSessionIntentIfDue(ctx, event.SessionID)
 
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
@@ -1754,10 +1774,10 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
-	// A host that kills the session-end hook, as Codex does, may stop the work
-	// below, so the end is recorded ahead of it. Other hosts record it only at
-	// the end: Claude's echo hook runs asynchronously, and an intent stated
-	// meanwhile would be refused once the old one was marked ended.
+	// markSessionEnded records the intent's end in the save that ends the
+	// session. A host that kills this hook, as Codex does, may stop it before
+	// that save, so the end is recorded ahead too. The deferred call covers an
+	// end whose save failed.
 	if _, killsHook := agent.AsSessionEndBudgeter(ag); killsHook {
 		markSessionIntentEnded(ctx, event.SessionID)
 	}
@@ -3500,6 +3520,9 @@ const (
 // actually ended.
 func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string, guard func(*strategy.SessionState) bool, when endedAtPolicy) (ended bool, err error) {
 	var appendedSkillEvents []agent.SkillEvent
+	intentRoot, intentRootErr := paths.WorktreeRoot(ctx)
+	intentOn := intentRootErr == nil && sessionIntentSendingOn(ctx)
+	spawnIntentSender := false
 	mutErr := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(state *strategy.SessionState) error {
 		if guard != nil && !guard(state) {
 			return strategy.ErrMutationSkip
@@ -3527,10 +3550,21 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 				slog.String("session_id", sessionID),
 				slog.String("error", prepareErr.Error()))
 		}
+		// Every end path (hook, session stop, sweep, doctor) records the
+		// intent's end in this save: saved apart, a listing in between could
+		// clear the ended state as an orphan and lose the end. Its time is
+		// when Entire learned of the end, even when the session end itself is
+		// backdated to when the session was last seen.
+		if intentRootErr == nil {
+			_, spawnIntentSender = endSessionIntentState(state, time.Now(), intentOn && sessionIntentHome(state, intentRoot))
+		}
 		ended = true
 		return nil
 	}, func() {
 		strategy.EmitSkillInvocationTelemetry(ctx, appendedSkillEvents)
+		if spawnIntentSender {
+			sessionIntentSpawn(intentRoot, sessionID)
+		}
 	})
 	if errors.Is(mutErr, strategy.ErrStateNotFound) || errors.Is(mutErr, strategy.ErrMutationSkip) {
 		return false, nil

@@ -40,7 +40,7 @@ func TestUserHooks_InstallInspectRemove(t *testing.T) {
 	assert.Equal(t, filepath.Join(home, "extensions", "entire", "index.ts"), path)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "Entire user-level extension, hook version 1")
+	assert.Contains(t, string(data), "Entire user-level extension, hook version 2")
 	assert.Contains(t, string(data), entireMarker, "the project-copy check")
 	assert.Contains(t, strings.SplitN(string(data), "\n", 3)[1], agent.UserLevelMarker, "the header names enable --global")
 

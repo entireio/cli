@@ -190,10 +190,14 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	// net/http quotes malformed Location headers in errors before it runs
 	// CheckRedirect. Reject them here so signed URLs stay out of diagnostics.
-	if location := resp.Header.Get("Location"); resp.StatusCode >= 300 && resp.StatusCode < 400 && location != "" {
-		if _, err := r.URL.Parse(location); err != nil {
-			_ = resp.Body.Close()
-			return nil, errors.New("invalid redirect location")
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if location := resp.Header.Get("Location"); location != "" {
+			if _, err := r.URL.Parse(location); err != nil {
+				_ = resp.Body.Close()
+				return nil, errors.New("invalid redirect location")
+			}
 		}
 	}
 	if t.source != nil && token != "" && resp.StatusCode == http.StatusUnauthorized {

@@ -521,6 +521,7 @@ func newGlobalOnlyRepo(t *testing.T, globalEnable bool) string {
 	t.Setenv(userdirs.EnvConfigDir, entireDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude"))
 	clearAgentCallerEnv(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
 	t.Cleanup(settings.ClearOriginKeyCache)
 	content := `{"global_enable": false}`
 	if globalEnable {

@@ -46,7 +46,7 @@ func TestUserLevelHookReport_OlderProjectHooksNameTheWorkingCommand(t *testing.T
 	var doctor bytes.Buffer
 	cmd.SetOut(&doctor)
 	checkUserLevelHooks(cmd)
-	assert.Contains(t, doctor.String(), "Pi user-level hooks: INSTALLED (version 1)")
+	assert.Contains(t, doctor.String(), "Pi user-level hooks: INSTALLED (version 2)")
 	assert.NotContains(t, doctor.String(), "Codex", "an agent not in use is not reported")
 	doctor.Reset()
 	require.NoError(t, checkHookDrift(cmd, false))

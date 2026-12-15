@@ -98,6 +98,16 @@ func TestTrailAttachmentDownloadOne(t *testing.T) {
 	assert.NoFileExists(t, secondAttachmentID+"-image.png")
 }
 
+func TestTrailAttachmentDownloadTruncated(t *testing.T) {
+	list := attachmentDownloadTestList()[:1]
+	list[0].SizeBytes++ // Storage returns the ID, one byte short of the declared size.
+	serveAttachmentDownloads(t, "/unused", list, func() {})
+
+	_, _, err := executeProjectTrailTest(t, trailAttachmentArgs("download")...)
+	require.ErrorContains(t, err, "could not read the expected attachment size")
+	assert.NoFileExists(t, trailAttachmentTestID+"-image.png")
+}
+
 func TestTrailAttachmentDownloadRefusesDanglingSymlink(t *testing.T) {
 	testutil.SkipWithoutSymlinks(t)
 	setupAttachmentDownloads(t, "/unused")

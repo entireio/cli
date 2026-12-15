@@ -57,7 +57,18 @@ func warnWithheldCheckpointRemote(ps pushSettings) {
 // pushes would be noise they can only silence by claiming a store that is not
 // theirs. `entire status` and `entire enable` still report that case with the
 // same remedy, for the rare owner whose remote genuinely disagrees.
+//
+// A malformed checkpoint_remote warns too, and for the same reason: the
+// developer asked for a separate store, and checkpoints reaching the code
+// remote instead look like a working setup.
 func warnIgnoredCheckpointRemote(ctx context.Context, ps pushSettings) {
+	if ps.malformedCheckpointRemote != "" {
+		// The reason quotes the committed repo value.
+		fmt.Fprintf(stderrWriter,
+			"[entire] Checkpoints are going to %q because the checkpoint_remote setting is ignored: %s. Fix or remove strategy_options.checkpoint_remote.\n",
+			ps.remote, tuiutil.SanitizeDisplayText(ps.malformedCheckpointRemote))
+		return
+	}
 	// hasCheckpointURL is the authoritative half: PushURL decided where this
 	// push sends checkpoints, while InheritedCheckpointRemote re-runs the vote
 	// over an identity set that can diverge from it, so asking the second about a

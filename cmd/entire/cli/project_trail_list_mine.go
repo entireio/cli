@@ -158,18 +158,16 @@ func myProjectTrailRegions(ctx context.Context) ([]cellGroup, error) {
 	return regions, nil
 }
 
-func listMyProjectTrails(cmd *cobra.Command, status string, limit int) (myProjectTrailsJSON, error) {
+func listMyProjectTrails(cmd *cobra.Command, filter projectTrailFilter, limit int) (myProjectTrailsJSON, error) {
 	ctx := cmd.Context()
 	regions, err := myProjectTrailRegions(ctx)
 	if err != nil {
 		return myProjectTrailsJSON{}, err
 	}
 	query := url.Values{"per_page": {strconv.Itoa(limit)}, "sort": {"updated"}}
-	if status != "" {
-		query.Set("status", status)
-	}
+	filter.apply(query)
 	results, err := fanOutCells(ctx, trailInsecureHTTP(cmd), myProjectTrailsCellTimeout, regions, func(ctx context.Context, g cellGroup, client *api.Client) (myProjectTrailsRegion, error) {
-		return readMyProjectTrailsRegion(ctx, g, client, "/api/v1/me/project-trails?"+query.Encode(), status)
+		return readMyProjectTrailsRegion(ctx, g, client, "/api/v1/me/project-trails?"+query.Encode(), filter)
 	})
 	if err != nil {
 		if errors.Is(err, auth.ErrNotLoggedIn) {
@@ -181,10 +179,10 @@ func listMyProjectTrails(cmd *cobra.Command, status string, limit int) (myProjec
 }
 
 // readMyProjectTrailsRegion reads one region's page. An item it cannot read,
-// one without an ID or activity time, or one outside the requested status
+// one without an ID or activity time, or one outside the requested filter
 // (which the plain list also refuses) is left out and reported as partial
 // rather than failing the region or the list.
-func readMyProjectTrailsRegion(ctx context.Context, g cellGroup, client *api.Client, path, status string) (myProjectTrailsRegion, error) {
+func readMyProjectTrailsRegion(ctx context.Context, g cellGroup, client *api.Client, path string, filter projectTrailFilter) (myProjectTrailsRegion, error) {
 	var region myProjectTrailsRegion
 	resp, err := client.Get(ctx, path)
 	if err != nil {
@@ -215,9 +213,9 @@ func readMyProjectTrailsRegion(ctx context.Context, g cellGroup, client *api.Cli
 			reason = "missing id"
 		case item.LastActivityAt.IsZero():
 			reason = "missing last_activity_at"
-		case status != "" && item.Status != status:
+		case !filter.matches(item.Phase, item.Status):
 			mismatched++
-			logging.Debug(ctx, "trail list --mine: item outside the requested status", "region", g.label(), "requested", status, "status", item.Status)
+			logging.Debug(ctx, "trail list --mine: item outside the requested filter", "region", g.label(), "requested_phase", filter.phase, "requested_status", filter.status, "phase", item.Phase, "status", item.Status)
 			continue
 		}
 		if reason != "" {
@@ -231,7 +229,11 @@ func readMyProjectTrailsRegion(ctx context.Context, g cellGroup, client *api.Cli
 		region.partial = append(region.partial, fmt.Sprintf("%d trail(s) could not be read", unreadable))
 	}
 	if mismatched > 0 {
-		region.partial = append(region.partial, fmt.Sprintf("%d trail(s) did not match status %s", mismatched, status))
+		want := "status " + filter.status
+		if filter.phase != "" {
+			want = "phase " + filter.phase
+		}
+		region.partial = append(region.partial, fmt.Sprintf("%d trail(s) did not match %s", mismatched, want))
 	}
 	return region, nil
 }
@@ -352,12 +354,8 @@ func printMyProjectTrails(w io.Writer, out myProjectTrailsJSON) error {
 		fmt.Fprintln(w, "No trails authored by or assigned to you.")
 		return nil
 	}
-	return printTable(w, []string{colHeaderProject, "NUMBER", colHeaderStatus, "PHASE", "ACTIVITY", colHeaderTitle}, out.Items, func(t myProjectTrail) []string {
-		project := t.ProjectID
-		if t.Project != nil {
-			project = t.Project.Reference.Forge + "/" + t.Project.Reference.Project
-		}
-		return []string{tuiutil.SanitizeTerminalLabel(project), strconv.Itoa(t.Number), tuiutil.SanitizeTerminalLabel(t.Status),
-			tuiutil.SanitizeTerminalLabel(t.Phase), t.LastActivityAt.Format(time.RFC3339), tuiutil.SanitizeTerminalLabel(t.Title)}
+	return printTable(w, []string{colHeaderProject, "NUMBER", "PHASE", "ACTIVITY", colHeaderTitle}, out.Items, func(t myProjectTrail) []string {
+		return []string{projectTrailProjectLabel(t.ProjectTrail), strconv.Itoa(t.Number),
+			projectTrailPhaseLabel(t.ProjectTrail), t.LastActivityAt.Format(time.RFC3339), tuiutil.SanitizeTerminalLabel(t.Title)}
 	})
 }

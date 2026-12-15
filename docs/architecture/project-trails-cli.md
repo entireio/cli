@@ -41,7 +41,7 @@ Shared command bodies do not check the mode. Retiring legacy means deleting
 ```sh
 entire trail list --project gh/entireio --json
 entire trail list --project gh/entireio --limit 50 --page-token '<nextPageToken>'
-entire trail list --mine --status open   # yours, across every project and region
+entire trail list --mine --phase building   # yours, across every project and region
 entire trail show 42 --project gh/entireio
 entire trail create --title 'Cross-repository work' --intent 'What we want to accomplish'
 entire trail create --title 'Repository-scoped plan' --no-branch
@@ -54,6 +54,10 @@ entire trail finding list 42 --repo gh/entireio/cli --branch feature/work
 entire trail finding list cli/1503 --project gh/entireio
 entire trail comment add --trail 42 --body 'Cross-repository plan'
 ```
+
+Use `--phase` to filter by lifecycle before pagination. The legacy `--status`
+filter still matches stored status, not activity: a trail with changes can have
+status `open` even when its phase is `complete` or `closed`.
 
 Use `--intent` (or its hidden alias `--body`, not both). On update, omit the
 flag to keep the current intent or pass `--intent=` to clear it.
