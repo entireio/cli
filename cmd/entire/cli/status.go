@@ -362,9 +362,9 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 
 		// Warn when installed hooks are out of date. Status stays read-only and
-		// points to doctor rather than `entire enable --force`: doctor repairs
-		// missing hook timeouts in place, while --force rebuilds every Entire hook
-		// and drops the timeouts and fields the user set on them.
+		// points to doctor rather than `entire enable --force`: doctor offers to
+		// add missing hooks and timeouts in place, while --force rebuilds every
+		// Entire hook and drops the timeouts and fields the user set on them.
 		for _, name := range OutdatedHookAgents(ctx) {
 			ag, err := agent.Get(name)
 			if err != nil {
