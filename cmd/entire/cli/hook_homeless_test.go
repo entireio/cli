@@ -256,8 +256,11 @@ func TestHomelessGate_WindowsNoIO(t *testing.T) {
 	if in.reads != 0 {
 		t.Error("the hook read its stdin")
 	}
-	for _, d := range []string{cfg, cache, start} {
-		if got := dirEntries(t, d); len(got) > 1 { // cfg holds settings.json
+	if got := dirEntries(t, cfg); len(got) != 1 { // settings.json only
+		t.Errorf("%s written: %v", cfg, got)
+	}
+	for _, d := range []string{cache, start} {
+		if got := dirEntries(t, d); len(got) != 0 {
 			t.Errorf("%s written: %v", d, got)
 		}
 	}

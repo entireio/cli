@@ -403,3 +403,32 @@ func TestParseHookEvent_SessionlessPayloadIsSkipped(t *testing.T) {
 		})
 	}
 }
+
+// Outside a repository (agent.WithReadOnlyParse) agent_end neither stages the
+// transcript nor reads it for the model: the event keeps the session file as
+// its reference and carries no model.
+func TestParseHookEvent_AgentEndReadOnlySkipsCaptureAndModel(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	sessionFile := filepath.Join(dir, "2026-12-15T00-00-00-000Z_ro-session.jsonl")
+	if err := os.WriteFile(sessionFile, []byte(testModelSessionJSONL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin := `{"type":"agent_end","session_file":"` + sessionFile + `"}`
+
+	ctx := agent.WithReadOnlyParse(context.Background())
+	ev, err := (&PiAgent{}).ParseHookEvent(ctx, HookNameAgentEnd, strings.NewReader(stdin))
+	if err != nil {
+		t.Fatalf("ParseHookEvent: %v", err)
+	}
+	if ev == nil || ev.Type != agent.TurnEnd {
+		t.Fatalf("event = %+v, want a turn end", ev)
+	}
+	if ev.SessionRef != sessionFile {
+		t.Errorf("SessionRef = %q, want the session file itself", ev.SessionRef)
+	}
+	if ev.Model != "" {
+		t.Errorf("Model = %q, want none on the read-only path", ev.Model)
+	}
+}

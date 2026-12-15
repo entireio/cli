@@ -96,46 +96,35 @@ type v0137Pointer struct {
 	Worktree  string            `json:"worktree"`
 }
 
-// A v0.13.7 binary writes its pointers (same file name scheme, older struct)
-// only to session-owners: a homeless pointer of the same session and owner
-// keeps its fields, and v0.13.7's reader of that directory sees no
-// homeless session.
-func TestHomelessPointer_V0137WriterDoesNotClobber(t *testing.T) {
+// A v0.13.7 binary reads pointers only from session-owners and needs a
+// worktree to use one. Homeless pointers stay out of that directory, and
+// decoded with v0.13.7's struct they carry no worktree, so that binary never
+// treats a homeless session as one of its own.
+func TestHomelessPointer_InvisibleToV0137(t *testing.T) {
 	cfg := globalOn(t)
 	ctx := context.Background()
-	record(ctx, HomelessTurnStart, ownerA, t0)
+	for i, kind := range []HomelessEventKind{HomelessSessionStart, HomelessTurnStart, HomelessTurnEnd} {
+		record(ctx, kind, ownerA, t0.Add(time.Duration(i)*time.Minute))
+	}
 
-	old := v0137Pointer{SessionID: "s1", Owner: ownerA, Worktree: "/repo"}
-	name := crossRepoPointerName(crossRepoPointer{SessionID: old.SessionID, Owner: old.Owner})
-	data, err := json.Marshal(old)
+	if entries, err := os.ReadDir(filepath.Join(cfg, crossRepoPointersDir)); err == nil && len(entries) > 0 {
+		t.Fatalf("homeless events wrote %d pointer(s) where v0.13.7 reads", len(entries))
+	}
+	homeless := filepath.Join(cfg, crossRepoHomelessDir)
+	entries, err := os.ReadDir(homeless)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("homeless pointers: %v, %v", entries, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(homeless, entries[0].Name()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	homed := filepath.Join(cfg, crossRepoPointersDir)
-	if err := os.MkdirAll(homed, 0o700); err != nil {
+	var old v0137Pointer
+	if err := json.Unmarshal(raw, &old); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(homed, name), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got := readHomeless(t)
-	if len(got) != 1 || !got[0].UpdatedAt.Equal(t0) || got[0].Worktree != "" {
-		t.Fatalf("homeless pointer changed: %+v", got)
-	}
-	entries, err := os.ReadDir(homed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		raw, err := os.ReadFile(filepath.Join(homed, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var p v0137Pointer
-		if err := json.Unmarshal(raw, &p); err != nil || p.Worktree == "" {
-			t.Fatalf("v0.13.7 would read a homeless pointer: %s", raw)
-		}
+	if old.SessionID != "s1" || old.Worktree != "" {
+		t.Fatalf("decoded as v0.13.7: %+v", old)
 	}
 }
 
