@@ -803,33 +803,33 @@ func syncHookCommand(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]
 	return addHook(groups, forms, timeoutSec), true
 }
 
-// setCommandWindows gives the wanted commandWindows, in place, to each handler
-// that already runs forms.command with timeoutSec, such as one written before
-// Entire wrote that field. Codex keys a handler's approval on its slot in the
-// file, so updating it where it stands, rather than dropping it and appending a
-// new one, keeps the handlers after it in their slots.
+// setCommandWindows gives the wanted commandWindows, in place, to the first
+// handler that runs forms.command with timeoutSec, such as one written before
+// Entire wrote that field, when no handler has it yet. Codex keys a handler's
+// approval on its slot in the file, so updating it where it stands, rather than
+// dropping it and appending a new one, keeps the handlers after it in their
+// slots. dropStaleEntireHooks then drops any other copy.
 func setCommandWindows(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]MatcherGroup, bool) {
-	needsField := func(e HookEntry) bool {
-		return e.Command == forms.command && e.Timeout == timeoutSec && e.CommandWindows != forms.commandWindows
-	}
-	if !containsHook(groups, needsField) {
+	if hookCommandExists(groups, forms, timeoutSec) {
 		return groups, false
 	}
-	result := slices.Clone(groups)
-	for gi := range result {
-		hooks := slices.Clone(result[gi].Hooks)
-		for hi := range hooks {
-			if needsField(hooks[hi]) {
-				hooks[hi].CommandWindows = forms.commandWindows
+	for gi, group := range groups {
+		for hi, hook := range group.Hooks {
+			if hook.Command == forms.command && hook.Timeout == timeoutSec {
+				result := slices.Clone(groups)
+				result[gi].Hooks = slices.Clone(group.Hooks)
+				result[gi].Hooks[hi].CommandWindows = forms.commandWindows
+				return result, true
 			}
 		}
-		result[gi].Hooks = hooks
 	}
-	return result, true
+	return groups, false
 }
 
 func dropStaleEntireHooks(groups []MatcherGroup, forms hookForms, timeoutSec int) ([]MatcherGroup, bool) {
-	staleTimeout := func(e HookEntry) bool { return e.Command == forms.command && e.Timeout != timeoutSec }
+	staleTimeout := func(e HookEntry) bool {
+		return e.Command == forms.command && (e.Timeout != timeoutSec || e.CommandWindows != forms.commandWindows)
+	}
 	result := make([]MatcherGroup, 0, len(groups))
 	dropped := false
 	for _, group := range groups {

@@ -811,7 +811,8 @@ func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
 // Windows host with no sh, and the user's own handler after it stays as it
 // was, in the same slot: Entire models only the fields it writes, so
 // re-encoding the handler would drop async, statusMessage and a "timeout": 0,
-// and Codex keys each handler's approval on its slot.
+// and Codex keys each handler's approval on its slot. A second copy of the
+// older handler is dropped rather than upgraded beside the first.
 func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
 		return false
@@ -821,7 +822,7 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
 	require.NoError(t, err)
 	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
-	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + string(oldEntire) + `, ` + userHook + `]}]}}`
+	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + string(oldEntire) + `, ` + userHook + `, ` + string(oldEntire) + `]}]}}`
 	codexDir := filepath.Join(tempDir, ".codex")
 	require.NoError(t, os.MkdirAll(codexDir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
