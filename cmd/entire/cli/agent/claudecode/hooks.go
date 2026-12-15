@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // Ensure ClaudeCodeAgent implements HookSupport
@@ -47,6 +48,17 @@ const (
 // Bash matcher with `if: "Bash(echo *)"`; installs move that entry here, and
 // missingRequiredHooks accepts either shape so the old one raises no banner.
 const sessionIntentToolMatcher = ""
+
+// sessionIntentEchoSample is the echo in the form the turn-start instruction
+// documents. A hook's `if` rule counts as catching the echo when it matches
+// this command; other quoting the agent might use is not checked. A CLI that
+// changes the echo form must keep it inside the Bash(echo *) rule CLIs up to
+// v0.14.1 installed, or this check reports those installs as missing the hook.
+const sessionIntentEchoSample = `echo "` + transcriptlib.SessionIntentMarker + ` goal"`
+
+// permissionRuleShape splits a permission rule into its tool name and, when
+// present, the parenthesized pattern.
+var permissionRuleShape = regexp.MustCompile(`(?s)^([A-Za-z0-9_-]+)(?:\((.*)\))?$`)
 
 // Claude Code tool-name matchers for Entire's PreToolUse/PostToolUse hooks.
 //
@@ -843,21 +855,59 @@ func (c *ClaudeCodeAgent) MissingSessionIntentHook(ctx context.Context, inSessio
 
 // hasSessionIntentHook reports whether a hook catches the intent echo:
 // Entire's session-intent command under a matcher that covers Bash, the
-// match-all one installed now or Bash as CLIs up to v0.14.1 installed it.
-// Another Entire command under Bash does not count: only the session-intent
-// verb parses the echo.
+// match-all one installed now or Bash as CLIs up to v0.14.1 installed it,
+// with an `if` rule that matches the echo (see hookIfCatchesSessionIntent).
+// Claude Code skips a hook whose `if` does not match, so an entry narrowed
+// to, say, Bash(git *) catches nothing. Another Entire command under Bash
+// does not count: only the session-intent verb parses the echo.
 func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 	for _, matcher := range matchers {
 		if !matcherCoversTool(matcher.Matcher, bashToolName) {
 			continue
 		}
 		for _, hook := range matcher.Hooks {
-			if isSessionIntentCommand(hook.Command) {
+			if isSessionIntentCommand(hook.Command) && hookIfCatchesSessionIntent(hook.If) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// hookIfCatchesSessionIntent reports whether a hook's `if` permission rule
+// lets the hook run for the documented intent echo. An empty rule filters
+// nothing. A rule for another tool does not match a Bash call. A Bash rule
+// with no pattern matches every command; a pattern matches the whole command
+// text with * standing for any text and a trailing :* read as a trailing *,
+// so a pattern with no * matches one exact command (hooks.md, settings.md).
+//
+// A rule that is not shaped Tool or Tool(pattern) counts as catching the
+// echo: Claude Code may read it in a way this check does not, and not knowing
+// must never report the intent unsent, the policy matcherCoversTool follows
+// for a matcher Go cannot compile.
+func hookIfCatchesSessionIntent(rule string) bool {
+	if rule == "" {
+		return true
+	}
+	parts := permissionRuleShape.FindStringSubmatch(rule)
+	if parts == nil {
+		return true
+	}
+	if parts[1] != bashToolName {
+		return false
+	}
+	if !strings.HasSuffix(rule, ")") {
+		return true
+	}
+	pattern := parts[2]
+	if trimmed, ok := strings.CutSuffix(pattern, ":*"); ok {
+		pattern = trimmed + "*"
+	}
+	literals := strings.Split(pattern, "*")
+	for i, literal := range literals {
+		literals[i] = regexp.QuoteMeta(literal)
+	}
+	return regexp.MustCompile(`(?s)^` + strings.Join(literals, ".*") + `$`).MatchString(sessionIntentEchoSample)
 }
 
 // sessionIntentVerb matches the session-intent verb after the agent, and the

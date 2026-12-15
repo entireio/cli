@@ -324,6 +324,94 @@ func writeLocalIntentHook(t *testing.T, dir string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.local.json"), data, 0o600))
 }
 
+// Claude Code skips a hook whose if rule does not match the tool call, so the
+// intent hook counts only when its rule matches the documented echo. A Bash
+// rule matches the whole command with * for any text and a trailing :* read as
+// a trailing *; a rule with no * matches one exact command. A rule Entire
+// cannot parse counts: not knowing must never report the intent unsent.
+func TestHasSessionIntentHook_IfCondition(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		ifRule string
+		want   bool
+	}{
+		{ifRule: "", want: true},
+		{ifRule: "Bash(echo *)", want: true},
+		{ifRule: "Bash(echo:*)", want: true},
+		{ifRule: "Bash(*)", want: true},
+		{ifRule: "Bash(echo*)", want: true},
+		{ifRule: "Bash", want: true},
+		{ifRule: `Bash(echo "Entire-Session-Intent:*)`, want: true},
+		{ifRule: "Bash(git *)"},
+		{ifRule: "Bash(echo)"},
+		{ifRule: "Edit(*.ts)"},
+		{ifRule: "not a rule", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ifRule, func(t *testing.T) {
+			t.Parallel()
+			matchers := []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand(), If: tt.ifRule}}}}
+			require.Equal(t, tt.want, hasSessionIntentHook(matchers))
+		})
+	}
+}
+
+// An intent hook whose if no longer matches the echo catches nothing, so the
+// intent is reported unsent and doctor is pointed at the hooks, whether the
+// narrowed entry is in the shared file or in the user-level hooks a session
+// launched from a subdirectory runs instead.
+func TestMissingSessionIntentHook_NarrowedIf(t *testing.T) {
+	tests := []struct {
+		name      string
+		launchDir string
+		user      userSettingsState
+		narrow    string // the settings file whose intent entry is narrowed: "shared" or "user"
+	}{
+		{name: "shared file", launchDir: ".", narrow: "shared"},
+		{name: "user-level hooks", launchDir: "sub", user: userHooksWithIntent, narrow: "user"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			launchDir := filepath.Join(tempDir, tt.launchDir)
+			require.NoError(t, os.MkdirAll(launchDir, 0o750))
+			t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			writeUserSettings(t, tt.user)
+			switch tt.narrow {
+			case "shared":
+				editPostToolUse(t, tempDir, setSessionIntentIf("Bash(git *)"))
+			case "user":
+				editPostToolUse(t, tempDir, dropMatcher(sessionIntentToolMatcher))
+				editPostToolUseAt(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ClaudeSettingsFileName), setSessionIntentIf("Bash(git *)"))
+			}
+
+			ctx := context.Background()
+			require.True(t, a.MissingSessionIntentHook(ctx, true))
+			require.True(t, a.MissingRequiredHooks(ctx))
+		})
+	}
+}
+
+// setSessionIntentIf returns an edit that sets the if rule on every Entire
+// session-intent entry.
+func setSessionIntentIf(rule string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		for i := range ms {
+			for j := range ms[i].Hooks {
+				if isSessionIntentCommand(ms[i].Hooks[j].Command) {
+					ms[i].Hooks[j].If = rule
+				}
+			}
+		}
+		return ms
+	}
+}
+
 // userSettingsState is the user-level Claude Code settings a test sets up.
 type userSettingsState int
 
