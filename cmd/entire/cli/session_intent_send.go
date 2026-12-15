@@ -185,10 +185,10 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 	}
 }
 
-// markSessionIntentEnded records that a session with an intent has ended, sent
-// or not, and starts a sender to report it. With session intent off, it does
-// so only for an intent entire-api may hold: opting out leaves that
-// intent listed, and only its end takes it off the list.
+// markSessionIntentEnded records that a session with an intent has ended and
+// starts a sender to report it (see endSessionIntentState). A session end
+// records it in the save that ends the session (markSessionEnded); this covers
+// a hook that may be killed before that save, or whose save failed.
 func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	if sessionID == "" {
 		return
@@ -198,20 +198,12 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	if err != nil {
 		return
 	}
-	now := time.Now()
 	spawn := false
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
-		// The end is kept even before the intent is confirmed sent: a send may
-		// still be in flight, and the next one then carries the end with it.
-		si := st.SessionIntent
-		on := enabled && sessionIntentHome(st, root)
-		if si == nil || si.Text == "" || si.EndedAt != nil || (!on && !si.MayBeSent()) {
+		var ended bool
+		ended, spawn = endSessionIntentState(st, time.Now(), enabled && sessionIntentHome(st, root))
+		if !ended {
 			return strategy.ErrMutationSkip
-		}
-		si.EndedAt = &now
-		if !si.Blocked(now) {
-			si.SpawnedAt = &now
-			spawn = true
 		}
 		return nil
 	}, func() {
@@ -223,6 +215,27 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end not recorded",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
+}
+
+// endSessionIntentState records on st that its session, which has an intent,
+// ended at now, sent or not. It reports whether it recorded the end, and
+// whether a sender should then start to report it. With enabled false (intent
+// off, Entire disabled, or another worktree than the session's), it does so
+// only for an intent entire-api may hold: that intent stays listed, and only
+// its end takes it off the list.
+func endSessionIntentState(st *strategy.SessionState, now time.Time, enabled bool) (ended, spawn bool) {
+	// The end is kept even before the intent is confirmed sent: a send may
+	// still be in flight, and the next one then carries the end with it.
+	si := st.SessionIntent
+	if si == nil || si.Text == "" || si.EndedAt != nil || (!enabled && !si.MayBeSent()) {
+		return false, false
+	}
+	si.EndedAt = &now
+	if si.Blocked(now) {
+		return true, false
+	}
+	si.SpawnedAt = &now
+	return true, true
 }
 
 // resendOverdueSessionIntentEnds starts a sender for each other session whose

@@ -1755,8 +1755,8 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
-	// markSessionEnded records the intent's end once the session is saved as
-	// ended. A host that kills this hook, as Codex does, may stop it before
+	// markSessionEnded records the intent's end in the save that ends the
+	// session. A host that kills this hook, as Codex does, may stop it before
 	// that save, so the end is recorded ahead too. The deferred call covers an
 	// end whose save failed.
 	if _, killsHook := agent.AsSessionEndBudgeter(ag); killsHook {
@@ -3501,6 +3501,9 @@ const (
 // actually ended.
 func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string, guard func(*strategy.SessionState) bool, when endedAtPolicy) (ended bool, err error) {
 	var appendedSkillEvents []agent.SkillEvent
+	intentRoot, intentRootErr := paths.WorktreeRoot(ctx)
+	intentOn := intentRootErr == nil && sessionIntentSendingOn(ctx)
+	spawnIntentSender := false
 	mutErr := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(state *strategy.SessionState) error {
 		if guard != nil && !guard(state) {
 			return strategy.ErrMutationSkip
@@ -3528,16 +3531,20 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 				slog.String("session_id", sessionID),
 				slog.String("error", prepareErr.Error()))
 		}
+		// Every end path (hook, session stop, sweep, doctor) records the
+		// intent's end in this save: saved apart, a listing in between could
+		// clear the ended state as an orphan and lose the end. Its time is
+		// when Entire learned of the end, even when the session end itself is
+		// backdated to when the session was last seen.
+		if intentRootErr == nil {
+			_, spawnIntentSender = endSessionIntentState(state, time.Now(), intentOn && sessionIntentHome(state, intentRoot))
+		}
 		ended = true
 		return nil
 	}, func() {
 		strategy.EmitSkillInvocationTelemetry(ctx, appendedSkillEvents)
-		// Every end path (hook, session stop, sweep, doctor) records the
-		// intent's end here, once the session is saved as ended. Its time is
-		// when Entire learned of the end, even when the session end itself is
-		// backdated to when the session was last seen.
-		if ended {
-			markSessionIntentEnded(ctx, sessionID)
+		if spawnIntentSender {
+			sessionIntentSpawn(intentRoot, sessionID)
 		}
 	})
 	if errors.Is(mutErr, strategy.ErrStateNotFound) || errors.Is(mutErr, strategy.ErrMutationSkip) {
