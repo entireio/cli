@@ -725,8 +725,11 @@ func TestProjectTrailStatusCapability(t *testing.T) {
 	require.NoError(t, checkTrailStatusUpdate(current, target, nil))
 	current.Capabilities.CanEdit = false
 	require.ErrorContains(t, checkTrailStatusUpdate(current, target, new("closed")), "permission")
+	// A change selector can predate an unlink. Prefer the newer trail read.
+	target.Change = &projectTrailCurrentChange{}
+	current.Capabilities = &api.ProjectTrailCapabilities{CanEdit: true, CanChangeStatus: new(true)}
+	require.NoError(t, checkTrailStatusUpdate(current, target, new("closed")))
 	current.Capabilities.CanChangeStatus = nil
-	current.Phase = "building"
 	require.ErrorIs(t, checkTrailStatusUpdate(current, target, new("closed")), errLinkedTrailStatus)
 }
 
