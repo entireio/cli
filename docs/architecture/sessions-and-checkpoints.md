@@ -379,7 +379,9 @@ commit.
   reservation. A later post-commit's take keeps an entry the earlier one marked
   while that process runs (where proclive cannot tell, for a minute), and
   leaves a stamp its commit carries for an earlier commit that carries it too,
-  as a message saved from that commit does (`carriedBefore`). A later
+  as a message saved from that commit does (`carriedBefore`). The earlier
+  commit must be one made since the HEAD the stamp was prepared on: commits
+  before that HEAD don't count, even once an amend has replaced it. A later
   post-commit can reach the session first; it then waits, up to ten seconds,
   for the post-commit that took the reservation's stamp to condense the
   session (`awaitEarlierCondensations`) rather than skip it, then reads the

@@ -150,10 +150,15 @@ func carriedBefore(ctx context.Context, commit *object.Commit, stampedOn string,
 // carriedSince reports whether from or a commit on its first parents, made
 // after stampedOn (any, when it is empty), carries cpID. It looks at most
 // maxCommitsInFlight commits back, and an unreadable commit ends the search.
+// It stops at stampedOn and at the commits on its first parents
+// (madeBefore): an amend or a reset can take stampedOn off from's first
+// parents, and the search then reaches stampedOn's parents instead, which
+// were made before the stamp.
 func carriedSince(repo *git.Repository, from plumbing.Hash, stampedOn string, cpID id.CheckpointID) bool {
+	before := madeBefore(repo, stampedOn)
 	hash := from
 	for range maxCommitsInFlight {
-		if hash.String() == stampedOn {
+		if before[hash.String()] {
 			return false
 		}
 		commit, err := repo.CommitObject(hash)
@@ -169,6 +174,27 @@ func carriedSince(repo *git.Repository, from plumbing.Hash, stampedOn string, cp
 		hash = commit.ParentHashes[0]
 	}
 	return false
+}
+
+// madeBefore returns stampedOn and the commits on its first parents, at most
+// maxCommitsInFlight of them, by hash: commits made before prepare stamped on
+// stampedOn, so none of them carries that stamp. It is empty when stampedOn
+// is, and holds stampedOn alone when its commit can't be read.
+func madeBefore(repo *git.Repository, stampedOn string) map[string]bool {
+	if stampedOn == "" {
+		return nil
+	}
+	before := map[string]bool{stampedOn: true}
+	hash := plumbing.NewHash(stampedOn)
+	for range maxCommitsInFlight {
+		commit, err := repo.CommitObject(hash)
+		if err != nil || len(commit.ParentHashes) == 0 {
+			break
+		}
+		hash = commit.ParentHashes[0]
+		before[hash.String()] = true
+	}
+	return before
 }
 
 // freeReservation returns state's reserved checkpoint ID when this commit may

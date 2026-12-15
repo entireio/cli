@@ -235,6 +235,32 @@ func TestTakeStampRecords_LeavesAStampAnEarlierCommitCarries(t *testing.T) {
 	assert.Equal(t, map[id.CheckpointID]bool{reserved: true}, takeStampRecords(ctx, first).stamped)
 }
 
+// A commit prepared on a HEAD that it then amends carries a stamp recorded on
+// that HEAD. A commit before that HEAD can carry the same ID, as one whose
+// post-commit left the session reserving it does. The search for an earlier
+// carrier used to walk past the amended HEAD into those commits, so the
+// amend's post-commit left the stamp for a commit whose post-commit was long
+// done, and nothing condensed into it. Those commits were made before the
+// stamp, so the amend's post-commit takes it.
+func TestTakeStampRecords_TakesAStampPreparedOnTheHeadItAmends(t *testing.T) {
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+	ctx := context.Background()
+	reserved := id.MustCheckpointID("a1b2c3d4e5f6")
+
+	require.True(t, recordStampedTrailer(ctx, reserved))
+	first := takeStampRecords(ctx, commitWith(t, dir, "first", reserved))
+	require.True(t, first.stamped[reserved])
+	releaseStampedSessions(ctx, first.sessions)
+	commitWith(t, dir, "second")
+
+	require.True(t, recordStampedTrailer(ctx, reserved), "the session still reserves the ID, and the amend of the second commit is stamped with it")
+	testutil.RunGit(t, dir, "commit", "--amend", "-q", "-m", addCheckpointTrailer("second\n", reserved))
+	amend := headCommit(t, dir)
+	assert.True(t, stampCarriedInFlight(ctx, reserved), "the amend carries it")
+	assert.Equal(t, map[id.CheckpointID]bool{reserved: true}, takeStampRecords(ctx, amend).stamped, "and its post-commit takes it")
+}
+
 // A post-commit that stopped before releasing its entries leaves them only
 // until the next post-commit's take, and the reservation counts as carried
 // no longer: the next commit takes it, as when no commit carried it.
