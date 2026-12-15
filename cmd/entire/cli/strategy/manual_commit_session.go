@@ -173,7 +173,15 @@ func (s *ManualCommitStrategy) listAllSessionStates(ctx context.Context) ([]*Ses
 func isOrphanedSessionState(state *SessionState) bool {
 	return isEndedWithoutContent(state) &&
 		!HasTokenUsageData(state.CheckpointTokenUsage) && !HasTokenUsageData(state.SubagentTokensBaseline) && !state.TokenLedger.HasPending() &&
-		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0
+		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0 &&
+		!sessionIntentEndUnsent(state)
+}
+
+// sessionIntentEndUnsent reports an end entire-api still has to hear for an
+// intent it may hold. A later session start resends it from this state, so the
+// state is kept; StaleSessionThreshold still bounds how long.
+func sessionIntentEndUnsent(state *SessionState) bool {
+	return state.SessionIntent != nil && state.SessionIntent.EndedDue() && state.SessionIntent.MayBeSent()
 }
 
 // isEndedWithoutContent reports a finalized session that was never condensed
