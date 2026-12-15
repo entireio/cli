@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
 
@@ -248,15 +249,16 @@ func hasDotDot(p string) bool {
 // agentAbsPath places p, a path an agent wrote, where the agent's tools
 // opened it: a relative path under cwd, the directory the agent ran in (the
 // repository root when the event names none). An absolute or rooted path is
-// left as is. It joins without cleaning, so the OS resolves a ".." after a
-// symlink as the agent's tools did, from the link's target.
+// kept, with the drive letter an MSYS spelling leaves out on Windows
+// (paths.WithDriveLetter). It joins without cleaning, so the OS resolves a
+// ".." after a symlink as the agent's tools did, from the link's target.
 func agentAbsPath(p, cwd, repoRoot string) string {
-	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" || os.IsPathSeparator(p[0]) {
-		return p
-	}
 	base := cwd
 	if base == "" {
 		base = repoRoot
+	}
+	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" || os.IsPathSeparator(p[0]) {
+		return paths.WithDriveLetter(p, base)
 	}
 	if base == "" || os.IsPathSeparator(base[len(base)-1]) {
 		return base + p

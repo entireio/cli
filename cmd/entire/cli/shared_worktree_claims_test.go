@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -569,4 +570,46 @@ func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
 	none := &PrePromptState{DirtyTrackedFileStats: after.DirtyTrackedFileStats}
 	none.followUnfinishedTurn(nil)
 	require.Empty(t, none.DirtyTrackedFileStats)
+}
+
+// TestPrePromptState_FollowUnfinishedTurn: the baseline after an unfinished
+// turn keeps a file only when the turn's own snapshot recorded it with the
+// same stat. A deletion has the zero stat, so a clean file the unfinished
+// turn deleted must not pass for one deleted before it.
+func TestPrePromptState_FollowUnfinishedTurn(t *testing.T) {
+	t.Parallel()
+	edited := UntrackedFileStat{Size: 3, ModTime: 1}
+	previous := &PrePromptState{DirtyTrackedFileStats: map[string]UntrackedFileStat{
+		"dirty.txt":       edited,
+		"deleted.txt":     {},
+		"edited-again.go": edited,
+	}}
+	s := &PrePromptState{DirtyTrackedFileStats: map[string]UntrackedFileStat{
+		"dirty.txt":       edited,
+		"deleted.txt":     {},
+		"edited-again.go": {Size: 4, ModTime: 2},
+		"deleted-now.txt": {},
+		"edited-now.txt":  edited,
+	}}
+	s.followUnfinishedTurn(previous)
+	require.True(t, s.AfterUnfinishedTurn)
+	require.Equal(t, map[string]UntrackedFileStat{"dirty.txt": edited, "deleted.txt": {}}, s.DirtyTrackedFileStats)
+}
+
+// TestAgentAbsPath_MSYSWindows: an MSYS spelling (/c/repo/...) and one
+// without a drive letter (/repo/...) are opened on the right drive, so the
+// filesystem check can compare them with git's files.
+func TestAgentAbsPath_MSYSWindows(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != windowsGOOS {
+		t.Skip("drive letters are Windows paths")
+	}
+	root := t.TempDir()
+	slashed := filepath.ToSlash(root)
+	msys := "/" + strings.ToLower(slashed[:1]) + slashed[2:] + "/readme.md"
+	driveless := slashed[2:] + "/readme.md"
+	for _, name := range []string{msys, driveless} {
+		got := agentAbsPath(name, filepath.Join(root, "sub"), root)
+		require.True(t, strings.EqualFold(filepath.Clean(got), filepath.Join(root, "readme.md")), "%s placed as %s", name, got)
+	}
 }

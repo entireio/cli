@@ -165,7 +165,7 @@ func (s *PrePromptState) followUnfinishedTurn(previous *PrePromptState) {
 	s.AfterUnfinishedTurn = true
 	var kept map[string]UntrackedFileStat
 	for file, stat := range s.DirtyTrackedFileStats {
-		if previous != nil && previous.DirtyTrackedFileStats[file] == stat {
+		if before, ok := previous.dirtyTrackedStat(file); ok && before == stat {
 			if kept == nil {
 				kept = make(map[string]UntrackedFileStat)
 			}
@@ -173,6 +173,17 @@ func (s *PrePromptState) followUnfinishedTurn(previous *PrePromptState) {
 		}
 	}
 	s.DirtyTrackedFileStats = kept
+}
+
+// dirtyTrackedStat returns the stat s recorded for file, a tracked file
+// dirty at its prompt start; ok is false when s recorded none. A deletion's
+// stat is the zero stat, so only ok tells it from a file that was clean.
+func (s *PrePromptState) dirtyTrackedStat(file string) (stat UntrackedFileStat, ok bool) {
+	if s == nil {
+		return UntrackedFileStat{}, false
+	}
+	stat, ok = s.DirtyTrackedFileStats[file]
+	return stat, ok
 }
 
 // statFilesForState runs one bounded prompt-start stat pass over files (see
