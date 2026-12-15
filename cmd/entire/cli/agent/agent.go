@@ -199,6 +199,21 @@ type HookTimeoutRepairer interface {
 	RepairHookTimeouts(ctx context.Context) (bool, error)
 }
 
+// MissingHookInstaller is implemented by agents whose install can add only the
+// hooks this CLI writes that are absent, leaving every other entry as it is.
+// `entire doctor` uses it, with the user's yes or --force, when a
+// RequiredHooksReporter says hooks this CLI needs are missing. A full install
+// would also drop every Entire hook it does not know, which includes hooks a
+// teammate's newer CLI wrote; this one never removes or rewrites a hook, sets
+// no timeout and touches no permission rule.
+type MissingHookInstaller interface {
+	Agent
+
+	// InstallMissingHooks adds the absent hooks and returns how many it
+	// added. With none to add it does not write the config.
+	InstallMissingHooks(ctx context.Context) (int, error)
+}
+
 // EffectiveHookDiagnostics marks agents whose effective hook state is reported
 // by an agent-owned diagnostic surface rather than generic freshness output.
 type EffectiveHookDiagnostics interface {

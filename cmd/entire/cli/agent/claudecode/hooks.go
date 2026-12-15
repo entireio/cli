@@ -23,6 +23,7 @@ var (
 	_ agent.HookConfigLocator     = (*ClaudeCodeAgent)(nil)
 	_ agent.HookFreshness         = (*ClaudeCodeAgent)(nil)
 	_ agent.PermissionConfigOwner = (*ClaudeCodeAgent)(nil)
+	_ agent.MissingHookInstaller  = (*ClaudeCodeAgent)(nil)
 )
 
 // Claude Code hook names - these become subcommands under `entire hooks claude-code`
@@ -420,117 +421,222 @@ func EntireHookCommands() map[string][]string {
 // gained a timeout (see the staleDropped comment at its InstallHooks call site
 // for why either forces a write on its own).
 func installHookEntries(rawHooks map[string]json.RawMessage, force bool, cmds hookCommands) (count int, staleDropped, timeoutsSet bool) {
-	var preToolUse, postToolUse []ClaudeHookMatcher
-	parseHookType(rawHooks, "PreToolUse", &preToolUse)
-	parseHookType(rawHooks, "PostToolUse", &postToolUse)
-
-	// The "simple" hook types all share one shape: a single Entire command
-	// under one matcher (empty for most), alone in its hook type. Handling
-	// them data-driven (rather than one parse/strip/add/marshal block per type)
-	// keeps this function's complexity from growing linearly with each new
-	// simple hook type Entire registers.
-	simpleHooks := entireSimpleHooks(cmds)
-	simpleMatchers := make(map[string][]ClaudeHookMatcher, len(simpleHooks))
-	for _, h := range simpleHooks {
-		var m []ClaudeHookMatcher
-		parseHookType(rawHooks, h.hookType, &m)
-		simpleMatchers[h.hookType] = m
-	}
+	lists := parseClaudeHookLists(rawHooks, cmds)
 
 	// If force is true, remove all existing Entire hooks first
 	if force {
-		for _, h := range simpleHooks {
-			simpleMatchers[h.hookType] = removeEntireHooks(simpleMatchers[h.hookType])
-		}
-		preToolUse = removeEntireHooksFromMatchers(preToolUse)
-		postToolUse = removeEntireHooksFromMatchers(postToolUse)
+		lists.removeEntireHooks()
 	}
-
-	// Define tool-use hook commands (the simple hooks' commands live in
-	// simpleHooks above).
-	preTaskCmd, postTaskCmd := entireToolUseHookCommands(cmds)
-	sessionIntentCmd := entireSessionIntentHookCommand(cmds)
 
 	// Drop Entire hooks left by older versions before adding the current ones,
 	// so a stale command (e.g. the removed local-dev launcher, which ran a
 	// script inside the working tree) does not survive alongside them.
 	// Unconditional: a plain `entire enable` must migrate too, not just --force.
+	staleDropped = lists.dropStaleEntireHooks(cmds)
+
+	count = lists.addMissingEntireHooks(cmds, hookPresentExactly)
+
+	// Entries just added already carry theirs, so this only reaches entries older
+	// CLIs wrote without one.
+	timeoutsSet = lists.setMissingTimeouts(cmds)
+
+	lists.marshalInto(rawHooks)
+	return count, staleDropped, timeoutsSet
+}
+
+// claudeHookLists is the parsed form of the hook types Entire installs into.
+// The "simple" hook types all share one shape: a single Entire command under
+// one matcher (empty for most), alone in its hook type. Handling them
+// data-driven (rather than one parse/strip/add/marshal block per type) keeps
+// the install's complexity from growing linearly with each new simple hook
+// type Entire registers. The tool-use types hold several Entire commands
+// under several matchers and are handled by name.
+type claudeHookLists struct {
+	simpleHooks []entireSimpleHook
+	simple      map[string][]ClaudeHookMatcher
+	preToolUse  []ClaudeHookMatcher
+	postToolUse []ClaudeHookMatcher
+}
+
+// parseClaudeHookLists parses the hook types Entire installs into out of
+// rawHooks; cmds names the simple hooks (see installHooksIn).
+func parseClaudeHookLists(rawHooks map[string]json.RawMessage, cmds hookCommands) *claudeHookLists {
+	lists := &claudeHookLists{
+		simpleHooks: entireSimpleHooks(cmds),
+		simple:      make(map[string][]ClaudeHookMatcher),
+	}
+	parseHookType(rawHooks, "PreToolUse", &lists.preToolUse)
+	parseHookType(rawHooks, "PostToolUse", &lists.postToolUse)
+	for _, h := range lists.simpleHooks {
+		var m []ClaudeHookMatcher
+		parseHookType(rawHooks, h.hookType, &m)
+		lists.simple[h.hookType] = m
+	}
+	return lists
+}
+
+// removeEntireHooks strips every Entire hook, for a --force install.
+func (l *claudeHookLists) removeEntireHooks() {
+	for _, h := range l.simpleHooks {
+		l.simple[h.hookType] = removeEntireHooks(l.simple[h.hookType])
+	}
+	l.preToolUse = removeEntireHooksFromMatchers(l.preToolUse)
+	l.postToolUse = removeEntireHooksFromMatchers(l.postToolUse)
+}
+
+// dropStaleEntireHooks drops every Entire hook whose command this CLI does
+// not write, including the retired post-todo hook: its handler records
+// nothing, so configs older CLIs wrote lose it here (its subcommand stays
+// registered so those configs keep working until then), and the
+// session-intent hook where CLIs up to v0.14.1 placed it (see
+// dropMisplacedSessionIntentHooks). Reports whether anything was dropped.
+func (l *claudeHookLists) dropStaleEntireHooks(cmds hookCommands) bool {
+	dropped := false
 	drop := func(matchers []ClaudeHookMatcher, want ...string) []ClaudeHookMatcher {
-		out, dropped := dropStaleEntireHooks(matchers, want...)
-		if dropped {
-			staleDropped = true
+		out, d := dropStaleEntireHooks(matchers, want...)
+		if d {
+			dropped = true
 		}
 		return out
 	}
-	for _, h := range simpleHooks {
-		simpleMatchers[h.hookType] = drop(simpleMatchers[h.hookType], h.command)
+	for _, h := range l.simpleHooks {
+		l.simple[h.hookType] = drop(l.simple[h.hookType], h.command)
 	}
-	preToolUse = drop(preToolUse, preTaskCmd)
-	// post-todo is no longer installed: the handler records nothing, so the
-	// stale-hook drop above prunes it from configs older CLIs wrote (its
-	// subcommand stays registered so those configs keep working until then).
-	postToolUse = drop(postToolUse, postTaskCmd, sessionIntentCmd)
-	if out, dropped := dropMisplacedSessionIntentHooks(postToolUse, sessionIntentCmd); dropped {
-		postToolUse, staleDropped = out, true
+	preTaskCmd, postTaskCmd := entireToolUseHookCommands(cmds)
+	sessionIntentCmd := entireSessionIntentHookCommand(cmds)
+	l.preToolUse = drop(l.preToolUse, preTaskCmd)
+	l.postToolUse = drop(l.postToolUse, postTaskCmd, sessionIntentCmd)
+	if out, d := dropMisplacedSessionIntentHooks(l.postToolUse, sessionIntentCmd); d {
+		l.postToolUse, dropped = out, true
 	}
+	return dropped
+}
 
-	// Add hooks if they don't exist
+// hookPresence reports whether matchers already hold the Entire hook that
+// would be added as command under matcher.
+type hookPresence func(matchers []ClaudeHookMatcher, matcher, command string) bool
+
+// hookPresentExactly is the install's reading: the exact command under the
+// exact matcher (any matcher when it is empty). An older shape of the same
+// hook does not count, since the install has just dropped it as stale.
+func hookPresentExactly(matchers []ClaudeHookMatcher, matcher, command string) bool {
+	if matcher == "" {
+		return hookCommandExists(matchers, command)
+	}
+	return hookCommandExistsWithMatcher(matchers, matcher, command)
+}
+
+// hookPresentCovering is the add-only reading, the one missingRequiredHooks
+// uses: an Entire hook under a matcher that covers the tools, in whatever
+// shape, already serves the purpose, so adding another would run it twice.
+// Only the session-intent command parses the intent echo, so for that hook
+// another Entire command under Bash does not count.
+func hookPresentCovering(matchers []ClaudeHookMatcher, matcher, command string) bool {
+	if isSessionIntentCommand(command) {
+		return hasSessionIntentHook(matchers)
+	}
+	if matcher == "" {
+		return hasEntireHook(matchers)
+	}
+	return hasEntireHookCoveringTools(matchers, splitMatcherTools(matcher))
+}
+
+// addMissingEntireHooks adds every Entire hook that present says is absent,
+// each under its matcher and with its timeout, and returns how many it added.
+// It is the add-only part of an install: nothing present is dropped or
+// rewritten.
+func (l *claudeHookLists) addMissingEntireHooks(cmds hookCommands, present hookPresence) int {
+	count := 0
 	timeouts := entireHookTimeouts(cmds)
-	for _, h := range simpleHooks {
-		m := simpleMatchers[h.hookType]
-		exists := hookCommandExists(m, h.command)
-		if h.matcher != "" {
-			exists = hookCommandExistsWithMatcher(m, h.matcher, h.command)
-		}
-		if !exists {
-			simpleMatchers[h.hookType] = addHookToMatcher(m, h.matcher, h.command, h.timeout)
+	for _, h := range l.simpleHooks {
+		if !present(l.simple[h.hookType], h.matcher, h.command) {
+			l.simple[h.hookType] = addHookToMatcher(l.simple[h.hookType], h.matcher, h.command, h.timeout)
 			count++
 		}
 	}
-	if !hookCommandExistsWithMatcher(preToolUse, subagentToolMatcher, preTaskCmd) {
-		preToolUse = addHookToMatcher(preToolUse, subagentToolMatcher, preTaskCmd, timeouts[preTaskCmd])
+	preTaskCmd, postTaskCmd := entireToolUseHookCommands(cmds)
+	if !present(l.preToolUse, subagentToolMatcher, preTaskCmd) {
+		l.preToolUse = addHookToMatcher(l.preToolUse, subagentToolMatcher, preTaskCmd, timeouts[preTaskCmd])
 		count++
 	}
-	if !hookCommandExistsWithMatcher(postToolUse, subagentToolMatcher, postTaskCmd) {
-		postToolUse = addHookToMatcher(postToolUse, subagentToolMatcher, postTaskCmd, timeouts[postTaskCmd])
+	if !present(l.postToolUse, subagentToolMatcher, postTaskCmd) {
+		l.postToolUse = addHookToMatcher(l.postToolUse, subagentToolMatcher, postTaskCmd, timeouts[postTaskCmd])
 		count++
 	}
-	if !hookCommandExistsWithMatcher(postToolUse, skillToolMatcher, postTaskCmd) {
-		postToolUse = addHookToMatcher(postToolUse, skillToolMatcher, postTaskCmd, timeouts[postTaskCmd])
+	if !present(l.postToolUse, skillToolMatcher, postTaskCmd) {
+		l.postToolUse = addHookToMatcher(l.postToolUse, skillToolMatcher, postTaskCmd, timeouts[postTaskCmd])
 		count++
 	}
-	if !hookCommandExistsWithMatcher(postToolUse, sessionIntentToolMatcher, sessionIntentCmd) {
+	sessionIntentCmd := entireSessionIntentHookCommand(cmds)
+	if !present(l.postToolUse, sessionIntentToolMatcher, sessionIntentCmd) {
 		async := true
-		postToolUse = addHookEntryToMatcher(postToolUse, sessionIntentToolMatcher, ClaudeHookEntry{
+		l.postToolUse = addHookEntryToMatcher(l.postToolUse, sessionIntentToolMatcher, ClaudeHookEntry{
 			Type:    "command",
 			Command: sessionIntentCmd,
 			Async:   &async,
 		})
 		count++
 	}
+	return count
+}
 
-	// Entries just added already carry theirs, so this only reaches entries older
-	// CLIs wrote without one.
-	for _, h := range simpleHooks {
-		if setMissingTimeout(simpleMatchers[h.hookType], timeouts) {
-			timeoutsSet = true
+// setMissingTimeouts gives every Entire entry without a timeout the one this
+// CLI writes (see setMissingTimeout) and reports whether any entry changed.
+func (l *claudeHookLists) setMissingTimeouts(cmds hookCommands) bool {
+	timeouts := entireHookTimeouts(cmds)
+	changed := false
+	for _, h := range l.simpleHooks {
+		if setMissingTimeout(l.simple[h.hookType], timeouts) {
+			changed = true
 		}
 	}
-	if setMissingTimeout(preToolUse, timeouts) {
-		timeoutsSet = true
+	if setMissingTimeout(l.preToolUse, timeouts) {
+		changed = true
 	}
-	if setMissingTimeout(postToolUse, timeouts) {
-		timeoutsSet = true
+	if setMissingTimeout(l.postToolUse, timeouts) {
+		changed = true
 	}
+	return changed
+}
 
-	// Marshal modified hook types back to rawHooks
-	for _, h := range simpleHooks {
-		marshalHookType(rawHooks, h.hookType, simpleMatchers[h.hookType])
+// marshalInto writes the lists back into rawHooks, dropping a hook type left
+// with no matchers.
+func (l *claudeHookLists) marshalInto(rawHooks map[string]json.RawMessage) {
+	for _, h := range l.simpleHooks {
+		marshalHookType(rawHooks, h.hookType, l.simple[h.hookType])
 	}
-	marshalHookType(rawHooks, "PreToolUse", preToolUse)
-	marshalHookType(rawHooks, "PostToolUse", postToolUse)
+	marshalHookType(rawHooks, "PreToolUse", l.preToolUse)
+	marshalHookType(rawHooks, "PostToolUse", l.postToolUse)
+}
 
-	return count, staleDropped, timeoutsSet
+// InstallMissingHooks implements agent.MissingHookInstaller: it adds the hooks
+// this CLI writes that the project settings lack, and changes nothing else.
+// Unlike InstallHooks it keeps every Entire hook it does not know, so a config
+// a newer CLI wrote keeps that CLI's hooks, and it sets no timeout and touches
+// no permission rule: those are `entire doctor`'s other repairs, each
+// announced on its own. A hook is missing as missingRequiredHooks reads it
+// (hookPresentCovering), so an older shape or a widened matcher that still
+// serves is not doubled. Returns how many hooks it added; with none to add
+// the file is not written.
+func (c *ClaudeCodeAgent) InstallMissingHooks(ctx context.Context) (int, error) {
+	cfg, err := claudeHookConfig(ctx)
+	if err != nil {
+		return 0, err
+	}
+	rawSettings, rawHooks, rawPermissions, err := loadRawClaudeSettingsForInstall(cfg)
+	if err != nil {
+		return 0, err
+	}
+	lists := parseClaudeHookLists(rawHooks, projectHookCommands)
+	count := lists.addMissingEntireHooks(projectHookCommands, hookPresentCovering)
+	if count == 0 {
+		return 0, nil
+	}
+	lists.marshalInto(rawHooks)
+	if err := writeClaudeSettingsFile(cfg, rawSettings, rawHooks, rawPermissions); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // writeClaudeSettingsFile marshals rawHooks and rawPermissions into
