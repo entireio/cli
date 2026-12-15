@@ -562,11 +562,9 @@ func newRepoViewCmd() *cobra.Command {
 // app: <web-origin>/<forge>/<owner>/<repo>, where forge is the path token
 // ("gh" or "et") and owner is the GitHub owner or the Entire project.
 //
-// The route is inferred, not read from the web app: it is the prefix every
-// other link the CLI builds shares (trailWebURL's
-// /<forge>/<owner>/<repo>/trails/<n>, expertsSessionURL's
-// /gh/<owner>/<repo>/session/<id>). Segments are path-escaped so a name can
-// never add a path segment or a query.
+// The route is the web app's repository overview page, /$forge/$project/$repo,
+// which is also the prefix of trailWebURL's /<forge>/<owner>/<repo>/trails/<n>.
+// Segments are path-escaped so a name can never add a path segment or a query.
 func repoWebURL(base, forge, owner, repo string) string {
 	return strings.TrimRight(base, "/") + "/" +
 		url.PathEscape(forge) + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
