@@ -909,27 +909,65 @@ func TestHookEntryMarshalJSON_ReplacesAModeledKeyInAnotherCase(t *testing.T) {
 	require.JSONEq(t, `{"type": "command", "command": "my-hook", "commandWindows": "my-hook.cmd", "statusMessage": "Checking"}`, string(changed))
 }
 
-// Removing Entire's hooks indents the result, which can take a compact file
-// just under the limit past it. That rewrite is refused too, leaving the file
-// as it was.
-func TestUninstallHooks_RefusesToWriteAnOversizedHooksFile(t *testing.T) {
-	tempDir := setupTestEnv(t)
-	_, err := (&CodexAgent{}).InstallHooks(context.Background(), false)
-	require.NoError(t, err)
-	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
-	installed, err := os.ReadFile(hooksPath)
+// compactHooksFileNearLimit returns tempDir's installed hooks.json as compact
+// JSON with a padding array whose short elements leave the file under
+// maxHooksFileBytes by about headroom bytes. Indented, each element takes a line
+// of its own, which takes the file well past the limit.
+func compactHooksFileNearLimit(t *testing.T, tempDir string, headroom int) string {
+	t.Helper()
+	installed, err := os.ReadFile(filepath.Join(tempDir, ".codex", HooksFileName))
 	require.NoError(t, err)
 	var compact bytes.Buffer
 	require.NoError(t, json.Compact(&compact, installed))
-	// Each short array element grows by its own indented line.
-	padding := strings.TrimSuffix(strings.Repeat(`"x",`, (maxHooksFileBytes-compact.Len())/4-10), ",")
+	padding := strings.TrimSuffix(strings.Repeat(`"x",`, (maxHooksFileBytes-compact.Len()-headroom)/4), ",")
 	contents := strings.TrimSuffix(compact.String(), "}") + `,"padding":[` + padding + `]}`
 	require.LessOrEqual(t, len(contents), maxHooksFileBytes)
-	require.NoError(t, os.WriteFile(hooksPath, []byte(contents), 0o600))
+	return contents
+}
 
-	err = (&CodexAgent{}).UninstallHooks(context.Background())
-	require.ErrorContains(t, err, "would exceed 1048576 bytes")
+// Removing Entire's hooks from a compact file just under the limit would take
+// it past the limit if indented, so it is written compact instead: the hooks
+// are removed and the file stays readable.
+func TestUninstallHooks_WritesCompactJSONWhenIndentingWouldPassTheLimit(t *testing.T) {
+	tempDir := setupTestEnv(t)
+	ag := &CodexAgent{}
+	_, err := ag.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	require.NoError(t, os.WriteFile(hooksPath, []byte(compactHooksFileNearLimit(t, tempDir, 40)), 0o600))
+
+	require.NoError(t, ag.UninstallHooks(context.Background()))
+
 	data, err := os.ReadFile(hooksPath)
 	require.NoError(t, err)
-	require.Equal(t, contents, string(data))
+	require.LessOrEqual(t, len(data), maxHooksFileBytes)
+	var document struct {
+		Padding []string `json:"padding"`
+	}
+	require.NoError(t, json.Unmarshal(data, &document))
+	require.NotEmpty(t, document.Padding)
+	installed, err := ag.AreHooksInstalled(context.Background())
+	require.NoError(t, err)
+	require.False(t, installed)
+}
+
+// Installing into a compact file that indenting would take past the limit
+// writes it compact too, when Entire's hooks fit that way.
+func TestInstallHooks_WritesCompactJSONWhenIndentingWouldPassTheLimit(t *testing.T) {
+	tempDir := setupTestEnv(t)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooksPath), 0o750))
+	padding := strings.TrimSuffix(strings.Repeat(`"x",`, (maxHooksFileBytes-64<<10)/4), ",")
+	require.NoError(t, os.WriteFile(hooksPath, []byte(`{"padding":[`+padding+`]}`), 0o600))
+
+	ag := &CodexAgent{}
+	_, err := ag.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(data), maxHooksFileBytes)
+	installed, err := ag.AreHooksInstalled(context.Background())
+	require.NoError(t, err)
+	require.True(t, installed)
 }
