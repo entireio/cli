@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.14.1] - 2026-12-15
+
+### Added
+
+- Your own redaction rules: a `user_redaction` block in the user settings file (`~/.config/entire/settings.json`) holds redaction rules for every repository (`all`) or for some (`repos`, keyed like `repos` entries: by origin, worktree path or folder). Each entry may set `custom_redactions`, `pii`, `betterleaks` and `goredact`. These rules run on top of a repository's own and can only add redaction: a repository cannot turn off your PII rules, and an `enabled: false` on a scanner in your rules is ignored. Outside any repository only `all` applies. An entry that cannot be applied, or a user settings file that mentions `user_redaction` but cannot be read, is reported and fails closed like a repository's broken redaction rules: commands that send redacted content off the machine (`entire doctor bundle`, session intents) refuse to run until it is fixed. `entire status` and `entire doctor` list the rule sets in effect and where each came from (`redaction.rule_sets` in `entire status --json`). Note: older CLIs ignore the block, so upgrade every `entire` on the machine before relying on it ([#3342](https://github.com/entireio/cli/pull/3342))
+- Trail auto-merge: `entire trail create` and `entire trail link` take `--auto-merge` to have Entire merge the Change once its blocking gates pass, and `--no-auto-merge` to keep it off where the repository turns it on by default. Neither works with `--no-branch`. With neither flag the repository decides, and when a new Change will merge by itself the CLI says so and prints the command that switches it off. `entire trail auto-merge [<trail>]` switches it on later, `--off` switches it off, and `--head <sha>` names the commit you reviewed so Entire refuses if the branch has moved since. A refusal prints `Entire refused auto-merge (<code>): <reason>` with a next step; when Entire refuses after linking, the Change stays linked and the CLI warns. `trail show` and `trail merge` print an `Auto-merge:` line when auto-merge is on or available, `trail timeline` shows when it was switched on or off, and `trail watch` prints auto-merge events once the API sends them. Agents are told to switch it on only when you ask ([#3361](https://github.com/entireio/cli/pull/3361))
+
+### Housekeeping
+
+- The control-plane E2E job names the page a GitHub login stalls on, with secrets redacted, and answers Entire's OAuth consent page when it appears ([#3349](https://github.com/entireio/cli/pull/3349))
+- Fixed an auth status unit test that started failing on 2026-12-15 because it hard-coded a session expiry date ([#3367](https://github.com/entireio/cli/pull/3367))
+- CI pins `jdx/mise-action` to v5.6.1 ([#3371](https://github.com/entireio/cli/pull/3371))
+
 ## [0.14.0] - 2026-12-13
 
 ### Added
