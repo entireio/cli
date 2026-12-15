@@ -209,8 +209,8 @@ type HookTimeoutRepairer interface {
 // `entire doctor` uses it, with the user's yes or --force, when a
 // RequiredHooksReporter says hooks this CLI needs are missing. A full install
 // would also drop every Entire hook it does not know, which includes hooks a
-// teammate's newer CLI wrote; this one never removes or rewrites a hook, sets
-// no timeout and touches no permission rule.
+// teammate's newer CLI wrote; this one never removes or rewrites a hook,
+// backfills no timeout on an existing entry and touches no permission rule.
 type MissingHookInstaller interface {
 	Agent
 

@@ -695,9 +695,9 @@ func (l *claudeHookLists) marshalChangedInto(rawHooks map[string]json.RawMessage
 // InstallMissingHooks implements agent.MissingHookInstaller: it adds the hooks
 // missingRequiredHooks demands that the project settings lack, and changes no
 // other hook. Unlike InstallHooks it keeps every Entire hook it does not know,
-// so a config a newer CLI wrote keeps that CLI's hooks, and it sets no timeout
-// and touches no permission rule: those are `entire doctor`'s other repairs,
-// each announced on its own. A hook is missing as missingRequiredHooks reads
+// so a config a newer CLI wrote keeps that CLI's hooks, and it backfills no
+// timeout on an existing entry and touches no permission rule: those are
+// `entire doctor`'s other repairs, each announced on its own. A hook is missing as missingRequiredHooks reads
 // it (hookPresentCovering), so an older shape or a widened matcher that still
 // serves is not doubled. Only the hook types that gained an entry are written
 // back, and one that does not parse is an error rather than a rewrite.

@@ -223,11 +223,11 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// agent. Runs before the drift check, which counts a missing timeout as
 	// drift, so that check reports on the repaired config instead of telling
 	// the user to run `entire agent add` for something doctor just fixed.
-	pendingSettings, settingsErr := checkAgentSettings(cmd, force)
+	settingsOutcomes, settingsErr := checkAgentSettings(cmd, force)
 	finalErr = reportCheckError(cmd, finalErr, "agent settings check", settingsErr)
 
 	// Agent-specific: Claude Code hook config drift.
-	checkHookDrift(cmd, pendingSettings)
+	checkHookDrift(cmd, settingsOutcomes)
 
 	// Hooks left by removed Gemini CLI support. Fixes without asking, unlike
 	// the settings repairs above: Entire no longer ships Gemini support, so
@@ -1436,14 +1436,16 @@ func checkLogSink(cmd *cobra.Command) {
 // past. The fix is `entire agent add <agent>`, which installs without --force
 // so the timeouts and fields the user set on Entire's hooks survive. A bare
 // `entire enable` would not do: on a repo that is already enabled it returns
-// without reinstalling agent hooks. Read-only. pending names the agents whose
-// settings repairs checkAgentSettings reported but did not make (no terminal,
-// or a no): their config is out of date at least for that, and other drift
-// may sit behind it, so the report still comes but points at those fixes
-// first and at `entire agent add` only if it stays out of date afterwards.
-// Stays silent for agents that aren't installed here or don't implement a
-// drift check.
-func checkHookDrift(cmd *cobra.Command, pending map[types.AgentName]bool) {
+// without reinstalling agent hooks. Read-only. outcomes is what
+// checkAgentSettings did per agent. A pending agent's config is out of date
+// at least for the repairs it declined, and other drift may sit behind them,
+// so the report points at those fixes first and at `entire agent add` only if
+// it stays out of date afterwards. A repaired agent's remaining drift is hooks
+// doctor kept because it does not know them, which this CLI cannot tell from
+// a newer CLI's; the report says so before naming the rewrite that would drop
+// them. Stays silent for agents that aren't installed here or don't implement
+// a drift check.
+func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOutcome) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
@@ -1468,9 +1470,14 @@ func checkHookDrift(cmd *cobra.Command, pending map[types.AgentName]bool) {
 			fmt.Fprintf(w, "%s hooks: OUT OF DATE\n", displayName)
 			fmt.Fprintln(w, "  The installed hook config no longer matches what this CLI writes, so")
 			fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
-			if pending[name] {
+			switch outcomes[name] {
+			case settingsPending:
 				fmt.Fprintf(w, "  Apply the fixes above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
-			} else {
+			case settingsRepaired:
+				fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
+				fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
+				fmt.Fprintf(w, "  run `entire agent add %s` to rewrite Entire's hooks to this version's.\n", ag.Name())
+			default:
 				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
 			}
 			fmt.Fprintln(w, "  If that does not fix it, add --force, which rebuilds Entire's hooks and")
@@ -1526,6 +1533,18 @@ func detectAgentSettings(ctx context.Context, ag agent.Agent) agentSettingsFindi
 // settings. A seam so tests can answer without a terminal.
 var confirmAgentSettingsFix = confirmDoctorFix
 
+// settingsOutcome is what checkAgentSettings did for one agent that needed a
+// repair, for checkHookDrift.
+type settingsOutcome int
+
+const (
+	// settingsPending: reported but not fixed (no terminal, a no, a failed
+	// prompt or a failed repair).
+	settingsPending settingsOutcome = iota + 1
+	// settingsRepaired: doctor's repairs were applied.
+	settingsRepaired
+)
+
 // checkAgentSettings reports, for every installed agent, the repairs its
 // config needs to Entire's own entries, and asks once per agent before making
 // them: hooks this CLI needs that are missing, timeouts a config from an older
@@ -1540,11 +1559,11 @@ var confirmAgentSettingsFix = confirmDoctorFix
 // --force applies every other doctor fix too: it can discard stuck sessions,
 // which nobody asked for by wanting their hooks fixed. Runs before
 // checkHookDrift, so that check reports on the repaired config; it returns
-// the agents whose findings were reported but not fixed, for that check.
-func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]bool, error) {
+// what it did per agent that needed a repair, for that check.
+func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]settingsOutcome, error) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
-	pending := make(map[types.AgentName]bool)
+	outcomes := make(map[types.AgentName]settingsOutcome)
 	var errs []error
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
 		ag, err := agent.Get(name)
@@ -1560,24 +1579,29 @@ func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]boo
 			if !interactive.CanPromptInteractively() {
 				fmt.Fprintln(w, "  Run `entire doctor` from a terminal to be asked first.")
 				fmt.Fprintln(w, "  `entire doctor --force` fixes these too, but applies every other doctor fix without asking.")
-				pending[name] = true
+				outcomes[name] = settingsPending
 				continue
 			}
 			proceed, err := confirmAgentSettingsFix(ctx, w, fmt.Sprintf("Fix Entire's %s settings?", ag.Type()))
 			if err != nil {
-				return pending, errors.Join(append(errs, err)...)
+				// One agent's prompt failing is no reason to skip the rest.
+				errs = append(errs, err)
+				outcomes[name] = settingsPending
+				continue
 			}
 			if !proceed {
-				pending[name] = true
+				outcomes[name] = settingsPending
 				continue
 			}
 		}
 		if err := repairAgentSettings(ctx, w, ag, findings); err != nil {
 			errs = append(errs, err)
-			pending[name] = true
+			outcomes[name] = settingsPending
+			continue
 		}
+		outcomes[name] = settingsRepaired
 	}
-	return pending, errors.Join(errs...)
+	return outcomes, errors.Join(errs...)
 }
 
 // reportAgentSettings says what each finding means and what the fix changes.
