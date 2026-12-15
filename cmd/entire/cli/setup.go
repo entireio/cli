@@ -3027,101 +3027,105 @@ func loadVercelConfigIfPresent(root *os.Root, name string) (map[string]any, bool
 
 func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, targetFile string, promptFn func() (bool, error)) (bool, error) {
 	repoRoot, rootErr := paths.WorktreeRoot(ctx)
-	if rootErr == nil {
-		// Through the worktree's root: these are working-tree files, so they
-		// arrive by clone, and a joined path handed to os.Stat/os.ReadFile
-		// resolves wherever a checked-in symlink points. In-repo links are
-		// still followed, which is what a monorepo's shared vercel.json needs —
-		// see worktreeFileName for why the root alone does not give that.
-		worktree, err := worktreedir.OpenAt(repoRoot)
-		if err != nil {
-			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not open the worktree: %v\n", err)
-			return false, nil
-		}
+	if rootErr != nil {
+		// Outside a repository there is no Vercel project to ask about.
+		return false, nil //nolint:nilerr // enable goes on without the prompt
+	}
 
-		// vercelJSONName is empty exactly when vercel.json is absent, so it is
-		// both the name to read by and the presence flag; a second bool would be
-		// the same fact twice.
-		vercelJSONName, err := worktreeFileName(repoRoot, worktree, vercelconfig.FileName)
-		if err != nil {
-			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", vercelconfig.FileName, err)
-			return false, nil
-		}
+	// Through the worktree's root: these are working-tree files, so they
+	// arrive by clone, and a joined path handed to os.Stat/os.ReadFile
+	// resolves wherever a checked-in symlink points. In-repo links are
+	// still followed, which is what a monorepo's shared vercel.json needs —
+	// see worktreeFileName for why the root alone does not give that.
+	worktree, err := worktreedir.OpenAt(repoRoot)
+	if err != nil {
+		fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not open the worktree: %v\n", err)
+		return false, nil
+	}
 
-		hasVercelProject := vercelJSONName != ""
-		if !hasVercelProject {
-			for _, name := range []string{".vercel", "vercel.ts"} {
-				found, statErr := worktreeFileName(repoRoot, worktree, name)
-				if statErr != nil {
-					fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", name, statErr)
-					return false, nil
-				}
-				if found != "" {
-					hasVercelProject = true
-					break
-				}
-			}
-		}
+	vercelJSONName, hasVercelProject := detectVercelProject(w, repoRoot, worktree)
+	if !hasVercelProject {
+		return false, nil
+	}
 
-		if !hasVercelProject {
-			return false, nil
-		}
+	configDisplay := configDisplayProject
+	if targetFile == settings.EntireSettingsLocalFile {
+		configDisplay = configDisplayLocal
+	}
 
-		configDisplay := configDisplayProject
-		if targetFile == settings.EntireSettingsLocalFile {
-			configDisplay = configDisplayLocal
-		}
+	targetSettingsPath := filepath.Join(repoRoot, targetFile)
+	targetSettings, err := settings.LoadFromFile(targetSettingsPath)
+	if err != nil {
+		return false, fmt.Errorf("load settings: %w", err)
+	}
+	if targetSettings.Vercel {
+		return false, nil
+	}
+	// An answer in effect from another layer, such as the local file, is
+	// not asked again; only the write stays scoped to the target.
+	if merged, loadErr := settings.Load(ctx); loadErr == nil && merged.Vercel {
+		return false, nil
+	}
 
-		targetSettingsPath := filepath.Join(repoRoot, targetFile)
-		targetSettings, err := settings.LoadFromFile(targetSettingsPath)
-		if err != nil {
-			return false, fmt.Errorf("load settings: %w", err)
-		}
-		if targetSettings.Vercel {
-			return false, nil
-		}
-		// An answer in effect from another layer, such as the local file, is
-		// not asked again; only the write stays scoped to the target.
-		if merged, loadErr := settings.Load(ctx); loadErr == nil && merged.Vercel {
-			return false, nil
-		}
-
-		if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
-			config != nil && alreadyDisabled {
-			targetSettings.Vercel = true
-			if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
-				return false, fmt.Errorf("save settings: %w", err)
-			}
-			fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
-			return true, nil
-		}
-
-		if promptFn == nil {
-			if !interactive.CanPromptInteractively() {
-				fmt.Fprintf(w, "Note: Vercel detected. Run `entire configure` interactively to disable deployments for `%s` branches.\n", vercelconfig.BranchPattern)
-				return false, nil
-			}
-			promptFn = promptVercelDeploymentDisable
-		}
-
-		disableDeployments, err := promptFn()
-		if err != nil {
-			return false, fmt.Errorf("vercel prompt: %w", err)
-		}
-		if !disableDeployments {
-			return false, nil
-		}
-
+	if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
+		config != nil && alreadyDisabled {
 		targetSettings.Vercel = true
 		if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 			return false, fmt.Errorf("save settings: %w", err)
 		}
-
-		fmt.Fprintf(w, "✓ Updated %s to block Vercel deploys of Entire metadata branch\n", configDisplay)
+		fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
 		return true, nil
 	}
 
-	return false, nil
+	if promptFn == nil {
+		if !interactive.CanPromptInteractively() {
+			fmt.Fprintf(w, "Note: Vercel detected. Run `entire configure` interactively to disable deployments for `%s` branches.\n", vercelconfig.BranchPattern)
+			return false, nil
+		}
+		promptFn = promptVercelDeploymentDisable
+	}
+
+	disableDeployments, err := promptFn()
+	if err != nil {
+		return false, fmt.Errorf("vercel prompt: %w", err)
+	}
+	if !disableDeployments {
+		return false, nil
+	}
+
+	targetSettings.Vercel = true
+	if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
+		return false, fmt.Errorf("save settings: %w", err)
+	}
+
+	fmt.Fprintf(w, "✓ Updated %s to block Vercel deploys of Entire metadata branch\n", configDisplay)
+	return true, nil
+}
+
+// detectVercelProject reports the name vercel.json is checked in under, empty
+// when there is none, and whether the worktree holds a Vercel project at all:
+// a vercel.json, a .vercel directory or a vercel.ts. A check that fails is
+// noted on w and counts as no project, so enable goes on without the prompt.
+func detectVercelProject(w io.Writer, repoRoot string, worktree *os.Root) (vercelJSONName string, found bool) {
+	vercelJSONName, err := worktreeFileName(repoRoot, worktree, vercelconfig.FileName)
+	if err != nil {
+		fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", vercelconfig.FileName, err)
+		return "", false
+	}
+	if vercelJSONName != "" {
+		return vercelJSONName, true
+	}
+	for _, name := range []string{".vercel", "vercel.ts"} {
+		marker, statErr := worktreeFileName(repoRoot, worktree, name)
+		if statErr != nil {
+			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", name, statErr)
+			return "", false
+		}
+		if marker != "" {
+			return "", true
+		}
+	}
+	return "", false
 }
 
 func promptVercelDeploymentDisable() (bool, error) {
