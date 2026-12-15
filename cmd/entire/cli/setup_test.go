@@ -5793,6 +5793,7 @@ func TestConfirmUninstall_NamesUserTierExclusionScope(t *testing.T) {
 func firstRunRepoWithLowerLayers(t *testing.T, local bool) {
 	t.Helper()
 	dir := setupTestRepo(t)
+	clearEnableEnvOverrides(t)
 	testutil.WriteFile(t, dir, "README.md", "x")
 	testutil.GitAdd(t, dir, "README.md")
 	testutil.GitCommit(t, dir, "init")
@@ -5828,6 +5829,15 @@ func firstRunRepoWithLowerLayers(t *testing.T, local bool) {
 		writeLocalSettings(t, `{"log_level": "warn", "absolute_git_hook_path": true, "vercel": true, "sign_checkpoint_commits": false, "commit_linking": "always"}`)
 	}
 	writeClaudeHooksFixture(t)
+}
+
+// clearEnableEnvOverrides keeps a developer's own environment out of what a
+// first-time enable writes: the checkpoint backend override suppresses the
+// default backend, and the telemetry opt-out writes false.
+func clearEnableEnvOverrides(t *testing.T) {
+	t.Helper()
+	t.Setenv(settings.EnvCheckpointsPrimary, "")
+	t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "")
 }
 
 // rawKeys returns a settings file's top-level keys, sorted.
@@ -5962,6 +5972,7 @@ func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *test
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupTestRepo(t)
+			clearEnableEnvOverrides(t)
 			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
 			userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
 			if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": true}}`), 0o600); err != nil {
