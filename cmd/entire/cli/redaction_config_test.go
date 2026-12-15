@@ -210,4 +210,102 @@ func TestRedactionConfig_FailsClosed(t *testing.T) {
 		_, err := runRedactionConfigCmd(t)
 		require.Error(t, err)
 	})
+
+	t.Run("settings file declaring redaction fails closed on parse error", func(t *testing.T) {
+		repoDir, _ := setupRedactionConfigRepo(t)
+		writeRepoFile(t, repoDir, ".entire/settings.json", `{"redaction": { invalid json`)
+
+		_, err := runRedactionConfigCmd(t)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "load settings")
+	})
+
+	t.Run("invalid user_redaction custom pattern", func(t *testing.T) {
+		_, configDir := setupRedactionConfigRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{
+			"user_redaction": {"all": {"custom_redactions": {"BAD": "[unclosed"}}}
+		}`), 0o600))
+
+		_, err := runRedactionConfigCmd(t)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "user_redaction")
+	})
+
+	t.Run("invalid user_redaction PII pattern", func(t *testing.T) {
+		_, configDir := setupRedactionConfigRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{
+			"user_redaction": {"all": {"pii": {"enabled": true, "custom_patterns": {"BAD": "[unclosed"}}}}
+		}`), 0o600))
+
+		_, err := runRedactionConfigCmd(t)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "user_redaction")
+	})
+}
+
+func TestRedactionConfig_AdditionalBranches(t *testing.T) {
+	t.Run("human summary without --json flag", func(t *testing.T) {
+		setupRedactionConfigRepo(t)
+		var stdout, stderr bytes.Buffer
+		root := NewRootCmd()
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		root.SetArgs([]string{"redaction-config"})
+		require.NoError(t, root.ExecuteContext(t.Context()))
+		assert.Contains(t, stdout.String(), "scanners: betterleaks=true goredact=false")
+		assert.Contains(t, stdout.String(), "pii: enabled=false")
+	})
+
+	t.Run("settings error without redaction key downgrades to warning", func(t *testing.T) {
+		repoDir, _ := setupRedactionConfigRepo(t)
+		writeRepoFile(t, repoDir, ".entire/settings.json", `{"unknown_future_key": true}`)
+
+		out, err := runRedactionConfigCmd(t)
+		require.NoError(t, err)
+		assert.True(t, out.Scanners.Betterleaks)
+		require.NotEmpty(t, out.Warnings)
+		assert.Contains(t, out.Warnings[0], "failed to load settings")
+	})
+
+	t.Run("outside a git repository applies user_redaction.all", func(t *testing.T) {
+		nonRepo := t.TempDir()
+		configDir := t.TempDir()
+		t.Setenv(userdirs.EnvConfigDir, configDir)
+		t.Chdir(nonRepo)
+		paths.ClearWorktreeRootCache()
+		t.Cleanup(paths.ClearWorktreeRootCache)
+
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{
+			"user_redaction": {
+				"all": {
+					"custom_redactions": {"GLOBAL": "glob_[0-9]{4}"},
+					"pii": {"enabled": true, "email": true}
+				}
+			}
+		}`), 0o600))
+
+		out, err := runRedactionConfigCmd(t)
+		require.NoError(t, err)
+		assert.True(t, out.PII.Enabled)
+		assert.True(t, out.PII.Email)
+		assert.Equal(t, []redactionLabeledPattern{{Label: "user:all/GLOBAL", Pattern: "glob_[0-9]{4}"}}, out.UserRules)
+		assert.Empty(t, out.Packs)
+	})
+
+	t.Run("user_redaction rejections surface as warnings", func(t *testing.T) {
+		_, configDir := setupRedactionConfigRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{
+			"user_redaction": {
+				"all": {
+					"betterleaks": {"enabled": false}
+				}
+			}
+		}`), 0o600))
+
+		out, err := runRedactionConfigCmd(t)
+		require.NoError(t, err)
+		assert.True(t, out.Scanners.Betterleaks, "user_redaction cannot disable betterleaks")
+		require.NotEmpty(t, out.Warnings)
+		assert.Contains(t, out.Warnings[0], "user_redaction:")
+	})
 }

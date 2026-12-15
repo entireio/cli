@@ -3,13 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 
-	"github.com/entireio/cli/cmd/entire/cli/entiredir"
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/redact"
 	"github.com/spf13/cobra"
 )
@@ -61,25 +59,28 @@ type redactionLabeledPattern struct {
 // newRedactionConfigCmd creates the hidden plumbing command that resolves and
 // validates the effective redaction configuration for the current directory
 // (repository settings, untracked local overrides, .entire/redactors packs,
-// and user_redaction) and writes it as JSON to stdout.
+// and user_redaction).
 func newRedactionConfigCmd() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:    "redaction-config",
-		Short:  "Print resolved redaction configuration as JSON",
+		Short:  "Print resolved redaction configuration",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_ = jsonOut // Always JSON; flag kept explicit for callers.
-			cfg, err := resolveRedactionConfig(cmd.Context())
+			cfg, err := buildRedactionConfigOutput(cmd.Context())
 			if err != nil {
 				return err
 			}
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetEscapeHTML(false)
-			if err := enc.Encode(cfg); err != nil {
-				return fmt.Errorf("encode redaction config: %w", err)
+			if jsonOut {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				if err := enc.Encode(cfg); err != nil {
+					return fmt.Errorf("encode redaction config: %w", err)
+				}
+				return nil
 			}
+			writeRedactionConfigSummary(cmd.OutOrStdout(), cfg)
 			return nil
 		},
 	}
@@ -87,109 +88,104 @@ func newRedactionConfigCmd() *cobra.Command {
 	return cmd
 }
 
-func resolveRedactionConfig(ctx context.Context) (*redactionConfigOutput, error) {
-	var warnings []string
+func writeRedactionConfigSummary(w io.Writer, cfg *redactionConfigOutput) {
+	packRules := 0
+	for _, p := range cfg.Packs {
+		packRules += len(p.Rules)
+	}
+	fmt.Fprintf(w, "scanners: betterleaks=%t goredact=%t\n", cfg.Scanners.Betterleaks, cfg.Scanners.Goredact)
+	fmt.Fprintf(w, "pii: enabled=%t\n", cfg.PII.Enabled)
+	fmt.Fprintf(w, "rules: inline=%d packs=%d (%d rules) user=%d (checked=%t)\n",
+		len(cfg.Inline), len(cfg.Packs), packRules, len(cfg.UserRules), cfg.UserRulesChecked)
+	for _, warn := range cfg.Warnings {
+		fmt.Fprintf(w, "warning: %s\n", warn)
+	}
+}
 
-	s, err := settings.Load(ctx)
-	if err != nil {
-		if errors.Is(err, settings.ErrScannerConfig) {
-			return nil, fmt.Errorf("load settings: %w", err)
-		}
-		if settings.DeclaresRedaction(ctx) {
-			return nil, fmt.Errorf("load settings: %w", err)
-		}
-		warnings = append(warnings, fmt.Sprintf("failed to load settings (%v); continuing with built-in and pack rules", err))
-		s = &settings.EntireSettings{}
+func buildRedactionConfigOutput(ctx context.Context) (*redactionConfigOutput, error) {
+	res := strategy.ResolveRedactionConfig(ctx, nil)
+	if res.ScannerErr != nil {
+		return nil, fmt.Errorf("load settings: %w", res.ScannerErr)
 	}
-
-	user := settings.LoadUserRedactionHere(ctx)
-	if user.Unloaded != nil {
-		return nil, fmt.Errorf("user_redaction: %w", user.Unloaded)
+	if res.RulesUnloadedErr != nil {
+		return nil, res.RulesUnloadedErr
 	}
-	if user.Ignored != nil {
-		warnings = append(warnings, fmt.Sprintf("user settings ignored (%v); user_redaction rules not applied", user.Ignored))
-	}
-	for _, rej := range user.Rejections {
-		warnings = append(warnings, "user_redaction: "+rej)
-	}
-
-	betterleaks := s.BetterleaksEnabled() || user.EnablesBetterleaks()
-	goredact := s.GoredactEnabled() || user.EnablesGoredact()
-	if !betterleaks && !goredact {
+	if !res.Scanners.Betterleaks && !res.Scanners.Goredact {
 		return nil, fmt.Errorf("%w: at least one scanner (betterleaks or goredact) must be enabled", settings.ErrScannerConfig)
 	}
-	if !betterleaks {
+
+	var warnings []string
+	if res.SettingsLoadErr != nil {
+		warnings = append(warnings, fmt.Sprintf("failed to load settings (%v); continuing with built-in and pack rules", res.SettingsLoadErr))
+	}
+	if res.User.Ignored != nil {
+		warnings = append(warnings, fmt.Sprintf("user settings ignored (%v); user_redaction rules not applied", res.User.Ignored))
+	}
+	for _, rej := range res.User.Rejections {
+		warnings = append(warnings, "user_redaction: "+rej)
+	}
+	if !res.Scanners.Betterleaks {
 		warnings = append(warnings, "betterleaks scanner is disabled; only goredact entropy/pattern scanning is active")
 	}
-
-	if reason := s.LocalLayerRejection(); reason != "" {
+	if reason := res.Settings.LocalLayerRejection(); reason != "" {
 		warnings = append(warnings, fmt.Sprintf("ignoring .entire/settings.local.json (%s); fix with: git rm --cached .entire/settings.local.json", reason))
 	}
-
-	piiOut, err := resolvePIIConfig(s, user)
-	if err != nil {
-		return nil, err
-	}
-
-	inline, err := resolveInlineRules(s)
-	if err != nil {
-		return nil, err
-	}
-
-	packs, err := resolvePackRules(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	userRules, err := resolveUserCustomRules(user)
-	if err != nil {
-		return nil, err
-	}
-
-	if s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil && s.Redaction.OpenAIPrivacyFilter.Enabled { //nolint:staticcheck // OPF is deprecated but still surfaced as a warning
+	if res.Settings.Redaction != nil && res.Settings.Redaction.OpenAIPrivacyFilter != nil && res.Settings.Redaction.OpenAIPrivacyFilter.Enabled { //nolint:staticcheck // OPF is deprecated but still surfaced as a warning
 		warnings = append(warnings, "redaction.openai_privacy_filter is enabled in repository settings, but live streaming does not run the external OPF subprocess")
+	}
+
+	piiOut, err := convertPIIConfig(res)
+	if err != nil {
+		return nil, err
+	}
+	inline, err := validateInlineRules(res.Inline)
+	if err != nil {
+		return nil, err
+	}
+	packs, err := convertPackRules(res.Packs)
+	if err != nil {
+		return nil, err
+	}
+	userRules, err := convertUserRules(res.UserRules)
+	if err != nil {
+		return nil, err
 	}
 
 	return &redactionConfigOutput{
 		Scanners: redactionScannersConfig{
-			Betterleaks: betterleaks,
-			Goredact:    goredact,
+			Betterleaks: res.Scanners.Betterleaks,
+			Goredact:    res.Scanners.Goredact,
 		},
 		PII:              piiOut,
 		Inline:           inline,
 		Packs:            packs,
 		UserRules:        userRules,
-		UserRulesChecked: user.Ignored == nil,
+		UserRulesChecked: res.User.Ignored == nil,
 		Warnings:         warnings,
 	}, nil
 }
 
-func resolvePIIConfig(s *settings.EntireSettings, user *settings.UserRedaction) (redactionPIIConfig, error) {
-	repoPII := s.Redaction != nil && s.Redaction.PII != nil && s.Redaction.PII.Enabled
-	if !repoPII && !user.PIIEnabled() {
+func convertPIIConfig(res *strategy.ResolvedRedaction) (redactionPIIConfig, error) {
+	if !res.PIIEnabled {
 		return redactionPIIConfig{}, nil
 	}
-
-	out := redactionPIIConfig{Enabled: true}
-	if repoPII {
-		out.Email, out.Phone, out.Address, out.IP = s.Redaction.PII.Categories()
-		if len(s.Redaction.PII.CustomPatterns) > 0 {
-			out.CustomPatterns = make(map[string]string, len(s.Redaction.PII.CustomPatterns))
-			for label, pat := range s.Redaction.PII.CustomPatterns {
-				if err := redact.ValidatePattern(pat); err != nil {
-					return redactionPIIConfig{}, fmt.Errorf("invalid pii.custom_patterns[%q]: %w", label, err)
-				}
-				out.CustomPatterns[label] = pat
+	out := redactionPIIConfig{
+		Enabled: true,
+		Email:   res.PII.Categories[redact.PIIEmail],
+		Phone:   res.PII.Categories[redact.PIIPhone],
+		Address: res.PII.Categories[redact.PIIAddress],
+		IP:      res.PII.Categories[redact.PIIIP],
+	}
+	if len(res.PII.CustomPatterns) > 0 {
+		out.CustomPatterns = make(map[string]string, len(res.PII.CustomPatterns))
+		for label, pat := range res.PII.CustomPatterns {
+			if err := redact.ValidatePattern(pat); err != nil {
+				return redactionPIIConfig{}, fmt.Errorf("invalid pii.custom_patterns[%q]: %w", label, err)
 			}
+			out.CustomPatterns[label] = pat
 		}
 	}
-
-	uEmail, uPhone, uAddress, uIP := user.PIICategories()
-	out.Email = out.Email || uEmail
-	out.Phone = out.Phone || uPhone
-	out.Address = out.Address || uAddress
-	out.IP = out.IP || uIP
-	for _, p := range user.PIIPatterns() {
+	for _, p := range res.PII.UserPatterns {
 		if err := redact.ValidatePattern(p.Pattern); err != nil {
 			return redactionPIIConfig{}, fmt.Errorf("invalid user_redaction pii pattern %q: %w", p.Label, err)
 		}
@@ -201,36 +197,21 @@ func resolvePIIConfig(s *settings.EntireSettings, user *settings.UserRedaction) 
 	return out, nil
 }
 
-func resolveInlineRules(s *settings.EntireSettings) (map[string]string, error) {
-	if s.Redaction == nil || len(s.Redaction.CustomRedactions) == 0 {
+func validateInlineRules(src map[string]string) (map[string]string, error) {
+	if len(src) == 0 {
 		return map[string]string{}, nil
 	}
-	inline := make(map[string]string, len(s.Redaction.CustomRedactions))
-	for label, pat := range s.Redaction.CustomRedactions {
+	out := make(map[string]string, len(src))
+	for label, pat := range src {
 		if err := redact.ValidatePattern(pat); err != nil {
 			return nil, fmt.Errorf("invalid custom_redactions[%q]: %w", label, err)
 		}
-		inline[label] = pat
+		out[label] = pat
 	}
-	return inline, nil
+	return out, nil
 }
 
-func resolvePackRules(ctx context.Context) ([]redactionPackConfig, error) {
-	root, rerr := entiredir.OpenForRead(ctx)
-	if rerr != nil {
-		if errors.Is(rerr, fs.ErrNotExist) || errors.Is(rerr, paths.ErrNotARepository) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open .entire for redactor packs: %w", rerr)
-	}
-	// root is a shared *os.Root owned by osroot.SharedChild; never close it.
-	packs, skipped, err := redact.LoadPacksCountingSkipped(root.FS(), redact.RedactorsDirName, nil)
-	if err != nil {
-		return nil, fmt.Errorf("load redactor packs: %w", err)
-	}
-	if skipped > 0 {
-		return nil, fmt.Errorf("%d redactor pack file(s) skipped as unreadable or invalid", skipped)
-	}
+func convertPackRules(packs []*redact.Pack) ([]redactionPackConfig, error) {
 	if len(packs) == 0 {
 		return nil, nil
 	}
@@ -255,21 +236,19 @@ func resolvePackRules(ctx context.Context) ([]redactionPackConfig, error) {
 	return out, nil
 }
 
-func resolveUserCustomRules(user *settings.UserRedaction) ([]redactionLabeledPattern, error) {
-	patterns := user.CustomRedactions()
-	if len(patterns) == 0 {
+func convertUserRules(rules []redact.LabeledPattern) ([]redactionLabeledPattern, error) {
+	if len(rules) == 0 {
 		return nil, nil
 	}
-	rules := make([]redactionLabeledPattern, 0, len(patterns))
-	for _, p := range patterns {
-		label := p.Source + "/" + p.Label
-		if err := redact.ValidatePattern(p.Pattern); err != nil {
-			return nil, fmt.Errorf("invalid user_redaction rule %q: %w", label, err)
+	out := make([]redactionLabeledPattern, 0, len(rules))
+	for _, r := range rules {
+		if err := redact.ValidatePattern(r.Pattern); err != nil {
+			return nil, fmt.Errorf("invalid user_redaction rule %q: %w", r.Label, err)
 		}
-		rules = append(rules, redactionLabeledPattern{
-			Label:   label,
-			Pattern: p.Pattern,
+		out = append(out, redactionLabeledPattern{
+			Label:   r.Label,
+			Pattern: r.Pattern,
 		})
 	}
-	return rules, nil
+	return out, nil
 }
