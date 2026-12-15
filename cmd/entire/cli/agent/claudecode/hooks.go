@@ -878,13 +878,16 @@ func hasSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 // lets the hook run for the documented intent echo. An empty rule filters
 // nothing. A rule for another tool does not match a Bash call. A Bash rule
 // with no pattern matches every command; a pattern matches the whole command
-// text with * standing for any text and a trailing :* read as a trailing *,
-// so a pattern with no * matches one exact command (hooks.md, settings.md).
+// text with * standing for any text, so a pattern with no * matches one exact
+// command, and a trailing :* is the older spelling of a trailing " *", space
+// included, so Bash(ech:*) no more matches echo than Bash(ech *) does
+// (hooks.md, permissions.md).
 //
-// A rule that is not shaped Tool or Tool(pattern) counts as catching the
-// echo: Claude Code may read it in a way this check does not, and not knowing
-// must never report the intent unsent, the policy matcherCoversTool follows
-// for a matcher Go cannot compile.
+// A rule that is not shaped Tool or Tool(pattern), or an empty Bash() the
+// docs do not define, counts as catching the echo: Claude Code may read it in
+// a way this check does not, and not knowing must never report the intent
+// unsent, the policy matcherCoversTool follows for a matcher Go cannot
+// compile.
 func hookIfCatchesSessionIntent(rule string) bool {
 	if rule == "" {
 		return true
@@ -896,12 +899,12 @@ func hookIfCatchesSessionIntent(rule string) bool {
 	if parts[1] != bashToolName {
 		return false
 	}
-	if !strings.HasSuffix(rule, ")") {
+	pattern := parts[2]
+	if pattern == "" {
 		return true
 	}
-	pattern := parts[2]
-	if trimmed, ok := strings.CutSuffix(pattern, ":*"); ok {
-		pattern = trimmed + "*"
+	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
+		pattern = prefix + " *"
 	}
 	literals := strings.Split(pattern, "*")
 	for i, literal := range literals {

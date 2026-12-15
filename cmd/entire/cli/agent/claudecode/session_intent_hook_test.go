@@ -326,9 +326,11 @@ func writeLocalIntentHook(t *testing.T, dir string) {
 
 // Claude Code skips a hook whose if rule does not match the tool call, so the
 // intent hook counts only when its rule matches the documented echo. A Bash
-// rule matches the whole command with * for any text and a trailing :* read as
-// a trailing *; a rule with no * matches one exact command. A rule Entire
-// cannot parse counts: not knowing must never report the intent unsent.
+// rule matches the whole command with * for any text, so a rule with no *
+// matches one exact command, and a trailing :* is the older spelling of a
+// trailing " *", with its space: Bash(ech:*) no more matches echo than
+// Bash(ech *) does. A rule Entire cannot parse, or an empty Bash() the docs
+// do not define, counts: not knowing must never report the intent unsent.
 func TestHasSessionIntentHook_IfCondition(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -341,11 +343,17 @@ func TestHasSessionIntentHook_IfCondition(t *testing.T) {
 		{ifRule: "Bash(*)", want: true},
 		{ifRule: "Bash(echo*)", want: true},
 		{ifRule: "Bash", want: true},
-		{ifRule: `Bash(echo "Entire-Session-Intent:*)`, want: true},
+		{ifRule: "Bash()", want: true},
+		{ifRule: `Bash(echo "Entire-Session-Intent: goal")`, want: true},
+		{ifRule: "Bash(echo *", want: true},
+		{ifRule: "not a rule", want: true},
+		{ifRule: `Bash(echo "Entire-Session-Intent:*)`},
+		{ifRule: "Bash(ech:*)"},
+		{ifRule: "Bash(echo:* goal)"},
+		{ifRule: "Bash(echo .*)"},
 		{ifRule: "Bash(git *)"},
 		{ifRule: "Bash(echo)"},
 		{ifRule: "Edit(*.ts)"},
-		{ifRule: "not a rule", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.ifRule, func(t *testing.T) {
@@ -373,6 +381,8 @@ func TestMissingSessionIntentHook_NarrowedIf(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
 			tempDir := t.TempDir()
 			t.Chdir(tempDir)
 			a := &ClaudeCodeAgent{}
