@@ -330,6 +330,24 @@ func TestExtension_SessionShutdownWaitsForIntentHooks(t *testing.T) {
 	require.Equal(t, "session_intent second\nagent_end\nsession_intent first\nsession_shutdown\nsession_shutdown returned\n", res.HookLog)
 }
 
+// stuckIntentEntire takes longer over session_intent than session_shutdown
+// waits for it, and logs each hook name when it finishes.
+const stuckIntentEntire = "#!/bin/sh\ncat >/dev/null\n[ \"$3\" = session_intent ] && sleep 4.5\nprintf '%s\\n' \"$3\" >> \"$ENTIRE_TEST_HOOK_LOG\"\n"
+
+// A stuck intent hook does not hold Pi's quit: shutdown waits for it only so
+// long, then ends the session anyway.
+func TestExtension_SessionShutdownStopsWaitingForAStuckIntentHook(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}, LogReturn: true},
+		},
+	}, stuckIntentEntire)
+	require.Equal(t, "session_shutdown\nsession_shutdown returned\nsession_intent\n", res.HookLog)
+}
+
 // session_shutdown ends the closing session's intent and nothing else: it is
 // never a SessionEnd, which could end the session before agent_end saves its
 // last turn. Only a session that really closes ends its intent.
