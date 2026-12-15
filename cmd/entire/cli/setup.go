@@ -1788,27 +1788,10 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return err
 	}
 
-	// Ask about telemetry consent only if not already answered, in this file
-	// or any other layer; an answer stays where it was given rather than
-	// being copied into the file written here. --telemetry=false always
-	// writes an opt-out to this file; ENTIRE_TELEMETRY_OPTOUT answers only
-	// an open question, so it never overrides an answer from another layer.
-	// --yes skips the interactive prompt and nothing else.
-	switch {
-	case !opts.Telemetry:
-		f := false
-		targetSettings.Telemetry = &f
-	case telemetryAnswered(ctx, targetSettings):
-	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
-		f := false
-		targetSettings.Telemetry = &f
-	case opts.Yes:
-		t := true
-		targetSettings.Telemetry = &t
-	default:
-		if err := promptTelemetryConsent(targetSettings, opts.Telemetry); err != nil {
-			return fmt.Errorf("telemetry consent: %w", err)
-		}
+	// An answer in this file or any other layer stays where it was given
+	// rather than being copied into the file written here.
+	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes); err != nil {
+		return fmt.Errorf("telemetry consent: %w", err)
 	}
 	// Save again to persist telemetry choice
 	if err := saveSettings(); err != nil {
@@ -2927,26 +2910,35 @@ func appendShellCompletion(rcFile, completionLine string) (err error) {
 	return nil
 }
 
-// promptTelemetryConsent asks the user if they want to enable telemetry.
-// It modifies settings.Telemetry based on the user's choice or flags.
-// The caller is responsible for saving settings.
+// promptTelemetryConsent asks the user if they want to enable telemetry,
+// unless settings already holds an answer. It modifies settings.Telemetry
+// based on the user's choice or flags. The caller is responsible for saving
+// settings.
 func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error {
-	// Handle --telemetry=false flag first (always overrides existing setting)
-	if !telemetryFlag {
+	return decideTelemetry(settings, telemetryFlag, settings.Telemetry != nil, false)
+}
+
+// decideTelemetry settles settings.Telemetry in one order for every enable
+// path. --telemetry=false always writes an opt-out. An answer already given
+// (answered) is kept, wherever it lives. ENTIRE_TELEMETRY_OPTOUT answers only
+// an open question, so it never overrides an answer from another layer.
+// assumeYes (--yes) records consent instead of asking; it changes nothing
+// else.
+func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) error {
+	switch {
+	case !telemetryFlag:
 		f := false
 		settings.Telemetry = &f
 		return nil
-	}
-
-	// Skip if already asked
-	if settings.Telemetry != nil {
+	case answered:
 		return nil
-	}
-
-	// Skip if env var disables telemetry (record as disabled)
-	if os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
+	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
 		f := false
 		settings.Telemetry = &f
+		return nil
+	case assumeYes:
+		t := true
+		settings.Telemetry = &t
 		return nil
 	}
 
