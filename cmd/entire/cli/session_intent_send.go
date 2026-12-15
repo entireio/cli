@@ -234,7 +234,6 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return fmt.Errorf("invalid session id: %w", err)
 	}
-	enabled := settings.IsSessionIntentEnabled(ctx)
 	if !insecureHTTP {
 		if err := requireSecureDataOverride(); err != nil {
 			logging.Warn(ctx, "session intent send refused", slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -252,6 +251,9 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	}
 	defer release()
 
+	// Read after the wait: an opt-out may have landed while another sender
+	// held the lock.
+	enabled := settings.IsSessionIntentEnabled(ctx)
 	st, err := strategy.LoadSessionState(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("load session state: %w", err)
@@ -301,6 +303,14 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("open repo client: %w", err)
 	}
 
+	if enabled {
+		var send bool
+		if body, send = holdBackIfOptedOut(ctx, body, si); !send {
+			logging.Debug(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", "opted out"))
+			return nil
+		}
+	}
+
 	key, err := prepareSessionIntentAttempt(ctx, sessionID, body)
 	if err != nil {
 		return err
@@ -333,6 +343,21 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	default:
 		return fmt.Errorf("session intent send: status %d", status)
 	}
+}
+
+// holdBackIfOptedOut reads the setting again right before the send, because
+// the privacy filter and opening the client can take seconds and an opt-out
+// that lands meanwhile must still hold back a new intent or "still here". Off,
+// only the end of an intent entire-api may hold goes out, so it leaves the
+// list. It reports false when nothing is left to send.
+func holdBackIfOptedOut(ctx context.Context, body sessionIntentSet, si session.IntentState) (sessionIntentSet, bool) {
+	if settings.IsSessionIntentEnabled(ctx) {
+		return body, true
+	}
+	if !si.EndedDue() || !si.MayBeSent() {
+		return sessionIntentSet{}, false
+	}
+	return sessionIntentSet{EndedAt: si.EndedAt}, true
 }
 
 // errSessionIntentNoRepo marks an origin the sender can never post for: none,
