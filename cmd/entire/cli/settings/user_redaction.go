@@ -179,9 +179,12 @@ func loadUserRedaction(ctx context.Context, worktreeRoot string, rootErr error) 
 }
 
 // userRedactionRepoKeys returns the keys of repos that name worktreeRoot, in a
-// stable order. A folder key covers the repositories beneath it; unlike
-// `repos`, a folder covering only a sibling worktree does not count, because
-// that rule exists to switch recording off and these rules only ever add.
+// stable order. A folder key covers the repositories beneath it, and, as in
+// `repos`, another worktree of the same clone (the main checkout or a linked
+// worktree placed outside the folder, as the Codex app does). The worktree
+// list comes from the repository's own git directory, which `repos` trusts
+// only for rules that turn recording off; these rules only ever add
+// redaction, so a sibling match can only redact more.
 //
 // The error is set when the origin could not be read and an origin key might
 // name this repository; path and folder keys still match. An origin that was
@@ -208,6 +211,8 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 		if usersettings.IsFolderKey(key) && !usersettings.NamesWorktreeOfClone(ctx, key, worktreeRoot) {
 			if depth, ok := usersettings.FolderCovers(key, worktreeRoot); ok {
 				matched = append(matched, repoMatch{key: key, group: repoKeyFolder, depth: depth})
+			} else if depth, ok := usersettings.FolderCoversSibling(ctx, key, worktreeRoot); ok {
+				matched = append(matched, repoMatch{key: key, group: repoKeyFolder, depth: depth, sibling: true})
 			}
 			continue
 		}
@@ -215,6 +220,7 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 			matched = append(matched, repoMatch{key: key, group: group})
 		}
 	}
+	rankSiblingFolders(matched)
 	slices.SortFunc(matched, compareRepoMatches)
 	keys := make([]string, 0, len(matched))
 	for _, m := range matched {
@@ -264,6 +270,7 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 			}
 		}
 	}
+	ur.normalizePII(ctx, name, keys["pii"], &rules)
 	for _, sc := range []struct {
 		label string
 		field **ScannerSettings
@@ -274,6 +281,50 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 		}
 	}
 	return &rules, nil
+}
+
+// normalizePII makes an entry's pii block additive, recording every part of
+// it that has no effect. Its custom_patterns always apply: a block that does
+// not set "enabled": true turns PII detection on for those patterns alone,
+// with none of the built-in categories. A category set false cannot turn
+// that category off (the repository's settings or another entry may turn it
+// on), and without "enabled": true a category or "enabled": false does
+// nothing.
+func (ur *UserRedaction) normalizePII(ctx context.Context, name string, raw json.RawMessage, rules *userRedactionRules) {
+	p := rules.PII
+	if p == nil {
+		return
+	}
+	var set map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &set); err != nil {
+		set = nil // decoded above, so this cannot fail; treat as no explicit keys
+	}
+	categories := []struct {
+		key   string
+		value *bool
+	}{{"email", p.Email}, {"phone", p.Phone}, {"address", p.Address}, {"ip", p.IP}}
+	if p.Enabled {
+		for _, c := range categories {
+			if c.value != nil && !*c.value {
+				ur.reject(ctx, fmt.Sprintf("%s: pii.%s=false has no effect; user settings can turn a PII category on but never off", name, c.key))
+			}
+		}
+		return
+	}
+	if _, ok := set["enabled"]; ok {
+		ur.reject(ctx, name+": pii.enabled=false is ignored; user settings can turn PII detection on but never off")
+	}
+	for _, c := range categories {
+		if c.value != nil {
+			ur.reject(ctx, fmt.Sprintf(`%s: pii.%s has no effect without "enabled": true`, name, c.key))
+		}
+	}
+	if len(p.CustomPatterns) == 0 {
+		rules.PII = nil
+		return
+	}
+	off := false
+	rules.PII = &PIISettings{Enabled: true, Email: &off, Phone: &off, Address: &off, IP: &off, CustomPatterns: p.CustomPatterns}
 }
 
 func (ur *UserRedaction) reject(ctx context.Context, reason string) {
@@ -429,9 +480,15 @@ func describeRedactionRules(custom map[string]string, pii *PIISettings, betterle
 				cats = append(cats, c.name)
 			}
 		}
-		desc := "PII (" + strings.Join(cats, ", ") + ")"
-		if n := len(pii.CustomPatterns); n > 0 {
-			desc += fmt.Sprintf(" + %d PII pattern(s)", n)
+		var desc string
+		n := len(pii.CustomPatterns)
+		switch {
+		case len(cats) == 0 && n > 0:
+			desc = fmt.Sprintf("%d PII pattern(s)", n)
+		case n > 0:
+			desc = "PII (" + strings.Join(cats, ", ") + ")" + fmt.Sprintf(" + %d PII pattern(s)", n)
+		default:
+			desc = "PII (" + strings.Join(cats, ", ") + ")"
 		}
 		parts = append(parts, desc)
 	}

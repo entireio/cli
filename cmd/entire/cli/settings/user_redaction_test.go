@@ -144,10 +144,49 @@ func TestUserRedaction_PIIEnabledByEitherEntry(t *testing.T) {
 	assert.True(t, ur.PIIEnabled())
 	email, phone, address, ip := ur.PIICategories()
 	assert.False(t, email || phone || address || ip)
-	// Patterns of an entry that leaves PII off do not apply, as in the
-	// repository's settings.
+	// User rules only add: the patterns of an entry that sets PII off still
+	// apply, and its enabled=false and every category set false are reported
+	// as having no effect.
+	patterns := ur.PIIPatterns()
+	require.Len(t, patterns, 2)
+	assert.Equal(t, "OFF", patterns[0].Label)
+	assert.Equal(t, "EMP", patterns[1].Label)
+	assert.Len(t, ur.Rejections, 4)
+	assert.Contains(t, ur.Rejections[0], "pii.enabled=false is ignored")
+	for _, r := range ur.Rejections[1:] {
+		assert.Contains(t, r, "=false has no effect")
+	}
+}
+
+// A pii block that sets only custom_patterns turns PII detection on for those
+// patterns and none of the built-in categories; a category set without
+// "enabled": true is reported, not applied.
+func TestUserRedaction_PIIPatternsWithoutEnabledApply(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {"all": {"pii": {"address": true, "custom_patterns": {"EMP": "E[0-9]{6}"}}}}}`)
+
+	ur := loadUserRedaction(t.Context(), "", nil)
+	require.NoError(t, ur.Unloaded)
+	assert.True(t, ur.PIIEnabled())
+	email, phone, address, ip := ur.PIICategories()
+	assert.False(t, email || phone || address || ip)
 	require.Len(t, ur.PIIPatterns(), 1)
 	assert.Equal(t, "EMP", ur.PIIPatterns()[0].Label)
+	require.Len(t, ur.Rejections, 1)
+	assert.Contains(t, ur.Rejections[0], `pii.address has no effect without "enabled": true`)
+	assert.Equal(t, []RedactionRuleSetSummary{{Source: "user:all", Rules: "1 PII pattern(s)"}}, ur.Summary())
+}
+
+// A pii block with nothing that applies turns nothing on.
+func TestUserRedaction_PIIDisabledWithoutPatternsAddsNothing(t *testing.T) {
+	newUserTierRepo(t)
+	writeUserSettings(t, `{"user_redaction": {"all": {"pii": {"enabled": false}}}}`)
+
+	ur := loadUserRedaction(t.Context(), "", nil)
+	require.NoError(t, ur.Unloaded)
+	assert.False(t, ur.PIIEnabled())
+	require.Len(t, ur.Rejections, 1)
+	assert.Contains(t, ur.Rejections[0], "pii.enabled=false is ignored")
 }
 
 // The block sits beside `preferences`, which must keep loading in full.
@@ -261,4 +300,37 @@ func TestUserRedaction_SymlinkedFileIsIgnoredNotUnloaded(t *testing.T) {
 			assert.Contains(t, ur.Rejections[0], "not checked")
 		})
 	}
+}
+
+// A folder key covers a linked worktree of a repository beneath it even when
+// the worktree itself lies outside the folder (the Codex app puts worktrees
+// elsewhere), as it does in `repos`; otherwise its rules silently stop
+// applying there. A folder covering neither worktree still does not match.
+func TestUserRedaction_FolderKeyCoversLinkedWorktreeOutsideIt(t *testing.T) {
+	_, _, _ = newUserTierRepo(t)
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	mainRoot := filepath.Join(work, "widgets")
+	require.NoError(t, os.MkdirAll(mainRoot, 0o755))
+	testutil.InitRepo(t, mainRoot)
+	require.NoError(t, os.WriteFile(filepath.Join(mainRoot, "f.txt"), []byte("x"), 0o644))
+	testutil.RunGit(t, mainRoot, "add", ".")
+	testutil.RunGit(t, mainRoot, "commit", "-m", "init")
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	linked := filepath.Join(elsewhere, "linked")
+	testutil.RunGit(t, mainRoot, "worktree", "add", "-b", "linked-work", linked)
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	writeUserSettings(t, `{"user_redaction": {"repos": {
+		"`+work+`/": {"custom_redactions": {"WORK": "work_[0-9]{4}"}},
+		"`+other+`/": {"custom_redactions": {"OTHER": "other_[0-9]{4}"}}
+	}}}`)
+
+	ur := loadUserRedaction(t.Context(), linked, nil)
+	require.NoError(t, ur.Unloaded)
+	got := ur.CustomRedactions()
+	require.Len(t, got, 1)
+	assert.Equal(t, "WORK", got[0].Label)
 }
