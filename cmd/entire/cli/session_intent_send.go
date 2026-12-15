@@ -38,6 +38,12 @@ const (
 	// sessionIntentLockWait outlasts another sender's privacy filter and
 	// network calls.
 	sessionIntentLockWait = 2 * time.Minute
+	// sessionIntentResendLockWait bounds the session-start hook's wait for
+	// the state locks of sessions whose end it retries, shared by all of them.
+	sessionIntentResendLockWait = 2 * time.Second
+	// sessionIntentResendsPerStart caps the senders one session start starts
+	// for other sessions' unsent ends.
+	sessionIntentResendsPerStart = 5
 )
 
 // sessionIntentSpawn starts the detached sender. The sender runs from the
@@ -47,12 +53,38 @@ var sessionIntentSpawn = func(worktreeRoot, sessionID string) {
 	execx.SpawnDetached(worktreeRoot, sendSessionIntentCmdName, sessionID)
 }
 
+// sessionIntentSendingOn reports whether this worktree shares session intents:
+// Entire is set up and enabled here, and session intent is on. Hooks run only
+// while Entire is enabled, but `entire session stop`, recovery of an exited
+// agent and the detached sender do not, so `entire disable` must read as an
+// opt-out here too.
+func sessionIntentSendingOn(ctx context.Context) bool {
+	return settings.IsSetUpAndEnabled(ctx) && settings.IsSessionIntentEnabled(ctx)
+}
+
+// sessionIntentHome reports whether root is the worktree st's session started
+// in, by the rule every agent hook uses. Session state is shared by every
+// worktree of a repository, but the session's own worktree holds the opt-out
+// and the privacy rules its text was promised, so another worktree may only
+// report its end, as if opted out. That includes a session resumed in another
+// worktree of the repository: it keeps the worktree it started in. A state
+// written before worktrees were recorded counts as home.
+func sessionIntentHome(st *strategy.SessionState, root string) bool {
+	return strategy.HookInSessionHome(root, st)
+}
+
+// awayFromHomeAttrs describes a session intent held back because root is not
+// the session's worktree: operational metadata only, never the intent itself.
+func awayFromHomeAttrs(sessionID, root, home string) []any {
+	return []any{slog.String("session_id", sessionID), slog.String("worktree", root), slog.String("session_worktree", home)}
+}
+
 // recordSessionIntent stores a session intent the agent just stated and starts
 // a sender for it. It makes no network call itself, and a failure never fails
 // the hook.
 func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 	logCtx := logging.WithComponent(ctx, "session-intent")
-	if !settings.IsSessionIntentEnabled(ctx) {
+	if !sessionIntentSendingOn(ctx) {
 		return
 	}
 	// Secrets never reach session state, so every configured rule must be in
@@ -73,10 +105,15 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 
 	now := time.Now()
 	spawn := false
+	awayFrom := ""
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
 		// Claude's hook is async, so an echo can land after the session
 		// ended; only a new turn resumes a session.
 		if st.Kind != "" || st.Phase == session.PhaseEnded || st.EndedAt != nil {
+			return strategy.ErrMutationSkip
+		}
+		if !sessionIntentHome(st, root) {
+			awayFrom = st.WorktreePath
 			return strategy.ErrMutationSkip
 		}
 		si := st.SessionIntent
@@ -99,6 +136,9 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 			sessionIntentSpawn(root, sessionID)
 		}
 	})
+	if awayFrom != "" {
+		logging.Info(logCtx, "session intent not recorded outside the session's worktree", awayFromHomeAttrs(sessionID, root, awayFrom)...)
+	}
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Warn(logCtx, "session intent not recorded", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
@@ -116,9 +156,11 @@ func ensureSessionIntentRedaction(ctx context.Context) error {
 
 // maybeSendSessionIntent starts a sender from a turn hook when a send is due:
 // an intent whose send failed, a "still here", or an unsent "ended". A turn
-// start also revives a session that ended and was resumed.
+// start also revives a session that ended and was resumed. Outside the
+// session's worktree only an unsent "ended" is due, and nothing is revived:
+// the resumed intent could not be sent from there.
 func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart bool) {
-	if sessionID == "" || sessionID == unknownSessionID || !settings.IsSessionIntentEnabled(ctx) {
+	if sessionID == "" || sessionID == unknownSessionID || !sessionIntentSendingOn(ctx) {
 		return
 	}
 	root, err := paths.WorktreeRoot(ctx)
@@ -127,12 +169,17 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 	}
 	now := time.Now()
 	spawn := false
+	awayFrom := ""
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
 		if si == nil || st.Kind != "" {
 			return strategy.ErrMutationSkip
 		}
-		revived := turnStart && si.EndedAt != nil
+		home := sessionIntentHome(st, root)
+		if !home && si.SendDue(now) && !si.SendDueFor(now, false) {
+			awayFrom = st.WorktreePath
+		}
+		revived := home && turnStart && si.EndedAt != nil
 		if revived {
 			// entire-api resumes an ended session only for an intent stated
 			// after the end, and an agent resuming a session does not restate
@@ -148,7 +195,7 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 		// resumed intent. Senders take turns, so this one sends after it.
 		// Rechecked here because the caller's own check may have read the
 		// session before another hook started a sender or the session stopped.
-		if !hookShouldStartSender(st, now, revived) {
+		if !si.SendDueFor(now, home) || !hookShouldStartSender(st, now, revived) {
 			if revived {
 				return nil
 			}
@@ -162,38 +209,35 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 			sessionIntentSpawn(root, sessionID)
 		}
 	})
+	if awayFrom != "" {
+		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent send skipped outside the session's worktree",
+			awayFromHomeAttrs(sessionID, root, awayFrom)...)
+	}
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent send check failed",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-// markSessionIntentEnded records that a session with an intent has ended, sent
-// or not, and starts a sender to report it. With session intent off, it does
-// so only for an intent entire-api may hold: opting out leaves that
-// intent listed, and only its end takes it off the list.
+// markSessionIntentEnded records that a session with an intent has ended and
+// starts a sender to report it (see endSessionIntentState). A session end
+// records it in the save that ends the session (markSessionEnded); this covers
+// a hook that may be killed before that save, or whose save failed.
 func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	enabled := settings.IsSessionIntentEnabled(ctx)
+	enabled := sessionIntentSendingOn(ctx)
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		return
 	}
-	now := time.Now()
 	spawn := false
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
-		// The end is kept even before the intent is confirmed sent: a send may
-		// still be in flight, and the next one then carries the end with it.
-		si := st.SessionIntent
-		if si == nil || si.Text == "" || si.EndedAt != nil || (!enabled && !si.MayBeSent()) {
+		var ended bool
+		ended, spawn = endSessionIntentState(st, time.Now(), enabled && sessionIntentHome(st, root))
+		if !ended {
 			return strategy.ErrMutationSkip
-		}
-		si.EndedAt = &now
-		if !si.Blocked(now) {
-			si.SpawnedAt = &now
-			spawn = true
 		}
 		return nil
 	}, func() {
@@ -205,6 +249,101 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end not recorded",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
+}
+
+// endSessionIntentState records on st that its session, which has an intent,
+// ended at now, sent or not. It reports whether it recorded the end, and
+// whether a sender should then start to report it. With enabled false (intent
+// off, Entire disabled, or another worktree than the session's), it does so
+// only for an intent entire-api may hold: that intent stays listed, and only
+// its end takes it off the list.
+func endSessionIntentState(st *strategy.SessionState, now time.Time, enabled bool) (ended, spawn bool) {
+	// The end is kept even before the intent is confirmed sent: a send may
+	// still be in flight, and the next one then carries the end with it.
+	si := st.SessionIntent
+	if si == nil || si.Text == "" || si.EndedAt != nil || (!enabled && !si.MayBeSent()) {
+		return false, false
+	}
+	si.EndedAt = &now
+	if si.Blocked(now) {
+		return true, false
+	}
+	si.SpawnedAt = &now
+	return true, true
+}
+
+// resendOverdueSessionIntentEnds starts a sender for each other session in
+// states whose end entire-api has not heard: a send that failed, or one held
+// back while sends were blocked. No hook runs for an ended session again, so
+// the start of a later session in the repository is what retries it. Each
+// session's spawn throttle bounds how often, and each start retries at most
+// sessionIntentResendsPerStart sessions, leaving the rest to later starts. It
+// makes no network call, and a session whose state lock stays held (a
+// condensation) is skipped rather than stalling the hook.
+func resendOverdueSessionIntentEnds(ctx context.Context, states []*strategy.SessionState, startingSessionID string) {
+	now := time.Now()
+	var due []string
+	for _, st := range states {
+		if st.SessionID != startingSessionID && sessionIntentEndOverdue(st, now) {
+			due = append(due, st.SessionID)
+		}
+	}
+	if len(due) == 0 {
+		return
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	ctx = strategy.WithSessionLockWait(ctx, sessionIntentResendLockWait)
+	spawned := 0
+	for _, sessionID := range due {
+		if spawned == sessionIntentResendsPerStart {
+			return
+		}
+		if resendSessionIntentEnd(ctx, root, sessionID, now) {
+			spawned++
+		}
+	}
+}
+
+// sessionIntentEndOverdue reports whether st owes entire-api the end of an
+// intent it may hold, with no sender started for it within
+// sessionIntentRespawnAfter. An intent entire-api never had has no reader to
+// tell, so only a held intent's end is retried; what the sender then posts
+// follows its own rules for the worktree it runs in.
+func sessionIntentEndOverdue(st *strategy.SessionState, now time.Time) bool {
+	si := st.SessionIntent
+	if si == nil || st.Kind != "" || !si.EndedDue() || !si.MayBeSent() || !si.SendDue(now) {
+		return false
+	}
+	return si.SpawnedAt == nil || now.Sub(*si.SpawnedAt) >= sessionIntentRespawnAfter
+}
+
+// resendSessionIntentEnd starts a sender for sessionID's end if, under its
+// state lock, the end is still overdue. It reports whether it started one.
+func resendSessionIntentEnd(ctx context.Context, root, sessionID string, now time.Time) bool {
+	spawn := false
+	err := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
+		if !sessionIntentEndOverdue(st, now) {
+			return strategy.ErrMutationSkip
+		}
+		st.SessionIntent.SpawnedAt = &now
+		spawn = true
+		return nil
+	}, func() {
+		if spawn {
+			sessionIntentSpawn(root, sessionID)
+		}
+	})
+	if err != nil {
+		if !errors.Is(err, strategy.ErrStateNotFound) {
+			logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end resend skipped",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return false
+	}
+	return spawn
 }
 
 // newSendSessionIntentCmd is the hidden command hooks start detached to send a
@@ -235,7 +374,6 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return fmt.Errorf("invalid session id: %w", err)
 	}
-	enabled := settings.IsSessionIntentEnabled(ctx)
 	if !insecureHTTP {
 		if err := requireSecureDataOverride(); err != nil {
 			logging.Warn(ctx, "session intent send refused", slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -246,6 +384,8 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	// recorded what it sent, so the server and the state agree on what was
 	// sent last. A sender waits out one that is running the privacy filter.
 	lockCtx, cancelLock := context.WithTimeout(ctx, sessionIntentLockWait)
+	logging.Debug(ctx, "session intent sender waiting for its turn", slog.String("session_id", sessionID))
+	logging.Flush(ctx)
 	release, err := strategy.LockSessionIntentSend(lockCtx, sessionID)
 	cancelLock()
 	if err != nil {
@@ -253,46 +393,22 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	}
 	defer release()
 
-	st, err := strategy.LoadSessionState(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("load session state: %w", err)
-	}
-	now := time.Now()
-	if st == nil || st.Kind != "" || st.SessionIntent == nil || !st.SessionIntent.SendDueFor(now, enabled) || sessionGoneWithNoEndToSend(st) {
-		return nil
+	st, enabled, err := loadSessionIntentToSend(ctx, sessionID)
+	if err != nil || st == nil {
+		return err
 	}
 	ag, err := agent.GetByAgentType(st.AgentType)
 	if err != nil {
 		return fmt.Errorf("session agent: %w", err)
 	}
-	si := *st.SessionIntent
-	var body sessionIntentSet
-	if enabled && si.Pending() {
-		// The hook stored the intent with the in-process rules applied; the
-		// privacy filter runs here, off the agent's path, before it is sent.
-		if err := ensureSessionIntentRedaction(ctx); err != nil {
-			blockSessionIntent(ctx, sessionID, now)
-			logging.Warn(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("error", err.Error()))
-			return nil
-		}
-		body.Intent = trimSessionIntent(redact.StringWithPrivacyFilter(ctx, si.Text))
-		// A failed filter falls back to the regex rules alone; keep the
-		// intent pending for the next sender rather than send that.
-		if redact.OPFBreakerTripped() {
-			return errors.New("privacy filter failed; session intent kept pending")
-		}
-		body.IntentAt, body.Branch = &si.SetAt, st.Branch
-	}
-	if si.EndedDue() {
-		body.EndedAt = si.EndedAt
+	now := time.Now()
+	stored := st.SessionIntent.Text
+	body, send, err := sessionIntentBody(ctx, st, enabled, now)
+	if err != nil || !send {
+		return err
 	}
 
-	// The deadline covers the network calls only: the privacy filter above
-	// has its own, longer timeout.
-	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
-	defer cancel()
-
-	client, repoID, err := openSessionIntentRepoClient(ctx, insecureHTTP)
+	client, repoID, err := openSessionIntentRepoClientWithin(ctx, insecureHTTP)
 	if err != nil {
 		if errors.Is(err, errSessionIntentNoRepo) || errors.Is(err, errRepoNotOnboarded) || errors.Is(err, auth.ErrNotLoggedIn) {
 			blockSessionIntent(ctx, sessionID, now)
@@ -302,19 +418,103 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 		return fmt.Errorf("open repo client: %w", err)
 	}
 
-	key, err := prepareSessionIntentAttempt(ctx, sessionID, body)
+	// No deadline on the wait for the state lock: a condensation holds it for
+	// tens of seconds at session end, and the hook holding it finishes.
+	body, key, err := prepareSessionIntentAttempt(ctx, sessionID, body, enabled)
+	if errors.Is(err, errSessionIntentOptedOut) {
+		logging.Debug(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", "opted out"))
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	status, err := postSessionIntent(ctx, client, repoID, string(ag.Name()), sessionID, key, body)
+	postCtx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	status, err := postSessionIntent(postCtx, client, repoID, string(ag.Name()), sessionID, key, body)
+	cancel()
 	if err != nil {
 		return err
 	}
+	return settleSessionIntentSend(ctx, sessionID, stored, body, now, status)
+}
+
+// openSessionIntentRepoClientWithin opens the repository's API client under
+// the network deadline. Each network step gets its own deadline, which covers
+// neither the privacy filter nor the wait for the state lock.
+func openSessionIntentRepoClientWithin(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	defer cancel()
+	return openSessionIntentRepoClient(ctx, insecureHTTP)
+}
+
+// loadSessionIntentToSend loads sessionID's state, or nil when it has nothing
+// to send, and whether a new intent or a "still here" may go out: the
+// setting allows it and this is the session's own worktree.
+func loadSessionIntentToSend(ctx context.Context, sessionID string) (*strategy.SessionState, bool, error) {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("resolve worktree root: %w", err)
+	}
+	st, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil {
+		return nil, false, fmt.Errorf("load session state: %w", err)
+	}
+	if st == nil || st.Kind != "" || st.SessionIntent == nil {
+		return nil, false, nil
+	}
+	// Read after the wait: an opt-out may have landed while another sender
+	// held the lock.
+	now := time.Now()
+	on, home := sessionIntentSendingOn(ctx), sessionIntentHome(st, root)
+	if on && !home && heldBackAwayFromHome(st.SessionIntent, now) {
+		logging.Info(ctx, "session intent send held back outside the session's worktree", awayFromHomeAttrs(sessionID, root, st.WorktreePath)...)
+	}
+	enabled := on && home
+	if !st.SessionIntent.SendDueFor(now, enabled) || sessionGoneWithNoEndToSend(st) {
+		return nil, false, nil
+	}
+	return st, enabled, nil
+}
+
+// heldBackAwayFromHome reports whether si has a new intent or a "still here"
+// due, which only the session's own worktree may send.
+func heldBackAwayFromHome(si *session.IntentState, now time.Time) bool {
+	return si.SendDue(now) && (si.Pending() || si.StillHereDue(now))
+}
+
+// sessionIntentBody builds what to send for st. It reports false when the
+// intent is held back for now.
+func sessionIntentBody(ctx context.Context, st *strategy.SessionState, enabled bool, now time.Time) (sessionIntentSet, bool, error) {
+	si := st.SessionIntent
+	var body sessionIntentSet
+	if enabled && si.Pending() {
+		// The hook stored the intent with the in-process rules applied; the
+		// privacy filter runs here, off the agent's path, before it is sent.
+		if err := ensureSessionIntentRedaction(ctx); err != nil {
+			blockSessionIntent(ctx, st.SessionID, now)
+			logging.Warn(ctx, "session intent send held back", slog.String("session_id", st.SessionID), slog.String("error", err.Error()))
+			return body, false, nil
+		}
+		body.Intent = trimSessionIntent(redact.StringWithPrivacyFilter(ctx, si.Text))
+		// A failed filter falls back to the regex rules alone; keep the
+		// intent pending for the next sender rather than send that.
+		if redact.OPFBreakerTripped() {
+			return body, false, errors.New("privacy filter failed; session intent kept pending")
+		}
+		body.IntentAt, body.Branch = &si.SetAt, st.Branch
+	}
+	if si.EndedDue() {
+		body.EndedAt = si.EndedAt
+	}
+	return body, true, nil
+}
+
+// settleSessionIntentSend records what entire-api answered to body.
+func settleSessionIntentSend(ctx context.Context, sessionID, stored string, body sessionIntentSet, now time.Time, status int) error {
 	switch {
 	case status >= 200 && status < 300:
 		logging.Debug(ctx, "session intent send accepted", slog.String("session_id", sessionID),
 			slog.Bool("intent", body.Intent != ""), slog.Bool("ended", body.EndedAt != nil))
-		return recordSessionIntentSent(ctx, sessionID, si.Text, body, now)
+		return recordSessionIntentSent(ctx, sessionID, stored, body, now)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound:
 		blockSessionIntent(ctx, sessionID, now)
 		logging.Info(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.Int("status", status))
@@ -322,7 +522,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	case sessionIntentRefused(status):
 		// entire-api refuses the same body the same way every time, so it is
 		// settled rather than resent at every turn end.
-		if err := recordSessionIntentSent(ctx, sessionID, si.Text, body, now); err != nil {
+		if err := recordSessionIntentSent(ctx, sessionID, stored, body, now); err != nil {
 			return err
 		}
 		return fmt.Errorf("session intent send refused: status %d", status)
@@ -334,6 +534,20 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	default:
 		return fmt.Errorf("session intent send: status %d", status)
 	}
+}
+
+// errSessionIntentOptedOut means an opt-out landed before the send and left
+// nothing to send.
+var errSessionIntentOptedOut = errors.New("session intent opted out")
+
+// sessionIntentEndOnly is what may still go out for si once opted out: the end
+// of an intent entire-api may hold, so it leaves the list. It reports false
+// when nothing is left to send.
+func sessionIntentEndOnly(si *session.IntentState) (sessionIntentSet, bool) {
+	if !si.EndedDue() || !si.MayBeSent() {
+		return sessionIntentSet{}, false
+	}
+	return sessionIntentSet{EndedAt: si.EndedAt}, true
 }
 
 // errSessionIntentNoRepo marks an origin the sender can never post for: none,
@@ -385,30 +599,45 @@ func sessionIntentRefused(status int) bool {
 	return false
 }
 
-// prepareSessionIntentAttempt returns the Idempotency-Key to send body under
-// and saves it with the body before the send. A send that fails, or a sender
-// that dies mid-send, is then retried under the same key, which entire-api
-// treats as the same write.
-func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet) (string, error) {
-	attempt := &session.IntentAttempt{
-		Key: uuid.NewString(), Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
-	}
+// prepareSessionIntentAttempt settles the body to send and returns it with the
+// Idempotency-Key to send it under, saved with it before the send. A send that
+// fails, or a sender that dies mid-send, is then retried under the same key,
+// which entire-api treats as the same write.
+//
+// The privacy filter, opening the client and the wait for the state lock,
+// which a condensation can hold for tens of seconds at session end, all come
+// after the setting was read. So a sender that may send a new intent or a
+// "still here" reads it again here, under the lock, right before the send;
+// off, only the end of an intent entire-api may hold goes out, and
+// errSessionIntentOptedOut means nothing does. Only a request already on its
+// way can still carry what was stated before an opt-out.
+func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet, enabled bool) (sessionIntentSet, string, error) {
+	key := uuid.NewString()
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
 		if si == nil {
 			return strategy.ErrMutationSkip
 		}
+		if enabled && !sessionIntentSendingOn(ctx) {
+			var send bool
+			if body, send = sessionIntentEndOnly(si); !send {
+				return errSessionIntentOptedOut
+			}
+		}
+		attempt := &session.IntentAttempt{
+			Key: key, Intent: body.Intent, IntentAt: body.IntentAt, Branch: body.Branch, EndedAt: body.EndedAt,
+		}
 		if si.Attempt != nil && si.Attempt.Key != "" && si.Attempt.SameContent(attempt) {
-			attempt.Key = si.Attempt.Key
+			key = si.Attempt.Key
 			return strategy.ErrMutationSkip
 		}
 		si.Attempt = attempt
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("save session intent attempt: %w", err)
+		return sessionIntentSet{}, "", fmt.Errorf("save session intent attempt: %w", err)
 	}
-	return attempt.Key, nil
+	return body, key, nil
 }
 
 func dropSessionIntentAttempt(ctx context.Context, sessionID string) {

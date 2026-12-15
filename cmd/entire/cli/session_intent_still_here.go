@@ -57,7 +57,7 @@ func hookShouldStartSender(st *strategy.SessionState, now time.Time, revived boo
 }
 
 // sessionGoneWithNoEndToSend reports whether st's session has ended, by its
-// agent or by `entire session stop` (which leaves the intent's own end unset),
+// agent, by `entire session stop` or by recovery of an exited agent,
 // with no "ended" left to send. Such a session is no longer here, whatever a
 // late hook says.
 func sessionGoneWithNoEndToSend(st *strategy.SessionState) bool {

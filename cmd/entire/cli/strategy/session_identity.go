@@ -234,7 +234,7 @@ func committedAtHome(repoDir string, state *SessionState) bool {
 	return !state.HomeNotHere && isSessionHomeWorktree(repoDir, state)
 }
 
-// hookInSessionHome is isSessionHomeWorktree for an agent hook running in
+// HookInSessionHome is isSessionHomeWorktree for an agent hook running in
 // worktreeRoot: a turn can end in another worktree of the repository (the
 // agent resumed there). Such a turn records its tokens, and its changes in
 // that worktree's own entry when it can have one (SaveStep), but nothing that
@@ -242,7 +242,7 @@ func committedAtHome(repoDir string, state *SessionState) bool {
 // that tree's absence of the home's untracked files is not a deletion, and its
 // HEAD and branch are not the session's. A state with no recorded worktree
 // (written before WorktreePath existed) counts as home, as before.
-func hookInSessionHome(worktreeRoot string, state *SessionState) bool {
+func HookInSessionHome(worktreeRoot string, state *SessionState) bool {
 	return state.WorktreePath == "" || isSessionHomeWorktree(worktreeRoot, state)
 }
 
