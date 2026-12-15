@@ -160,6 +160,46 @@ func TestReadPiAccounting_Limits(t *testing.T) {
 	}
 }
 
+func TestReadPiAccounting_ScalarChargeBoundary(t *testing.T) {
+	t.Parallel()
+	input := accountingHeader + `{"type":"custom","id":"p"}` + "\n" + `{"type":"message","id":"a","parentId":"p","timestamp":"ts","message":{"role":"assistant","model":"m","usage":{"input":1},"content":[{"type":"toolCall","id":"c","name":"read","arguments":{"path":"xyz"}}]}}`
+	opts := accountingOptions()
+	opts.ToolInputKeys, opts.MaxToolInputBytes = []string{"path"}, 100
+	// p: 256+1; a: 256+1+1; role/timestamp/model: 9+2+1; tool: 128+1+4+3.
+	opts.MaxChargedBytes = 663
+	got, err := ReadPiAccounting(strings.NewReader(input), opts)
+	want := []PiAccountingMessage{{ID: "a", Role: "assistant", Timestamp: "ts", Usage: &CallUsage{Model: "m", InputTokens: 1}, Tools: []PiAccountingTool{{ID: "c", Name: "Read", Input: "xyz"}}}}
+	if err != nil || got.ChargedBytes != 663 || got.Entries != 2 || !reflect.DeepEqual(got.Messages, want) {
+		t.Fatalf("exact scalar charge: %#v %v", got, err)
+	}
+	opts.MaxChargedBytes = 662
+	got, err = ReadPiAccounting(strings.NewReader(input), opts)
+	var limit *PiAccountingLimitError
+	if got != nil || !errors.As(err, &limit) || *limit != (PiAccountingLimitError{Resource: "charged_bytes", Line: 3, Limit: 662, Observed: 663}) {
+		t.Fatalf("scalar charge one under: %#v %v", got, err)
+	}
+}
+
+func TestReadPiAccounting_DuplicateValues(t *testing.T) {
+	t.Parallel()
+	input := accountingHeader + `{"type":"message","id":"a","timestamp":"old","message":{"role":"assistant","usage":{"input":1},"content":[{"type":"toolCall","id":"old","name":"read","arguments":{"path":"old"}}]}}
+{"type":"message","id":"b","message":{"role":"user","content":"visible"}}
+{"type":"message","id":"a","timestamp":"new","message":{"role":"assistant","usage":{"input":2},"content":[{"type":"toolCall","id":"new","name":"write","arguments":{"path":"new"}}]}}`
+	invalid := "\n" + `{"type":"message","id":"a","timestamp":"bad","message":{"role":"assistant","stopReason":42,"usage":{"input":3},"content":[{"type":"toolCall","id":"bad","name":"edit","arguments":{"path":"bad"}}]}}`
+	for _, tc := range []struct{ name, suffix string }{{"last valid replacement", ""}, {"invalid replacement preserves valid", invalid}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := accountingOptions()
+			opts.ToolInputKeys, opts.MaxToolInputBytes = []string{"path"}, 100
+			got, err := ReadPiAccounting(strings.NewReader(input+tc.suffix), opts)
+			want := []PiAccountingMessage{{ID: "a", Role: "assistant", Timestamp: "new", Usage: &CallUsage{InputTokens: 2}, Tools: []PiAccountingTool{{ID: "new", Name: "Write", Input: "new"}}}, {ID: "b", Role: "user"}}
+			if err != nil || !reflect.DeepEqual(got.Messages, want) {
+				t.Fatalf("duplicate values: %#v %v; want %#v", got, err, want)
+			}
+		})
+	}
+}
+
 func TestReadPiAccounting_Input(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
