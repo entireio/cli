@@ -8,7 +8,6 @@ import (
 	"log/slog"
 
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/redact"
 )
@@ -91,7 +90,7 @@ func ResolveRedactionConfig(ctx context.Context, logger *slog.Logger) *ResolvedR
 			res.PackLoadErr = lerr
 			res.RulesUnloadedErr = fmt.Errorf("load redactor packs: %w", lerr)
 		}
-	} else if !errors.Is(rerr, fs.ErrNotExist) && !errors.Is(rerr, paths.ErrNotARepository) {
+	} else if !errors.Is(rerr, fs.ErrNotExist) {
 		res.PackOpenErr = rerr
 		res.RulesUnloadedErr = fmt.Errorf("open .entire for redactor packs: %w", rerr)
 	}
