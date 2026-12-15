@@ -477,7 +477,7 @@ func TestAgentAbsPath(t *testing.T) {
 	require.Equal(t, sub+sep+"a.txt", agentAbsPath("a.txt", sub, root))
 	require.Equal(t, root+sep+"a.txt", agentAbsPath("a.txt", "", root))
 	require.Equal(t, sub+sep+"link/../a.txt", agentAbsPath("link/../a.txt", sub, root), "not cleaned")
-	require.Equal(t, sep+"a.txt", agentAbsPath(sep+"a.txt", sub, root), "rooted")
+	require.Equal(t, filepath.VolumeName(sub)+sep+"a.txt", agentAbsPath(sep+"a.txt", sub, root), "rooted, with the cwd's drive on Windows")
 	abs := filepath.Join(root, "b.txt")
 	require.Equal(t, abs, agentAbsPath(abs, sub, root))
 	require.Equal(t, sep+"a.txt", agentAbsPath("a.txt", sep, root), "a cwd ending in a separator")
