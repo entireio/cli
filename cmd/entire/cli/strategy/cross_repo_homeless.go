@@ -180,13 +180,13 @@ func readHomelessPointers() []crossRepoPointer {
 // it): its owner is not an IDE that hosts the user's terminals, its session
 // has not ended, a turn is in progress (a commit after turn end, from a
 // watcher, a tmux pane or background work, stays unlinked) and that turn is
-// fresh (started within homelessTurnMaxAge, nothing recorded since), and no
+// fresh (started within homelessTurnMaxAge), and no
 // other live session shares its owner.
 func homelessLinkable(p crossRepoPointer, all []crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) bool {
 	if ownerHostsUserTerminals(p.AgentType) || p.TurnState != homelessTurnInProgress {
 		return false
 	}
-	if now.Sub(p.TurnStartedAt) > homelessTurnMaxAge || p.UpdatedAt.After(p.TurnStartedAt) {
+	if now.Sub(p.TurnStartedAt) > homelessTurnMaxAge {
 		return false
 	}
 	homeless := slices.DeleteFunc(slices.Clone(all), func(q crossRepoPointer) bool { return q.Worktree != "" })

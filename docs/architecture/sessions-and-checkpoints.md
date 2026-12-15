@@ -586,8 +586,8 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   pointer is linked only when the caller-session variable names it, its owner
   is in the committing process's ancestry, and `homelessLinkable` holds: the
   owner is not an IDE that hosts the user's terminals, the session has not
-  ended, a turn is in progress, the turn started within 6 hours with nothing
-  recorded since, and no other live session shares the owner. Unclaimed, a
+  ended, a turn is in progress, the turn started within 6 hours, and no
+  other live session shares the owner. Unclaimed, a
   homeless ancestor still competes, so a tie leaves the commit unlinked.
   Commits after turn end (watchers, tmux panes, background work, post-turn
   hooks) are not linked.

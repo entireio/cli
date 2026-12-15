@@ -15,7 +15,7 @@ import (
 )
 
 // inTurn is a homeless pointer of sessionID on owner with a turn started at
-// t0 and nothing recorded since.
+// t0.
 func inTurn(sessionID string, owner proclive.Identity) crossRepoPointer {
 	return crossRepoPointer{
 		SessionID: sessionID, AgentType: agent.AgentTypeClaudeCode, Owner: owner,
@@ -35,8 +35,6 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 	idle.TurnState = homelessTurnIdle
 	stale := inTurn("h", ownerA)
 	stale.TurnStartedAt, stale.UpdatedAt = t0.Add(-homelessTurnMaxAge-time.Minute), t0.Add(-homelessTurnMaxAge-time.Minute)
-	touched := inTurn("h", ownerA)
-	touched.UpdatedAt = t0.Add(time.Second)
 	ide := inTurn("h", ownerA)
 	ide.AgentType = agent.AgentTypeCursor
 	homedSameOwner := crossRepoPointer{SessionID: "homed", Owner: ownerA, Worktree: "/home"}
@@ -61,7 +59,6 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 		"owner exited":                      {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, a0, dead, ""},
 		"idle after turn end":               {[]crossRepoPointer{idle}, []string{"h"}, a0, allAlive, ""},
 		"stale turn after a missed end":     {[]crossRepoPointer{stale}, []string{"h"}, a0, allAlive, ""},
-		"activity recorded after turn":      {[]crossRepoPointer{touched}, []string{"h"}, a0, allAlive, ""},
 		"IDE owner hosts user terminals":    {[]crossRepoPointer{ide}, []string{"h"}, a0, allAlive, ""},
 		"owner shared with a homed session": {[]crossRepoPointer{inTurn("h", ownerA), homedSameOwner}, []string{"h"}, a0, allAlive, ""},
 		// The older session of one owner ended with /clear; the newer links.
