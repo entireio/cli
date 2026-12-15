@@ -298,7 +298,8 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		return nil
 	}
 	if enabled, _ := authorize.IsEnabled(); !enabled {
-		return a.engage(authorize)
+		a.engage(authorize)
+		return nil
 	}
 	a.consent = append(a.consent, describePage(a.page))
 	return authorize.Click()
@@ -307,11 +308,11 @@ func (a *approver) stepGitHub(current *url.URL) error {
 // engage makes the page look focused and in use: GitHub keeps the OAuth
 // Authorize button disabled against clickjacking, and a headless page never
 // earns it on its own. The next step clicks the button once it is enabled.
-func (a *approver) engage(button playwright.Locator) error {
-	if err := a.page.BringToFront(); err != nil {
-		return err
-	}
-	return button.Hover(playwright.LocatorHoverOptions{Force: playwright.Bool(true)})
+// Best effort: a button that never enables is left to the stall check, which
+// describes the page.
+func (a *approver) engage(button playwright.Locator) {
+	_ = a.page.BringToFront()
+	_ = button.Hover(playwright.LocatorHoverOptions{Force: playwright.Bool(true), Timeout: playwright.Float(1000)})
 }
 
 // grantsToEntire reports whether the OAuth page on current hands its grant to
