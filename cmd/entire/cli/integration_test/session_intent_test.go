@@ -248,6 +248,7 @@ func newSessionIntentEnvWithOrigin(t *testing.T, originURL string) (*TestEnv, *s
 	}
 	server := newSessionIntentServer(t)
 	configureTrailResumeIntegrationAuth(t, env, server.URL)
+	trackDetachedChildren(t, env)
 	return env, server
 }
 
