@@ -5945,3 +5945,44 @@ func TestRunEnableInteractive_RefusesUnparseableTarget(t *testing.T) {
 		t.Errorf("the unparseable file was rewritten: %s", got)
 	}
 }
+
+// Telemetry is asked once. An answer in the user settings file counts, and it
+// stays there: the first-time enable neither asks again nor copies the
+// person's consent into the committed file, where it would bind the team.
+// --telemetry=false still writes an opt-out to the file being created.
+func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *testing.T) {
+	tests := []struct {
+		name        string
+		opts        EnableOptions
+		wantProject string // the project file's raw telemetry value, "" for absent
+	}{
+		{name: "answered elsewhere is left there", opts: EnableOptions{Yes: true, Telemetry: true}, wantProject: ""},
+		{name: "explicit opt-out is still written", opts: EnableOptions{Yes: true, Telemetry: false}, wantProject: "false"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupTestRepo(t)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": true}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeClaudeHooksFixture(t)
+
+			enableInteractively(t, tt.opts)
+
+			if got := string(rawSettings(t, settings.LoadProjectRaw)["telemetry"]); got != tt.wantProject {
+				t.Errorf("project telemetry = %q, want %q", got, tt.wantProject)
+			}
+			// The user tier applies above the project file, so the person's
+			// answer stays in effect either way.
+			merged, err := LoadEntireSettings(context.Background())
+			if err != nil {
+				t.Fatalf("LoadEntireSettings: %v", err)
+			}
+			if merged.Telemetry == nil || !*merged.Telemetry {
+				t.Errorf("effective telemetry = %v, want the user settings file's true", merged.Telemetry)
+			}
+		})
+	}
+}

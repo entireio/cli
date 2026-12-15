@@ -1786,19 +1786,23 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return err
 	}
 
-	// Ask about telemetry consent (only if not already asked).
-	// --yes skips the interactive prompt but still respects --telemetry=false
-	// and ENTIRE_TELEMETRY_OPTOUT — it only auto-answers the interactive question.
-	if opts.Yes {
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			targetSettings.Telemetry = &f
-		} else if targetSettings.Telemetry == nil {
-			t := true
-			targetSettings.Telemetry = &t
+	// Ask about telemetry consent only if not already answered, in this file
+	// or any other layer; an answer stays where it was given rather than
+	// being copied into the file written here. --yes skips the interactive
+	// prompt but still respects --telemetry=false and ENTIRE_TELEMETRY_OPTOUT,
+	// which write an opt-out to this file.
+	switch {
+	case !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
+		f := false
+		targetSettings.Telemetry = &f
+	case telemetryAnswered(ctx, targetSettings):
+	case opts.Yes:
+		t := true
+		targetSettings.Telemetry = &t
+	default:
+		if err := promptTelemetryConsent(targetSettings, opts.Telemetry); err != nil {
+			return fmt.Errorf("telemetry consent: %w", err)
 		}
-	} else if err := promptTelemetryConsent(targetSettings, opts.Telemetry); err != nil {
-		return fmt.Errorf("telemetry consent: %w", err)
 	}
 	// Save again to persist telemetry choice
 	if err := saveSettings(); err != nil {
@@ -1834,6 +1838,17 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	printSetupCheckpointDestinationNote(ctx, w)
 
 	return nil
+}
+
+// telemetryAnswered reports whether a telemetry answer is already stored: in
+// target, or in the merged view, which folds in the user settings file and
+// the local file. An unreadable merged view counts as unanswered.
+func telemetryAnswered(ctx context.Context, target *EntireSettings) bool {
+	if target.Telemetry != nil {
+		return true
+	}
+	merged, err := LoadEntireSettings(ctx)
+	return err == nil && merged.Telemetry != nil
 }
 
 // printEnabledStatus prints agents, a hint about `entire agent`, and the
