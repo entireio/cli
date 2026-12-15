@@ -330,6 +330,14 @@ func TestPrePushWithholdsCheckpointsWhenTheLocalCheckpointRemoteIsMalformed(t *t
 	ps := resolvePushSettings(ctx, "origin")
 	require.ErrorIs(t, ps.withheld, remote.ErrCheckpointRemoteUnroutable)
 	assert.Empty(t, ps.malformedCheckpointRemote, "a withheld entry is not reported as falling back")
+
+	// A push to a raw URL never carries checkpoints, so nothing is withheld
+	// for it, here as in PushURL.
+	raw := resolvePushSettings(ctx, bare)
+	require.NoError(t, raw.withheld, "a raw-URL push must not report checkpoints as withheld")
+	_, enabled, err := remote.PushURL(ctx, bare)
+	require.NoError(t, err)
+	assert.False(t, enabled)
 }
 
 // TestPushCheckpointsWithholdsWhenTheCheckpointRemoteHasNoURL: naming

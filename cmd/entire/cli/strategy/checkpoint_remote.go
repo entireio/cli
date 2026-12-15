@@ -155,12 +155,9 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 			return ps
 		}
 		// A malformed entry the developer wrote themselves is withheld, not
-		// fallen back from. The same predicate PushURL and status use decides,
-		// on the settings already loaded, so this needs no subprocess.
-		if err := remote.WithheldMalformedCheckpointRemote(ctx, s); err != nil {
-			logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
-				slog.String("reason", malformed),
-			)
+		// fallen back from. PushURL asks the same helper, on the settings
+		// already loaded, so a raw-URL push is exempt on both paths.
+		if _, err := remote.WithheldMalformedCheckpointRemoteForPush(ctx, s, pushRemoteName); err != nil {
 			ps.withheld = err
 			return ps
 		}

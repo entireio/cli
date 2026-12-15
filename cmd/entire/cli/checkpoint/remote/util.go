@@ -398,22 +398,14 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
-		if err := WithheldMalformedCheckpointRemote(ctx, s); err != nil {
-			// A push to a raw URL never carries checkpoints, so there is
-			// nothing to withhold: answer as for a valid store (no URL, no
-			// error) rather than claim checkpoints stay local.
-			if _, urlErr := GetPushURLs(ctx, pushRemoteName); urlErr != nil {
-				logging.Debug(ctx, "checkpoint_remote not withheld: push target is not a configured remote",
-					slog.String("push_remote", RedactURLOrPath(pushRemoteName)),
-					slog.String("error", strings.ReplaceAll(urlErr.Error(), pushRemoteName, RedactURLOrPath(pushRemoteName))),
-				)
-				return "", false, nil
-			}
-			logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
-				slog.String("source", s.OwnCheckpointRemoteSource(ctx)),
-				slog.String("reason", s.MalformedCheckpointRemote()),
-			)
-			return "", true, err
+		notARemote, withheld := WithheldMalformedCheckpointRemoteForPush(ctx, s, pushRemoteName)
+		if withheld != nil {
+			return "", true, withheld
+		}
+		if notARemote {
+			// A raw-URL push carries no checkpoints: no URL, no error, as
+			// for a valid store.
+			return "", false, nil
 		}
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {
@@ -681,6 +673,31 @@ func WithheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSe
 	}
 	return fmt.Errorf("%w: %s; fix or remove strategy_options.checkpoint_remote in %s",
 		ErrCheckpointRemoteUnroutable, s.MalformedCheckpointRemote(), s.OwnCheckpointRemoteSource(ctx))
+}
+
+// WithheldMalformedCheckpointRemoteForPush is WithheldMalformedCheckpointRemote
+// for a push to pushRemoteName, shared by PushURL and pre-push so they report
+// the same outcome. A push to a raw URL or an unknown remote never carries
+// checkpoints, so nothing is withheld for it: notARemote is true and withheld
+// nil. As the action site, it logs a withhold.
+func WithheldMalformedCheckpointRemoteForPush(ctx context.Context, s *settings.EntireSettings, pushRemoteName string) (notARemote bool, withheld error) {
+	err := WithheldMalformedCheckpointRemote(ctx, s)
+	if err == nil {
+		return false, nil
+	}
+	if _, urlErr := GetPushURLs(ctx, pushRemoteName); urlErr != nil {
+		logging.Debug(ctx, "checkpoint_remote not withheld: push target is not a configured remote",
+			slog.String("push_remote", RedactURLOrPath(pushRemoteName)),
+			// git's error quotes the raw target, which may carry credentials.
+			slog.String("error", strings.ReplaceAll(urlErr.Error(), pushRemoteName, RedactURLOrPath(pushRemoteName))),
+		)
+		return true, nil
+	}
+	logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
+		slog.String("source", s.OwnCheckpointRemoteSource(ctx)),
+		slog.String("reason", s.MalformedCheckpointRemote()),
+	)
+	return false, err
 }
 
 // Configured reports whether a structured checkpoint_remote is configured.
