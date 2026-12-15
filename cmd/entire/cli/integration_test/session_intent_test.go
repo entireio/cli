@@ -1070,6 +1070,48 @@ func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
 	require.Nil(t, si.Attempt, "no attempt is saved for a body that is not sent")
 }
 
+// A session end starts the end's sender before it condenses, and condensation
+// holds the session's state lock for tens of seconds, longer than the sender's
+// network deadline. The sender waits for the lock outside that deadline and
+// still posts once the lock is free.
+func TestSessionIntent_SenderOutwaitsAHeldStateLock(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	marker := usePrivacyFilterMarker(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+
+	release, err := flock.Acquire(filepath.Join(env.RepoDir, ".git", strategy.SessionLockDirName, sessionID+".lock"))
+	require.NoError(t, err)
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	errs := make(chan error, 1)
+	go func() { errs <- runSenderErr(env, sessionID) }()
+	// The filter runs before the sender waits for the state lock.
+	waitUntil(t, "the sender never ran the privacy filter", fileExists(marker))
+	// Held past the sender's 15 second network deadline, as a condensation holds it.
+	time.Sleep(20 * time.Second)
+	release()
+	released = true
+	select {
+	case err := <-errs:
+		require.NoError(t, err)
+	case <-time.After(time.Minute):
+		t.Fatal("the sender never finished")
+	}
+
+	posts := server.recordedPosts()
+	require.Len(t, posts, 1, "the sender posts once the lock is free")
+	require.Equal(t, "ship it", bodyString(t, posts[0].Body, "intent"))
+	si := sessionIntentState(t, env, sessionID)
+	require.Equal(t, "ship it", si.SentText)
+	require.Nil(t, si.Attempt, "the sent attempt is settled")
+}
+
 // usePrivacyFilterMarker configures a privacy filter stub that redacts nothing
 // and touches the returned marker each time a sender runs it.
 func usePrivacyFilterMarker(t *testing.T, env *TestEnv) string {
