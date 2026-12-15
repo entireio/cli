@@ -29,7 +29,20 @@ func bashResult(id, command string, isError bool) fireEvent {
 	}}
 }
 
+// intentPayloads returns the session_intent payloads that carry an echo.
 func intentPayloads(t *testing.T, log string) []map[string]any {
+	t.Helper()
+	return sessionIntentPayloads(t, log, true)
+}
+
+// stillHerePayloads returns the session_intent payloads a tool result sent to
+// check for a due still-here: no command.
+func stillHerePayloads(t *testing.T, log string) []map[string]any {
+	t.Helper()
+	return sessionIntentPayloads(t, log, false)
+}
+
+func sessionIntentPayloads(t *testing.T, log string, withCommand bool) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
@@ -39,9 +52,105 @@ func intentPayloads(t *testing.T, log string) []map[string]any {
 		}
 		var p map[string]any
 		require.NoError(t, json.Unmarshal([]byte(body), &p))
-		out = append(out, p)
+		if _, has := p["command"]; has == withCommand {
+			out = append(out, p)
+		}
 	}
 	return out
+}
+
+// stillHereCheckMs mirrors the extension's STILL_HERE_CHECK_INTERVAL_MS.
+const stillHereCheckMs = 5 * 60_000
+
+func toolResult(id, tool string) fireEvent {
+	return fireEvent{Event: "tool_result", Data: map[string]any{"toolCallId": id, "toolName": tool, "isError": false, "input": map[string]any{"path": "x"}}}
+}
+
+func advance(ms int) fireEvent { return fireEvent{AdvanceMs: ms} }
+
+// setClockBack moves the wall clock back by ms, as a system clock correction
+// does; elapsed time does not change.
+func setClockBack(ms int) fireEvent { return fireEvent{WallMs: -ms} }
+
+var turnStart = fireEvent{Event: "before_agent_start"}
+
+// Tool results check for a due still-here at most once per check interval,
+// counted from the turn start, which has just checked.
+func TestExtension_ToolResultsCheckStillHere(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			turnStart,
+			toolResult("c1", "read"),
+			advance(stillHereCheckMs - 60_000),
+			toolResult("c2", "grep"),
+			advance(2 * 60_000),
+			bashCall("c3", "ls"), bashResult("c3", "ls", false),
+			toolResult("c4", "read"),
+		},
+	}, payloadEntire)
+
+	got := stillHerePayloads(t, res.HookLog)
+	require.Len(t, got, 1, "hook log: %q", res.HookLog)
+	require.Equal(t, map[string]any{"type": "session_intent", "session_file": "/tmp/pi-session.jsonl"}, got[0])
+}
+
+// The check interval is elapsed time, so setting the system clock back does
+// not hold checks off.
+func TestExtension_ClockSetBackDoesNotHoldOffChecks(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			turnStart,
+			setClockBack(60 * 60_000),
+			advance(stillHereCheckMs + 60_000),
+			toolResult("c1", "read"),
+		},
+	}, payloadEntire)
+	require.Len(t, stillHerePayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
+}
+
+// A first tool result with no turn start in this process, such as a long
+// first call in a resumed session, checks at once.
+func TestExtension_FirstToolResultWithoutTurnStartChecks(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire:      []fireEvent{toolResult("c1", "read"), toolResult("c2", "read")},
+	}, payloadEntire)
+	require.Len(t, stillHerePayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
+}
+
+// An intent echo is never held back, and it restarts the clock: its hook
+// checks for a due still-here too. One that failed states nothing but is
+// still activity.
+func TestExtension_IntentEchoIsNotThrottled(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			turnStart,
+			advance(stillHereCheckMs + 60_000),
+			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			toolResult("c2", "read"),
+			advance(stillHereCheckMs + 60_000),
+			bashCall("c3", intentEcho), bashResult("c3", intentEcho, true),
+		},
+	}, payloadEntire)
+	require.Len(t, intentPayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
+	require.Len(t, stillHerePayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
+}
+
+// A nested Pi (a subagent) has no session of its own to keep alive.
+func TestExtension_StillHereNestedIsIgnored(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire:      []fireEvent{toolResult("c1", "read"), advance(stillHereCheckMs + 60_000), toolResult("c2", "read")},
+	}, payloadEntire, piNestedEnvVar+"=1")
+	require.Empty(t, stillHerePayloads(t, res.HookLog), "hook log: %q", res.HookLog)
 }
 
 // The extension forwards a marked echo once it has run, as the agent wrote it
@@ -105,10 +214,19 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 	require.Equal(t, extractSessionIDFromPath("/tmp/sessions/2026-12-08_abc.jsonl"), event.SessionID)
 	require.Equal(t, "ship it", event.SessionIntent)
 
-	event, err = ag.ParseHookEvent(context.Background(), HookNameSessionIntent,
-		strings.NewReader(`{"type":"session_intent","session_file":"/tmp/sessions/x.jsonl","command":"echo hello"}`))
-	require.NoError(t, err)
-	require.Nil(t, event)
+	// A command with no intent, or none at all, still shows the session is
+	// running.
+	for _, input := range []string{
+		`{"type":"session_intent","session_file":"/tmp/sessions/x.jsonl","command":"echo hello"}`,
+		`{"type":"session_intent","session_file":"/tmp/sessions/x.jsonl"}`,
+	} {
+		event, err = ag.ParseHookEvent(context.Background(), HookNameSessionIntent, strings.NewReader(input))
+		require.NoError(t, err)
+		require.NotNil(t, event, input)
+		require.Equal(t, agent.ToolUse, event.Type)
+		require.Equal(t, extractSessionIDFromPath("/tmp/sessions/x.jsonl"), event.SessionID)
+		require.Empty(t, event.SessionIntent, input)
+	}
 
 	require.Contains(t, ag.HookNames(), HookNameSessionIntent)
 }
