@@ -98,6 +98,8 @@ func entireStoreBackendError(ctx context.Context, repo, backend string) error {
 	if backend == checkpoint.BackendTypeGitRefs || (backend == "" && !branchBackendInEffect(ctx)) {
 		return nil
 	}
+	// repo can come from committed settings: no terminal escapes in the error.
+	repo = tuiutil.SanitizeDisplayText(repo)
 	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes checkpoints only as refs/entire/checkpoints/* refs, not on the entire/checkpoints/v1 branch this repository uses; switch first with `entire configure --checkpoint-backend %s` (`entire doctor migrate-checkpoints` then copies existing checkpoints), or pass --checkpoint-backend %s with --checkpoint-remote",
 		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs, checkpoint.BackendTypeGitRefs)
 }

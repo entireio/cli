@@ -206,3 +206,12 @@ func TestDryRunPushToStore(t *testing.T) {
 	err := dryRunPushToStore(ctx, filepath.Join(t.TempDir(), "missing.git"))
 	require.Error(t, err)
 }
+
+// Not parallel: t.Chdir.
+func TestEntireStoreBackendError_SanitizesRepo(t *testing.T) {
+	_, _ = entireStoreTestRepo(t, "", `{"enabled":true}`)
+	err := entireStoreBackendError(context.Background(), "proj/\x1b]0;pwned\x07x", checkpoint.BackendTypeGitBranch)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.NotContains(t, err.Error(), "\x07")
+}
