@@ -174,17 +174,7 @@ func (c statusClaim) namedThroughFilesystem(exact map[string]struct{}, modified,
 	listed := c.lstatListed(modified, created)
 	opensNothing := false
 	for _, name := range names {
-		rel, inside := worktreeRelName(c.repoRoot, name)
-		if !inside || rel == "" {
-			continue
-		}
-		info, err := root.Lstat(rel)
-		if err == nil && !matchListed(info, listed, named) && info.Mode()&fs.ModeSymlink != 0 {
-			info, err = root.Stat(rel)
-			if err == nil {
-				matchListed(info, listed, named)
-			}
-		}
+		err := c.matchName(root, name, listed, named)
 		if errors.Is(err, fs.ErrNotExist) {
 			opensNothing = true
 		} else if err != nil {
@@ -197,6 +187,26 @@ func (c statusClaim) namedThroughFilesystem(exact map[string]struct{}, modified,
 		}
 	}
 	return named, true
+}
+
+// matchName adds to named each listed file that name, an agent path, opens
+// through root: lstat'ed first, and followed only when it is a link that
+// matches no listed file. The error is the root's, which matches
+// fs.ErrNotExist when name opens nothing. A name outside the worktree as
+// spelled is not probed.
+func (c statusClaim) matchName(root *os.Root, name string, listed map[string]fs.FileInfo, named map[string]struct{}) error {
+	rel, inside := worktreeRelName(c.repoRoot, name)
+	if !inside || rel == "" {
+		return nil
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || matchListed(info, listed, named) || info.Mode()&fs.ModeSymlink == 0 {
+		return err //nolint:wrapcheck // the caller tests for fs.ErrNotExist
+	}
+	if info, err = root.Stat(rel); err == nil {
+		matchListed(info, listed, named)
+	}
+	return err //nolint:wrapcheck // the caller tests for fs.ErrNotExist
 }
 
 // lstatListed lstats each file of the lists that is present in the worktree.
