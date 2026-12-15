@@ -853,7 +853,8 @@ func TestRunAuthStatus_MarksTheCallersOwnSession(t *testing.T) {
 
 	token := makeTestJWT(t, `{"iss":"https://eu.auth.entire.io","fid":"fam-2"}`)
 	// The caller's own session must still be live whenever the test runs.
-	ownExpiry := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	// 10.5 days sits mid-bucket in humanizeDuration, away from any rounding edge.
+	ownExpiry := time.Now().Add(10*24*time.Hour + 12*time.Hour).UTC().Format(time.RFC3339)
 	target := statusTarget{coreURL: testCoreURL, token: token, activeContext: "eu.auth.entire.io", totalContexts: 1}
 	listSessions := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{
