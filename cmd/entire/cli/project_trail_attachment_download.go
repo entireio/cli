@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
-	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
@@ -51,10 +50,6 @@ func downloadTrailAttachments(cmd *cobra.Command, target *projectTrailTarget, id
 	if _, err := target.Client.ProjectTrailRequest(cmd.Context(), http.MethodGet, collection, nil, nil, &list); err != nil {
 		return fmt.Errorf("list attachments: %w", err)
 	}
-	root, err := osroot.SharedWorkingDirectory()
-	if err != nil {
-		return fmt.Errorf("open download directory: %w", err)
-	}
 	var failures []error
 	for _, a := range list.Attachments {
 		if id != "" && !strings.EqualFold(id, a.ID) {
@@ -67,7 +62,7 @@ func downloadTrailAttachments(cmd *cobra.Command, target *projectTrailTarget, id
 			fmt.Fprintf(cmd.ErrOrStderr(), "Skipping incomplete attachment %s\n", tuiutil.SanitizeTerminalLabel(a.ID))
 			continue
 		}
-		name, err := downloadTrailAttachment(cmd.Context(), root, target, collection, a)
+		name, err := downloadTrailAttachment(cmd.Context(), target, collection, a)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("download attachment %s: %w", tuiutil.SanitizeTerminalLabel(a.ID), err))
 		} else {
@@ -89,7 +84,7 @@ func downloadTrailAttachments(cmd *cobra.Command, target *projectTrailTarget, id
 	return errors.Join(failures...)
 }
 
-func downloadTrailAttachment(ctx context.Context, root *os.Root, target *projectTrailTarget, collection string, a api.ProjectTrailAttachment) (string, error) {
+func downloadTrailAttachment(ctx context.Context, target *projectTrailTarget, collection string, a api.ProjectTrailAttachment) (string, error) {
 	if !looksLikeULID(a.ID) || a.SizeBytes < 0 || a.SizeBytes > trailAttachmentMaxBytes {
 		return "", errors.New("invalid attachment ID or size")
 	}
@@ -102,13 +97,14 @@ func downloadTrailAttachment(ctx context.Context, root *os.Root, target *project
 		return "", err
 	}
 	name := attachmentDownloadName(a)
-	file, err := osroot.OpenFileNoFollow(root, name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	// O_EXCL refuses any existing entry, including a dangling symlink.
+	file, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600) //nolint:gosec // G304: attachmentDownloadName returns a single validated filename in the current directory
 	if err != nil {
 		return "", fmt.Errorf("create download: %w", err)
 	}
 	_, writeErr := file.Write(data)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return "", fmt.Errorf("save download: %w", errors.Join(err, root.Remove(name)))
+		return "", fmt.Errorf("save download: %w", errors.Join(err, os.Remove(name)))
 	}
 	return name, nil
 }

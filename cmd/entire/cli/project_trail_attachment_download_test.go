@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 const secondAttachmentID = "01ARZ3NDEKTSV4RRFFQ69G5ATV"
@@ -94,6 +96,21 @@ func TestTrailAttachmentDownloadOne(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "keep", string(data))
 	assert.NoFileExists(t, secondAttachmentID+"-image.png")
+}
+
+func TestTrailAttachmentDownloadRefusesDanglingSymlink(t *testing.T) {
+	testutil.SkipWithoutSymlinks(t)
+	setupAttachmentDownloads(t, "/unused")
+	target := filepath.Join(t.TempDir(), "outside.png")
+	const name = trailAttachmentTestID + "-image.png"
+	require.NoError(t, os.Symlink(target, name))
+
+	_, _, err := executeProjectTrailTest(t, trailAttachmentArgs("download", "--id", trailAttachmentTestID)...)
+	require.ErrorIs(t, err, os.ErrExist)
+	assert.NoFileExists(t, target)
+	got, err := os.Readlink(name)
+	require.NoError(t, err)
+	assert.Equal(t, target, got)
 }
 
 func TestTrailAttachmentDownloadDenied(t *testing.T) {
