@@ -254,7 +254,7 @@ func fetchCheckpointRefFrom(
 		// takes this path too: writes fell back to the elected remote for it,
 		// so reads follow them there, classified as for a vetoed store
 		// (fetchURLResolved).
-		followsElected := loadErr == nil && (s.GetCheckpointRemote() != nil || UnusableCheckpointRemoteFallsBack(ctx, s))
+		followsElected := loadErr == nil && CheckpointReadsFollowElected(ctx, s)
 		if followsElected && electionErr == nil && len(readRemotes) > 0 && readRemotes[0] != "" {
 			fetchCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 			defer cancel()

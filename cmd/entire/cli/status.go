@@ -891,9 +891,10 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 			b.WriteString(sty.render(sty.yellow, "  ! "+line))
 		}
 	}
-	// A withheld entry is already named by info.Err, and "checkpoints use the
-	// git remote instead" would misstate it.
-	if info.Malformed != "" && info.Err == "" {
+	// Set only for an entry that falls back (a withheld one is reported
+	// through info.Err instead), so it prints whenever --json emits
+	// checkpoint_remote_malformed, an election failure included.
+	if info.Malformed != "" {
 		b.WriteString("\n")
 		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}

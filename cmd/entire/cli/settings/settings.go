@@ -2540,10 +2540,11 @@ func (s *EntireSettings) MalformedCheckpointRemote() string {
 }
 
 // OwnCheckpointRemoteSource names the developer-owned file the checkpoint_remote
-// in effect came from: ".entire/settings.local.json" when an untracked local
-// file sets it, "the user settings file" when this repository's user-tier
-// entry supplied it, or "" when it came from the committed settings, a tracked
-// "local" file, or is absent.
+// in effect came from: ".entire/settings.local.json" when a local file not
+// proven tracked sets it, "the user settings file" when this repository's
+// user-tier entry supplied it, or "" when it came from the committed settings,
+// a "local" file still in HEAD but not the index, or is absent. (A local file
+// in the index never reaches here: the loader drops that layer.)
 //
 // It answers by provenance, not by parsing, so it covers a malformed entry
 // too. That is what it is for: a destination the developer wrote and mistyped
@@ -2559,7 +2560,7 @@ func (s *EntireSettings) OwnCheckpointRemoteSource(ctx context.Context) string {
 	if s == nil || !s.HasCheckpointRemoteKey() {
 		return ""
 	}
-	if CheckpointRemoteIsLocalOnly(ctx) {
+	if checkpointRemoteInLocalFileNotProvenTracked(ctx) {
 		return ".entire/settings.local.json"
 	}
 	if s.userCheckpointRemote == nil {
@@ -2575,6 +2576,22 @@ func (s *EntireSettings) OwnCheckpointRemoteSource(ctx context.Context) string {
 		return ""
 	}
 	return "the user settings file"
+}
+
+// checkpointRemoteInLocalFileNotProvenTracked reports whether the local file
+// sets checkpoint_remote and is not proven tracked in the index or HEAD.
+//
+// Deliberately looser than CheckpointRemoteIsLocalOnly, which also refuses an
+// unverifiable file: that predicate grants trust to a store, so doubt must
+// deny it. This one decides whether a malformed entry is withheld, the safe
+// direction, so doubt counts as the developer's, as the loader does when it
+// keeps an unverifiable local layer.
+func checkpointRemoteInLocalFileNotProvenTracked(ctx context.Context) bool {
+	path, raw, exists, err := LoadLocalRaw(ctx)
+	if err != nil || !exists || !rawHasKey(raw, "strategy_options", "checkpoint_remote") {
+		return false
+	}
+	return classifyLocalSettingsDeep(ctx, path) != localTracked
 }
 
 // SetCheckpointPushRemoteLocal records an explicit clone-local checkpoint push

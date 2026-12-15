@@ -1677,7 +1677,10 @@ func TestPushURL_MalformedOwnCheckpointRemoteIsWithheld(t *testing.T) {
 			committed: `{"strategy_options":{"checkpoint_remote":` + malformed + `}}`,
 		},
 		{
-			name:       "tracked_local_file_falls_back",
+			// In HEAD but not the index: the loader keeps the layer (it drops
+			// only an index-tracked file), but the file is committed history,
+			// not the developer's own, so the entry falls back.
+			name:       "local_file_in_head_falls_back",
 			local:      `{"strategy_options":{"checkpoint_remote":` + malformed + `}}`,
 			trackLocal: true,
 		},
@@ -1709,11 +1712,21 @@ func TestPushURL_MalformedOwnCheckpointRemoteIsWithheld(t *testing.T) {
 			if tc.trackLocal {
 				runGit(t, repoDir, "add", "-f", ".entire")
 				runGit(t, repoDir, "commit", "-m", "track local settings")
+				runGit(t, repoDir, "rm", "--cached", "-q", ".entire/settings.local.json")
 			}
+			t.Cleanup(settings.ClearVersionedPathCache)
+			settings.ClearVersionedPathCache()
 			t.Cleanup(settings.ClearOriginKeyCache)
 			t.Chdir(repoDir)
 			settings.ClearOriginKeyCache()
 
+			if tc.trackLocal {
+				// The row must reach the provenance check, not the no-key
+				// fallback an index-tracked (dropped) local layer would give.
+				s, loadErr := settings.Load(context.Background())
+				require.NoError(t, loadErr)
+				require.NotEmpty(t, s.MalformedCheckpointRemote(), "the local layer must be loaded")
+			}
 			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
 			if tc.wantWithheld == "" {
 				if err != nil || gotEnabled || gotURL != originURL {

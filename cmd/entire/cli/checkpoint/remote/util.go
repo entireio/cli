@@ -155,7 +155,7 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	config := s.GetCheckpointRemote()
-	if config == nil && !UnusableCheckpointRemoteFallsBack(ctx, s) {
+	if !CheckpointReadsFollowElected(ctx, s) {
 		url, authoritative, err := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		return url, authoritative, false, err
 	}
@@ -399,6 +399,20 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	config := s.GetCheckpointRemote()
 	if config == nil {
 		if err := WithheldMalformedCheckpointRemote(ctx, s); err != nil {
+			// A push to a raw URL never carries checkpoints, so there is
+			// nothing to withhold: answer as for a valid store (no URL, no
+			// error) rather than claim checkpoints stay local.
+			if _, urlErr := GetPushURLs(ctx, pushRemoteName); urlErr != nil {
+				logging.Debug(ctx, "checkpoint_remote not withheld: push target is not a configured remote",
+					slog.String("push_remote", RedactURLOrPath(pushRemoteName)),
+					slog.String("error", strings.ReplaceAll(urlErr.Error(), pushRemoteName, RedactURLOrPath(pushRemoteName))),
+				)
+				return "", false, nil
+			}
+			logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
+				slog.String("source", s.OwnCheckpointRemoteSource(ctx)),
+				slog.String("reason", s.MalformedCheckpointRemote()),
+			)
 			return "", true, err
 		}
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
@@ -581,56 +595,92 @@ func logFetchSideRefusal(ctx context.Context, unusable bool, checkpointRepo, rea
 	)
 }
 
+// CheckpointRemoteState classifies the checkpoint_remote in effect by what
+// each direction does with it. Every routing predicate below derives from
+// ClassifyCheckpointRemote, so parse, null and provenance are combined in one
+// place and the callers cannot drift.
+type CheckpointRemoteState int
+
+const (
+	// CheckpointRemoteAbsent: no checkpoint_remote key.
+	CheckpointRemoteAbsent CheckpointRemoteState = iota
+	// CheckpointRemoteUsable: a well-formed entry. The ownership vote then
+	// decides whether it is used (committed) or trusted (developer-owned).
+	CheckpointRemoteUsable
+	// CheckpointRemoteNull: a JSON null, which names no store. In a
+	// developer's own layer it unsets the project's store for their clone.
+	// Writes fall back to the push remote.
+	CheckpointRemoteNull
+	// CheckpointRemoteMalformedFallsBack: a malformed entry that did not come
+	// from a developer-owned file. Writes fall back to the push remote: that
+	// is the anti-bypass rule, and withholding there would let a repository
+	// switch off checkpoint sync for everyone who clones it.
+	CheckpointRemoteMalformedFallsBack
+	// CheckpointRemoteMalformedWithheld: a malformed entry the developer wrote
+	// (OwnCheckpointRemoteSource). It is their explicit choice of a separate
+	// store, so checkpoints stay local rather than go to a push remote that
+	// may be a public code repository.
+	CheckpointRemoteMalformedWithheld
+)
+
+// ClassifyCheckpointRemote reports the state of the checkpoint_remote in effect.
+func ClassifyCheckpointRemote(ctx context.Context, s *settings.EntireSettings) CheckpointRemoteState {
+	switch {
+	case s == nil || !s.HasCheckpointRemoteKey():
+		return CheckpointRemoteAbsent
+	case s.GetCheckpointRemote() != nil:
+		return CheckpointRemoteUsable
+	case s.MalformedCheckpointRemote() == "":
+		return CheckpointRemoteNull
+	case s.OwnCheckpointRemoteSource(ctx) != "":
+		return CheckpointRemoteMalformedWithheld
+	default:
+		return CheckpointRemoteMalformedFallsBack
+	}
+}
+
 // UnusableCheckpointRemoteFallsBack reports whether a checkpoint_remote key is
 // present but names no usable store, and writes fell back to the push remote
-// for it: a malformed committed entry, or a null in any layer (a developer's
-// null unsets the project's store for their clone). Reads follow those writes
-// to the elected remote, classified as for a vetoed store (fetchURLResolved).
-// A malformed entry the developer wrote is withheld instead
-// (WithheldMalformedCheckpointRemote), so nothing was written for it and it is
-// excluded.
+// for it: a malformed committed entry, or a null in any layer. Reads follow
+// those writes to the elected remote, classified as for a vetoed store
+// (fetchURLResolved).
 func UnusableCheckpointRemoteFallsBack(ctx context.Context, s *settings.EntireSettings) bool {
-	if s == nil || !s.HasCheckpointRemoteKey() || s.GetCheckpointRemote() != nil {
+	state := ClassifyCheckpointRemote(ctx, s)
+	return state == CheckpointRemoteNull || state == CheckpointRemoteMalformedFallsBack
+}
+
+// CheckpointReadsFollowElected reports whether checkpoint reads resolve through
+// the elected remote's ownership vote (FetchURL with a lead candidate): a
+// usable store, or an unusable entry whose writes fell back there. With no
+// entry, or one that is withheld, nothing was routed for it and reads keep
+// the plain path.
+func CheckpointReadsFollowElected(ctx context.Context, s *settings.EntireSettings) bool {
+	switch ClassifyCheckpointRemote(ctx, s) {
+	case CheckpointRemoteUsable, CheckpointRemoteNull, CheckpointRemoteMalformedFallsBack:
+		return true
+	case CheckpointRemoteAbsent, CheckpointRemoteMalformedWithheld:
 		return false
 	}
-	return s.MalformedCheckpointRemote() == "" || s.OwnCheckpointRemoteSource(ctx) == ""
+	return false
 }
 
 // MalformedCommittedCheckpointRemote reports whether the checkpoint_remote in
-// effect is malformed and did not come from a developer-owned file: the
-// committed settings, or a tracked "local" file. Both directions treat it as a
-// store the ownership vote refused — writes fall back to the push remote, and
-// reads follow them there — while a malformed entry the developer wrote is
-// withheld instead (WithheldMalformedCheckpointRemote).
+// effect is malformed and falls back (CheckpointRemoteMalformedFallsBack).
+// This is the entry status, enable and pre-push name as ignored.
 func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
-	return s.MalformedCheckpointRemote() != "" && s.OwnCheckpointRemoteSource(ctx) == ""
+	return ClassifyCheckpointRemote(ctx, s) == CheckpointRemoteMalformedFallsBack
 }
 
 // WithheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
-// malformed checkpoint_remote the developer wrote themselves (in
-// .entire/settings.local.json or the user settings file), and nil otherwise.
-//
-// Such an entry is the developer's explicit choice of a separate store, so it
-// is withheld like an owned store routeToProvider cannot build a URL for,
-// rather than falling back to the push remote, which may be a public code
-// repository. A malformed committed entry still falls back: that is the
-// anti-bypass rule, and withholding there would let a repository switch off
-// checkpoint sync for everyone who clones it.
+// malformed checkpoint_remote the developer wrote themselves
+// (CheckpointRemoteMalformedWithheld), and nil otherwise. It does not log:
+// status asks it too, so the action site (PushURL) logs.
 func WithheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) error {
-	reason := s.MalformedCheckpointRemote()
-	if reason == "" {
+	if ClassifyCheckpointRemote(ctx, s) != CheckpointRemoteMalformedWithheld {
 		return nil
 	}
-	source := s.OwnCheckpointRemoteSource(ctx)
-	if source == "" {
-		return nil
-	}
-	logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
-		slog.String("source", source),
-		slog.String("reason", reason),
-	)
 	return fmt.Errorf("%w: %s; fix or remove strategy_options.checkpoint_remote in %s",
-		ErrCheckpointRemoteUnroutable, reason, source)
+		ErrCheckpointRemoteUnroutable, s.MalformedCheckpointRemote(), s.OwnCheckpointRemoteSource(ctx))
 }
 
 // Configured reports whether a structured checkpoint_remote is configured.

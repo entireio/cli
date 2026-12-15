@@ -183,6 +183,10 @@ func TestFetchCheckpointRefFrom_MalformedCommittedCheckpointRemoteFollowsWrites(
 		{name: "newer ref on upstream wins over origin", settings: malformedCommittedSettings, refOnUpstream: true, refOnOrigin: true, wantUpstream: true},
 		{name: "ref on neither is absence", settings: malformedCommittedSettings, wantAbsence: true},
 		{name: "null value", settings: `{"enabled":true,"strategy_options":{"checkpoint_remote":null}}`, refOnUpstream: true, refOnOrigin: true, wantUpstream: true},
+		// Deliberate: writes fell back to upstream, so a ref only on origin is
+		// legacy data the elected-remote read does not retry, unlike no key.
+		{name: "ref only on origin is absence", settings: malformedCommittedSettings, refOnOrigin: true, wantAbsence: true},
+		{name: "null with ref only on origin is absence", settings: `{"enabled":true,"strategy_options":{"checkpoint_remote":null}}`, refOnOrigin: true, wantAbsence: true},
 		{name: "non-object value", settings: `{"enabled":true,"strategy_options":{"checkpoint_remote":42}}`, refOnUpstream: true, refOnOrigin: true, wantUpstream: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

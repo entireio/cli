@@ -155,9 +155,12 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 			return ps
 		}
 		// A malformed entry the developer wrote themselves is withheld, not
-		// fallen back from: PushURL decides which, so status, enable and the
-		// remote topology report the same outcome this push acts on.
-		if _, _, err := remote.PushURL(ctx, pushRemoteName); errors.Is(err, remote.ErrCheckpointRemoteUnroutable) {
+		// fallen back from. The same predicate PushURL and status use decides,
+		// on the settings already loaded, so this needs no subprocess.
+		if err := remote.WithheldMalformedCheckpointRemote(ctx, s); err != nil {
+			logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
+				slog.String("reason", malformed),
+			)
 			ps.withheld = err
 			return ps
 		}
