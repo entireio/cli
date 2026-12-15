@@ -104,6 +104,7 @@ var callerSessionEnvVars = []string{
 	"COPILOT_AGENT_SESSION_ID",
 	"CURSOR_CONVERSATION_ID",
 	"PI_SESSION_ID",
+	"ZCODE_SESSION_ID",
 }
 
 // CallerSessionEnvVars returns every caller-session variable name a built-in

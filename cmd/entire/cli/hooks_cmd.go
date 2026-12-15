@@ -19,6 +19,7 @@ import (
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/opencode"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/vogon"
+	_ "github.com/entireio/cli/cmd/entire/cli/agent/zcode"
 
 	// support external agents
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"

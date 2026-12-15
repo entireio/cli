@@ -29,6 +29,9 @@ var relocationEnvVars = []string{
 	// OpenCode's global config directory, where global enable installs its
 	// user-level plugin.
 	"XDG_CONFIG_HOME",
+	// ZCode's SQLite session store path overrides.
+	"ZCODE_SESSION_DB",
+	"ZCODE_SESSION_DB_PATH",
 }
 
 // RelocationEnvVars returns every relocation variable a built-in agent honors,
@@ -132,6 +135,8 @@ func RefusedRelocationEnvVars() []error {
 var tildeExpandingEnvVars = []string{
 	"PI_CODING_AGENT_DIR",
 	"PI_CODING_AGENT_SESSION_DIR",
+	"ZCODE_SESSION_DB",
+	"ZCODE_SESSION_DB_PATH",
 }
 
 // expandLeadingTilde maps "~" and "~/rest" onto the user's home the way Pi's

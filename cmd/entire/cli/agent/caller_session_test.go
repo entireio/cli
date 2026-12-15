@@ -19,6 +19,7 @@ var callerSessionEnvVarByAgent = map[types.AgentName]string{
 	AgentNameCursor:     "CURSOR_CONVERSATION_ID",
 	AgentNameCopilotCLI: "COPILOT_AGENT_SESSION_ID",
 	AgentNamePi:         "PI_SESSION_ID",
+	AgentNameZCode:      "ZCODE_SESSION_ID",
 }
 
 func TestCallerSessionEnvVar_MatchesTheVendorsName(t *testing.T) {

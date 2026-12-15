@@ -12,6 +12,7 @@ import (
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/opencode"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	_ "github.com/entireio/cli/cmd/entire/cli/agent/zcode"
 )
 
 func TestResumeCommandSpecMatchesFormattedResumeCommand(t *testing.T) {
@@ -25,6 +26,7 @@ func TestResumeCommandSpecMatchesFormattedResumeCommand(t *testing.T) {
 		agent.AgentNameFactoryAIDroid,
 		agent.AgentNameOpenCode,
 		agent.AgentNamePi,
+		agent.AgentNameZCode,
 	} {
 		t.Run(string(name), func(t *testing.T) {
 			t.Parallel()

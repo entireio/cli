@@ -172,6 +172,7 @@ const (
 	AgentNameFactoryAIDroid types.AgentName = "factoryai-droid"
 	AgentNameOpenCode       types.AgentName = "opencode"
 	AgentNamePi             types.AgentName = "pi"
+	AgentNameZCode          types.AgentName = "zcode"
 )
 
 // Agent type constants (type identifiers stored in metadata/trailers)
@@ -184,6 +185,7 @@ const (
 	AgentTypeFactoryAIDroid types.AgentType = "Factory AI Droid"
 	AgentTypeOpenCode       types.AgentType = "OpenCode"
 	AgentTypePi             types.AgentType = "Pi"
+	AgentTypeZCode          types.AgentType = "ZCode"
 	AgentTypeUnknown        types.AgentType = "Unknown"
 
 	// AgentTypeGemini tags checkpoints recorded before Gemini CLI support was
