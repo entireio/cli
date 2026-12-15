@@ -47,8 +47,8 @@ func record(ctx context.Context, kind HomelessEventKind, owner proclive.Identity
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: kind, AgentType: agent.AgentTypeClaudeCode, Owner: owner, Now: at})
 }
 
-// Homeless pointers go to their own directory, which selection (and binaries
-// that predate it) never read, and record the session end.
+// Homeless pointers go to their own directory, which the homed pointer reader
+// (and v0.13.7 and older) skip, and record the session end.
 func TestHomelessPointer_SeparateDir(t *testing.T) {
 	cfg := globalOn(t)
 	ctx := context.Background()
@@ -59,7 +59,7 @@ func TestHomelessPointer_SeparateDir(t *testing.T) {
 		t.Fatalf("homed pointer directory touched: %v", err)
 	}
 	if got := readCrossRepoPointers(); len(got) != 0 {
-		t.Fatalf("selection reads homeless pointers: %+v", got)
+		t.Fatalf("homed pointer reader returns homeless pointers: %+v", got)
 	}
 	got := readHomeless(t)
 	if len(got) != 1 {
