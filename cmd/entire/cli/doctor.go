@@ -168,7 +168,7 @@ func checkUserConfig(cmd *cobra.Command) error {
 
 func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The config check does not need a repository, and doctor is where an
-	// invalid config.json is reported. Every check below reads the repo.
+	// invalid config.json is reported. Most checks below read the repo.
 	// Outside one, each fails on its own and the report is a stack of wrapped
 	// git errors. Stop and name the absence once, the same way `doctor bundle`
 	// and `doctor logs` do. A failure to find out which repository this is
@@ -178,6 +178,12 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	ctx := cmd.Context()
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		// The per-user checks among those below read only per-user state, so
+		// they still report here: with global enable, doctor run from outside
+		// any repository is how a developer checks their user-level hooks, and
+		// it is the only place an unreadable user settings file is named.
+		checkUserLevelHooks(cmd)
+		checkUserRedaction(cmd)
 		cmd.SilenceUsage = true
 		return errors.New("not a git repository")
 	}

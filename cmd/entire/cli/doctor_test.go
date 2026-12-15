@@ -27,6 +27,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
@@ -258,18 +259,35 @@ func writeRootlessMetadataCommit(t *testing.T, repo *git.Repository, message str
 	return hash
 }
 
-// Outside a repository, doctor still reports an invalid per-user config, then
-// stops with one "not a git repository" error instead of running every
-// repository check and printing each failure.
+// Outside a repository, doctor still runs the checks that read only per-user
+// state (config.json, user-level hooks, user redaction rules), then stops with
+// one "not a git repository" error instead of running every repository check
+// and printing each failure.
 func TestRunSessionsFix_NotAGitRepository(t *testing.T) {
 	// Cannot use t.Parallel(): t.Chdir, t.Setenv, and the worktree-root cache.
 	for _, tc := range []struct {
-		name       string
-		badConfig  bool
-		wantOutput []string
+		name         string
+		badConfig    bool
+		userSettings string
+		wantOutput   []string
 	}{
 		{name: "valid config", wantOutput: nil},
 		{name: "invalid config", badConfig: true, wantOutput: []string{"Per-user config: INVALID", `unknown key "tokenstore"`}},
+		{
+			name:         "global enable reports user-level hooks",
+			userSettings: `{"global_enable": true}`,
+			wantOutput:   []string{"Claude Code user-level hooks: MISSING"},
+		},
+		{
+			name:         "unreadable user settings",
+			userSettings: `{"global_enable": tru`,
+			wantOutput:   []string{"Entire user settings: UNREADABLE"},
+		},
+		{
+			name:         "user redaction rule not applied",
+			userSettings: `{"user_redaction":{"all":{"custom_redactions":{"A":"aaa_[0-9"}}}}`,
+			wantOutput:   []string{"User redaction rules: NOT ALL APPLIED"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.IsolateGitConfigEnv(t)
@@ -278,6 +296,14 @@ func TestRunSessionsFix_NotAGitRepository(t *testing.T) {
 			} else {
 				t.Setenv(userdirs.EnvConfigDir, t.TempDir())
 			}
+			if tc.userSettings != "" {
+				settingsPath := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+				if err := os.WriteFile(settingsPath, []byte(tc.userSettings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			isolateAgentUserHomes(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 			t.Chdir(t.TempDir())
 			paths.ClearWorktreeRootCache()
 			t.Cleanup(paths.ClearWorktreeRootCache)
@@ -313,7 +339,7 @@ func TestRunSessionsFix_NotAGitRepository(t *testing.T) {
 					t.Errorf("doctor ran a repository check (%q):\n%s", unwanted, got)
 				}
 			}
-			if !tc.badConfig && got != "" {
+			if len(tc.wantOutput) == 0 && got != "" {
 				t.Fatalf("doctor outside a repository printed %q, want no output", got)
 			}
 		})
