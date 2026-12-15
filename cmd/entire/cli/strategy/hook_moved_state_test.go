@@ -3,11 +3,16 @@ package strategy
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+// oldPrePushLine is the pre-push line Entire wrote from v0.6.x until it passed
+// git's ref list.
+const oldPrePushLine = `if command -v entire >/dev/null 2>&1; then entire hooks git pre-push "$1"; else :; fi`
 
 // preGuardChained is hook's spec content with the chain block Entire released
 // before the chain guard: it runs <hook>.pre-entire whatever called it.
@@ -28,7 +33,7 @@ fi
 func TestCheckGitHookState_StaleMovedCopy(t *testing.T) {
 	t.Parallel()
 	commitMsg := specFor(t, "commit-msg")
-	oldPrePush := prePushHeaderBeforeRefList + `if command -v entire >/dev/null 2>&1; then entire hooks git pre-push "$1"; else :; fi` + "\n"
+	oldPrePush := prePushHeaderBeforeRefList + oldPrePushLine + "\n"
 	for name, tc := range map[string]struct {
 		file, content string
 		want          GitHookState
@@ -42,8 +47,12 @@ func TestCheckGitHookState_StaleMovedCopy(t *testing.T) {
 		"runs Entire from the working tree": {
 			"commit-msg.tool-old", "#!/bin/sh\n# " + entireHookMarker + "\n./scripts/entire-dev hooks git commit-msg\n", GitHooksOutdated,
 		},
+		// It reads no stdin; see TestReinstallGitHooks_KeepsPrePushCopyBeforeRefList.
 		"pre-push from before the ref list": {
-			"pre-push.old", oldPrePush, GitHooksOutdated,
+			"pre-push.old", oldPrePush, GitHooksCurrent,
+		},
+		"pre-push from before the ref list and the guard": {
+			"pre-push.old", oldPrePush + prePushSimpleChainBeforeRefList, GitHooksOutdated,
 		},
 		"guarded chain": {
 			"commit-msg.tool-old", generateChainedContent(commitMsg.content, commitMsg.name), GitHooksCurrent,
@@ -297,5 +306,60 @@ func TestInstallHooks_StaleOnlyKeepsCurrentLegacy(t *testing.T) {
 				t.Errorf("commit-msg = %q, want it kept", got)
 			}
 		})
+	}
+}
+
+// A hook manager's wrapper in pre-push's backup runs a copy of Entire's
+// pre-push hook from before the ref list, by a name it computes, then its own
+// step that reads git's ref list, as `git lfs pre-push` does. The copy reads no
+// stdin and is not stale, so no turn rewrites it to Entire's current hook,
+// which would read the list itself and leave the manager's step none.
+func TestReinstallGitHooks_KeepsPrePushCopyBeforeRefList(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs POSIX shell hooks")
+	}
+	const refs = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n"
+	_, hooksDir := initHooksTestRepo(t)
+	ctx := context.Background()
+	if _, err := InstallGitHook(ctx, true, false); err != nil {
+		t.Fatalf("InstallGitHook: %v", err)
+	}
+	tmp := t.TempDir()
+	bin, log := filepath.Join(tmp, "bin"), filepath.Join(tmp, "log")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExec(t, filepath.Join(bin, "entire"), "#!/bin/sh\necho entire >> "+log+"\n")
+	spec := specFor(t, prePushHook)
+	writeExec(t, filepath.Join(hooksDir, prePushHook), generateChainedContent(spec.content, spec.name))
+	writeExec(t, filepath.Join(hooksDir, prePushHook+backupSuffix),
+		"#!/bin/sh\n\"$(dirname \"$0\")/$(basename \"$0\" "+backupSuffix+").old\" \"$@\" || exit $?\nread -r line; echo \"lfs $line\" >> "+log+"\n")
+	oldCopy := prePushHeaderBeforeRefList + oldPrePushLine + "\n"
+	writeExec(t, filepath.Join(hooksDir, "pre-push.old"), oldCopy)
+
+	if got := gitHookStateInHooksDir(hooksDir); got != GitHooksCurrent {
+		t.Errorf("state = %v, want GitHooksCurrent", got)
+	}
+	if _, err := ReinstallGitHooks(ctx); err != nil {
+		t.Fatalf("ReinstallGitHooks: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(hooksDir, "pre-push.old")); err != nil || string(got) != oldCopy {
+		t.Errorf("pre-push.old = %q (err %v), want it kept", got, err)
+	}
+
+	runCtx, cancel := context.WithTimeout(t.Context(), hookRunTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, filepath.Join(hooksDir, prePushHook), "origin", "url")
+	cmd.Stdin = strings.NewReader(refs)
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmp)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("pre-push failed: %v\n%s", err, out)
+	}
+	ran, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "entire\nentire\nlfs " + strings.TrimSuffix(refs, "\n") + "\n"; string(ran) != want {
+		t.Errorf("ran %q, want %q", ran, want)
 	}
 }

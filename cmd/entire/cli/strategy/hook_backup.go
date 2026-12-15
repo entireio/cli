@@ -771,17 +771,22 @@ func movedEntireHook(root *os.Root, hook, n string) (ours, stale bool) {
 }
 
 // movedEntireHookOutdated reports whether content, a moved copy of Entire's
-// hook, is a shape ownHookStateIn reads as Outdated at the hook's own name, or
-// chains back to the backup without the guard chainCall sets. The wrapper that
-// runs the copy is that backup, so an unguarded chain calls it again and the
-// commit or push never finishes. What refreshMovedEntireHooks writes has no
-// chain and is current, so one install clears every case. Only lines that run
-// count: a copy that names the backup or a launcher in a comment does not run
-// it, and reading it stale would rewrite a current copy the user may have added
-// to. The pre-push texts are matched whole, comments included.
+// hook, runs Entire from the working tree, or chains back to the backup
+// without the guard chainCall sets. The wrapper that runs the copy is that
+// backup, so an unguarded chain calls it again and the commit or push never
+// finishes. What refreshMovedEntireHooks writes has no chain and is current,
+// so one install clears every case. Only lines that run count: a copy that
+// names the backup or a launcher in a comment does not run it, and reading it
+// stale would rewrite a current copy the user may have added to.
+//
+// A pre-push copy from before Entire read git's ref list is not stale here,
+// though the hook at its own name is (ownHookStateIn). The copy reads nothing
+// from stdin, and Entire's current hook does: run from the manager's wrapper,
+// it would take the ref list from whatever the wrapper runs after it, such as
+// `git lfs pre-push`. Entire's own hook in front already gets the list.
 func movedEntireHookOutdated(hook, content string) bool {
 	code := shellCode(content)
-	if entireHookLineRunsFromWorkingTree(code) || (hook == prePushHook && isPrePushBeforeRefList(content)) {
+	if entireHookLineRunsFromWorkingTree(code) {
 		return true
 	}
 	return namesFile([]byte(code), hook+backupSuffix) && !strings.Contains(code, chainGuard(hook))

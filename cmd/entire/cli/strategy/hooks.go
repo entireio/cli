@@ -471,8 +471,8 @@ const (
 	// one that another tool moved aside, is a shape we no longer write: it runs
 	// Entire from the working tree (broken as well as stale, since the path it
 	// names is gone), it is a pre-push hook from before Entire read git's ref
-	// list, or it is a moved copy that chains without the guard (see
-	// hasStaleMovedEntireHook).
+	// list (the hook itself only), or it is a moved copy that chains without the
+	// guard (see hasStaleMovedEntireHook).
 	GitHooksOutdated
 )
 
