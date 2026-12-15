@@ -91,7 +91,9 @@ func saveEndedIntentSession(t *testing.T, sessionID string, si session.IntentSta
 // startingSessionID would.
 func runResendPass(t *testing.T, startingSessionID string) {
 	t.Helper()
-	resendOverdueSessionIntentEnds(context.Background(), startingSessionID)
+	states, err := strategy.ListSessionStates(context.Background())
+	require.NoError(t, err)
+	resendOverdueSessionIntentEnds(context.Background(), states, startingSessionID)
 }
 
 // saveDueIntentEnd saves an ended session whose sent intent's end is overdue.
@@ -231,10 +233,12 @@ func TestResendOverdueSessionIntentEnds_SkipsALockedSession(t *testing.T) {
 		})
 	}()
 	<-holding
+	states, err := strategy.ListSessionStates(context.Background())
+	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runResendPass(t, "2026-12-15-intent-end-starting")
+		resendOverdueSessionIntentEnds(context.Background(), states, "2026-12-15-intent-end-starting")
 	}()
 	select {
 	case <-done:

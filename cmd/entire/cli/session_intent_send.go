@@ -38,6 +38,12 @@ const (
 	// sessionIntentLockWait outlasts another sender's privacy filter and
 	// network calls.
 	sessionIntentLockWait = 2 * time.Minute
+	// sessionIntentResendLockWait bounds the session-start hook's wait for
+	// the state locks of sessions whose end it retries, shared by all of them.
+	sessionIntentResendLockWait = 2 * time.Second
+	// sessionIntentResendsPerStart caps the senders one session start starts
+	// for other sessions' unsent ends.
+	sessionIntentResendsPerStart = 5
 )
 
 // sessionIntentSpawn starts the detached sender. The sender runs from the
@@ -238,18 +244,15 @@ func endSessionIntentState(st *strategy.SessionState, now time.Time, enabled boo
 	return true, true
 }
 
-// resendOverdueSessionIntentEnds starts a sender for each other session whose
-// end entire-api has not heard: a send that failed, or one held back while
-// sends were blocked. No hook runs for an ended session again, so the start of
-// a later session in the repository is what retries it. Each session's spawn
-// throttle bounds how often. It makes no network call.
-func resendOverdueSessionIntentEnds(ctx context.Context, startingSessionID string) {
-	logCtx := logging.WithComponent(ctx, "session-intent")
-	states, err := strategy.ListSessionStates(ctx)
-	if err != nil {
-		logging.Debug(logCtx, "session intent end check failed", slog.String("error", err.Error()))
-		return
-	}
+// resendOverdueSessionIntentEnds starts a sender for each other session in
+// states whose end entire-api has not heard: a send that failed, or one held
+// back while sends were blocked. No hook runs for an ended session again, so
+// the start of a later session in the repository is what retries it. Each
+// session's spawn throttle bounds how often, and each start retries at most
+// sessionIntentResendsPerStart sessions, leaving the rest to later starts. It
+// makes no network call, and a session whose state lock stays held (a
+// condensation) is skipped rather than stalling the hook.
+func resendOverdueSessionIntentEnds(ctx context.Context, states []*strategy.SessionState, startingSessionID string) {
 	now := time.Now()
 	var due []string
 	for _, st := range states {
@@ -264,8 +267,15 @@ func resendOverdueSessionIntentEnds(ctx context.Context, startingSessionID strin
 	if err != nil {
 		return
 	}
+	ctx = strategy.WithSessionLockWait(ctx, sessionIntentResendLockWait)
+	spawned := 0
 	for _, sessionID := range due {
-		resendSessionIntentEnd(ctx, root, sessionID, now)
+		if spawned == sessionIntentResendsPerStart {
+			return
+		}
+		if resendSessionIntentEnd(ctx, root, sessionID, now) {
+			spawned++
+		}
 	}
 }
 
@@ -283,8 +293,8 @@ func sessionIntentEndOverdue(st *strategy.SessionState, now time.Time) bool {
 }
 
 // resendSessionIntentEnd starts a sender for sessionID's end if, under its
-// state lock, the end is still overdue.
-func resendSessionIntentEnd(ctx context.Context, root, sessionID string, now time.Time) {
+// state lock, the end is still overdue. It reports whether it started one.
+func resendSessionIntentEnd(ctx context.Context, root, sessionID string, now time.Time) bool {
 	spawn := false
 	err := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
 		if !sessionIntentEndOverdue(st, now) {
@@ -298,10 +308,14 @@ func resendSessionIntentEnd(ctx context.Context, root, sessionID string, now tim
 			sessionIntentSpawn(root, sessionID)
 		}
 	})
-	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
-		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end resend failed",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	if err != nil {
+		if !errors.Is(err, strategy.ErrStateNotFound) {
+			logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent end resend skipped",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return false
 	}
+	return spawn
 }
 
 // newSendSessionIntentCmd is the hidden command hooks start detached to send a

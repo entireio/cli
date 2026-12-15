@@ -358,14 +358,26 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			slog.String("error", mutErr.Error()))
 	}
 
+	checkOtherSessionsOnStart(ctx, event.SessionID)
+
+	return nil
+}
+
+// checkOtherSessionsOnStart lists the repository's session states once for the
+// session-start checks that read every session. Best effort: a failure never
+// fails the hook.
+func checkOtherSessionsOnStart(ctx context.Context, startingSessionID string) {
+	states, err := strategy.ListSessionStates(ctx)
+	if err != nil {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "skipping session checks on start", slog.String("error", err.Error()))
+		return
+	}
 	// Opportunistic self-heal: if any session in this repo is a zombie
 	// (agent died without a stop hook, or ended >24h ago without condensing),
 	// spawn one detached sweep to fix it. Detached, so the hook's timeout
 	// budget is untouched; see runSessionSweep for the safety contract.
-	maybeSpawnSessionSweep(ctx)
-	resendOverdueSessionIntentEnds(ctx, event.SessionID)
-
-	return nil
+	maybeSpawnSessionSweep(ctx, states)
+	resendOverdueSessionIntentEnds(ctx, states, startingSessionID)
 }
 
 // codexSessionStartNotice is the Codex SessionStart warning: a project hook
