@@ -5047,7 +5047,6 @@ func TestCodexSessionEndRecordsIntentEndBeforeInventoryRead(t *testing.T) {
 	complete := true
 	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
 		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, SubagentInventoryComplete: &complete,
-		WorktreePath:  testWorktreeRoot(t),
 		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
 	}))
 	read := false
@@ -5081,7 +5080,7 @@ func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
 	}
 	t.Cleanup(func() { sessionIntentSpawn = spawn })
 	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
-		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, WorktreePath: testWorktreeRoot(t),
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive,
 		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
 	}))
 	ag := newMockAgent()

@@ -63,12 +63,20 @@ func sessionIntentSendingOn(ctx context.Context) bool {
 }
 
 // sessionIntentHome reports whether root is the worktree st's session started
-// in. Session state is shared by every worktree of a repository, but the
-// session's own worktree holds the opt-out and the privacy rules its text was
-// promised, so another worktree may only report its end, as if opted out. A
-// state with no recorded worktree has no home to match.
+// in, by the rule every agent hook uses. Session state is shared by every
+// worktree of a repository, but the session's own worktree holds the opt-out
+// and the privacy rules its text was promised, so another worktree may only
+// report its end, as if opted out. That includes a session resumed in another
+// worktree of the repository: it keeps the worktree it started in. A state
+// written before worktrees were recorded counts as home.
 func sessionIntentHome(st *strategy.SessionState, root string) bool {
-	return st.WorktreePath != "" && st.WorktreePath == root
+	return strategy.HookInSessionHome(root, st)
+}
+
+// awayFromHomeAttrs describes a session intent held back because root is not
+// the session's worktree: operational metadata only, never the intent itself.
+func awayFromHomeAttrs(sessionID, root, home string) []any {
+	return []any{slog.String("session_id", sessionID), slog.String("worktree", root), slog.String("session_worktree", home)}
 }
 
 // recordSessionIntent stores a session intent the agent just stated and starts
@@ -97,10 +105,15 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 
 	now := time.Now()
 	spawn := false
+	awayFrom := ""
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
 		// Claude's hook is async, so an echo can land after the session
 		// ended; only a new turn resumes a session.
 		if st.Kind != "" || st.Phase == session.PhaseEnded || st.EndedAt != nil {
+			return strategy.ErrMutationSkip
+		}
+		if !sessionIntentHome(st, root) {
+			awayFrom = st.WorktreePath
 			return strategy.ErrMutationSkip
 		}
 		si := st.SessionIntent
@@ -123,6 +136,9 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 			sessionIntentSpawn(root, sessionID)
 		}
 	})
+	if awayFrom != "" {
+		logging.Info(logCtx, "session intent not recorded outside the session's worktree", awayFromHomeAttrs(sessionID, root, awayFrom)...)
+	}
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Warn(logCtx, "session intent not recorded", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
@@ -140,7 +156,9 @@ func ensureSessionIntentRedaction(ctx context.Context) error {
 
 // maybeSendSessionIntent starts a sender from a turn hook when a send is due:
 // an intent whose send failed, a "still here", or an unsent "ended". A turn
-// start also revives a session that ended and was resumed.
+// start also revives a session that ended and was resumed. Outside the
+// session's worktree only an unsent "ended" is due, and nothing is revived:
+// the resumed intent could not be sent from there.
 func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart bool) {
 	if sessionID == "" || sessionID == unknownSessionID || !sessionIntentSendingOn(ctx) {
 		return
@@ -151,12 +169,17 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 	}
 	now := time.Now()
 	spawn := false
+	awayFrom := ""
 	err = strategy.MutateSessionStateOnSaved(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent
 		if si == nil || st.Kind != "" {
 			return strategy.ErrMutationSkip
 		}
-		revived := turnStart && si.EndedAt != nil
+		home := sessionIntentHome(st, root)
+		if !home && si.SendDue(now) && !si.SendDueFor(now, false) {
+			awayFrom = st.WorktreePath
+		}
+		revived := home && turnStart && si.EndedAt != nil
 		if revived {
 			// entire-api resumes an ended session only for an intent stated
 			// after the end, and an agent resuming a session does not restate
@@ -171,7 +194,7 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 		// sending the end right now, and no later hook may come to send the
 		// resumed intent. Senders take turns, so this one sends after it.
 		throttled := !revived && si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter
-		if !si.SendDue(now) || throttled {
+		if !si.SendDueFor(now, home) || throttled {
 			if revived {
 				return nil
 			}
@@ -185,6 +208,10 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 			sessionIntentSpawn(root, sessionID)
 		}
 	})
+	if awayFrom != "" {
+		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent send skipped outside the session's worktree",
+			awayFromHomeAttrs(sessionID, root, awayFrom)...)
+	}
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Debug(logging.WithComponent(ctx, "session-intent"), "session intent send check failed",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -425,11 +452,22 @@ func loadSessionIntentToSend(ctx context.Context, sessionID string) (*strategy.S
 	}
 	// Read after the wait: an opt-out may have landed while another sender
 	// held the lock.
-	enabled := sessionIntentSendingOn(ctx) && sessionIntentHome(st, root)
-	if !st.SessionIntent.SendDueFor(time.Now(), enabled) {
+	now := time.Now()
+	on, home := sessionIntentSendingOn(ctx), sessionIntentHome(st, root)
+	if on && !home && heldBackAwayFromHome(st.SessionIntent, now) {
+		logging.Info(ctx, "session intent send held back outside the session's worktree", awayFromHomeAttrs(sessionID, root, st.WorktreePath)...)
+	}
+	enabled := on && home
+	if !st.SessionIntent.SendDueFor(now, enabled) {
 		return nil, false, nil
 	}
 	return st, enabled, nil
+}
+
+// heldBackAwayFromHome reports whether si has a new intent or a "still here"
+// due, which only the session's own worktree may send.
+func heldBackAwayFromHome(si *session.IntentState, now time.Time) bool {
+	return si.SendDue(now) && (si.Pending() || si.StillHereDue(now))
 }
 
 // sessionIntentBody builds what to send for st. It reports false when the
