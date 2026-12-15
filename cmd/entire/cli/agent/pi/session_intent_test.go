@@ -299,17 +299,20 @@ func TestParseHookEvent_SessionShutdownEndsIntent(t *testing.T) {
 	cases := []struct {
 		name, payload string
 		ends          bool
+		id            string // the session that ends; "abc" when empty
 	}{
-		{"quit", `{"type":"session_shutdown","session_file":"` + file + `","reason":"quit"}`, true},
-		{"new session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"new","target_session_file":"/tmp/sessions/2026-12-11_new.jsonl"}`, true},
-		{"resume another", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"/tmp/sessions/2026-12-11_def.jsonl"}`, true},
-		{"fork", `{"type":"session_shutdown","session_file":"` + file + `","reason":"fork","target_session_file":"/tmp/sessions/2026-12-11_ghi.jsonl"}`, true},
-		{"reload keeps the session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"reload"}`, false},
-		{"resume the same session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"` + file + `"}`, false},
-		{"resume the same session by another path", `{"type":"session_shutdown","session_file":"sessions/2026-12-11_abc.jsonl","reason":"resume","target_session_file":"` + file + `"}`, false},
-		{"unknown reason", `{"type":"session_shutdown","session_file":"` + file + `","reason":"later"}`, false},
-		{"older extension sends no session", `{"type":"session_shutdown"}`, false},
-		{"no session file", `{"type":"session_shutdown","reason":"quit"}`, false},
+		{"quit", `{"type":"session_shutdown","session_file":"` + file + `","reason":"quit"}`, true, ""},
+		{"new session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"new","target_session_file":"/tmp/sessions/2026-12-11_new.jsonl"}`, true, ""},
+		{"resume another", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"/tmp/sessions/2026-12-11_def.jsonl"}`, true, ""},
+		{"fork", `{"type":"session_shutdown","session_file":"` + file + `","reason":"fork","target_session_file":"/tmp/sessions/2026-12-11_ghi.jsonl"}`, true, ""},
+		{"reload keeps the session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"reload"}`, false, ""},
+		{"resume the same session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"` + file + `"}`, false, ""},
+		{"resume the same session by another path", `{"type":"session_shutdown","session_file":"sessions/2026-12-11_abc.jsonl","reason":"resume","target_session_file":"` + file + `"}`, false, ""},
+		{"switch between custom files with the same suffix", `{"type":"session_shutdown","session_file":"/tmp/sessions/alpha_notes.jsonl","reason":"resume","target_session_file":"/tmp/sessions/beta_notes.jsonl"}`, true, "notes"},
+		{"resume the same custom file by another path", `{"type":"session_shutdown","session_file":"sessions/alpha_notes.jsonl","reason":"resume","target_session_file":"/tmp/sessions/alpha_notes.jsonl"}`, false, ""},
+		{"unknown reason", `{"type":"session_shutdown","session_file":"` + file + `","reason":"later"}`, false, ""},
+		{"older extension sends no session", `{"type":"session_shutdown"}`, false, ""},
+		{"no session file", `{"type":"session_shutdown","reason":"quit"}`, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,7 +325,11 @@ func TestParseHookEvent_SessionShutdownEndsIntent(t *testing.T) {
 			}
 			require.NotNil(t, ev)
 			require.Equal(t, agent.ToolUse, ev.Type)
-			require.Equal(t, "abc", ev.SessionID)
+			wantID := tc.id
+			if wantID == "" {
+				wantID = "abc"
+			}
+			require.Equal(t, wantID, ev.SessionID)
 			require.True(t, ev.EndsSessionIntent)
 			require.Empty(t, ev.SessionIntent)
 		})

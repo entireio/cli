@@ -251,14 +251,18 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 // piShutdownClosesSession reports whether a session_shutdown closes
 // sessionID, the session it names. Pi's reasons are quit, reload, new, resume
 // and fork; an unknown reason closes nothing. The target is compared by
-// session ID, not path: Pi can name the same file relative to its working
-// directory on one side and absolute on the other.
+// session ID and file name, not path: Pi can name the same file relative to
+// its working directory on one side and absolute on the other, and custom
+// file names such as alpha_notes.jsonl and beta_notes.jsonl share an ID.
 func piShutdownClosesSession(p piHookPayload, sessionID string) bool {
 	switch p.Reason {
 	case "quit":
 		return true
 	case "new", "resume", "fork":
-		return extractSessionIDFromPath(p.TargetSessionFile) != sessionID
+		if extractSessionIDFromPath(p.TargetSessionFile) != sessionID {
+			return true
+		}
+		return p.SessionFile != "" && filepath.Base(p.TargetSessionFile) != filepath.Base(p.SessionFile)
 	default:
 		return false
 	}
