@@ -237,11 +237,28 @@ func TestHomelessGate_FolderRuleOff(t *testing.T) {
 		return testOwner, true
 	}
 	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, env)
-	if in.reads != 0 {
-		t.Error("the hook read its stdin")
-	}
 	if _, err := os.Stat(filepath.Join(cfg, homelessPointersDir)); !os.IsNotExist(err) {
 		t.Errorf("pointer directory created: %v", err)
+	}
+}
+
+// A hook that is not a session lifecycle event (session intent here) stops
+// once its stdin is parsed: the folder rules (which list worktrees), the
+// owner lookup and the logger are never reached, so it spawns no git.
+func TestHomelessGate_NonLifecycleStopsAfterParse(t *testing.T) {
+	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
+	env := stubEnv(t, start, true)
+	payload := `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`
+	in := &readSpy{r: strings.NewReader(payload)}
+	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameSessionIntent, env)
+	if in.reads == 0 {
+		t.Error("the hook did not parse its stdin")
+	}
+	if got := dirEntries(t, cfg); len(got) != 1 { // settings.json only
+		t.Errorf("%s written: %v", cfg, got)
+	}
+	if got := dirEntries(t, cache); len(got) != 0 {
+		t.Errorf("%s written: %v", cache, got)
 	}
 }
 
@@ -267,14 +284,16 @@ func TestHomelessGate_WindowsNoIO(t *testing.T) {
 }
 
 // When the agent process cannot be identified, or the agent publishes no
-// session ID (OpenCode), nothing is recorded and stdin is not read.
+// session ID (OpenCode), nothing is recorded. An agent without a session ID
+// stops before its stdin is read.
 func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
 	cases := map[string]struct {
-		agent   string
-		noOwner bool
+		agent     string
+		noOwner   bool
+		readStdin bool
 	}{
 		"agent without a session ID": {agent: string(agent.AgentNameOpenCode)},
-		"owner not resolvable":       {agent: string(agent.AgentNameClaudeCode), noOwner: true},
+		"owner not resolvable":       {agent: string(agent.AgentNameClaudeCode), noOwner: true, readStdin: true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -285,8 +304,8 @@ func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
 			}
 			in := newReadSpy()
 			recordHomelessHook(hookCmd(in), types.AgentName(tc.agent), "session-start", env)
-			if in.reads != 0 {
-				t.Error("the hook read its stdin")
+			if read := in.reads != 0; read != tc.readStdin {
+				t.Errorf("stdin read = %v, want %v", read, tc.readStdin)
 			}
 			if _, err := os.Stat(filepath.Join(cfg, homelessPointersDir)); !os.IsNotExist(err) {
 				t.Errorf("pointer directory created: %v", err)

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 func TestParseHookEvent_SessionStart(t *testing.T) {
@@ -208,10 +210,21 @@ func TestExtractSessionIDFromPath(t *testing.T) {
 	}
 }
 
+// chdirRepo makes a fresh repository the working directory, as a hook runs
+// inside one.
+func chdirRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	return dir
+}
+
 func TestCaptureTranscript(t *testing.T) {
 	// Cannot use t.Parallel — t.Chdir.
-	dir := t.TempDir()
-	t.Chdir(dir)
+	dir := chdirRepo(t)
 
 	src := filepath.Join(dir, "src.jsonl")
 	body := []byte(`{"type":"session","version":3}` + "\n")
@@ -237,7 +250,7 @@ func TestCaptureTranscript(t *testing.T) {
 
 func TestCaptureTranscript_MissingInputs(t *testing.T) {
 	// Cannot use t.Parallel — t.Chdir.
-	t.Chdir(t.TempDir())
+	chdirRepo(t)
 	if got := captureTranscript(context.Background(), "", "/some/path"); got != "" {
 		t.Errorf("empty session id should return empty, got %q", got)
 	}
@@ -252,8 +265,7 @@ func TestCaptureTranscript_MissingInputs(t *testing.T) {
 // transcript write itself — otherwise a "../"-laden ID escapes the cache dir.
 func TestCaptureTranscript_RejectsTraversalSessionID(t *testing.T) {
 	// Cannot use t.Parallel — t.Chdir.
-	dir := t.TempDir()
-	t.Chdir(dir)
+	dir := chdirRepo(t)
 
 	src := filepath.Join(dir, "src.jsonl")
 	if err := os.WriteFile(src, []byte("payload\n"), 0o600); err != nil {
@@ -404,31 +416,33 @@ func TestParseHookEvent_SessionlessPayloadIsSkipped(t *testing.T) {
 	}
 }
 
-// Outside a repository (agent.WithReadOnlyParse) agent_end neither stages the
-// transcript nor reads it for the model: the event keeps the session file as
-// its reference and carries no model.
-func TestParseHookEvent_AgentEndReadOnlySkipsCaptureAndModel(t *testing.T) {
-	t.Parallel()
-
+// Outside a repository agent_end stages nothing in the working directory
+// (the user's own folder) and does not read the session file for a model:
+// the event carries no reference and no model.
+func TestParseHookEvent_AgentEndOutsideRepositoryWritesNothing(t *testing.T) {
+	// Cannot use t.Parallel — t.Chdir.
 	dir := t.TempDir()
-	sessionFile := filepath.Join(dir, "2026-12-15T00-00-00-000Z_ro-session.jsonl")
+	t.Chdir(dir)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+
+	sessionFile := filepath.Join(dir, "2026-12-15T00-00-00-000Z_out-session.jsonl")
 	if err := os.WriteFile(sessionFile, []byte(testModelSessionJSONL), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stdin := `{"type":"agent_end","session_file":"` + sessionFile + `"}`
 
-	ctx := agent.WithReadOnlyParse(context.Background())
-	ev, err := (&PiAgent{}).ParseHookEvent(ctx, HookNameAgentEnd, strings.NewReader(stdin))
+	ev, err := (&PiAgent{}).ParseHookEvent(context.Background(), HookNameAgentEnd, strings.NewReader(stdin))
 	if err != nil {
 		t.Fatalf("ParseHookEvent: %v", err)
 	}
 	if ev == nil || ev.Type != agent.TurnEnd {
 		t.Fatalf("event = %+v, want a turn end", ev)
 	}
-	if ev.SessionRef != sessionFile {
-		t.Errorf("SessionRef = %q, want the session file itself", ev.SessionRef)
+	if ev.SessionRef != "" || ev.Model != "" {
+		t.Errorf("SessionRef = %q, Model = %q; want neither outside a repository", ev.SessionRef, ev.Model)
 	}
-	if ev.Model != "" {
-		t.Errorf("Model = %q, want none on the read-only path", ev.Model)
+	if _, err := os.Stat(filepath.Join(dir, ".entire")); !os.IsNotExist(err) {
+		t.Errorf(".entire created in the working directory: %v", err)
 	}
 }

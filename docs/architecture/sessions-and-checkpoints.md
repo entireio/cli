@@ -576,7 +576,8 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   struct. `entire disable --global` removes both.
 - **GC** (session start and end, at most 256 files per pass): removes pointers
   of ended sessions (`ended`, owner exited, or the same owner recorded a newer
-  session, as after Claude Code's `/clear`) and pointers untouched for 30 days.
+  session among the pointers read, for a session end that never landed) and
+  pointers untouched for 30 days.
 - **Turn state**: turn start sets `turn_state: "in_progress"`, `turn_started_at`
   and `turn_id` (the agent's, else a generated one); turn end, session start
   and session end set `idle`. `transcript_path` comes from the hook.

@@ -101,11 +101,27 @@ func GetStrategy(_ context.Context) *strategy.ManualCommitStrategy {
 // unrecognized name warns on stderr rather than logging, because there is no
 // logger yet to warn through.
 func resolveLogLevel(ctx context.Context) slog.Level {
-	name := os.Getenv(logging.LogLevelEnvVar)
-	if name == "" {
+	return parseLogLevel(os.Getenv(logging.LogLevelEnvVar), func() string {
 		if s, err := settings.Load(ctx); err == nil {
-			name = s.LogLevel
+			return s.LogLevel
 		}
+		return ""
+	})
+}
+
+// resolveHomelessLogLevel is resolveLogLevel outside any repository: the
+// environment, then the user settings file only.
+func resolveHomelessLogLevel(ctx context.Context) slog.Level {
+	return parseLogLevel(os.Getenv(logging.LogLevelEnvVar), func() string {
+		return settings.UserTierLogLevel(ctx)
+	})
+}
+
+// parseLogLevel parses name, or the level fallback returns when name is
+// empty, warning on an invalid one.
+func parseLogLevel(name string, fallback func() string) slog.Level {
+	if name == "" {
+		name = fallback()
 	}
 	level, ok := logging.ParseLevel(name)
 	if !ok {
@@ -145,7 +161,7 @@ var homelessLogDir = path.Join(logging.LogsName, "homeless")
 // newHomelessLogger builds the logger for an agent hook outside any
 // repository, where newLogger has no worktree.
 func newHomelessLogger(ctx context.Context) (*logging.Logger, error) {
-	l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: homelessLogDir, Level: resolveLogLevel(ctx)})
+	l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: homelessLogDir, Level: resolveHomelessLogLevel(ctx)})
 	if err != nil {
 		return nil, fmt.Errorf("open log sink: %w", err)
 	}
