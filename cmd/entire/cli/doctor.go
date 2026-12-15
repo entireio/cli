@@ -1440,11 +1440,12 @@ func checkLogSink(cmd *cobra.Command) {
 // checkAgentSettings did per agent. A pending agent's config is out of date
 // at least for the repairs it declined, and other drift may sit behind them,
 // so the report points at those fixes first and at `entire agent add` only if
-// it stays out of date afterwards. A repaired agent's remaining drift is hooks
-// doctor kept because it does not know them, which this CLI cannot tell from
-// a newer CLI's; the report says so before naming the rewrite that would drop
-// them. Stays silent for agents that aren't installed here or don't implement
-// a drift check.
+// it stays out of date afterwards. After the add-only hook install, remaining
+// drift may be hooks doctor kept because it does not know them, which this
+// CLI cannot tell from a newer CLI's; the report says so before naming the
+// rewrite that would drop them. Other repairs keep no unknown hook, so their
+// leftover drift gets the plain advice. Stays silent for agents that aren't
+// installed here or don't implement a drift check.
 func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOutcome) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
@@ -1473,10 +1474,14 @@ func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOut
 			switch outcomes[name] {
 			case settingsPending:
 				fmt.Fprintf(w, "  Apply the fixes above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
-			case settingsRepaired:
+			case settingsHooksAdded:
 				fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
 				fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
 				fmt.Fprintf(w, "  run `entire agent add %s` to rewrite Entire's hooks to this version's.\n", ag.Name())
+			case settingsRepaired:
+				// Timeouts or the deny rule: no unknown hook was kept, so what
+				// is left is plain drift.
+				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
 			default:
 				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
 			}
@@ -1541,8 +1546,11 @@ const (
 	// settingsPending: reported but not fixed (no terminal, a no, a failed
 	// prompt or a failed repair).
 	settingsPending settingsOutcome = iota + 1
-	// settingsRepaired: doctor's repairs were applied.
+	// settingsRepaired: doctor's repairs were applied and no hook was added.
 	settingsRepaired
+	// settingsHooksAdded: the repairs included the add-only hook install,
+	// which keeps every Entire hook it does not know.
+	settingsHooksAdded
 )
 
 // checkAgentSettings reports, for every installed agent, the repairs its
@@ -1594,12 +1602,12 @@ func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]set
 				continue
 			}
 		}
-		if err := repairAgentSettings(ctx, w, ag, findings); err != nil {
+		outcome, err := repairAgentSettings(ctx, w, ag, findings)
+		if err != nil {
 			errs = append(errs, err)
-			outcomes[name] = settingsPending
-			continue
+			outcome = settingsPending
 		}
-		outcomes[name] = settingsRepaired
+		outcomes[name] = outcome
 	}
 	return outcomes, errors.Join(errs...)
 }
@@ -1634,9 +1642,10 @@ func reportAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f age
 // The missing hooks are checked again first: the file may have changed while
 // the question waited. A repair that fails is doctor's error; the others
 // still run, since each touches its own entries.
-func repairAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f agentSettingsFindings) error {
+func repairAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f agentSettingsFindings) (settingsOutcome, error) {
 	var errs []error
 	changed := false
+	outcome := settingsRepaired
 	if f.missingHooks {
 		reporter, _ := agent.AsRequiredHooksReporter(ag)
 		installer, _ := agent.AsMissingHookInstaller(ag)
@@ -1650,6 +1659,7 @@ func repairAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f age
 		if added > 0 {
 			fmt.Fprintln(w, "  ✓ Fixed: missing hooks added")
 			changed = true
+			outcome = settingsHooksAdded
 		} else if len(errs) == 0 {
 			fmt.Fprintln(w, "  Nothing added: the hooks are no longer missing. Run `entire doctor` again.")
 		}
@@ -1674,7 +1684,7 @@ func repairAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f age
 	if changed {
 		fmt.Fprintln(w, "  The settings file changed. Commit or revert it as you prefer.")
 	}
-	return errors.Join(errs...)
+	return outcome, errors.Join(errs...)
 }
 
 // checkRetiredGeminiHooks removes the Entire hook entries Gemini CLI support

@@ -1292,6 +1292,7 @@ func TestCheckAgentSettings_ForceKeepsNewerHooks(t *testing.T) {
 	out := stdout.String()
 	require.Contains(t, out, "✓ Fixed: missing hooks added")
 	require.NotContains(t, out, "Updated outdated Entire hooks")
+	require.Equal(t, map[types.AgentName]settingsOutcome{claudeCodeName: settingsHooksAdded}, outcomes)
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	require.Contains(t, string(data), newer, "the newer hook was dropped")
@@ -1563,7 +1564,8 @@ func TestCheckAgentSettings_RestoresTimeoutsEnableWrites(t *testing.T) {
 // timeout is reported and left, and the drift check still says the config is
 // out of date, pointing at the fixes above before `entire agent add`. After
 // --force the missing SessionStart is all that is left, and the drift check
-// names the reinstall as before.
+// names the reinstall as before: a timeout repair keeps no unknown hooks, so
+// there is no newer-CLI caveat.
 func TestCheckAgentSettings_UnappliedFixKeepsOtherDriftVisible(t *testing.T) {
 	t.Setenv(interactive.EnvTestTTY, "0")
 	dir := setupGitRepoForPhaseTest(t)
@@ -1595,8 +1597,9 @@ func TestCheckAgentSettings_UnappliedFixKeepsOtherDriftVisible(t *testing.T) {
 	checkHookDrift(cmd, pending)
 	out = stdout.String()
 	require.Contains(t, out, "Antigravity hooks: OUT OF DATE")
-	require.Contains(t, out, "run `entire agent add antigravity` to rewrite Entire's hooks to this version's.")
+	require.Contains(t, out, "Run `entire agent add antigravity` to update it.")
 	require.NotContains(t, out, "Apply the fixes above first")
+	require.NotContains(t, out, doctorKeptNewerHooks, "no hooks were added, so none were kept")
 }
 
 // Factory AI Droid shares only the deny-rule repair. It is asked for like the
@@ -1671,7 +1674,7 @@ func TestCheckAgentSettings_YesRepairs(t *testing.T) {
 	require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
 	require.Contains(t, out, "✓ Fixed: missing hooks added")
 	require.NotContains(t, out, doctorAskFromTerminal)
-	require.Equal(t, map[types.AgentName]settingsOutcome{claudeCodeName: settingsRepaired}, pending)
+	require.Equal(t, map[types.AgentName]settingsOutcome{claudeCodeName: settingsHooksAdded}, pending)
 	require.Equal(t, claudecode.HooksCurrent, claudecode.CheckHookConfig(context.Background()))
 }
 
@@ -1766,7 +1769,7 @@ func TestCheckAgentSettings_PromptErrorMovesOnToTheNextAgent(t *testing.T) {
 		switch o {
 		case settingsPending:
 			pending++
-		case settingsRepaired:
+		case settingsRepaired, settingsHooksAdded:
 			repaired++
 		}
 	}
