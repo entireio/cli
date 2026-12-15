@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -1614,6 +1615,95 @@ func TestCheckAgentSettings_DroidDenyRuleIsAsked(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(after), agent.MetadataDenyRule)
 	require.Contains(t, string(after), "Bash(rm *)", "the user's own rule is kept")
+}
+
+// answerAgentSettingsFix puts checkAgentSettings on the interactive path and
+// swaps the confirm seam, recording the question and answering as told.
+// ENTIRE_TEST_TTY=1 is what gets past the no-terminal gate: `go test` is
+// non-interactive, so without it the prompt never comes. The form itself
+// never runs, because the seam replaces it.
+func answerAgentSettingsFix(t *testing.T, answer func() bool) *[]string {
+	t.Helper()
+	t.Setenv(interactive.EnvTestTTY, "1")
+	var asked []string
+	prev := confirmAgentSettingsFix
+	confirmAgentSettingsFix = func(_ context.Context, _ io.Writer, title string) (bool, error) {
+		asked = append(asked, title)
+		return answer(), nil
+	}
+	t.Cleanup(func() { confirmAgentSettingsFix = prev })
+	return &asked
+}
+
+// At a terminal, a yes repairs everything reported, and nothing is pending
+// for the drift check.
+func TestCheckAgentSettings_YesRepairs(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	writeClaudeHooksMissingIntentHook(t, dir)
+	asked := answerAgentSettingsFix(t, func() bool { return true })
+
+	cmd, stdout := newTestCmd(t)
+	pending := runAgentSettings(t, cmd, false)
+
+	require.Equal(t, []string{"Fix Entire's Claude Code settings?"}, *asked)
+	out := stdout.String()
+	require.Contains(t, out, "Claude Code hooks: MISSING HOOKS")
+	require.Contains(t, out, "✓ Fixed: missing hooks added")
+	require.NotContains(t, out, doctorAskFromTerminal)
+	require.Empty(t, pending)
+	require.Equal(t, claudecode.HooksCurrent, claudecode.CheckHookConfig(context.Background()))
+}
+
+// A no leaves the file alone and marks the agent pending, so the drift check
+// points at the declined fix.
+func TestCheckAgentSettings_NoSkipsAndStaysPending(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
+	before, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	asked := answerAgentSettingsFix(t, func() bool { return false })
+
+	cmd, stdout := newTestCmd(t)
+	pending := runAgentSettings(t, cmd, false)
+
+	require.Len(t, *asked, 1)
+	require.NotContains(t, stdout.String(), "✓ Fixed")
+	require.True(t, pending[types.AgentName("claude-code")])
+	after, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
+
+	cmd, stdout = newTestCmd(t)
+	checkHookDrift(cmd, pending)
+	require.Contains(t, stdout.String(), doctorApplyFixesFirst)
+}
+
+// The hooks are checked again after the answer: when another process added
+// them while the question was open, nothing is written and doctor says so.
+func TestCheckAgentSettings_HooksAddedWhileAskedWriteNothing(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	settingsPath := writeClaudeHooksMissingIntentHook(t, dir)
+	answerAgentSettingsFix(t, func() bool {
+		_, err := (&claudecode.ClaudeCodeAgent{}).InstallMissingHooks(context.Background())
+		require.NoError(t, err)
+		return true
+	})
+	cmd, stdout := newTestCmd(t)
+	pending := runAgentSettings(t, cmd, false)
+	require.Empty(t, pending)
+	out := stdout.String()
+	require.Contains(t, out, "Nothing added: the hooks are no longer missing. Run `entire doctor` again.")
+	require.NotContains(t, out, "✓ Fixed: missing hooks added")
+	require.NotContains(t, out, doctorSettingsChanged)
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "echo mine", "the user's own hook is kept")
 }
 
 // TestCheckCodexHookTrust_FlagsStaleHooksFile — user enabled Codex on

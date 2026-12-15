@@ -229,8 +229,10 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// Agent-specific: Claude Code hook config drift.
 	checkHookDrift(cmd, pendingSettings)
 
-	// Hooks left by removed Gemini CLI support. Fixes rather than only
-	// reporting, for the same reason: every entry it removes is Entire's own.
+	// Hooks left by removed Gemini CLI support. Fixes without asking, unlike
+	// the settings repairs above: Entire no longer ships Gemini support, so
+	// the entries it removes are Entire's own and run a command that no
+	// longer exists, and there is no `entire agent add gemini` to point at.
 	checkRetiredGeminiHooks(cmd)
 
 	// A configured summary provider that cannot generate text. After the hook
@@ -1520,6 +1522,10 @@ func detectAgentSettings(ctx context.Context, ag agent.Agent) agentSettingsFindi
 	return f
 }
 
+// confirmAgentSettingsFix asks before checkAgentSettings repairs an agent's
+// settings. A seam so tests can answer without a terminal.
+var confirmAgentSettingsFix = confirmDoctorFix
+
 // checkAgentSettings reports, for every installed agent, the repairs its
 // config needs to Entire's own entries, and asks once per agent before making
 // them: hooks this CLI needs that are missing, timeouts a config from an older
@@ -1557,7 +1563,7 @@ func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]boo
 				pending[name] = true
 				continue
 			}
-			proceed, err := confirmDoctorFix(ctx, w, fmt.Sprintf("Fix Entire's %s settings?", ag.Type()))
+			proceed, err := confirmAgentSettingsFix(ctx, w, fmt.Sprintf("Fix Entire's %s settings?", ag.Type()))
 			if err != nil {
 				return pending, errors.Join(append(errs, err)...)
 			}
