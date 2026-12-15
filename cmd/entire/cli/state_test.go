@@ -387,7 +387,7 @@ func TestPrePromptState_WithTranscriptPosition(t *testing.T) {
 	ag := claudecode.NewClaudeCodeAgent()
 
 	// Capture state with transcript path using Claude agent (JSONL format)
-	if err := CapturePrePromptState(context.Background(), ag, sessionID, transcriptPath); err != nil {
+	if err := CapturePrePromptState(context.Background(), ag, sessionID, transcriptPath, false); err != nil {
 		t.Fatalf("CapturePrePromptState(context.Background(),) error = %v", err)
 	}
 
@@ -419,7 +419,7 @@ func TestPrePromptState_WithEmptyTranscriptPath(t *testing.T) {
 	ag := claudecode.NewClaudeCodeAgent()
 
 	// Capture state with empty transcript path
-	if err := CapturePrePromptState(context.Background(), ag, sessionID, ""); err != nil {
+	if err := CapturePrePromptState(context.Background(), ag, sessionID, "", false); err != nil {
 		t.Fatalf("CapturePrePromptState(context.Background(),) error = %v", err)
 	}
 
@@ -455,7 +455,7 @@ func TestPrePromptState_WithSummaryOnlyTranscript(t *testing.T) {
 	ag := claudecode.NewClaudeCodeAgent()
 
 	// Capture state
-	if err := CapturePrePromptState(context.Background(), ag, sessionID, transcriptPath); err != nil {
+	if err := CapturePrePromptState(context.Background(), ag, sessionID, transcriptPath, false); err != nil {
 		t.Fatalf("CapturePrePromptState(context.Background(),) error = %v", err)
 	}
 

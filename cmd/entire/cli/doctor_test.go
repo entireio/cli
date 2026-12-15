@@ -666,7 +666,7 @@ func TestCapturePrePromptState_RefusesSymlinkedTmpDir(t *testing.T) {
 		t.Skipf("symlink not supported: %v", err)
 	}
 
-	err := CapturePrePromptState(context.Background(), nil, "2026-01-01-sess", "")
+	err := CapturePrePromptState(context.Background(), nil, "2026-01-01-sess", "", false)
 	require.ErrorIs(t, err, osroot.ErrSymlinkedPath)
 
 	entries, readErr := os.ReadDir(elsewhere)

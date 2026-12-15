@@ -142,6 +142,36 @@ func statDirtyTrackedFiles(ctx context.Context, files []string) map[string]Untra
 	return statFilesForState(ctx, "dirty tracked", files, statTrackedFile)
 }
 
+// interruptedTurnDirtyBaseline is the dirty-file baseline for a prompt that
+// arrives while the session's last turn never ended, as when the user
+// interrupted it and the agent sent no Stop: that turn's own baseline, for the
+// files git status still lists as dirty. A file the unfinished turn changed
+// then reads as changed at the next turn end, which saves it, instead of as
+// dirty before this prompt; a file dirty before that turn and unchanged since
+// keeps its stat and stays out. Without an earlier snapshot, or one written
+// before the baseline existed, every dirty file counts as changed, as before.
+func interruptedTurnDirtyBaseline(ctx context.Context, sessionID string, dirty []string) map[string]UntrackedFileStat {
+	previous, err := LoadPrePromptState(ctx, sessionID)
+	if err != nil {
+		logging.Debug(logging.WithComponent(ctx, "state"), "no earlier dirty-file baseline to carry over",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return nil
+	}
+	if previous == nil || len(previous.DirtyTrackedFileStats) == 0 {
+		return nil
+	}
+	var carried map[string]UntrackedFileStat
+	for _, file := range dirty {
+		if stat, ok := previous.DirtyTrackedFileStats[file]; ok {
+			if carried == nil {
+				carried = make(map[string]UntrackedFileStat)
+			}
+			carried[file] = stat
+		}
+	}
+	return carried
+}
+
 // statFilesForState runs one bounded prompt-start stat pass over files (see
 // maxUntrackedFileStats). kind names the files in debug logs.
 func statFilesForState(ctx context.Context, kind string, files []string, stat worktreeFileStat) map[string]UntrackedFileStat {
@@ -290,8 +320,12 @@ const unknownSessionID = "unknown"
 // If the agent does not implement TranscriptAnalyzer, the transcript offset will be 0.
 // The sessionRef parameter is optional — if empty, transcript position won't be captured.
 //
+// turnRunning is true when the session's last turn never ended (see
+// strategy.TurnStartHint): the dirty-file baseline then carries over from the
+// snapshot that turn started from (interruptedTurnDirtyBaseline).
+//
 // Works correctly from any subdirectory within the repository.
-func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionRef string) error {
+func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionRef string, turnRunning bool) error {
 	if sessionID == "" {
 		sessionID = unknownSessionID
 	}
@@ -316,6 +350,12 @@ func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessi
 	// the snapshot (transcript position) is still worth capturing. The
 	// skipped-scan marker tells turn-end to disable new-file detection.
 	untrackedFiles, dirtyTrackedFiles, scanSkipped := statusFilesOrSkip(ctx)
+	var dirtyTrackedStats map[string]UntrackedFileStat
+	if turnRunning {
+		dirtyTrackedStats = interruptedTurnDirtyBaseline(ctx, sessionID, dirtyTrackedFiles)
+	} else {
+		dirtyTrackedStats = statDirtyTrackedFiles(ctx, dirtyTrackedFiles)
+	}
 
 	// Get transcript position using TranscriptAnalyzer if available
 	var transcriptOffset int
@@ -336,7 +376,7 @@ func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessi
 		UntrackedFiles:        untrackedFiles,
 		UntrackedScanSkipped:  scanSkipped,
 		UntrackedFileStats:    statUntrackedFiles(ctx, untrackedFiles),
-		DirtyTrackedFileStats: statDirtyTrackedFiles(ctx, dirtyTrackedFiles),
+		DirtyTrackedFileStats: dirtyTrackedStats,
 		TranscriptOffset:      transcriptOffset,
 	}
 

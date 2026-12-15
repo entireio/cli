@@ -567,6 +567,39 @@ func TestHandleLifecycleTurnStart_RepeatKeepsTheSnapshot(t *testing.T) {
 	require.Equal(t, before, after, "the repeat replaced the prompt-start snapshot")
 }
 
+// A prompt that arrives while the session's last turn never ended (the user
+// interrupted it and the agent sent no Stop) keeps that turn's dirty-file
+// baseline: a file the unfinished turn changed must read as changed at the
+// next turn end, not as dirty before the new prompt.
+func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
+	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
+	dir := newDirtyTrackedRepo(t)
+	ctx := context.Background()
+	ag := newMockAgent()
+	first := &agent.Event{
+		Type: agent.TurnStart, SessionID: "interrupted", Prompt: "edit c.txt", TurnID: "turn-1", Timestamp: time.Now(),
+	}
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, first))
+	before, err := LoadPrePromptState(ctx, first.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, before)
+	require.Contains(t, before.DirtyTrackedFileStats, "a.txt")
+	require.NotContains(t, before.DirtyTrackedFileStats, "c.txt")
+
+	// A shell edit, then an interrupt: no turn end.
+	testutil.WriteFile(t, dir, "c.txt", "c, edited by the agent\n")
+	second := &agent.Event{
+		Type: agent.TurnStart, SessionID: first.SessionID, Prompt: "now something else", TurnID: "turn-2", Timestamp: time.Now(),
+	}
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, second))
+
+	after, err := LoadPrePromptState(ctx, first.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.NotContains(t, after.DirtyTrackedFileStats, "c.txt", "the interrupted turn's edit reads as dirty before the new prompt")
+	require.Equal(t, before.DirtyTrackedFileStats, after.DirtyTrackedFileStats, "files dirty before the interrupted turn keep their stats")
+}
+
 // The unlocked repeat check is a hint: when the check under the lock finds a
 // new turn instead (the running one ended in between), the turn still gets
 // its prompt-start snapshot.
