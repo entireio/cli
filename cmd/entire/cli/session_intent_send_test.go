@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,6 +87,24 @@ func saveEndedIntentSession(t *testing.T, sessionID string, si session.IntentSta
 	}))
 }
 
+// runResendPass runs the session-start retry of unsent ends as the start of
+// startingSessionID would.
+func runResendPass(t *testing.T, startingSessionID string) {
+	t.Helper()
+	resendOverdueSessionIntentEnds(context.Background(), startingSessionID)
+}
+
+// saveDueIntentEnd saves an ended session whose sent intent's end is overdue.
+func saveDueIntentEnd(t *testing.T, sessionID string) {
+	t.Helper()
+	endedAt := time.Now().Add(-10 * time.Minute)
+	oldSpawn := time.Now().Add(-time.Hour)
+	saveEndedIntentSession(t, sessionID, session.IntentState{
+		Text: "ship it", SetAt: endedAt, SentText: "ship it", SentSetAt: &endedAt,
+		EndedAt: &endedAt, SpawnedAt: &oldSpawn,
+	})
+}
+
 func loadIntentState(t *testing.T, sessionID string) *session.IntentState {
 	t.Helper()
 	st, err := strategy.LoadSessionState(context.Background(), sessionID)
@@ -134,7 +153,7 @@ func TestResendOverdueSessionIntentEnds(t *testing.T) {
 	})
 
 	before := time.Now()
-	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-starting")
+	runResendPass(t, "2026-12-15-intent-end-starting")
 
 	require.Equal(t, []string{"2026-12-15-intent-end-due"}, *spawned)
 	got := loadIntentState(t, "2026-12-15-intent-end-due").SpawnedAt
@@ -143,7 +162,7 @@ func TestResendOverdueSessionIntentEnds(t *testing.T) {
 	require.True(t, loadIntentState(t, "2026-12-15-intent-end-throttled").SpawnedAt.Equal(recentSpawn),
 		"a throttled session is left as it was")
 
-	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-starting")
+	runResendPass(t, "2026-12-15-intent-end-starting")
 	require.Len(t, *spawned, 1, "a sender just started for the end, so another start waits")
 }
 
@@ -165,7 +184,68 @@ func TestResendOverdueSessionIntentEnds_OptedOut(t *testing.T) {
 		Text: "ship it", SetAt: endedAt, EndedAt: &endedAt, SpawnedAt: &oldSpawn,
 	})
 
-	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-other")
+	runResendPass(t, "2026-12-15-intent-end-other")
 
 	require.Equal(t, []string{"2026-12-15-intent-end-held"}, *spawned)
+}
+
+// One session start starts a few senders at most; a backlog of unsent ends is
+// left to later starts.
+func TestResendOverdueSessionIntentEnds_CapsSendersPerStart(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
+	t.Chdir(setupGitRepoForPhaseTest(t))
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	var due []string
+	for i := range 7 {
+		id := fmt.Sprintf("2026-12-15-intent-end-backlog-%d", i)
+		saveDueIntentEnd(t, id)
+		due = append(due, id)
+	}
+
+	runResendPass(t, "2026-12-15-intent-end-starting")
+	require.Len(t, *spawned, 5, "one start starts at most five senders")
+
+	runResendPass(t, "2026-12-15-intent-end-starting")
+	require.ElementsMatch(t, due, *spawned, "the next start sends the rest, each once")
+}
+
+// A session whose state lock is held, as a condensation holds it for tens of
+// seconds, must not stall the session-start hook: the retry skips it.
+func TestResendOverdueSessionIntentEnds_SkipsALockedSession(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
+	t.Chdir(setupGitRepoForPhaseTest(t))
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	const locked, free = "2026-12-15-intent-end-locked", "2026-12-15-intent-end-free"
+	saveDueIntentEnd(t, locked)
+	saveDueIntentEnd(t, free)
+
+	holding, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		held <- strategy.MutateSessionState(context.Background(), locked, func(*strategy.SessionState) error {
+			close(holding)
+			<-release
+			return strategy.ErrMutationSkip
+		})
+	}()
+	<-holding
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runResendPass(t, "2026-12-15-intent-end-starting")
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		close(release)
+		t.Fatal("the retry waited on a held state lock")
+	}
+	close(release)
+	require.NoError(t, <-held)
+
+	require.Equal(t, []string{free}, *spawned, "the locked session is skipped, the others are sent")
+	require.Greater(t, time.Since(*loadIntentState(t, locked).SpawnedAt), 30*time.Minute,
+		"the skipped session is left for a later start")
 }
