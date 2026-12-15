@@ -176,6 +176,14 @@ func TestSessionIntent_ToolCallNotDueChangesNothing(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, bytes.Equal(before, after), "session state must not change")
 			require.Empty(t, server.recordedPosts())
+			if tc.hook != "post-tool-use" {
+				// The session-intent hook runs on every tool call, so it
+				// must not add a log line to the never-rotated log each time.
+				logData, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "logs", "entire.log"))
+				if err == nil {
+					require.NotContains(t, string(logData), "redaction configured")
+				}
+			}
 		})
 	}
 }
