@@ -698,16 +698,26 @@ func mergeEntireHooks(existing []byte, exists, force bool, formsFor func(managed
 		return nil, 0, fmt.Errorf("failed to marshal hooks: %w", err)
 	}
 	topLevel["hooks"] = hooksJSON
-	output, err := jsonutil.MarshalIndentWithNewline(topLevel, "", "  ")
+	output, err := encodeHooksDocument(topLevel)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to marshal hooks.json: %w", err)
-	}
-	// Every reader refuses a larger file, so writing one would replace a file
-	// Entire can still read with one it cannot.
-	if len(output) > maxHooksFileBytes {
-		return nil, 0, fmt.Errorf("codex hooks file would exceed %d bytes with Entire's hooks", maxHooksFileBytes)
+		return nil, 0, err
 	}
 	return output, count, nil
+}
+
+// encodeHooksDocument writes a hooks.json document out. Every reader refuses a
+// file over maxHooksFileBytes, so a larger result is refused rather than
+// written over a file Entire can still read. Removing Entire's hooks can grow a
+// compact file too, because the result is indented.
+func encodeHooksDocument(topLevel map[string]json.RawMessage) ([]byte, error) {
+	output, err := jsonutil.MarshalIndentWithNewline(topLevel, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal hooks.json: %w", err)
+	}
+	if len(output) > maxHooksFileBytes {
+		return nil, fmt.Errorf("codex hooks file would exceed %d bytes once rewritten", maxHooksFileBytes)
+	}
+	return output, nil
 }
 
 // stripEntireHooks removes Entire's managed hooks from a hooks.json
@@ -741,9 +751,9 @@ func stripEntireHooks(data []byte) ([]byte, bool, error) {
 	} else {
 		delete(topLevel, "hooks")
 	}
-	output, err := jsonutil.MarshalIndentWithNewline(topLevel, "", "  ")
+	output, err := encodeHooksDocument(topLevel)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to marshal hooks.json: %w", err)
+		return nil, false, err
 	}
 	return output, true, nil
 }

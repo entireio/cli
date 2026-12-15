@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -821,8 +822,10 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
 	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
 	require.NoError(t, err)
+	// The user added a status message to Entire's own handler.
+	oldEntireWithStatus := strings.TrimSuffix(string(oldEntire), "}") + `,"statusMessage":"Saving"}`
 	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
-	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + string(oldEntire) + `, ` + userHook + `, ` + string(oldEntire) + `]}]}}`
+	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + oldEntireWithStatus + `, ` + userHook + `, ` + string(oldEntire) + `]}]}}`
 	codexDir := filepath.Join(tempDir, ".codex")
 	require.NoError(t, os.MkdirAll(codexDir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
@@ -838,10 +841,12 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	require.Len(t, document.Hooks["Stop"], 1)
 	handlers := document.Hooks["Stop"][0].Hooks
 	require.Len(t, handlers, 2)
-	var entire HookEntry
+	var entire map[string]any
 	require.NoError(t, json.Unmarshal(handlers[0], &entire))
-	require.Equal(t, stop, entire.Command)
-	require.Equal(t, stop, entire.CommandWindows)
+	require.Equal(t, map[string]any{
+		"type": codexCommandHandlerType, "command": stop, "commandWindows": stop,
+		"timeout": float64(defaultHookTimeoutSec), "statusMessage": "Saving",
+	}, entire)
 	require.JSONEq(t, userHook, string(handlers[1]))
 }
 
@@ -866,10 +871,9 @@ func TestInstallHooks_RefusesToWriteAnOversizedHooksFile(t *testing.T) {
 }
 
 // A handler read from hooks.json is written back as read while its modeled
-// fields are unchanged. Once one of them changes it is encoded from the
-// modeled fields alone, so the unmodeled ones are dropped rather than written
-// beside a definition they were not part of.
-func TestHookEntryMarshalJSON_KeepsReadHandlerUntilAModeledFieldChanges(t *testing.T) {
+// fields are unchanged. Once Entire changes one of them, the fields it does
+// not model are still written beside the modeled ones.
+func TestHookEntryMarshalJSON_KeepsUnmodeledFieldsOfAReadHandler(t *testing.T) {
 	t.Parallel()
 	const handler = `{"type": "command", "command": "my-hook", "async": true, "statusMessage": "Checking", "timeout": 0}`
 	var entry HookEntry
@@ -882,5 +886,50 @@ func TestHookEntryMarshalJSON_KeepsReadHandlerUntilAModeledFieldChanges(t *testi
 	entry.Timeout = 5
 	changed, err := json.Marshal(entry)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"type": "command", "command": "my-hook", "timeout": 5}`, string(changed))
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "async": true, "statusMessage": "Checking", "timeout": 5}`, string(changed))
+
+	var timed HookEntry
+	require.NoError(t, json.Unmarshal([]byte(`{"type": "command", "command": "my-hook", "statusMessage": "Checking", "timeout": 30}`), &timed))
+	timed.Timeout = 0
+	cleared, err := json.Marshal(timed)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "statusMessage": "Checking"}`, string(cleared))
+}
+
+// encoding/json reads keys without regard to case, so a key that folds to a
+// modeled one is replaced by the modeled field, not written beside it.
+func TestHookEntryMarshalJSON_ReplacesAModeledKeyInAnotherCase(t *testing.T) {
+	t.Parallel()
+	var entry HookEntry
+	require.NoError(t, json.Unmarshal([]byte(`{"type": "command", "Command": "my-hook", "statusMessage": "Checking"}`), &entry))
+	entry.CommandWindows = "my-hook.cmd"
+
+	changed, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "commandWindows": "my-hook.cmd", "statusMessage": "Checking"}`, string(changed))
+}
+
+// Removing Entire's hooks indents the result, which can take a compact file
+// just under the limit past it. That rewrite is refused too, leaving the file
+// as it was.
+func TestUninstallHooks_RefusesToWriteAnOversizedHooksFile(t *testing.T) {
+	tempDir := setupTestEnv(t)
+	_, err := (&CodexAgent{}).InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	installed, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	var compact bytes.Buffer
+	require.NoError(t, json.Compact(&compact, installed))
+	// Each short array element grows by its own indented line.
+	padding := strings.TrimSuffix(strings.Repeat(`"x",`, (maxHooksFileBytes-compact.Len())/4-10), ",")
+	contents := strings.TrimSuffix(compact.String(), "}") + `,"padding":[` + padding + `]}`
+	require.LessOrEqual(t, len(contents), maxHooksFileBytes)
+	require.NoError(t, os.WriteFile(hooksPath, []byte(contents), 0o600))
+
+	err = (&CodexAgent{}).UninstallHooks(context.Background())
+	require.ErrorContains(t, err, "would exceed 1048576 bytes")
+	data, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.Equal(t, contents, string(data))
 }

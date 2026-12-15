@@ -2,7 +2,9 @@ package codex
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 )
@@ -41,10 +43,11 @@ type HookEntry struct {
 	Timeout        int    `json:"timeout,omitempty"`
 
 	// read is the handler exactly as hooks.json held it. Entire models only
-	// the fields it writes, so re-encoding a user's own handler would drop
-	// async, statusMessage, a "timeout": 0 and anything Codex adds later
-	// whenever Entire rewrites the file. A handler whose modeled fields still
-	// match read is written back as read.
+	// the fields it writes, so re-encoding a handler would drop async,
+	// statusMessage, a "timeout": 0 and anything Codex adds later whenever
+	// Entire rewrites the file. A handler whose modeled fields still match
+	// read is written back as read; one whose modeled fields Entire changed
+	// keeps the fields of read that Entire does not model.
 	read json.RawMessage
 }
 
@@ -62,14 +65,43 @@ func (e *HookEntry) UnmarshalJSON(data []byte) error {
 }
 
 func (e HookEntry) MarshalJSON() ([]byte, error) {
-	if e.read != nil {
-		var read hookEntryJSON
-		if json.Unmarshal(e.read, &read) == nil && read.Type == e.Type && read.Command == e.Command &&
-			read.CommandWindows == e.CommandWindows && read.Timeout == e.Timeout {
-			return slices.Clone(e.read), nil
-		}
+	modeled, err := jsonutil.MarshalWithNoHTMLEscape(hookEntryJSON(e))
+	if err != nil || e.read == nil {
+		return modeled, err //nolint:wrapcheck // returned to encoding/json, which adds the context
 	}
-	return jsonutil.MarshalWithNoHTMLEscape(hookEntryJSON(e)) //nolint:wrapcheck // returned to encoding/json, which adds the context
+	var read hookEntryJSON
+	if json.Unmarshal(e.read, &read) == nil && read.Type == e.Type && read.Command == e.Command &&
+		read.CommandWindows == e.CommandWindows && read.Timeout == e.Timeout {
+		return slices.Clone(e.read), nil
+	}
+	return withUnmodeledFields(e.read, modeled)
+}
+
+// hookEntryKeys are the keys HookEntry models.
+var hookEntryKeys = []string{"type", "command", "commandWindows", "timeout"}
+
+// withUnmodeledFields returns the modeled fields with every other field of
+// read beside them. encoding/json matches keys without regard to case, so a
+// read key that folds to a modeled one is a modeled field too and is replaced.
+func withUnmodeledFields(read, modeled []byte) ([]byte, error) {
+	fields, readIsObject := decodeObject(read)
+	modeledFields, modeledIsObject := decodeObject(modeled)
+	if !readIsObject || !modeledIsObject {
+		return modeled, nil
+	}
+	maps.DeleteFunc(fields, func(key string, _ json.RawMessage) bool {
+		return slices.ContainsFunc(hookEntryKeys, func(modeledKey string) bool { return strings.EqualFold(key, modeledKey) })
+	})
+	maps.Copy(fields, modeledFields)
+	return jsonutil.MarshalWithNoHTMLEscape(fields) //nolint:wrapcheck // returned to encoding/json, which adds the context
+}
+
+// decodeObject decodes a JSON object, reporting false for anything else,
+// including null.
+func decodeObject(data []byte) (map[string]json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	err := json.Unmarshal(data, &fields)
+	return fields, err == nil && fields != nil
 }
 
 // sessionInfoRaw is the JSON structure shared by the session-scoped hooks,
