@@ -309,9 +309,9 @@ func resendOverdueSessionIntentEnds(ctx context.Context, states []*strategy.Sess
 
 // sessionIntentEndOverdue reports whether st owes entire-api the end of an
 // intent it may hold, with no sender started for it within
-// sessionIntentRespawnAfter. A retry is never the session's own hook, so it
-// sends only that end, as if opted out; an intent entire-api never had has no
-// reader to tell.
+// sessionIntentRespawnAfter. An intent entire-api never had has no reader to
+// tell, so only a held intent's end is retried; what the sender then posts
+// follows its own rules for the worktree it runs in.
 func sessionIntentEndOverdue(st *strategy.SessionState, now time.Time) bool {
 	si := st.SessionIntent
 	if si == nil || st.Kind != "" || !si.EndedDue() || !si.MayBeSent() || !si.SendDue(now) {
