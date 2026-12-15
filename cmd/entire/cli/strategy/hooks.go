@@ -574,8 +574,9 @@ func AnyGitHookInstalled(ctx context.Context) bool {
 // safe: such a copy only runs from that tool's wrapper, and a wrapper in the
 // hook's place lacks the marker, so the hook reads Absent and is reinstalled.
 // The exception is entire-brain's pre-push wrapper, which reads as current as
-// the copy it runs; a stale copy is rewritten in place and the wrapper is left
-// alone.
+// the copy it runs and as the other moved copies of Entire's hook are, since
+// that copy chains to the backup that may run them; a stale copy is rewritten
+// in place and the wrapper is left alone.
 func ReinstallGitHooks(ctx context.Context) (int, error) {
 	return installGitHooks(ctx, true, hookSettingsFromConfig(ctx), true)
 }
@@ -649,16 +650,47 @@ func hookStateIn(root *os.Root, hook string) GitHookState {
 		if !ok {
 			return GitHooksAbsent
 		}
+		if otherMovedCopyOutdated(root, hook, hook+brainBackupSuffix) {
+			return GitHooksOutdated
+		}
 		content = moved
 	}
-	if entireHookLineRunsFromWorkingTree(content) {
-		return GitHooksOutdated
-	}
-	if hook == prePushHook && isPrePushBeforeRefList(content) {
-		// Predates passing git's ref list to Entire.
+	if entireHookOutdated(hook, content) {
 		return GitHooksOutdated
 	}
 	return GitHooksCurrent
+}
+
+// entireHookOutdated reports whether content, a hook carrying Entire's marker,
+// is one an older version wrote that this one rewrites.
+func entireHookOutdated(hook, content string) bool {
+	if entireHookLineRunsFromWorkingTree(content) {
+		return true
+	}
+	// Predates passing git's ref list to Entire.
+	return hook == prePushHook && isPrePushBeforeRefList(content)
+}
+
+// otherMovedCopyOutdated reports whether a copy of Entire's hook that a hook
+// manager moved aside, other than skip, is one an older version wrote. With
+// Brain's wrapper in the hook's place, the copy Brain runs chains to the
+// backup, which may be that manager's wrapper running such a copy; a copy from
+// before the chain guard chains straight back to the backup, so pushes would
+// recurse. The automatic install only rewrites hooks that are not current, so
+// the set has to read Outdated for it to refresh that copy. A copy the user
+// edited reads as current, as any edited hook does.
+func otherMovedCopyOutdated(root *os.Root, hook, skip string) bool {
+	copies, err := movedEntireHookCopies(root, hook, skip)
+	if err != nil {
+		return false
+	}
+	for _, c := range copies {
+		data, err := osroot.ReadFileNoFollow(root, c)
+		if err == nil && entireHookOutdated(hook, string(data)) {
+			return true
+		}
+	}
+	return false
 }
 
 // The entire-brain plugin puts its pre-push hook in front of the one it finds,

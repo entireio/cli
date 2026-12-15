@@ -2473,6 +2473,46 @@ func TestInstallGitHooks_BrainCopyWithUserLineStillRefreshesOtherMovedCopies(t *
 	require.Equal(t, current, read(prePushHook+".old"), "the older copy no longer chains back")
 }
 
+// The automatic path (EnsureSetup, ReinstallGitHooks) only rewrites hooks
+// that are not current. Behind Brain's wrapper, an older moved copy of
+// Entire's hook that a manager's wrapper in pre-push.pre-entire runs makes the
+// set read Outdated, even when the copy Brain runs is current or holds the
+// user's lines, so that path refreshes the older copy too.
+func TestReinstallGitHooks_BrainPrePushWrapperRefreshesOtherMovedCopies(t *testing.T) {
+	current := findHookSpec(t, buildHookSpecs(bareEntireHookCmd), prePushHook).content
+	for _, brainCopy := range []string{
+		generateChainedContent(current, prePushHook),
+		generateChainedContent(current, prePushHook) + "echo custom >> /tmp/custom.log\n",
+	} {
+		_, hooksDir := initHooksTestRepo(t)
+		ctx := context.Background()
+		_, err := InstallGitHook(ctx, true, false)
+		require.NoError(t, err)
+		prePush := filepath.Join(hooksDir, prePushHook)
+		require.NoError(t, os.WriteFile(prePush+".pre-entire-brain", []byte(brainCopy), 0o755))
+		require.NoError(t, os.WriteFile(prePush, []byte(brainPrePushWrapper), 0o755))
+		managerWrapper := "#!/bin/sh\n\"$(dirname \"$0\")/pre-push.old\" \"$@\"\n"
+		require.NoError(t, os.WriteFile(prePush+GitHookBackupSuffix, []byte(managerWrapper), 0o755))
+		require.NoError(t, os.WriteFile(prePush+".old", []byte(oldPrePushHeader+oldPrePushUnguardedLine+oldPrePushSimpleChain), 0o755))
+		require.Equal(t, GitHooksOutdated, gitHookStateInHooksDir(hooksDir))
+
+		_, err = ReinstallGitHooks(ctx)
+		require.NoError(t, err)
+
+		read := func(name string) string {
+			t.Helper()
+			data, readErr := os.ReadFile(filepath.Join(hooksDir, name))
+			require.NoError(t, readErr)
+			return string(data)
+		}
+		require.Equal(t, brainPrePushWrapper, read(prePushHook), "Brain's wrapper stays in place")
+		require.Equal(t, brainCopy, read(prePushHook+".pre-entire-brain"), "the copy Brain runs stays as it was")
+		require.Equal(t, managerWrapper, read(prePushHook+GitHookBackupSuffix))
+		require.Equal(t, current, read(prePushHook+".old"), "the older copy no longer chains back")
+		require.Equal(t, GitHooksCurrent, gitHookStateInHooksDir(hooksDir))
+	}
+}
+
 func TestGenerateChainedContent_PostRewritePreservesStdinForBackup(t *testing.T) {
 	t.Parallel()
 

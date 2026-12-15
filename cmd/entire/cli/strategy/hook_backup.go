@@ -676,19 +676,12 @@ func olderCopiesOf(root *os.Root, hook string) []string {
 // back to that backup, so commits would recurse forever. It reports the names
 // it rewrote. skip, if not empty, names a copy the caller writes itself.
 func refreshMovedEntireHooks(root *os.Root, hook, content, skip string) ([]string, error) {
-	names, err := hookDirNames(root)
+	copies, err := movedEntireHookCopies(root, hook, skip)
 	if err != nil {
 		return nil, err
 	}
-	backup := hook + backupSuffix
 	var rewritten []string
-	for _, n := range names {
-		if !strings.HasPrefix(n, hook+".") || n == backup || strings.HasPrefix(n, backup+".") || n == skip {
-			continue
-		}
-		if !carriesEntireMarker(root, n) {
-			continue
-		}
+	for _, n := range copies {
 		written, err := writeHookFile(root, n, content)
 		if err != nil {
 			return rewritten, err
@@ -698,6 +691,27 @@ func refreshMovedEntireHooks(root *os.Root, hook, content, skip string) ([]strin
 		}
 	}
 	return rewritten, nil
+}
+
+// movedEntireHookCopies lists the copies of Entire's hook that
+// refreshMovedEntireHooks rewrites: any <hook>.<suffix> carrying Entire's
+// marker, other than the backup, its older copies and skip.
+func movedEntireHookCopies(root *os.Root, hook, skip string) ([]string, error) {
+	names, err := hookDirNames(root)
+	if err != nil {
+		return nil, err
+	}
+	backup := hook + backupSuffix
+	var copies []string
+	for _, n := range names {
+		if !strings.HasPrefix(n, hook+".") || n == backup || strings.HasPrefix(n, backup+".") || n == skip {
+			continue
+		}
+		if carriesEntireMarker(root, n) {
+			copies = append(copies, n)
+		}
+	}
+	return copies, nil
 }
 
 // restoreMovedHooks undoes, on uninstall, what hook managers and Entire's
