@@ -39,7 +39,7 @@ func addProjectTrailSelectorFlags(cmd *cobra.Command) {
 
 func newProjectTrailShowCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use: "show [<trail>]", Short: "Show trail intent and its repositories and branches",
+		Use: trailShowUse, Short: "Show trail intent and its repositories and branches",
 		Long: "Show a project trail by its project-local number or ULID, or the trail of <repo>/<number> branch work. Without a selector, follow the current branch's parent. Use --branch to follow another branch's parent. Open changes, and the change the trail was reached through, show their merge gates (the first 20 changes).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

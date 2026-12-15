@@ -120,7 +120,7 @@ func resolveProjectTrailWorkingContext(cmd *cobra.Command, selector, branch stri
 	choice := trailChangeChoice{ID: discovered, Branch: branch, LocalOnly: localOnly}
 	if repoOverride == "" {
 		choice.Local = repoID
-		if !trailChangeWriteCommands[cmd.Name()] {
+		if !isTrailChangeWriteCommand(cmd) {
 			choice.Preferred, _ = GetCurrentBranch(ctx) //nolint:errcheck // no preference outside a checkout or on detached HEAD
 		}
 	}
@@ -152,6 +152,18 @@ var trailChangeWriteCommands = map[string]bool{
 	"approve": true, "unlink": true, "merge": true,
 	"ready": true, "retarget": true, "auto-merge": true,
 	"update-branch": true, "ci-pr": true, "rerun-review": true,
+	"description set": true,
+}
+
+// isTrailChangeWriteCommand looks cmd up in trailChangeWriteCommands by its
+// name, or by "<group> <name>" for a verb inside a trail subgroup, whose bare
+// name ("set") would say nothing about what it writes.
+func isTrailChangeWriteCommand(cmd *cobra.Command) bool {
+	if trailChangeWriteCommands[cmd.Name()] {
+		return true
+	}
+	parent := cmd.Parent()
+	return parent != nil && trailChangeWriteCommands[parent.Name()+" "+cmd.Name()]
 }
 
 // finishForeignTrailWorkingContext opens the repository a sole change in

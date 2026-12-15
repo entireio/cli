@@ -27,6 +27,8 @@ import (
 )
 
 const (
+	// trailShowUse is the Use line of every `show [<trail>]` verb.
+	trailShowUse           = "show [<trail>]"
 	defaultTrailListLimit  = 10
 	trailListAuthorMe      = "me"
 	defaultTrailListStatus = string(trail.StatusOpen)
@@ -86,6 +88,7 @@ func newTrailCmdForMode(project bool) *cobra.Command {
 		cmd.PersistentFlags().String("project", "", "Project as gh/<owner> or et/<project>; required for list, otherwise defaults to the repository's namespace")
 		cmd.AddCommand(newProjectTrailShowCmd(), newProjectTrailListCmd(), newProjectTrailCreateCmd(), newProjectTrailUpdateCmd())
 		cmd.AddCommand(newTrailLinkCmd(), newTrailUnlinkCmd(), newProjectTrailCommentCmd(), newProjectTrailAttachmentCmd())
+		cmd.AddCommand(newTrailDescriptionCmd())
 	} else {
 		// Advertised to agents only when trails are enabled for the repo, so
 		// we never point agents at trails they can't use.
@@ -176,7 +179,7 @@ func newTrailShowCmd() *cobra.Command {
 	// field, so a value reaches opts exactly one way.
 	var branchFlag string
 	cmd := &cobra.Command{
-		Use:   "show [<trail>]",
+		Use:   trailShowUse,
 		Short: "Show a trail",
 		Long: `Show a trail.
 
