@@ -806,7 +806,7 @@ func isRunnableHookFile(root *os.Root, name string) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return canExecuteHook(root, name)
+	return canExecuteHook(root, name, info)
 }
 
 // entireHookLineRunsFromWorkingTree reports whether the hook's OWN Entire
