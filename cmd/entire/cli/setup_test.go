@@ -6007,3 +6007,29 @@ func TestRunEnableInteractive_RefusesUnparseableTargetBeforeInstallingHooks(t *t
 		t.Errorf("agent hooks were installed before the refusal: %v", statErr)
 	}
 }
+
+// A vercel answer already in effect from the local file is not asked again:
+// the enable writes the project file, which does not hold it, and the prompt
+// would otherwise write the local file's choice into the committed file.
+func TestMaybePromptVercelDeploymentDisable_SkipsPromptWhenLocalFileAlreadyAnswers(t *testing.T) {
+	setupTestRepo(t)
+	if err := os.MkdirAll(".vercel", 0o755); err != nil {
+		t.Fatalf("mkdir .vercel: %v", err)
+	}
+	writeLocalSettings(t, `{"vercel": true}`)
+
+	var buf bytes.Buffer
+	changed, err := maybePromptVercelDeploymentDisable(context.Background(), &buf, settings.EntireSettingsFile, func() (bool, error) {
+		t.Fatal("prompted although the local file already answers")
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("maybePromptVercelDeploymentDisable() error = %v", err)
+	}
+	if changed {
+		t.Error("reported a change without one")
+	}
+	if _, has := rawSettings(t, settings.LoadProjectRaw)["vercel"]; has {
+		t.Error("the local file's vercel choice was written into the project file")
+	}
+}

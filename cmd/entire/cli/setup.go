@@ -3075,6 +3075,11 @@ func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, target
 		if targetSettings.Vercel {
 			return false, nil
 		}
+		// An answer in effect from another layer, such as the local file, is
+		// not asked again; only the write stays scoped to the target.
+		if merged, loadErr := settings.Load(ctx); loadErr == nil && merged.Vercel {
+			return false, nil
+		}
 
 		if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
 			config != nil && alreadyDisabled {
