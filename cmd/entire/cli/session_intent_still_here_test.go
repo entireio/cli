@@ -237,6 +237,36 @@ func TestStillHereLockedCheck_SkipsStoppedSession(t *testing.T) {
 	require.Zero(t, spawns.Load())
 }
 
+// A still-here that failed (entire-api down, a 5xx) leaves SeenAt old, so one
+// stays due. Tool calls retry it once per still-here interval, not every
+// minute; an intent or an end still waiting to be sent is retried sooner.
+func TestToolUse_FailedStillHereRetriesAtStillHereInterval(t *testing.T) {
+	fiveMinutesAgo := time.Now().Add(-5 * time.Minute)
+	ended := time.Now().Add(-6 * time.Minute)
+	tests := []struct {
+		name   string
+		mutate func(*strategy.SessionState)
+		want   int32
+	}{
+		{name: "still-here only", mutate: func(*strategy.SessionState) {}, want: 0},
+		{name: "intent not yet sent", mutate: func(st *strategy.SessionState) { st.SessionIntent.SentText = "" }, want: 1},
+		{name: "end not yet sent", mutate: func(st *strategy.SessionState) { st.SessionIntent.EndedAt = &ended }, want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spawns := setupStillHereRepo(t, func(st *strategy.SessionState) {
+				ageStillHere(st)
+				st.SessionIntent.SpawnedAt = &fiveMinutesAgo
+				tt.mutate(st)
+			})
+
+			runToolUse(t, toolActivityEvent())
+
+			require.Equal(t, tt.want, spawns.Load())
+		})
+	}
+}
+
 func sessionStateFilePath(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()

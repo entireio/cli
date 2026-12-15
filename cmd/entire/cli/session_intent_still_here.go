@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
 
@@ -31,9 +32,14 @@ func sendSessionIntentIfDue(ctx context.Context, sessionID string) {
 }
 
 // hookShouldStartSender reports whether a hook should start a sender for st,
-// whose SessionIntent is set, at now: a send is due, no sender started in the
-// last sessionIntentRespawnAfter, and the session is not gone. A resumed
-// session (revived) always starts one; see maybeSendSessionIntent.
+// whose SessionIntent is set, at now: a send is due, no sender started too
+// recently, and the session is not gone. A resumed session (revived) always
+// starts one; see maybeSendSessionIntent.
+//
+// An intent or an end waiting to be sent is retried after
+// sessionIntentRespawnAfter. A still-here alone waits a whole still-here
+// interval: tool calls come constantly, and a failing still-here (entire-api
+// down, a 5xx) would otherwise start a sender every minute all turn.
 func hookShouldStartSender(st *strategy.SessionState, now time.Time, revived bool) bool {
 	si := st.SessionIntent
 	if !si.SendDue(now) {
@@ -42,7 +48,11 @@ func hookShouldStartSender(st *strategy.SessionState, now time.Time, revived boo
 	if revived {
 		return true
 	}
-	throttled := si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter
+	respawnAfter := sessionIntentRespawnAfter
+	if !si.Pending() && !si.EndedDue() {
+		respawnAfter = session.IntentStillHereInterval
+	}
+	throttled := si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < respawnAfter
 	return !throttled && !sessionGoneWithNoEndToSend(st)
 }
 
