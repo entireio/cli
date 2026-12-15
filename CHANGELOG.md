@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Housekeeping
 
 - Test fixes: better handling of control-plane E2E job ([#3349](https://github.com/entireio/cli/pull/3349)), fixed auth status test that started failing because of hard-coded session expiry date ([#3367](https://github.com/entireio/cli/pull/3367)), CI pins `jdx/mise-action` to v5.6.1 ([#3371](https://github.com/entireio/cli/pull/3371)), fixed session-intent tests flakiness in CI ([#3344](https://github.com/entireio/cli/pull/3344))
-- `settings.ConfigureRedactionForRepo` lets other Go tools, such as entire-stream, apply the same redaction rules as checkpoints (repository settings, `user_redaction`, scanners, PII and `.entire/redactors/`). Unlike the hooks, it fails on any rule it cannot load ([#3365](https://github.com/entireio/cli/pull/3365))
+- A hidden `entire redaction-config --json` command prints the redaction rules in effect for the current directory (scanners, PII, repository rules, `.entire/redactors/` packs and `user_redaction`), so plugins such as entire-stream can apply the same redaction as checkpoints. It fails on any rule it cannot load ([#3365](https://github.com/entireio/cli/pull/3365))
 
 ## [0.14.0] - 2026-12-13
 
