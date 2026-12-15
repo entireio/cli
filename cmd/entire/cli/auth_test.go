@@ -153,11 +153,22 @@ func decodeAuthStatusJSON(t *testing.T, fetch profileFetcher, list authSessionLi
 	return got
 }
 
+// Live-session deadlines are relative to now: a fixed date passes in the real
+// world and flips the session to expired.
+var (
+	otherSessionExpiry = sessionExpiryInDays(20)
+	thisSessionExpiry  = sessionExpiryInDays(25)
+)
+
+func sessionExpiryInDays(days int) string {
+	return time.Now().Add(time.Duration(days)*24*time.Hour + 12*time.Hour).UTC().Format(time.RFC3339)
+}
+
 func twoSessions(context.Context, string, string) ([]api.AuthSession, error) {
 	lastUsed := "2026-05-01T00:00:00Z"
 	return []api.AuthSession{
-		{ID: "fam-1", Name: "other login", Scope: "cli", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z", LastUsedAt: &lastUsed},
-		{ID: "fam-2", Name: "this login", Scope: "cli", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: "2026-12-15T00:00:00Z"},
+		{ID: "fam-1", Name: "other login", Scope: "cli", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: otherSessionExpiry, LastUsedAt: &lastUsed},
+		{ID: "fam-2", Name: "this login", Scope: "cli", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: thisSessionExpiry},
 	}, nil
 }
 
@@ -186,7 +197,7 @@ func TestRunAuthStatusJSON_CountsByDefaultAndListsOnRequest(t *testing.T) {
 	if brief.CurrentSessionID != "fam-2" {
 		t.Errorf("current_session_id = %q, want fam-2", brief.CurrentSessionID)
 	}
-	if brief.ExpiresAt != "2026-12-15T00:00:00Z" {
+	if brief.ExpiresAt != thisSessionExpiry {
 		t.Errorf("expires_at = %q, want the caller's own session expiry in RFC3339", brief.ExpiresAt)
 	}
 
@@ -772,8 +783,8 @@ func TestRunAuthStatus_RendersSessionsTable(t *testing.T) {
 			t.Errorf("listSessions called with (%q, %q), want the active core+token", coreURL, token)
 		}
 		return []api.AuthSession{
-			{ID: "fam-1", Name: "OIDC login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z", LastUsedAt: &lastUsed},
-			{ID: "fam-2", Name: "OIDC login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: "2026-12-15T00:00:00Z"},
+			{ID: "fam-1", Name: "OIDC login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: otherSessionExpiry, LastUsedAt: &lastUsed},
+			{ID: "fam-2", Name: "OIDC login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: thisSessionExpiry},
 		}, nil
 	}
 
@@ -817,8 +828,8 @@ func TestRunAuthStatus_DefaultViewCountsSessionsInsteadOfListingThem(t *testing.
 	target := statusTarget{coreURL: testCoreURL, token: "tok", activeContext: "eu.auth.entire.io", totalContexts: 1}
 	listSessions := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{
-			{ID: "fam-1", Name: "OIDC login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z"},
-			{ID: "fam-2", Name: "OIDC login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: "2026-12-15T00:00:00Z"},
+			{ID: "fam-1", Name: "OIDC login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: otherSessionExpiry},
+			{ID: "fam-2", Name: "OIDC login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: thisSessionExpiry},
 		}, nil
 	}
 
@@ -855,8 +866,8 @@ func TestRunAuthStatus_MarksTheCallersOwnSession(t *testing.T) {
 	target := statusTarget{coreURL: testCoreURL, token: token, activeContext: "eu.auth.entire.io", totalContexts: 1}
 	listSessions := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{
-			{ID: "fam-1", Name: "other login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z"},
-			{ID: "fam-2", Name: "this login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: "2026-12-15T00:00:00Z"},
+			{ID: "fam-1", Name: "other login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: otherSessionExpiry},
+			{ID: "fam-2", Name: "this login", CreatedAt: "2026-02-01T00:00:00Z", ExpiresAt: thisSessionExpiry},
 		}, nil
 	}
 
@@ -874,7 +885,7 @@ func TestRunAuthStatus_MarksTheCallersOwnSession(t *testing.T) {
 			t.Fatalf("marker landed on the wrong row: %q", line)
 		}
 	}
-	if !strings.Contains(got, "expires "+formatAuthTimestamp("2026-12-15T00:00:00Z")) {
+	if !strings.Contains(got, "expires "+formatAuthTimestamp(thisSessionExpiry)) {
 		t.Fatalf("output = %q, want the verdict line to carry the caller's own expiry", got)
 	}
 }
@@ -890,7 +901,7 @@ func TestRunAuthStatus_UnmatchedSessionMarksNothing(t *testing.T) {
 	target := statusTarget{coreURL: testCoreURL, token: token, activeContext: "eu.auth.entire.io", totalContexts: 1}
 	listSessions := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{
-			{ID: "fam-1", Name: "other login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z"},
+			{ID: "fam-1", Name: "other login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: otherSessionExpiry},
 		}, nil
 	}
 
@@ -986,7 +997,7 @@ func TestRunAuthStatus_CountRowsAreDroppedAtOne(t *testing.T) {
 	t.Parallel()
 
 	oneSession := func(context.Context, string, string) ([]api.AuthSession, error) {
-		return []api.AuthSession{{ID: "fam-1", Name: "this login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-12-01T00:00:00Z"}}, nil
+		return []api.AuthSession{{ID: "fam-1", Name: "this login", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: otherSessionExpiry}}, nil
 	}
 	token := makeTestJWT(t, `{"iss":"https://eu.auth.entire.io","fid":"fam-1"}`)
 	target := statusTarget{coreURL: testCoreURL, token: token, activeContext: "a", totalContexts: 1}
@@ -1025,7 +1036,7 @@ func TestRunAuthStatus_UnidentifiedSingleSessionStillCounts(t *testing.T) {
 	replaced := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{{
 			ID: "fam-new", Name: "the login that replaced yours",
-			CreatedAt: "2026-09-17T00:00:00Z", ExpiresAt: "2026-10-17T00:00:00Z",
+			CreatedAt: "2026-09-17T00:00:00Z", ExpiresAt: otherSessionExpiry,
 		}}, nil
 	}
 	revoked := makeTestJWT(t, `{"iss":"https://eu.auth.entire.io","fid":"fam-revoked"}`)
@@ -1057,7 +1068,7 @@ func TestRunAuthStatus_RevokedLoginIsNamed(t *testing.T) {
 
 	replaced := func(context.Context, string, string) ([]api.AuthSession, error) {
 		return []api.AuthSession{{ID: "fam-new", Name: "the login that replaced yours",
-			CreatedAt: "2026-09-17T00:00:00Z", ExpiresAt: "2026-10-17T00:00:00Z"}}, nil
+			CreatedAt: "2026-09-17T00:00:00Z", ExpiresAt: otherSessionExpiry}}, nil
 	}
 	exp := time.Now().Add(47 * time.Minute).Unix()
 	revoked := makeTestJWT(t, fmt.Sprintf(`{"iss":"https://eu.auth.entire.io","fid":"fam-revoked","exp":%d}`, exp))
@@ -1107,7 +1118,7 @@ func TestRunAuthStatus_RevokedEvidenceByListing(t *testing.T) {
 
 	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
 	others := func(context.Context, string, string) ([]api.AuthSession, error) {
-		return []api.AuthSession{{ID: "fam-new", Name: "other", CreatedAt: "2026-09-17T00:00:00Z", ExpiresAt: "2026-10-17T00:00:00Z"}}, nil
+		return []api.AuthSession{{ID: "fam-new", Name: "other", CreatedAt: "2026-09-17T00:00:00Z", ExpiresAt: otherSessionExpiry}}, nil
 	}
 	withFID := makeTestJWT(t, `{"iss":"https://eu.auth.entire.io","fid":"fam-revoked"}`)
 	noFID := makeTestJWT(t, `{"iss":"https://eu.auth.entire.io"}`)
