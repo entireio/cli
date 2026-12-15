@@ -657,8 +657,8 @@ func TestSessionIntent_SessionStopSendsEnded(t *testing.T) {
 
 // No hook runs for an ended session again, so an end that failed to send is
 // retried from the start of a later session in the same repository, under the
-// failed attempt's Idempotency-Key. The session changes a file: an ended
-// session with nothing to condense is removed from session state.
+// failed attempt's Idempotency-Key. The session changes no files, so only the
+// unsent end keeps its state from being cleared as orphaned.
 func TestSessionIntent_LaterSessionStartResendsFailedEnd(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
@@ -666,9 +666,6 @@ func TestSessionIntent_LaterSessionStartResendsFailedEnd(t *testing.T) {
 	sessionID := sess.ID
 	require.NoError(t, env.SimulateUserPromptSubmitWithTranscriptPath(sessionID, sess.TranscriptPath))
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
-	env.WriteFile("button.js", "red\n")
-	sess.CreateTranscript("make the button red", []FileChange{{Path: "button.js", Content: "red\n"}})
-	require.NoError(t, env.SimulateStop(sessionID, sess.TranscriptPath))
 	runSender(t, env, sessionID)
 
 	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
