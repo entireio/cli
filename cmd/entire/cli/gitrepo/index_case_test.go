@@ -11,8 +11,7 @@ import (
 )
 
 func TestIndexPathsIgnoringCase(t *testing.T) {
-	// Not parallel: isolateGitConfig and the inherited-variable check use t.Setenv.
-	isolateGitConfig(t)
+	// Not parallel: the inherited-variable check uses t.Setenv.
 	dir := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -51,8 +50,7 @@ func TestIndexPathsIgnoringCase(t *testing.T) {
 // prepared in an index that still has README.md. Only the commit variant
 // reads that index.
 func TestCommitIndexPathsIgnoringCase(t *testing.T) {
-	// Not parallel: isolateGitConfig and GIT_INDEX_FILE use t.Setenv.
-	isolateGitConfig(t)
+	// Not parallel: GIT_INDEX_FILE uses t.Setenv.
 	dir := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
