@@ -340,17 +340,19 @@ func newCommitProvenance(ctx context.Context, states []*SessionState) commitProv
 		return p
 	}
 	p.shared, p.foreign = make(map[string]bool), make(map[string]bool)
+	// Keyed by Identity.Key: an owner recorded before Identity.OS existed and
+	// the same owner recorded since are one owner, not two.
 	activeByOwner := make(map[proclive.Identity]int)
 	for _, state := range states {
 		if state.Owner != nil && state.Phase.IsActive() {
-			activeByOwner[*state.Owner]++
+			activeByOwner[state.Owner.Key()]++
 		}
 	}
 	for _, state := range states {
 		if state.Owner == nil || claimed[state.SessionID] {
 			continue
 		}
-		p.judgeByAncestry(ctx, state, ancestry, activeByOwner[*state.Owner] > 1)
+		p.judgeByAncestry(ctx, state, ancestry, activeByOwner[state.Owner.Key()] > 1)
 	}
 	return p
 }

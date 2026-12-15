@@ -281,6 +281,18 @@ func fromOtherOS(id Identity) bool {
 	return id.OS != "" && id.OS != runtime.GOOS
 }
 
+// Key returns id as this binary judges it: an identity recorded before
+// Identity.OS existed carries no OS and is judged as this OS's (see
+// fromOtherOS), so Key fills that in. Compare and group recorded owners by
+// Key, not ==: a record written before an upgrade and one written after it
+// for the same process are one owner.
+func (id Identity) Key() Identity {
+	if id.OS == "" {
+		id.OS = runtime.GOOS
+	}
+	return id
+}
+
 // Ancestry is a one-shot snapshot of the current process's ancestor chain.
 // It exists for callers that match many identities against the same chain
 // (commit attribution across every session state): capturing once means one
