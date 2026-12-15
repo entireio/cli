@@ -3531,6 +3531,13 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 		return nil
 	}, func() {
 		strategy.EmitSkillInvocationTelemetry(ctx, appendedSkillEvents)
+		// Every end path (hook, session stop, sweep, doctor) records the
+		// intent's end here, once the session is saved as ended. Its time is
+		// when Entire learned of the end, even when the session end itself is
+		// backdated to when the session was last seen.
+		if ended {
+			markSessionIntentEnded(ctx, sessionID)
+		}
 	})
 	if errors.Is(mutErr, strategy.ErrStateNotFound) || errors.Is(mutErr, strategy.ErrMutationSkip) {
 		return false, nil
