@@ -43,6 +43,12 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
+// ErrOriginNotNormalizable is OriginKeys' error for an origin that exists and
+// was read, but none of whose URLs names a repository. Unlike a read failure,
+// it is a stable fact: a `repos` entry for this repository is then keyed by
+// path.
+var ErrOriginNotNormalizable = errors.New("origin remote cannot be normalized")
+
 // FileName is the basename of the user-global settings file.
 const FileName = "settings.json"
 
@@ -155,6 +161,18 @@ func Load(_ context.Context) (*UserSettings, error) {
 		return nil, fmt.Errorf("%s: %w", Path(), err)
 	}
 	return us, nil
+}
+
+// DeclaresBlock reports whether the user settings file may hold a top-level
+// block named key, read raw for callers whose typed read just failed. A file
+// that cannot be read counts as declaring it: it could. A missing file does
+// not.
+func DeclaresBlock(key string) bool {
+	data, err := readFile()
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return bytes.Contains(data, []byte(`"`+key+`"`))
 }
 
 // decode parses the file's contents. A second value after the first means the
@@ -339,7 +357,7 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 		}
 	}
 	if len(keys) == 0 {
-		return nil, true, errors.New("origin remote cannot be normalized")
+		return nil, true, ErrOriginNotNormalizable
 	}
 	return keys, true, nil
 }

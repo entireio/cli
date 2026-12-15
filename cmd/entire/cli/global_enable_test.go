@@ -104,6 +104,33 @@ func TestGlobalEnable_LaterCodexInstallSaysToApprove(t *testing.T) {
 	assert.Contains(t, stderr, "open /hooks in Codex")
 }
 
+// A command that refuses to run, here in a bare repository, does nothing: it
+// leaves the user-level hooks alone too.
+func TestGlobalEnable_RefusedCommandSkipsInstall(t *testing.T) {
+	entireDir := t.TempDir()
+	claudeDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, entireDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	isolateAgentUserHomes(t)
+	require.NoError(t, os.WriteFile(filepath.Join(entireDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600))
+	bare := t.TempDir()
+	testutil.RunGit(t, bare, "init", "--bare", "-q")
+	t.Chdir(bare)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+
+	root := NewRootCmd()
+	var errOut bytes.Buffer
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&errOut)
+	root.SetArgs([]string{"checkpoint", "list"})
+	err := root.Execute()
+	require.ErrorIs(t, err, paths.ErrNoWorkTree)
+
+	assert.NoFileExists(t, filepath.Join(claudeDir, "settings.json"))
+	assert.NotContains(t, errOut.String(), "Global enable is on")
+}
+
 func TestGlobalEnable_FlagOffLeavesClaudeSettingsAlone(t *testing.T) {
 	for name, file := range map[string]string{
 		"no user file": "",
@@ -1185,9 +1212,9 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 		require.NoError(t, settings.SaveLocalRaw(ctx, path, raw))
 	}
 	cases := map[string]func(t *testing.T, repo string){
-		"configure --session-intent=false": func(t *testing.T, _ string) {
+		"configure --local --session-intent=false": func(t *testing.T, _ string) {
 			t.Helper()
-			out, err := runRepoCmd(t, "configure", "--session-intent=false")
+			out, err := runRepoCmd(t, "configure", "--local", "--session-intent=false")
 			require.NoError(t, err, out)
 		},
 		"configure --local --summarize-timeout-seconds 30": func(t *testing.T, _ string) {
@@ -1225,7 +1252,7 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 			[]byte(`{"repos": {"gh/acme/widgets": {"enabled": true}}}`), 0o600))
 		settings.ClearOriginKeyCache()
 		settings.ClearCheckpointBackendCache()
-		out, err := runRepoCmd(t, "configure", "--session-intent=false")
+		out, err := runRepoCmd(t, "configure", "--local", "--session-intent=false")
 		require.NoError(t, err, out)
 		assert.Equal(t, "git-refs", settings.RecordedCheckpointBackend(context.Background(), repo))
 		assert.Equal(t, "git-refs", globalOnlyBackend(t, repo))
@@ -1239,7 +1266,7 @@ func TestFirstSettingsWrite_GlobalOnlyRepoStaysOnRefs(t *testing.T) {
 		testutil.GitCommit(t, repo, "init")
 		testutil.CreateBranch(t, repo, paths.MetadataBranchName)
 		settings.ClearCheckpointBackendCache()
-		out, err := runRepoCmd(t, "configure", "--session-intent=false")
+		out, err := runRepoCmd(t, "configure", "--local", "--session-intent=false")
 		require.NoError(t, err, out)
 		assert.Equal(t, "git-branch", globalOnlyBackend(t, repo))
 	})

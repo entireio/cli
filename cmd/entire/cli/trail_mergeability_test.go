@@ -248,7 +248,7 @@ func TestRunTrailShowNumericDetailWithoutBodyIsNotRefetched(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(out), &got))
 			require.NotNil(t, got.Mergeability, "the snapshot from the first response must survive")
 		} else {
-			require.Contains(t, out, "Mergeable: no")
+			require.Contains(t, out, "Mergeable:  no")
 		}
 	}
 }
@@ -322,7 +322,7 @@ func TestRunTrailShowDegradesOnMalformedMergeability(t *testing.T) {
 
 			out, errOut = runTrailShowForMergeabilityTest(t, srv, "7", false)
 			require.Contains(t, errOut, "could not read trail mergeability")
-			require.Contains(t, out, "Mergeable: unknown")
+			require.Contains(t, out, "Mergeable:  unknown")
 			require.Contains(t, out, "detail body")
 		})
 	}
@@ -350,14 +350,14 @@ func TestRunTrailShowTextRendersMergeability(t *testing.T) {
 	require.Empty(t, errOut)
 
 	for _, want := range []string{
-		"Mergeable: no",
-		"Head:      b1205a52",
-		"Conflicts: clean",
+		"Mergeable:  no",
+		"Head:       b1205a52",
+		"Conflicts:  clean",
 		"Gates:",
 		"✗ approvals   failed   No reviewers have approved this trail",
 		"… findings    pending  Waiting for the agent review of the current head",
 		"- up_to_date  skipped  (non-blocking)",
-		"Checks:    2 passed · 1 running · 1 failed (4 total)",
+		"Checks:     2 passed · 1 running · 1 failed (4 total)",
 		"✗ test-windows  failure  https://ci.example/windows",
 	} {
 		require.Containsf(t, out, want, "text output missing %q:\n%s", want, out)
@@ -375,7 +375,7 @@ func TestPrintTrailMergeabilityUnknownWhenNil(t *testing.T) {
 
 	var out bytes.Buffer
 	printTrailMergeability(&out, newStatusStyles(&out), func(s string) string { return s }, nil)
-	require.Equal(t, "  Mergeable: unknown\n", out.String())
+	require.Equal(t, "  Mergeable:  unknown\n", out.String())
 }
 
 func TestPrintTrailMergeabilityChecksAvailability(t *testing.T) {
@@ -386,12 +386,12 @@ func TestPrintTrailMergeabilityChecksAvailability(t *testing.T) {
 		runs         []api.TrailCheckRun
 		want         string
 	}{
-		{availability: "unavailable", want: "Checks:    unavailable"},
-		{availability: "not_applicable", want: "Checks:    not applicable"},
-		{availability: "available", want: "Checks:    none reported"},
+		{availability: "unavailable", want: "Checks:     unavailable"},
+		{availability: "not_applicable", want: "Checks:     not applicable"},
+		{availability: "available", want: "Checks:     none reported"},
 		// Runs are meaningful only when available: an unavailable snapshot
 		// must not summarize stale runs.
-		{availability: "unavailable", runs: []api.TrailCheckRun{{Name: "lint", Status: "completed"}}, want: "Checks:    unavailable"},
+		{availability: "unavailable", runs: []api.TrailCheckRun{{Name: "lint", Status: "completed"}}, want: "Checks:     unavailable"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.availability, func(t *testing.T) {
@@ -401,8 +401,8 @@ func TestPrintTrailMergeabilityChecksAvailability(t *testing.T) {
 			printTrailMergeability(&out, newStatusStyles(&out), func(s string) string { return s },
 				&api.TrailMergeability{Mergeable: true, ConflictStatus: "clean", Checks: api.TrailChecks{Availability: tt.availability, Runs: tt.runs}})
 			text := out.String()
-			require.Contains(t, text, "Mergeable: yes")
-			require.Contains(t, text, "Gates:     none")
+			require.Contains(t, text, "Mergeable:  yes")
+			require.Contains(t, text, "Gates:      none")
 			require.Contains(t, text, tt.want)
 			require.NotContains(t, text, "passed ·")
 		})

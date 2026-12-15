@@ -412,7 +412,7 @@ func TestGlobalEnable_ConfigureKeepsCheckpointBackend(t *testing.T) {
 				env.GitCommit("older CLI setup")
 			}
 
-			env.RunCLI("configure", "--session-intent=false")
+			env.RunCLI("configure", "--local", "--session-intent=false")
 			if !tc.olderCLI && !env.FileExists(".entire/settings.json") && !env.FileExists(".entire/settings.local.json") {
 				t.Fatal("configure wrote no settings file")
 			}
