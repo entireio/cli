@@ -865,9 +865,10 @@ Key differences from JSON config agents:
   2. **CLI**: `ParseHookEvent` skips any hook whose payload carries no resolvable
      session ID. There is no per-repo identity fallback: the former single-slot
      cache handed a sessionless child its *parent's* ID, letting the nested turn
-     overwrite the parent's prompt and turn window. `session_shutdown` is exempt
-     because it carries no session identity and is deliberately not a lifecycle
-     event. Same shape as Copilot CLI's subordinate-session guard.
+     overwrite the parent's prompt and turn window. `session_shutdown` goes
+     through the same guard: it names the closing session by its file, and a
+     shutdown without one ends nothing. Same shape as Copilot CLI's
+     subordinate-session guard.
 
 See `cmd/entire/cli/agent/pi/entire_extension.ts` for the full extension source.
 
