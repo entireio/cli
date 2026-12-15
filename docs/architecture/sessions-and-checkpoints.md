@@ -594,8 +594,9 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   set; `cross_repo.commit_sha` is the commit. No transcript, prompts or token
   usage; `files_touched` is the committed files. A marker that cannot be
   written is logged and the commit keeps its trailer. After a successful
-  write the checkpoint ID is appended to the pointer's `checkpoint_ids`, which
-  is never cleared. `entire checkpoint explain` prints "session started
+  write the checkpoint ID is appended to the pointer's `checkpoint_ids`. No
+  session event clears it, but it is removed with the pointer once the session
+  has ended or aged out. `entire checkpoint explain` prints "session started
   outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
 - **Personal checkpoint** (`personal_store.go`): after the marker, post-commit
   starts a detached `entire __personal_checkpoint` child that writes the redacted

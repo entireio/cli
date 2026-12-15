@@ -124,8 +124,8 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 }
 
 // Checkpoint IDs appended after marker writes survive every later event,
-// session end included.
-func TestPointer_CheckpointIDsNeverCleared(t *testing.T) {
+// session end included (garbage collection of an ended pointer is separate).
+func TestPointer_CheckpointIDsSurviveLaterEvents(t *testing.T) {
 	globalOn(t)
 	ctx := context.Background()
 	record(ctx, HomelessTurnStart, ownerA, t0)

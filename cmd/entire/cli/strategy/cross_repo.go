@@ -72,7 +72,9 @@ type crossRepoPointer struct {
 	// personal checkpoint store at each linked commit (personal_store.go).
 	TranscriptPath string `json:"transcript_path,omitempty"`
 	// CheckpointIDs lists every marker checkpoint linked to the session, in
-	// order. Appended after each marker write and never cleared.
+	// order. Appended after each marker write; no session event clears it,
+	// but the list goes with the pointer when gcHomelessPointers removes it
+	// after the session ends or ages out.
 	CheckpointIDs []string `json:"checkpoint_ids,omitempty"`
 }
 
