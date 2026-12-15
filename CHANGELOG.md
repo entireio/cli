@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.14.1] - 2026-12-15
+
+### Added
+
+- `entire trail auto-merge [<trail>]` turns auto-merge on for a trail's Change (`--off` turns it off; `--head <sha>` refuses if the Change has moved past that commit). `trail create` and `trail link` accept `--auto-merge` and `--no-auto-merge`; without either, the repository default applies. `trail show`, `trail merge` and `trail timeline` show auto-merge state ([#3361](https://github.com/entireio/cli/pull/3361))
+- `user_redaction` block in the user settings file (`~/.config/entire/settings.json`) for redaction rules that are not tied to one repository. Entries under `all` apply everywhere; entries under `repos` are keyed like the `repos` block (origin, worktree path, or folder ending in `/`). Each entry accepts `custom_redactions`, `pii`, `betterleaks` and `goredact`, and is applied in addition to the repository's rules; it cannot disable a repository rule, and a repository cannot disable it. `openai_privacy_filter` and image settings are rejected here. An invalid entry fails closed like an unloadable repository redaction config. `entire status` and `entire doctor` list the active rule sets and any rejected entries. Note: Earlier versions ignore this block ([#3342](https://github.com/entireio/cli/pull/3342))
+
+### Housekeeping
+
+- Test fixes: better handling of control-plane E2E job ([#3349](https://github.com/entireio/cli/pull/3349)), fixed auth status test that started failing because of hard-coded session expiry date ([#3367](https://github.com/entireio/cli/pull/3367)), CI pins `jdx/mise-action` to v5.6.1 ([#3371](https://github.com/entireio/cli/pull/3371)), fixed session-intent tests flakiness in CI ([#3344](https://github.com/entireio/cli/pull/3344))
+- A hidden `entire redaction-config --json` command prints the redaction rules in effect for the current directory (scanners, PII, repository rules, `.entire/redactors/` packs and `user_redaction`), so plugins such as entire-stream can apply the same redaction as checkpoints. It fails on any rule it cannot load ([#3365](https://github.com/entireio/cli/pull/3365))
+
 ## [0.14.0] - 2026-12-13
 
 ### Added
