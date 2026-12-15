@@ -43,7 +43,14 @@ const (
 // sessionIntentSpawn starts the detached sender. The sender runs from the
 // worktree root because it resolves the repository and session state from its
 // working directory. The intent itself stays in session state, never on argv.
-var sessionIntentSpawn = func(worktreeRoot, sessionID string) {
+// A detached sender runs without --insecure-http-auth and so refuses an
+// insecure data URL override; none is started for one.
+var sessionIntentSpawn = func(ctx context.Context, worktreeRoot, sessionID string) {
+	if err := requireSecureDataOverride(); err != nil {
+		logging.Warn(logging.WithComponent(ctx, "session-intent"), "session intent sender not started",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return
+	}
 	execx.SpawnDetached(worktreeRoot, sendSessionIntentCmdName, sessionID)
 }
 
@@ -96,7 +103,7 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 		return nil
 	}, func() {
 		if spawn {
-			sessionIntentSpawn(root, sessionID)
+			sessionIntentSpawn(ctx, root, sessionID)
 		}
 	})
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
@@ -158,7 +165,7 @@ func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart boo
 		return nil
 	}, func() {
 		if spawn {
-			sessionIntentSpawn(root, sessionID)
+			sessionIntentSpawn(ctx, root, sessionID)
 		}
 	})
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
@@ -197,7 +204,7 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 		return nil
 	}, func() {
 		if spawn {
-			sessionIntentSpawn(root, sessionID)
+			sessionIntentSpawn(ctx, root, sessionID)
 		}
 	})
 	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {

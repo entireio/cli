@@ -230,9 +230,9 @@ func (s *sessionIntentServer) set(fn func(*sessionIntentServer)) {
 // newSessionIntentEnv is a repo on a feature branch with origin
 // entireio/cli, logged in to a fake core, with session intent on (the
 // default). Every API URL, including ENTIRE_API_BASE_URL, names the fake
-// server, so a sender the hooks start detached reaches nothing else: it is
-// refused there before any request, because it runs without
-// --insecure-http-auth.
+// server over plain HTTP, so the hooks start no detached sender: one would
+// refuse that URL, and it would write logs into the repository while the
+// test's cleanup removes it. Tests run the sender with --insecure-http-auth.
 func newSessionIntentEnv(t *testing.T) (*TestEnv, *sessionIntentServer) {
 	t.Helper()
 	return newSessionIntentEnvWithOrigin(t, "https://github.com/entireio/cli.git")

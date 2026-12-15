@@ -5031,7 +5031,7 @@ func TestCodexSessionEndRecordsIntentEndBeforeInventoryRead(t *testing.T) {
 	setupStopTestRepo(t)
 	writeSessionIntentSetting(t, true)
 	spawn := sessionIntentSpawn
-	sessionIntentSpawn = func(string, string) {}
+	sessionIntentSpawn = func(context.Context, string, string) {}
 	t.Cleanup(func() { sessionIntentSpawn = spawn })
 	ctx := t.Context()
 	const id = "intent-end-before-child-read"
@@ -5064,7 +5064,7 @@ func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
 	const id = "intent-ended-after-session"
 	var phasesAtEnd []session.Phase
 	spawn := sessionIntentSpawn
-	sessionIntentSpawn = func(string, string) {
+	sessionIntentSpawn = func(context.Context, string, string) {
 		state, err := strategy.LoadSessionState(ctx, id)
 		require.NoError(t, err)
 		phasesAtEnd = append(phasesAtEnd, state.Phase)
