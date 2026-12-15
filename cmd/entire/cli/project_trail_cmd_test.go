@@ -696,3 +696,37 @@ func TestProjectTrailProjectFlag_IDPinsTheProject(t *testing.T) {
 	_, _, err = executeProjectTrailTest(t, "list", "--project", requested)
 	require.ErrorContains(t, err, "no longer resolves to that project")
 }
+
+func TestProjectTrailStatusWithoutVisibleChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		phase, status string
+		linked        bool
+	}{
+		{"planning", "open", false},
+		{"building", "open", true},
+		{"complete", "open", true},
+		{"closed", "open", true},
+		{"closed", "closed", false},
+		{"", "open", false},
+	} {
+		item := api.ProjectTrail{Phase: tc.phase, Status: tc.status}
+		assert.Equal(t, tc.linked, hasLinkedChanges(item, &projectTrailTarget{}), "phase=%q status=%q", tc.phase, tc.status)
+	}
+}
+
+func TestProjectTrailDismissConflict(t *testing.T) {
+	item := projectTrailTestResource()
+	item.Changes, item.Phase = nil, "planning"
+	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"code":"trail_has_changes","error":"linked"}`)
+			return
+		}
+		w.Header().Set("ETag", `"plan"`)
+		assert.NoError(t, json.NewEncoder(w).Encode(item))
+	})
+	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--status", "closed")
+	require.ErrorIs(t, err, errLinkedTrailStatus)
+}

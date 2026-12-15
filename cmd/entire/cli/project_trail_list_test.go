@@ -205,13 +205,13 @@ func TestProjectTrailListShowsPhase(t *testing.T) {
 	require.NotContains(t, page.Items[0], "updatedAt")
 }
 
-func TestProjectTrailListMissingPhaseIsDash(t *testing.T) {
+func TestProjectTrailListMissingPhaseUsesStatus(t *testing.T) {
 	setupProjectTrailTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"items":[%s],"nextPageToken":null}`, projectTrailWireJSON(""))
 	})
 	out, _, err := executeProjectTrailTest(t, "list", "--project", "gh/acme")
 	require.NoError(t, err)
-	require.Regexp(t, `(?m)^gh/acme\s+42\s+`+projectTrailTestID+`\s+-\s+Project intent$`, out)
+	require.Regexp(t, `(?m)^gh/acme\s+42\s+`+projectTrailTestID+`\s+open\s+Project intent$`, out)
 }
 
 func TestProjectTrailListEmptyResponse(t *testing.T) {

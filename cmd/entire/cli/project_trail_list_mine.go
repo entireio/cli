@@ -215,7 +215,7 @@ func readMyProjectTrailsRegion(ctx context.Context, g cellGroup, client *api.Cli
 			reason = "missing last_activity_at"
 		case !filter.matches(item.Phase, item.Status):
 			mismatched++
-			logging.Debug(ctx, "trail list --mine: item outside the requested filter", "region", g.label(), "filter", filter, "phase", item.Phase, "status", item.Status)
+			logging.Debug(ctx, "trail list --mine: item outside the requested filter", "region", g.label(), "requested_phase", filter.phase, "requested_status", filter.status, "phase", item.Phase, "status", item.Status)
 			continue
 		}
 		if reason != "" {
@@ -355,11 +355,7 @@ func printMyProjectTrails(w io.Writer, out myProjectTrailsJSON) error {
 		return nil
 	}
 	return printTable(w, []string{colHeaderProject, "NUMBER", "PHASE", "ACTIVITY", colHeaderTitle}, out.Items, func(t myProjectTrail) []string {
-		project := t.ProjectID
-		if t.Project != nil {
-			project = t.Project.Reference.Forge + "/" + t.Project.Reference.Project
-		}
-		return []string{tuiutil.SanitizeTerminalLabel(project), strconv.Itoa(t.Number),
-			tuiutil.SanitizeTerminalLabel(t.Phase), t.LastActivityAt.Format(time.RFC3339), tuiutil.SanitizeTerminalLabel(t.Title)}
+		return []string{projectTrailProjectLabel(t.ProjectTrail), strconv.Itoa(t.Number),
+			projectTrailPhaseLabel(t.ProjectTrail), t.LastActivityAt.Format(time.RFC3339), tuiutil.SanitizeTerminalLabel(t.Title)}
 	})
 }

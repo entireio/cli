@@ -229,14 +229,10 @@ func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []proj
 		return s
 	}
 
-	project := item.ProjectID
-	if item.Project != nil && item.Project.Reference.Forge != "" && item.Project.Reference.Project != "" {
-		project = item.Project.Reference.Forge + "/" + item.Project.Reference.Project
-	}
 	type field struct{ name, value string }
 	fields := []field{
 		{"ID:", tuiutil.SanitizeTerminalLabel(item.ID)},
-		{"Project:", tuiutil.SanitizeTerminalLabel(project)},
+		{"Project:", projectTrailProjectLabel(item)},
 	}
 	if strings.TrimSpace(item.Phase) != "" {
 		fields = append(fields, field{"Phase:", styles.render(styles.yellow, trailPhaseDisplay(tuiutil.SanitizeTerminalLabel(item.Phase)))})
@@ -396,7 +392,7 @@ func newProjectTrailListCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), page)
 			}
 			if err := printTable(cmd.OutOrStdout(), []string{colHeaderProject, "NUMBER", "ID", "PHASE", colHeaderTitle}, items, func(t api.ProjectTrail) []string {
-				return []string{tuiutil.SanitizeTerminalLabel(project), strconv.Itoa(t.Number), t.ID, trailPhaseDisplay(tuiutil.SanitizeTerminalLabel(t.Phase)), tuiutil.SanitizeTerminalLabel(t.Title)}
+				return []string{tuiutil.SanitizeTerminalLabel(project), strconv.Itoa(t.Number), t.ID, projectTrailPhaseLabel(t), tuiutil.SanitizeTerminalLabel(t.Title)}
 			}); err != nil {
 				return err
 			}
@@ -412,7 +408,7 @@ func newProjectTrailListCmd() *cobra.Command {
 	cmd.Flags().StringVar(&filter.phase, "phase", "", "Filter by trail phase (planning, building, complete, closed)")
 	// Keep the stored-status filter for existing scripts.
 	cmd.Flags().StringVar(&filter.status, cmdStatus, "", "Filter by stored status (open, closed)")
-	cmd.Flags().Lookup(cmdStatus).Hidden = true
+	hideProjectTrailStatus(cmd)
 	cmd.MarkFlagsMutuallyExclusive(cmdStatus, "phase")
 	cmd.Flags().IntVarP(&pageSize, "limit", "n", 50, "Page size (1-100)")
 	cmd.Flags().StringVar(&cursor, "page-token", "", "Continue from nextPageToken")
@@ -678,7 +674,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 		},
 	}
 	fields.flags(cmd)
-	cmd.Flags().Lookup(cmdStatus).Hidden = true
+	hideProjectTrailStatus(cmd)
 	cmd.Flags().BoolVar(&noBranch, "no-branch", false, "Create intent scoped to the current or --repo repository; --project alone creates unscoped intent")
 	cmd.Flags().BoolVar(&checkout, "checkout", false, "Switch to the published branch after creating the trail")
 	// Accepted for scripts written against the legacy create command.
@@ -791,4 +787,25 @@ func projectTrailIdempotencyKey(w io.Writer, key string) string {
 // The branch name is the Change title, so create and its link retry agree.
 func projectTrailChangeRequest(status, repoID, branch, base, action string) api.ChangeCreateRequest {
 	return api.ChangeCreateRequest{RepositoryID: repoID, Title: branch, BranchName: branch, Base: base, BranchAction: action, Status: status}
+}
+
+func projectTrailProjectLabel(item api.ProjectTrail) string {
+	project := item.ProjectID
+	if item.Project != nil && item.Project.Reference.Forge != "" && item.Project.Reference.Project != "" {
+		project = item.Project.Reference.Forge + "/" + item.Project.Reference.Project
+	}
+	return tuiutil.SanitizeTerminalLabel(project)
+}
+
+func projectTrailPhaseLabel(item api.ProjectTrail) string {
+	if strings.TrimSpace(item.Phase) == "" {
+		return tuiutil.SanitizeTerminalLabel(item.Status)
+	}
+	return trailPhaseDisplay(tuiutil.SanitizeTerminalLabel(item.Phase))
+}
+
+func hideProjectTrailStatus(cmd *cobra.Command) {
+	if err := cmd.Flags().MarkHidden(cmdStatus); err != nil {
+		panic(fmt.Sprintf("hide status flag: %v", err))
+	}
 }

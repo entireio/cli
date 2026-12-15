@@ -382,3 +382,20 @@ func TestTrailListMine_JSONMatchesThePlainList(t *testing.T) {
 	assert.Equal(t, "2026-10-29T12:00:00Z", got.Items[0]["lastActivityAt"], "the plain list's activity field")
 	assert.NotContains(t, got.Items[0], "updatedAt", "the plain list has no updatedAt")
 }
+
+func TestTrailListMineLifecycleFilters(t *testing.T) {
+	var queries []string
+	item := myTrailTestItem("legacy", 3, "2026-10-29T12:00:00Z")
+	delete(item, "phase")
+	eu := serveMyTrailsRegion(t, http.StatusOK, &queries, item)
+	withMyTrailsClusters(t, myTrailsCluster("eu", "eu", eu, true))
+	out, _, err := runTrailListMine(t, "--status", "open")
+	require.NoError(t, err)
+	require.Regexp(t, `gh/acme\s+3\s+open\s+`, out)
+	require.Contains(t, queries[0], "status=open")
+	_, warnings, err := runTrailListMine(t, "--phase", "building")
+	require.NoError(t, err)
+	require.Contains(t, warnings, "did not match phase building")
+	_, _, err = runTrailListMine(t, "--status", "open", "--phase", "building")
+	require.ErrorContains(t, err, "none of the others can be")
+}
