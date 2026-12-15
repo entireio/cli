@@ -630,6 +630,30 @@ func TestSessionIntent_SessionEndSendsEnded(t *testing.T) {
 	require.Len(t, server.recordedPosts(), 2, "ended is reported once")
 }
 
+// `entire session stop` ends a sent intent and starts a sender, which reports
+// the end once, as a session-end hook would.
+func TestSessionIntent_SessionStopSendsEnded(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+
+	sessionID := startClaudeSession(t, env)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+	runSender(t, env, sessionID)
+	ageSpawn(t, env, sessionID)
+
+	out, err := env.RunCLIWithError("session", "stop", sessionID, "--force")
+	require.NoError(t, err, "output: %s", out)
+	si := sessionIntentState(t, env, sessionID)
+	require.NotNil(t, si.EndedAt, "stopping the session ends its intent")
+	require.True(t, spawnedRecently(t, env, sessionID), "stopping the session starts a sender")
+
+	runSender(t, env, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 2)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "ended sends ended_at alone")
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+}
+
 // A session can end while its first send is still in flight, or after it
 // failed. The end is kept either way: the next send carries the intent and
 // the end together, so the row the server may hold does not stay listed.
