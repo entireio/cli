@@ -1276,11 +1276,26 @@ func TestPushURL_UnroutableErrorQuotesNoRemoteURL(t *testing.T) {
 // A raw-URL push never syncs checkpoints, so PushURL must not log a fallback
 // destination for it: users read that line as checkpoints going to origin. The
 // target can carry credentials, so no line may contain them either.
+//
+// An Entire store on a non-native origin withholds checkpoints for a push to
+// a configured remote (TestPushURL_EntireProvider), but a raw-URL push has
+// none to withhold, so it must not report ErrCheckpointRemoteUnroutable.
+//
+// Not parallel: t.Chdir.
 func TestPushURL_RawURLTargetLogsNoFallback(t *testing.T) {
+	for _, provider := range []string{"github", "entire"} {
+		t.Run(provider, func(t *testing.T) {
+			testPushURLRawURLTargetLogsNoFallback(t, provider)
+		})
+	}
+}
+
+func testPushURLRawURLTargetLogsNoFallback(t *testing.T, provider string) {
+	t.Helper()
 	repoDir := t.TempDir()
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/acme/app.git")
-	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`)
+	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"`+provider+`","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	l, err := logging.New(logging.Config{Root: entiredir.OpenerAt(repoDir), Dir: logging.LogsName, Level: slog.LevelDebug})
@@ -1303,6 +1318,15 @@ func TestPushURL_RawURLTargetLogsNoFallback(t *testing.T) {
 	require.NotContains(t, string(content), "s3cret")
 	require.NotContains(t, string(content), "fallback_url")
 	require.Equal(t, 1, strings.Count(string(content), `"level":"WARN"`), "only the sentinel may warn:\n%s", content)
+
+	if provider == "entire" {
+		// The same setup still withholds a push to a configured remote.
+		gotURL, gotEnabled, err = PushURL(context.Background(), "origin")
+		require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+		require.ErrorIs(t, err, ErrEntireStoreNeedsNativeOrigin)
+		require.True(t, gotEnabled)
+		require.Empty(t, gotURL)
+	}
 }
 
 func TestPushURL_ErrorsWhenNoCheckpointRemoteAndOriginMissing(t *testing.T) {

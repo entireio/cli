@@ -414,14 +414,6 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		return fallbackURL, false, nil
 	}
 
-	// An Entire checkpoint repository is supported only for an Entire-native
-	// code repository. Any other origin withholds checkpoints instead of
-	// falling back to the push remote: the developer asked for them to go to
-	// the checkpoint repository.
-	if err := entireStoreWithheld(config, originURL); err != nil {
-		return "", true, err
-	}
-
 	// Every push URL, not just the first: git fans out to all of them on the
 	// git-branch backend, so ownership has to hold for the whole set. The first
 	// still drives transport derivation below, matching the single destination
@@ -438,6 +430,15 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		return "", false, nil
 	}
 	pushRemoteURL := pushRemoteURLs[0]
+
+	// An Entire checkpoint repository is supported only for an Entire-native
+	// code repository. Any other origin withholds checkpoints instead of
+	// falling back to the push remote: the developer asked for them to go to
+	// the checkpoint repository. Checked after the push target resolves: a
+	// raw-URL push carries no checkpoints, so there is nothing to withhold.
+	if err := entireStoreWithheld(config, originURL); err != nil {
+		return "", true, err
+	}
 
 	// Whether to use the checkpoint remote at all is a question about ownership
 	// ("is this checkpoint_remote mine, or did I inherit it by cloning?"), which
