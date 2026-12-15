@@ -167,7 +167,7 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		return ps
 	}
 
-	if !ps.primaryIsRefs && isNativeStoreURL(checkpointURL) {
+	if !ps.primaryIsRefs && remote.IsNativeURL(checkpointURL) {
 		ps.withheld = entireStoreNeedsGitRefsError(config.Repo)
 		return ps
 	}
@@ -195,13 +195,6 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 	}
 
 	return ps
-}
-
-// isNativeStoreURL reports whether url addresses an Entire-native repository
-// (entire://<cluster>/et/...).
-func isNativeStoreURL(url string) bool {
-	info, err := gitremote.ParseURL(url)
-	return err == nil && info.Protocol == gitremote.ProtocolEntire && info.Forge == gitremote.ForgeNative
 }
 
 // entireStoreNeedsGitRefsError is why checkpoints stay local when an
@@ -640,7 +633,7 @@ func resolveCheckpointFetchURL(ctx context.Context, worktreeRoot string) (string
 	// Both callers fetch the entire/checkpoints/v1 branch, which an Entire
 	// checkpoint repository never holds (it takes refs/entire/checkpoints/*
 	// only), so there is nothing to bootstrap or heal from one.
-	if isNativeStoreURL(url) {
+	if remote.IsNativeURL(url) {
 		logging.Debug(ctx, "checkpoint-remote: an Entire checkpoint repository holds no v1 branch; not fetching it",
 			slog.String("repo", config.Repo))
 		return "", false

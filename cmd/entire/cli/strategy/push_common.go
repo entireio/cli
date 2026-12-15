@@ -914,8 +914,7 @@ func nativeStoreAccessDenied(target string, err error) bool {
 	if err == nil {
 		return false
 	}
-	info, perr := gitremote.ParseURL(target)
-	if perr != nil || info.Protocol != gitremote.ProtocolEntire || info.Forge != gitremote.ForgeNative {
+	if !remote.IsNativeURL(target) {
 		return false
 	}
 	msg := err.Error()

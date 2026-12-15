@@ -1154,6 +1154,13 @@ func isEntireProvider(provider string) bool {
 	return strings.EqualFold(strings.TrimSpace(provider), ProviderEntire)
 }
 
+// IsNativeURL reports whether url addresses an Entire-native repository
+// (entire://<cluster>/et/<project>/<repo>).
+func IsNativeURL(url string) bool {
+	info, err := ParseURL(url)
+	return err == nil && isNativeIdentity(info)
+}
+
 // isNativeIdentity reports whether info names an Entire-native repository.
 func isNativeIdentity(info *Info) bool {
 	return info.Protocol == ProtocolEntire && info.Forge == gitremote.ForgeNative
