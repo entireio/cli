@@ -51,4 +51,9 @@ func TestSessionIntent_SenderSurvivesHookTeardown(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	require.Empty(t, server.recordedPosts(), "a hook-started sender must not send without --insecure-http-auth")
+	// The sender ran, so SpawnDetached must have recorded it; an empty PID dir
+	// means cleanup would stop waiting for detached children without notice.
+	pids, err := os.ReadDir(env.DetachedPIDDir)
+	require.NoError(t, err)
+	require.NotEmpty(t, pids, "SpawnDetached recorded no PID for the sender it started")
 }
