@@ -358,7 +358,7 @@ func (a *AntigravityAgent) RepairHookTimeouts(ctx context.Context) (bool, error)
 // SessionStart hook (installs from before it was added), which leaves every
 // session idle until it is purged, or when it holds a command of Entire's that
 // InstallHooks no longer writes on this host. `entire status` sends the user
-// to `entire doctor`, which repairs the timeout itself and otherwise tells the
+// to `entire doctor`, which offers to add the timeout and otherwise tells the
 // user to run `entire agent add antigravity`; a user-disabled entry is current.
 // agy's global title command is checked separately (TitleTeeOutdated).
 func (a *AntigravityAgent) CheckHookConfig(ctx context.Context) agent.HookConfigState {

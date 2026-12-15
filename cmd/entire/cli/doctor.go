@@ -223,10 +223,11 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// agent. Runs before the drift check, which counts a missing timeout as
 	// drift, so that check reports on the repaired config instead of telling
 	// the user to run `entire agent add` for something doctor just fixed.
-	finalErr = reportCheckError(cmd, finalErr, "agent settings check", checkAgentSettings(cmd, force))
+	pendingSettings, settingsErr := checkAgentSettings(cmd, force)
+	finalErr = reportCheckError(cmd, finalErr, "agent settings check", settingsErr)
 
 	// Agent-specific: Claude Code hook config drift.
-	checkHookDrift(cmd)
+	checkHookDrift(cmd, pendingSettings)
 
 	// Hooks left by removed Gemini CLI support. Fixes rather than only
 	// reporting, for the same reason: every entry it removes is Entire's own.
@@ -1433,13 +1434,14 @@ func checkLogSink(cmd *cobra.Command) {
 // past. The fix is `entire agent add <agent>`, which installs without --force
 // so the timeouts and fields the user set on Entire's hooks survive. A bare
 // `entire enable` would not do: on a repo that is already enabled it returns
-// without reinstalling agent hooks. Read-only: what doctor repairs itself
-// (missing hooks, missing timeouts; see checkAgentSettings) is reported there,
-// so a config whose only drift is one of those is not also sent to
-// `entire agent add`, which would rewrite more than the user was asked about.
+// without reinstalling agent hooks. Read-only. pending names the agents whose
+// settings repairs checkAgentSettings reported but did not make (no terminal,
+// or a no): their config is out of date at least for that, and other drift
+// may sit behind it, so the report still comes but points at those fixes
+// first and at `entire agent add` only if it stays out of date afterwards.
 // Stays silent for agents that aren't installed here or don't implement a
 // drift check.
-func checkHookDrift(cmd *cobra.Command) {
+func checkHookDrift(cmd *cobra.Command, pending map[types.AgentName]bool) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
@@ -1461,13 +1463,14 @@ func checkHookDrift(cmd *cobra.Command) {
 		case agent.HooksCurrent:
 			fmt.Fprintf(w, "✓ %s hook config: OK\n", displayName)
 		case agent.HooksOutdated:
-			if findings := detectAgentSettings(ctx, ag); findings.missingHooks || findings.missingTimeouts {
-				continue // reported by checkAgentSettings, with doctor's own fix
-			}
 			fmt.Fprintf(w, "%s hooks: OUT OF DATE\n", displayName)
 			fmt.Fprintln(w, "  The installed hook config no longer matches what this CLI writes, so")
 			fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
-			fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
+			if pending[name] {
+				fmt.Fprintf(w, "  Apply the fixes above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
+			} else {
+				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
+			}
 			fmt.Fprintln(w, "  If that does not fix it, add --force, which rebuilds Entire's hooks and")
 			fmt.Fprintln(w, "  drops any changes you made to them.")
 		case agent.HooksForOtherHost:
@@ -1530,10 +1533,12 @@ func detectAgentSettings(ctx context.Context, ag agent.Agent) agentSettingsFindi
 // nobody to ask, nothing changes and doctor says how to be asked, warning that
 // --force applies every other doctor fix too: it can discard stuck sessions,
 // which nobody asked for by wanting their hooks fixed. Runs before
-// checkHookDrift, so that check reports on the repaired config.
-func checkAgentSettings(cmd *cobra.Command, force bool) error {
+// checkHookDrift, so that check reports on the repaired config; it returns
+// the agents whose findings were reported but not fixed, for that check.
+func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]bool, error) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
+	pending := make(map[types.AgentName]bool)
 	var errs []error
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
 		ag, err := agent.Get(name)
@@ -1549,21 +1554,24 @@ func checkAgentSettings(cmd *cobra.Command, force bool) error {
 			if !interactive.CanPromptInteractively() {
 				fmt.Fprintln(w, "  Run `entire doctor` from a terminal to be asked first.")
 				fmt.Fprintln(w, "  `entire doctor --force` fixes these too, but applies every other doctor fix without asking.")
+				pending[name] = true
 				continue
 			}
 			proceed, err := confirmDoctorFix(ctx, w, fmt.Sprintf("Fix Entire's %s settings?", ag.Type()))
 			if err != nil {
-				return err
+				return pending, errors.Join(append(errs, err)...)
 			}
 			if !proceed {
+				pending[name] = true
 				continue
 			}
 		}
 		if err := repairAgentSettings(ctx, w, ag, findings); err != nil {
 			errs = append(errs, err)
+			pending[name] = true
 		}
 	}
-	return errors.Join(errs...)
+	return pending, errors.Join(errs...)
 }
 
 // reportAgentSettings says what each finding means and what the fix changes.
@@ -1574,7 +1582,7 @@ func reportAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f age
 		if reporter, ok := agent.AsRequiredHooksReporter(ag); ok && settings.IsSessionIntentEnabled(ctx) && reporter.MissingSessionIntentHook(ctx, false) {
 			fmt.Fprintln(w, "  Session intents aren't sent live until they are added.")
 		}
-		fmt.Fprintln(w, "  Fix: add the missing hooks. Nothing else in the file changes.")
+		fmt.Fprintln(w, "  Fix: add the missing hooks. No other hook changes.")
 	}
 	if f.missingTimeouts {
 		fmt.Fprintf(w, "%s hooks: MISSING TIMEOUTS\n", ag.Type())
@@ -1602,16 +1610,18 @@ func repairAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f age
 	if f.missingHooks {
 		reporter, _ := agent.AsRequiredHooksReporter(ag)
 		installer, _ := agent.AsMissingHookInstaller(ag)
-		switch {
-		case !reporter.MissingRequiredHooks(ctx):
-			fmt.Fprintln(w, "  Nothing added: the settings file changed while you were asked. Run `entire doctor` again.")
-		default:
-			if _, err := installer.InstallMissingHooks(ctx); err != nil {
+		added := 0
+		if reporter.MissingRequiredHooks(ctx) {
+			var err error
+			if added, err = installer.InstallMissingHooks(ctx); err != nil {
 				errs = append(errs, fmt.Errorf("add missing %s hooks: %w", ag.Type(), err))
-			} else {
-				fmt.Fprintln(w, "  ✓ Fixed: missing hooks added")
-				changed = true
 			}
+		}
+		if added > 0 {
+			fmt.Fprintln(w, "  ✓ Fixed: missing hooks added")
+			changed = true
+		} else if len(errs) == 0 {
+			fmt.Fprintln(w, "  Nothing added: the hooks are no longer missing. Run `entire doctor` again.")
 		}
 	}
 	if f.missingTimeouts {

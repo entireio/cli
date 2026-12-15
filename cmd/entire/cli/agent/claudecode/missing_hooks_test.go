@@ -29,9 +29,11 @@ func editClaudeHooks(t *testing.T, dir string, edit func(hooks map[string]any)) 
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
-// withoutMatcher returns the hook list without the entry for matcher.
-func withoutMatcher(t *testing.T, list any, matcher string) []any {
+// withoutIntentMatcher returns the PostToolUse list without the Bash entry,
+// as a user who dislikes the session-intent hook deletes it by hand.
+func withoutIntentMatcher(t *testing.T, list any) []any {
 	t.Helper()
+	matcher := sessionIntentToolMatcher
 	entries, ok := list.([]any)
 	require.True(t, ok, "hook list is not an array")
 	kept := make([]any, 0, len(entries))
@@ -64,7 +66,7 @@ func TestInstallMissingHooks_KeepsNewerEntireHooks(t *testing.T) {
 	newerPostToolUse := agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code new-thing")
 	newerStop := agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code stop --newer-flag")
 	editClaudeHooks(t, tempDir, func(hooks map[string]any) {
-		post := withoutMatcher(t, hooks["PostToolUse"], sessionIntentToolMatcher)
+		post := withoutIntentMatcher(t, hooks["PostToolUse"])
 		hooks["PostToolUse"] = append(post, map[string]any{
 			"matcher": "Edit",
 			"hooks":   []any{map[string]any{"type": "command", "command": newerPostToolUse, "timeout": 5}},
@@ -117,7 +119,7 @@ func TestInstallMissingHooks_WidenedMatcherCounts(t *testing.T) {
 	_, err := c.InstallHooks(ctx, false)
 	require.NoError(t, err)
 	editClaudeHooks(t, tempDir, func(hooks map[string]any) {
-		hooks["PostToolUse"] = withoutMatcher(t, hooks["PostToolUse"], sessionIntentToolMatcher)
+		hooks["PostToolUse"] = withoutIntentMatcher(t, hooks["PostToolUse"])
 		pre, ok := hooks["PreToolUse"].([]any)
 		require.True(t, ok, "PreToolUse is not a hook list")
 		first, ok := pre[0].(map[string]any)
@@ -171,25 +173,23 @@ func TestInstallMissingHooks_LeavesOutdatedHooksAlone(t *testing.T) {
 	assertHookExists(t, settings.Hooks.PostToolUse, sessionIntentToolMatcher, entireSessionIntentHookCommand(projectHookCommands), "session-intent under every tool")
 	simple := entireSimpleHooks(projectHookCommands)
 	for _, h := range simple {
-		if h.hookType == "Stop" {
-			continue // present in its bare form, which serves and so counts
+		if !requiredSimpleHookTypes[h.hookType] {
+			if h.hookType != "Stop" { // Stop is there in its bare form
+				require.Empty(t, hooksOfType(t, settings, h.hookType), "%s is not required and was not there, so it stays out", h.hookType)
+			}
+			continue
 		}
 		assertHookExists(t, hooksOfType(t, settings, h.hookType), h.matcher, h.command, h.hookType)
 	}
-	// 4 tool-use entries plus every simple hook but Stop.
-	require.Equal(t, 4+len(simple)-1, added)
+	// 4 tool-use entries plus the required simple hooks.
+	require.Equal(t, 4+len(requiredSimpleHookTypes), added)
 
 	bareStop, ok := lookupHook(settings.Hooks.Stop, "", "entire hooks claude-code stop")
 	require.True(t, ok, "the bare Stop command was dropped or rewritten")
 	require.Equal(t, 0, bareStop.Timeout, "no timeout backfilled on the old entry")
+	require.Len(t, settings.Hooks.Stop[0].Hooks, 1, "no second Stop hook added beside the bare one")
 	assertHookExists(t, settings.Hooks.PreToolUse, "Task", "entire hooks claude-code pre-task", "pre-task under the dead Task matcher")
 	assertHookExists(t, settings.Hooks.PostToolUse, "TodoWrite", "entire hooks claude-code post-todo", "the retired post-todo hook")
-	for _, h := range simple {
-		if h.hookType == "Stop" {
-			_, ok = lookupHook(settings.Hooks.Stop, "", h.command)
-			require.False(t, ok, "no second Stop hook added beside the bare one")
-		}
-	}
 }
 
 // hooksOfType returns the parsed hook list for hookType.
@@ -265,4 +265,94 @@ func TestInstallMissingHooks_UnreadableSettingsErrors(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(tempDir, ".claude", "settings.json"))
 	require.NoError(t, err)
 	require.Equal(t, `{not json`, string(data))
+}
+
+// A hook type Entire installs into that does not parse is refused, not
+// rewritten: the lenient install would turn it into an empty matcher that
+// runs for every tool, and this path promises to change nothing it did not add.
+func TestInstallMissingHooks_RefusesUnparseableHookType(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	c := &ClaudeCodeAgent{}
+	_, err := c.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	editClaudeHooks(t, tempDir, func(hooks map[string]any) {
+		hooks["PostToolUse"] = withoutIntentMatcher(t, hooks["PostToolUse"])
+		hooks["PreToolUse"] = []any{map[string]any{"matcher": 7, "hooks": []any{map[string]any{"command": "odd"}}}}
+	})
+	path := filepath.Join(tempDir, ".claude", "settings.json")
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	_, err = c.InstallMissingHooks(context.Background())
+	require.Error(t, err)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
+}
+
+// Only the hook types that gained an entry are written back, so a hook type
+// Entire installs into but did not touch keeps its content, including an
+// empty list the full install would delete.
+func TestInstallMissingHooks_WritesOnlyChangedHookTypes(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	c := &ClaudeCodeAgent{}
+	_, err := c.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	editClaudeHooks(t, tempDir, func(hooks map[string]any) {
+		hooks["PostToolUse"] = withoutIntentMatcher(t, hooks["PostToolUse"])
+		hooks["SessionEnd"] = []any{}
+	})
+
+	added, err := c.InstallMissingHooks(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, added)
+	data, err := os.ReadFile(filepath.Join(tempDir, ".claude", "settings.json"))
+	require.NoError(t, err)
+	var settings struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &settings))
+	require.JSONEq(t, `[]`, string(settings.Hooks["SessionEnd"]), "an untouched hook type was rewritten")
+}
+
+// The add-only install adds the hooks missingRequiredHooks demands and no
+// other, so the two CLIs sharing a config never disagree about a hook this
+// one writes but the check does not require.
+func TestInstallMissingHooks_AddsOnlyRequiredHooks(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	c := &ClaudeCodeAgent{}
+	_, err := c.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	editClaudeHooks(t, tempDir, func(hooks map[string]any) {
+		hooks["PostToolUse"] = withoutIntentMatcher(t, hooks["PostToolUse"])
+		delete(hooks, "SessionStart")
+	})
+
+	added, err := c.InstallMissingHooks(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, added)
+	settings := readClaudeSettings(t, tempDir)
+	require.Empty(t, settings.Hooks.SessionStart, "SessionStart is not required, so the add-only install leaves it out")
+}
+
+// requiredSimpleHookTypes must name exactly the simple hook types whose
+// absence missingRequiredHooks reports, so the add-only install and the check
+// read "missing" the same way.
+func TestRequiredSimpleHookTypes_MatchMissingRequiredHooks(t *testing.T) {
+	for _, h := range entireSimpleHooks(projectHookCommands) {
+		t.Run(h.hookType, func(t *testing.T) {
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			_, err := (&ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			if h.hookType == "Stop" {
+				t.Skip("Stop is the install marker: without it the config reads as not installed")
+			}
+			editClaudeHooks(t, tempDir, func(hooks map[string]any) { delete(hooks, h.hookType) })
+			require.Equal(t, requiredSimpleHookTypes[h.hookType], missingRequiredHooks(readClaudeSettings(t, tempDir)))
+		})
+	}
 }

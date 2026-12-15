@@ -478,23 +478,49 @@ type claudeHookLists struct {
 	simple      map[string][]ClaudeHookMatcher
 	preToolUse  []ClaudeHookMatcher
 	postToolUse []ClaudeHookMatcher
+	// changed names the hook types addMissingEntireHooks added an entry to,
+	// for marshalChangedInto.
+	changed map[string]bool
 }
 
 // parseClaudeHookLists parses the hook types Entire installs into out of
-// rawHooks; cmds names the simple hooks (see installHooksIn).
+// rawHooks; cmds names the simple hooks (see installHooksIn). A hook type
+// that does not parse is left empty, as the install has always done.
 func parseClaudeHookLists(rawHooks map[string]json.RawMessage, cmds hookCommands) *claudeHookLists {
+	lists, _ := parseClaudeHookListsWith(rawHooks, cmds, func(rawHooks map[string]json.RawMessage, hookType string, target *[]ClaudeHookMatcher) error { //nolint:errcheck // the lenient parser never returns an error
+		parseHookType(rawHooks, hookType, target)
+		return nil
+	})
+	return lists
+}
+
+// parseClaudeHookListsStrict is parseClaudeHookLists for the add-only
+// install: a hook type Entire installs into that does not parse is an error,
+// since writing it back as parsed would rewrite what the user wrote.
+func parseClaudeHookListsStrict(rawHooks map[string]json.RawMessage, cmds hookCommands) (*claudeHookLists, error) {
+	return parseClaudeHookListsWith(rawHooks, cmds, parseHookTypeStrict)
+}
+
+func parseClaudeHookListsWith(rawHooks map[string]json.RawMessage, cmds hookCommands, parse func(map[string]json.RawMessage, string, *[]ClaudeHookMatcher) error) (*claudeHookLists, error) {
 	lists := &claudeHookLists{
 		simpleHooks: entireSimpleHooks(cmds),
 		simple:      make(map[string][]ClaudeHookMatcher),
+		changed:     make(map[string]bool),
 	}
-	parseHookType(rawHooks, "PreToolUse", &lists.preToolUse)
-	parseHookType(rawHooks, "PostToolUse", &lists.postToolUse)
+	if err := parse(rawHooks, "PreToolUse", &lists.preToolUse); err != nil {
+		return nil, err
+	}
+	if err := parse(rawHooks, "PostToolUse", &lists.postToolUse); err != nil {
+		return nil, err
+	}
 	for _, h := range lists.simpleHooks {
 		var m []ClaudeHookMatcher
-		parseHookType(rawHooks, h.hookType, &m)
+		if err := parse(rawHooks, h.hookType, &m); err != nil {
+			return nil, err
+		}
 		lists.simple[h.hookType] = m
 	}
-	return lists
+	return lists, nil
 }
 
 // removeEntireHooks strips every Entire hook, for a --force install.
@@ -534,26 +560,40 @@ func (l *claudeHookLists) dropStaleEntireHooks(cmds hookCommands) bool {
 	return dropped
 }
 
-// hookPresence reports whether matchers already hold the Entire hook that
-// would be added as command under matcher.
-type hookPresence func(matchers []ClaudeHookMatcher, matcher, command string) bool
+// hookPresence reports whether matchers, the list for hookType, already hold
+// the Entire hook that would be added as command under matcher.
+type hookPresence func(hookType string, matchers []ClaudeHookMatcher, matcher, command string) bool
 
 // hookPresentExactly is the install's reading: the exact command under the
 // exact matcher (any matcher when it is empty). An older shape of the same
 // hook does not count, since the install has just dropped it as stale.
-func hookPresentExactly(matchers []ClaudeHookMatcher, matcher, command string) bool {
+func hookPresentExactly(_ string, matchers []ClaudeHookMatcher, matcher, command string) bool {
 	if matcher == "" {
 		return hookCommandExists(matchers, command)
 	}
 	return hookCommandExistsWithMatcher(matchers, matcher, command)
 }
 
+// requiredSimpleHookTypes are the simple hook types missingRequiredHooks
+// demands. The add-only install adds no other simple hook, so an older CLI's
+// doctor never re-adds a hook a newer CLI has retired: the required list only
+// grows (see MissingRequiredHooks). A test keeps the two in step.
+var requiredSimpleHookTypes = map[string]bool{
+	"StopFailure":   true,
+	"SubagentStart": true,
+	"SubagentStop":  true,
+}
+
 // hookPresentCovering is the add-only reading, the one missingRequiredHooks
 // uses: an Entire hook under a matcher that covers the tools, in whatever
 // shape, already serves the purpose, so adding another would run it twice.
 // Only the session-intent command parses the intent echo, so for that hook
-// another Entire command under Bash does not count.
-func hookPresentCovering(matchers []ClaudeHookMatcher, matcher, command string) bool {
+// another Entire command under Bash does not count. A simple hook the check
+// does not require counts as present, so it is never added here.
+func hookPresentCovering(hookType string, matchers []ClaudeHookMatcher, matcher, command string) bool {
+	if hookType != "PreToolUse" && hookType != "PostToolUse" && !requiredSimpleHookTypes[hookType] {
+		return true
+	}
 	if isSessionIntentCommand(command) {
 		return hasSessionIntentHook(matchers)
 	}
@@ -571,32 +611,37 @@ func (l *claudeHookLists) addMissingEntireHooks(cmds hookCommands, present hookP
 	count := 0
 	timeouts := entireHookTimeouts(cmds)
 	for _, h := range l.simpleHooks {
-		if !present(l.simple[h.hookType], h.matcher, h.command) {
+		if !present(h.hookType, l.simple[h.hookType], h.matcher, h.command) {
 			l.simple[h.hookType] = addHookToMatcher(l.simple[h.hookType], h.matcher, h.command, h.timeout)
+			l.changed[h.hookType] = true
 			count++
 		}
 	}
 	preTaskCmd, postTaskCmd := entireToolUseHookCommands(cmds)
-	if !present(l.preToolUse, subagentToolMatcher, preTaskCmd) {
+	if !present("PreToolUse", l.preToolUse, subagentToolMatcher, preTaskCmd) {
 		l.preToolUse = addHookToMatcher(l.preToolUse, subagentToolMatcher, preTaskCmd, timeouts[preTaskCmd])
+		l.changed["PreToolUse"] = true
 		count++
 	}
-	if !present(l.postToolUse, subagentToolMatcher, postTaskCmd) {
+	if !present("PostToolUse", l.postToolUse, subagentToolMatcher, postTaskCmd) {
 		l.postToolUse = addHookToMatcher(l.postToolUse, subagentToolMatcher, postTaskCmd, timeouts[postTaskCmd])
+		l.changed["PostToolUse"] = true
 		count++
 	}
-	if !present(l.postToolUse, skillToolMatcher, postTaskCmd) {
+	if !present("PostToolUse", l.postToolUse, skillToolMatcher, postTaskCmd) {
 		l.postToolUse = addHookToMatcher(l.postToolUse, skillToolMatcher, postTaskCmd, timeouts[postTaskCmd])
+		l.changed["PostToolUse"] = true
 		count++
 	}
 	sessionIntentCmd := entireSessionIntentHookCommand(cmds)
-	if !present(l.postToolUse, sessionIntentToolMatcher, sessionIntentCmd) {
+	if !present("PostToolUse", l.postToolUse, sessionIntentToolMatcher, sessionIntentCmd) {
 		async := true
 		l.postToolUse = addHookEntryToMatcher(l.postToolUse, sessionIntentToolMatcher, ClaudeHookEntry{
 			Type:    "command",
 			Command: sessionIntentCmd,
 			Async:   &async,
 		})
+		l.changed["PostToolUse"] = true
 		count++
 	}
 	return count
@@ -631,15 +676,32 @@ func (l *claudeHookLists) marshalInto(rawHooks map[string]json.RawMessage) {
 	marshalHookType(rawHooks, "PostToolUse", l.postToolUse)
 }
 
+// marshalChangedInto writes back only the hook types that gained an entry, so
+// every other hook type keeps its bytes as the user wrote them.
+func (l *claudeHookLists) marshalChangedInto(rawHooks map[string]json.RawMessage) {
+	for _, h := range l.simpleHooks {
+		if l.changed[h.hookType] {
+			marshalHookType(rawHooks, h.hookType, l.simple[h.hookType])
+		}
+	}
+	if l.changed["PreToolUse"] {
+		marshalHookType(rawHooks, "PreToolUse", l.preToolUse)
+	}
+	if l.changed["PostToolUse"] {
+		marshalHookType(rawHooks, "PostToolUse", l.postToolUse)
+	}
+}
+
 // InstallMissingHooks implements agent.MissingHookInstaller: it adds the hooks
-// this CLI writes that the project settings lack, and changes nothing else.
-// Unlike InstallHooks it keeps every Entire hook it does not know, so a config
-// a newer CLI wrote keeps that CLI's hooks, and it sets no timeout and touches
-// no permission rule: those are `entire doctor`'s other repairs, each
-// announced on its own. A hook is missing as missingRequiredHooks reads it
-// (hookPresentCovering), so an older shape or a widened matcher that still
-// serves is not doubled. Returns how many hooks it added; with none to add
-// the file is not written.
+// missingRequiredHooks demands that the project settings lack, and changes no
+// other hook. Unlike InstallHooks it keeps every Entire hook it does not know,
+// so a config a newer CLI wrote keeps that CLI's hooks, and it sets no timeout
+// and touches no permission rule: those are `entire doctor`'s other repairs,
+// each announced on its own. A hook is missing as missingRequiredHooks reads
+// it (hookPresentCovering), so an older shape or a widened matcher that still
+// serves is not doubled. Only the hook types that gained an entry are written
+// back, and one that does not parse is an error rather than a rewrite.
+// Returns how many hooks it added; with none to add the file is not written.
 func (c *ClaudeCodeAgent) InstallMissingHooks(ctx context.Context) (int, error) {
 	cfg, err := claudeHookConfig(ctx)
 	if err != nil {
@@ -649,12 +711,15 @@ func (c *ClaudeCodeAgent) InstallMissingHooks(ctx context.Context) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	lists := parseClaudeHookLists(rawHooks, projectHookCommands)
+	lists, err := parseClaudeHookListsStrict(rawHooks, projectHookCommands)
+	if err != nil {
+		return 0, fmt.Errorf("cannot add hooks to %s: %w", cfg.Path(), err)
+	}
 	count := lists.addMissingEntireHooks(projectHookCommands, hookPresentCovering)
 	if count == 0 {
 		return 0, nil
 	}
-	lists.marshalInto(rawHooks)
+	lists.marshalChangedInto(rawHooks)
 	if err := writeClaudeSettingsFile(cfg, rawSettings, rawHooks, rawPermissions); err != nil {
 		return 0, err
 	}
@@ -702,6 +767,19 @@ func parseHookType(rawHooks map[string]json.RawMessage, hookType string, target 
 		//nolint:errcheck,gosec // Intentionally ignoring parse errors - leave target as nil/empty
 		json.Unmarshal(data, target)
 	}
+}
+
+// parseHookTypeStrict is parseHookType that reports a hook type that does
+// not parse, naming it.
+func parseHookTypeStrict(rawHooks map[string]json.RawMessage, hookType string, target *[]ClaudeHookMatcher) error {
+	data, ok := rawHooks[hookType]
+	if !ok {
+		return nil
+	}
+	if err := json.Unmarshal(data, target); err != nil {
+		return fmt.Errorf("%s hooks do not parse: %w", hookType, err)
+	}
+	return nil
 }
 
 // marshalHookType marshals a hook type back to rawHooks.
