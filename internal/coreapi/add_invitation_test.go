@@ -17,10 +17,10 @@ import (
 // todayMembershipBody is the 201 a core without invitations answers to the org
 // add, verbatim in shape: every field Membership requires, plus the ones it
 // carries optionally.
-const todayMembershipBody = `{"$schema":"https://us.console.entire.io/api/v1/schemas/Membership.json","id":"01HZX7QABCDEFGHJKMNPQRSTM1","accountId":"01HZX7QABCDEFGHJKMNPQRSTA1","orgId":"01HZX7QABCDEFGHJKMNPQRSTO1","role":"member","status":"active","provider":"github","handle":"alice","createdAt":"2026-11-01T10:00:00Z","workosOrgMembershipId":"om_123"}`
+const todayMembershipBody = `{"$schema":"https://us.auth.entire.io/api/v1/schemas/Membership.json","id":"01HZX7QABCDEFGHJKMNPQRSTM1","accountId":"01HZX7QABCDEFGHJKMNPQRSTA1","orgId":"01HZX7QABCDEFGHJKMNPQRSTO1","role":"member","status":"active","provider":"github","handle":"alice","createdAt":"2026-11-01T10:00:00Z","workosOrgMembershipId":"om_123"}`
 
 // accountInvitedBody is the 202 body as Core's engineer gave it.
-const accountInvitedBody = `{"$schema":"https://us.console.entire.io/api/v1/schemas/AccountInvited.json","status":"invited","invitation_id":"01M7BDT64K8BTHRT2996R6XNG2","expires_at":"2026-11-20T21:42:56.403044Z"}`
+const accountInvitedBody = `{"$schema":"https://us.auth.entire.io/api/v1/schemas/AccountInvited.json","status":"invited","invitation_id":"01M7BDT64K8BTHRT2996R6XNG2","expires_at":"2026-11-20T21:42:56.403044Z"}`
 
 // statusClient is a client whose server answers every request with status and
 // body, and hands back each request body it read.

@@ -333,6 +333,94 @@ func TestRunAuthStatusJSON_CredentialSource(t *testing.T) {
 	}
 }
 
+// account_type and account_id are /me's kind and accountId for every
+// credential. The bearer's own sub decides nothing. A kind this build does
+// not know passes through, and a login server that sends none yields no
+// account_type.
+func TestRunAuthStatusJSON_Account(t *testing.T) {
+	t.Parallel()
+	const saID = "svc_01M8520QR8AN1NAZE0K7YSFR6Y"
+	const userID = "01KYNMWZ7DDDM2H42SM8TBTQP9"
+	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
+	env := func(token string) statusTarget {
+		return statusTarget{coreURL: testCoreURL, token: token, envToken: true, credential: auth.CredentialFromEnvToken}
+	}
+	stored := statusTarget{coreURL: testCoreURL, token: "opaque", activeContext: "work", totalContexts: 1}
+	user := authProfile{AccountID: userID, Kind: "user", Handle: "alice", Provider: "github"}
+	saSubJWT := makeTestJWT(t, `{"sub":"`+saID+`","aud":"https://us.auth.entire.io"}`)
+	for _, tc := range []struct {
+		name     string
+		target   statusTarget
+		profile  authProfile
+		wantType string
+	}{
+		{"service account", env("opaque"), authProfile{AccountID: saID, Kind: "service_account", ServiceAccountName: "builders"}, "service_account"},
+		{"user bearer", env("opaque"), user, "user"},
+		{"stored login", stored, user, "user"},
+		{"svc_ sub that the server calls a user", env(saSubJWT), user, "user"},
+		{"unknown kind", env("opaque"), authProfile{AccountID: userID, Kind: "automation"}, "automation"},
+		{"no kind", env("opaque"), authProfile{AccountID: userID, Handle: "alice", Provider: "github"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			profile := func(context.Context, string, string) (*authProfile, error) {
+				p := tc.profile
+				return &p, nil
+			}
+			got := decodeAuthStatusJSON(t, profile, none, tc.target, authStatusOptions{})
+			if got.AccountType != tc.wantType || got.AccountID != tc.profile.AccountID {
+				t.Errorf("account_type=%q account_id=%q, want %q/%q", got.AccountType, got.AccountID, tc.wantType, tc.profile.AccountID)
+			}
+		})
+	}
+}
+
+// A bearer that /me refuses names no account, whatever its claims say.
+func TestRunAuthStatusJSON_RejectedBearerNamesNoAccount(t *testing.T) {
+	t.Parallel()
+	forged := makeTestJWT(t, `{"sub":"svc_01M8520QR8AN1NAZE0K7YSFR6Y","aud":"https://us.auth.entire.io"}`)
+	reject := func(context.Context, string, string) (*authProfile, error) {
+		return nil, &api.HTTPError{StatusCode: http.StatusUnauthorized}
+	}
+	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
+	target := statusTarget{coreURL: testCoreURL, token: forged, envToken: true, credential: auth.CredentialFromEnvToken}
+	got := decodeAuthStatusJSON(t, reject, none, target, authStatusOptions{})
+	if got.LoggedIn || got.AccountType != "" || got.AccountID != "" {
+		t.Errorf("logged_in=%v account_type=%q account_id=%q, want no account for a refused bearer", got.LoggedIn, got.AccountType, got.AccountID)
+	}
+}
+
+// The service account row names the account by /me's name and ID.
+func TestRunAuthStatusText_ServiceAccountRow(t *testing.T) {
+	t.Parallel()
+	const saID = "svc_01M8520QR8AN1NAZE0K7YSFR6Y"
+	target := statusTarget{coreURL: testCoreURL, token: "opaque", envToken: true, credential: auth.CredentialFromServiceAccountSecret}
+	none := func(context.Context, string, string) ([]api.AuthSession, error) { return nil, nil }
+	profile := func(context.Context, string, string) (*authProfile, error) {
+		return &authProfile{AccountID: saID, Kind: "service_account", ServiceAccountName: "builders", Jurisdiction: "us"}, nil
+	}
+	var out bytes.Buffer
+	if err := runAuthStatus(context.Background(), &out, profile, none, target, authStatusOptions{}); err != nil {
+		t.Fatalf("runAuthStatus: %v", err)
+	}
+	if !strings.Contains(out.String(), "service account") || !strings.Contains(out.String(), "builders ("+saID+")") {
+		t.Errorf("output = %q, want a service account row naming builders (%s)", out.String(), saID)
+	}
+}
+
+// A person's login gets no service account row, and a service account with
+// no name is named by its ID alone.
+func TestAuthProfileRows_ServiceAccount(t *testing.T) {
+	t.Parallel()
+	if hasLabel(authProfileRows(&authProfile{AccountID: "01KYNMWZ7DDDM2H42SM8TBTQP9", Kind: "user", Handle: "alice", Provider: "github"}), "service account") {
+		t.Error("a user profile rendered a service account row")
+	}
+	const saID = "svc_01M8520QR8AN1NAZE0K7YSFR6Y"
+	if !hasRow(authProfileRows(&authProfile{AccountID: saID, Kind: "service_account"}), "service account", saID) {
+		t.Errorf("a nameless service account is not named by %s", saID)
+	}
+}
+
 func TestEnvTokenCredential(t *testing.T) {
 	t.Parallel()
 	if got := auth.EnvTokenCredential("  ent_svc_us_x \n"); got != auth.CredentialFromServiceAccountSecret {
@@ -449,7 +537,7 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
       "auth":   {"provider":"github","providerUserId":"423357"},
       "regionalUnavailable": {
         "error":"foreign_jurisdiction","jurisdiction":"au",
-        "homeCoreUrl":"https://au.console.entire.io/#/profile",
+        "homeCoreUrl":"https://au.example.test/#/profile",
         "message":"Your profile is hosted in the au jurisdiction."
       },
       "mode":"regional","jurisdiction":"eu"
@@ -470,12 +558,45 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 	if !p.ForeignRegion {
 		t.Error("ForeignRegion = false, want true when /me returns regionalUnavailable")
 	}
+	if p.AccountID != "01KYNMWZ7DDDM2H42SM8TBTQP9" {
+		t.Errorf("AccountID = %q, want global.accountId", p.AccountID)
+	}
+	if p.Kind != "" || p.ServiceAccountName != "" {
+		t.Errorf("Kind = %q, ServiceAccountName = %q, want neither from a /me that sends no kind", p.Kind, p.ServiceAccountName)
+	}
 }
 
-// A foreign-region login renders no note: the note this replaces existed
-// mostly to explain a display name and email that a foreign core withholds,
-// and neither is rendered any more. The condition still reaches machine
-// readers as the JSON foreign_region flag.
+// A service account's /me carries its kind and name. Its home is the region
+// of the owning project, so its home login server sends no
+// regionalUnavailable block.
+func TestDefaultFetchProfile_ServiceAccount(t *testing.T) {
+	t.Parallel()
+	body := `{
+      "global": {
+        "accountId":"svc_01M8520QR8AN1NAZE0K7YSFR6Y","kind":"service_account",
+        "service_account":{"name":"builders","project_id":"01M8520QR8AN1NAZE0K7YSFR6Z"},
+        "homeJurisdiction":"us","createdAt":"2026-12-01T00:00:00Z","handles":[],"sso_managed":false
+      },
+      "auth":   {"provider":"","providerUserId":""},
+      "mode":"regional","jurisdiction":"us"
+    }`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+
+	p, err := defaultFetchProfile(context.Background(), srv.URL, "tok")
+	if err != nil {
+		t.Fatalf("defaultFetchProfile: %v", err)
+	}
+	want := authProfile{AccountID: "svc_01M8520QR8AN1NAZE0K7YSFR6Y", Kind: "service_account", ServiceAccountName: "builders", Jurisdiction: "us"}
+	if *p != want {
+		t.Errorf("profile = %+v, want %+v", *p, want)
+	}
+}
+
+// Foreign-region status is JSON-only (foreign_region).
 func TestRunAuthStatus_ForeignRegionIsJSONOnly(t *testing.T) {
 	t.Parallel()
 
@@ -504,10 +625,8 @@ func TestRunAuthStatus_ForeignRegionIsJSONOnly(t *testing.T) {
 	if strings.Contains(got, "outside your home region") {
 		t.Fatalf("output = %q, must not carry a foreign-region note", got)
 	}
-	// The retired console deep link and the message pointing at it must never
-	// reach the user: a bare "/" redirects by role, never to a profile page.
-	if strings.Contains(got, "console.entire.io") || strings.Contains(got, "#/profile") {
-		t.Fatalf("output = %q, must not surface the dead console deep link", got)
+	if strings.Contains(got, "#/profile") {
+		t.Fatalf("output = %q, must not surface the homeCoreUrl deep link", got)
 	}
 
 	asJSON := decodeAuthStatusJSON(t, foreign, noSessions, target, authStatusOptions{})

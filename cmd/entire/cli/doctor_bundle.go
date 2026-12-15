@@ -22,6 +22,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 	"github.com/spf13/cobra"
 )
@@ -137,11 +138,20 @@ func writeDoctorBundle(ctx context.Context, repoRoot, outPath string, raw bool) 
 	case err != nil:
 		return fmt.Errorf("open %s: %w", paths.EntireDir, err)
 	}
-	if entireRoot != nil {
+	if dir := unclaimedLogDir(ctx, repoRoot); dir != "" {
+		cacheRoot, err := userdirs.CacheRoot()
+		if err != nil {
+			return fmt.Errorf("open the log cache: %w", err)
+		}
+		if err := addDirToZip(zw, cacheRoot, dir, "logs", raw); err != nil {
+			return err
+		}
+	} else if entireRoot != nil {
 		if err := addDirToZip(zw, entireRoot, logging.LogsName, "logs", raw); err != nil {
 			return err
 		}
-
+	}
+	if entireRoot != nil {
 		for _, name := range []string{settings.SettingsName, settings.SettingsLocalName} {
 			if err := addFileToZip(zw, entireRoot, name, path.Join("settings", name), raw); err != nil {
 				return err

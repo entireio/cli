@@ -303,3 +303,85 @@ func TestSessionTreeAt_UnreadableMetadataDoesNotFallBackToPosition(t *testing.T)
 	require.Error(t, err, "an unreadable metadata.json must not resolve session 0 by position")
 	assert.Contains(t, err.Error(), paths.MetadataFileName)
 }
+
+func TestGappedSessionFolders_ReadSessionsMetadataFollowsSessionsList(t *testing.T) {
+	t.Parallel()
+	for _, fx := range gappedFixtures() {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			cid := id.MustCheckpointID("ec38b74f08e3")
+			store := fx.build(t, cid, nil)
+
+			results, err := store.ReadSessionsMetadata(context.Background(), cid)
+			require.NoError(t, err)
+			require.Len(t, results, len(wantAfterGap))
+			for i, want := range wantAfterGap {
+				require.NoError(t, results[i].Err, "session %d", i)
+				assert.Equal(t, want, results[i].Metadata.SessionID, "session %d", i)
+			}
+		})
+	}
+}
+
+// One unreadable session must not hide the others: callers skip it and keep
+// reporting the rest, as they did when reading sessions one at a time.
+func TestReadSessionsMetadata_UnreadableSessionKeepsTheRest(t *testing.T) {
+	t.Parallel()
+	for _, fx := range gappedFixtures() {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			cid := id.MustCheckpointID("ec38b74f08e3")
+			store := fx.build(t, cid, func(entry map[string]any) {
+				if metadata, ok := entry["metadata"].(string); ok && strings.HasSuffix(metadata, "/2/"+paths.MetadataFileName) {
+					entry["metadata"] = strings.TrimSuffix(metadata, "2/"+paths.MetadataFileName) + "9/" + paths.MetadataFileName
+				}
+			})
+
+			results, err := store.ReadSessionsMetadata(context.Background(), cid)
+			require.NoError(t, err)
+			require.Len(t, results, len(wantAfterGap))
+			require.NoError(t, results[0].Err)
+			assert.Equal(t, "sess-0", results[0].Metadata.SessionID)
+			require.ErrorIs(t, results[1].Err, ErrCheckpointNotFound, "sessions[1] names folder 9, which does not exist")
+			assert.Nil(t, results[1].Metadata)
+			require.NoError(t, results[2].Err)
+			assert.Equal(t, "sess-3", results[2].Metadata.SessionID)
+		})
+	}
+}
+
+func TestReadSessionsMetadata_MissingCheckpoint(t *testing.T) {
+	t.Parallel()
+	for _, fx := range gappedFixtures() {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			store := fx.build(t, id.MustCheckpointID("ec38b74f08e3"), nil)
+
+			_, err := store.ReadSessionsMetadata(context.Background(), id.MustCheckpointID("aaaaaaaaaaaa"))
+			require.ErrorIs(t, err, ErrCheckpointNotFound)
+		})
+	}
+}
+
+// The migration conflict view lists every session of each diverged copy and
+// maps each to its own folder's tree.
+func TestGappedSessionFolders_DescribeCopyListsEverySession(t *testing.T) {
+	t.Parallel()
+	cid := id.MustCheckpointID("ec38b74f08e3")
+	repo, _ := setupBranchTestRepo(t)
+	store := NewGitStore(repo, DefaultV1Refs())
+	writeGappedSessions(t, store, cid)
+	gapBranchCheckpoint(t, store, cid, nil)
+
+	checkpointTree, err := refTipTree(t, repo, DefaultV1Refs().Primary).Tree(cid.Path())
+	require.NoError(t, err)
+
+	described := (&legacyV1{repo: repo}).describeCopy(&checkpointCopy{subtree: checkpointTree.Hash})
+
+	assert.Equal(t, wantAfterGap, described.SessionIDs)
+	for _, folder := range []string{"0", "2", "3"} {
+		entry, err := checkpointTree.FindEntry(folder)
+		require.NoError(t, err)
+		assert.Equal(t, entry.Hash, described.sessionTrees["sess-"+folder], "folder %s", folder)
+	}
+}

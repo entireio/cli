@@ -127,11 +127,6 @@ type safeGitDiffCall struct {
 // worktree-comparing invocation, which the error text points at.
 var safeGitDiffCalls = []safeGitDiffCall{
 	{
-		path:     "cmd/entire/cli/experts_cmd.go",
-		fragment: `"--cached"`,
-		reason:   "compares the index to HEAD and never reads the worktree",
-	},
-	{
 		path:     "internal/transcript/codexitem/daemon.go",
 		fragment: "`json:\"diff\"`",
 		reason:   "a JSON tag of Codex's file change notification, not a Git invocation",

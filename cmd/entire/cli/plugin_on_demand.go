@@ -127,7 +127,7 @@ func installMissingPlugin(ctx context.Context, rootCmd *cobra.Command, name stri
 	// re-resolve into a different repository after the user has agreed to
 	// this one — see installSource.Resolved.
 	src := installSource{Kind: installFromIndex, Ref: name, Resolved: entry}
-	if err := onDemandPluginInstall(ctx, cmd, src, remoteInstallFlags{}); err != nil {
+	if err := onDemandPluginInstall(ctx, cmd, src, remoteInstallFlags{method: pluginInstallMethodOnDemand}); err != nil {
 		return "", err
 	}
 	if err := ctx.Err(); err != nil {

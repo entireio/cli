@@ -73,6 +73,14 @@ instead of exchanging it. `entire auth
 status --json` reports `credential_source: sa_secret` for it. Never send the
 secret itself as a bearer, and never name it in an error.
 
+`GET /me` is the caller-identity call for every credential, a person's login
+or a service account. `entire auth status --json` reports its `global.kind` as
+`account_type` and its `global.accountId` as `account_id`; the CLI reads
+neither from the bearer's claims. `account_type` is absent when the login
+server sends no `kind`. A raw JWT's unverified `aud` picks the server that
+answers `/me`, so the identity is only as trustworthy as the reported `server`;
+a reader verifying identity must check both.
+
 When a command resolves auth *outside* a `coreapi.Client` (e.g. `entire auth
 status`, which builds its own `/me` client), it must apply the same
 env-token-first precedence itself — see `resolveAuthStatusTarget` /
@@ -112,26 +120,21 @@ lives in exactly one cell, user `/me/*` activity is consolidated in the
 caller's home cell, and no server-side cross-cell aggregator exists. The CLI
 uses the following routing shapes, mirroring the entire.io BFF:
 
-- **Repo-scoped → one cell**: `resolveRepoCellTarget` (`cell_target.go`) maps
-  a repo (ULID or owner/repo) to the cell hosting it — via `GetRepo`'s
-  `ClusterHost` for a ULID, or via the control plane's consolidated repos
-  index (`ListRepos`) for owner/repo, resolved to the repo's PROCESSING
-  placement (`primaries.processing`), not just any active mirror, since a
-  repo can be mirrored in several regions but only one placement holds its
-  actual data. NOT best-effort: any failure (not onboarded, no/failed/
-  suspended processing placement, control-plane error, timeout) returns an
-  error instead of falling back to home-jurisdiction routing — a wrong-region
-  "success" is worse than a command failure for repo-scoped data. Used by
-  `experts --repo <ulid>`. `resolveRepoCellPlacement` performs the same lookup
-  for callers that also need the placement's id (repo_id) alongside its cell —
-  used by trails (`newTrailAPIClient` in `api_client.go`, through the
-  forge-qualified `resolveForgeRepoCellPlacement`), by cross-repo checkpoint
-  reads (`explain --repo`, `explain_repo.go`; the same placement id keys both
-  `/checkpoints/{id}` and the commit→checkpoint resolution at
-  `/commits/{sha}/checkpoints`), by `experts --repo owner/repo`, which sends
-  that placement id to entire-api
-  instead of re-deriving it from a data-plane repo listing, and by `entire api`'s
-  `{repo_id}` placeholder. A `--to cell` request whose path (not query) names
+- **Repo-scoped → one cell**: `resolveRepoCellPlacement` (`cell_target.go`)
+  maps an owner/repo to its placement id (repo_id) and the cell hosting it,
+  via the control plane's consolidated repos index (`ListRepos`), resolved to
+  the repo's PROCESSING placement (`primaries.processing`), not just any
+  active mirror, since a repo can be mirrored in several regions but only one
+  placement holds its actual data. NOT best-effort: any failure (not
+  onboarded, no/failed/suspended processing placement, control-plane error,
+  timeout) returns an error instead of falling back to home-jurisdiction
+  routing — a wrong-region "success" is worse than a command failure for
+  repo-scoped data. Used by trails (`newTrailAPIClient` in `api_client.go`,
+  through the forge-qualified `resolveForgeRepoCellPlacement`), by cross-repo
+  checkpoint reads (`explain --repo`, `explain_repo.go`; the same placement id
+  keys both `/checkpoints/{id}` and the commit→checkpoint resolution at
+  `/commits/{sha}/checkpoints`), and by `entire api`'s `{repo_id}`
+  placeholder. A `--to cell` request whose path (not query) names
   `{repo_id}` dials that placement's cell; `/me/*` paths stay on the home cell,
   and an explicit `--jurisdiction`, or an `ENTIRE_API_BASE_URL` naming a direct
   cell or loopback host (`auth.BaseURLOverridePinsCell`), wins; an override naming

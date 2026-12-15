@@ -636,3 +636,48 @@ func TestCommitAncestry_OneWalkPerHook(t *testing.T) { //nolint:paralleltest // 
 		t.Fatalf("walks without a hook snapshot = %d, want 3", walks)
 	}
 }
+
+func TestClaimIsLive(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		state *SessionState
+		want  bool
+	}{
+		{"no owner, idle", &SessionState{Phase: session.PhaseIdle}, false},
+	}
+	// Only a platform that cannot introspect processes credits an active
+	// session without a live owner; elsewhere an unrecorded owner or unknown
+	// liveness earns nothing.
+	unsupported := !proclive.Supported()
+	cases = append(cases, []struct {
+		name  string
+		state *SessionState
+		want  bool
+	}{
+		{"no owner, active", &SessionState{Phase: session.PhaseActive}, unsupported},
+		{"unknown liveness, active", &SessionState{Phase: session.PhaseActive, Owner: &proclive.Identity{}}, unsupported},
+	}...)
+	if self, ok := proclive.IdentityOf(os.Getpid()); ok {
+		cases = append(cases, struct {
+			name  string
+			state *SessionState
+			want  bool
+		}{"live owner, idle", &SessionState{Phase: session.PhaseIdle, Owner: &self}, true})
+		dead := self
+		dead.Start = "reused"
+		cases = append(cases, struct {
+			name  string
+			state *SessionState
+			want  bool
+		}{"dead owner, active", &SessionState{Phase: session.PhaseActive, Owner: &dead}, false})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := claimIsLive(c.state); got != c.want {
+				t.Errorf("claimIsLive = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
