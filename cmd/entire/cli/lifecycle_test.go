@@ -2088,6 +2088,15 @@ func TestHandleLifecycleTurnStart_ContextInjectionLegacyDecidedSessionGetsNothin
 	require.Empty(t, *ag.injected)
 }
 
+// testWorktreeRoot is the worktree a session started in the current directory
+// records as its home.
+func testWorktreeRoot(t *testing.T) string {
+	t.Helper()
+	root, err := paths.WorktreeRoot(context.Background())
+	require.NoError(t, err)
+	return root
+}
+
 func writeSessionIntentSetting(t *testing.T, enabled bool) {
 	t.Helper()
 	body := fmt.Sprintf(`{"enabled": true, "disable_session_intent": %t}`, !enabled)
@@ -5038,6 +5047,7 @@ func TestCodexSessionEndRecordsIntentEndBeforeInventoryRead(t *testing.T) {
 	complete := true
 	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
 		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, SubagentInventoryComplete: &complete,
+		WorktreePath:  testWorktreeRoot(t),
 		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
 	}))
 	read := false
@@ -5071,7 +5081,7 @@ func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
 	}
 	t.Cleanup(func() { sessionIntentSpawn = spawn })
 	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
-		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive,
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, WorktreePath: testWorktreeRoot(t),
 		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
 	}))
 	ag := newMockAgent()
