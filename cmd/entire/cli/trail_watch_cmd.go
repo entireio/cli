@@ -593,6 +593,8 @@ func printReviewStreamEvent(w io.Writer, ev reviewStreamEvent) {
 		fmt.Fprintf(w, "%sdiscussion message %s edited by %s\n", prefix, ev.TargetID, actor)
 	case "comment.linked":
 		fmt.Fprintf(w, "%sfinding link created: %s → %s\n", prefix, payloadString(ev.Payload, "source_comment_id"), payloadString(ev.Payload, "target_comment_id"))
+	case "auto_merge.enabled", "auto_merge.disabled":
+		fmt.Fprintf(w, "%s%s\n", prefix, autoMergeWatchLine(ev))
 	case "comment.unlinked":
 		fmt.Fprintf(w, "%sfinding link removed: %s → %s\n", prefix, payloadString(ev.Payload, "source_comment_id"), payloadString(ev.Payload, "target_comment_id"))
 	default:
