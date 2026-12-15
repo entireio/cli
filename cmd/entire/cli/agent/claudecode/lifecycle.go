@@ -203,9 +203,7 @@ func (c *ClaudeCodeAgent) parseSessionIntent(stdin io.Reader) (*agent.Event, err
 	event := agent.ToolActivity(raw.SessionID)
 	if raw.ToolName == bashToolName && raw.AgentID == "" {
 		if command, ok := agent.ShellCommandWithSessionIntent(raw.ToolInput); ok {
-			if intent := agent.SessionIntentToolUse(raw.SessionID, command); intent != nil {
-				event = intent
-			}
+			event = agent.SessionIntentOrActivity(raw.SessionID, command)
 		}
 	}
 	// The dispatcher tells a hook Cursor forwards apart by its transcript path.
