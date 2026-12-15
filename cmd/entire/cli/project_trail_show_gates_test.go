@@ -121,7 +121,7 @@ func TestProjectTrailShowTextIncludesChangeGates(t *testing.T) {
 	out, _, err := executeProjectTrailTest(t, "show", "42", "--project", "gh/acme")
 	require.NoError(t, err)
 	require.Regexp(t, `(?s)  Changes:\n.*`+
-		`  Gates for widget/7:\n    Mergeable: no\n    Head:      abc1234d\n    Conflicts: clean\n    Gates:\n      ✗ checks  failed  1 check failed\n.*`+
+		`  Gates for widget/7:\n    Mergeable:  no\n    Head:       abc1234d\n    Conflicts:  clean\n    Gates:\n      ✗ checks  failed  1 check failed\n.*`+
 		`  Gates for widget/8:\n.*\nIntent:\n`, out, "gates sit under the changes, before the intent")
 	require.NotContains(t, out, "Gates for api/3", "a merged change prints no gates")
 	require.NotContains(t, out, "Gates for web/4", "an unreadable change prints no gates")
@@ -312,7 +312,7 @@ func TestProjectTrailShowServedNullGates(t *testing.T) {
 	out, errOut, err = executeProjectTrailTest(t, "show", "42", "--project", "gh/acme")
 	require.NoError(t, err)
 	assert.Empty(t, errOut)
-	assert.Contains(t, out, "  Gates for widget/7:\n    Mergeable: unknown\n")
+	assert.Contains(t, out, "  Gates for widget/7:\n    Mergeable:  unknown\n")
 }
 
 // Not parallel: sets ENTIRE_WEB_BASE_URL and swaps the package-level
@@ -469,8 +469,8 @@ func TestProjectTrailShowTextPrintsReadiness(t *testing.T) {
 		printProjectTrailDetails(&out, projectTrailTestResource(), changes)
 		return out.String()
 	}
-	require.Contains(t, render(&draft), "  Gates for widget/7:\n    Review:    draft\n    Mergeable: unknown\n")
-	require.Contains(t, render(&ready), "    Review:    ready for review\n")
+	require.Contains(t, render(&draft), "  Gates for widget/7:\n    Review:     draft\n    Mergeable:  unknown\n")
+	require.Contains(t, render(&ready), "    Review:     ready for review\n")
 	require.NotContains(t, render(nil), "Review:")
 }
 
@@ -501,7 +501,7 @@ func TestProjectTrailShowJSONIncludesReadiness(t *testing.T) {
 
 	text, _, err := executeProjectTrailTest(t, "show", "42", "--project", "gh/acme")
 	require.NoError(t, err)
-	require.Contains(t, text, "  Gates for widget/7:\n    Review:    draft\n")
+	require.Contains(t, text, "  Gates for widget/7:\n    Review:     draft\n")
 	require.NotRegexp(t, `Gates for widget/8:\n    Review:`, text)
 
 	// Once marked ready, the same change reads true.
@@ -512,5 +512,5 @@ func TestProjectTrailShowJSONIncludesReadiness(t *testing.T) {
 	assert.JSONEq(t, "true", string(raw.Changes[0]["readyForReview"]), "a ready change is true")
 	text, _, err = executeProjectTrailTest(t, "show", "42", "--project", "gh/acme")
 	require.NoError(t, err)
-	require.Contains(t, text, "  Gates for widget/7:\n    Review:    ready for review\n")
+	require.Contains(t, text, "  Gates for widget/7:\n    Review:     ready for review\n")
 }

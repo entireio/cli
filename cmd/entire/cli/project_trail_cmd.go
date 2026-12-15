@@ -361,12 +361,16 @@ func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []proj
 // merge gates, indented one level under the change.
 func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(string) string, changes []projectTrailChangeJSON) {
 	for _, c := range changes {
-		if !c.gatesLoaded {
-			continue
-		}
 		name := c.selector
 		if name == "" {
 			name = tuiutil.SanitizeTerminalLabel(c.Branch)
+		}
+		if !c.gatesLoaded {
+			// The summary carries auto-merge even when the gates are not read.
+			if line := autoMergeShowLine(c.AutoMerge); line != "" {
+				fmt.Fprintf(w, "  %s%s\n", label("Auto-merge for "+name+": "), line)
+			}
+			continue
 		}
 		fmt.Fprintf(w, "  %s\n", label("Gates for "+name+":"))
 		// Indent the single-trail block one level under its change.
@@ -376,7 +380,10 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 			if *c.ReadyForReview {
 				review = styles.render(styles.green, "ready for review")
 			}
-			fmt.Fprintf(&block, "  %s%s\n", label("Review:    "), review)
+			fmt.Fprintf(&block, "  %s%s\n", label("Review:     "), review)
+		}
+		if line := autoMergeShowLine(c.AutoMerge); line != "" {
+			fmt.Fprintf(&block, "  %s%s\n", label("Auto-merge: "), line)
 		}
 		printTrailMergeability(&block, styles, label, c.gates)
 		for line := range strings.Lines(block.String()) {
@@ -664,6 +671,10 @@ func newProjectTrailCreateCmd() *cobra.Command {
 			if noBranch && (cmd.Flags().Changed("branch") || cmd.Flags().Changed("base") || cmd.Flags().Changed("branch-action")) {
 				return errors.New("--no-branch cannot be combined with --branch, --base, or --branch-action")
 			}
+			autoMerge, noAutoMerge := autoMergeFlags(cmd)
+			if noBranch && (autoMerge || noAutoMerge) {
+				return errors.New("--no-branch creates no change, so --auto-merge and --no-auto-merge do not apply")
+			}
 			if err := validateProjectTrailCreateCheckout(cmd, checkout, noBranch, action); err != nil {
 				return err
 			}
@@ -684,6 +695,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 			}
 			if !noBranch || trailRepoFlag(cmd) != "" || projectTrailProjectFlag(cmd) == "" {
 				change := projectTrailChangeRequest(fields.Status, "", branch, base, action)
+				change.AutoMerge = declineAutoMerge(noAutoMerge)
 				return createAndPrintRepositoryScopedProjectTrail(cmd, request, change, key, current, checkout)
 			}
 			return createUnscopedProjectTrail(cmd, request, key)
@@ -698,6 +710,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 		panic(fmt.Sprintf("hide add-assignee flag: %v", err))
 	}
 	addProjectTrailCreationFlags(cmd, &branch, &base, &action, &key)
+	addAutoMergeCreationFlags(cmd)
 	addJSONFlag(cmd)
 	return cmd
 }

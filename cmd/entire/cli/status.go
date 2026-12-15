@@ -124,6 +124,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, s)
+	writeEffectiveRedaction(w, s, settings.LoadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
 	writeUncoveredAgents(ctx, w, s)
@@ -227,6 +228,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, effectiveSettings)
+	writeEffectiveRedaction(w, effectiveSettings, settings.LoadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
 	writeUncoveredAgents(ctx, w, effectiveSettings)
@@ -396,7 +398,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
-		writeSessionIntentLine(&b, s, sty)
+		writeSessionIntentLine(ctx, &b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -470,14 +472,21 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 
 // writeSessionIntentLine says whether session intent is on, so users who see
 // their agent echo an Entire-Session-Intent line can find out why, and users
-// who turned it off can confirm it.
-func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+// who turned it off can confirm it. "On" also names any agent whose hooks
+// here cannot send it; the hooks-out-of-date line names the fix.
+func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSettings, sty statusStyles) {
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  Session intent · "))
-	if s.IsSessionIntentEnabled() {
-		b.WriteString("on")
-	} else {
+	if !s.IsSessionIntentEnabled() {
 		b.WriteString("off")
+		if by := s.SessionIntentOffBy(); by != "" {
+			b.WriteString(sty.render(sty.dim, " (turned off by "+by+")"))
+		}
+		return
+	}
+	b.WriteString("on")
+	if unsent := sessionIntentUnsentAgents(ctx); len(unsent) > 0 {
+		b.WriteString(", not sent live from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
 	}
 }
 
@@ -1419,10 +1428,19 @@ type statusJSON struct {
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
+	// Redaction lists the redaction rule sets in effect with their sources,
+	// and user_redaction parts not applied. Omitted when the user settings
+	// file has no user_redaction, as the text output omits it.
+	Redaction *redactionStatusJSON `json:"redaction,omitempty"`
 	// SessionIntent is whether agents are asked for a session intent; set
 	// whenever Entire is enabled, so an explicit false shows an opt-out took.
-	SessionIntent *bool  `json:"session_intent,omitempty"`
-	Error         string `json:"error,omitempty"`
+	SessionIntent *bool `json:"session_intent,omitempty"`
+	// SessionIntentUnsentAgents lists agents whose hooks here cannot send the
+	// intent, set only while it is on; `entire doctor` adds the missing hooks.
+	SessionIntentUnsentAgents []string `json:"session_intent_unsent_agents,omitempty"`
+	// SessionIntentOffBy names the setting that turned session intent off.
+	SessionIntentOffBy string `json:"session_intent_off_by,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1503,6 +1521,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		UserSettingsIgnored: s.UserLayerRejections(),
 		UserSettingsError:   userSettingsErr,
 		NotRecordedReason:   s.NotRecordedReason(),
+		Redaction:           effectiveRedaction(s, settings.LoadUserRedactionHere(ctx)),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
@@ -1512,6 +1531,12 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		fillStatusAgentsJSON(ctx, s, &result)
 		sessionIntent := s.IsSessionIntentEnabled()
 		result.SessionIntent = &sessionIntent
+		if sessionIntent {
+			for _, name := range sessionIntentUnsentAgents(ctx) {
+				result.SessionIntentUnsentAgents = append(result.SessionIntentUnsentAgents, string(name))
+			}
+		}
+		result.SessionIntentOffBy = s.SessionIntentOffBy()
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
 			result.CheckpointBackend = backend

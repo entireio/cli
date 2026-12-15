@@ -91,6 +91,10 @@ type trailTimelineItem struct {
 	CommentID      string   `json:"commentId"`
 	ApprovalStatus string   `json:"approvalStatus"`
 	Agents         []string `json:"agents"`
+	// auto_merge_enabled names its source, auto_merge_disabled its reason.
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
 }
 
 func newTrailTimelineCmd(mode *trailMode) *cobra.Command {
@@ -205,6 +209,9 @@ func trailTimelineActor(item trailTimelineItem) string {
 }
 
 func trailTimelineSummary(item trailTimelineItem) string {
+	if line := autoMergeTimelineSummary(item); line != "" {
+		return line
+	}
 	var parts []string
 	if item.CommitSHA != "" {
 		parts = append(parts, shortSHA(tuiutil.SanitizeTerminalLabel(item.CommitSHA)))
