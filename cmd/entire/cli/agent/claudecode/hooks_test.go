@@ -1915,7 +1915,7 @@ func TestCheckHookConfig_SupersetMatchersAreCurrent(t *testing.T) {
     "PreToolUse": [{"matcher": "Agent|Foo", "hooks": [{"type": "command", "command": %q, "timeout": %d}]}],
     "PostToolUse": [
       {"matcher": "Agent|Skill|Foo", "hooks": [{"type": "command", "command": %q, "timeout": %d}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": %q, "if": "Bash(echo *)", "async": true}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": %q, "async": true}]}
     ]
   }
 }`, stop, checkpointHookTimeoutSec, stopFailure, checkpointHookTimeoutSec, subagentStart, captureHookTimeoutSec,

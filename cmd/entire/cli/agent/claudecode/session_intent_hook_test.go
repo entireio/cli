@@ -3,6 +3,7 @@ package claudecode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,8 +19,9 @@ func sessionIntentHookCommand() string {
 	return agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code " + HookNameSessionIntent)
 }
 
-// A fresh install runs the session-intent hook only for Bash echo calls, in
-// the background, so a Bash call that is not an echo never starts Entire.
+// A fresh install runs the session-intent hook for every tool call, in the
+// background: any call shows the session is still running, and Claude Code
+// never waits on the hook.
 func TestInstallHooks_SessionIntentHook(t *testing.T) {
 	tempDir := t.TempDir()
 	t.Chdir(tempDir)
@@ -29,9 +31,9 @@ func TestInstallHooks_SessionIntentHook(t *testing.T) {
 	require.NoError(t, err)
 
 	settings := readClaudeSettings(t, tempDir)
-	hook, ok := lookupHook(settings.Hooks.PostToolUse, "Bash", sessionIntentHookCommand())
-	require.True(t, ok, "session-intent hook not installed under the Bash matcher: %+v", settings.Hooks.PostToolUse)
-	require.Equal(t, "Bash(echo *)", hook.If)
+	hook, ok := lookupHook(settings.Hooks.PostToolUse, "", sessionIntentHookCommand())
+	require.True(t, ok, "session-intent hook not installed under the match-all matcher: %+v", settings.Hooks.PostToolUse)
+	require.Empty(t, hook.If, "an if would limit the hook to some tool calls")
 	require.NotNil(t, hook.Async)
 	require.True(t, *hook.Async)
 	require.Zero(t, hook.Timeout, "Claude Code does not enforce a timeout on an async hook")
@@ -67,7 +69,7 @@ func TestInstallHooks_SessionIntentHook_KeepsUserBashHook(t *testing.T) {
 	mine, ok := lookupHook(settings.Hooks.PostToolUse, "Bash", "echo mine")
 	require.True(t, ok)
 	require.Equal(t, "Bash(git *)", mine.If)
-	assertHookExists(t, settings.Hooks.PostToolUse, "Bash", sessionIntentHookCommand(), "session-intent hook")
+	assertHookExists(t, settings.Hooks.PostToolUse, "", sessionIntentHookCommand(), "session-intent hook")
 	raw, err := os.ReadFile(filepath.Join(tempDir, ".claude", ClaudeSettingsFileName))
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"custom": 1`)
@@ -113,7 +115,7 @@ func TestCheckHookConfig_Outdated_MissingSessionIntentHook(t *testing.T) {
 	a := &ClaudeCodeAgent{}
 	_, err := a.InstallHooks(context.Background(), false)
 	require.NoError(t, err)
-	removePostToolUseMatcher(t, tempDir, "Bash")
+	removePostToolUseMatcher(t, tempDir, sessionIntentToolMatcher)
 
 	require.Equal(t, HooksOutdated, CheckHookConfig(context.Background()))
 	_, err = a.InstallHooks(context.Background(), false)
@@ -138,19 +140,12 @@ func TestMissingSessionIntentHook(t *testing.T) {
 		wantRequired bool
 	}{
 		{name: "current hooks", install: true},
-		{name: "intent hook missing", install: true, edit: dropMatcher("Bash"), want: true, wantRequired: true},
+		{name: "intent hook missing", install: true, edit: dropMatcher(sessionIntentToolMatcher), want: true, wantRequired: true},
 		{name: "another hook missing", install: true, edit: dropMatcher("Skill"), wantRequired: true},
-		{name: "intent hook under a matcher for every tool", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		{name: "intent hook under Bash, as older CLIs installed it", install: true, edit: setIntentMatcher("Bash")},
+		{name: "another Entire command where the intent hook was", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
 			for i := range ms {
-				if ms[i].Matcher == "Bash" {
-					ms[i].Matcher = ""
-				}
-			}
-			return ms
-		}},
-		{name: "another Entire command under Bash", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
-			for i := range ms {
-				if ms[i].Matcher == "Bash" {
+				if ms[i].Matcher == sessionIntentToolMatcher {
 					for j := range ms[i].Hooks {
 						ms[i].Hooks[j].Command = postTask
 					}
@@ -160,7 +155,7 @@ func TestMissingSessionIntentHook(t *testing.T) {
 		}, want: true, wantRequired: true},
 		{name: "a longer verb that starts with session-intent", install: true, edit: func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
 			for i := range ms {
-				if ms[i].Matcher == "Bash" {
+				if ms[i].Matcher == sessionIntentToolMatcher {
 					for j := range ms[i].Hooks {
 						ms[i].Hooks[j].Command = strings.Replace(ms[i].Hooks[j].Command, HookNameSessionIntent, HookNameSessionIntent+"-old", 1)
 					}
@@ -168,10 +163,10 @@ func TestMissingSessionIntentHook(t *testing.T) {
 			}
 			return ms
 		}, want: true, wantRequired: true},
-		{name: "intent hook under an anchored pattern", install: true, edit: setBashMatcher("^Bash$")},
-		{name: "intent hook under a pattern for every tool", install: true, edit: setBashMatcher(".*")},
-		{name: "intent hook under a pattern that misses Bash", install: true, edit: setBashMatcher("Notebook.*"), want: true, wantRequired: true},
-		{name: "intent hook under a list without Bash", install: true, edit: setBashMatcher("Read|Edit"), want: true, wantRequired: true},
+		{name: "intent hook under an anchored pattern", install: true, edit: setIntentMatcher("^Bash$")},
+		{name: "intent hook under a pattern for every tool", install: true, edit: setIntentMatcher(".*")},
+		{name: "intent hook under a pattern that misses Bash", install: true, edit: setIntentMatcher("Notebook.*"), want: true, wantRequired: true},
+		{name: "intent hook under a list without Bash", install: true, edit: setIntentMatcher("Read|Edit"), want: true, wantRequired: true},
 		{name: "not installed"},
 	}
 	for _, tt := range tests {
@@ -222,6 +217,10 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 		want      bool
 	}{
 		{name: "launched from the root", launchDir: ".", inSession: true, want: true},
+		// The project's other PostToolUse hooks do not make the user-level
+		// session-intent hook step aside, so it still sends the intent.
+		{name: "launched from the root with user-level hooks", launchDir: ".", inSession: true, user: userHooksWithIntent},
+		{name: "run by hand from the root with user-level hooks", user: userHooksWithIntent},
 		{name: "launched from a subdirectory", launchDir: "sub", inSession: true, user: userHooksWithIntent},
 		{name: "launched from a subdirectory without user-level hooks", launchDir: "sub", inSession: true, want: true},
 		{name: "launched from a subdirectory with user-level hooks lacking the intent hook", launchDir: "sub", inSession: true, user: userHooksWithoutIntent, want: true},
@@ -239,7 +238,7 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			a := &ClaudeCodeAgent{}
 			_, err := a.InstallHooks(context.Background(), false)
 			require.NoError(t, err)
-			removePostToolUseMatcher(t, tempDir, "Bash")
+			removePostToolUseMatcher(t, tempDir, sessionIntentToolMatcher)
 			t.Setenv("CLAUDE_PROJECT_DIR", "")
 			if tt.launchDir != "" {
 				launchDir := filepath.Join(tempDir, tt.launchDir)
@@ -293,14 +292,15 @@ func writeUserSettings(t *testing.T, state userSettingsState) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
 		if state == userHooksWithoutIntent {
-			editPostToolUseAt(t, settingsPath, dropMatcher("Bash"))
+			editPostToolUseAt(t, settingsPath, dropMatcher(sessionIntentToolMatcher))
 		}
 	}
 }
 
-// setBashMatcher returns an edit that moves the entries under Bash to matcher.
-func setBashMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
-	return setMatcher("Bash", matcher)
+// setIntentMatcher returns an edit that moves the session-intent hook's
+// entries, the only ones under the match-all matcher, to matcher.
+func setIntentMatcher(matcher string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return setMatcher(sessionIntentToolMatcher, matcher)
 }
 
 // setMatcher returns an edit that moves the entries under from to matcher.
@@ -463,6 +463,152 @@ func editPostToolUseAt(t *testing.T, settingsPath string, edit func([]ClaudeHook
 	require.NoError(t, os.WriteFile(settingsPath, data, 0o600))
 }
 
+// bashEchoSessionIntentConfig is the session-intent entry CLIs up to v0.14.1
+// wrote: limited to Bash echo calls. extra is appended to its Bash group.
+func bashEchoSessionIntentConfig(extra string) string {
+	return fmt.Sprintf(`{
+  "hooks": {
+    "PostToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": %q, "if": "Bash(echo *)", "async": true}%s]}
+    ]
+  }
+}`, sessionIntentHookCommand(), extra)
+}
+
+func countSessionIntentHooks(matchers []ClaudeHookMatcher) int {
+	n := 0
+	for _, m := range matchers {
+		for _, h := range m.Hooks {
+			if h.Command == sessionIntentHookCommand() {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A config with the Bash echo entry an older CLI wrote is outdated, so
+// `entire status` points at the fix, but it is not missing a required hook:
+// the session-start banner must not nag about it. Either install moves the
+// entry to the match-all matcher and leaves one.
+func TestInstallHooks_SessionIntentHook_MigratesBashEcho(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			settings := readClaudeSettings(t, tempDir)
+			settings.Hooks.PostToolUse = slices.DeleteFunc(settings.Hooks.PostToolUse, func(m ClaudeHookMatcher) bool { return m.Matcher == "" })
+			async := true
+			settings.Hooks.PostToolUse = append(settings.Hooks.PostToolUse, ClaudeHookMatcher{Matcher: "Bash", Hooks: []ClaudeHookEntry{
+				{Type: "command", Command: sessionIntentHookCommand(), If: "Bash(echo *)", Async: &async},
+			}})
+			writeClaudeHooks(t, tempDir, settings.Hooks)
+
+			require.Equal(t, HooksOutdated, CheckHookConfig(context.Background()))
+			require.False(t, a.MissingRequiredHooks(context.Background()), "the old entry still satisfies this CLI's banner check")
+
+			_, err = a.InstallHooks(context.Background(), force)
+			require.NoError(t, err)
+			settings = readClaudeSettings(t, tempDir)
+			require.Equal(t, 1, countSessionIntentHooks(settings.Hooks.PostToolUse), "%+v", settings.Hooks.PostToolUse)
+			assertHookExists(t, settings.Hooks.PostToolUse, "", sessionIntentHookCommand(), "session-intent hook")
+			for _, m := range settings.Hooks.PostToolUse {
+				require.NotEqual(t, "Bash", m.Matcher, "the emptied Bash group is pruned")
+			}
+			require.Equal(t, HooksCurrent, CheckHookConfig(context.Background()))
+		})
+	}
+}
+
+// Moving Entire's entry out of the Bash group keeps a user's hook there as written.
+func TestInstallHooks_SessionIntentHook_MigrationKeepsUserBashHook(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	writeSettingsFile(t, tempDir, bashEchoSessionIntentConfig(
+		`, {"type": "command", "command": "echo mine", "if": "Bash(git *)", "async": false, "custom": 1}`))
+
+	_, err := (&ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	settings := readClaudeSettings(t, tempDir)
+	require.Equal(t, 1, countSessionIntentHooks(settings.Hooks.PostToolUse))
+	assertHookExists(t, settings.Hooks.PostToolUse, "", sessionIntentHookCommand(), "session-intent hook")
+	mine, ok := lookupHook(settings.Hooks.PostToolUse, "Bash", "echo mine")
+	require.True(t, ok)
+	require.Equal(t, "Bash(git *)", mine.If)
+	raw, err := os.ReadFile(filepath.Join(tempDir, ".claude", ClaudeSettingsFileName))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"custom": 1`)
+	require.Contains(t, string(raw), `"async": false`)
+}
+
+// A config holding both the old and the new entry keeps only the new one.
+func TestInstallHooks_SessionIntentHook_DropsDuplicateOldEntry(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	a := &ClaudeCodeAgent{}
+	_, err := a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	settings := readClaudeSettings(t, tempDir)
+	async := true
+	settings.Hooks.PostToolUse = append(settings.Hooks.PostToolUse, ClaudeHookMatcher{Matcher: "Bash", Hooks: []ClaudeHookEntry{
+		{Type: "command", Command: sessionIntentHookCommand(), If: "Bash(echo *)", Async: &async},
+	}})
+	writeClaudeHooks(t, tempDir, settings.Hooks)
+	require.Equal(t, HooksOutdated, CheckHookConfig(context.Background()))
+
+	_, err = a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	settings = readClaudeSettings(t, tempDir)
+	require.Equal(t, 1, countSessionIntentHooks(settings.Hooks.PostToolUse))
+	assertHookExists(t, settings.Hooks.PostToolUse, "", sessionIntentHookCommand(), "session-intent hook")
+}
+
+// Uninstall removes Entire's entry in either shape and keeps a user's
+// match-all hook.
+func TestUninstallHooks_SessionIntentHook_BothShapes(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Chdir(tempDir)
+	a := &ClaudeCodeAgent{}
+	_, err := a.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	settings := readClaudeSettings(t, tempDir)
+	async := true
+	for i := range settings.Hooks.PostToolUse {
+		if settings.Hooks.PostToolUse[i].Matcher == "" {
+			settings.Hooks.PostToolUse[i].Hooks = append(settings.Hooks.PostToolUse[i].Hooks, ClaudeHookEntry{Type: "command", Command: "echo mine"})
+		}
+	}
+	settings.Hooks.PostToolUse = append(settings.Hooks.PostToolUse, ClaudeHookMatcher{Matcher: "Bash", Hooks: []ClaudeHookEntry{
+		{Type: "command", Command: sessionIntentHookCommand(), If: "Bash(echo *)", Async: &async},
+	}})
+	writeClaudeHooks(t, tempDir, settings.Hooks)
+
+	require.NoError(t, a.UninstallHooks(context.Background()))
+	settings = readClaudeSettings(t, tempDir)
+	require.Zero(t, countSessionIntentHooks(settings.Hooks.PostToolUse))
+	_, ok := lookupHook(settings.Hooks.PostToolUse, "", "echo mine")
+	require.True(t, ok, "uninstall must keep the user's match-all hook")
+}
+
+// writeClaudeHooks replaces the hooks in the worktree's Claude settings.
+func writeClaudeHooks(t *testing.T, dir string, hooks ClaudeHooks) {
+	t.Helper()
+	path := filepath.Join(dir, ".claude", ClaudeSettingsFileName)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var settings map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &settings))
+	settings["hooks"], err = json.Marshal(hooks)
+	require.NoError(t, err)
+	data, err = json.Marshal(settings)
+	require.NoError(t, err)
+	writeSettingsFile(t, dir, string(data))
+}
+
 func TestParseHookEvent_SessionIntent(t *testing.T) {
 	t.Parallel()
 
@@ -477,15 +623,15 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 			wantIntent: "ship the intent sender",
 		},
 		{
-			name:  "subagent echo is ignored",
+			name:  "subagent echo records no intent",
 			input: `{"session_id":"s1","agent_id":"a1","agent_type":"Explore","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: not mine\""}}`,
 		},
 		{
-			name:  "chained echo publishes nothing",
+			name:  "chained echo records no intent",
 			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: x\"; ls"}}`,
 		},
 		{
-			name:  "expansion publishes nothing",
+			name:  "expansion records no intent",
 			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: $HOME\""}}`,
 		},
 		{
@@ -496,20 +642,61 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 			name:  "marker in another tool",
 			input: `{"session_id":"s1","tool_name":"Write","tool_input":{"command":"echo \"Entire-Session-Intent: x\""}}`,
 		},
+		{
+			name:  "another tool",
+			input: `{"session_id":"s1","tool_name":"Read","tool_use_id":"t2","tool_input":{"file_path":"/r/main.go"}}`,
+		},
+		{
+			// An MCP tool's result is a list of content blocks, not an object.
+			name:  "MCP tool call",
+			input: `{"session_id":"s1","transcript_path":"/t.jsonl","tool_name":"mcp__linear__get_issue","tool_use_id":"t3","tool_input":{"id":"x"},"tool_response":[{"type":"text","text":"done"}]}`,
+		},
+		{
+			name:  "string tool result",
+			input: `{"session_id":"s1","tool_name":"WebFetch","tool_input":{"url":"https://example.com"},"tool_response":"page text"}`,
+		},
+		{
+			name:       "echo with a string result",
+			input:      `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: ship it\""},"tool_response":"Entire-Session-Intent: ship it"}`,
+			wantIntent: "ship it",
+		},
+		{
+			name:  "subagent tool call",
+			input: `{"session_id":"s1","agent_id":"a1","agent_type":"Explore","tool_name":"Grep","tool_input":{"pattern":"x"}}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent, strings.NewReader(tt.input))
 			require.NoError(t, err)
-			if tt.wantIntent == "" {
-				require.Nil(t, event)
-				return
-			}
+			// Every call shows the session is running; only a standalone echo
+			// in the session's own shell also states an intent.
 			require.NotNil(t, event)
 			require.Equal(t, agentpkg.ToolUse, event.Type)
 			require.Equal(t, "s1", event.SessionID)
 			require.Equal(t, tt.wantIntent, event.SessionIntent)
+			if tt.wantIntent == "" {
+				require.Empty(t, event.ToolUseID, "an activity event carries no tool ID")
+			}
+		})
+	}
+}
+
+// Every session-intent event keeps the call's transcript path, which is how a
+// hook Cursor forwards to Claude Code's settings is told apart.
+func TestParseHookEvent_SessionIntent_KeepsTranscriptPath(t *testing.T) {
+	t.Parallel()
+	for name, input := range map[string]string{
+		"activity":    `{"session_id":"s1","transcript_path":"/home/u/.cursor/t.jsonl","tool_name":"Read","tool_input":{}}`,
+		"intent echo": `{"session_id":"s1","transcript_path":"/home/u/.cursor/t.jsonl","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: ship it\""}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			event, err := (&ClaudeCodeAgent{}).ParseHookEvent(context.Background(), HookNameSessionIntent, strings.NewReader(input))
+			require.NoError(t, err)
+			require.NotNil(t, event)
+			require.Equal(t, "/home/u/.cursor/t.jsonl", event.SessionRef)
 		})
 	}
 }

@@ -155,10 +155,11 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail finding edit-reply":   {agentHelpAudienceTaskDriven, false},
 	"trail finding delete-reply": {agentHelpAudienceTaskDriven, false},
 	// Attachments are images for the intent, which trail update edits.
-	"trail attachment":        {agentHelpAudienceTaskDriven, false},
-	"trail attachment list":   {agentHelpAudienceReadOnly, false},
-	"trail attachment add":    {agentHelpAudienceTaskDriven, false},
-	"trail attachment remove": {agentHelpAudienceTaskDriven, false},
+	"trail attachment":          {agentHelpAudienceTaskDriven, false},
+	"trail attachment list":     {agentHelpAudienceReadOnly, false},
+	"trail attachment download": {agentHelpAudienceTaskDriven, false},
+	"trail attachment add":      {agentHelpAudienceTaskDriven, false},
+	"trail attachment remove":   {agentHelpAudienceTaskDriven, false},
 	// A change's description is what reviewers read on its page. Defaulted to
 	// user-owned per the classification policy; revisit if agents should
 	// write descriptions unprompted, as they do for findings.
@@ -347,6 +348,9 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"  <forge>/<project>/-/trails/<P>                     project trail <P>\n" +
 		"Add --project <forge>/<project> unless <project> is origin's owner.\n" +
 		"To link a trail or change, use the url `entire trail show` prints.\n" +
+		"Read phase, not status, for the trail lifecycle. `trail update --status`\n" +
+		"only closes or reopens trails without changes. Linked changes set\n" +
+		"the phase automatically. Do not close the trail after a merge.\n" +
 		"Auto-merge has Entire merge a change as the user once its blocking\n" +
 		"gates pass. Pass --auto-merge to create or link, or run trail\n" +
 		"auto-merge, only when the user asked. When create or link prints that\n" +

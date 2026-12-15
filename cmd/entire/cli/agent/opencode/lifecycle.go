@@ -132,13 +132,15 @@ func (a *OpenCodeAgent) ParseHookEvent(ctx context.Context, hookName string, std
 		}, nil
 
 	case HookNameSessionIntent:
-		// The plugin sends only a top-level session's bash calls that mention
-		// the marker; the command is parsed here, as everywhere else.
+		// The plugin sends a top-level session's bash calls that mention the
+		// marker, with the command, parsed here as everywhere else; and, at
+		// most every few minutes, any tool call without one, which shows the
+		// session is still running.
 		raw, err := agent.ReadAndParseHookInput[sessionIntentRaw](stdin)
 		if err != nil {
 			return nil, err
 		}
-		return agent.SessionIntentToolUse(raw.SessionID, raw.Command), nil
+		return agent.SessionIntentOrActivity(raw.SessionID, raw.Command), nil
 
 	case HookNameCompaction:
 		raw, err := agent.ReadAndParseHookInput[sessionInfoRaw](stdin)
