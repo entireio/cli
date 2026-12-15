@@ -127,7 +127,7 @@ func newTrailDescriptionSetCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&body, trailDescriptionBodyFlag, "m", "", "New description in Markdown (--body= clears it)")
 	cmd.Flags().StringVar(&bodyFile, trailDescriptionBodyFileFlag, "", "Read the new description from a Markdown file, or - for stdin")
-	cmd.Flags().StringVar(&ifMatch, trailDescriptionIfMatchFlag, "", "Only replace the description if its etag still matches (from `trail description show --json`)")
+	cmd.Flags().StringVar(&ifMatch, trailDescriptionIfMatchFlag, "", "Only replace the description if its `etag` still matches (from trail description show --json)")
 	cmd.Flags().BoolVar(&overwrite, trailDescriptionOverwriteFlag, false, "Replace an existing description without checking its etag")
 	cmd.Flags().StringVar(&branch, "branch", "", "Select the repository branch whose change to update")
 	cmd.MarkFlagsOneRequired(trailDescriptionBodyFlag, trailDescriptionBodyFileFlag)
