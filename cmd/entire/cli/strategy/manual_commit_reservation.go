@@ -215,37 +215,58 @@ func savedReservation(ctx context.Context, sessionID string) (id.CheckpointID, b
 // one that took its stamps first, so two post-commits never wait for each
 // other. The wait ends once the session no longer holds the reservation, the
 // other post-commit releases its entry or stops running, or
-// earlierCondensationWait has passed. It reports whether it waited, so the
-// caller reads the sessions again.
+// earlierCondensationWait has passed. It reports whether the sessions may have
+// changed since they were loaded, so the caller reads them again: it waited,
+// or a session no longer holds the other reservation it was loaded with. The
+// earlier post-commit can condense the session, and release its entry, before
+// the first check here, and the loaded copy then still lists what that
+// condensation settled.
 func awaitEarlierCondensations(ctx context.Context, sessions []*SessionState, cpID id.CheckpointID, tookAt time.Time) bool {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
 		return false
 	}
 	deadline := time.Now().Add(earlierCondensationWait)
-	waited := false
+	changed := false
 	for _, sess := range sessions {
 		reserved := sess.PendingCondensationID()
-		if reserved.IsEmpty() || reserved == cpID || !takenBefore(root, reserved, tookAt) {
+		if reserved.IsEmpty() || reserved == cpID {
 			continue
 		}
-		for condensingElsewhere(ctx, root, sess.SessionID, reserved) {
-			if !time.Now().Before(deadline) {
-				logging.Warn(logging.WithComponent(ctx, "checkpoint"), "post-commit: another commit's post-commit has not condensed the session into its checkpoint yet; going on without it",
-					slog.String("session_id", sess.SessionID),
-					slog.String("reserved_checkpoint_id", reserved.String()),
-					slog.String("checkpoint_id", cpID.String()))
-				return waited
+		if takenBefore(root, reserved, tookAt) {
+			waited, stop := awaitCondensation(ctx, root, sess.SessionID, reserved, cpID, deadline)
+			if stop {
+				return true
 			}
-			waited = true
-			select {
-			case <-ctx.Done():
-				return waited
-			case <-time.After(earlierCondensationPoll):
-			}
+			changed = changed || waited
+		}
+		if now, read := savedReservation(ctx, sess.SessionID); read && now != reserved {
+			changed = true
 		}
 	}
-	return waited
+	return changed
+}
+
+// awaitCondensation polls until sessionID's saved state no longer reserves
+// reserved. It reports whether it waited, and whether the caller should stop
+// waiting for the other sessions: the deadline passed or ctx ended.
+func awaitCondensation(ctx context.Context, root *os.Root, sessionID string, reserved, cpID id.CheckpointID, deadline time.Time) (waited, stop bool) {
+	for condensingElsewhere(ctx, root, sessionID, reserved) {
+		if !time.Now().Before(deadline) {
+			logging.Warn(logging.WithComponent(ctx, "checkpoint"), "post-commit: another commit's post-commit has not condensed the session into its checkpoint yet; going on without it",
+				slog.String("session_id", sessionID),
+				slog.String("reserved_checkpoint_id", reserved.String()),
+				slog.String("checkpoint_id", cpID.String()))
+			return true, true
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return true, true
+		case <-time.After(earlierCondensationPoll):
+		}
+	}
+	return waited, false
 }
 
 // takenBefore reports whether a post-commit took reserved's stamp before

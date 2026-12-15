@@ -449,6 +449,37 @@ func amendOfTakenReservation(t *testing.T, dir string, reserved, next id.Checkpo
 	return amend
 }
 
+// The earlier post-commit can condense the session before the later one
+// first checks it, and also release its entry. The later one has nothing to
+// wait for then, but its loaded copy still lists what that condensation
+// settled, so it reports a change and the caller reads the sessions again.
+func TestAwaitEarlierCondensations_ReportsAReservationSettledBeforeTheCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		released bool
+	}{
+		{"while its post-commit runs", false},
+		{"after its post-commit released it", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setupGitRepo(t)
+			t.Chdir(dir)
+			ctx := context.Background()
+			reserved, next := id.MustCheckpointID("a1b2c3d4e5f6"), id.MustCheckpointID("b1b2c3d4e5f6")
+			snapshot, second := heldReservation(t, dir, reserved, next)
+			tookAt := takeStampRecords(ctx, second).takenAt
+			require.NoError(t, settleReservation(), "the earlier post-commit condenses the session")
+			if tc.released {
+				releaseStampedSessions(ctx, map[id.CheckpointID]stampedSessions{reserved: {CheckpointID: reserved}})
+			}
+
+			start := time.Now()
+			assert.True(t, awaitEarlierCondensations(ctx, []*SessionState{snapshot}, next, tookAt), "the loaded copy is out of date")
+			assert.Less(t, time.Since(start), earlierCondensationPoll, "with nothing to wait for")
+		})
+	}
+}
+
 // It never waits for its own checkpoint, or for a post-commit that has
 // stopped.
 func TestAwaitEarlierCondensations_NotWhenNothingIsComing(t *testing.T) {

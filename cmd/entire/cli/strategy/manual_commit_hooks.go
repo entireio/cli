@@ -1692,8 +1692,8 @@ var beforeCondense func(ctx context.Context, sessions []*SessionState) bool
 // cpID, the commit's checkpoint, what may change their state outside every
 // session lock: the beforeCondense hook, and the wait for a post-commit that
 // took its stamps before this one's take (at tookAt) to condense them
-// (awaitEarlierCondensations). When either did, it reads the set again so
-// commit claims see the change.
+// (awaitEarlierCondensations). When either may have changed them, it reads
+// the set again so commit claims see the change.
 func (s *ManualCommitStrategy) settledSessions(ctx context.Context, worktreePath string, sessions []*SessionState, tookAt time.Time, cpID id.CheckpointID) []*SessionState {
 	changed := beforeCondense != nil && beforeCondense(ctx, sessions)
 	if !awaitEarlierCondensations(ctx, sessions, cpID, tookAt) && !changed {

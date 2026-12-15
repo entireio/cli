@@ -382,7 +382,9 @@ commit.
   as a message saved from that commit does (`carriedBefore`). A later
   post-commit can reach the session first; it then waits, up to ten seconds,
   for the post-commit that took the reservation's stamp to condense the
-  session (`awaitEarlierCondensations`) rather than skip it. It waits only for
+  session (`awaitEarlierCondensations`) rather than skip it, then reads the
+  sessions again, as it also does when that condensation already happened
+  after it loaded them. It waits only for
   a post-commit that took its stamps before its own take, so two never wait
   for each other. Prepare writes the records and post-commit
   takes them under `entire-stamp-records.lock` in the same dir, so hooks of
