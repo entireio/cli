@@ -620,7 +620,7 @@ func FetchMetadataFromCheckpointRemote(ctx context.Context) error {
 		return fmt.Errorf("checkpoint_remote configured but could not resolve URL: %w", err)
 	}
 
-	if err := strategy.FetchMetadataBranch(ctx, checkpointURL); err != nil {
+	if err := strategy.FetchCheckpointRemoteMetadataBranch(ctx, checkpointURL); err != nil {
 		return fmt.Errorf("failed to fetch from checkpoint remote: %w", err)
 	}
 	return nil

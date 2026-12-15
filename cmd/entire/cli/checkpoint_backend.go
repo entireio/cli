@@ -129,8 +129,10 @@ func updateCheckpointBackend(ctx context.Context, w io.Writer, opts EnableOption
 	// Entire checkpoint repositories take git-refs only: refuse to move a
 	// clone that pushes to one onto the v1 branch.
 	if merged, err := settings.Load(ctx); err == nil {
-		if cr := merged.GetCheckpointRemote(); cr != nil {
-			if err := entireStoreBackendError(ctx, strings.TrimSpace(cr.Provider)+":"+strings.TrimSpace(cr.Repo), typ); err != nil {
+		if cr := merged.GetCheckpointRemote(); cr != nil && strings.EqualFold(strings.TrimSpace(cr.Provider), checkpointProviderEntire) {
+			// The configured repo as is: a malformed one is still an Entire
+			// store, and must not slip past this check by failing to parse.
+			if err := entireStoreBackendError(ctx, strings.TrimSpace(cr.Repo), typ); err != nil {
 				return err
 			}
 		}

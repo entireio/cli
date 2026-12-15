@@ -219,6 +219,22 @@ func FetchMetadataBranch(ctx context.Context, remoteURL string) error {
 	return fetchMetadataBranchWithin(ctx, remoteURL, foregroundFetch)
 }
 
+// ErrEntireStoreHoldsNoV1 is FetchCheckpointRemoteMetadataBranch's answer for
+// an Entire checkpoint repository: it takes refs/entire/checkpoints/* only, so
+// it never holds the entire/checkpoints/v1 branch.
+var ErrEntireStoreHoldsNoV1 = errors.New("an Entire checkpoint repository holds no entire/checkpoints/v1 branch")
+
+// FetchCheckpointRemoteMetadataBranch is FetchMetadataBranch for a URL resolved
+// from checkpoint_remote. It skips an Entire checkpoint repository instead of
+// spending a round trip on a branch that is never there; callers fall back as
+// for any failed fetch.
+func FetchCheckpointRemoteMetadataBranch(ctx context.Context, checkpointURL string) error {
+	if remote.IsNativeURL(checkpointURL) {
+		return ErrEntireStoreHoldsNoV1
+	}
+	return FetchMetadataBranch(ctx, checkpointURL)
+}
+
 func fetchMetadataBranchWithin(ctx context.Context, remoteURL string, mode checkpointFetchMode) error {
 	refs := checkpoint.ResolveRefs(ctx)
 	if !refs.Primary.IsBranch() {

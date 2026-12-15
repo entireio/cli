@@ -161,11 +161,16 @@ func TestUpdateStrategyOptions_RefusedEntireStoreSavesNothing(t *testing.T) {
 func TestUpdateCheckpointBackend_EntireStoreRefusesGitBranch(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		provider string
-		refused  bool
-	}{{"entire", true}, {"github", false}} {
-		t.Run(tc.provider, func(t *testing.T) {
-			_, _ = entireStoreTestRepo(t, "", `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"`+tc.provider+`","repo":"proj/checkpoints"}}}`)
+		name, provider, repo string
+		refused              bool
+	}{
+		{"entire", "entire", "proj/checkpoints", true},
+		// A malformed repo is still an Entire store; it must not slip past.
+		{"entire malformed repo", "Entire", "proj/a/b", true},
+		{"github", "github", "proj/checkpoints", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = entireStoreTestRepo(t, "", `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"`+tc.provider+`","repo":"`+tc.repo+`"}}}`)
 			err := updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpointBackendBranchAlias})
 			cfg, cfgErr := settings.LoadCheckpointsConfig(ctx)
 			require.NoError(t, cfgErr)

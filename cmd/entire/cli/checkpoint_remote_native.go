@@ -50,7 +50,7 @@ func (opts *EnableOptions) checkEntireCheckpointRemote(ctx context.Context, w io
 	if err := remote.EntireStoreOriginError(ctx); err != nil {
 		return fmt.Errorf("%w; use a github: or gitlab: checkpoint repository instead", err)
 	}
-	if err := entireStoreBackendError(ctx, opts.CheckpointRemote, backend); err != nil {
+	if err := entireStoreBackendError(ctx, repo, backend); err != nil {
 		return err
 	}
 	warnCheckpointRemoteSwitch(ctx, w, opts.CheckpointRemote)
@@ -87,14 +87,11 @@ func entireStoreRepo(flagValue string) (repo string, ok bool) {
 // entireStoreBackendError refuses an Entire checkpoint repository on the
 // git-branch backend: it takes only the git-refs backend's
 // refs/entire/checkpoints/* refs, never the entire/checkpoints/v1 branch.
-// backend is the backend this invocation applies, "" for the one in effect.
-// nil for other providers, the git-refs backend, and an unreadable
+// repo is the store's <project>/<repo>; backend is the backend this
+// invocation applies, "" for the one in effect. nil for the git-refs backend
+// and an unreadable
 // checkpoints config (that error surfaces when checkpoints are opened).
-func entireStoreBackendError(ctx context.Context, flagValue, backend string) error {
-	repo, ok := entireStoreRepo(flagValue)
-	if !ok {
-		return nil
-	}
+func entireStoreBackendError(ctx context.Context, repo, backend string) error {
 	if typ, err := resolveCheckpointBackendType(backend); backend != "" && err == nil {
 		backend = typ // the "refs"/"branch" aliases name the same backends
 	}

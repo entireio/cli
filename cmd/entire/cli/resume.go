@@ -776,7 +776,7 @@ func checkRemoteMetadata(
 		// strategy.LeadCheckpointReadRemote); guarded by hasCheckpointRemote.
 		checkpointURL, resolveErr = remote.FetchURL(ctx, remote.FetchURLOptions{LeadReadRemote: strategy.LeadCheckpointReadRemote(ctx)})
 		if resolveErr == nil {
-			if fetchErr := strategy.FetchMetadataBranch(ctx, checkpointURL); fetchErr == nil {
+			if fetchErr := strategy.FetchCheckpointRemoteMetadataBranch(ctx, checkpointURL); fetchErr == nil {
 				freshRepo, freshErr := openRepository(ctx)
 				if freshErr != nil {
 					logging.Debug(logCtx, "checkpoint remote: open repository failed after fetch",
