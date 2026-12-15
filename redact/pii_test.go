@@ -721,3 +721,21 @@ func TestPIIIntegration_RejectedCustomPatternWarnsOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectPII_UserPatternsKeepSameLabelAsRepo(t *testing.T) {
+	t.Parallel()
+	cfg := &PIIConfig{
+		Enabled:        true,
+		CustomPatterns: map[string]string{"emp": `REPO-\d{4}`},
+		UserPatterns:   []LabeledPattern{{Label: "emp", Pattern: `MINE-\d{4}`}},
+	}
+	regions := detectPII(cfg, "REPO-1234 and MINE-5678")
+	if len(regions) != 2 {
+		t.Fatalf("got %d regions, want 2: %+v", len(regions), regions)
+	}
+	for _, r := range regions {
+		if r.label != "EMP" {
+			t.Fatalf("label = %q, want EMP", r.label)
+		}
+	}
+}
