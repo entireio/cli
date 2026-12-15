@@ -4,13 +4,16 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -81,6 +84,38 @@ func getHookType(hookName string) string {
 	}
 }
 
+// ensureHookGitignore makes sure .entire/.gitignore is in place before a hook
+// in a set-up repository writes logs or session metadata under .entire. Only
+// TurnStart's EnsureSetup wrote it before, so a hook that reached the
+// repository without a prior prompt there (a Stop in another worktree of it)
+// left .entire/metadata untracked. In a repository on only through global
+// enable it runs only for a session tracked there (see
+// skipsUntrackedGlobalOnlySession): a session from elsewhere writes nothing.
+// EnsureEntireGitignore reads one small file and writes only when an entry is
+// missing, so running it on every hook is cheap and idempotent. A failure is
+// logged: it must not block the agent or the commit.
+func ensureHookGitignore(ctx context.Context) {
+	if err := strategy.EnsureEntireGitignore(ctx); err != nil {
+		logging.Warn(ctx, "failed to ensure .entire/.gitignore",
+			slog.String("error", err.Error()))
+	}
+}
+
+// ensureGitHookGitignore is ensureHookGitignore for git hooks, which run on
+// every commit and rebase step: it only creates a missing .entire/.gitignore
+// and never tops up an existing one, so a repository that commits an older
+// copy is not left with a modified tracked file (or a rebase stopped on it)
+// by each commit. Agent hooks still add missing entries.
+func ensureGitHookGitignore(ctx context.Context) {
+	if root, err := entiredir.OpenForRead(ctx); err == nil {
+		_, statErr := root.Lstat(entiredir.MustName(".entire/.gitignore"))
+		if statErr == nil {
+			return
+		}
+	}
+	ensureHookGitignore(ctx)
+}
+
 // executeAgentHook runs the core hook execution logic for a given agent and hook name.
 // It handles git repo checks, enabled checks, the hook logging context, event
 // parsing, and lifecycle dispatch.
@@ -96,6 +131,13 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 		return nil
 	}
 
+	setUp := settings.IsSetUpAndEnabled(cmd.Context())
+	// Before the set-up gate: an unreadable user settings file is what makes
+	// a repository on only through global enable read as not set up.
+	if hookName == hookNameSessionStart {
+		reportUnreadableUserSettings(cmd, agentName, setUp)
+	}
+
 	// Skip if Entire is not set up and enabled. This must fail closed: any
 	// settings read error (missing file, corrupted JSON, transient I/O
 	// failure) is treated as disabled so a hook never silently falls through
@@ -106,13 +148,25 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	// dispatch cost instead of exiting fast (#524).
 	// settings.IsSetUpAndEnabled is the same fail-closed gate the git hooks
 	// use (see PersistentPreRun in hooks_git_cmd.go).
-	if !settings.IsSetUpAndEnabled(cmd.Context()) {
+	if !setUp {
+		return nil
+	}
+	// A repository on only through global enable gets it from the lifecycle
+	// dispatcher instead, once the event shows the session is tracked there.
+	if !onOnlyByGlobal(cmd.Context()) {
+		ensureHookGitignore(cmd.Context())
+	}
+
+	if userScopeStepsAside(cmd, agentName, hookName) {
+		logging.Debug(cmd.Context(), "user-level hook stepping aside for the project install",
+			slog.String("agent", string(agentName)), slog.String("hook", hookName))
 		return nil
 	}
 
 	if stampSession {
 		cmd.SetContext(withHookSession(cmd.Context()))
 	}
+	cmd.SetContext(withUserScopeHook(cmd.Context(), hookScopeIsUser(cmd)))
 
 	// Initialize logging context with agent name
 	ctx := logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
@@ -174,7 +228,7 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	} else if agentName == agent.AgentNameClaudeCode && hookName == claudecode.HookNamePostTodo {
 		// PostTodo is Claude-specific and records nothing; it stays registered so
 		// hook configs written by older CLIs keep working until an install prunes them.
-		hookErr = handleClaudeCodePostTodo(ctx)
+		hookErr = handleClaudeCodePostTodo(ctx, cmd.InOrStdin())
 	}
 	// Other pass-through hooks (nil event, no special handling) are no-ops
 
@@ -187,9 +241,10 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 // PostTodo is handled directly as it's Claude-specific and not part of the lifecycle dispatcher.
 func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) *cobra.Command {
 	return &cobra.Command{
-		Use:    hookName,
-		Hidden: true,
-		Short:  "Called on " + hookName,
+		Use:         hookName,
+		Hidden:      true,
+		Short:       "Called on " + hookName,
+		Annotations: map[string]string{agentHookAnnotation: agentHookEnabled},
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			// On the verb rather than the shared agent command, so only
 			// lifecycle verbs pay for it. withHookSession scans session state
@@ -197,6 +252,9 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			// enabled Entire. Same fail-closed gate the git-hook tree applies
 			// before its own call.
 			if !settings.IsSetUpAndEnabled(cmd.Context()) {
+				return
+			}
+			if userScopeStepsAside(cmd, agentName, hookName) {
 				return
 			}
 			// SetContext hands the session-stamped context straight to this
@@ -207,4 +265,64 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			return executeAgentHook(cmd, agentName, hookName, false)
 		},
 	}
+}
+
+// hooksScopeFlag is the hidden --scope flag on `entire hooks`. A user-level
+// hook command carries --scope=user/v<N> (see codex.UserScopePrefix); a
+// project hook command carries none.
+const hooksScopeFlag = "scope"
+
+// userScopeSteppedAsideKey caches userScopeStepsAside's answer for the rest
+// of the command, so the verb's PersistentPreRun and RunE ask once.
+type userScopeSteppedAsideKey struct{}
+
+// userScopeStepsAside reports whether this hook invocation comes from the
+// agent's user-level config while the checkout has its own Entire install
+// for the agent (for this event, where the agent reports per event), which
+// then handles the event alone. The check is fresh per
+// event and stateless, so a project install added or removed mid-session
+// takes effect at the next event.
+func userScopeStepsAside(cmd *cobra.Command, agentName types.AgentName, hookName string) bool {
+	ctx := cmd.Context()
+	if cached, ok := ctx.Value(userScopeSteppedAsideKey{}).(bool); ok {
+		return cached
+	}
+	stepAside := false
+	if hookScopeIsUser(cmd) {
+		if ag, err := agent.Get(agentName); err == nil {
+			if perEvent, ok := agent.AsEventHookSuperseder(ag); ok {
+				stepAside = perEvent.ProjectHookSupersedesVerb(ctx, hookName)
+			} else if installer, ok := agent.AsUserHookInstaller(ag); ok {
+				stepAside = installer.ProjectHooksSupersede(ctx)
+			}
+		}
+	}
+	cmd.SetContext(context.WithValue(ctx, userScopeSteppedAsideKey{}, stepAside))
+	return stepAside
+}
+
+// hookNameSessionStart is the session-start verb every agent integration
+// registers.
+const hookNameSessionStart = "session-start"
+
+// hookScopeIsUser reports whether this hook command carries --scope=user...:
+// it comes from the agent's user-level config.
+func hookScopeIsUser(cmd *cobra.Command) bool {
+	flag := cmd.Flag(hooksScopeFlag)
+	return flag != nil && strings.HasPrefix(flag.Value.String(), "user")
+}
+
+// userScopeHookKey marks a hook context whose command came from user-level
+// config.
+type userScopeHookKey struct{}
+
+func withUserScopeHook(ctx context.Context, user bool) context.Context {
+	return context.WithValue(ctx, userScopeHookKey{}, user)
+}
+
+// isUserScopeHook reports whether the hook running in ctx came from the
+// agent's user-level config.
+func isUserScopeHook(ctx context.Context) bool {
+	user, _ := ctx.Value(userScopeHookKey{}).(bool) //nolint:errcheck // absent means project scope
+	return user
 }

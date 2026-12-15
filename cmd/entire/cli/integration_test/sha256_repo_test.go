@@ -4,6 +4,7 @@ package integration
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,6 +101,61 @@ func TestSHA256Repository_EnableAndFirstCheckpoint(t *testing.T) {
 	if _, found := env.ReadFileFromBranch(paths.MetadataBranchName, SessionMetadataPath(checkpointID)); !found {
 		t.Fatalf("expected session metadata for checkpoint %s on %s", checkpointID, paths.MetadataBranchName)
 	}
+}
+
+// TestSHA256Repository_CheckpointPushToRemote covers both checkpoint backends
+// in a SHA-256 repository end to end: a checkpoint condensed at commit is
+// pushed by the pre-push hook to a SHA-256 remote and lands there under
+// SHA-256 object IDs.
+func TestSHA256Repository_CheckpointPushToRemote(t *testing.T) {
+	t.Parallel()
+	requireGitSHA256Support(t)
+	ForEachBackend(t, func(t *testing.T, backend string) {
+		env := NewTestEnv(t)
+		env.CheckpointStore = backend
+		gitOutput(t, "", "init", "--object-format=sha256", "-b", "main", env.RepoDir)
+		gitOutput(t, env.RepoDir, "config", "user.name", testAuthorName)
+		gitOutput(t, env.RepoDir, "config", "user.email", testAuthorEmail)
+		gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
+		gitOutput(t, env.RepoDir, "config", "core.hooksPath", filepath.Join(env.RepoDir, ".git", "hooks"))
+		env.setGitConfigBaseline()
+		env.InitEntire()
+		env.WriteFile(".gitignore", ".entire/\n")
+		env.WriteFile("README.md", "# SHA-256 repo\n")
+		env.GitAdd(".gitignore")
+		env.GitAdd("README.md")
+		env.GitCommit("Initial commit")
+		env.GitCheckoutNewBranch("feature/sha256")
+
+		bare := t.TempDir()
+		gitOutput(t, bare, "init", "--bare", "--object-format=sha256")
+		gitOutput(t, env.RepoDir, "remote", "add", "origin", bare)
+		env.setGitConfigBaseline()
+		env.GitPush("origin", "HEAD")
+
+		checkpointID := createCheckpointedCommit(t, env, "Add a", "a.go", "package a\n", "Add a")
+		if checkpointID == "" {
+			t.Fatal("no checkpoint ID after condensation")
+		}
+
+		env.RunPrePush("origin")
+		if !env.CheckpointExistsOnRemote(bare, checkpointID) {
+			t.Fatalf("checkpoint %s was not pushed to the SHA-256 remote", checkpointID)
+		}
+
+		refs := gitOutput(t, bare, "for-each-ref", "--format=%(objectname) %(refname)")
+		var checkpointRefs int
+		for line := range strings.Lines(refs) {
+			oid, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
+			requireHexLen(t, "remote "+ref, oid)
+			if strings.Contains(ref, "entire/checkpoints") {
+				checkpointRefs++
+			}
+		}
+		if checkpointRefs == 0 {
+			t.Fatalf("remote has no checkpoint refs:\n%s", refs)
+		}
+	})
 }
 
 func requireGitSHA256Support(t *testing.T) {

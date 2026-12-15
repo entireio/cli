@@ -540,7 +540,7 @@ func TestSearchModel_TypeFilterArrowKeys(t *testing.T) {
 		t.Errorf("commit filter: got %d results, want 1", len(m.filteredResults()))
 	}
 
-	// → cycles Commits → Sessions → Code → wraps back to Commits.
+	// → cycles Commits → Sessions → Trails → Code → wraps back to Commits.
 	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
 	if m.filterType != typeFilterSessions {
 		t.Errorf("after →: filterType = %q, want %q", m.filterType, typeFilterSessions)
@@ -548,23 +548,19 @@ func TestSearchModel_TypeFilterArrowKeys(t *testing.T) {
 	if len(m.filteredResults()) != 1 {
 		t.Errorf("session filter: got %d results, want 1", len(m.filteredResults()))
 	}
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
-	if m.filterType != typeFilterCode {
-		t.Errorf("after →→: filterType = %q, want %q", m.filterType, typeFilterCode)
-	}
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
-	if m.filterType != typeFilterCommits {
-		t.Errorf("after →→→: filterType = %q, want %q (wrap)", m.filterType, typeFilterCommits)
+	for i, want := range []typeFilter{typeFilterTrails, typeFilterCode, typeFilterCommits} {
+		m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+		if m.filterType != want {
+			t.Errorf("after %d more →: filterType = %q, want %q", i+1, m.filterType, want)
+		}
 	}
 
 	// ← cycles the other way, wrapping from the first tab to the last.
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
-	if m.filterType != typeFilterCode {
-		t.Errorf("after ←: filterType = %q, want %q (wrap)", m.filterType, typeFilterCode)
-	}
-	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
-	if m.filterType != typeFilterSessions {
-		t.Errorf("after ←←: filterType = %q, want %q", m.filterType, typeFilterSessions)
+	for i, want := range []typeFilter{typeFilterCode, typeFilterTrails, typeFilterSessions} {
+		m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
+		if m.filterType != want {
+			t.Errorf("after %d ←: filterType = %q, want %q", i+1, m.filterType, want)
+		}
 	}
 }
 
@@ -1560,7 +1556,7 @@ func TestSearchModel_ComputeTypeCounts(t *testing.T) {
 	t.Parallel()
 
 	m := testMultiTypeModel()
-	cm, ss := m.computeTypeCounts()
+	cm, ss, _ := m.computeTypeCounts()
 	if cm != 1 {
 		t.Errorf("commits = %d, want 1", cm)
 	}
@@ -1574,7 +1570,7 @@ func TestSearchModel_ComputeTypeCounts_UsesAPICounts(t *testing.T) {
 
 	m := testMultiTypeModel()
 	m.counts = &search.TypeCounts{Checkpoints: 10, Commits: 5, Sessions: 3}
-	cm, ss := m.computeTypeCounts()
+	cm, ss, _ := m.computeTypeCounts()
 	if cm != 5 {
 		t.Errorf("commits = %d, want 5", cm)
 	}
@@ -1622,6 +1618,7 @@ func TestSearchModel_NewSearchKeepsStartupScopeWithoutCurrentRepo(t *testing.T) 
 		Repos: []string{"et/project/repo"},
 	}
 	m := newSearchModel(testResults(), "auth", 2, cfg, ss, nil)
+	configureSearchModelScope(t.Context(), &m, cfg.Repos, false)
 
 	// An inline override replaces the scope for that query...
 	m = updateModel(t, m, tea.KeyPressMsg{Code: '/', Text: "/"})
@@ -1644,9 +1641,43 @@ func TestSearchModel_NewSearchKeepsStartupScopeWithoutCurrentRepo(t *testing.T) 
 	}
 }
 
+func TestSearchModel_CommandFlagsSurviveInlineScopeRemoval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		repos    []string
+		allRepos bool
+	}{
+		{name: "repo flag", repos: []string{"et/project/repo"}},
+		{name: "all repos flag", allRepos: true},
+		{name: "wildcard repo flag", repos: []string{"*"}, allRepos: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := search.Config{Repos: []string{"gh/acme/inline"}}
+			opts := buildCodeSearchOpts("entire search", "", "", "", cfg.Repos, false, false)
+			m := newSearchModel(nil, "auth", 0, cfg, statusStyles{width: 100}, opts)
+			configureSearchModelScope(t.Context(), &m, tc.repos, tc.allRepos)
+			m.mode = modeSearch
+			m.input.SetValue("login")
+			m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			slugs, all := m.searchCfg.ScopeSlugs()
+			if all != tc.allRepos || (!all && strings.Join(slugs, ",") != strings.Join(tc.repos, ",")) {
+				t.Fatalf("scope = (%v, %v), want flags (%v, %v)", slugs, all, tc.repos, tc.allRepos)
+			}
+			if m.codeSearchDefaults.resolveRepos != nil {
+				t.Fatal("persistent explicit scope must not discover origin")
+			}
+			if strings.Join(slugs, ",") != strings.Join(m.codeSearchDefaults.repoFilters, ",") {
+				t.Fatal("checkpoint and code search defaults differ")
+			}
+		})
+	}
+}
+
 // TestSearchModel_NewSearchClearsExplicitRepoFiltersWithCurrentRepo pins
-// that the startup-scope fallback only applies when there is no current repo:
-// with one, a plain query still returns to the current-repo default.
+// that removing an inline filter returns to the current-repo default when
+// there are no persistent --repo flags.
 func TestSearchModel_NewSearchClearsExplicitRepoFiltersWithCurrentRepo(t *testing.T) {
 	t.Parallel()
 
@@ -1659,6 +1690,7 @@ func TestSearchModel_NewSearchClearsExplicitRepoFiltersWithCurrentRepo(t *testin
 		Repos: []string{"gh/acme/other"},
 	}
 	m := newSearchModel(testResults(), "auth", 2, cfg, ss, nil)
+	configureSearchModelScope(t.Context(), &m, nil, false)
 
 	m = updateModel(t, m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	m.input.SetValue("login")

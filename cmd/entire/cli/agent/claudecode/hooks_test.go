@@ -862,7 +862,7 @@ func TestInstallHooks_KeepsUserHooksEntireCannotModel(t *testing.T) {
 			t.Parallel()
 			rawHooks := map[string]json.RawMessage{"Stop": json.RawMessage(`[` + tt.matcher + `]`)}
 
-			installHookEntries(rawHooks, false)
+			installHookEntries(rawHooks, false, projectHookCommands)
 
 			var stop []map[string]any
 			require.NoError(t, json.Unmarshal(rawHooks["Stop"], &stop))
@@ -1913,10 +1913,14 @@ func TestCheckHookConfig_SupersetMatchersAreCurrent(t *testing.T) {
     "SubagentStart": [{"matcher": "workflow-subagent|Explore", "hooks": [{"type": "command", "command": %q, "timeout": %d}]}],
     "SubagentStop": [{"matcher": "", "hooks": [{"type": "command", "command": %q, "timeout": %d}]}],
     "PreToolUse": [{"matcher": "Agent|Foo", "hooks": [{"type": "command", "command": %q, "timeout": %d}]}],
-    "PostToolUse": [{"matcher": "Agent|Skill|Foo", "hooks": [{"type": "command", "command": %q, "timeout": %d}]}]
+    "PostToolUse": [
+      {"matcher": "Agent|Skill|Foo", "hooks": [{"type": "command", "command": %q, "timeout": %d}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": %q, "if": "Bash(echo *)", "async": true}]}
+    ]
   }
 }`, stop, checkpointHookTimeoutSec, stopFailure, checkpointHookTimeoutSec, subagentStart, captureHookTimeoutSec,
-		subagentStop, checkpointHookTimeoutSec, pre, captureHookTimeoutSec, post, checkpointHookTimeoutSec))
+		subagentStop, checkpointHookTimeoutSec, pre, captureHookTimeoutSec, post, checkpointHookTimeoutSec,
+		agentpkg.WrapProductionSilentHookCommand("entire hooks claude-code session-intent")))
 
 	if got := CheckHookConfig(context.Background()); got != HooksCurrent {
 		t.Errorf("CheckHookConfig() = %v, want HooksCurrent (superset matcher)", got)

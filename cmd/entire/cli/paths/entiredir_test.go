@@ -5,10 +5,13 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 )
 
 // symlinkOrSkip creates a symlink, skipping the test where the platform or the
@@ -699,5 +702,177 @@ exit 128`)
 	}
 	if errors.Is(err, ErrEntireDirNotDirectory) || errors.Is(err, ErrEntireDirUnreadable) {
 		t.Errorf("an unresolved repository must not read as a problem with the path: %v", err)
+	}
+}
+
+// noWorkTreeGit stubs git as a bare repository answers it: --show-toplevel
+// fails with the work-tree fatal, and --is-bare-repository prints bareAnswer.
+func noWorkTreeGit(bareAnswer string) string {
+	return `case "$*" in
+*--is-bare-repository*) echo "` + bareAnswer + `"; exit 0;;
+esac
+echo "fatal: this operation must be run in a work tree" >&2
+exit 128`
+}
+
+// A bare repository is a repository with no work tree: git's fatal together
+// with its own "is bare" answer identify it, and RequireEntireDir reports it as
+// that, not as an unresolvable repository and not as "no repository".
+func TestRequireEntireDir_BareRepositoryHasNoWorkTree(t *testing.T) {
+	inDirWithSymlinkedEntireDir(t)
+	withFakeGit(t, noWorkTreeGit("true"))
+
+	err := RequireEntireDir(context.Background())
+	if !errors.Is(err, ErrNoWorkTree) {
+		t.Fatalf("RequireEntireDir in a bare repository = %v, want ErrNoWorkTree", err)
+	}
+	if errors.Is(err, ErrNotARepository) || errors.Is(err, ErrRepositoryUnresolved) {
+		t.Errorf("a bare repository was classified as %v", err)
+	}
+}
+
+// The work-tree fatal alone is not enough: inside a non-bare repository's .git
+// git says the same thing, and there it is not a bare repository. Without git's
+// positive "is bare" answer the failure stays unresolved.
+func TestRequireEntireDir_WorkTreeFatalWithoutBareVerdictFailsClosed(t *testing.T) {
+	for name, script := range map[string]string{
+		"not bare":     noWorkTreeGit("false"),
+		"probe fails":  `echo "fatal: this operation must be run in a work tree" >&2; exit 128`,
+		"probe silent": noWorkTreeGit(""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			inDirWithSymlinkedEntireDir(t)
+			withFakeGit(t, script)
+
+			err := RequireEntireDir(context.Background())
+			if !errors.Is(err, ErrRepositoryUnresolved) {
+				t.Fatalf("RequireEntireDir = %v, want ErrRepositoryUnresolved", err)
+			}
+			if errors.Is(err, ErrNoWorkTree) {
+				t.Errorf("classified as a bare repository: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorktreeRoot_NoWorkTreeIsRecognisedUnderALocale(t *testing.T) {
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
+	withFakeGit(t, `case "$*" in
+*--is-bare-repository*) echo true; exit 0;;
+esac
+if [ "$LC_ALL" = "C" ] && [ -z "$LANGUAGE" ]; then
+  echo "fatal: this operation must be run in a work tree" >&2
+else
+  echo "fatal: Diese Operation muss in einem Arbeitsverzeichnis ausgeführt werden." >&2
+fi
+exit 128`)
+
+	_, err := WorktreeRoot(context.Background())
+	if !errors.Is(err, ErrNoWorkTree) {
+		t.Fatalf("no work tree was not recognised with a locale set: %v", err)
+	}
+}
+
+// Real git, real bare-clone layout: the root holding .bare and a .git file, and
+// .bare itself. The developer's git config and repository selectors must not
+// reach it: safe.bareRepository=explicit alone changes the answer in .bare.
+// Uses t.Chdir and t.Setenv — do NOT add t.Parallel().
+func TestWorktreeRoot_BareCloneLayout(t *testing.T) {
+	gitenv.IsolateRepository(t)
+	root := t.TempDir()
+	bare := filepath.Join(root, ".bare")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: ./.bare\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inDir := func(t *testing.T, dir string) error {
+		t.Helper()
+		t.Chdir(dir)
+		ClearWorktreeRootCache()
+		t.Cleanup(ClearWorktreeRootCache)
+		_, err := WorktreeRoot(context.Background())
+		return err
+	}
+	for _, dir := range []string{root, bare} {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			if err := inDir(t, dir); !errors.Is(err, ErrNoWorkTree) {
+				t.Fatalf("WorktreeRoot in %s = %v, want ErrNoWorkTree", dir, err)
+			}
+		})
+	}
+
+	// Under safe.bareRepository=explicit git still accepts the root's .git
+	// file, but refuses discovery inside .bare. That refusal is "could not find
+	// out", never "not a repository", which would let callers fall back to the
+	// current directory.
+	t.Run("explicit bare policy", func(t *testing.T) {
+		global := filepath.Join(t.TempDir(), "gitconfig")
+		if err := os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", global)
+		if err := inDir(t, root); !errors.Is(err, ErrNoWorkTree) {
+			t.Fatalf("WorktreeRoot in the root = %v, want ErrNoWorkTree", err)
+		}
+		err := inDir(t, bare)
+		if err == nil || errors.Is(err, ErrNotARepository) || errors.Is(err, ErrNoWorkTree) {
+			t.Fatalf("WorktreeRoot in .bare = %v, want a failure that is neither ErrNotARepository nor ErrNoWorkTree", err)
+		}
+		if !strings.Contains(err.Error(), "bareRepository") {
+			t.Errorf("WorktreeRoot in .bare = %v, want git's refusal naming safe.bareRepository", err)
+		}
+	})
+}
+
+// IsBareRepository asks git, in the environment it is given, whether the
+// working directory is in a bare repository. Under safe.bareRepository=explicit
+// git refuses discovery inside one, and that refusal is itself a yes.
+// Uses t.Chdir and t.Setenv — do NOT add t.Parallel().
+func TestIsBareRepository(t *testing.T) {
+	gitenv.IsolateRepository(t)
+	root := t.TempDir()
+	bare := filepath.Join(root, ".bare")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: ./.bare\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain := t.TempDir()
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "-q", plain).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	explicit := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(explicit, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		dir     string
+		global  string
+		want    bool
+		refused bool
+	}{
+		"bare-clone root":        {dir: root, want: true},
+		".bare":                  {dir: bare, want: true},
+		".bare, explicit policy": {dir: bare, global: explicit, want: true, refused: true},
+		"root, explicit policy":  {dir: root, global: explicit, want: true},
+		"non-bare repository":    {dir: plain},
+		"outside any repository": {dir: t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.global != "" {
+				t.Setenv("GIT_CONFIG_GLOBAL", tc.global)
+			}
+			t.Chdir(tc.dir)
+			if got := IsBareRepository(context.Background(), os.Environ()); got != tc.want {
+				t.Fatalf("IsBareRepository in %s = %v, want %v", tc.dir, got, tc.want)
+			}
+			if _, refused := BareRepositoryAnswer(context.Background(), os.Environ()); refused != tc.refused {
+				t.Fatalf("BareRepositoryAnswer in %s refused = %v, want %v", tc.dir, refused, tc.refused)
+			}
+		})
 	}
 }

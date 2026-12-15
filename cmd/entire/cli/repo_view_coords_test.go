@@ -138,7 +138,7 @@ func TestRepoView_JSONCoordinates(t *testing.T) {
 			}
 			require.Equal(t, wantID, got["repoId"])
 			require.Equal(t, euCellAPIURL, got["apiUrl"])
-			require.Equal(t, ref, got["repo"])
+			require.Equal(t, strings.TrimPrefix(ref, "/"), got["repo"])
 			require.Contains(t, got, "placements")
 			require.Equal(t, 1, int(catalogReads.Load()), "coordinates reuse the view's catalog")
 			if forge == "gh" {

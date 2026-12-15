@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -320,5 +323,87 @@ func writeProfileTokenCheckpoint(ctx context.Context, t *testing.T, store *check
 		TokenUsage:   usage,
 	}); err != nil {
 		t.Fatalf("WriteCommitted(%s) error = %v", checkpointID, err)
+	}
+}
+
+// profileReadFailingStore reads like its store, except that Read of failing
+// reports err.
+type profileReadFailingStore struct {
+	checkpoint.PersistentStore
+
+	failing id.CheckpointID
+	err     error
+}
+
+func (s profileReadFailingStore) Read(ctx context.Context, checkpointID id.CheckpointID) (*checkpoint.CheckpointSummary, error) {
+	if checkpointID == s.failing {
+		return nil, s.err
+	}
+	return s.PersistentStore.Read(ctx, checkpointID)
+}
+
+// TestBuildTokensProfileReport_UnavailableCheckpointData: one checkpoint whose
+// files are missing from the clone and cannot be fetched must not abort the
+// profile of every other checkpoint. It is counted as unavailable, not as a
+// checkpoint without token usage, so the report names the real cause and does
+// not advise switching agents. Any other read failure still aborts.
+func TestBuildTokensProfileReport_UnavailableCheckpointData(t *testing.T) {
+	repo, _ := runExplainAutoTestRepo(t)
+	ctx := context.Background()
+	store := checkpoint.NewGitStore(repo, checkpoint.DefaultV1Refs())
+	writeProfileTokenCheckpoint(ctx, t, store, "300ccc000001", "profile-readable", &agent.TokenUsage{
+		InputTokens:  100,
+		APICallCount: 1,
+	})
+	writeProfileTokenCheckpoint(ctx, t, store, "300ccc000002", "profile-unavailable", &agent.TokenUsage{
+		InputTokens:  200,
+		APICallCount: 1,
+	})
+	infos, err := store.List(ctx)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	unavailable := id.MustCheckpointID("300ccc000002")
+
+	report, err := buildTokensProfileReport(ctx, profileReadFailingStore{
+		PersistentStore: store,
+		failing:         unavailable,
+		err:             fmt.Errorf("%w: metadata.json", checkpoint.ErrCheckpointDataUnavailable),
+	}, infos, 0)
+	if err != nil {
+		t.Fatalf("unavailable checkpoint data aborted the profile: %v", err)
+	}
+	if report.CheckpointsAnalyzed != 2 || report.CheckpointsWithTokenData != 1 ||
+		report.CheckpointsUnavailable != 1 || report.MissingTokenData != 0 {
+		t.Fatalf("analyzed=%d with_token_data=%d unavailable=%d missing_token_data=%d, want 2, 1, 1, 0",
+			report.CheckpointsAnalyzed, report.CheckpointsWithTokenData, report.CheckpointsUnavailable, report.MissingTokenData)
+	}
+	if got := signalCount(report.Signals, "missing-token-data"); got != 0 {
+		t.Fatalf("missing-token-data signal count = %d, want 0", got)
+	}
+	if !slices.ContainsFunc(report.Limitations, func(l string) bool {
+		return strings.Contains(l, "could not be read: their data is missing from this clone and could not be fetched")
+	}) {
+		t.Fatalf("limitations do not name the unavailable checkpoint: %q", report.Limitations)
+	}
+	for _, rec := range report.Recommendations {
+		if rec.ID == "improve-token-coverage" {
+			t.Fatalf("unavailable data must not produce token-coverage advice: %q", rec.Message)
+		}
+	}
+
+	var text bytes.Buffer
+	writeTokensProfileText(&text, report)
+	if !strings.Contains(text.String(), "Unavailable:          1") {
+		t.Fatalf("text output does not show the unavailable count:\n%s", text.String())
+	}
+
+	_, err = buildTokensProfileReport(ctx, profileReadFailingStore{
+		PersistentStore: store,
+		failing:         unavailable,
+		err:             errors.New("object store corrupt"),
+	}, infos, 0)
+	if err == nil {
+		t.Fatal("expected any other read failure to abort the profile")
 	}
 }

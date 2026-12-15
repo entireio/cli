@@ -76,8 +76,8 @@ func newAPICmd() *cobra.Command {
 			"naming a direct cell or local host, always win.\n\n" +
 			"The method is GET unless a field/body is given (then POST); override with -X.",
 		Example: "  entire api /api/v1/clusters\n" +
-			"  entire api --to cell /api/v1/me/activity\n" +
-			"  entire api --jurisdiction eu /api/v1/me/activity\n" +
+			"  entire api --to cell \"/api/v1/me/activity?timezone=UTC\"\n" +
+			"  entire api --jurisdiction eu \"/api/v1/me/activity?timezone=UTC\"\n" +
 			"  entire api --to cell \"/api/v1/me/recap?repo={repo_id}\"\n" +
 			"  entire api -X POST /api/v1/projects -f name=demo",
 		Args: cobra.ExactArgs(1),

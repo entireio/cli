@@ -17,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/internal/coreapi"
+	"github.com/entireio/cli/internal/movedrepo"
 )
 
 // mirrorCloneRefRe parses the clone-ref shape `entire repo clone` accepts:
@@ -86,10 +87,11 @@ const nativeCloneForge = gitremote.ForgeNative
 //
 //   - project: 3–32 characters of letters, digits and '-', no leading or
 //     trailing '-'
-//   - repo: 1–64 characters, additionally allowing an interior '.' (so
-//     "entire-trails.el" is a name), no leading or trailing '.' or '-', and no
-//     consecutive dots — that last rule is checked separately in
-//     parseNativeCloneRef, since RE2 has no negative lookahead
+//   - repo: 1–100 characters, additionally allowing '.' and '_' (so
+//     "entire-trails.el", "advent_of_code" and ".github" are names, matching
+//     GitHub's repo names since entiredb #5699), no leading or trailing '-',
+//     no trailing '.', and no consecutive dots — that last rule is checked
+//     separately in parseNativeCloneRef, since RE2 has no negative lookahead
 //
 // Uppercase is accepted even though the server rejects it when a name is
 // CREATED, because both lookups the native path performs fold case (the project
@@ -98,7 +100,7 @@ const nativeCloneForge = gitremote.ForgeNative
 //
 // Matching the server's whole shape rather than just its charset is what keeps
 // a ref the server can never match from costing a control-plane round trip:
-// `paul/..`, `paul/.foo`, `paul/foo.` and `paul/-x` are all refused locally.
+// `paul/..`, `paul/foo.` and `paul/-x` are all refused locally.
 //
 // The bounds are server parity and nothing more. They used to carry a second
 // job — the 3-character project minimum was what made the removed
@@ -108,11 +110,13 @@ const nativeCloneForge = gitremote.ForgeNative
 //
 // Drift is one-directional, which is why the messages above phrase a failure as
 // what the server accepts rather than as a rule of ours: if the server tightens
-// we are merely lax, but if it loosens (2-char projects, underscores) we refuse
-// a ref that would resolve, and only a ULID or a full entire:// URL gets past.
+// we are merely lax, but if it loosens we refuse a ref that would resolve, and
+// only a ULID or a full entire:// URL gets past. `repo create` does not run
+// this check, so a loosening the server ships first yields repos it creates
+// but no /et/ path command can name: update this alongside the server rule.
 var (
 	nativeProjectRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{1,30}[A-Za-z0-9]$`)
-	nativeRepoRe    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9])?$`)
+	nativeRepoRe    = regexp.MustCompile(`^(?:[A-Za-z0-9_]|[A-Za-z0-9._][A-Za-z0-9._-]{0,98}[A-Za-z0-9_])$`)
 )
 
 // parseNativeCloneRef turns a native clone ref — `/et/<project>/<repo>`,
@@ -132,7 +136,7 @@ func parseNativeCloneRef(ref string) (project, repo string, err error) {
 	// missing <repo> instead of a project named "et".
 	names := segs[1:]
 	if len(names) != 2 {
-		return "", "", fmt.Errorf("expected /%s/<project>/<repo> (2 names after the %s token, got %d)", nativeCloneForge, nativeCloneForge, len(names))
+		return "", "", fmt.Errorf("expected %s/<project>/<repo> (2 names after the %s token, got %d)", nativeCloneForge, nativeCloneForge, len(names))
 	}
 	project, repo = names[0], names[1]
 	// Drop `.git` before the name is validated, not after: `.git` alone then
@@ -146,7 +150,7 @@ func parseNativeCloneRef(ref string) (project, repo string, err error) {
 		return "", "", fmt.Errorf("project %q is not a name the server accepts: 3-32 characters of letters, digits and '-', not starting or ending with '-'", project)
 	}
 	if !nativeRepoRe.MatchString(repo) || strings.Contains(repo, "..") {
-		return "", "", fmt.Errorf("repo %q is not a name the server accepts: 1-64 characters of letters, digits, '.' and '-', not starting or ending with '.' or '-', and with no consecutive dots", repo)
+		return "", "", fmt.Errorf("repo %q is not a name the server accepts: 1-100 characters of letters, digits, '.', '_' and '-', not starting or ending with '-', not ending with '.', and with no consecutive dots", repo)
 	}
 	return project, repo, nil
 }
@@ -348,13 +352,13 @@ func bareRefSuggestions(ref string, forges ...string) []string {
 		return nil
 	}
 	var out []string
-	native := "/" + nativeCloneForge + "/" + trimmed
+	native := qualifyRepoRef(nativeCloneForge, trimmed)
 	if suggestsForge(forges, nativeCloneForge) {
 		if _, _, err := parseNativeCloneRef(native); err == nil {
 			out = append(out, native)
 		}
 	}
-	mirror := "/" + mirrorCloneForge + "/" + trimmed
+	mirror := qualifyRepoRef(mirrorCloneForge, trimmed)
 	if suggestsForge(forges, mirrorCloneForge) {
 		if _, _, _, err := parseMirrorCloneRef(mirror); err == nil {
 			out = append(out, mirror)
@@ -378,7 +382,7 @@ func suggestsForge(forges []string, forge string) bool {
 }
 
 // cloneRefShapes lists every ref shape `repo clone` accepts, for error text.
-const cloneRefShapes = "/et/<project>/<repo>, /gh/<owner>/<repo>, or a full entire:// URL"
+const cloneRefShapes = "et/<project>/<repo>, gh/<owner>/<repo>, an entire.com URL for either, or a full entire:// URL"
 
 // invalidCloneRefError explains why ref matched none of the clone grammars, in
 // four descending degrees of confidence about what the user meant: a ref that
@@ -397,7 +401,7 @@ func invalidCloneRefError(ref string, nativeErr, mirrorErr error) error {
 	// `gh/foo` would otherwise read as owner "gh", and the parser's dot-only
 	// guard keeps `github.com/foo/..` out of the hint.
 	if owner, repo, err := parseHostedGitHubURL(ref); err == nil {
-		return fmt.Errorf("invalid <repo> %q: pass GitHub mirrors as /gh/%s/%s", ref, owner, repo)
+		return fmt.Errorf("invalid <repo> %q: pass GitHub mirrors as gh/%s/%s", ref, owner, repo)
 	}
 	if declaresForge(ref, mirrorCloneForge) {
 		return fmt.Errorf("invalid <repo> %q: %w", ref, mirrorErr)
@@ -446,9 +450,10 @@ func newRepoCloneCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "clone <repo> [target-dir]",
 		Short: "Clone an Entire repository",
-		Long: "Clone an Entire-native repo by its `/et/<project>/<repo>` ref, a " +
-			"GitHub mirror by its `/gh/<owner>/<repo>` ref, or a full `entire://` " +
-			"clone URL.\n\n" +
+		Long: "Clone an Entire-native repo by its `et/<project>/<repo>` ref, a " +
+			"GitHub mirror by its `gh/<owner>/<repo>` ref, or a full `entire://` " +
+			"clone URL. A pasted `https://entire.com/et/<project>/<repo>` (or " +
+			"`gh/...`) URL is accepted for either ref form.\n\n" +
 			"Either ref looks up where the repo is readable — a native repo's home " +
 			"cluster and its ready native mirrors, or a GitHub repo's mirror " +
 			"clusters. On a single cluster it clones directly; on more than one, it " +
@@ -463,11 +468,12 @@ func newRepoCloneCmd() *cobra.Command {
 			"A full `entire://` URL already names the cluster, so it's passed straight " +
 			"through to `git clone` with no lookup (and --cluster is ignored). The " +
 			"optional [target-dir] is passed through to `git clone` either way.",
-		Example: "  entire repo clone /et/project/example\n" +
-			"  entire repo clone /gh/entirehq/entire-api\n" +
-			"  entire repo clone /gh/entirehq/entire-api ./entire-api\n" +
-			"  entire repo clone /gh/entirehq/entire-api --cluster aws-us-east-2.entire.io\n" +
-			"  entire repo clone /gh/entirehq/entire-api --nearest\n" +
+		Example: "  entire repo clone et/project/example\n" +
+			"  entire repo clone https://entire.com/et/project/example\n" +
+			"  entire repo clone gh/entirehq/entire-api\n" +
+			"  entire repo clone gh/entirehq/entire-api ./entire-api\n" +
+			"  entire repo clone gh/entirehq/entire-api --cluster aws-us-east-2.entire.io\n" +
+			"  entire repo clone gh/entirehq/entire-api --nearest\n" +
 			"  entire repo clone entire://aws-us-east-2.entire.io/gh/entirehq/entire-api",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -495,7 +501,7 @@ func newRepoCloneCmd() *cobra.Command {
 			return runGitClone(cmd.Context(), cmd, cloneURL, targetDir)
 		},
 	}
-	cmd.Flags().StringVar(&cluster, "cluster", "", "Cluster host to clone from when the repo is readable on more than one (for /gh/ refs it may belong to another auth context)")
+	cmd.Flags().StringVar(&cluster, "cluster", "", "Cluster host to clone from when the repo is readable on more than one (for gh/ refs it may belong to another auth context)")
 	cmd.Flags().BoolVar(&nearest, "nearest", false, "Time a connection to each cluster and clone from the fastest, instead of prompting")
 	return cmd
 }
@@ -503,10 +509,58 @@ func newRepoCloneCmd() *cobra.Command {
 // resolveRepoRemoteURL owns `repo clone`'s ref parsing, cluster routing and URL
 // validation. Full URLs pass through without a lookup. The wording that varies
 // with the calling verb lives in the placementPicker rather than here.
-func resolveRepoRemoteURL(cmd *cobra.Command, ref, cluster string, picker placementPicker) (string, error) {
-	// Trim once up front so the entire:// detection and the value forwarded
-	// to git clone agree (the shorthand path trims inside parseMirrorCloneRef).
-	ref = strings.TrimSpace(ref)
+func resolveRepoRemoteURL(cmd *cobra.Command, rawRef, cluster string, picker placementPicker) (string, error) {
+	// Canonicalize a pasted entire.com URL to its path form before anything
+	// classifies the ref, so the entire:// passthrough below and the grammars
+	// agree on what the ref is. It also trims, which is what keeps the value
+	// forwarded to git clone and the entire:// detection in agreement (the
+	// shorthand path trims inside parseMirrorCloneRef). Errors echo the ref as
+	// typed (redacted), not the canonical form.
+	tr := newTypedRef(rawRef)
+	cloneURL, err := resolveCanonicalCloneURL(cmd, tr, cluster, picker)
+	return cloneURL, tr.wrapErr(err)
+}
+
+// extraSegmentsError recognizes a pasted entire.com URL that failed only
+// because it continues past the repo (`/tree/main`, `?x`, `#x`) and says so,
+// instead of a shape list. It returns nil for anything else, including refs the
+// user typed in path form: only a stripped URL is a paste from a browser.
+func extraSegmentsError(tr typedRef) error {
+	if tr.typed == tr.canon {
+		return nil
+	}
+	base := tr.canon
+	cut := false
+	if i := strings.IndexAny(base, "?#"); i >= 0 {
+		base, cut = base[:i], true
+	}
+	segs := strings.Split(trimRefPrefix(base), "/")
+	if len(segs) > 3 {
+		segs, cut = segs[:3], true
+	}
+	if !cut || len(segs) != 3 {
+		return nil
+	}
+	head := strings.Join(segs, "/")
+	switch segs[0] {
+	case nativeCloneForge:
+		if _, _, err := parseNativeCloneRef(head); err == nil {
+			return fmt.Errorf("invalid <repo> %q: URL has extra path segments; use %s/<project>/<repo>", tr.canon, nativeCloneForge)
+		}
+	case mirrorCloneForge:
+		if _, _, _, err := parseMirrorCloneRef(head); err == nil {
+			return fmt.Errorf("invalid <repo> %q: URL has extra path segments; use %s/<owner>/<repo>", tr.canon, mirrorCloneForge)
+		}
+	}
+	return nil
+}
+
+// resolveCanonicalCloneURL turns a canonical repo ref (tr.canon) into the URL
+// handed to git: an entire:// URL passes through, a native or mirror ref is
+// resolved against the control plane. It takes a typedRef rather than a string
+// so refs are canonicalized once, by newTypedRef, before any parsing happens.
+func resolveCanonicalCloneURL(cmd *cobra.Command, tr typedRef, cluster string, picker placementPicker) (string, error) {
+	ref := tr.canon
 
 	// A full entire:// URL already embeds the cluster host (it's what --cluster
 	// would otherwise resolve to), so it needs no mirror lookup or cluster
@@ -549,13 +603,58 @@ func resolveRepoRemoteURL(cmd *cobra.Command, ref, cluster string, picker placem
 		return cloneURL, nil
 	}
 
+	return resolveMirrorCloneURL(cmd, tr, nativeErr, cluster, picker)
+}
+
+// resolveMirrorCloneURL resolves a `/gh/<owner>/<repo>` ref: it lists the
+// mirror's pullable placements, picks one and builds the entire:// clone URL.
+// nativeErr is the native grammar's verdict on the same ref, kept so a ref
+// neither grammar accepts gets the combined error.
+func resolveMirrorCloneURL(cmd *cobra.Command, tr typedRef, nativeErr error, cluster string, picker placementPicker) (string, error) {
+	ref := tr.canon
+
 	// provider is always "github" for the /gh/ shorthand; the pull-gated
 	// resolver pins the provider itself, so it's not threaded through.
 	_, owner, repo, mirrorErr := parseMirrorCloneRef(ref)
 	if mirrorErr != nil {
+		if err := extraSegmentsError(tr); err != nil {
+			return "", err
+		}
 		return "", invalidCloneRefError(ref, nativeErr, mirrorErr)
 	}
 
+	placements, err := listCloneMirrorPlacements(cmd, owner, repo, cluster)
+	if err != nil {
+		return "", err
+	}
+
+	if len(placements) == 0 {
+		return "", fmt.Errorf("no mirror found for gh/%s/%s; run 'entire repo mirror add gh/%s/%s' to onboard it", owner, repo, owner, repo)
+	}
+
+	// Onboarding a GitHub repo always places it on defaultClusterHost, so it is
+	// the one placement every mirror set has in common and the run with no
+	// terminal resolves it.
+	chosen, err := selectPlacement(cmd, placements, cluster, defaultClusterHost, picker)
+	if err != nil {
+		return "", err
+	}
+
+	// chosen.ClusterHost is server-provided, but it's interpolated into the
+	// entire:// clone URL just like the user-supplied --cluster, so apply the
+	// same anti-token-leak guard (validateClusterHost) before building it —
+	// defense-in-depth against a malformed host reaching git / the STS audience.
+	if err := validateClusterHost(chosen.ClusterHost); err != nil {
+		return "", fmt.Errorf("mirror has an invalid cluster host %q: %w", chosen.ClusterHost, err)
+	}
+	cloneURL := forgeCloneURL(mirrorCloneForge, chosen.ClusterHost, owner, repo)
+	return cloneURL, nil
+}
+
+// listCloneMirrorPlacements lists the pullable placements of a mirror: from the
+// cluster named by --cluster when one is given, otherwise from the active
+// context.
+func listCloneMirrorPlacements(cmd *cobra.Command, owner, repo, cluster string) ([]coreapi.ResolvedPlacement, error) {
 	var placements []coreapi.ResolvedPlacement
 	lister := func(ctx context.Context, c *coreapi.Client) error {
 		ps, err := resolvePullablePlacements(ctx, c, owner, repo)
@@ -580,12 +679,12 @@ func resolveRepoRemoteURL(cmd *cobra.Command, ref, cluster string, picker placem
 	// the right federation. With no --cluster, list from the active context.
 	if cluster != "" {
 		if err := validateClusterHost(cluster); err != nil {
-			return "", fmt.Errorf("invalid --cluster: %w", err)
+			return nil, fmt.Errorf("invalid --cluster: %w", err)
 		}
 		if err := runCoreForCluster(cmd, cluster, lister); err != nil {
 			var detached *detachedAddressError
 			if errors.As(err, &detached) {
-				return "", detached.answeredByOtherCore()
+				return nil, detached.answeredByOtherCore()
 			}
 			// A name that does not resolve, and nothing else. DNS answering
 			// "no such host" is the one failure that says the host is not a
@@ -602,7 +701,7 @@ func resolveRepoRemoteURL(cmd *cobra.Command, ref, cluster string, picker placem
 			// mirrored there. That is the exact bug the cluster-addressed dial
 			// above exists to fix, so every other failure surfaces unchanged.
 			if !hostDoesNotResolve(err) {
-				return "", err
+				return nil, err
 			}
 			logging.Debug(cmd.Context(), "cluster host does not resolve; listing placements from the active context", "cluster", cluster, "error", err)
 			if fallbackErr := runCore(cmd, lister); fallbackErr != nil {
@@ -610,7 +709,7 @@ func resolveRepoRemoteURL(cmd *cobra.Command, ref, cluster string, picker placem
 				// the DNS error stays a debug detail, as with a placement list.
 				var detached *detachedAddressError
 				if errors.As(fallbackErr, &detached) {
-					return "", detached
+					return nil, detached
 				}
 				// Both routes to a placement list are gone. Each half names a
 				// different thing the user may have to fix — a mistyped host,
@@ -618,34 +717,13 @@ func resolveRepoRemoteURL(cmd *cobra.Command, ref, cluster string, picker placem
 				// (an expired login, say) — and they would otherwise learn the
 				// second only after fixing the first. Nothing is joined on the
 				// path that matters, where the fallback answers.
-				return "", errors.Join(err, fallbackErr)
+				return nil, errors.Join(err, fallbackErr)
 			}
 		}
 	} else if err := runCore(cmd, lister); err != nil {
-		return "", err
+		return nil, err
 	}
-
-	if len(placements) == 0 {
-		return "", fmt.Errorf("no mirror found for /gh/%s/%s; run 'entire repo mirror add /gh/%s/%s' to onboard it", owner, repo, owner, repo)
-	}
-
-	// Onboarding a GitHub repo always places it on defaultClusterHost, so it is
-	// the one placement every mirror set has in common and the run with no
-	// terminal resolves it.
-	chosen, err := selectPlacement(cmd, placements, cluster, defaultClusterHost, picker)
-	if err != nil {
-		return "", err
-	}
-
-	// chosen.ClusterHost is server-provided, but it's interpolated into the
-	// entire:// clone URL just like the user-supplied --cluster, so apply the
-	// same anti-token-leak guard (validateClusterHost) before building it —
-	// defense-in-depth against a malformed host reaching git / the STS audience.
-	if err := validateClusterHost(chosen.ClusterHost); err != nil {
-		return "", fmt.Errorf("mirror has an invalid cluster host %q: %w", chosen.ClusterHost, err)
-	}
-	cloneURL := forgeCloneURL(mirrorCloneForge, chosen.ClusterHost, owner, repo)
-	return cloneURL, nil
+	return placements, nil
 }
 
 // hostDoesNotResolve reports whether err bottoms out in DNS answering "no such
@@ -684,29 +762,6 @@ func resolvePullablePlacements(ctx context.Context, c *coreapi.Client, owner, re
 	return out.Placements, nil
 }
 
-// detachedAddressRes read core's answer for a gh/ address a detach released:
-// a 404 whose detail names the et/ repo and the remote it serves at
-// (entiredb core/coreapi/tombstone.go, movedGitHubAddress.message). Core says
-// "gh/<owner>/<repo> moved to et/<project>/<repo>. Update your remote: git
-// remote set-url origin entire://<host>/et/…". The sentence this command
-// prints — `gh/<owner>/<repo> was detached and moved to et/<project>/<repo>.
-// Clone using "entire repo clone /et/<project>/<repo>" or update your remote
-// using "git remote set-url origin entire://<host>/et/…"` — is accepted too,
-// so core can adopt it without a CLI release. Each yields the et/ path, the
-// remote's host and the remote's path.
-//
-// The detail is the only carrier — this problem has no structured field for
-// it — so this is a parse of server prose, anchored at both ends, and a detail
-// neither matches keeps the plain rendering. A repo name may hold dots, so the
-// path ends at the ". Clone" or ". Update" that follows it, not at the first
-// dot.
-var detachedAddressRes = []*regexp.Regexp{
-	regexp.MustCompile(`^\S+ was detached and moved to (` + nativeCloneForge + `/\S+)\. Clone using "entire repo clone /\S+" or update your remote using "git remote set-url origin ` +
-		entireCloneURLScheme + `([^/\s"]+)/(` + nativeCloneForge + `/[^\s"]+)"$`),
-	regexp.MustCompile(`^\S+ moved to (` + nativeCloneForge + `/\S+)\. Update your remote: git remote set-url origin ` +
-		entireCloneURLScheme + `([^/\s]+)/(` + nativeCloneForge + `/\S+)$`),
-}
-
 // detachedAddressError is a clone of a released gh/ address. The message is
 // rebuilt from what core's detail named rather than echoed, so the address is
 // the one the user typed, the names have passed the native grammar, and the
@@ -724,6 +779,9 @@ type detachedAddressError struct {
 	remote string
 	// cloneArg is what the user is told to clone.
 	cloneArg string
+	// otherCore is set when a core other than the active context's answered,
+	// so nativeRef may name nothing (or another repo) on the active context.
+	otherCore bool
 }
 
 func (e *detachedAddressError) Error() string {
@@ -738,6 +796,7 @@ func (e *detachedAddressError) Error() string {
 func (e *detachedAddressError) answeredByOtherCore() *detachedAddressError {
 	detached := *e
 	detached.cloneArg = detached.remote
+	detached.otherCore = true
 	return &detached
 }
 
@@ -753,7 +812,7 @@ func detachedAddressFrom(err error, owner, repo string) *detachedAddressError {
 	if !ok {
 		return nil
 	}
-	nativeRef := "/" + nativeCloneForge + "/" + target.project + "/" + target.repo
+	nativeRef := nativeRepoPath(target.project + "/" + target.repo)
 	return &detachedAddressError{
 		from:      mirrorCloneForge + "/" + owner + "/" + repo,
 		nativeRef: nativeRef,
@@ -770,21 +829,20 @@ type detachedTarget struct {
 
 // parseDetachedDetail reads a detached answer: an et/ path the native grammar
 // accepts, a remote that repeats it, and a host validateClusterHost admits.
+// movedrepo.Parse, which git-remote-entire shares, reads the wording; the
+// checks here are on top of it.
 // The names come back parsed, so what is printed is canonical (no .git
 // suffix) and nothing from the server reaches it unvalidated.
 func parseDetachedDetail(detail string) (detachedTarget, bool) {
-	for _, re := range detachedAddressRes {
-		m := re.FindStringSubmatch(detail)
-		if m == nil {
-			continue
-		}
-		project, repo, err := parseNativeCloneRef(m[1])
-		if err != nil || m[1] != m[3] || validateClusterHost(m[2]) != nil {
-			return detachedTarget{}, false
-		}
-		return detachedTarget{project: project, repo: repo, host: m[2]}, true
+	answer, ok := movedrepo.Parse(detail)
+	if !ok {
+		return detachedTarget{}, false
 	}
-	return detachedTarget{}, false
+	project, repo, err := parseNativeCloneRef(answer.Path)
+	if err != nil || validateClusterHost(answer.Host) != nil {
+		return detachedTarget{}, false
+	}
+	return detachedTarget{project: project, repo: repo, host: answer.Host}, true
 }
 
 // placementPicker adapts selectPlacement's messages to the calling verb. The
