@@ -18,13 +18,21 @@ import (
 const stillActive = 259
 
 // noLivingParent is the parent PID procStat reports when a process's recorded
-// parent has exited, or its PID now names a process created after the child.
-// It is init's PID, where walkAncestry ends a complete chain. Windows never
-// assigns PID 1 (its process IDs are multiples of 4), and has no init a walk
-// could reach: Windows keeps a process's parent PID after the parent exits.
-// So the chain up to the first process without a living parent is every
-// living ancestor, which is what a complete chain has to hold.
+// parent has exited, or its PID now names a process that sequence numbers show
+// was created after the child. It is init's PID, where walkAncestry ends a
+// complete chain. Windows never assigns PID 1 (its process IDs are multiples
+// of 4), and has no init a walk could reach: Windows keeps a process's parent
+// PID after the parent exits. So the chain up to the first process without a
+// living parent is every living ancestor, which is what a complete chain has
+// to hold.
 const noLivingParent = 1
+
+// cutOffParent is the parent PID procStat reports when the process at the
+// recorded parent PID may be the parent or a newer process that took its PID,
+// and nothing tells which: only creation times order them, and the parent's
+// is the later one. walkAncestry ends there with an incomplete chain, as it
+// does at a parent outside a Linux PID namespace.
+const cutOffParent = 0
 
 // procStat opens pid and returns its parent PID, executable name, and creation
 // time as the start fingerprint. Creation time is an absolute timestamp fixed
@@ -71,19 +79,21 @@ type process struct {
 	exited bool
 }
 
-// createdAfter reports whether p was created after other. It compares
-// sequence numbers when both have one, and creation times otherwise.
-func (p process) createdAfter(other process) bool {
+// createdAfter reports whether p was created after other, and whether that is
+// certain. It compares sequence numbers when both have one, which is certain,
+// and creation times otherwise, which is not: setting the clock back gives a
+// process a creation time earlier than processes created before it.
+func (p process) createdAfter(other process) (after, certain bool) {
 	if p.seq != 0 && other.seq != 0 {
-		return p.seq > other.seq
+		return p.seq > other.seq, true
 	}
-	return p.created > other.created
+	return p.created > other.created, false
 }
 
-// livingParent returns proc's parent PID, or noLivingParent when that parent
-// has exited or the PID now names a newer process. A parent it cannot open for
-// another reason (access denied, typically another user's process) is
-// returned unverified, so the walk stops there and stays incomplete.
+// livingParent returns proc's parent PID, as parentOf judges it. A parent it
+// cannot open or read for another reason (access denied, typically another
+// user's process) is returned unverified, so the walk stops there and stays
+// incomplete.
 func livingParent(proc process) int {
 	handle, err := openProcess(proc.ppid)
 	if errors.Is(err, errProcessGone) {
@@ -95,13 +105,31 @@ func livingParent(proc process) int {
 	defer windows.CloseHandle(handle) //nolint:errcheck // query-only handle
 
 	parent, err := inspect(handle)
-	switch {
-	case err != nil:
+	if err != nil {
 		return proc.ppid
-	case parent.exited, parent.createdAfter(proc):
+	}
+	return parentOf(proc, parent)
+}
+
+// parentOf judges parent, the process now at proc's parent PID: proc's parent
+// PID while it may be proc's parent, noLivingParent when it has exited or is
+// certainly newer than proc, and cutOffParent when only creation times say it
+// is newer. A clock set back gives a living parent a later creation time than
+// its child, and ending the chain there as complete would leave out the
+// parent and every ancestor above it. Without sequence numbers a reused PID
+// then ends the walk incomplete too, which only means Excludes proves nothing.
+func parentOf(proc, parent process) int {
+	if parent.exited {
+		return noLivingParent
+	}
+	after, certain := parent.createdAfter(proc)
+	switch {
+	case !after:
+		return proc.ppid
+	case certain:
 		return noLivingParent
 	default:
-		return proc.ppid
+		return cutOffParent
 	}
 }
 

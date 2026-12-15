@@ -248,18 +248,62 @@ func TestProcessCreatedAfterWindows(t *testing.T) {
 		name        string
 		p, other    process
 		wantCreated bool
+		wantCertain bool
 	}{
-		{"later sequence number", process{seq: 11, created: 5}, process{seq: 10, created: 9}, true},
-		{"earlier sequence number", process{seq: 9, created: 15}, process{seq: 10, created: 9}, false},
-		{"clock fallback, later", process{created: 10}, process{seq: 10, created: 9}, true},
-		{"clock fallback, same tick", process{created: 9}, process{created: 9}, false},
-		{"clock fallback, earlier", process{seq: 11, created: 8}, process{created: 9}, false},
+		{"later sequence number", process{seq: 11, created: 5}, process{seq: 10, created: 9}, true, true},
+		{"earlier sequence number", process{seq: 9, created: 15}, process{seq: 10, created: 9}, false, true},
+		{"clock fallback, later", process{created: 10}, process{seq: 10, created: 9}, true, false},
+		{"clock fallback, same tick", process{created: 9}, process{created: 9}, false, false},
+		{"clock fallback, earlier", process{seq: 11, created: 8}, process{created: 9}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tc.p.createdAfter(tc.other); got != tc.wantCreated {
-				t.Fatalf("createdAfter = %v, want %v", got, tc.wantCreated)
+			got, certain := tc.p.createdAfter(tc.other)
+			if got != tc.wantCreated || certain != tc.wantCertain {
+				t.Fatalf("createdAfter = %v, %v; want %v, %v", got, certain, tc.wantCreated, tc.wantCertain)
 			}
 		})
+	}
+}
+
+// Only sequence numbers prove that the process at the parent PID is newer than
+// the child. A later creation time alone may come from a clock set back, so it
+// cuts the chain off instead of ending it as complete without the parent.
+func TestParentOfWindows(t *testing.T) {
+	t.Parallel()
+	child := process{ppid: 40, seq: 10, created: 9}
+	clockOnlyChild := process{ppid: 40, created: 9}
+	for _, tc := range []struct {
+		name         string
+		proc, parent process
+		want         int
+	}{
+		{"older living parent", child, process{seq: 9, created: 8}, 40},
+		{"exited parent", child, process{seq: 9, created: 8, exited: true}, noLivingParent},
+		{"newer process by sequence number", child, process{seq: 11, created: 10}, noLivingParent},
+		{"older by sequence number, later clock", child, process{seq: 9, created: 12}, 40},
+		{"older by the clock alone", clockOnlyChild, process{created: 8}, 40},
+		{"newer by the clock alone", clockOnlyChild, process{created: 12}, cutOffParent},
+		{"newer by the clock, parent has no sequence number", child, process{created: 12}, cutOffParent},
+		{"exited, newer by the clock alone", clockOnlyChild, process{created: 12, exited: true}, noLivingParent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := parentOf(tc.proc, tc.parent); got != tc.want {
+				t.Fatalf("parentOf = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A cut-off parent ends the walk with what it has, and the chain is not complete.
+func TestWalkAncestryWindows_CutOffParentIsIncomplete(t *testing.T) {
+	t.Parallel()
+	stat := func(pid int) (int, string, string, error) {
+		return cutOffParent, "agent.exe", strconv.Itoa(pid), nil
+	}
+	chain, complete := walkAncestry(stat, 40, "", "host", maxAncestryDepth)
+	if len(chain) != 1 || chain[0].PID != 40 || complete {
+		t.Fatalf("walkAncestry = %+v, complete=%v; want just pid 40, incomplete", chain, complete)
 	}
 }
