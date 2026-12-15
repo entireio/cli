@@ -68,6 +68,10 @@ func toolResult(id, tool string) fireEvent {
 
 func advance(ms int) fireEvent { return fireEvent{AdvanceMs: ms} }
 
+// setClockBack moves the wall clock back by ms, as a system clock correction
+// does; elapsed time does not change.
+func setClockBack(ms int) fireEvent { return fireEvent{WallMs: -ms} }
+
 var turnStart = fireEvent{Event: "before_agent_start"}
 
 // Tool results check for a due still-here at most once per check interval,
@@ -90,6 +94,22 @@ func TestExtension_ToolResultsCheckStillHere(t *testing.T) {
 	got := stillHerePayloads(t, res.HookLog)
 	require.Len(t, got, 1, "hook log: %q", res.HookLog)
 	require.Equal(t, map[string]any{"type": "session_intent", "session_file": "/tmp/pi-session.jsonl"}, got[0])
+}
+
+// The check interval is elapsed time, so setting the system clock back does
+// not hold checks off.
+func TestExtension_ClockSetBackDoesNotHoldOffChecks(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			turnStart,
+			setClockBack(60 * 60_000),
+			advance(stillHereCheckMs + 60_000),
+			toolResult("c1", "read"),
+		},
+	}, payloadEntire)
+	require.Len(t, stillHerePayloads(t, res.HookLog), 1, "hook log: %q", res.HookLog)
 }
 
 // A first tool result with no turn start in this process, such as a long

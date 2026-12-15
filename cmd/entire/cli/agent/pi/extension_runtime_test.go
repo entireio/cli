@@ -22,9 +22,13 @@ import { pathToFileURL } from "node:url"
 import { spawnSync } from "node:child_process"
 
 // advanceMs entries move this clock forward.
+// wallMs steps move only the wall clock, as a system clock correction does.
 const realNow = Date.now.bind(Date)
+const realPerfNow = performance.now.bind(performance)
 let skew = 0
-Date.now = () => realNow() + skew
+let wallSkew = 0
+Date.now = () => realNow() + skew + wallSkew
+performance.now = () => realPerfNow() + skew
 
 const { default: register } = await import(pathToFileURL(process.argv[2]).href)
 const cfg = JSON.parse(process.argv[3])
@@ -44,6 +48,7 @@ for (let i = 0; i < cfg.instances; i++) {
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => "/tmp/pi-session.jsonl" } }
 for (const f of cfg.fire ?? []) {
   if (f.advanceMs) { skew += f.advanceMs; continue }
+  if (f.wallMs) { wallSkew += f.wallMs; continue }
   const event = f.data ?? { prompt: "x".repeat(f.promptBytes ?? 1) }
   for (const h of last[f.event] ?? []) await h(event, ctx)
 }
@@ -77,6 +82,9 @@ type fireEvent struct {
 	// AdvanceMs, when set, moves the extension's clock forward instead of
 	// firing an event.
 	AdvanceMs int `json:"advanceMs,omitempty"`
+	// WallMs, when set, moves only the wall clock, as a system clock
+	// correction does, instead of firing an event.
+	WallMs int `json:"wallMs,omitempty"`
 }
 
 type driverResult struct {

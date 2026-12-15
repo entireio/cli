@@ -203,12 +203,14 @@ export default function (pi: ExtensionAPI) {
   // Session file -> when a tool result last called the session_intent hook,
   // or the turn started, since the CLI checks there. A session with no turn
   // start in this process, such as a resumed one, checks at its first result.
+  // Times are performance.now(), elapsed time, so a system clock change cannot
+  // hold checks off.
   const stillHereChecks = new Map<string, number>();
   pi.on("tool_result", async (event, ctx) => {
     const sessionFile = ctx?.sessionManager?.getSessionFile?.();
     const command = intentEchoes.get(event.toolCallId);
     intentEchoes.delete(event.toolCallId);
-    const now = Date.now();
+    const now = performance.now();
     if (command !== undefined && !event.isError) {
       // The hook checks for a due still-here too.
       if (typeof sessionFile === "string") stillHereChecks.set(sessionFile, now);
@@ -241,7 +243,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event, ctx) => {
     const turnSessionFile = ctx?.sessionManager?.getSessionFile?.();
-    if (typeof turnSessionFile === "string") stillHereChecks.set(turnSessionFile, Date.now());
+    if (typeof turnSessionFile === "string") stillHereChecks.set(turnSessionFile, performance.now());
     const skillEvents = pendingSkillEvents;
     pendingSkillEvents = [];
     const stdout = await fireHook("before_agent_start", {

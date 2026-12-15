@@ -41,6 +41,10 @@ const stillHereCheckMs = 5 * 60_000
 
 func advance(ms int) map[string]any { return map[string]any{"advanceMs": ms} }
 
+// setClockBack moves the wall clock back by ms, as a system clock correction
+// does; elapsed time does not change.
+func setClockBack(ms int) map[string]any { return map[string]any{"wallMs": -ms} }
+
 func v1ToolAfter(sessionID, tool string) map[string]any {
 	return map[string]any{"after": map[string]any{
 		"input":  map[string]any{"tool": tool, "sessionID": sessionID, "callID": "call_r", "args": map[string]any{"filePath": "x"}},
@@ -155,6 +159,26 @@ func TestPlugin_SessionIntentIgnoresChildSession(t *testing.T) {
 		v1BashAfter("ses_child", intentEcho),
 	}))
 	require.Empty(t, hooks)
+}
+
+// OpenCode 1 and 2: the check interval is elapsed time, so setting the system
+// clock back does not hold checks off.
+func TestPlugin_ClockSetBackDoesNotHoldOffChecks(t *testing.T) {
+	t.Parallel()
+	v1 := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
+		v1UserMessage("ses_parent"),
+		setClockBack(60 * 60_000),
+		advance(stillHereCheckMs + 60_000),
+		v1ToolAfter("ses_parent", "read"),
+	}))
+	require.Len(t, v1, 1, "OpenCode 1")
+	v2 := stillHereHooks(runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+		v2Prompt("ses_a", "make it red"),
+		setClockBack(60 * 60_000),
+		advance(stillHereCheckMs + 60_000),
+		v2ToolAfter("ses_a", "read"),
+	}))
+	require.Len(t, v2, 1, "OpenCode 2")
 }
 
 // A hook that exits without reading its payload fails the stdin write

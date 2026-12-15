@@ -17,9 +17,13 @@ import { pathToFileURL } from "node:url"
 import { readFileSync } from "node:fs"
 
 // advanceMs steps move this clock forward.
+// wallMs steps move only the wall clock, as a system clock correction does.
 const realNow = Date.now.bind(Date)
+const realPerfNow = performance.now.bind(performance)
 let skew = 0
-Date.now = () => realNow() + skew
+let wallSkew = 0
+Date.now = () => realNow() + skew + wallSkew
+performance.now = () => realPerfNow() + skew
 
 // OPENCODE=1 is set as OpenCode 1 sets it, so the default export is the
 // OpenCode 1 plugin.
@@ -27,6 +31,7 @@ const { default: EntirePlugin } = await import(pathToFileURL(process.argv[2]).hr
 const handlers = await EntirePlugin({ directory: process.cwd() })
 for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
   if (step.advanceMs) skew += step.advanceMs
+  if (step.wallMs) wallSkew += step.wallMs
   if (step.before) await handlers["tool.execute.before"](step.before, { args: {} })
   if (step.after) await handlers["tool.execute.after"](step.after.input, step.after.output ?? undefined)
   if (step.event) await handlers.event({ event: step.event })

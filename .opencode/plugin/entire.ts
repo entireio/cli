@@ -43,11 +43,13 @@ function publishesSessionIntent(tool: unknown, command: unknown): command is str
 const STILL_HERE_CHECK_INTERVAL_MS = 5 * 60_000
 
 // stillHereCheckDue reports whether a tool call in sessionID should call the
-// session-intent hook, and if so restarts the session's clock. A turn start
+// session-intent hook, and if so restarts the session's clock.
+// The clocks are performance.now(), elapsed time, so a system clock change
+// cannot hold checks off. A turn start
 // sets the clock, since the CLI checks there; a session with no turn start in
 // this process, such as a resumed one, checks at its first call.
 function stillHereCheckDue(lastChecked: Map<string, number>, sessionID: string): boolean {
-  const now = Date.now()
+  const now = performance.now()
   const last = lastChecked.get(sessionID)
   if (last !== undefined && now - last < STILL_HERE_CHECK_INTERVAL_MS) return false
   lastChecked.set(sessionID, now)
@@ -293,7 +295,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // for experimental.chat.system.transform to apply. Entire emits the injection
   // at most once per session, so pendingInjection is set on the first turn only.
   function fireTurnStart(payload: Record<string, unknown>) {
-    if (typeof payload.session_id === "string") stillHereChecks.set(payload.session_id, Date.now())
+    if (typeof payload.session_id === "string") stillHereChecks.set(payload.session_id, performance.now())
     try {
       const json = JSON.stringify(payload)
       const hook = hookCmd("turn-start")
@@ -507,7 +509,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         const command = (input as any).args?.command
         if (publishesSessionIntent(input.tool, command) && !childSessions.has(input.sessionID)) {
           // The hook checks for a due still-here too.
-          stillHereChecks.set(input.sessionID, Date.now())
+          stillHereChecks.set(input.sessionID, performance.now())
           void callHook("session-intent", { session_id: input.sessionID, command })
           return
         }
@@ -960,7 +962,7 @@ async function entireSetup(ctx: any) {
 
   async function startTurn(sessionID: string, prompt: string) {
     activeTurns.add(sessionID)
-    stillHereChecks.set(sessionID, Date.now())
+    stillHereChecks.set(sessionID, performance.now())
     await settled(sessionID)
     if (!startedSessions.has(sessionID)) {
       startedSessions.add(sessionID)
@@ -1155,7 +1157,7 @@ async function entireSetup(ctx: any) {
       // "error"). Not awaited, so the shared service never waits on it.
       if (publishesSessionIntent(e?.tool, e?.input?.command) && e.status !== "error" && sessions.has(e.sessionID)) {
         // The hook checks for a due still-here too.
-        stillHereChecks.set(e.sessionID, Date.now())
+        stillHereChecks.set(e.sessionID, performance.now())
         void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
         return
       }
