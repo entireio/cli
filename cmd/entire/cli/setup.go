@@ -531,10 +531,9 @@ func settingsTargetFile(ctx context.Context, useLocal, useProject bool) (string,
 // loadEnableTarget loads the settings file an enable writes, and only that
 // file, so the struct saved back holds nothing from the other layers (see
 // setEnabledFlag). A missing file loads as defaults, so a first-time enable
-// still works. A file that does not parse is refused rather than replaced:
-// enable used to start from defaults and write a bare {"enabled": true} over
-// a settings.json holding real content (strategy_options, log_level, and,
-// under DisallowUnknownFields, any key written by a newer CLI).
+// still works. A file that does not parse is refused rather than replaced,
+// since a save over it would drop every key it holds, including any written
+// by a newer CLI.
 func loadEnableTarget(ctx context.Context, targetFile, configDisplay string) (*EntireSettings, error) {
 	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
 	if err != nil {
@@ -1687,12 +1686,11 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		targetFile, configDisplay = EntireSettingsLocalFile, configDisplayLocal
 	}
 
-	// Loaded from the target file only, to keep the options already set
-	// there. A merged Load folds clone preferences, the user settings file
-	// and the local file on top of the project file, and saving that struct
-	// wrote a person's preferences and private checkpoint destination into
-	// the committed file this first run creates (see setEnabledFlag). Loaded
-	// before any hook is installed, so a refused target changes nothing.
+	// Loaded from the target file only, never the merged view, so the save
+	// below writes this file's own keys plus what enable decides here and
+	// nothing from clone preferences, the user settings file or the local
+	// file (see setEnabledFlag). Loaded before any hook is installed, so a
+	// refused target changes nothing.
 	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
 	if err != nil {
 		return err
@@ -1856,7 +1854,11 @@ func telemetryAnswered(ctx context.Context, target *EntireSettings) bool {
 		return true
 	}
 	merged, err := LoadEntireSettings(ctx)
-	return err == nil && merged.Telemetry != nil
+	if err != nil {
+		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer; asking", "error", err)
+		return false
+	}
+	return merged.Telemetry != nil
 }
 
 // printEnabledStatus prints agents, a hint about `entire agent`, and the
@@ -3063,7 +3065,10 @@ func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, target
 	}
 	// An answer in effect from another layer, such as the local file, is
 	// not asked again; only the write stays scoped to the target.
-	if merged, loadErr := settings.Load(ctx); loadErr == nil && merged.Vercel {
+	merged, loadErr := settings.Load(ctx)
+	if loadErr != nil {
+		logging.Warn(ctx, "could not read the merged settings to check for a Vercel answer; asking", "error", loadErr)
+	} else if merged.Vercel {
 		return false, nil
 	}
 
