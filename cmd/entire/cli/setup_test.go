@@ -5959,20 +5959,24 @@ func TestRunEnableInteractive_RefusesUnparseableTarget(t *testing.T) {
 // Telemetry is asked once. An answer in the user settings file counts, and it
 // stays there: the first-time enable neither asks again nor copies the
 // person's consent into the committed file, where it would bind the team.
-// --telemetry=false still writes an opt-out to the file being created.
+// --telemetry=false still writes an opt-out to the file being created;
+// ENTIRE_TELEMETRY_OPTOUT only answers a question nobody has answered yet.
 func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *testing.T) {
 	tests := []struct {
 		name        string
 		opts        EnableOptions
+		envOptOut   string
 		wantProject string // the project file's raw telemetry value, "" for absent
 	}{
 		{name: "answered elsewhere is left there", opts: EnableOptions{Yes: true, Telemetry: true}, wantProject: ""},
 		{name: "explicit opt-out is still written", opts: EnableOptions{Yes: true, Telemetry: false}, wantProject: "false"},
+		{name: "environment opt-out does not override an answer", opts: EnableOptions{Yes: true, Telemetry: true}, envOptOut: "1", wantProject: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupTestRepo(t)
 			clearEnableEnvOverrides(t)
+			t.Setenv("ENTIRE_TELEMETRY_OPTOUT", tt.envOptOut)
 			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
 			userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
 			if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": true}}`), 0o600); err != nil {

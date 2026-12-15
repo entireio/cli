@@ -1792,14 +1792,18 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	// Ask about telemetry consent only if not already answered, in this file
 	// or any other layer; an answer stays where it was given rather than
-	// being copied into the file written here. --yes skips the interactive
-	// prompt but still respects --telemetry=false and ENTIRE_TELEMETRY_OPTOUT,
-	// which write an opt-out to this file.
+	// being copied into the file written here. --telemetry=false always
+	// writes an opt-out to this file; ENTIRE_TELEMETRY_OPTOUT answers only
+	// an open question, so it never overrides an answer from another layer.
+	// --yes skips the interactive prompt and nothing else.
 	switch {
-	case !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
+	case !opts.Telemetry:
 		f := false
 		targetSettings.Telemetry = &f
 	case telemetryAnswered(ctx, targetSettings):
+	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
+		f := false
+		targetSettings.Telemetry = &f
 	case opts.Yes:
 		t := true
 		targetSettings.Telemetry = &t
