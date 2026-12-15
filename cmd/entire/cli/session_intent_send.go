@@ -47,12 +47,21 @@ var sessionIntentSpawn = func(worktreeRoot, sessionID string) {
 	execx.SpawnDetached(worktreeRoot, sendSessionIntentCmdName, sessionID)
 }
 
+// sessionIntentSendingOn reports whether this worktree shares session intents:
+// Entire is set up and enabled here, and session intent is on. Hooks run only
+// while Entire is enabled, but `entire session stop`, recovery of an exited
+// agent and the detached sender do not, so `entire disable` must read as an
+// opt-out here too.
+func sessionIntentSendingOn(ctx context.Context) bool {
+	return settings.IsSetUpAndEnabled(ctx) && settings.IsSessionIntentEnabled(ctx)
+}
+
 // recordSessionIntent stores a session intent the agent just stated and starts
 // a sender for it. It makes no network call itself, and a failure never fails
 // the hook.
 func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 	logCtx := logging.WithComponent(ctx, "session-intent")
-	if !settings.IsSessionIntentEnabled(ctx) {
+	if !sessionIntentSendingOn(ctx) {
 		return
 	}
 	// Secrets never reach session state, so every configured rule must be in
@@ -118,7 +127,7 @@ func ensureSessionIntentRedaction(ctx context.Context) error {
 // an intent whose send failed, a "still here", or an unsent "ended". A turn
 // start also revives a session that ended and was resumed.
 func maybeSendSessionIntent(ctx context.Context, sessionID string, turnStart bool) {
-	if sessionID == "" || sessionID == unknownSessionID || !settings.IsSessionIntentEnabled(ctx) {
+	if sessionID == "" || sessionID == unknownSessionID || !sessionIntentSendingOn(ctx) {
 		return
 	}
 	root, err := paths.WorktreeRoot(ctx)
@@ -175,7 +184,7 @@ func markSessionIntentEnded(ctx context.Context, sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	enabled := settings.IsSessionIntentEnabled(ctx)
+	enabled := sessionIntentSendingOn(ctx)
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		return
@@ -234,7 +243,7 @@ func resendOverdueSessionIntentEnds(ctx context.Context, startingSessionID strin
 	if err != nil {
 		return
 	}
-	enabled := settings.IsSessionIntentEnabled(ctx)
+	enabled := sessionIntentSendingOn(ctx)
 	for _, sessionID := range due {
 		resendSessionIntentEnd(ctx, root, sessionID, now, enabled)
 	}
@@ -319,7 +328,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 
 	// Read after the wait: an opt-out may have landed while another sender
 	// held the lock.
-	enabled := settings.IsSessionIntentEnabled(ctx)
+	enabled := sessionIntentSendingOn(ctx)
 	st, err := strategy.LoadSessionState(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("load session state: %w", err)
@@ -417,7 +426,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 // only the end of an intent entire-api may hold goes out, so it leaves the
 // list. It reports false when nothing is left to send.
 func holdBackIfOptedOut(ctx context.Context, body sessionIntentSet, si session.IntentState) (sessionIntentSet, bool) {
-	if settings.IsSessionIntentEnabled(ctx) {
+	if sessionIntentSendingOn(ctx) {
 		return body, true
 	}
 	if !si.EndedDue() || !si.MayBeSent() {
