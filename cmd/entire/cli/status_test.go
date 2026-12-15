@@ -1532,7 +1532,8 @@ func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no user-level hooks to catch the intent instead
+			t.Setenv("CLAUDE_PROJECT_DIR", "")         // answer for this repo, not a surrounding Claude session
 			dir := setupTestRepo(t)
 			writeSettings(t, tc.settings)
 			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "")

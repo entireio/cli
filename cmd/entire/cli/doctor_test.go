@@ -1153,6 +1153,7 @@ func TestCheckHookDrift_ClaudeCodeOKWhenCurrent(t *testing.T) {
 // written before that hook existed. Returns the settings path.
 func writeClaudeHooksMissingIntentHook(t *testing.T, dir string) string {
 	t.Helper()
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no user-level hooks to catch the intent instead
 	settingsPath := filepath.Join(dir, claudeDirName, claudecode.ClaudeSettingsFileName)
 	require.NoError(t, os.MkdirAll(filepath.Dir(settingsPath), 0o750))
 	require.NoError(t, os.WriteFile(settingsPath, []byte(`{"hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "echo mine"}]}]}}`), 0o600))
@@ -1318,7 +1319,8 @@ func TestCheckHookDrift_ClaudeCodeMissingHooksIntentLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+			t.Setenv("CLAUDE_PROJECT_DIR", "")         // answer for this repo, not a surrounding Claude session
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no user-level hooks to catch the intent instead
 			t.Setenv(interactive.EnvTestTTY, "0")
 			dir := setupGitRepoForPhaseTest(t)
 			t.Chdir(dir)

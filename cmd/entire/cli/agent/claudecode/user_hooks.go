@@ -257,8 +257,9 @@ func hasEveryToolSessionIntentHook(matchers []ClaudeHookMatcher) bool {
 // loadedSettingsCatchSessionIntent reports whether a hook catches the session
 // intent echo in this session, judged by the project settings Claude Code
 // loads (see projectEntireHookEvents): one of them carries Entire's
-// session-intent hook, or none carries an Entire PostToolUse hook and the
-// user-level hooks, which run for that event instead, carry it. An
+// session-intent hook, or the user-level hooks carry it. Without a project
+// session-intent hook the user-level one runs whatever other project hooks
+// there are (see ProjectHookSupersedesVerb), so this answer matches it. An
 // unresolved repository or an unknown launch directory answers true: not
 // knowing must never report the intent unsent.
 //
@@ -278,7 +279,6 @@ func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool 
 	if !ok {
 		return true
 	}
-	projectPostToolUse := false
 	for _, data := range files {
 		var settings ClaudeSettings
 		if json.Unmarshal(data, &settings) != nil {
@@ -287,9 +287,8 @@ func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool 
 		if hasSessionIntentHook(settings.Hooks.PostToolUse) {
 			return true
 		}
-		projectPostToolUse = projectPostToolUse || hasEntireHook(settings.Hooks.PostToolUse)
 	}
-	return !projectPostToolUse && userSettingsCatchSessionIntent()
+	return userSettingsCatchSessionIntent()
 }
 
 // userSettingsCatchSessionIntent reports whether the user-level Claude Code

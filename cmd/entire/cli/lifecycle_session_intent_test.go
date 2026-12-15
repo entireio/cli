@@ -220,6 +220,7 @@ func TestSessionIntent_IntentHookMissing(t *testing.T) {
 	require.NoError(t, err)
 	// Claude Code tells its hooks the launch directory; this session started
 	// at the repository root.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no user-level hooks to catch the intent instead
 	t.Setenv("CLAUDE_PROJECT_DIR", wd)
 	removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, wd), "")
 	ag := &mockIntentHookReportingAgent{newMockIntentBannerAgent(agent.AgentNameClaudeCode)}

@@ -217,6 +217,10 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 		want      bool
 	}{
 		{name: "launched from the root", launchDir: ".", inSession: true, want: true},
+		// The project's other PostToolUse hooks do not make the user-level
+		// session-intent hook step aside, so it still sends the intent.
+		{name: "launched from the root with user-level hooks", launchDir: ".", inSession: true, user: userHooksWithIntent},
+		{name: "run by hand from the root with user-level hooks", user: userHooksWithIntent},
 		{name: "launched from a subdirectory", launchDir: "sub", inSession: true, user: userHooksWithIntent},
 		{name: "launched from a subdirectory without user-level hooks", launchDir: "sub", inSession: true, want: true},
 		{name: "launched from a subdirectory with user-level hooks lacking the intent hook", launchDir: "sub", inSession: true, user: userHooksWithoutIntent, want: true},

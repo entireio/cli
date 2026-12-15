@@ -1453,7 +1453,9 @@ func TestSessionIntent_ClaudeHooksWithoutIntentHook(t *testing.T) {
 	// Claude Code runs hooks with its launch directory set; launched here,
 	// it loads this repo's .claude/settings.json.
 	launchDir := "CLAUDE_PROJECT_DIR=" + env.RepoDir
-	env.ExtraEnv = append(env.ExtraEnv, launchDir)
+	// Its own user-level settings, with no session-intent hook to catch the
+	// echo instead: other tests install user-level hooks in the shared one.
+	env.ExtraEnv = append(env.ExtraEnv, launchDir, "CLAUDE_CONFIG_DIR="+t.TempDir())
 	env.WriteFile(".claude/settings.json", claudeHooksWithoutIntentHook)
 	sess := env.NewSession()
 
