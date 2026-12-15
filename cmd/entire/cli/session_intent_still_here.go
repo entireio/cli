@@ -24,14 +24,26 @@ func sendSessionIntentIfDue(ctx context.Context, sessionID string) {
 	if st == nil || st.Kind != "" || st.SessionIntent == nil {
 		return
 	}
-	si, now := st.SessionIntent, time.Now()
-	if sessionGoneWithNoEndToSend(st) {
-		return
-	}
-	if !si.SendDue(now) || (si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter) {
+	if !hookShouldStartSender(st, time.Now(), false) {
 		return
 	}
 	maybeSendSessionIntent(ctx, sessionID, false)
+}
+
+// hookShouldStartSender reports whether a hook should start a sender for st,
+// whose SessionIntent is set, at now: a send is due, no sender started in the
+// last sessionIntentRespawnAfter, and the session is not gone. A resumed
+// session (revived) always starts one; see maybeSendSessionIntent.
+func hookShouldStartSender(st *strategy.SessionState, now time.Time, revived bool) bool {
+	si := st.SessionIntent
+	if !si.SendDue(now) {
+		return false
+	}
+	if revived {
+		return true
+	}
+	throttled := si.SpawnedAt != nil && now.Sub(*si.SpawnedAt) < sessionIntentRespawnAfter
+	return !throttled && !sessionGoneWithNoEndToSend(st)
 }
 
 // sessionGoneWithNoEndToSend reports whether st's session has ended, by its
