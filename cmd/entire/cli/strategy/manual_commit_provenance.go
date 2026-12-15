@@ -198,11 +198,12 @@ func recordInheritedMarker(ctx context.Context, inherited []id.CheckpointID, red
 		if _, err := osroot.LstatNoSymlinks(root, inheritedTrailersFile); err != nil {
 			return // absent is the usual case
 		}
-		chain := headFirstParents(ctx, maxCommitsInFlight)
-		reflog := headReflog(ctx)
 		release := lockStampRecords(ctx, root)
 		defer release()
-		if !markerAwaitsCommitOnHead(root, chain, reflog) {
+		// Read HEAD once the lock is held, as takeStampRecords does, so a
+		// commit that landed while this hook waited for the lock is on the
+		// chain.
+		if !markerAwaitsCommitOnHead(root, headFirstParents(ctx, maxCommitsInFlight), headReflog(ctx)) {
 			_ = osroot.RemoveNoSymlinks(root, inheritedTrailersFile) //nolint:errcheck // absent once post-commit took it
 		}
 		return
