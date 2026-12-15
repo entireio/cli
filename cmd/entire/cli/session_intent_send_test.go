@@ -96,7 +96,9 @@ func loadIntentState(t *testing.T, sessionID string) *session.IntentState {
 
 // No hook runs for an ended session again, so a later session's start sends
 // any end still owed to entire-api: not one already sent, held back, or whose
-// sender just started, and never the starting session's own.
+// sender just started, and never the starting session's own. A retry runs in
+// whichever worktree starts a session, never the session's own hook, so it
+// sends no intent: an intent entire-api never had has no end to send.
 func TestResendOverdueSessionIntentEnds(t *testing.T) {
 	// Cannot use t.Parallel(): t.Chdir and the spawn seam are process-global.
 	t.Chdir(setupGitRepoForPhaseTest(t))
@@ -127,6 +129,9 @@ func TestResendOverdueSessionIntentEnds(t *testing.T) {
 	throttled.SpawnedAt = &recentSpawn
 	saveEndedIntentSession(t, "2026-12-15-intent-end-throttled", throttled)
 	saveEndedIntentSession(t, "2026-12-15-intent-end-starting", sentEnd())
+	saveEndedIntentSession(t, "2026-12-15-intent-end-never-sent", session.IntentState{
+		Text: "ship it", SetAt: endedAt, EndedAt: &endedAt, SpawnedAt: &oldSpawn,
+	})
 
 	before := time.Now()
 	resendOverdueSessionIntentEnds(context.Background(), "2026-12-15-intent-end-starting")

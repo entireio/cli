@@ -916,6 +916,43 @@ func TestSessionIntent_DisableIsAnOptOut(t *testing.T) {
 	})
 }
 
+// Session state is shared by every worktree of a repository, but the opt-out
+// and privacy rules a session's intent was promised live in its own worktree.
+// A later session in another worktree, where intent is on, retries the end of
+// a session that opted out, and must send only that end.
+func TestSessionIntent_OtherWorktreeSendsOnlyTheEnd(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	sessionID := startClaudeSession(t, env)
+	other := worktreeEnv(t, env, "other")
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship X"))
+	runSender(t, env, sessionID)
+	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship Y"))
+	optOutOfSessionIntent(t, env)
+
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+	require.NoError(t, env.SimulateSessionEnd(sessionID))
+	_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+	require.Error(t, err, "the end send fails")
+	server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+
+	ageSpawn(t, env, sessionID)
+	otherID := other.NewSession().ID
+	require.NotEqual(t, sessionID, otherID)
+	out := other.SimulateSessionStartWithOutput(otherID)
+	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
+	require.True(t, spawnedRecently(t, env, sessionID), "the other worktree's session start retries the end")
+
+	runSender(t, other, sessionID)
+	posts := server.recordedPosts()
+	require.Len(t, posts, 3)
+	require.Equal(t, []string{"ended_at"}, bodyKeys(posts[2].Body), "another worktree sends only the end")
+	for _, p := range posts {
+		require.NotEqual(t, "ship Y", p.Body["intent"], "the intent stated after the opt-out never goes out")
+	}
+	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
+}
+
 // An opt-out that lands while a sender waits its turn, or while it runs the
 // privacy filter, holds back what that sender was about to send: a new intent
 // or a "still here". The end of an intent entire-api may hold still goes out.
