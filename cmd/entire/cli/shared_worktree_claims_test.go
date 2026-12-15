@@ -654,6 +654,37 @@ func TestInitializeTurnSession_RetakesTheSnapshotForATurnThatEnded(t *testing.T)
 	require.Contains(t, state.DirtyTrackedFileStats, "a.txt", "the turn started after the last one ended, from a fresh baseline")
 }
 
+// A prompt sent while the last turn never ended reads the files the
+// transcript names from where that turn began, and only when that lies before
+// the prompt's own position.
+func TestPrePromptState_NamedFilesOffset(t *testing.T) {
+	t.Parallel()
+	at := func(offset int) *int { return &offset }
+	for _, tc := range []struct {
+		name    string
+		carried *int
+		current int
+		kept    *int
+		reads   int
+	}{
+		{"nothing carried", nil, 10, nil, 10},
+		{"the unfinished turn began earlier", at(4), 10, at(4), 4},
+		{"it began at the transcript's start", at(0), 10, at(0), 0},
+		{"no position reported for either", at(0), 0, nil, 0},
+		{"the same position", at(10), 10, nil, 10},
+		{"a later position, from a replaced transcript", at(12), 10, nil, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := &PrePromptState{TranscriptOffset: tc.current, NamedFilesOffset: offsetBefore(tc.carried, tc.current)}
+			require.Equal(t, tc.kept, state.NamedFilesOffset, "kept")
+			require.Equal(t, tc.reads, state.namedFilesOffset(tc.current), "reads from")
+		})
+	}
+	var none *PrePromptState
+	require.Equal(t, 7, none.namedFilesOffset(7), "no snapshot reads from the resolved offset")
+}
+
 func TestPromptStartSnapshot_Retake(t *testing.T) {
 	t.Parallel()
 	running := strategy.StartedTurn{PreviousTurnRunning: true}

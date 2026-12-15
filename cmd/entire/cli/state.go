@@ -68,6 +68,13 @@ type PrePromptState struct {
 	// Zero means not set or session just started.
 	TranscriptOffset int `json:"transcript_offset,omitempty"`
 
+	// NamedFilesOffset is where turn end reads the files the transcript
+	// names from, when that is not TranscriptOffset: a prompt sent while the
+	// last turn never ended keeps that turn's position, so the files the
+	// unfinished turn named still count as named (interruptedTurnBaseline).
+	// Nil means TranscriptOffset.
+	NamedFilesOffset *int `json:"named_files_offset,omitempty"`
+
 	// LastTranscriptIdentifier is the agent-specific identifier at the transcript position.
 	// UUID for Claude Code, message ID for Gemini CLI. Optional metadata.
 	LastTranscriptIdentifier string `json:"last_transcript_identifier,omitempty"`
@@ -154,36 +161,78 @@ func statDirtyTrackedFiles(ctx context.Context, files []string) map[string]Untra
 // keeps its stat and stays out. Without an earlier snapshot, or one written
 // before the baseline existed, every dirty file counts as changed, as before.
 //
-// since is when that turn started ("" without an earlier snapshot). The
-// overlap check at the next turn end (statusClaim) starts from it: another
-// session's turn that ran while the unfinished one did could have changed a
-// file the carried baseline does not list.
+// The overlap check at the next turn end (statusClaim) starts from when that
+// turn started: another session's turn that ran while the unfinished one did
+// could have changed a file the carried baseline does not list. And the files
+// the next turn end reads from the transcript as named start from that turn's
+// position too (PrePromptState.NamedFilesOffset), or a file the unfinished
+// turn wrote with its tool during such an overlap would count as one only git
+// status shows, and be dropped.
 //
 // Untracked files do not carry over, as before: one the unfinished turn
 // created through a shell command reads as present before this prompt, and
 // is saved only if this turn changes it.
-func interruptedTurnBaseline(ctx context.Context, sessionID string, dirty []string) (carried map[string]UntrackedFileStat, since string) {
+func interruptedTurnBaseline(ctx context.Context, sessionID string, dirty []string) interruptedTurn {
 	previous, err := LoadPrePromptState(ctx, sessionID)
 	if err != nil {
 		logging.Debug(logging.WithComponent(ctx, "state"), "no earlier dirty-file baseline to carry over",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return nil, ""
+		return interruptedTurn{}
 	}
 	if previous == nil {
-		return nil, ""
+		return interruptedTurn{}
 	}
+	var carried interruptedTurn
 	for _, file := range dirty {
 		if stat, ok := previous.DirtyTrackedFileStats[file]; ok {
-			if carried == nil {
-				carried = make(map[string]UntrackedFileStat)
+			if carried.dirtyTracked == nil {
+				carried.dirtyTracked = make(map[string]UntrackedFileStat)
 			}
-			carried[file] = stat
+			carried.dirtyTracked[file] = stat
 		}
 	}
-	if parseCaptureTime(previous.Timestamp).IsZero() {
-		return carried, ""
+	if !parseCaptureTime(previous.Timestamp).IsZero() {
+		carried.since = previous.Timestamp
 	}
-	return carried, previous.Timestamp
+	carried.namedFilesOffset = previous.NamedFilesOffset
+	if carried.namedFilesOffset == nil {
+		offset := previous.TranscriptOffset
+		carried.namedFilesOffset = &offset
+	}
+	return carried
+}
+
+// offsetBefore returns carried when it lies before current, the new prompt's
+// own transcript position, and nil otherwise: the same position adds nothing,
+// and a later one belongs to a transcript that has since been replaced.
+func offsetBefore(carried *int, current int) *int {
+	if carried == nil || *carried >= current {
+		return nil
+	}
+	return carried
+}
+
+// namedFilesOffset returns where turn end reads the files the transcript
+// names from, given transcriptOffset, the offset resolveTranscriptOffset
+// settled on: the carried-over NamedFilesOffset when it lies before that, and
+// transcriptOffset otherwise.
+func (s *PrePromptState) namedFilesOffset(transcriptOffset int) int {
+	if s == nil || s.NamedFilesOffset == nil {
+		return transcriptOffset
+	}
+	return min(*s.NamedFilesOffset, transcriptOffset)
+}
+
+// interruptedTurn is what a prompt sent while the session's last turn never
+// ended keeps from the snapshot that turn started from: its baseline for the
+// files still dirty, when it started ("" if unknown), and where its
+// transcript began (CapturePrePromptState keeps that only when it lies before
+// the new prompt's own position: an agent that reports no position reads 0
+// for both).
+type interruptedTurn struct {
+	dirtyTracked     map[string]UntrackedFileStat
+	since            string
+	namedFilesOffset *int
 }
 
 // statFilesForState runs one bounded prompt-start stat pass over files (see
@@ -335,9 +384,9 @@ const unknownSessionID = "unknown"
 // The sessionRef parameter is optional — if empty, transcript position won't be captured.
 //
 // turnRunning is true when the session's last turn never ended (see
-// strategy.TurnStartHint): the dirty-file baseline and the time it was taken
-// then carry over from the snapshot that turn started from
-// (interruptedTurnBaseline).
+// strategy.TurnStartHint): the dirty-file baseline, the time it was taken and
+// where the turn's transcript began then carry over from the snapshot that
+// turn started from (interruptedTurnBaseline).
 //
 // Works correctly from any subdirectory within the repository.
 func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionRef string, turnRunning bool) error {
@@ -367,11 +416,12 @@ func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessi
 	untrackedFiles, dirtyTrackedFiles, scanSkipped := statusFilesOrSkip(ctx)
 	timestamp := capturedAt.Format(time.RFC3339Nano)
 	var dirtyTrackedStats map[string]UntrackedFileStat
+	var namedFilesOffset *int
 	if turnRunning {
-		var since string
-		dirtyTrackedStats, since = interruptedTurnBaseline(ctx, sessionID, dirtyTrackedFiles)
-		if since != "" {
-			timestamp = since
+		carried := interruptedTurnBaseline(ctx, sessionID, dirtyTrackedFiles)
+		dirtyTrackedStats, namedFilesOffset = carried.dirtyTracked, carried.namedFilesOffset
+		if carried.since != "" {
+			timestamp = carried.since
 		}
 	} else {
 		dirtyTrackedStats = statDirtyTrackedFiles(ctx, dirtyTrackedFiles)
@@ -398,6 +448,7 @@ func CapturePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessi
 		UntrackedFileStats:    statUntrackedFiles(ctx, untrackedFiles),
 		DirtyTrackedFileStats: dirtyTrackedStats,
 		TranscriptOffset:      transcriptOffset,
+		NamedFilesOffset:      offsetBefore(namedFilesOffset, transcriptOffset),
 	}
 
 	// Out-of-band token baseline: agents whose token usage lives outside the

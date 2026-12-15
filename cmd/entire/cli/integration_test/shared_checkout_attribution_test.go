@@ -402,6 +402,29 @@ func TestSharedCheckout_InterruptedTurnKeepsItsOverlap(t *testing.T) {
 	}
 }
 
+// TestSharedCheckout_InterruptedTurnKeepsItsNamedFiles covers a file a turn
+// wrote with its tool while another session's turn ran, before the user
+// interrupted it: the transcript names the file, so the next turn end keeps
+// it, though the turn that named it never ended.
+func TestSharedCheckout_InterruptedTurnKeepsItsNamedFiles(t *testing.T) {
+	t.Parallel()
+	env := newSharedCheckoutEnv(t)
+
+	sessA, sessB := startOverlappingTurns(t, env)
+	editAWithItsTool(env, sessA)
+	promptAgain(t, env, sessA)
+	env.WriteFile("b.txt", "b, edited by A\n")
+	sessA.CreateTranscript("now something else", []FileChange{{Path: "b.txt", Content: "b, edited by A\n"}})
+	sessB.CreateTranscript("look around", nil)
+	endTurn(t, env, sessB)
+	endTurn(t, env, sessA)
+
+	assertFilesTouched(t, env, sessA, "a.txt", "b.txt")
+	if got := filesTouched(t, env, sessB); len(got) != 0 {
+		t.Errorf("session B FilesTouched = %v, want none: A changed both files", got)
+	}
+}
+
 // runForegroundTask runs a foreground Task call in sess's turn, with during
 // standing for whatever happens in the worktree while the subagent runs, and
 // returns the task record's files: none when the task changed nothing, which

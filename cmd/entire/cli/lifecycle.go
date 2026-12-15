@@ -1435,13 +1435,16 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// Compute subagents directory for agents that support subagent extraction.
 	subagentsDir := paths.SubagentsDir(filepath.Dir(transcriptRef), event.SessionID)
 
-	// Extract metadata via agent interface (modified files)
+	// Extract metadata via agent interface (modified files), from where the
+	// turn began, or the unfinished turn this prompt followed began
+	// (PrePromptState.NamedFilesOffset).
 	var modifiedFiles []string
+	namedFilesOffset := preState.namedFilesOffset(transcriptOffset)
 
 	if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok {
 		// Extract modified files - prefer SubagentAwareExtractor if available to include subagent files
 		if subagentExtractor, subOk := agent.AsSubagentAwareExtractor(ag); subOk {
-			if files, fileErr := subagentExtractor.ExtractAllModifiedFiles(transcriptData, transcriptOffset, subagentsDir); fileErr != nil {
+			if files, fileErr := subagentExtractor.ExtractAllModifiedFiles(transcriptData, namedFilesOffset, subagentsDir); fileErr != nil {
 				logging.Warn(logCtx, "failed to extract modified files (with subagents)",
 					slog.String("error", fileErr.Error()))
 			} else {
@@ -1449,7 +1452,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 			}
 		} else {
 			// Fall back to basic extraction (main transcript only)
-			if files, _, fileErr := analyzer.ExtractModifiedFilesFromOffset(logCtx, transcriptRef, transcriptOffset); fileErr != nil {
+			if files, _, fileErr := analyzer.ExtractModifiedFilesFromOffset(logCtx, transcriptRef, namedFilesOffset); fileErr != nil {
 				logging.Warn(logCtx, "failed to extract modified files",
 					slog.String("error", fileErr.Error()))
 			} else {
@@ -3912,9 +3915,11 @@ func adoptInvestigateEnv(ctx context.Context, state *session.State, expectedAgen
 }
 
 // turnEditedPaths returns the files this turn's main transcript says the
-// agent edited, as recorded (usually absolute). Subagent transcripts are left
-// out: a subagent's edits in its own throwaway worktree belong to its task
-// record (see strategy.SplitEditsByWorktree). Failures yield none.
+// agent edited, as recorded (usually absolute), counting from where an
+// unfinished turn the prompt followed began (PrePromptState.NamedFilesOffset).
+// Subagent transcripts are left out: a subagent's edits in its own throwaway
+// worktree belong to its task record (see strategy.SplitEditsByWorktree).
+// Failures yield none.
 func turnEditedPaths(ctx context.Context, ag agent.Agent, transcriptRef, sessionID string) []string {
 	analyzer, ok := agent.AsTranscriptAnalyzer(ag)
 	if !ok {
@@ -3924,7 +3929,8 @@ func turnEditedPaths(ctx context.Context, ag agent.Agent, transcriptRef, session
 	if err != nil {
 		preState = nil
 	}
-	files, _, err := analyzer.ExtractModifiedFilesFromOffset(ctx, transcriptRef, resolveTranscriptOffset(ctx, preState, sessionID))
+	offset := preState.namedFilesOffset(resolveTranscriptOffset(ctx, preState, sessionID))
+	files, _, err := analyzer.ExtractModifiedFilesFromOffset(ctx, transcriptRef, offset)
 	if err != nil {
 		return nil
 	}
