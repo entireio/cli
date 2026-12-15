@@ -79,6 +79,31 @@ func TestAncestryDepth_RejectsAnotherOS(t *testing.T) {
 	}
 }
 
+// A record from before Identity.OS existed names no OS and is judged as this
+// OS's, so Key makes it equal to the same process's record from today; a
+// record from another OS stays apart.
+func TestIdentityKey_LegacyRecordIsThisOS(t *testing.T) {
+	t.Parallel()
+
+	current := Identity{PID: 42, Start: "100", Boot: "b", Host: "host-a", OS: runtime.GOOS, Name: "opencode"}
+	legacy := current
+	legacy.OS = ""
+	if legacy == current {
+		t.Fatal("test setup: the records must differ by OS")
+	}
+	if legacy.Key() != current.Key() {
+		t.Fatalf("Key(legacy) = %+v, Key(current) = %+v, want equal", legacy.Key(), current.Key())
+	}
+	if current.Key() != current {
+		t.Fatalf("Key(current) = %+v, want it unchanged", current.Key())
+	}
+	other := current
+	other.OS = "not-" + runtime.GOOS
+	if other.Key() == current.Key() {
+		t.Fatal("a record from another OS must not share a key with this OS's")
+	}
+}
+
 func TestAncestryDepth_MatchesWhenCurrentBootIDIsUnavailable(t *testing.T) {
 	t.Parallel()
 

@@ -166,10 +166,11 @@ func readNamedCrossRepoPointersIn(root *os.Root) []namedCrossRepoPointer {
 }
 
 // gcCrossRepoPointers removes the pointers of owners proclive reports exited
-// and, for the owner of current (the pointer just recorded), its other
-// sessions whose state has ended or is gone: a long-lived owner (OpenCode,
-// Claude after /clear) would otherwise keep one pointer per session. An owner
-// it cannot judge (another host, no introspection) stays.
+// and, for the owner of current (the pointer just recorded, compared by
+// proclive.Identity.Key), its other sessions whose state has ended or is gone:
+// a long-lived owner (OpenCode, Claude after /clear) would otherwise keep one
+// pointer per session. An owner it cannot judge (another host, no
+// introspection) stays.
 func gcCrossRepoPointers(ctx context.Context, current crossRepoPointer) {
 	root, err := openCrossRepoPointers(false)
 	if err != nil {
@@ -179,7 +180,7 @@ func gcCrossRepoPointers(ctx context.Context, current crossRepoPointer) {
 	check := proclive.NewChecker()
 	for _, p := range readNamedCrossRepoPointersIn(root) {
 		dead := check(p.Owner) == proclive.LivenessDead
-		if dead || (p.Owner == current.Owner && p.SessionID != current.SessionID && pointerSessionEnded(ctx, p.crossRepoPointer)) {
+		if dead || (p.Owner.Key() == current.Owner.Key() && p.SessionID != current.SessionID && pointerSessionEnded(ctx, p.crossRepoPointer)) {
 			_ = osroot.RemoveNoSymlinks(root, p.name) //nolint:errcheck // the next turn start retries
 		}
 	}
@@ -286,10 +287,11 @@ func nearerOwner(ancestors []crossRepoPointer, claimed *crossRepoPointer, depth 
 	})
 }
 
-// oneOwner reports whether pointers is non-empty and has a single owner.
+// oneOwner reports whether pointers is non-empty and has a single owner,
+// compared by proclive.Identity.Key.
 func oneOwner(pointers []crossRepoPointer) bool {
 	return len(pointers) > 0 && !slices.ContainsFunc(pointers, func(p crossRepoPointer) bool {
-		return p.Owner != pointers[0].Owner
+		return p.Owner.Key() != pointers[0].Owner.Key()
 	})
 }
 
