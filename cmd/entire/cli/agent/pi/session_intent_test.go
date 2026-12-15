@@ -230,3 +230,166 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 
 	require.Contains(t, ag.HookNames(), HookNameSessionIntent)
 }
+
+func hookPayloads(t *testing.T, log, hook string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+		name, body, ok := strings.Cut(line, "\t")
+		if !ok || name != hook {
+			continue
+		}
+		var p map[string]any
+		require.NoError(t, json.Unmarshal([]byte(body), &p))
+		out = append(out, p)
+	}
+	return out
+}
+
+// session_shutdown carries what the hook needs to end the session's intent:
+// the session it closes, why, and where Pi goes next.
+func TestExtension_SessionShutdownNamesSessionAndReason(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}},
+			{Event: "session_shutdown", Data: map[string]any{
+				"type": "session_shutdown", "reason": "resume", "targetSessionFile": "/tmp/other.jsonl",
+			}},
+		},
+	}, payloadEntire)
+
+	got := hookPayloads(t, res.HookLog, HookNameSessionShutdown)
+	require.Len(t, got, 2, "hook log: %q", res.HookLog)
+	require.Equal(t, map[string]any{
+		"type": "session_shutdown", "session_file": "/tmp/pi-session.jsonl", "reason": "quit",
+	}, got[0])
+	require.Equal(t, map[string]any{
+		"type": "session_shutdown", "session_file": "/tmp/pi-session.jsonl", "reason": "resume",
+		"target_session_file": "/tmp/other.jsonl",
+	}, got[1])
+}
+
+// heldIntentsEntire holds two session_intent hooks open until agent_end
+// releases them, the second first, so the order does not depend on timing.
+// tool_result must return while a hook is held, or agent_end never runs and
+// the hook gives up. session_shutdown logs whether both intent hooks had
+// finished when it started.
+const heldIntentsEntire = `#!/bin/sh
+body=$(cat)
+log="$ENTIRE_TEST_HOOK_LOG"
+dir=$(dirname "$log")
+wait_for() {
+  i=0
+  while [ ! -f "$1" ]; do
+    i=$((i+1))
+    if [ "$i" -gt 100 ]; then return 1; fi
+    sleep 0.05
+  done
+}
+case "$3" in
+session_intent)
+  name=first
+  case "$body" in *"second goal"*) name=second ;; esac
+  if ! wait_for "$dir/release-$name"; then echo "session_intent $name never released" >> "$log"; exit 0; fi
+  sleep 0.3
+  echo "session_intent $name" >> "$log"
+  : > "$dir/done-$name"
+  ;;
+agent_end)
+  : > "$dir/release-second"
+  wait_for "$dir/done-second"
+  : > "$dir/release-first"
+  echo agent_end >> "$log"
+  ;;
+session_shutdown)
+  if [ -f "$dir/done-first" ] && [ -f "$dir/done-second" ]; then echo session_shutdown >> "$log"; else echo "session_shutdown before every intent hook finished" >> "$log"; fi
+  ;;
+esac
+`
+
+// An intent stated just before Pi quits must be recorded before the shutdown
+// hook runs: a shutdown that finds no intent ends nothing, and the late intent
+// would then stay listed for a session that has already closed. Shutdown waits
+// for every intent hook still running, not only the latest, and for its own
+// hook, since Pi may exit as soon as the handler returns. Pi's own handlers
+// must not wait for the intent hook.
+func TestExtension_SessionShutdownWaitsForIntentHooks(t *testing.T) {
+	t.Parallel()
+	const secondEcho = `echo "Entire-Session-Intent: second goal"`
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			bashCall("c2", secondEcho), bashResult("c2", secondEcho, false),
+			{Event: "agent_end"},
+			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}, LogReturn: true},
+		},
+	}, heldIntentsEntire)
+	require.Equal(t, "session_intent second\nagent_end\nsession_intent first\nsession_shutdown\nsession_shutdown returned\n", res.HookLog)
+}
+
+// stuckIntentEntire takes longer over session_intent than session_shutdown
+// waits for it, and logs each hook name when it finishes.
+const stuckIntentEntire = "#!/bin/sh\ncat >/dev/null\n[ \"$3\" = session_intent ] && sleep 4.5\nprintf '%s\\n' \"$3\" >> \"$ENTIRE_TEST_HOOK_LOG\"\n"
+
+// A stuck intent hook does not hold Pi's quit: shutdown waits for it only so
+// long, then ends the session anyway.
+func TestExtension_SessionShutdownStopsWaitingForAStuckIntentHook(t *testing.T) {
+	t.Parallel()
+	res := runExtension(t, driverConfig{
+		Instances: 1,
+		Fire: []fireEvent{
+			bashCall("c1", intentEcho), bashResult("c1", intentEcho, false),
+			{Event: "session_shutdown", Data: map[string]any{"type": "session_shutdown", "reason": "quit"}, LogReturn: true},
+		},
+	}, stuckIntentEntire)
+	require.Equal(t, "session_shutdown\nsession_shutdown returned\nsession_intent\n", res.HookLog)
+}
+
+// session_shutdown ends the closing session's intent and nothing else: it is
+// never a SessionEnd, which could end the session before agent_end saves its
+// last turn. Only a session that really closes ends its intent.
+func TestParseHookEvent_SessionShutdownEndsIntent(t *testing.T) {
+	t.Parallel()
+	const file = "/tmp/sessions/2026-12-11_abc.jsonl"
+	cases := []struct {
+		name, payload string
+		ends          bool
+		id            string // the session that ends; "abc" when empty
+	}{
+		{"quit", `{"type":"session_shutdown","session_file":"` + file + `","reason":"quit"}`, true, ""},
+		{"new session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"new","target_session_file":"/tmp/sessions/2026-12-11_new.jsonl"}`, true, ""},
+		{"resume another", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"/tmp/sessions/2026-12-11_def.jsonl"}`, true, ""},
+		{"fork", `{"type":"session_shutdown","session_file":"` + file + `","reason":"fork","target_session_file":"/tmp/sessions/2026-12-11_ghi.jsonl"}`, true, ""},
+		{"reload keeps the session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"reload"}`, false, ""},
+		{"resume the same session", `{"type":"session_shutdown","session_file":"` + file + `","reason":"resume","target_session_file":"` + file + `"}`, false, ""},
+		{"resume the same session by another path", `{"type":"session_shutdown","session_file":"sessions/2026-12-11_abc.jsonl","reason":"resume","target_session_file":"` + file + `"}`, false, ""},
+		{"switch between custom files with the same suffix", `{"type":"session_shutdown","session_file":"/tmp/sessions/alpha_notes.jsonl","reason":"resume","target_session_file":"/tmp/sessions/beta_notes.jsonl"}`, true, "notes"},
+		{"resume the same custom file by another path", `{"type":"session_shutdown","session_file":"sessions/alpha_notes.jsonl","reason":"resume","target_session_file":"/tmp/sessions/alpha_notes.jsonl"}`, false, ""},
+		{"unknown reason", `{"type":"session_shutdown","session_file":"` + file + `","reason":"later"}`, false, ""},
+		{"older extension sends no session", `{"type":"session_shutdown"}`, false, ""},
+		{"no session file", `{"type":"session_shutdown","reason":"quit"}`, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ev, err := (&PiAgent{}).ParseHookEvent(context.Background(), HookNameSessionShutdown, strings.NewReader(tc.payload))
+			require.NoError(t, err)
+			if !tc.ends {
+				require.Nil(t, ev)
+				return
+			}
+			require.NotNil(t, ev)
+			require.Equal(t, agent.ToolUse, ev.Type)
+			wantID := tc.id
+			if wantID == "" {
+				wantID = "abc"
+			}
+			require.Equal(t, wantID, ev.SessionID)
+			require.True(t, ev.EndsSessionIntent)
+			require.Empty(t, ev.SessionIntent)
+		})
+	}
+}

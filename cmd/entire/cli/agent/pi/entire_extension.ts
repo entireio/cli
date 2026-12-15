@@ -185,6 +185,10 @@ export default function (pi: ExtensionAPI) {
   // a call can still be blocked or denied after tool_call. Only the top-level
   // Pi publishes: a nested Pi is a subagent.
   const intentEchoes = new Map<string, string>();
+  // Intent hooks still running. session_shutdown waits for them, for up to
+  // INTENT_HOOK_WAIT_MS, so the intent is recorded before the end that closes it.
+  const intentHooks = new Set<Promise<string>>();
+  const INTENT_HOOK_WAIT_MS = 3000;
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
     const input = event.input as { command?: string };
@@ -217,7 +221,9 @@ export default function (pi: ExtensionAPI) {
       // The hook checks for a due still-here too.
       if (typeof sessionFile === "string") stillHereChecks.set(sessionFile, now);
       // Not awaited: the hook records the intent and starts a detached sender.
-      void fireHook("session_intent", { type: "session_intent", session_file: sessionFile, command });
+      const hook = fireHook("session_intent", { type: "session_intent", session_file: sessionFile, command });
+      intentHooks.add(hook);
+      void hook.finally(() => intentHooks.delete(hook));
       return;
     }
     if (typeof sessionFile !== "string") return;
@@ -279,7 +285,22 @@ export default function (pi: ExtensionAPI) {
     });
   });
 
-  pi.on("session_shutdown", async () => {
-    await fireHook("session_shutdown", { type: "session_shutdown" });
+  // Pi waits for this handler before it disposes the session, so the session
+  // manager still names the session being closed.
+  pi.on("session_shutdown", async (event, ctx) => {
+    // Not for long: a stuck intent hook must not hold Pi's quit. An intent it
+    // records after the end stays listed until the session is a day idle.
+    let capTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(intentHooks),
+      new Promise((resolve) => { capTimer = setTimeout(resolve, INTENT_HOOK_WAIT_MS); }),
+    ]);
+    clearTimeout(capTimer);
+    await fireHook("session_shutdown", {
+      type: "session_shutdown",
+      session_file: ctx?.sessionManager?.getSessionFile?.(),
+      reason: event?.reason,
+      target_session_file: event?.targetSessionFile,
+    });
   });
 }

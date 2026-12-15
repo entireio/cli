@@ -92,6 +92,10 @@ type piHookPayload struct {
 	SkillEvents []piSkillEventInput `json:"skill_events,omitempty"`
 	// Command is a bash call's command, on session_intent only.
 	Command string `json:"command,omitempty"`
+	// Reason is why Pi shut the session down, and TargetSessionFile the
+	// session it switches to, on session_shutdown only.
+	Reason            string `json:"reason,omitempty"`
+	TargetSessionFile string `json:"target_session_file,omitempty"`
 }
 
 type piSkillEventInput struct {
@@ -166,12 +170,8 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 	// A sessionless payload names no session we can track. It must not borrow a
 	// repo-global session identity — see docs/architecture/agent-guide.md for how
 	// a nested `pi --no-session` subagent thereby claimed its parent's session.
-	//
-	// session_shutdown is exempt: the extension sends it with no session identity at
-	// all, and the no-op handler below preserves the contract that it is not a
-	// SessionEnd event. Same shape as Copilot CLI's subordinate-session guard
-	// (copilotcli/lifecycle.go).
-	if hookName != HookNameSessionShutdown && sessionID == "" {
+	// Extensions older than session_shutdown's session_file land here too.
+	if sessionID == "" {
 		logging.Debug(ctx, "pi: skipping lifecycle event for sessionless (nested) Pi invocation",
 			slog.String("hook", hookName))
 		return nil, nil //nolint:nilnil // Sessionless/nested Pi — no session to track.
@@ -216,12 +216,11 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		return agent.SessionIntentOrActivity(sessionID, payload.Command), nil
 
 	case HookNameSessionShutdown:
-		// Pi fires session_shutdown and agent_end on session teardown, and the
-		// TypeScript extension dispatches both via separate `entire hooks pi …`
-		// child processes (execFile is non-blocking). Child-process startup
-		// ordering then decides which event reaches the lifecycle dispatcher
-		// first; if session_shutdown wins, an emitted SessionEnd transitions
-		// the session to "ended" before agent_end can save the linkable
+		// session_shutdown is never a SessionEnd. Pi fires it and agent_end on
+		// session teardown, and the TypeScript extension dispatches each via
+		// its own `entire hooks pi …` child process. If session_shutdown
+		// reached the lifecycle dispatcher first, a SessionEnd would move the
+		// session to "ended" before agent_end could save the linkable
 		// checkpoint, leaving prepare-commit-msg with no session to attach a
 		// trailer to and the user's commit unlinked.
 		//
@@ -229,11 +228,38 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// effectively "session over" for any single-turn `pi -p` invocation).
 		// SessionEnd is left for the framework to derive from idle timeout or
 		// the next SessionStart's stale-state cleanup.
-		return nil, nil //nolint:nilnil // intentional: session_shutdown is not a lifecycle event
+		//
+		// Ending the session's intent touches no checkpoint state, so a
+		// session that really closes ends its intent here. A reload, or a
+		// switch back to the same session, keeps the session open.
+		if !piShutdownClosesSession(payload, sessionID) {
+			return nil, nil //nolint:nilnil // the session stays open
+		}
+		return agent.SessionIntentEnd(sessionID), nil
 
 	default:
 		// Unknown / future hooks have no lifecycle significance.
 		return nil, nil //nolint:nilnil // unknown hook = no lifecycle event (acceptable)
+	}
+}
+
+// piShutdownClosesSession reports whether a session_shutdown closes
+// sessionID, the session it names. Pi's reasons are quit, reload, new, resume
+// and fork; an unknown reason closes nothing. The target is compared by
+// session ID and file name, not path: Pi can name the same file relative to
+// its working directory on one side and absolute on the other, and custom
+// file names such as alpha_notes.jsonl and beta_notes.jsonl share an ID.
+func piShutdownClosesSession(p piHookPayload, sessionID string) bool {
+	switch p.Reason {
+	case "quit":
+		return true
+	case "new", "resume", "fork":
+		if extractSessionIDFromPath(p.TargetSessionFile) != sessionID {
+			return true
+		}
+		return p.SessionFile != "" && filepath.Base(p.TargetSessionFile) != filepath.Base(p.SessionFile)
+	default:
+		return false
 	}
 }
 
