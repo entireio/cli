@@ -1023,7 +1023,7 @@ func newSetupCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "configure",
-		Short: "Update Entire settings in the current repository",
+		Short: "Update Entire settings for this repository, or your session intent everywhere with --global",
 		// A stray argument usually means a boolean value written after a
 		// space, as in "--session-intent false", which sets the flag to true.
 		Args: func(_ *cobra.Command, args []string) error {
@@ -1032,7 +1032,8 @@ func newSetupCmd() *cobra.Command {
 			}
 			return nil
 		},
-		Long: `Update non-agent Entire settings in the current repository.
+		Long: `Update non-agent Entire settings for this repository. With --global,
+--session-intent applies to every repository and runs outside a repository too.
 
 Manages telemetry, git-hook installation mode, strategy options, summary
 provider configuration, and session intent. Agent installation is handled by 'entire agent'.
