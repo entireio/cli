@@ -631,16 +631,6 @@ func ClassifyCheckpointRemote(ctx context.Context, s *settings.EntireSettings) C
 	}
 }
 
-// UnusableCheckpointRemoteFallsBack reports whether a checkpoint_remote key is
-// present but names no usable store, and writes fell back to the push remote
-// for it: a malformed committed entry, or a null in any layer. Reads follow
-// those writes to the elected remote, classified as for a vetoed store
-// (fetchURLResolved).
-func UnusableCheckpointRemoteFallsBack(ctx context.Context, s *settings.EntireSettings) bool {
-	state := ClassifyCheckpointRemote(ctx, s)
-	return state == CheckpointRemoteNull || state == CheckpointRemoteMalformedFallsBack
-}
-
 // CheckpointReadsFollowElected reports whether checkpoint reads resolve through
 // the elected remote's ownership vote (FetchURL with a lead candidate): a
 // usable store, or an unusable entry whose writes fell back there. With no
