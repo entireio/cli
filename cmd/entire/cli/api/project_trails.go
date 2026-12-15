@@ -63,13 +63,14 @@ type ChangeSummary struct {
 	Branch       string `json:"branch"`
 	// Base is the branch the change merges into; empty from a server that
 	// does not report it.
-	Base           string    `json:"base,omitempty"`
-	Number         int       `json:"number"`
-	Title          string    `json:"title"`
-	Status         string    `json:"status"`
-	HasCodeChanges bool      `json:"hasCodeChanges"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	Base           string           `json:"base,omitempty"`
+	Number         int              `json:"number"`
+	Title          string           `json:"title"`
+	Status         string           `json:"status"`
+	HasCodeChanges bool             `json:"hasCodeChanges"`
+	CreatedAt      time.Time        `json:"createdAt"`
+	UpdatedAt      time.Time        `json:"updatedAt"`
+	AutoMerge      *ChangeAutoMerge `json:"autoMerge,omitempty"`
 }
 
 // TrailProject is project navigation returned by detail reads. List items
@@ -135,12 +136,16 @@ type ChangeCreateRequest struct {
 	BranchAction string `json:"branchAction,omitempty"`
 	Base         string `json:"base,omitempty"`
 	Status       string `json:"status,omitempty"`
+	// AutoMerge false declines the repository's opt_out default; nil leaves
+	// it to the repository. A switch-on is sent after the create instead.
+	AutoMerge *bool `json:"autoMerge,omitempty"`
 }
 
 type ChangeCreateResponse struct {
-	ID           string `json:"id"`
-	TrailID      string `json:"trailId"`
-	RepositoryID string `json:"repositoryId"`
+	ID           string           `json:"id"`
+	TrailID      string           `json:"trailId"`
+	RepositoryID string           `json:"repositoryId"`
+	AutoMerge    *ChangeAutoMerge `json:"autoMerge,omitempty"`
 }
 
 // ChangeResource is a repository Change read through its owning project trail:
