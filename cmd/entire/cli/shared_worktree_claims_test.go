@@ -13,6 +13,8 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -609,6 +611,59 @@ func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
 	none := &PrePromptState{DirtyTrackedFileStats: after.DirtyTrackedFileStats}
 	none.followUnfinishedTurn(nil)
 	require.Empty(t, none.DirtyTrackedFileStats)
+}
+
+// A prompt-start snapshot still on disk when the next prompt arrives marks
+// an unfinished turn even though the session lock reports no turn running, as
+// after the session ended and was resumed: only a turn end removes it. A
+// snapshot left by a turn end whose cleanup failed reads the same way, which
+// makes that next turn claim as main does (no overlap check).
+func TestHandleLifecycleTurnStart_LeftoverSnapshotMarksAnUnfinishedTurn(t *testing.T) {
+	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
+	dir := newDirtyTrackedRepo(t)
+	ctx := context.Background()
+	ag := newMockAgent()
+	first := &agent.Event{
+		Type: agent.TurnStart, SessionID: "resumed", Prompt: "edit c.txt", TurnID: "turn-1", Timestamp: time.Now(),
+	}
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, first))
+	before, err := LoadPrePromptState(ctx, first.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, before)
+
+	// A shell edit, then the turn stops running with its snapshot left on disk.
+	testutil.WriteFile(t, dir, "c.txt", "c, edited by the agent\n")
+	require.NoError(t, strategy.MutateSessionState(ctx, first.SessionID, func(state *strategy.SessionState) error {
+		state.Phase = session.PhaseIdle
+		return nil
+	}))
+	second := &agent.Event{
+		Type: agent.TurnStart, SessionID: first.SessionID, Prompt: "now something else", TurnID: "turn-2", Timestamp: time.Now(),
+	}
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, second))
+
+	after, err := LoadPrePromptState(ctx, first.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.True(t, after.AfterUnfinishedTurn)
+	require.NotContains(t, after.DirtyTrackedFileStats, "c.txt", "the unfinished turn's edit reads as dirty before the new prompt")
+	require.Equal(t, before.DirtyTrackedFileStats["a.txt"], after.DirtyTrackedFileStats["a.txt"], "a file unchanged since before the unfinished turn stays out")
+
+	// With no snapshot left, the next prompt is an ordinary one.
+	require.NoError(t, CleanupPrePromptState(ctx, first.SessionID))
+	require.NoError(t, strategy.MutateSessionState(ctx, first.SessionID, func(state *strategy.SessionState) error {
+		state.Phase = session.PhaseIdle
+		return nil
+	}))
+	third := &agent.Event{
+		Type: agent.TurnStart, SessionID: first.SessionID, Prompt: "and another thing", TurnID: "turn-3", Timestamp: time.Now(),
+	}
+	require.NoError(t, handleLifecycleTurnStart(ctx, ag, third))
+	ordinary, err := LoadPrePromptState(ctx, first.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, ordinary)
+	require.False(t, ordinary.AfterUnfinishedTurn)
+	require.Contains(t, ordinary.DirtyTrackedFileStats, "c.txt")
 }
 
 // TestPrePromptState_FollowUnfinishedTurn: the baseline after an unfinished

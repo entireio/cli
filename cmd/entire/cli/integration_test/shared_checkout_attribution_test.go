@@ -380,10 +380,12 @@ func TestSharedCheckout_InterruptedTurnsShellEditIsClaimed(t *testing.T) {
 // the user interrupts and then closes the session: the session ends and is
 // resumed, so its turn no longer reads as running when the next prompt
 // arrives, but the shell edit is still unsaved and must not read as dirty
-// before that prompt.
+// before that prompt. b.txt, dirty before the first prompt and unchanged
+// since, stays out, as it would with no interrupt (main claims it).
 func TestSharedCheckout_InterruptedTurnsShellEditSurvivesAResume(t *testing.T) {
 	t.Parallel()
 	env := newSharedCheckoutEnv(t)
+	env.WriteFile("b.txt", "b, edited before the prompt\n")
 
 	sess := env.NewSession()
 	startTurn(t, env, sess)

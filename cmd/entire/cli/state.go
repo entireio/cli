@@ -437,7 +437,9 @@ func (s *PrePromptState) save(ctx context.Context) error {
 // (followUnfinishedTurn). Only a turn end removes the pre-prompt state, so
 // the state that turn started from is still on disk, also when the session
 // ended and was resumed since, which leaves the turn no longer running
-// (started.PreviousTurnRunning is false then).
+// (started.PreviousTurnRunning is false then). A snapshot left by a turn end
+// whose cleanup failed reads the same way: the next turn end then claims as
+// main does, without the overlap check, which can only over-claim.
 func savePromptStartSnapshot(ctx context.Context, snapshot *PrePromptState, started strategy.StartedTurn) error {
 	previous, err := LoadPrePromptState(ctx, snapshot.SessionID)
 	if err != nil {
