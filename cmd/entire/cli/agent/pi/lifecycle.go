@@ -235,12 +235,7 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		if !piShutdownClosesSession(payload, sessionID) {
 			return nil, nil //nolint:nilnil // the session stays open
 		}
-		return &agent.Event{
-			Type:              agent.ToolUse,
-			SessionID:         sessionID,
-			EndsSessionIntent: true,
-			Timestamp:         now,
-		}, nil
+		return agent.SessionIntentEnd(sessionID), nil
 
 	default:
 		// Unknown / future hooks have no lifecycle significance.
