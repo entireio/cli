@@ -378,13 +378,15 @@ func ToRelativePath(absPath, cwd string) string {
 }
 
 // WithDriveLetter returns p as Windows opens it: an MSYS/Git Bash path
-// (/c/Users/...) as C:/Users/..., and one MSYS/Git Bash spells without the
-// drive letter (/Users/...), which filepath.IsAbs doesn't recognize, on cwd's
-// drive. On other platforms it returns p.
+// (/c/Users/...) as C:/Users/..., and a path rooted without its drive letter
+// (/Users/... or \Users\...), which filepath.IsAbs doesn't recognize, on
+// cwd's drive. A UNC path (//server/share/...) is already absolute and stays
+// as it is. On other platforms it returns p.
 func WithDriveLetter(p, cwd string) string {
 	p = normalizeMSYSPath(p)
 	cwd = normalizeMSYSPath(cwd)
-	if runtime.GOOS == osWindows && len(p) > 0 && p[0] == '/' && len(cwd) >= 2 && cwd[1] == ':' {
+	if runtime.GOOS == osWindows && len(p) > 0 && os.IsPathSeparator(p[0]) && !filepath.IsAbs(p) &&
+		len(cwd) >= 2 && cwd[1] == ':' {
 		return cwd[:2] + p
 	}
 	return p
