@@ -1215,8 +1215,21 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		// after the hook returns) have nothing to condense — skip with a
 		// warning instead of failing the hook every turn end. A
 		// specified-but-missing path still fails below.
-		logging.Warn(logCtx, "turn-end skipped: no transcript path in event",
+		//
+		// The turn still ends: without the transition the session stays
+		// ACTIVE for good, and commit hooks treat an ACTIVE session's
+		// commits as its work.
+		logging.Warn(logCtx, "turn-end without transcript path: ending turn, nothing to condense",
 			slog.String("session_id", sessionID))
+		var turnUsage *checkpointlessTurnUsage
+		if event.TokenUsage != nil {
+			turnUsage = &checkpointlessTurnUsage{usage: event.TokenUsage}
+		}
+		transitionSessionTurnEnd(ctx, sessionID, ag.Type(), event, turnUsage)
+		if cleanupErr := CleanupPrePromptState(ctx, sessionID); cleanupErr != nil {
+			logging.Warn(logCtx, "failed to cleanup pre-prompt state",
+				slog.String("error", cleanupErr.Error()))
+		}
 		return nil
 	}
 
