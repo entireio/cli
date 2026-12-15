@@ -485,6 +485,15 @@ type PIISettings struct {
 	CustomPatterns map[string]string `json:"custom_patterns,omitempty"`
 }
 
+// Categories returns the PII categories these settings turn on when PII is
+// enabled: email, phone and ip unless set false, address only when set true.
+func (p *PIISettings) Categories() (email, phone, address, ip bool) {
+	return p.Email == nil || *p.Email,
+		p.Phone == nil || *p.Phone,
+		p.Address != nil && *p.Address,
+		p.IP == nil || *p.IP
+}
+
 // OPFSettings configures the optional OpenAI Privacy Filter detection layer.
 // Disabled by default. Runs only at condensation/export boundaries — see
 // docs/security-and-privacy.md.
@@ -1878,7 +1887,7 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 
 	// Scanner engine selection affects everyone who reads the repo's
 	// checkpoints, so it is honored from the committed settings file only.
-	for _, k := range []string{"betterleaks", "goredact"} {
+	for _, k := range []string{scannerBetterleaks, scannerGoredact} {
 		if _, ok := raw[k]; ok {
 			slog.Warn("redaction scanner settings are ignored in settings.local.json; set them in .entire/settings.json",
 				slog.String("key", "redaction."+k))
