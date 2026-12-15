@@ -397,8 +397,9 @@ func TestProjectTrailUpdateAtomicConditionalPatch(t *testing.T) {
 	require.Equal(t, []string{http.MethodGet, http.MethodPatch}, methods)
 }
 
-func TestProjectTrailDismissAndRestorePlan(t *testing.T) {
+func TestProjectTrailCloseAndReopen(t *testing.T) {
 	item := projectTrailTestResource()
+	item.Capabilities = &api.ProjectTrailCapabilities{CanEdit: true, CanChangeStatus: new(true)}
 	item.Changes, item.Phase = nil, "planning"
 	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"plan"`)
@@ -715,7 +716,21 @@ func TestProjectTrailStatusWithoutVisibleChanges(t *testing.T) {
 	}
 }
 
-func TestProjectTrailDismissConflict(t *testing.T) {
+func TestProjectTrailStatusCapability(t *testing.T) {
+	t.Parallel()
+	current := api.ProjectTrail{Status: "open", Phase: "planning", Capabilities: &api.ProjectTrailCapabilities{CanEdit: true, CanChangeStatus: new(false)}}
+	target := &projectTrailTarget{}
+	require.ErrorIs(t, checkTrailStatusUpdate(current, target, new("closed")), errLinkedTrailStatus)
+	require.NoError(t, checkTrailStatusUpdate(current, target, new("open")))
+	require.NoError(t, checkTrailStatusUpdate(current, target, nil))
+	current.Capabilities.CanEdit = false
+	require.ErrorContains(t, checkTrailStatusUpdate(current, target, new("closed")), "permission")
+	current.Capabilities.CanChangeStatus = nil
+	current.Phase = "building"
+	require.ErrorIs(t, checkTrailStatusUpdate(current, target, new("closed")), errLinkedTrailStatus)
+}
+
+func TestProjectTrailCloseConflict(t *testing.T) {
 	item := projectTrailTestResource()
 	item.Changes, item.Phase = nil, "planning"
 	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {

@@ -59,7 +59,27 @@ func projectTrailUpdatePath(cmd *cobra.Command, selector string, target *project
 
 var errLinkedTrailStatus = errors.New("this trail has changes; its phase updates automatically. Omit --status when editing other fields")
 
-// The API is authoritative: a partial read can omit linked changes.
+func checkTrailStatusUpdate(current api.ProjectTrail, target *projectTrailTarget, status *string) error {
+	if status == nil || *status == current.Status {
+		return nil
+	}
+	// Only the server can account for changes outside the caller's visible scope.
+	if caps := current.Capabilities; caps != nil && caps.CanChangeStatus != nil {
+		if *caps.CanChangeStatus {
+			return nil
+		}
+		if !caps.CanEdit {
+			return errors.New("you do not have permission to change this trail's status")
+		}
+		return errLinkedTrailStatus
+	}
+	if hasLinkedChanges(current, target) {
+		return errLinkedTrailStatus
+	}
+	return nil
+}
+
+// Older servers may omit both the capability and some linked changes.
 func hasLinkedChanges(current api.ProjectTrail, target *projectTrailTarget) bool {
 	if target.Change != nil || len(current.Changes) > 0 {
 		return true

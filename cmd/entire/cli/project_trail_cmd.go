@@ -439,7 +439,7 @@ func (f *projectTrailFields) flags(cmd *cobra.Command) {
 		panic(fmt.Sprintf("hide body flag: %v", err))
 	}
 	cmd.MarkFlagsMutuallyExclusive(projectTrailIntentFlag, projectTrailBodyFlag)
-	cmd.Flags().StringVar(&f.Status, "status", "", "Only for a plan without changes: closed dismisses it, open restores it")
+	cmd.Flags().StringVar(&f.Status, "status", "", "Close or reopen a trail without changes (closed, open)")
 	cmd.Flags().StringVar(&f.Type, "type", "", fmt.Sprintf("Type (%s)", formatValidTypes()))
 	cmd.Flags().StringVar(&f.Priority, "priority", "", fmt.Sprintf("Priority (%s)", formatValidPriorities()))
 	cmd.Flags().StringSliceVar(&f.Assignees, "assignee", nil, "Assignee logins; replaces the complete list (--assignee= clears it)")
@@ -467,7 +467,7 @@ func newProjectTrailUpdateCmd() *cobra.Command {
 	var add, remove []string
 	cmd := &cobra.Command{
 		Use: "update [<trail>]", Short: "Update trail intent and metadata",
-		Long: "Update trail intent and metadata. Use --status only to dismiss or restore a plan without changes. Once a change is linked, the trail phase follows its changes automatically.",
+		Long: "Update trail intent and metadata. Use --status only to close or reopen a trail without changes. Once a change is linked, the trail phase follows its changes automatically.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := fields.validate(cmd, false); err != nil {
@@ -490,8 +490,8 @@ func newProjectTrailUpdateCmd() *cobra.Command {
 			if etag == "" {
 				return errors.New("project trail read returned no ETag; refusing an unprotected update")
 			}
-			if patch.Status != nil && *patch.Status != current.Status && hasLinkedChanges(current, target) {
-				return errLinkedTrailStatus
+			if err := checkTrailStatusUpdate(current, target, patch.Status); err != nil {
+				return err
 			}
 			path, err := projectTrailUpdatePath(cmd, selector, target, current)
 			if err != nil {
