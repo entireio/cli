@@ -3564,8 +3564,9 @@ type StartedTurn struct {
 	// empty when no owner is known.
 	AgentType types.AgentType
 	// PreviousTurnRunning: the session's last turn had not ended when this one
-	// started, read under the lock (TurnStartHint.TurnRunning is the unlocked
-	// reading of the same).
+	// started, as when the user interrupted it and the agent sent no Stop.
+	// Read under the lock. It has no time bound: a prompt sent an hour after
+	// an interrupt still finds that turn's edits unsaved.
 	PreviousTurnRunning bool
 }
 
@@ -3627,54 +3628,6 @@ func isRepeatedTurnStart(state *SessionState, dedupe turnDedupe, now time.Time) 
 	return dedupe.mayRepeat && dedupe.key != "" && state.LastTurnStartKey == dedupe.key &&
 		state.LastTurnStartAt != nil && now.Sub(*state.LastTurnStartAt) < turnStartDedupeWindow &&
 		state.Phase.IsActive()
-}
-
-// TurnStartHint is what a turn start reads from its session's state before it
-// replaces the prompt-start snapshot, without the session lock and without
-// changing the state it reads (see ReadTurnStartHint).
-type TurnStartHint struct {
-	// Repeat: InitializeSessionForPrompt would refuse this turn start as a
-	// repeat (ErrDuplicateTurnStart). A repeat can arrive after the agent has
-	// already changed files, which would then read as the turn's starting
-	// point and drop out of its attribution, so the running turn's snapshot
-	// stays.
-	Repeat bool
-	// TurnRunning: the session's last turn never ended, as when the user
-	// interrupted it and the agent sent no Stop. The edits that turn made were
-	// never saved, so they must not read as dirty before the new prompt. It
-	// has no time bound: a prompt sent an hour after an interrupt still finds
-	// that turn's edits unsaved. A session whose agent died stays active until
-	// the session sweep ends it, and carrying over attributes no more than
-	// before the dirty-file baseline, which counted every dirty file.
-	TurnRunning bool
-}
-
-// ReadTurnStartHint reads TurnStartHint for a turn start. The answer is only a
-// hint, and the decision under the lock follows: installs firing at once each
-// take a snapshot before the agent has done anything, and one turn starts. A
-// state that cannot be read gives the zero hint, so the snapshot is taken as
-// before.
-func ReadTurnStartHint(ctx context.Context, sessionID, userPrompt, agentTurnID string, mayRepeat bool) TurnStartHint {
-	store, err := session.NewStateStore(ctx)
-	if err != nil {
-		logging.Debug(logging.WithComponent(ctx, "hooks"), "turn start hint: no session state store",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return TurnStartHint{}
-	}
-	state, err := store.LoadReadOnly(ctx, sessionID)
-	if err != nil {
-		logging.Debug(logging.WithComponent(ctx, "hooks"), "turn start hint: session state unreadable",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return TurnStartHint{}
-	}
-	if state == nil {
-		return TurnStartHint{}
-	}
-	dedupe := turnDedupe{key: turnStartKey(sessionID, userPrompt, agentTurnID), mayRepeat: mayRepeat}
-	return TurnStartHint{
-		Repeat:      isRepeatedTurnStart(state, dedupe, time.Now()),
-		TurnRunning: state.Phase.IsActive(),
-	}
 }
 
 // claimTurnStart refuses a repeat with ErrDuplicateTurnStart, else remembers

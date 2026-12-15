@@ -4,17 +4,14 @@ import (
 	"context"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
-	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -79,7 +76,7 @@ func TestStatusClaim_NoBaselineNarrowsNothing(t *testing.T) {
 	t.Parallel()
 	var noState *PrePromptState
 	oldState := &PrePromptState{Timestamp: "not a time"}
-	for _, claim := range []statusClaim{noState.statusClaim("", "s", nil), oldState.statusClaim("", "s", nil)} {
+	for _, claim := range []statusClaim{noState.statusClaim("", "s", nil, agentPaths{}), oldState.statusClaim("", "s", nil, agentPaths{})} {
 		modified, created, deleted := claim.narrow(context.Background(), []string{"a.txt"}, []string{"n.txt"}, []string{"d.txt"})
 		require.Equal(t, []string{"a.txt"}, modified)
 		require.Equal(t, []string{"n.txt"}, created)
@@ -119,6 +116,36 @@ func caseInsensitiveDir(t *testing.T, dir string) bool {
 	return err == nil && os.SameFile(probe, folded)
 }
 
+// testNamedFiles is what narrow keeps during an overlap: the files the
+// transcript names (namedThroughFilesystem).
+type testNamedFiles map[string]struct{}
+
+// newNamedFiles runs namedThroughFilesystem on dir, the worktree, for an
+// agent that ran in dir and named transcript. A listed file absent from dir
+// is a deletion, as git status would list it.
+func newNamedFiles(dir string, transcript []string, lists ...[]string) testNamedFiles {
+	var present, gone []string
+	for _, files := range lists {
+		for _, file := range files {
+			if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(file))); err == nil {
+				present = append(present, file)
+			} else {
+				gone = append(gone, file)
+			}
+		}
+	}
+	c := statusClaim{repoRoot: dir, agent: agentPaths{paths: transcript, cwd: dir}}
+	exact := make(map[string]struct{})
+	for _, file := range normalizeToolUsePaths(transcript, dir, dir) {
+		exact[file] = struct{}{}
+	}
+	return c.namedThroughFilesystem(exact, present, nil, gone)
+}
+
+func (n testNamedFiles) only(all []string) []string {
+	return onlyNamed(all, n)
+}
+
 // TestNamedFiles_OtherCaseIsTheSameFileWindows pins the case rule for
 // transcript names (#3011) where it matters, on a case-insensitive filesystem:
 // a name in another case than git's opens the same file, so it counts as
@@ -140,50 +167,27 @@ func TestNamedFiles_OtherCaseIsTheSameFileWindows(t *testing.T) {
 	}
 }
 
-// TestNamedFiles_DeletedInOtherCaseWindows covers a deletion git lists as
-// README.md that the transcript names readme.md. With the file gone there is
-// nothing to compare, so the directory decides: one that finds its other
-// entries under another case would have found README.md as readme.md, and
-// one that is gone cannot tell. git's
-// core.ignorecase is set to the opposite of what the filesystem does, to show
-// that the filesystem decides: a linked worktree, a moved repository or a
-// Windows directory can disagree with the repository's setting. CI's Windows
-// job runs it by its name.
-func TestNamedFiles_DeletedInOtherCaseWindows(t *testing.T) {
+// TestNamedFiles_DeletionNamedByAMissingFileWindows: a deleted file opens
+// nothing, so no spelling of it can be matched on the filesystem. A listed
+// deletion counts as named when some name the transcript gives, matching no
+// listed file, opens nothing either: a deletion named in another case or
+// Unicode form, or through a symlink to its directory, is kept. It
+// over-claims the other deletions git status lists then, as main does. CI's
+// Windows job runs it by its name.
+func TestNamedFiles_DeletionNamedByAMissingFileWindows(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	forgetSharedRoot(t, dir)
-	testutil.InitRepo(t, dir)
-	insensitive := caseInsensitiveDir(t, dir)
-	testutil.RunGit(t, dir, "config", "core.ignorecase", strconv.FormatBool(!insensitive))
 	testutil.WriteFile(t, dir, "docs/Other.md", "keeps docs/\n")
 
-	// docs/Guide.md is asked of docs/; Gone/File.md, whose directory went
-	// with it, of the worktree root, which holds the directory's name.
-	deleted := []string{"README.md", "docs/Guide.md", "Gone/File.md"}
-	transcript := []string{"readme.md", "Docs/guide.md", "gone/File.md"}
-	got := newNamedFiles(dir, transcript, deleted).only(deleted)
-	if insensitive {
-		require.Equal(t, deleted, got, "kept in git's spelling")
-	} else {
-		require.Empty(t, got, "on a case-sensitive filesystem the transcript names other files")
-	}
+	deleted := []string{"README.md", "docs/Guide.md", "café.txt"}
+	require.Equal(t, deleted, newNamedFiles(dir, []string{"readme.md"}, deleted).only(deleted))
+	require.Equal(t, deleted, newNamedFiles(dir, []string{"café.txt"}, deleted).only(deleted))
 
-	// A directory that is gone cannot tell how it found its entries, so a
-	// file name spelled in another case inside it does not match.
-	lost := []string{"Lost/File.md"}
-	require.Empty(t, newNamedFiles(dir, []string{"Lost/file.md"}, lost).only(lost))
-
-	// A transcript spelling that still opens a file is that file, not the
-	// deleted one, unless the filesystem says they are the same.
-	testutil.WriteFile(t, dir, "readme.md", "another file\n")
-	other := []string{"README.md"}
-	got = newNamedFiles(dir, []string{"readme.md"}, other).only(other)
-	if insensitive {
-		require.Equal(t, other, got, "README.md is present after all: it is readme.md")
-	} else {
-		require.Empty(t, got, "readme.md is another file")
-	}
+	// Every unmatched name opens a file: no deletion is named.
+	testutil.WriteFile(t, dir, "notes.txt", "edited\n")
+	require.Empty(t, newNamedFiles(dir, []string{"notes.txt"}, deleted).only(deleted))
+	require.Empty(t, newNamedFiles(dir, nil, deleted).only(deleted))
 }
 
 // TestNamedFiles_OtherCaseIsAnotherFile pins the case-sensitive side: two
@@ -214,9 +218,7 @@ func TestNamedFiles_OtherCaseIsAnotherFile(t *testing.T) {
 }
 
 // TestNamedFiles_UnicodeCaseFold covers a name in another case outside
-// ASCII: ς folds with Σ, as filesystems that ignore case treat it, but
-// lowercases to itself rather than to σ, so a lower-case key never brought the
-// two together. Where the filesystem does not fold the pair, a hard link
+// ASCII, ς for Σ. Where the filesystem does not fold the pair, a hard link
 // stands in for one file under both names.
 func TestNamedFiles_UnicodeCaseFold(t *testing.T) {
 	t.Parallel()
@@ -326,8 +328,8 @@ func TestNamedFiles_ListedLinkClaimsOnlyItself(t *testing.T) {
 
 // TestNamedFiles_ListedLinkThroughDirectoryLink: the transcript names
 // alias/AGENTS.md for alias -> real, and git status lists the link it
-// resolves to, real/AGENTS.md -> CLAUDE.md, beside real/CLAUDE.md. The link
-// is listed as its directory resolves, so it claims only itself.
+// resolves to, real/AGENTS.md -> CLAUDE.md, beside real/CLAUDE.md. The name
+// opens the listed link, so it claims only the link.
 func TestNamedFiles_ListedLinkThroughDirectoryLink(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -365,51 +367,16 @@ func TestNamedFiles_ListedLinkInOtherCase(t *testing.T) {
 	require.Equal(t, []string{"AGENTS.md"}, newNamedFiles(dir, []string{"agents.md"}, modified).only(modified))
 }
 
-// TestNamedFiles_DeletedInOtherNormalizationForm: a deletion named
-// decomposed (cafe\u0301.txt) matches git's composed caf\u00e9.txt only
-// where the filesystem ignores normalization, as APFS and HFS+ do; nothing is
-// left to compare.
-func TestNamedFiles_DeletedInOtherNormalizationForm(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	forgetSharedRoot(t, dir)
-	deleted := []string{"caf\u00e9.txt"}
-	n := newNamedFiles(dir, []string{"cafe\u0301.txt"}, deleted)
-	if runtime.GOOS != "darwin" {
-		require.False(t, n.ignoresNormalization(deleted[0]), "only APFS and HFS+ are known to ignore normalization")
-	}
-	n.ignoresNormalization = func(string) bool { return false }
-	require.Empty(t, n.only(deleted), "two names for two files")
-	n.ignoresNormalization = func(string) bool { return true }
-	require.Equal(t, deleted, n.only(deleted))
-
-	// A worktree on APFS can hold a mount that keeps the forms apart: each
-	// name's own directory is asked.
-	deleted = []string{"mnt/caf\u00e9.txt"}
-	n = newNamedFiles(dir, []string{"mnt/cafe\u0301.txt"}, deleted)
-	n.ignoresNormalization = func(name string) bool { return path.Dir(name) != "mnt" }
-	require.Empty(t, n.only(deleted), "a directory that keeps the forms apart")
-
-	// The filesystem asked is the one holding the component that differs,
-	// not the leaf's: here café, in the worktree's root, above the mount.
-	deleted = []string{"caf\u00e9/mnt/x.txt"}
-	n = newNamedFiles(dir, []string{"cafe\u0301/mnt/x.txt"}, deleted)
-	n.ignoresNormalization = func(name string) bool { return path.Dir(name) == "." }
-	require.Equal(t, deleted, n.only(deleted), "the root ignores normalization, whatever the mount does")
-	n.ignoresNormalization = func(name string) bool { return path.Dir(name) != "." }
-	require.Empty(t, n.only(deleted), "the root keeps the forms apart, whatever the mount does")
-}
-
 // TestNamedFiles_OtherNormalizationForm covers a transcript that spells a
-// name decomposed (cafe\u0301.txt) where git status lists it composed
-// (caf\u00e9.txt), as git does on macOS, whose filesystem opens both as one
+// name decomposed (café.txt) where git status lists it composed
+// (café.txt), as git does on macOS, whose filesystem opens both as one
 // file. A hard link stands in for such a filesystem here; without one, the
 // two spellings are two files and must not match.
 func TestNamedFiles_OtherNormalizationForm(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	forgetSharedRoot(t, dir)
-	composed, decomposed := "caf\u00e9.txt", "cafe\u0301.txt"
+	composed, decomposed := "café.txt", "café.txt"
 	testutil.WriteFile(t, dir, composed, "edited\n")
 	modified := []string{composed}
 	listed, err := os.Lstat(filepath.Join(dir, composed))
@@ -423,53 +390,57 @@ func TestNamedFiles_OtherNormalizationForm(t *testing.T) {
 		t.Skipf("cannot create a hard link here: %v", err)
 	}
 	require.Equal(t, modified, newNamedFiles(dir, []string{decomposed}, modified).only(modified), "both spellings open one file")
-	testutil.WriteFile(t, dir, "other\u00e9.txt", "another file\n")
-	testutil.WriteFile(t, dir, "othere\u0301.txt", "another file\n")
-	other := []string{"other\u00e9.txt"}
-	require.Empty(t, newNamedFiles(dir, []string{"othere\u0301.txt"}, other).only(other), "two files")
+	testutil.WriteFile(t, dir, "otheré.txt", "another file\n")
+	testutil.WriteFile(t, dir, "otheré.txt", "another file\n")
+	other := []string{"otheré.txt"}
+	require.Empty(t, newNamedFiles(dir, []string{"otheré.txt"}, other).only(other), "two files")
 }
 
 // TestNamedFiles_LexicalSpelling covers a transcript that names a file with
-// components git status never shows, such as ./notes.txt. A ".." is taken as
-// the filesystem takes it: after a symlink to a directory, it leaves the
-// link's target, not the link's own directory.
+// components git status never shows, such as ./notes.txt. A ".." after a
+// symlink to a directory leaves the link's target, not the link's own
+// directory; the name matches both the file the filesystem opens and the one
+// its lexical cleaning gives, as main claims that one too.
 func TestNamedFiles_LexicalSpelling(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	forgetSharedRoot(t, dir)
+	testutil.WriteFile(t, dir, "notes.txt", "edited\n")
+	testutil.WriteFile(t, dir, "src/app.go", "package src\n")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "src", "lib"), 0o755))
 	modified := []string{"notes.txt", "src/app.go"}
 	named := newNamedFiles(dir, []string{"./notes.txt", "src/./lib/../app.go"}, modified)
 	require.Equal(t, modified, named.only(modified))
 
+	testutil.WriteFile(t, dir, "file.txt", "the root's\n")
+	testutil.WriteFile(t, dir, "real/file.txt", "real's\n")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "real", "sub"), 0o755))
 	if err := os.Symlink(filepath.Join("real", "sub"), filepath.Join(dir, "alias")); err != nil {
 		t.Skipf("cannot create a symlink here: %v", err)
 	}
 	both := []string{"file.txt", "real/file.txt"}
-	want := "real/file.txt" // alias/.. is real/, not the root
+	want := both // alias/.. is real/; the lexical file.txt is kept too
 	if runtime.GOOS == "windows" {
-		want = "file.txt" // Windows takes .. before the link
+		want = []string{"file.txt"} // Windows takes .. before the link
 	}
-	require.Equal(t, []string{want}, newNamedFiles(dir, []string{"alias/../file.txt"}, both).only(both))
+	require.Equal(t, want, newNamedFiles(dir, []string{"alias/../file.txt"}, both).only(both))
 }
 
-func TestCaseFoldKey(t *testing.T) {
+// TestAgentAbsPath: a relative name is placed under the agent's directory,
+// or the repository root, without cleaning; an absolute or rooted one is
+// left as is.
+func TestAgentAbsPath(t *testing.T) {
 	t.Parallel()
-	same := [][]string{
-		{"Σ.txt", "σ.txt", "ς.txt"},
-		{"README.md", "readme.md", "ReadMe.MD"},
-		{"k.go", "K.go", "\u212a.go"}, // the Kelvin sign folds with k
-		// composed and decomposed
-		{"caf\u00e9.txt", "cafe\u0301.txt", "CAFE\u0301.TXT"},
-	}
-	for _, names := range same {
-		for _, name := range names[1:] {
-			require.Equal(t, caseFoldKey(names[0]), caseFoldKey(name), "%s and %s fold together", names[0], name)
-		}
-	}
-	require.NotEqual(t, caseFoldKey("a.txt"), caseFoldKey("b.txt"))
-	require.NotEqual(t, caseFoldKey("ss.txt"), caseFoldKey("ß.txt"), "simple folding does not expand ß into ss")
+	sep := string(filepath.Separator)
+	root := filepath.Join(t.TempDir(), "repo")
+	sub := filepath.Join(root, "sub")
+	require.Equal(t, sub+sep+"a.txt", agentAbsPath("a.txt", sub, root))
+	require.Equal(t, root+sep+"a.txt", agentAbsPath("a.txt", "", root))
+	require.Equal(t, sub+sep+"link/../a.txt", agentAbsPath("link/../a.txt", sub, root), "not cleaned")
+	require.Equal(t, sep+"a.txt", agentAbsPath(sep+"a.txt", sub, root), "rooted")
+	abs := filepath.Join(root, "b.txt")
+	require.Equal(t, abs, agentAbsPath(abs, sub, root))
+	require.Equal(t, sep+"a.txt", agentAbsPath("a.txt", sep, root), "a cwd ending in a separator")
 }
 
 func TestParseCaptureTime(t *testing.T) {
@@ -519,24 +490,6 @@ func TestStatusClaim_DirtyTrackedBaselineWindows(t *testing.T) {
 	require.NoError(t, os.Chtimes(filepath.Join(dir, "src", "app", "main.txt"), later, later))
 	modified, _, _ = claim.narrow(ctx, []string{"src/app/main.txt"}, nil, nil)
 	require.Equal(t, []string{"src/app/main.txt"}, modified)
-}
-
-// TestNameThroughSameDir: a volume that ignores case or Unicode normalization
-// opens one directory under two spellings, and EvalSymlinks leaves that alias
-// alone, so the lexical containment check in resolvedName rejects a path the
-// filesystem says is inside. The ancestor walk asks the filesystem instead.
-func TestNameThroughSameDir(t *testing.T) {
-	t.Parallel()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "a.txt", "b"), 0o755))
-
-	name, ok := nameThroughSameDir(root, filepath.Join(root, "a.txt", "b"))
-	require.True(t, ok)
-	require.Equal(t, "a.txt/b", name)
-
-	_, ok = nameThroughSameDir(root, filepath.Join(t.TempDir(), "x.txt"))
-	require.False(t, ok, "another directory is not the root")
 }
 
 // A repeat of the running turn's turn-start (a second install firing for the
@@ -598,120 +551,22 @@ func TestHandleLifecycleTurnStart_InterruptedTurnKeepsItsEdits(t *testing.T) {
 	after, err := LoadPrePromptState(ctx, first.SessionID)
 	require.NoError(t, err)
 	require.NotNil(t, after)
+	require.True(t, after.AfterUnfinishedTurn)
 	require.NotContains(t, after.DirtyTrackedFileStats, "c.txt", "the interrupted turn's edit reads as dirty before the new prompt")
-	require.Equal(t, before.DirtyTrackedFileStats, after.DirtyTrackedFileStats, "files dirty before the interrupted turn keep their stats")
-	require.Equal(t, before.Timestamp, after.Timestamp, "other sessions' overlap counts from the interrupted turn's start")
+	require.NotContains(t, after.DirtyTrackedFileStats, "a.txt", "nor its edit to a file already dirty")
+	require.Equal(t, before.DirtyTrackedFileStats["b.txt"], after.DirtyTrackedFileStats["b.txt"], "a file unchanged since before the interrupted turn stays out")
 
 	// The next turn end claims both edits, and not the deletion from before.
-	modified, _, deleted := after.statusClaim(dir, first.SessionID, nil).narrow(ctx, []string{"a.txt", "c.txt"}, nil, []string{"b.txt"})
+	// It skips the overlap rule: the edits are the interrupted turn's, which
+	// this transcript position no longer names.
+	claim := after.statusClaim(dir, first.SessionID, nil, agentPaths{})
+	require.True(t, claim.capturedAt.IsZero())
+	modified, _, deleted := claim.narrow(ctx, []string{"a.txt", "c.txt"}, nil, []string{"b.txt"})
 	require.Equal(t, []string{"a.txt", "c.txt"}, modified)
 	require.Empty(t, deleted)
-}
 
-// The unlocked repeat check is a hint: when the check under the lock finds a
-// new turn instead (the running one ended in between), the turn still gets
-// its prompt-start snapshot, with a fresh dirty-file baseline, as no turn was
-// running when it started.
-func TestInitializeTurnSession_TakesTheSnapshotTheHintSkipped(t *testing.T) {
-	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
-	newDirtyTrackedRepo(t)
-	ctx := context.Background()
-	ag := newMockAgent()
-	event := &agent.Event{
-		Type: agent.TurnStart, SessionID: "late-snapshot", Prompt: "edit c.txt", TurnID: "turn-1", Timestamp: time.Now(),
-	}
-	_, repeated := initializeTurnSession(ctx, ctx, GetStrategy(ctx), ag, event, true, promptStartSnapshot{turnRunning: true})
-	require.False(t, repeated)
-
-	state, err := LoadPrePromptState(ctx, event.SessionID)
-	require.NoError(t, err)
-	require.NotNil(t, state, "a new turn the hint took for a repeat has no prompt-start snapshot")
-	require.Contains(t, state.DirtyTrackedFileStats, "a.txt", "the files dirty before the turn are its baseline")
-}
-
-// A snapshot that carried over the running turn's baseline is taken again
-// when the lock finds that turn ended: its Stop finished in between, and
-// removed the snapshot the carry-over needed, leaving no baseline.
-func TestInitializeTurnSession_RetakesTheSnapshotForATurnThatEnded(t *testing.T) {
-	// Not parallel: newDirtyTrackedRepo uses t.Chdir.
-	newDirtyTrackedRepo(t)
-	ctx := context.Background()
-	ag := newMockAgent()
-	event := &agent.Event{
-		Type: agent.TurnStart, SessionID: "stop-raced", Prompt: "edit c.txt", TurnID: "turn-2", Timestamp: time.Now(),
-	}
-	require.NoError(t, CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, true))
-	carried, err := LoadPrePromptState(ctx, event.SessionID)
-	require.NoError(t, err)
-	require.Empty(t, carried.DirtyTrackedFileStats, "no earlier snapshot to carry over")
-
-	_, repeated := initializeTurnSession(ctx, ctx, GetStrategy(ctx), ag, event, true, promptStartSnapshot{taken: true, turnRunning: true})
-	require.False(t, repeated)
-
-	state, err := LoadPrePromptState(ctx, event.SessionID)
-	require.NoError(t, err)
-	require.NotNil(t, state)
-	require.Contains(t, state.DirtyTrackedFileStats, "a.txt", "the turn started after the last one ended, from a fresh baseline")
-}
-
-// A prompt sent while the last turn never ended reads the files the
-// transcript names from where that turn began, and only when that lies before
-// the prompt's own position.
-func TestPrePromptState_NamedFilesOffset(t *testing.T) {
-	t.Parallel()
-	at := func(offset int) *int { return &offset }
-	for _, tc := range []struct {
-		name    string
-		carried *int
-		current int
-		kept    *int
-		reads   int
-	}{
-		{"nothing carried", nil, 10, nil, 10},
-		{"the unfinished turn began earlier", at(4), 10, at(4), 4},
-		{"it began at the transcript's start", at(0), 10, at(0), 0},
-		{"no position reported for either", at(0), 0, nil, 0},
-		{"the same position", at(10), 10, nil, 10},
-		{"a later position, from a replaced transcript", at(12), 10, nil, 10},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			state := &PrePromptState{TranscriptOffset: tc.current, NamedFilesOffset: offsetBefore(tc.carried, tc.current)}
-			require.Equal(t, tc.kept, state.NamedFilesOffset, "kept")
-			require.Equal(t, tc.reads, state.namedFilesOffset(tc.current), "reads from")
-		})
-	}
-	var none *PrePromptState
-	require.Equal(t, 7, none.namedFilesOffset(7), "no snapshot reads from the resolved offset")
-}
-
-func TestPromptStartSnapshot_Retake(t *testing.T) {
-	t.Parallel()
-	running := strategy.StartedTurn{PreviousTurnRunning: true}
-	ended := strategy.StartedTurn{}
-	for _, tc := range []struct {
-		name                string
-		snapshot            promptStartSnapshot
-		started             strategy.StartedTurn
-		failed              bool
-		turnRunning, retake bool
-	}{
-		{"taken, the hint agreed", promptStartSnapshot{taken: true, turnRunning: true}, running, false, true, false},
-		{"taken fresh, no turn running", promptStartSnapshot{taken: true}, ended, false, false, false},
-		{"carried over a turn that ended", promptStartSnapshot{taken: true, turnRunning: true}, ended, false, false, true},
-		{"fresh, but a turn was running", promptStartSnapshot{taken: true}, running, false, true, true},
-		{"skipped, the turn still runs", promptStartSnapshot{turnRunning: true}, running, false, true, true},
-		{"skipped, the turn ended", promptStartSnapshot{turnRunning: true}, ended, false, false, true},
-		{"skipped, the turn start failed", promptStartSnapshot{turnRunning: true}, ended, true, true, true},
-		{"taken, the turn start failed", promptStartSnapshot{taken: true, turnRunning: true}, ended, true, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			turnRunning, retake := tc.snapshot.retake(tc.started, tc.failed)
-			require.Equal(t, tc.retake, retake, "retake")
-			if retake {
-				require.Equal(t, tc.turnRunning, turnRunning, "turnRunning")
-			}
-		})
-	}
+	// With no snapshot left from the unfinished turn, nothing is left out.
+	none := &PrePromptState{DirtyTrackedFileStats: after.DirtyTrackedFileStats}
+	none.followUnfinishedTurn(nil)
+	require.Empty(t, none.DirtyTrackedFileStats)
 }

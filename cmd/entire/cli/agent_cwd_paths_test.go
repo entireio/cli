@@ -100,9 +100,11 @@ func TestHandleLifecycleSubagentEnd_PlacesNamesInTheAgentsDirectory(t *testing.T
 }
 
 // TestHandleLifecycleTurnEnd_TakesDotDotAfterALinkAsTheFilesystemDoes: with
-// alias -> real/sub, alias/../file.txt is real/file.txt, not the root's
-// file.txt the user left dirty, whether the transcript names it relative to
-// the agent's directory or absolutely. Not parallel: t.Chdir.
+// alias -> real/sub, alias/../file.txt is real/file.txt, whether the
+// transcript names it relative to the agent's directory or absolutely. The
+// turn keeps that edit. It also takes the root's file.txt, which the user
+// left dirty, as the name's lexical cleaning gives it: main records that name
+// too. Not parallel: t.Chdir.
 func TestHandleLifecycleTurnEnd_TakesDotDotAfterALinkAsTheFilesystemDoes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows takes .. before any link")
@@ -150,77 +152,15 @@ func TestHandleLifecycleTurnEnd_TakesDotDotAfterALinkAsTheFilesystemDoes(t *test
 
 			state, err := strategy.LoadSessionState(ctx, sessionID)
 			require.NoError(t, err)
-			require.Equal(t, []string{"real/file.txt"}, state.FilesTouched)
+			require.Equal(t, []string{"file.txt", "real/file.txt"}, state.FilesTouched)
 		})
 	}
 }
 
-func TestPhysicalAgentPath(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows takes .. before any link")
-	}
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	outside, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "real", "sub"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(outside, "sub"), 0o755))
-	require.NoError(t, os.Symlink(filepath.Join("real", "sub"), filepath.Join(root, "alias")))
-	require.NoError(t, os.Symlink(filepath.Join(outside, "sub"), filepath.Join(root, "out")))
-	require.NoError(t, os.Symlink(filepath.Join("real", "removed"), filepath.Join(root, "dangling")))
-	require.NoError(t, os.Symlink("loop", filepath.Join(root, "loop")))
-
-	require.Equal(t, "real/file.txt", physicalAgentPath(root+"/alias/../file.txt", root))
-	require.Equal(t, "file.txt", physicalAgentPath(root+"/real/../file.txt", root))
-	require.Empty(t, physicalAgentPath(root+"/out/../file.txt", root), "the file is outside the worktree")
-	require.Equal(t, "real/file.txt", physicalAgentPath(root+"/alias/gone/../../file.txt", root), "a directory that no longer exists, after a link")
-	require.Equal(t, "file.txt", physicalAgentPath(root+"/gone/../file.txt", root), "a directory that no longer exists")
-	require.Equal(t, "real/file.txt", physicalAgentPath(root+"/gone/../alias/../file.txt", root), "a link after a directory that no longer exists")
-	require.Equal(t, "real/file.txt", physicalAgentPath(root+"/dangling/../file.txt", root), "a link whose target is gone")
-	require.Equal(t, root+"/loop/../file.txt", physicalAgentPath(root+"/loop/../file.txt", root), "a link cycle does not resolve")
-	require.Empty(t, physicalAgentPath(root+"/out/gone/../../file.txt", root), "a directory that no longer exists, outside the worktree")
-	require.Equal(t, root+"/real/./file.txt", physicalAgentPath(root+"/real/./file.txt", root), "no .., nothing to resolve")
-
-	// An agent working in a link to the worktree, or to a directory in it,
-	// names files through the link.
-	require.NoError(t, os.Symlink(root, filepath.Join(outside, "repo")))
-	require.NoError(t, os.Symlink(filepath.Join(root, "real"), filepath.Join(outside, "real")))
-	require.Equal(t, "file.txt", physicalAgentPath(outside+"/repo/file.txt", root), "a link to the worktree")
-	require.Equal(t, "real/file.txt", physicalAgentPath(outside+"/real/file.txt", root), "a link to a directory in it")
-	require.Equal(t, "real/gone/file.txt", physicalAgentPath(outside+"/repo/real/gone/file.txt", root), "a directory that no longer exists, after a link")
-	require.Empty(t, physicalAgentPath(outside+"/sub/file.txt", root), "a file outside the worktree")
-
-	// A tracked dotfile named through a home directory that is not the
-	// worktree: the directory is outside, but the file is a link into it.
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "dotfiles"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "dotfiles", "bashrc"), []byte("export A=1\n"), 0o600))
-	require.NoError(t, os.Symlink(filepath.Join(root, "dotfiles", "bashrc"), filepath.Join(outside, "bashrc")))
-	require.Equal(t, "dotfiles/bashrc", physicalAgentPath(outside+"/bashrc", root), "a file link into the worktree")
-}
-
-// TestNormalizeAgentPaths_AliasedWorkingDirectory: an agent whose working
-// directory is a link to the worktree names files through it, absolute or
-// relative to that directory. Dropped as outside the worktree, such a name
-// would leave a turn during an overlap without its own edit.
-func TestNormalizeAgentPaths_AliasedWorkingDirectory(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == windowsGOOS {
-		t.Skip("Windows takes paths lexically")
-	}
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	alias := filepath.Join(t.TempDir(), "alias")
-	require.NoError(t, os.Symlink(root, alias))
-	require.Equal(t, []string{"file.txt", "docs/a.md"},
-		normalizeAgentPaths([]string{"file.txt", alias + "/docs/a.md"}, alias, root))
-}
-
-// TestNormalizeAgentPaths_RootedPathsWindows: a transcript can spell an
-// absolute path without its drive letter, with slashes (/Users/...) or
-// backslashes (\Users\...), or the MSYS way (/c/Users/...). None is a name to
-// place in the agent's directory.
-func TestNormalizeAgentPaths_RootedPathsWindows(t *testing.T) {
+// TestNormalizeToolUsePaths_RootedPathsWindows: a transcript can spell an
+// absolute path without its drive letter (/Users/...), or the MSYS way
+// (/c/Users/...). Neither is a name to place in the agent's directory.
+func TestNormalizeToolUsePaths_RootedPathsWindows(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != windowsGOOS {
 		t.Skip("drive letters are Windows paths")
@@ -228,8 +168,7 @@ func TestNormalizeAgentPaths_RootedPathsWindows(t *testing.T) {
 	root := t.TempDir()
 	slashed := filepath.ToSlash(root)
 	driveless := slashed[2:] + "/docs/red.md"
-	backslashed := root[2:] + `\docs\red.md`
 	msys := "/" + strings.ToLower(slashed[:1]) + slashed[2:] + "/docs/red.md"
-	require.Equal(t, []string{"docs/red.md", "docs/red.md", "docs/red.md", "sub/docs/red.md"},
-		normalizeAgentPaths([]string{driveless, backslashed, msys, "docs/red.md"}, filepath.Join(root, "sub"), root))
+	require.Equal(t, []string{"docs/red.md", "docs/red.md", "sub/docs/red.md"},
+		normalizeToolUsePaths([]string{driveless, msys, "docs/red.md"}, filepath.Join(root, "sub"), root))
 }

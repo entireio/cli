@@ -185,18 +185,6 @@ func TestToRelativePath_MSYSPaths(t *testing.T) {
 			cwd:     "D:/Users/test/repo",
 			want:    "docs\\red.md",
 		},
-		{
-			name:    "backslash-rooted without drive letter",
-			absPath: `\Users\test\repo\docs\red.md`,
-			cwd:     "C:/Users/test/repo",
-			want:    "docs\\red.md",
-		},
-		{
-			name:    "UNC path keeps its volume",
-			absPath: `\\server\share\repo\docs\red.md`,
-			cwd:     "C:/Users/test/repo",
-			want:    "",
-		},
 	}
 
 	for _, tt := range tests {

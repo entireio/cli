@@ -16,9 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -378,18 +376,31 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 	return userLevelHookSessionStartWarning(ctx, ag)
 }
 
+// startTurnWithSnapshot starts the turn under the session lock
+// (initializeTurnSession), then saves snapshot, taken before it, as the
+// turn's pre-prompt state. stop ends the turn start there: the event repeats
+// the running turn's turn-start (err is nil), or the save failed. A repeat
+// leaves the running turn's snapshot as it is: it can arrive after the agent
+// changed files, which would then read as dirty before the turn and drop out
+// of its attribution (#3011).
+func startTurnWithSnapshot(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, snapshot *PrePromptState) (started strategy.StartedTurn, stop bool, err error) {
+	started, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event)
+	if repeated {
+		return started, true, nil
+	}
+	if err := savePromptStartSnapshot(ctx, snapshot, started); err != nil {
+		return started, true, err
+	}
+	return started, false, nil
+}
+
 // initializeTurnSession starts the session's turn for this prompt and
 // reports the started turn and whether it repeats one already handled: a second Entire install
 // (user-level beside project hooks) fired for it, and the first turn-start
 // does the rest. Any other failure is logged; it must not block the prompt.
-//
-// snapshot is what takePromptStartSnapshot did with the hint. Once the lock
-// has started the turn, the snapshot is taken again where the hint was wrong
-// (promptStartSnapshot.retake), before the agent acts on the prompt; a
-// failure there is logged.
-func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, mayRepeat bool, snapshot promptStartSnapshot) (strategy.StartedTurn, bool) {
+func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event) (strategy.StartedTurn, bool) {
 	started, err := strat.InitializeSessionForPrompt(ctx, event.SessionID, ag.Type(), event.SessionRef, event.Prompt, event.Model, event.TurnID,
-		mayRepeat)
+		turnStartMayRepeat(ctx, ag, event))
 	if errors.Is(err, strategy.ErrDuplicateTurnStart) {
 		logging.Info(logCtx, "skipping repeated turn-start for a prompt already handled",
 			slog.String("session_id", event.SessionID))
@@ -399,57 +410,7 @@ func initializeTurnSession(ctx, logCtx context.Context, strat *strategy.ManualCo
 		logging.Warn(logCtx, "failed to initialize session state",
 			slog.String("error", err.Error()))
 	}
-	if turnRunning, retake := snapshot.retake(started, err != nil); retake {
-		if capErr := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, turnRunning); capErr != nil {
-			logging.Warn(logCtx, "failed to capture pre-prompt state after the repeat check",
-				slog.String("session_id", event.SessionID), slog.String("error", capErr.Error()))
-		}
-	}
 	return started, false
-}
-
-// promptStartSnapshot is what takePromptStartSnapshot did: whether it took the
-// snapshot, and whether the hint saw a running turn, whose dirty-file baseline
-// then carried over.
-type promptStartSnapshot struct {
-	taken       bool
-	turnRunning bool
-}
-
-// retake reports whether the snapshot is taken again now that the lock has
-// started the turn, and whether a running turn's baseline carries over then.
-// The lock's answer (StartedTurn.PreviousTurnRunning) wins over the hint's: a
-// snapshot the hint skipped as a repeat is taken, and one that carried over a
-// turn whose Stop finished in between, or the reverse, is taken again. A turn
-// start that failed keeps the hint's answer.
-func (s promptStartSnapshot) retake(started strategy.StartedTurn, failed bool) (turnRunning, retake bool) {
-	if failed {
-		return s.turnRunning, !s.taken
-	}
-	return started.PreviousTurnRunning, !s.taken || started.PreviousTurnRunning != s.turnRunning
-}
-
-// takePromptStartSnapshot captures the pre-prompt state, and reports what it
-// did. It leaves the running turn's snapshot alone for what reads as a repeat
-// of the prompt that turn started from, and carries over the dirty-file
-// baseline of a turn that never ended (strategy.ReadTurnStartHint);
-// initializeTurnSession makes the final call under the lock.
-func takePromptStartSnapshot(ctx, logCtx context.Context, ag agent.Agent, event *agent.Event, mayRepeat bool) (promptStartSnapshot, error) {
-	hint := strategy.ReadTurnStartHint(ctx, event.SessionID, event.Prompt, event.TurnID, mayRepeat)
-	snapshot := promptStartSnapshot{turnRunning: hint.TurnRunning}
-	if hint.Repeat {
-		logging.Debug(logCtx, "keeping the running turn's pre-prompt state for a repeated turn-start",
-			slog.String("session_id", event.SessionID))
-		return snapshot, nil
-	}
-	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
-	defer captureSpan.End()
-	if err := CapturePrePromptState(ctx, ag, event.SessionID, event.SessionRef, hint.TurnRunning); err != nil {
-		captureSpan.RecordError(err)
-		return snapshot, err
-	}
-	snapshot.taken = true
-	return snapshot, nil
 }
 
 // turnStartMayRepeat reports whether this turn-start may be a second Entire
@@ -775,9 +736,9 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 		return nil
 	}
 
-	modified := normalizeAgentPaths(event.ModifiedFiles, event.CWD, repoRoot)
-	added := normalizeAgentPaths(event.NewFiles, event.CWD, repoRoot)
-	deleted := normalizeAgentPaths(event.DeletedFiles, event.CWD, repoRoot)
+	modified := normalizeToolUsePaths(event.ModifiedFiles, event.CWD, repoRoot)
+	added := normalizeToolUsePaths(event.NewFiles, event.CWD, repoRoot)
+	deleted := normalizeToolUsePaths(event.DeletedFiles, event.CWD, repoRoot)
 
 	modified, added, deleted = strategy.FilterTrackableChanges(ctx, repoRoot, modified, added, deleted)
 	if len(modified) == 0 && len(added) == 0 && len(deleted) == 0 {
@@ -800,13 +761,12 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	return nil
 }
 
-// normalizeAgentPaths converts paths an agent reported, in a hook payload or
-// in its transcript, to repo-root-relative form. A relative path is relative
-// to the agent's working directory: Codex apply_patch envelopes and Pi's write
-// and edit tools name files that way, so it is joined to eventCWD before
-// FilterAndNormalizePaths rewrites against repoRoot. Without eventCWD a
-// relative path is taken as repo-root-relative.
-func normalizeAgentPaths(files []string, eventCWD, repoRoot string) []string {
+// normalizeToolUsePaths converts hook-payload paths to repo-root-relative form.
+// Codex apply_patch envelopes carry cwd-relative paths, so we join them against
+// eventCWD before FilterAndNormalizePaths rewrites against repoRoot. A path
+// rooted without a drive letter (/c/Users/... or /Users/... from MSYS on
+// Windows) is not cwd-relative: ToRelativePath places it.
+func normalizeToolUsePaths(files []string, eventCWD, repoRoot string) []string {
 	if len(files) == 0 {
 		return nil
 	}
@@ -815,62 +775,13 @@ func normalizeAgentPaths(files []string, eventCWD, repoRoot string) []string {
 		if f == "" {
 			continue
 		}
-		// An MSYS or drive-less path (/Users/...) is absolute on Windows
-		// too, not one to place in eventCWD.
-		f = paths.WithWindowsDrive(f, repoRoot)
-		if !filepath.IsAbs(f) {
-			if eventCWD == "" {
-				resolved = append(resolved, f)
-				continue
-			}
-			// Not filepath.Join, which would clean ".." away before
-			// physicalAgentPath sees it.
-			f = eventCWD + string(filepath.Separator) + f
-		}
-		if f = physicalAgentPath(f, repoRoot); f != "" {
+		if filepath.IsAbs(f) || eventCWD == "" || os.IsPathSeparator(f[0]) || filepath.VolumeName(f) != "" {
 			resolved = append(resolved, f)
+			continue
 		}
+		resolved = append(resolved, filepath.Join(eventCWD, f))
 	}
 	return FilterAndNormalizePaths(resolved, repoRoot)
-}
-
-// physicalAgentPath returns p, an absolute path an agent named, as the
-// worktree-relative name of the file it opens, outside Windows, where the
-// lexical clean in filepath.Rel cannot see it:
-//   - when p has a ".." component: after a symlink to a directory, ".."
-//     leaves the link's target (alias/../file.txt is real/file.txt for
-//     alias -> real/sub);
-//   - when p lies outside the worktree as spelled: an agent whose working
-//     directory is a symlink to the worktree, or to a directory in it, names
-//     files through it (/alias/file.txt for /alias -> /repo).
-//
-// A directory that no longer exists (a deleted file's) is resolved from its
-// deepest existing ancestor. It returns "" when p's directory resolves
-// outside the worktree, and p itself when p needs neither or its directory
-// does not resolve, which filepath.Rel then cleans or drops. Windows takes
-// paths lexically, ".." before any link.
-func physicalAgentPath(p, repoRoot string) string {
-	if runtime.GOOS == windowsGOOS {
-		return p
-	}
-	if !slices.Contains(strings.Split(p, string(filepath.Separator)), "..") && paths.ToRelativePath(p, repoRoot) != "" {
-		return p
-	}
-	i := strings.LastIndex(p, string(filepath.Separator))
-	name, err := resolvedName(repoRoot, p[:i])
-	switch {
-	case errors.Is(err, errOutsideWorktree):
-		// The directory is outside, but the file itself may be a link into
-		// the worktree, as a tracked dotfile named through a home directory
-		// that is not: resolve the leaf before dropping its name.
-		if leaf, leafErr := resolvedName(repoRoot, p); leafErr == nil {
-			return leaf
-		}
-		return ""
-	case err != nil:
-		return p
-	}
-	return path.Join(name, p[i+1:])
 }
 
 // entireContextInjection is the one-time, model-facing pointer Entire injects
@@ -1163,19 +1074,22 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	setupSpan.End()
 
 	// Capture pre-prompt state (including transcript position via TranscriptAnalyzer)
-	mayRepeat := turnStartMayRepeat(ctx, ag, event)
-	snapshot, err := takePromptStartSnapshot(ctx, logCtx, ag, event, mayRepeat)
+	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
+	snapshot, err := takePrePromptState(ctx, ag, sessionID, event.SessionRef)
 	if err != nil {
+		captureSpan.RecordError(err)
+		captureSpan.End()
 		return err
 	}
+	captureSpan.End()
 
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event, mayRepeat, snapshot)
-	if repeated {
+	startedTurn, stop, err := startTurnWithSnapshot(ctx, logCtx, strat, ag, event, snapshot)
+	if stop {
 		initSpan.End()
-		return nil
+		return err
 	}
 	// Commits this agent makes in other repositories find the session
 	// through this pointer (global enable only).
@@ -1435,16 +1349,13 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// Compute subagents directory for agents that support subagent extraction.
 	subagentsDir := paths.SubagentsDir(filepath.Dir(transcriptRef), event.SessionID)
 
-	// Extract metadata via agent interface (modified files), from where the
-	// turn began, or the unfinished turn this prompt followed began
-	// (PrePromptState.NamedFilesOffset).
+	// Extract metadata via agent interface (modified files)
 	var modifiedFiles []string
-	namedFilesOffset := preState.namedFilesOffset(transcriptOffset)
 
 	if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok {
 		// Extract modified files - prefer SubagentAwareExtractor if available to include subagent files
 		if subagentExtractor, subOk := agent.AsSubagentAwareExtractor(ag); subOk {
-			if files, fileErr := subagentExtractor.ExtractAllModifiedFiles(transcriptData, namedFilesOffset, subagentsDir); fileErr != nil {
+			if files, fileErr := subagentExtractor.ExtractAllModifiedFiles(transcriptData, transcriptOffset, subagentsDir); fileErr != nil {
 				logging.Warn(logCtx, "failed to extract modified files (with subagents)",
 					slog.String("error", fileErr.Error()))
 			} else {
@@ -1452,7 +1363,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 			}
 		} else {
 			// Fall back to basic extraction (main transcript only)
-			if files, _, fileErr := analyzer.ExtractModifiedFilesFromOffset(logCtx, transcriptRef, namedFilesOffset); fileErr != nil {
+			if files, _, fileErr := analyzer.ExtractModifiedFilesFromOffset(logCtx, transcriptRef, transcriptOffset); fileErr != nil {
 				logging.Warn(logCtx, "failed to extract modified files",
 					slog.String("error", fileErr.Error()))
 			} else {
@@ -1526,7 +1437,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 
 	// Filter and normalize all paths
 	_, normalizeSpan := perf.Start(ctx, "filter_and_normalize_paths")
-	relModifiedFiles := normalizeAgentPaths(modifiedFiles, event.CWD, repoRoot)
+	relModifiedFiles := normalizeToolUsePaths(modifiedFiles, event.CWD, repoRoot)
 	var statusModifiedFiles, relNewFiles, relDeletedFiles []string
 	if changes != nil {
 		relNewFiles = FilterAndNormalizePaths(changes.New, repoRoot)
@@ -1545,7 +1456,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// git status lists every dirty file in the worktree, including ones the
 	// turn did not change: see statusClaim.
 	subagentLink, isSubagentSession := resolveSubagentSessionLink(ctx, ag, transcriptRef)
-	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, relModifiedFiles, subagentLink.ParentSessionID).
+	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, relModifiedFiles, agentPaths{paths: modifiedFiles, cwd: event.CWD}, subagentLink.ParentSessionID).
 		narrow(ctx, statusModifiedFiles, relNewFiles, relDeletedFiles)
 	relModifiedFiles = mergeUnique(relModifiedFiles, statusModifiedFiles)
 
@@ -2967,7 +2878,7 @@ func completeSubagentTaskRecord(logCtx context.Context, ag agent.Agent, event *a
 	// filterToUncommittedFiles is the same guard the turn-end path already applies
 	// for this exact reason; it fails open, so a git error keeps the list as-is
 	// rather than silently dropping a real checkpoint.
-	subagentFiles := normalizeAgentPaths(modifiedFiles, event.CWD, repoRoot)
+	subagentFiles := normalizeToolUsePaths(modifiedFiles, event.CWD, repoRoot)
 	uncommittedSubagentFiles := filterToUncommittedFiles(logCtx, subagentFiles, repoRoot)
 	relModifiedFiles := uncommittedSubagentFiles
 	var relNewFiles, relDeletedFiles []string
@@ -2976,7 +2887,7 @@ func completeSubagentTaskRecord(logCtx context.Context, ag agent.Agent, event *a
 		relNewFiles = FilterAndNormalizePaths(changes.New, repoRoot)
 		relDeletedFiles = FilterAndNormalizePaths(changes.Deleted, repoRoot)
 		var statusModifiedFiles []string
-		statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, event.SessionID, subagentFiles).
+		statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, event.SessionID, subagentFiles, agentPaths{paths: modifiedFiles, cwd: event.CWD}).
 			narrow(logCtx, FilterAndNormalizePaths(changes.Modified, repoRoot), relNewFiles, relDeletedFiles)
 		relModifiedFiles = mergeUnique(relModifiedFiles, statusModifiedFiles)
 	}
@@ -3915,11 +3826,9 @@ func adoptInvestigateEnv(ctx context.Context, state *session.State, expectedAgen
 }
 
 // turnEditedPaths returns the files this turn's main transcript says the
-// agent edited, as recorded (usually absolute), counting from where an
-// unfinished turn the prompt followed began (PrePromptState.NamedFilesOffset).
-// Subagent transcripts are left out: a subagent's edits in its own throwaway
-// worktree belong to its task record (see strategy.SplitEditsByWorktree).
-// Failures yield none.
+// agent edited, as recorded (usually absolute). Subagent transcripts are left
+// out: a subagent's edits in its own throwaway worktree belong to its task
+// record (see strategy.SplitEditsByWorktree). Failures yield none.
 func turnEditedPaths(ctx context.Context, ag agent.Agent, transcriptRef, sessionID string) []string {
 	analyzer, ok := agent.AsTranscriptAnalyzer(ag)
 	if !ok {
@@ -3929,8 +3838,7 @@ func turnEditedPaths(ctx context.Context, ag agent.Agent, transcriptRef, session
 	if err != nil {
 		preState = nil
 	}
-	offset := preState.namedFilesOffset(resolveTranscriptOffset(ctx, preState, sessionID))
-	files, _, err := analyzer.ExtractModifiedFilesFromOffset(ctx, transcriptRef, offset)
+	files, _, err := analyzer.ExtractModifiedFilesFromOffset(ctx, transcriptRef, resolveTranscriptOffset(ctx, preState, sessionID))
 	if err != nil {
 		return nil
 	}
