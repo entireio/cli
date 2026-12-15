@@ -5094,6 +5094,35 @@ func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
 	require.NotNil(t, state.SessionIntent.EndedAt)
 }
 
+// The intent's end is recorded in the same save that ends the session. Saved
+// apart, a listing in between can clear the ended, content-free state as an
+// orphan before its intent end is recorded, and the end is never sent.
+func TestMarkSessionEndedRecordsIntentEndInTheSameSave(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	ctx := t.Context()
+	const id = "intent-end-same-save"
+	sentAt := time.Now().Add(-time.Minute)
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: sentAt, Phase: session.PhaseIdle, WorktreePath: testWorktreeRoot(t),
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: sentAt, SentText: "ship it", SentSetAt: &sentAt},
+	}))
+
+	// Inside an outer mutation, what markSessionEnded records in its own
+	// mutation is already on st, and what a later mutation would record is not.
+	require.NoError(t, strategy.MutateSessionState(ctx, id, func(st *strategy.SessionState) error {
+		ended, err := markSessionEnded(ctx, nil, id, nil, endedNow)
+		require.NoError(t, err)
+		require.True(t, ended)
+		require.Equal(t, session.PhaseEnded, st.Phase)
+		require.NotNil(t, st.SessionIntent.EndedAt, "the intent's end is recorded in the mutation that ends the session")
+		return nil
+	}))
+	require.Equal(t, []string{id}, *spawned, "one sender starts for the end, once the session is saved")
+}
+
 // TestHandleLifecycleSubagentEnd_SubagentStop_RecordsSubagentTokenUsage pins
 // that a completed task record carries the subagent's own token usage when
 // the stop payload has none, as Claude Code's never does: the subagent's
