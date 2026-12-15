@@ -873,6 +873,49 @@ func TestSessionIntent_OptOutStillReportsSessionEnd(t *testing.T) {
 	})
 }
 
+// Turning Entire off in the repository is an opt-out too. `entire session
+// stop` runs no hook, so it must not post an intent whose send failed or never
+// happened; only the end of an intent Entire may hold goes out.
+func TestSessionIntent_DisableIsAnOptOut(t *testing.T) {
+	t.Parallel()
+
+	disableAndStop := func(t *testing.T, env *TestEnv, sessionID string) {
+		t.Helper()
+		out, err := env.RunCLIWithError("disable")
+		require.NoError(t, err, "output: %s", out)
+		out, err = env.RunCLIWithError("session", "stop", sessionID, "--force")
+		require.NoError(t, err, "output: %s", out)
+	}
+
+	t.Run("send failed", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusGatewayTimeout })
+		_, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
+		require.Error(t, err, "the intent send fails")
+		server.set(func(s *sessionIntentServer) { s.postStatus = http.StatusOK })
+
+		disableAndStop(t, env, sessionID)
+		runSender(t, env, sessionID)
+		posts := server.recordedPosts()
+		require.Len(t, posts, 2)
+		require.Equal(t, []string{"ended_at"}, bodyKeys(posts[1].Body), "only the end goes out after disable")
+	})
+
+	t.Run("intent never sent", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
+
+		disableAndStop(t, env, sessionID)
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts(), "nothing goes out for an intent Entire never had")
+	})
+}
+
 // An opt-out that lands while a sender waits its turn, or while it runs the
 // privacy filter, holds back what that sender was about to send: a new intent
 // or a "still here". The end of an intent entire-api may hold still goes out.
