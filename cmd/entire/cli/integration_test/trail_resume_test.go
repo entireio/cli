@@ -143,10 +143,10 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 			writeTrailResumeIntegrationJSON(t, w, map[string]any{
 				"project": map[string]string{
 					"id": projectID, "name": "entireio", "region": "us", "ownerId": projectID,
-					"ownerType": "org", "createdAt": "2026-09-01T00:00:00Z",
+					"ownerType": "org", "provider": "github", "createdAt": "2026-09-01T00:00:00Z",
 					"primaryProcessingCell": trailResumeIntegrationClusterSlug, "apiUrl": serverURLWithPath(r, ""),
 				},
-				"reference": map[string]string{"host": "gh", "project": "entireio"},
+				"reference": map[string]string{"host": "gh", "forge_prefix": "gh", "project": "entireio"},
 			})
 		case r.Method == http.MethodGet && (r.URL.Path == parentPath || r.URL.Path == "/api/v1/gh/entireio/trails/321"):
 			writeTrailResumeIntegrationJSON(t, w, parent)

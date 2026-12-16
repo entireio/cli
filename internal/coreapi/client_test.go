@@ -578,7 +578,7 @@ func TestGetRepoDetach_UnknownStatusPassesThrough(t *testing.T) {
 func TestListRepoPeople_NullDirectGrantDecodes(t *testing.T) {
 	t.Parallel()
 
-	c := rawJSONClient(t, `{"items":[{"accountId":"01H0000000000000000000000A","handle":"github:alice","provider":"github","displayName":"Alice","role":"mirror_source_admin","directGrant":null,"sources":[{"source":"github","role":"mirror_source_admin"}]}],"total_count":1}`)
+	c := rawJSONClient(t, `{"items":[{"accountId":"01H0000000000000000000000A","handle":"github:alice","provider":"github","displayName":"Alice","role":"mirror_source_admin","directGrant":null,"sources":[{"source":"github","role":"mirror_source_admin","grantee_type":"account","grantee_id":"01H0000000000000000000000A"}]}],"total_count":1}`)
 	out, err := c.ListRepoPeople(context.Background(), ListRepoPeopleParams{RepoId: "01H0000000000000000000000R"})
 	if err != nil {
 		t.Fatalf("ListRepoPeople with a null directGrant must decode, got: %v", err)
@@ -632,7 +632,7 @@ func TestListTeamMembers_UnknownStatusPassesThrough(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte(`{"members":[{"account_id":"01H0000000000000000000000A","status":"suspended"}]}`)); err != nil {
+		if _, err := w.Write([]byte(`{"members":[{"account_id":"01H0000000000000000000000A","status":"suspended"}],"total_count":1}`)); err != nil {
 			t.Errorf("writing test response: %v", err)
 		}
 	}))

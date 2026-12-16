@@ -531,8 +531,8 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 	body := `{
       "global": {
         "accountId":"01KYNMWZ7DDDM2H42SM8TBTQP9","handle":"toothbrush",
-        "homeJurisdiction":"au","createdAt":"2026-07-29T00:37:55.565548Z",
-        "handles":[{"provider":"github","handle":"toothbrush","providerUserId":"423357"}]
+        "homeJurisdiction":"au","createdAt":"2026-07-29T00:37:55.565548Z","sso_managed":false,
+        "handles":[{"provider":"github","handle":"toothbrush","providerUserId":"423357","signs_in":true}]
       },
       "auth":   {"provider":"github","providerUserId":"423357"},
       "regionalUnavailable": {

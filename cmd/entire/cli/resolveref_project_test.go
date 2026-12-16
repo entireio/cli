@@ -62,7 +62,7 @@ func projectByNameHandler(t *testing.T, gotName *string) http.HandlerFunc {
 			return
 		}
 		*gotName = r.URL.Query().Get("name")
-		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{ID: ulidProjectWidgets, Name: *gotName, OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})})
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: ulidProjectWidgets, Name: *gotName, OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})})
 	}
 }
 
@@ -97,7 +97,8 @@ func TestResolveProjectRefNamed_EtULIDShapedName(t *testing.T) {
 
 // mirrorProject is a GitHub owner's mirror project as Core reports it.
 var mirrorProject = coreapi.Project{
-	ID: ulidProjectWidgets, Name: mirrorProjectNamePrefix + ulidOrgAcme,
+	Provider: coreapi.ProjectProviderGithub,
+	ID:       ulidProjectWidgets, Name: mirrorProjectNamePrefix + ulidOrgAcme,
 	OwnerId: ulidOrgAcme, OwnerName: coreapi.NewOptString("acme"), OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
 }
 
@@ -349,7 +350,7 @@ func TestProjectList_References(t *testing.T) {
 	ownerless := mirrorProject
 	ownerless.ID, ownerless.Name, ownerless.OwnerName = ulidResolvedAcct, mirrorProjectNamePrefix+"999", coreapi.OptString{}
 	projects := []coreapi.Project{
-		{ID: ulidResolvedAcct, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg, OwnerName: coreapi.NewOptString("acme"), Region: "us"},
+		{ID: ulidResolvedAcct, Name: "Widgets", Provider: coreapi.ProjectProviderEntire, OwnerType: coreapi.ProjectOwnerTypeOrg, OwnerName: coreapi.NewOptString("acme"), Region: "us"},
 		mirrorProject,
 		ownerless,
 	}

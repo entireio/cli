@@ -149,7 +149,8 @@ func (f *saFakeCore) serve(w http.ResponseWriter, r *http.Request) {
 	switch route {
 	case "GET /api/v1/projects":
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{
-			ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg,
+			Provider: coreapi.ProjectProviderEntire,
+			ID:       saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg,
 		})})
 	case "GET /api/v1/projects/" + saTestProjectID + "/repos":
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectReposOutputBody{Repo: coreapi.NewOptRepo(coreapi.Repo{
@@ -164,13 +165,14 @@ func (f *saFakeCore) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/v1/project-resolver/gh/acme":
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.ResolveProjectOutputBody{
 			Project: coreapi.Project{
-				ID: saTestProjectID, Name: mirrorProjectNamePrefix + "1234", OwnerName: coreapi.NewOptString("acme"),
+				Provider: coreapi.ProjectProviderEntire,
+				ID:       saTestProjectID, Name: mirrorProjectNamePrefix + "1234", OwnerName: coreapi.NewOptString("acme"),
 				OwnerType: coreapi.ProjectOwnerTypeOrg,
 			},
 			Reference: coreapi.ProjectReference{ForgePrefix: "gh", Project: "acme"},
 		})
 	case "GET /api/v1/projects/" + saTestProjectID:
-		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg})
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg})
 	case "GET " + saBase:
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListServiceAccountsOutputBody{ServiceAccounts: f.accounts})
 	case "POST " + saBase:

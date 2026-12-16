@@ -43,7 +43,8 @@ func (f *fakeDetachCore) handler(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
 			assert.Equal(t, "acme", r.URL.Query().Get("name"))
 			writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{
-				ID: testProjectULID, Name: "acme", OwnerId: "01OWNER", OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
+				Provider: coreapi.ProjectProviderEntire,
+				ID:       testProjectULID, Name: "acme", OwnerId: "01OWNER", OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
 			})})
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/mirrors/placements"):
 			assert.Equal(t, "octocat", r.URL.Query().Get("owner"))

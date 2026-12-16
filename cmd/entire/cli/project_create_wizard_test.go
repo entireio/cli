@@ -232,10 +232,10 @@ func (f *fakeProjectCore) handler(t *testing.T) http.HandlerFunc {
 		case "GET /api/v1/me":
 			reply(`{"auth":{"provider":"github","providerUserId":"1"},
 				"global":{"accountId":"` + testWizardAccountULID + `","createdAt":"2026-01-01T00:00:00Z",
-				"handle":"alice","handles":[],"homeJurisdiction":"us"}}`)
+				"handle":"alice","handles":[],"homeJurisdiction":"us","sso_managed":false}}`)
 		case "GET /api/v1/orgs":
-			reply(`{"orgs":[{"id":"` + testWizardAcmeULID + `","name":"acme","region":"eu","createdAt":"2026-01-01T00:00:00Z",
-				"capabilities":{"canCreateProject":true,"canManageMembers":true,"canDelete":true,"canChangeOwners":true}}]}`)
+			reply(`{"orgs":[{"id":"` + testWizardAcmeULID + `","name":"acme","region":"eu","createdAt":"2026-01-01T00:00:00Z","allow_external_invitations":false,
+				"capabilities":{"canCreateProject":true,"canManageMembers":true,"canDelete":true,"canChangeOwners":true,"canListProjects":true,"canManageBilling":true,"canView":true}}]}`)
 		case "GET /api/v1/topology":
 			reply(`{"jurisdictions":[{"id":"us","label":"United States","regions":[]},{"id":"eu","label":"Europe","regions":[]}]}`)
 		case "GET /api/v1/projects":
@@ -258,7 +258,7 @@ func (f *fakeProjectCore) handler(t *testing.T) http.HandlerFunc {
 				ownerField = ""
 			}
 			reply(`{"id":"01HZX7QPR0JECT000000000000","name":"` + body.Name + `","ownerId":"` + body.OwnerId + `",` +
-				ownerField + `"ownerType":"` + string(body.OwnerType) + `","region":"` + body.Region.Or("us") +
+				ownerField + `"provider":"entire","ownerType":"` + string(body.OwnerType) + `","region":"` + body.Region.Or("us") +
 				`","primaryProcessingCell":"` + f.respondedCell(body) +
 				`","createdAt":"2026-01-01T00:00:00Z"}`)
 		default:

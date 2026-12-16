@@ -82,9 +82,9 @@ type fakeCreateProject struct {
 
 func (p fakeCreateProject) json() map[string]any {
 	return map[string]any{
-		"id": p.id, "name": p.name, "ownerType": "org", "ownerId": "01ARZ3NDEKTSV4RRFFQ69G5FOW", "ownerName": "acme-inc",
+		"id": p.id, "name": p.name, "ownerType": "org", "provider": "entire", "ownerId": "01ARZ3NDEKTSV4RRFFQ69G5FOW", "ownerName": "acme-inc",
 		"region": "us", "createdAt": "2026-01-01T00:00:00Z", "repositoryCount": 3,
-		"capabilities": map[string]any{"canCreateRepository": p.canCreate, "canDelete": false, "canManageAccess": false, "canManageTrails": false},
+		"capabilities": map[string]any{"canCreateRepository": p.canCreate, "canDelete": false, "canManageAccess": false, "canManageTrails": false, "canManagePlugins": false},
 	}
 }
 
@@ -492,7 +492,8 @@ func TestRepoCreate_NextSteps(t *testing.T) {
 func wizardTestProjects() []coreapi.Project {
 	project := func(id, name, owner string, repos int64, canCreate bool) coreapi.Project {
 		return coreapi.Project{
-			ID: id, Name: name, OwnerName: coreapi.NewOptString(owner), Region: "us",
+			Provider: coreapi.ProjectProviderEntire,
+			ID:       id, Name: name, OwnerName: coreapi.NewOptString(owner), Region: "us",
 			RepositoryCount: coreapi.NewOptInt64(repos),
 			Capabilities:    coreapi.NewOptProjectCapabilities(coreapi.ProjectCapabilities{CanCreateRepository: canCreate}),
 		}
@@ -524,7 +525,7 @@ func fixedNames(t *testing.T, byProject map[string][]string) *repoNameIndex {
 
 func TestRepoCreateProjects_OnlyCreatableSortedByName(t *testing.T) {
 	t.Parallel()
-	projects := append(wizardTestProjects(), coreapi.Project{ID: "01ARZ3NDEKTSV4RRFFQ69G5FA4", Name: "nocaps"})
+	projects := append(wizardTestProjects(), coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: "01ARZ3NDEKTSV4RRFFQ69G5FA4", Name: "nocaps"})
 	rows := repoCreateProjects(projects)
 	names := make([]string, len(rows))
 	for i, r := range rows {
@@ -536,7 +537,8 @@ func TestRepoCreateProjects_OnlyCreatableSortedByName(t *testing.T) {
 func TestRepoCreateProjects_LeavesOutMirrorProjects(t *testing.T) {
 	t.Parallel()
 	mirror := coreapi.Project{
-		ID: "01KSAMGR8YW1KR3RF03RC70K93", Name: mirrorProjectNamePrefix + "01KSAMGR8YW1KR3RF03RC70K93",
+		Provider: coreapi.ProjectProviderGithub,
+		ID:       "01KSAMGR8YW1KR3RF03RC70K93", Name: mirrorProjectNamePrefix + "01KSAMGR8YW1KR3RF03RC70K93",
 		OwnerName:    coreapi.NewOptString("acme-inc"),
 		Capabilities: coreapi.NewOptProjectCapabilities(coreapi.ProjectCapabilities{CanCreateRepository: true}),
 	}

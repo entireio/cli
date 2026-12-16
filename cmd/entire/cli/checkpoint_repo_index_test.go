@@ -118,9 +118,9 @@ func TestCheckpointRepoIndex_PagesAndTruncation(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("pageToken") == "" {
-			fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[]},{"id":"empty","name":"empty","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/empty","provider":"github","checkpointCount":0,"placements":[]}],"nextPageToken":"next","truncated":true}`)
+			fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","repoGroupId":"g","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[]},{"id":"empty","name":"empty","repoGroupId":"g","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/empty","provider":"github","checkpointCount":0,"placements":[]}],"nextPageToken":"next","truncated":true}`)
 		} else {
-			fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]}],"truncated":true}`)
+			fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","repoGroupId":"g","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]}],"truncated":true}`)
 		}
 	}))
 	defer srv.Close()
@@ -172,7 +172,7 @@ func TestLoadDispatchWizardScope_OneIndexWalk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[{"id":"one","cell":"us","clusterSlug":"us","mirror":true,"jurisdiction":"us","status":"ready"}]},{"id":"native","name":"native","cell":"eu","clusterSlug":"eu","jurisdiction":"eu","visibility":"private","full_name":"project/native","provider":"entire","checkpointCount":1,"placements":[{"id":"two","cell":"eu","clusterSlug":"eu","mirror":false,"jurisdiction":"eu","status":"ready"}]}],"truncated":false}`)
+		fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","repoGroupId":"g","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[{"id":"one","cell":"us","clusterSlug":"us","mirror":true,"jurisdiction":"us","status":"ready"}]},{"id":"native","name":"native","repoGroupId":"g","cell":"eu","clusterSlug":"eu","jurisdiction":"eu","visibility":"private","full_name":"project/native","provider":"entire","checkpointCount":1,"placements":[{"id":"two","cell":"eu","clusterSlug":"eu","mirror":false,"jurisdiction":"eu","status":"ready"}]}],"truncated":false}`)
 	}))
 	defer srv.Close()
 	old, oldHome := newCellCoreClient, resolveDispatchWizardHome
@@ -197,7 +197,7 @@ func TestCompleteRepoFlag_OnePageAndPrefix(t *testing.T) {
 			t.Errorf("unexpected query: %s", r.URL)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]},{"id":"mirror","name":"old","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"github","checkpointCount":1,"placements":[]}],"nextPageToken":"more","truncated":true}`)
+		fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","repoGroupId":"g","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]},{"id":"mirror","name":"old","repoGroupId":"g","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"github","checkpointCount":1,"placements":[]}],"nextPageToken":"more","truncated":true}`)
 	}))
 	defer srv.Close()
 	old := newCellCoreClient
