@@ -150,6 +150,8 @@ both `total_count` and its deprecated alias `totalCount`. ogen maps both to the
 Go field `TotalCount` and aborts on the conflict.
 
 **Fix upstream:** none. Core keeps the alias until its 14 June 2027 sunset.
+`total_count` is on the optional list (2b), so a core that sends only the old
+name still decodes.
 
 **Workaround:** `spec/normalize.go` (`dropLegacyTotalCount`) drops `totalCount`
 from every schema that also has `total_count`. Delete the transform after the

@@ -562,17 +562,17 @@ func (s *AcceptMeInvitationOKScope) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/AcceptedInvitation
 type AcceptedInvitation struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI                  `json:"$schema"`
-	Membership      OptMembership           `json:"membership"`
-	OrgId           string                  `json:"orgId"`
-	OrgName         string                  `json:"orgName"`
-	ProjectId       OptString               `json:"projectId"`
-	ProjectName     OptString               `json:"projectName"`
-	Reference       OptInvitationReference  `json:"reference"`
-	RepoId          OptString               `json:"repoId"`
-	RepoName        OptString               `json:"repoName"`
-	Role            AcceptedInvitationRole  `json:"role"`
-	Scope           AcceptedInvitationScope `json:"scope"`
+	Schema          OptURI                     `json:"$schema"`
+	Membership      OptMembership              `json:"membership"`
+	OrgId           string                     `json:"orgId"`
+	OrgName         string                     `json:"orgName"`
+	ProjectId       OptString                  `json:"projectId"`
+	ProjectName     OptString                  `json:"projectName"`
+	Reference       OptInvitationReference     `json:"reference"`
+	RepoId          OptString                  `json:"repoId"`
+	RepoName        OptString                  `json:"repoName"`
+	Role            OptAcceptedInvitationRole  `json:"role"`
+	Scope           OptAcceptedInvitationScope `json:"scope"`
 	AdditionalProps AcceptedInvitationAdditional
 }
 
@@ -622,12 +622,12 @@ func (s *AcceptedInvitation) GetRepoName() OptString {
 }
 
 // GetRole returns the value of Role.
-func (s *AcceptedInvitation) GetRole() AcceptedInvitationRole {
+func (s *AcceptedInvitation) GetRole() OptAcceptedInvitationRole {
 	return s.Role
 }
 
 // GetScope returns the value of Scope.
-func (s *AcceptedInvitation) GetScope() AcceptedInvitationScope {
+func (s *AcceptedInvitation) GetScope() OptAcceptedInvitationScope {
 	return s.Scope
 }
 
@@ -682,12 +682,12 @@ func (s *AcceptedInvitation) SetRepoName(val OptString) {
 }
 
 // SetRole sets the value of Role.
-func (s *AcceptedInvitation) SetRole(val AcceptedInvitationRole) {
+func (s *AcceptedInvitation) SetRole(val OptAcceptedInvitationRole) {
 	s.Role = val
 }
 
 // SetScope sets the value of Scope.
-func (s *AcceptedInvitation) SetScope(val AcceptedInvitationScope) {
+func (s *AcceptedInvitation) SetScope(val OptAcceptedInvitationScope) {
 	s.Scope = val
 }
 
@@ -7607,7 +7607,7 @@ type CreatedOrg struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
 	// Whether an organization that enforces single sign-on still admits accounts by invitation.
-	AllowExternalInvitations bool               `json:"allow_external_invitations"`
+	AllowExternalInvitations OptBool            `json:"allow_external_invitations"`
 	Capabilities             OptOrgCapabilities `json:"capabilities"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
@@ -7636,7 +7636,7 @@ func (s *CreatedOrg) GetSchema() OptURI {
 }
 
 // GetAllowExternalInvitations returns the value of AllowExternalInvitations.
-func (s *CreatedOrg) GetAllowExternalInvitations() bool {
+func (s *CreatedOrg) GetAllowExternalInvitations() OptBool {
 	return s.AllowExternalInvitations
 }
 
@@ -7696,7 +7696,7 @@ func (s *CreatedOrg) SetSchema(val OptURI) {
 }
 
 // SetAllowExternalInvitations sets the value of AllowExternalInvitations.
-func (s *CreatedOrg) SetAllowExternalInvitations(val bool) {
+func (s *CreatedOrg) SetAllowExternalInvitations(val OptBool) {
 	s.AllowExternalInvitations = val
 }
 
@@ -7908,7 +7908,7 @@ type CreatedProject struct {
 	// Stored processing cell ID, not a cluster slug. Empty when the project is unassigned.
 	PrimaryProcessingCell OptString `json:"primaryProcessingCell"`
 	// The project's forge. Clients must tolerate providers added later.
-	Provider CreatedProjectProvider `json:"provider"`
+	Provider OptCreatedProjectProvider `json:"provider"`
 	// Public route. Omitted when the project has no public name, for example a GitHub project with no
 	// live GitHub App installation.
 	Reference OptProjectReference `json:"reference"`
@@ -7985,7 +7985,7 @@ func (s *CreatedProject) GetPrimaryProcessingCell() OptString {
 }
 
 // GetProvider returns the value of Provider.
-func (s *CreatedProject) GetProvider() CreatedProjectProvider {
+func (s *CreatedProject) GetProvider() OptCreatedProjectProvider {
 	return s.Provider
 }
 
@@ -8075,7 +8075,7 @@ func (s *CreatedProject) SetPrimaryProcessingCell(val OptString) {
 }
 
 // SetProvider sets the value of Provider.
-func (s *CreatedProject) SetProvider(val CreatedProjectProvider) {
+func (s *CreatedProject) SetProvider(val OptCreatedProjectProvider) {
 	s.Provider = val
 }
 
@@ -13730,7 +13730,7 @@ type ListOrgPeopleOutputBody struct {
 	// Present only when more entries remain.
 	NextCursor OptString `json:"next_cursor"`
 	// Number of entries matching the filters, independent of the cursor.
-	TotalCount      int64 `json:"total_count"`
+	TotalCount      OptInt64 `json:"total_count"`
 	AdditionalProps ListOrgPeopleOutputBodyAdditional
 }
 
@@ -13760,7 +13760,7 @@ func (s *ListOrgPeopleOutputBody) GetNextCursor() OptString {
 }
 
 // GetTotalCount returns the value of TotalCount.
-func (s *ListOrgPeopleOutputBody) GetTotalCount() int64 {
+func (s *ListOrgPeopleOutputBody) GetTotalCount() OptInt64 {
 	return s.TotalCount
 }
 
@@ -13795,7 +13795,7 @@ func (s *ListOrgPeopleOutputBody) SetNextCursor(val OptString) {
 }
 
 // SetTotalCount sets the value of TotalCount.
-func (s *ListOrgPeopleOutputBody) SetTotalCount(val int64) {
+func (s *ListOrgPeopleOutputBody) SetTotalCount(val OptInt64) {
 	s.TotalCount = val
 }
 
@@ -17449,7 +17449,7 @@ type ListTeamMembersOutputBody struct {
 	// Present only when more members remain.
 	NextCursor OptString `json:"next_cursor"`
 	// Members matching the filters, independent of the cursor.
-	TotalCount      int64 `json:"total_count"`
+	TotalCount      OptInt64 `json:"total_count"`
 	AdditionalProps ListTeamMembersOutputBodyAdditional
 }
 
@@ -17469,7 +17469,7 @@ func (s *ListTeamMembersOutputBody) GetNextCursor() OptString {
 }
 
 // GetTotalCount returns the value of TotalCount.
-func (s *ListTeamMembersOutputBody) GetTotalCount() int64 {
+func (s *ListTeamMembersOutputBody) GetTotalCount() OptInt64 {
 	return s.TotalCount
 }
 
@@ -17494,7 +17494,7 @@ func (s *ListTeamMembersOutputBody) SetNextCursor(val OptString) {
 }
 
 // SetTotalCount sets the value of TotalCount.
-func (s *ListTeamMembersOutputBody) SetTotalCount(val int64) {
+func (s *ListTeamMembersOutputBody) SetTotalCount(val OptInt64) {
 	s.TotalCount = val
 }
 
@@ -17613,7 +17613,7 @@ type ListTeamsOutputBody struct {
 	NextCursor OptString `json:"next_cursor"`
 	Teams      []Team    `json:"teams"`
 	// Teams matching the filters that the caller can view, independent of the cursor.
-	TotalCount      int64 `json:"total_count"`
+	TotalCount      OptInt64 `json:"total_count"`
 	AdditionalProps ListTeamsOutputBodyAdditional
 }
 
@@ -17633,7 +17633,7 @@ func (s *ListTeamsOutputBody) GetTeams() []Team {
 }
 
 // GetTotalCount returns the value of TotalCount.
-func (s *ListTeamsOutputBody) GetTotalCount() int64 {
+func (s *ListTeamsOutputBody) GetTotalCount() OptInt64 {
 	return s.TotalCount
 }
 
@@ -17658,7 +17658,7 @@ func (s *ListTeamsOutputBody) SetTeams(val []Team) {
 }
 
 // SetTotalCount sets the value of TotalCount.
-func (s *ListTeamsOutputBody) SetTotalCount(val int64) {
+func (s *ListTeamsOutputBody) SetTotalCount(val OptInt64) {
 	s.TotalCount = val
 }
 
@@ -17681,13 +17681,13 @@ func (s *ListTeamsOutputBodyAdditional) init() ListTeamsOutputBodyAdditional {
 // Ref: #/components/schemas/LookupBySlugOutputBody
 type LookupBySlugOutputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI `json:"$schema"`
-	Cell            string `json:"cell"`
-	Jurisdiction    string `json:"jurisdiction"`
-	Owner           string `json:"owner"`
-	Repo            string `json:"repo"`
-	RepoGroupId     string `json:"repoGroupId"`
-	RepoId          string `json:"repoId"`
+	Schema          OptURI    `json:"$schema"`
+	Cell            string    `json:"cell"`
+	Jurisdiction    string    `json:"jurisdiction"`
+	Owner           string    `json:"owner"`
+	Repo            string    `json:"repo"`
+	RepoGroupId     OptString `json:"repoGroupId"`
+	RepoId          string    `json:"repoId"`
 	AdditionalProps LookupBySlugOutputBodyAdditional
 }
 
@@ -17717,7 +17717,7 @@ func (s *LookupBySlugOutputBody) GetRepo() string {
 }
 
 // GetRepoGroupId returns the value of RepoGroupId.
-func (s *LookupBySlugOutputBody) GetRepoGroupId() string {
+func (s *LookupBySlugOutputBody) GetRepoGroupId() OptString {
 	return s.RepoGroupId
 }
 
@@ -17757,7 +17757,7 @@ func (s *LookupBySlugOutputBody) SetRepo(val string) {
 }
 
 // SetRepoGroupId sets the value of RepoGroupId.
-func (s *LookupBySlugOutputBody) SetRepoGroupId(val string) {
+func (s *LookupBySlugOutputBody) SetRepoGroupId(val OptString) {
 	s.RepoGroupId = val
 }
 
@@ -18045,7 +18045,7 @@ type MeGlobal struct {
 	ServiceAccount OptMeServiceAccount `json:"service_account"`
 	// True when the organization's identity provider manages the account: a WorkOS handle is the only
 	// handle that signs in. A linked handle does not change it. DELETE /me refuses such an account.
-	SSOManaged bool `json:"sso_managed"`
+	SSOManaged OptBool `json:"sso_managed"`
 	// The account's Entire username. Empty until claimed.
 	Username        OptString `json:"username"`
 	AdditionalProps MeGlobalAdditional
@@ -18117,7 +18117,7 @@ func (s *MeGlobal) GetServiceAccount() OptMeServiceAccount {
 }
 
 // GetSSOManaged returns the value of SSOManaged.
-func (s *MeGlobal) GetSSOManaged() bool {
+func (s *MeGlobal) GetSSOManaged() OptBool {
 	return s.SSOManaged
 }
 
@@ -18197,7 +18197,7 @@ func (s *MeGlobal) SetServiceAccount(val OptMeServiceAccount) {
 }
 
 // SetSSOManaged sets the value of SSOManaged.
-func (s *MeGlobal) SetSSOManaged(val bool) {
+func (s *MeGlobal) SetSSOManaged(val OptBool) {
 	s.SSOManaged = val
 }
 
@@ -18251,7 +18251,7 @@ type MeIdentityHandle struct {
 	ProviderUserId string  `json:"providerUserId"`
 	// False for a linked handle, which never signs in to the account. Clients that predate this field
 	// treat a handle as signing in.
-	SignsIn         bool `json:"signs_in"`
+	SignsIn         OptBool `json:"signs_in"`
 	AdditionalProps MeIdentityHandleAdditional
 }
 
@@ -18286,7 +18286,7 @@ func (s *MeIdentityHandle) GetProviderUserId() string {
 }
 
 // GetSignsIn returns the value of SignsIn.
-func (s *MeIdentityHandle) GetSignsIn() bool {
+func (s *MeIdentityHandle) GetSignsIn() OptBool {
 	return s.SignsIn
 }
 
@@ -18326,7 +18326,7 @@ func (s *MeIdentityHandle) SetProviderUserId(val string) {
 }
 
 // SetSignsIn sets the value of SignsIn.
-func (s *MeIdentityHandle) SetSignsIn(val bool) {
+func (s *MeIdentityHandle) SetSignsIn(val OptBool) {
 	s.SignsIn = val
 }
 
@@ -20433,6 +20433,98 @@ func (s *OIDCProviderAttributeAdditional) init() OIDCProviderAttributeAdditional
 	return m
 }
 
+// NewOptAcceptedInvitationRole returns new OptAcceptedInvitationRole with value set to v.
+func NewOptAcceptedInvitationRole(v AcceptedInvitationRole) OptAcceptedInvitationRole {
+	return OptAcceptedInvitationRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAcceptedInvitationRole is optional AcceptedInvitationRole.
+type OptAcceptedInvitationRole struct {
+	Value AcceptedInvitationRole
+	Set   bool
+}
+
+// IsSet returns true if OptAcceptedInvitationRole was set.
+func (o OptAcceptedInvitationRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAcceptedInvitationRole) Reset() {
+	var v AcceptedInvitationRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAcceptedInvitationRole) SetTo(v AcceptedInvitationRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAcceptedInvitationRole) Get() (v AcceptedInvitationRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAcceptedInvitationRole) Or(d AcceptedInvitationRole) AcceptedInvitationRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAcceptedInvitationScope returns new OptAcceptedInvitationScope with value set to v.
+func NewOptAcceptedInvitationScope(v AcceptedInvitationScope) OptAcceptedInvitationScope {
+	return OptAcceptedInvitationScope{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAcceptedInvitationScope is optional AcceptedInvitationScope.
+type OptAcceptedInvitationScope struct {
+	Value AcceptedInvitationScope
+	Set   bool
+}
+
+// IsSet returns true if OptAcceptedInvitationScope was set.
+func (o OptAcceptedInvitationScope) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAcceptedInvitationScope) Reset() {
+	var v AcceptedInvitationScope
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAcceptedInvitationScope) SetTo(v AcceptedInvitationScope) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAcceptedInvitationScope) Get() (v AcceptedInvitationScope, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAcceptedInvitationScope) Or(d AcceptedInvitationScope) AcceptedInvitationScope {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptAccountIdentity returns new OptAccountIdentity with value set to v.
 func NewOptAccountIdentity(v AccountIdentity) OptAccountIdentity {
 	return OptAccountIdentity{
@@ -21623,6 +21715,52 @@ func (o OptCreatedOrgProvider) Get() (v CreatedOrgProvider, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptCreatedOrgProvider) Or(d CreatedOrgProvider) CreatedOrgProvider {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCreatedProjectProvider returns new OptCreatedProjectProvider with value set to v.
+func NewOptCreatedProjectProvider(v CreatedProjectProvider) OptCreatedProjectProvider {
+	return OptCreatedProjectProvider{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreatedProjectProvider is optional CreatedProjectProvider.
+type OptCreatedProjectProvider struct {
+	Value CreatedProjectProvider
+	Set   bool
+}
+
+// IsSet returns true if OptCreatedProjectProvider was set.
+func (o OptCreatedProjectProvider) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreatedProjectProvider) Reset() {
+	var v CreatedProjectProvider
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreatedProjectProvider) SetTo(v CreatedProjectProvider) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreatedProjectProvider) Get() (v CreatedProjectProvider, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreatedProjectProvider) Or(d CreatedProjectProvider) CreatedProjectProvider {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -25447,6 +25585,52 @@ func (o OptProjectPluginInstallationSuspendedBy) Or(d ProjectPluginInstallationS
 	return d
 }
 
+// NewOptProjectProvider returns new OptProjectProvider with value set to v.
+func NewOptProjectProvider(v ProjectProvider) OptProjectProvider {
+	return OptProjectProvider{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectProvider is optional ProjectProvider.
+type OptProjectProvider struct {
+	Value ProjectProvider
+	Set   bool
+}
+
+// IsSet returns true if OptProjectProvider was set.
+func (o OptProjectProvider) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectProvider) Reset() {
+	var v ProjectProvider
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectProvider) SetTo(v ProjectProvider) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectProvider) Get() (v ProjectProvider, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectProvider) Or(d ProjectProvider) ProjectProvider {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptProjectReference returns new OptProjectReference with value set to v.
 func NewOptProjectReference(v ProjectReference) OptProjectReference {
 	return OptProjectReference{
@@ -25487,6 +25671,52 @@ func (o OptProjectReference) Get() (v ProjectReference, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptProjectReference) Or(d ProjectReference) ProjectReference {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectReferenceForgePrefix returns new OptProjectReferenceForgePrefix with value set to v.
+func NewOptProjectReferenceForgePrefix(v ProjectReferenceForgePrefix) OptProjectReferenceForgePrefix {
+	return OptProjectReferenceForgePrefix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectReferenceForgePrefix is optional ProjectReferenceForgePrefix.
+type OptProjectReferenceForgePrefix struct {
+	Value ProjectReferenceForgePrefix
+	Set   bool
+}
+
+// IsSet returns true if OptProjectReferenceForgePrefix was set.
+func (o OptProjectReferenceForgePrefix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectReferenceForgePrefix) Reset() {
+	var v ProjectReferenceForgePrefix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectReferenceForgePrefix) SetTo(v ProjectReferenceForgePrefix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectReferenceForgePrefix) Get() (v ProjectReferenceForgePrefix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectReferenceForgePrefix) Or(d ProjectReferenceForgePrefix) ProjectReferenceForgePrefix {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -26229,6 +26459,52 @@ func (o OptResourcePersonSourceCapabilities) Or(d ResourcePersonSourceCapabiliti
 	return d
 }
 
+// NewOptResourcePersonSourceGranteeType returns new OptResourcePersonSourceGranteeType with value set to v.
+func NewOptResourcePersonSourceGranteeType(v ResourcePersonSourceGranteeType) OptResourcePersonSourceGranteeType {
+	return OptResourcePersonSourceGranteeType{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptResourcePersonSourceGranteeType is optional ResourcePersonSourceGranteeType.
+type OptResourcePersonSourceGranteeType struct {
+	Value ResourcePersonSourceGranteeType
+	Set   bool
+}
+
+// IsSet returns true if OptResourcePersonSourceGranteeType was set.
+func (o OptResourcePersonSourceGranteeType) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptResourcePersonSourceGranteeType) Reset() {
+	var v ResourcePersonSourceGranteeType
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptResourcePersonSourceGranteeType) SetTo(v ResourcePersonSourceGranteeType) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptResourcePersonSourceGranteeType) Get() (v ResourcePersonSourceGranteeType, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptResourcePersonSourceGranteeType) Or(d ResourcePersonSourceGranteeType) ResourcePersonSourceGranteeType {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -26464,7 +26740,7 @@ type Org struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
 	// Whether an organization that enforces single sign-on still admits accounts by invitation.
-	AllowExternalInvitations bool               `json:"allow_external_invitations"`
+	AllowExternalInvitations OptBool            `json:"allow_external_invitations"`
 	Capabilities             OptOrgCapabilities `json:"capabilities"`
 	CreatedAt                time.Time          `json:"createdAt"`
 	// Whether the organization has a linked directory for directory sync. linked: at least one directory
@@ -26489,7 +26765,7 @@ func (s *Org) GetSchema() OptURI {
 }
 
 // GetAllowExternalInvitations returns the value of AllowExternalInvitations.
-func (s *Org) GetAllowExternalInvitations() bool {
+func (s *Org) GetAllowExternalInvitations() OptBool {
 	return s.AllowExternalInvitations
 }
 
@@ -26544,7 +26820,7 @@ func (s *Org) SetSchema(val OptURI) {
 }
 
 // SetAllowExternalInvitations sets the value of AllowExternalInvitations.
-func (s *Org) SetAllowExternalInvitations(val bool) {
+func (s *Org) SetAllowExternalInvitations(val OptBool) {
 	s.AllowExternalInvitations = val
 }
 
@@ -26612,12 +26888,12 @@ type OrgCapabilities struct {
 	CanCreateProject bool `json:"canCreateProject"`
 	CanDelete        bool `json:"canDelete"`
 	// Whether the caller may list this org's projects.
-	CanListProjects bool `json:"canListProjects"`
+	CanListProjects OptBool `json:"canListProjects"`
 	// Whether the caller may view and manage this org's billing.
-	CanManageBilling bool `json:"canManageBilling"`
-	CanManageMembers bool `json:"canManageMembers"`
+	CanManageBilling OptBool `json:"canManageBilling"`
+	CanManageMembers bool    `json:"canManageMembers"`
 	// Whether the caller may see this org's projects and members.
-	CanView         bool `json:"canView"`
+	CanView         OptBool `json:"canView"`
 	AdditionalProps OrgCapabilitiesAdditional
 }
 
@@ -26637,12 +26913,12 @@ func (s *OrgCapabilities) GetCanDelete() bool {
 }
 
 // GetCanListProjects returns the value of CanListProjects.
-func (s *OrgCapabilities) GetCanListProjects() bool {
+func (s *OrgCapabilities) GetCanListProjects() OptBool {
 	return s.CanListProjects
 }
 
 // GetCanManageBilling returns the value of CanManageBilling.
-func (s *OrgCapabilities) GetCanManageBilling() bool {
+func (s *OrgCapabilities) GetCanManageBilling() OptBool {
 	return s.CanManageBilling
 }
 
@@ -26652,7 +26928,7 @@ func (s *OrgCapabilities) GetCanManageMembers() bool {
 }
 
 // GetCanView returns the value of CanView.
-func (s *OrgCapabilities) GetCanView() bool {
+func (s *OrgCapabilities) GetCanView() OptBool {
 	return s.CanView
 }
 
@@ -26677,12 +26953,12 @@ func (s *OrgCapabilities) SetCanDelete(val bool) {
 }
 
 // SetCanListProjects sets the value of CanListProjects.
-func (s *OrgCapabilities) SetCanListProjects(val bool) {
+func (s *OrgCapabilities) SetCanListProjects(val OptBool) {
 	s.CanListProjects = val
 }
 
 // SetCanManageBilling sets the value of CanManageBilling.
-func (s *OrgCapabilities) SetCanManageBilling(val bool) {
+func (s *OrgCapabilities) SetCanManageBilling(val OptBool) {
 	s.CanManageBilling = val
 }
 
@@ -26692,7 +26968,7 @@ func (s *OrgCapabilities) SetCanManageMembers(val bool) {
 }
 
 // SetCanView sets the value of CanView.
-func (s *OrgCapabilities) SetCanView(val bool) {
+func (s *OrgCapabilities) SetCanView(val OptBool) {
 	s.CanView = val
 }
 
@@ -30310,7 +30586,7 @@ type Project struct {
 	// Stored processing cell ID, not a cluster slug. Empty when the project is unassigned.
 	PrimaryProcessingCell OptString `json:"primaryProcessingCell"`
 	// The project's forge. Clients must tolerate providers added later.
-	Provider ProjectProvider `json:"provider"`
+	Provider OptProjectProvider `json:"provider"`
 	// Public route. Omitted when the project has no public name, for example a GitHub project with no
 	// live GitHub App installation.
 	Reference OptProjectReference `json:"reference"`
@@ -30382,7 +30658,7 @@ func (s *Project) GetPrimaryProcessingCell() OptString {
 }
 
 // GetProvider returns the value of Provider.
-func (s *Project) GetProvider() ProjectProvider {
+func (s *Project) GetProvider() OptProjectProvider {
 	return s.Provider
 }
 
@@ -30467,7 +30743,7 @@ func (s *Project) SetPrimaryProcessingCell(val OptString) {
 }
 
 // SetProvider sets the value of Provider.
-func (s *Project) SetProvider(val ProjectProvider) {
+func (s *Project) SetProvider(val OptProjectProvider) {
 	s.Provider = val
 }
 
@@ -30508,7 +30784,7 @@ type ProjectCapabilities struct {
 	CanDelete                bool    `json:"canDelete"`
 	CanManageAccess          bool    `json:"canManageAccess"`
 	CanManageAgents          OptBool `json:"canManageAgents"`
-	CanManagePlugins         bool    `json:"canManagePlugins"`
+	CanManagePlugins         OptBool `json:"canManagePlugins"`
 	CanManageTrails          bool    `json:"canManageTrails"`
 	CanManageServiceAccounts OptBool `json:"can_manage_service_accounts"`
 	AdditionalProps          ProjectCapabilitiesAdditional
@@ -30535,7 +30811,7 @@ func (s *ProjectCapabilities) GetCanManageAgents() OptBool {
 }
 
 // GetCanManagePlugins returns the value of CanManagePlugins.
-func (s *ProjectCapabilities) GetCanManagePlugins() bool {
+func (s *ProjectCapabilities) GetCanManagePlugins() OptBool {
 	return s.CanManagePlugins
 }
 
@@ -30575,7 +30851,7 @@ func (s *ProjectCapabilities) SetCanManageAgents(val OptBool) {
 }
 
 // SetCanManagePlugins sets the value of CanManagePlugins.
-func (s *ProjectCapabilities) SetCanManagePlugins(val bool) {
+func (s *ProjectCapabilities) SetCanManagePlugins(val OptBool) {
 	s.CanManagePlugins = val
 }
 
@@ -32293,7 +32569,7 @@ func (s *ProjectProvider) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/ProjectReference
 type ProjectReference struct {
-	ForgePrefix ProjectReferenceForgePrefix `json:"forge_prefix"`
+	ForgePrefix OptProjectReferenceForgePrefix `json:"forge_prefix"`
 	// Deprecated: use forge_prefix.
 	//
 	// Deprecated: schema marks this property as deprecated.
@@ -32303,7 +32579,7 @@ type ProjectReference struct {
 }
 
 // GetForgePrefix returns the value of ForgePrefix.
-func (s *ProjectReference) GetForgePrefix() ProjectReferenceForgePrefix {
+func (s *ProjectReference) GetForgePrefix() OptProjectReferenceForgePrefix {
 	return s.ForgePrefix
 }
 
@@ -32323,7 +32599,7 @@ func (s *ProjectReference) GetAdditionalProps() ProjectReferenceAdditional {
 }
 
 // SetForgePrefix sets the value of ForgePrefix.
-func (s *ProjectReference) SetForgePrefix(val ProjectReferenceForgePrefix) {
+func (s *ProjectReference) SetForgePrefix(val OptProjectReferenceForgePrefix) {
 	s.ForgePrefix = val
 }
 
@@ -34586,7 +34862,7 @@ type RepoIndexEntry struct {
 	Primaries       OptRepoPrimaries `json:"primaries"`
 	Provider        OptString        `json:"provider"`
 	PushedAt        OptDateTime      `json:"pushedAt"`
-	RepoGroupId     string           `json:"repoGroupId"`
+	RepoGroupId     OptString        `json:"repoGroupId"`
 	Stars           OptInt64         `json:"stars"`
 	Visibility      string           `json:"visibility"`
 	AdditionalProps RepoIndexEntryAdditional
@@ -34698,7 +34974,7 @@ func (s *RepoIndexEntry) GetPushedAt() OptDateTime {
 }
 
 // GetRepoGroupId returns the value of RepoGroupId.
-func (s *RepoIndexEntry) GetRepoGroupId() string {
+func (s *RepoIndexEntry) GetRepoGroupId() OptString {
 	return s.RepoGroupId
 }
 
@@ -34823,7 +35099,7 @@ func (s *RepoIndexEntry) SetPushedAt(val OptDateTime) {
 }
 
 // SetRepoGroupId sets the value of RepoGroupId.
-func (s *RepoIndexEntry) SetRepoGroupId(val string) {
+func (s *RepoIndexEntry) SetRepoGroupId(val OptString) {
 	s.RepoGroupId = val
 }
 
@@ -36957,7 +37233,7 @@ type ResourcePeopleOutputBody struct {
 	// Present only when more entries remain.
 	NextCursor OptString `json:"next_cursor"`
 	// Number of entries matching the filters, independent of the cursor.
-	TotalCount      int64 `json:"total_count"`
+	TotalCount      OptInt64 `json:"total_count"`
 	AdditionalProps ResourcePeopleOutputBodyAdditional
 }
 
@@ -36987,7 +37263,7 @@ func (s *ResourcePeopleOutputBody) GetNextCursor() OptString {
 }
 
 // GetTotalCount returns the value of TotalCount.
-func (s *ResourcePeopleOutputBody) GetTotalCount() int64 {
+func (s *ResourcePeopleOutputBody) GetTotalCount() OptInt64 {
 	return s.TotalCount
 }
 
@@ -37022,7 +37298,7 @@ func (s *ResourcePeopleOutputBody) SetNextCursor(val OptString) {
 }
 
 // SetTotalCount sets the value of TotalCount.
-func (s *ResourcePeopleOutputBody) SetTotalCount(val int64) {
+func (s *ResourcePeopleOutputBody) SetTotalCount(val OptInt64) {
 	s.TotalCount = val
 }
 
@@ -37360,13 +37636,13 @@ type ResourcePersonSource struct {
 	// Present only when the grantee is a team.
 	Capabilities OptResourcePersonSourceCapabilities `json:"capabilities"`
 	// Account ID or team ID.
-	GranteeID string `json:"grantee_id"`
+	GranteeID OptString `json:"grantee_id"`
 	// The account's handle as provider:handle, or the team's name. Omitted when the grantee has no
 	// showable name.
-	GranteeName     OptString                       `json:"grantee_name"`
-	GranteeType     ResourcePersonSourceGranteeType `json:"grantee_type"`
-	Role            ResourcePersonSourceRole        `json:"role"`
-	Source          ResourcePersonSourceSource      `json:"source"`
+	GranteeName     OptString                          `json:"grantee_name"`
+	GranteeType     OptResourcePersonSourceGranteeType `json:"grantee_type"`
+	Role            ResourcePersonSourceRole           `json:"role"`
+	Source          ResourcePersonSourceSource         `json:"source"`
 	AdditionalProps ResourcePersonSourceAdditional
 }
 
@@ -37376,7 +37652,7 @@ func (s *ResourcePersonSource) GetCapabilities() OptResourcePersonSourceCapabili
 }
 
 // GetGranteeID returns the value of GranteeID.
-func (s *ResourcePersonSource) GetGranteeID() string {
+func (s *ResourcePersonSource) GetGranteeID() OptString {
 	return s.GranteeID
 }
 
@@ -37386,7 +37662,7 @@ func (s *ResourcePersonSource) GetGranteeName() OptString {
 }
 
 // GetGranteeType returns the value of GranteeType.
-func (s *ResourcePersonSource) GetGranteeType() ResourcePersonSourceGranteeType {
+func (s *ResourcePersonSource) GetGranteeType() OptResourcePersonSourceGranteeType {
 	return s.GranteeType
 }
 
@@ -37411,7 +37687,7 @@ func (s *ResourcePersonSource) SetCapabilities(val OptResourcePersonSourceCapabi
 }
 
 // SetGranteeID sets the value of GranteeID.
-func (s *ResourcePersonSource) SetGranteeID(val string) {
+func (s *ResourcePersonSource) SetGranteeID(val OptString) {
 	s.GranteeID = val
 }
 
@@ -37421,7 +37697,7 @@ func (s *ResourcePersonSource) SetGranteeName(val OptString) {
 }
 
 // SetGranteeType sets the value of GranteeType.
-func (s *ResourcePersonSource) SetGranteeType(val ResourcePersonSourceGranteeType) {
+func (s *ResourcePersonSource) SetGranteeType(val OptResourcePersonSourceGranteeType) {
 	s.GranteeType = val
 }
 

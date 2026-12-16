@@ -54,6 +54,9 @@
 // operation's security list is refused rather than performed — see
 // dropInteractiveSecurity.
 //
+// Transform 3b (legacy total count): drop the deprecated totalCount alias that
+// sits beside total_count, because ogen maps both to one Go field and aborts.
+//
 // Transform 4 (plugin-only operations): drop operations that only plugin
 // tokens can call, and the plugin schemes, which the CLI never holds.
 //
@@ -70,7 +73,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -147,55 +149,67 @@ var pluginSecuritySchemes = map[string]bool{"automationToken": true, "pluginToke
 // removed.
 func dropPluginOperations(doc map[string]any) int {
 	removed := 0
-	if paths, ok := doc["paths"].(map[string]any); ok {
-		for path, item := range paths {
-			pathItem, ok := item.(map[string]any)
-			if !ok {
-				continue
+	paths, _ := doc["paths"].(map[string]any)
+	for path, item := range paths {
+		pathItem, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for method, op := range pathItem {
+			if httpMethods[method] && dropPluginAlternatives(op) {
+				delete(pathItem, method)
+				removed++
 			}
-			for method, op := range pathItem {
-				operation, ok := op.(map[string]any)
-				if !httpMethods[method] || !ok {
-					continue
-				}
-				sec, ok := operation["security"].([]any)
-				if !ok {
-					continue
-				}
-				kept := slices.DeleteFunc(slices.Clone(sec), func(req any) bool {
-					reqMap, ok := req.(map[string]any)
-					if !ok {
-						return false
-					}
-					for name := range reqMap {
-						if pluginSecuritySchemes[name] {
-							return true
-						}
-					}
-					return false
-				})
-				switch {
-				case len(kept) == len(sec):
-				case len(kept) == 0:
-					delete(pathItem, method)
-					removed++
-				default:
-					operation["security"] = kept
-				}
-			}
-			if !slices.ContainsFunc(slices.Collect(maps.Keys(pathItem)), func(k string) bool { return httpMethods[k] }) {
-				delete(paths, path)
-			}
+		}
+		if !hasOperation(pathItem) {
+			delete(paths, path)
 		}
 	}
-	if components, ok := doc["components"].(map[string]any); ok {
-		if schemes, ok := components["securitySchemes"].(map[string]any); ok {
-			for name := range pluginSecuritySchemes {
-				delete(schemes, name)
-			}
-		}
+	components, _ := doc["components"].(map[string]any)
+	schemes, _ := components["securitySchemes"].(map[string]any)
+	for name := range pluginSecuritySchemes {
+		delete(schemes, name)
 	}
 	return removed
+}
+
+// dropPluginAlternatives removes the plugin alternatives from op's security
+// list. It reports true when that leaves the list empty, so the caller removes
+// the operation.
+func dropPluginAlternatives(op any) bool {
+	operation, ok := op.(map[string]any)
+	if !ok {
+		return false
+	}
+	sec, ok := operation["security"].([]any)
+	if !ok {
+		return false
+	}
+	kept := slices.DeleteFunc(slices.Clone(sec), namesPluginScheme)
+	if len(kept) == len(sec) {
+		return false
+	}
+	operation["security"] = kept
+	return len(kept) == 0
+}
+
+func namesPluginScheme(req any) bool {
+	reqMap, _ := req.(map[string]any)
+	for name := range reqMap {
+		if pluginSecuritySchemes[name] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOperation(pathItem map[string]any) bool {
+	for key := range pathItem {
+		if httpMethods[key] {
+			return true
+		}
+	}
+	return false
 }
 
 // dropInteractiveSecurity removes interactiveSecuritySchemes from
@@ -349,16 +363,27 @@ var readModelEnumFields = map[string][]string{
 // message when the server omits it. A field must leave this list when the
 // CLI needs it to be *present* to be correct.
 var readModelOptionalFields = map[string][]string{
-	"CreatedOrg":          {"capabilities"},
-	"CreatedProject":      {"capabilities"},
-	"CreatedRepo":         {"capabilities", "provider"},
-	"ListReposOutputBody": {"candidatesIncomplete"},
+	"AcceptedInvitation":        {"role", "scope"},
+	"CreatedOrg":                {"allow_external_invitations", "capabilities"},
+	"CreatedProject":            {"capabilities", "provider"},
+	"CreatedRepo":               {"capabilities", "provider"},
+	"ListOrgPeopleOutputBody":   {"total_count"},
+	"ListReposOutputBody":       {"candidatesIncomplete"},
+	"ListTeamMembersOutputBody": {"total_count"},
+	"ListTeamsOutputBody":       {"total_count"},
+	"LookupBySlugOutputBody":    {"repoGroupId"},
 	// `auth status` omits account_type when the login server sends no kind.
-	"MeGlobal":       {"kind"},
-	"Org":            {"capabilities"},
-	"Project":        {"capabilities"},
-	"Repo":           {"capabilities", "provider"},
-	"RepoIndexEntry": {"org", "provider"},
+	"MeGlobal":                 {"kind", "sso_managed"},
+	"MeIdentityHandle":         {"signs_in"},
+	"Org":                      {"allow_external_invitations", "capabilities"},
+	"OrgCapabilities":          {"canListProjects", "canManageBilling", "canView"},
+	"Project":                  {"capabilities", "provider"},
+	"ProjectCapabilities":      {"canManagePlugins"},
+	"ProjectReference":         {"forge_prefix"},
+	"Repo":                     {"capabilities", "provider"},
+	"RepoIndexEntry":           {"org", "provider", "repoGroupId"},
+	"ResourcePeopleOutputBody": {"total_count"},
+	"ResourcePersonSource":     {"grantee_id", "grantee_type"},
 }
 
 // readModelNullableFields lists response read-model $ref fields the server

@@ -79,10 +79,8 @@
           }
         },
         "required": [
-          "scope",
           "orgId",
-          "orgName",
-          "role"
+          "orgName"
         ],
         "type": "object"
       },
@@ -2337,8 +2335,7 @@
           "id",
           "name",
           "region",
-          "createdAt",
-          "allow_external_invitations"
+          "createdAt"
         ],
         "type": "object"
       },
@@ -2433,7 +2430,6 @@
         "required": [
           "id",
           "name",
-          "provider",
           "ownerType",
           "ownerId",
           "region",
@@ -4172,8 +4168,7 @@
           }
         },
         "required": [
-          "items",
-          "total_count"
+          "items"
         ],
         "type": "object"
       },
@@ -5028,8 +5023,7 @@
           }
         },
         "required": [
-          "members",
-          "total_count"
+          "members"
         ],
         "type": "object"
       },
@@ -5062,8 +5056,7 @@
           }
         },
         "required": [
-          "teams",
-          "total_count"
+          "teams"
         ],
         "type": "object"
       },
@@ -5100,7 +5093,6 @@
         },
         "required": [
           "repoId",
-          "repoGroupId",
           "cell",
           "jurisdiction",
           "owner",
@@ -5259,8 +5251,7 @@
         "required": [
           "accountId",
           "createdAt",
-          "handles",
-          "sso_managed"
+          "handles"
         ],
         "type": "object"
       },
@@ -5296,8 +5287,7 @@
         "required": [
           "provider",
           "handle",
-          "providerUserId",
-          "signs_in"
+          "providerUserId"
         ],
         "type": "object"
       },
@@ -5977,8 +5967,7 @@
           "id",
           "name",
           "region",
-          "createdAt",
-          "allow_external_invitations"
+          "createdAt"
         ],
         "type": "object"
       },
@@ -6015,9 +6004,6 @@
           "canCreateProject",
           "canManageMembers",
           "canDelete",
-          "canView",
-          "canListProjects",
-          "canManageBilling",
           "canChangeOwners"
         ],
         "type": "object"
@@ -7568,7 +7554,6 @@
         "required": [
           "id",
           "name",
-          "provider",
           "ownerType",
           "ownerId",
           "region",
@@ -7605,8 +7590,7 @@
           "canDelete",
           "canManageAccess",
           "canCreateRepository",
-          "canManageTrails",
-          "canManagePlugins"
+          "canManageTrails"
         ],
         "type": "object"
       },
@@ -8022,7 +8006,6 @@
           }
         },
         "required": [
-          "forge_prefix",
           "host",
           "project"
         ],
@@ -8689,7 +8672,6 @@
         },
         "required": [
           "id",
-          "repoGroupId",
           "jurisdiction",
           "cell",
           "clusterSlug",
@@ -9373,8 +9355,7 @@
           }
         },
         "required": [
-          "items",
-          "total_count"
+          "items"
         ],
         "type": "object"
       },
@@ -9514,9 +9495,7 @@
         },
         "required": [
           "source",
-          "role",
-          "grantee_type",
-          "grantee_id"
+          "role"
         ],
         "type": "object"
       },

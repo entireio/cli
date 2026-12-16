@@ -233,8 +233,15 @@ func (s *AcceptedInvitation) Validate() error {
 		})
 	}
 	if err := func() error {
-		if err := s.Role.Validate(); err != nil {
-			return err
+		if value, ok := s.Role.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
@@ -244,8 +251,15 @@ func (s *AcceptedInvitation) Validate() error {
 		})
 	}
 	if err := func() error {
-		if err := s.Scope.Validate(); err != nil {
-			return err
+		if value, ok := s.Scope.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
@@ -3025,8 +3039,15 @@ func (s *CreatedProject) Validate() error {
 		})
 	}
 	if err := func() error {
-		if err := s.Provider.Validate(); err != nil {
-			return err
+		if value, ok := s.Provider.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
@@ -8474,8 +8495,15 @@ func (s *Project) Validate() error {
 		})
 	}
 	if err := func() error {
-		if err := s.Provider.Validate(); err != nil {
-			return err
+		if value, ok := s.Provider.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
@@ -9163,8 +9191,15 @@ func (s *ProjectReference) Validate() error {
 
 	var failures []validate.FieldError
 	if err := func() error {
-		if err := s.ForgePrefix.Validate(); err != nil {
-			return err
+		if value, ok := s.ForgePrefix.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
@@ -11158,8 +11193,15 @@ func (s *ResourcePersonSource) Validate() error {
 
 	var failures []validate.FieldError
 	if err := func() error {
-		if err := s.GranteeType.Validate(); err != nil {
-			return err
+		if value, ok := s.GranteeType.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}(); err != nil {
