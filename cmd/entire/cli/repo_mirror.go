@@ -503,9 +503,9 @@ func qualifyRepoRef(forge, ownerRepo string) string {
 // caller: the placement filter below may only be applied when it did NOT, since
 // the flag would then be both the classifier and the filter.
 func forgeOfEntry(e coreapi.RepoIndexEntry) (forge string, fromProvider bool) {
-	// An empty provider is "the server did not say" and falls through to the
-	// flag below. A provider this build does not know is a definite answer of
-	// "neither of ours", so a future forge's repo is not given a /gh/ clone URL.
+	// An empty provider falls through to the flag below. A provider this build
+	// does not know is a definite answer of "neither of ours", so a future
+	// forge's repo is not given a /gh/ clone URL.
 	if e.Provider != "" {
 		switch e.Provider {
 		case repoProviderGitHub:

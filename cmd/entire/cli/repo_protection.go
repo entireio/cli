@@ -29,7 +29,7 @@ const (
 	protectionMirrorNote = "GitHub mirror: branch protection is governed by the upstream repository. " +
 		"Its default branch is always protected on Entire; no rules can be added here."
 	// protectionUnknownNote covers every empty list whose provider was not
-	// established: absent (an older core), a value this build does not know
+	// established: empty, a value this build does not know
 	// (a forge added later), or a lookup that failed. Each of those is
 	// "we could not find out", which is not the same as "nothing is
 	// protected" — see reportNoProtectionRules.
@@ -137,7 +137,7 @@ func newRepoProtectionListCmd() *cobra.Command {
 // "nothing is protected" would misstate it.
 //
 // All three outcomes are identified positively, and "native" is not the else
-// of "mirror". `provider` is optional (an older core omits it) and open
+// of "mirror". `provider` may be empty and is open
 // (`readModelEnumFields` drops its enum, so a forge added later decodes
 // verbatim), and in JSON mode the lookup may fail outright. Every one of
 // those is "we could not find out", which is not evidence that nothing is
