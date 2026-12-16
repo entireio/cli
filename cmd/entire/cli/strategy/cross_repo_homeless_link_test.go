@@ -90,12 +90,13 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 }
 
 // Turn start records an in-progress turn with an ID; turn
-// end and session start leave it idle, so a commit after either is unlinked.
+// end leaves it idle, so a commit after it is unlinked; a session start mid-turn
+// (Claude Code's after auto-compaction) keeps the turn.
 func TestHomelessRecorder_TurnState(t *testing.T) {
 	globalOn(t)
 	ctx := context.Background()
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessSessionStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0})
-	if p := readHomeless(t)[0]; p.TurnState != homelessTurnIdle {
+	if p := readHomeless(t)[0]; p.TurnState == homelessTurnInProgress {
 		t.Fatalf("after session start: %+v", p)
 	}
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(time.Minute)})
@@ -117,6 +118,10 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(5 * time.Minute), TurnID: "agent-turn"})
 	if p = readHomeless(t)[0]; p.TurnID != "agent-turn" {
 		t.Fatalf("the agent's turn ID was not kept: %+v", p)
+	}
+	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessSessionStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(6 * time.Minute)})
+	if p = readHomeless(t)[0]; p.TurnState != homelessTurnInProgress || p.TurnID != "agent-turn" {
+		t.Fatalf("a session start mid-turn ended the turn: %+v", p)
 	}
 }
 

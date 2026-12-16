@@ -588,8 +588,10 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   Writers update pointers under the same lock, waiting at most 2 s and then
   writing without it.
 - **Turn state**: turn start sets `turn_state: "in_progress"`, `turn_started_at`
-  and `turn_id` (the agent's, else a generated one); turn end, session start
-  and session end set `idle`.
+  and `turn_id` (the agent's, else a generated one); turn end and session end
+  set `idle`. Session start leaves it unchanged: Claude Code fires one after
+  auto-compaction, mid-turn, and a new process or `/clear` gets a new pointer
+  with no turn.
 - **Linking** (`selectCrossRepoPointer` reads both directories; repository gate
   unchanged: `IsSetUpAndEnabled` plus the user-tier `repos` rule): a homeless
   pointer is linked only when the caller-session variable names it, its owner

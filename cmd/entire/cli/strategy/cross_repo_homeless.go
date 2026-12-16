@@ -129,7 +129,9 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 
 // applyHomelessEvent records ev, at now, in p. ended is sticky: hooks run in
 // separate processes, so a turn event can land after the session end. Only a
-// session start (a resume) reopens the session.
+// session start (a resume) reopens the session. A session start leaves the
+// turn state alone: Claude Code fires one after auto-compaction, mid-turn,
+// and a new process or a /clear gets a new pointer that starts with no turn.
 func applyHomelessEvent(p *crossRepoPointer, ev HomelessEvent, now time.Time) {
 	p.AgentType, p.UpdatedAt = ev.AgentType, now
 	switch ev.Kind {
@@ -138,6 +140,9 @@ func applyHomelessEvent(p *crossRepoPointer, ev HomelessEvent, now time.Time) {
 	case HomelessSessionStart:
 		p.Ended = false
 	case HomelessTurnStart, HomelessTurnEnd:
+	}
+	if ev.Kind == HomelessSessionStart {
+		return
 	}
 	if ev.Kind != HomelessTurnStart {
 		p.TurnState = homelessTurnIdle
