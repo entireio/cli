@@ -569,15 +569,17 @@ commits yet.
   or when `proclive` cannot identify the agent process. Logs go to
   `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
 - **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
-  session end write it; session end sets `ended`. It is the homed pointer with
+  session end write it; session end sets `ended`, which stays set until a
+  session start (resume). It is the homed pointer with
   `worktree: ""`, `updated_at` and `ended`.
 - **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
   `session-owners/`, whose files v0.13.7 and older rewrite with their older
   struct. `entire disable --global` removes both.
 - **GC** (session start and end, at most 256 files per pass): removes pointers
-  of ended sessions (`ended`, owner exited, or the same owner recorded a newer
-  session among the pointers read, for a session end that never landed) and
-  pointers untouched for 30 days.
+  of ended sessions (`ended` or owner exited; a newer session of the same owner
+  ends nothing, since one process can run several) and pointers untouched for
+  30 days. Files in either pointer directory that hold no pointer are removed
+  after 30 days too.
 
 ### Turn-End State
 

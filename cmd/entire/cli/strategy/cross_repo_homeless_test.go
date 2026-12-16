@@ -128,31 +128,104 @@ func TestHomelessPointer_InvisibleToV0137(t *testing.T) {
 	}
 }
 
-// A session whose end never landed (or an agent that switches sessions
-// without a session end hook) ends when its owner records a newer session.
-func TestHomelessEnded_NewerSessionOfSameOwner(t *testing.T) {
-	t.Parallel()
-	old := crossRepoPointer{SessionID: "s1", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, UpdatedAt: t0}
-	cleared := crossRepoPointer{SessionID: "s2", AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, UpdatedAt: t0.Add(time.Minute)}
-	other := crossRepoPointer{SessionID: "s3", AgentType: agent.AgentTypeClaudeCode, Owner: ownerB, UpdatedAt: t0.Add(time.Hour)}
-	all := []crossRepoPointer{old, cleared, other}
-	if !homelessPointerEnded(old, all, allAlive) {
-		t.Fatal("the session before /clear is still live")
+// One owner process can run several sessions at once (Cursor IDE chats), so
+// a newer session of the same owner ends nothing: GC keeps both until one
+// records its end or the owner exits.
+func TestHomelessGC_KeepsConcurrentSessionsOfOneOwner(t *testing.T) {
+	globalOn(t)
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if homelessPointerEnded(cleared, all, allAlive) {
-		t.Fatal("the new session ended")
+	defer root.Close()
+	first := crossRepoPointer{SessionID: "conv-1", AgentType: agent.AgentTypeCursor, Owner: ownerA, UpdatedAt: t0}
+	second := crossRepoPointer{SessionID: "conv-2", AgentType: agent.AgentTypeCursor, Owner: ownerA, UpdatedAt: t0.Add(time.Minute)}
+	for _, p := range []crossRepoPointer{first, second} {
+		if err := writeCrossRepoPointerIn(root, p); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Another owner's newer session ends nothing.
-	if homelessPointerEnded(old, []crossRepoPointer{old, other}, allAlive) {
-		t.Fatal("another owner's session ended this one")
+	gcHomelessPointers(root, second, second.UpdatedAt, allAlive)
+	if got := len(readCrossRepoPointersIn(root)); got != 2 {
+		t.Fatalf("%d pointers remain, want both sessions of the owner", got)
 	}
-	old.Ended = true
-	if !homelessPointerEnded(old, []crossRepoPointer{old}, allAlive) {
+
+	if homelessPointerEnded(first, allAlive) {
+		t.Fatal("a live session with no recorded end is ended")
+	}
+	first.Ended = true
+	if !homelessPointerEnded(first, allAlive) {
 		t.Fatal("a recorded session end is ignored")
 	}
 	dead := func(proclive.Identity) proclive.Liveness { return proclive.LivenessDead }
-	if !homelessPointerEnded(cleared, all, dead) {
+	if !homelessPointerEnded(second, dead) {
 		t.Fatal("a session of an exited owner is not ended")
+	}
+}
+
+// A session end is sticky: a turn event landing after it (hooks run in
+// separate processes) keeps the session ended; only a session start (resume)
+// reopens it.
+func TestHomelessPointer_EndedIsSticky(t *testing.T) {
+	globalOn(t)
+	ctx := context.Background()
+	ended := func() bool {
+		t.Helper()
+		pointers := readHomeless(t)
+		if len(pointers) != 1 {
+			t.Fatalf("%d pointers, want 1", len(pointers))
+		}
+		return pointers[0].Ended
+	}
+	record(ctx, HomelessSessionStart, ownerA, t0)
+	record(ctx, HomelessSessionEnd, ownerA, t0.Add(time.Minute))
+	record(ctx, HomelessTurnEnd, ownerA, t0.Add(2*time.Minute))
+	if !ended() {
+		t.Fatal("a turn end after the session end reopened the session")
+	}
+	record(ctx, HomelessTurnStart, ownerA, t0.Add(3*time.Minute))
+	if !ended() {
+		t.Fatal("a turn start after the session end reopened the session")
+	}
+	record(ctx, HomelessSessionStart, ownerA, t0.Add(4*time.Minute))
+	if ended() {
+		t.Fatal("a resume left the session ended")
+	}
+}
+
+// A file in either pointer directory that holds no pointer (a temp file left
+// by a killed write) is removed once untouched for homelessPointerMaxAge; a
+// recent one stays, since a write may be in progress.
+func TestGC_RemovesStaleUnreadableFiles(t *testing.T) {
+	globalOn(t)
+	now := time.Now()
+	for _, dir := range []string{crossRepoHomelessDir, crossRepoPointersDir} {
+		root, err := openCrossRepoPointers(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		for _, name := range []string{".tmp-old", ".tmp-new"} {
+			if err := root.WriteFile(name, []byte("{trunc"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		old := now.Add(-homelessPointerMaxAge - time.Hour)
+		if err := root.Chtimes(".tmp-old", old, old); err != nil {
+			t.Fatal(err)
+		}
+		current := crossRepoPointer{SessionID: "current", Owner: ownerA, UpdatedAt: now}
+		if dir == crossRepoHomelessDir {
+			gcHomelessPointers(root, current, now, allAlive)
+		} else {
+			gcCrossRepoPointers(context.Background(), current)
+		}
+		if _, err := root.Lstat(".tmp-old"); !os.IsNotExist(err) {
+			t.Errorf("%s: stale unreadable file kept: %v", dir, err)
+		}
+		if _, err := root.Lstat(".tmp-new"); err != nil {
+			t.Errorf("%s: recent unreadable file removed: %v", dir, err)
+		}
 	}
 }
 
@@ -175,11 +248,11 @@ func TestGC_Bounds(t *testing.T) {
 		}
 	}
 	gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
-	if got := len(readNamedCrossRepoPointersIn(root, 0)); got != total-crossRepoGCMaxFiles {
+	if got := len(readCrossRepoPointersIn(root)); got != total-crossRepoGCMaxFiles {
 		t.Fatalf("after a bounded pass %d pointers remain, want %d", got, total-crossRepoGCMaxFiles)
 	}
 	gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
-	if got := len(readNamedCrossRepoPointersIn(root, 0)); got != 0 {
+	if got := len(readCrossRepoPointersIn(root)); got != 0 {
 		t.Fatalf("after a second pass %d pointers remain", got)
 	}
 
@@ -193,7 +266,7 @@ func TestGC_Bounds(t *testing.T) {
 	}
 	gcHomelessPointers(root, current, now, allAlive)
 	var kept []string
-	for _, p := range readNamedCrossRepoPointersIn(root, 0) {
+	for _, p := range readCrossRepoPointersIn(root) {
 		kept = append(kept, p.SessionID)
 	}
 	if len(kept) != 2 || !slices.Contains(kept, "current") || !slices.Contains(kept, "live") {
@@ -231,7 +304,7 @@ func TestGC_BoundedPassesReachEveryEntry(t *testing.T) {
 	for range 60 {
 		gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
 	}
-	if got := len(readNamedCrossRepoPointersIn(root, 0)); got != retained {
+	if got := len(readCrossRepoPointersIn(root)); got != retained {
 		t.Fatalf("%d pointers remain, want the %d retained ones", got, retained)
 	}
 }

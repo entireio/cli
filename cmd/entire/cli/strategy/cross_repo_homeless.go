@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -80,7 +79,15 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p = prev
 	}
 	p.AgentType, p.UpdatedAt = ev.AgentType, now
-	p.Ended = ev.Kind == HomelessSessionEnd
+	// Sticky: hooks run in separate processes, so a turn event can land after
+	// the session end. Only a session start (a resume) reopens the session.
+	switch ev.Kind {
+	case HomelessSessionEnd:
+		p.Ended = true
+	case HomelessSessionStart:
+		p.Ended = false
+	case HomelessTurnStart, HomelessTurnEnd:
+	}
 	if err := writeCrossRepoPointerIn(root, p); err != nil {
 		logging.Debug(logCtx, "could not record a session started outside a repository",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -91,36 +98,27 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 }
 
 // homelessPointerEnded reports whether p's session is over: its session end
-// was recorded, its owner exited, or (for an owner that runs one session at a
-// time) the owner recorded another session since. Claude Code fires a session
-// end on /clear, so the last rule is not for that; it covers a session end
-// that never landed (the hook was killed or timed out) and an agent that
-// switches sessions in one process without a session end hook, so a stale
-// pointer does not stay live until its owner exits. all is the pointers the
-// caller read, not every pointer: gcHomelessPointers passes at most
-// crossRepoGCMaxFiles, so a newer session outside that sample does not end p
-// in that pass.
-func homelessPointerEnded(p crossRepoPointer, all []crossRepoPointer, check func(proclive.Identity) proclive.Liveness) bool {
-	if p.Ended || check(p.Owner) == proclive.LivenessDead {
-		return true
-	}
-	return slices.ContainsFunc(all, func(q crossRepoPointer) bool {
-		return q.Owner == p.Owner && q.SessionID != p.SessionID && q.UpdatedAt.After(p.UpdatedAt)
-	})
+// was recorded or its owner exited. A newer session of the same owner proves
+// nothing: one process can run several sessions at once (Cursor IDE chats,
+// the Codex app-server, Copilot in VS Code). A session end that never landed
+// leaves the pointer until its owner exits or homelessPointerMaxAge passes.
+func homelessPointerEnded(p crossRepoPointer, check func(proclive.Identity) proclive.Liveness) bool {
+	return p.Ended || check(p.Owner) == proclive.LivenessDead
 }
 
 // gcHomelessPointers removes, among at most crossRepoGCMaxFiles homeless
 // pointers, those of ended sessions and those untouched for
-// homelessPointerMaxAge. current (just written) stays, so a session end is
-// visible until the next pass.
+// homelessPointerMaxAge, and files holding no pointer untouched that long.
+// current (just written) stays, so a session end is visible until the next
+// pass.
 func gcHomelessPointers(root *os.Root, current crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) {
-	named := readNamedCrossRepoPointersIn(root, crossRepoGCMaxFiles)
-	all := plainPointers(named)
+	named, unreadable := readCrossRepoDirIn(root, crossRepoGCMaxFiles)
+	removeStaleUnreadable(root, unreadable, now)
 	for _, p := range named {
 		if p.SessionID == current.SessionID && p.Owner == current.Owner {
 			continue
 		}
-		if now.Sub(p.UpdatedAt) > homelessPointerMaxAge || homelessPointerEnded(p.crossRepoPointer, all, check) {
+		if now.Sub(p.UpdatedAt) > homelessPointerMaxAge || homelessPointerEnded(p.crossRepoPointer, check) {
 			_ = osroot.RemoveNoSymlinks(root, p.name) //nolint:errcheck // the next pass retries
 		}
 	}
