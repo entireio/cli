@@ -140,7 +140,7 @@ func TestCopyLegacyLogin_TokenWithoutSubIsAnError(t *testing.T) {
 	}
 }
 
-func TestRetireLegacyLogin_DeletesLegacySlots(t *testing.T) {
+func TestDeleteKeychainSlots_RetiresLegacySlots(t *testing.T) {
 	isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "alice")
 	c.JurisdictionAudiences = []string{"https://us.example.com"}
@@ -153,8 +153,8 @@ func TestRetireLegacyLogin_DeletesLegacySlots(t *testing.T) {
 	}
 	c.Sub = "acct-alice"
 
-	if err := retireLegacyLogin(c, "alice"); err != nil {
-		t.Fatalf("retireLegacyLogin: %v", err)
+	if err := deleteKeychainSlots(c, "alice"); err != nil {
+		t.Fatalf("deleteKeychainSlots: %v", err)
 	}
 	for _, slot := range []string{c.KeychainService, tokenstore.RefreshService(c.KeychainService), tokenstore.JurisdictionService("https://us.example.com")} {
 		if v, err := tokenstore.Get(slot, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
@@ -164,22 +164,8 @@ func TestRetireLegacyLogin_DeletesLegacySlots(t *testing.T) {
 	if _, err := tokenstore.Get(c.KeychainService, "acct-alice"); err != nil {
 		t.Fatalf("migrated access slot was deleted: %v", err)
 	}
-	if err := retireLegacyLogin(c, "alice"); err != nil {
+	if err := deleteKeychainSlots(c, "alice"); err != nil {
 		t.Fatalf("retiring already-deleted slots: %v", err)
-	}
-}
-
-func TestRetireLegacyLogin_KeepsSlotsWhenHandleWasSub(t *testing.T) {
-	isolateLegacyLogins(t)
-	c := legacyContext("core.example.com", "acct-alice")
-	seedLegacyTokens(t, c, "entr_refresh")
-	c.Sub = "acct-alice"
-
-	if err := retireLegacyLogin(c, "acct-alice"); err != nil {
-		t.Fatalf("retireLegacyLogin: %v", err)
-	}
-	if _, err := tokenstore.Get(c.KeychainService, "acct-alice"); err != nil {
-		t.Fatalf("access slot was deleted although it is the migrated one: %v", err)
 	}
 }
 

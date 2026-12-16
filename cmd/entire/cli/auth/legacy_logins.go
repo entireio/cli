@@ -57,7 +57,7 @@ func migrateLegacyLogins(ctx context.Context) {
 		ClientID: oauthClientID,
 		LockDir:  lockDir,
 		Copy:     copyLegacyLogin,
-		Retire:   retireLegacyLogin,
+		Retire:   deleteKeychainSlots,
 	})
 	for _, c := range removed {
 		fmt.Fprintf(legacyLoginNoticeW, "Removed saved login %q: its credentials are gone. Run 'entire login' to log in again.\n", c.Name)
@@ -69,8 +69,8 @@ func migrateLegacyLogins(ctx context.Context) {
 
 // copyLegacyLogin copies c's tokens from its handle to the account named by
 // the stored access token's sub claim, byte for byte, refresh slot first.
-// It must not touch contexts.json or a tokenmanager: MigrateLegacyHandles
-// holds both locks while it runs.
+// It must not use a tokenmanager for c's login server: MigrateLegacyHandles
+// holds that refresh lock while it runs.
 func copyLegacyLogin(c *contexts.Context) (string, error) {
 	access, err := tokenstore.Get(c.KeychainService, c.LegacyHandle)
 	if errors.Is(err, tokenstore.ErrNotFound) || (err == nil && access == "") {
@@ -107,13 +107,4 @@ func copyLegacyLogin(c *contexts.Context) (string, error) {
 		return "", fmt.Errorf("copy access token: %w", err)
 	}
 	return sub, nil
-}
-
-// retireLegacyLogin deletes the slots c had under legacyHandle, unless the
-// handle was its sub all along and the slots are the migrated ones.
-func retireLegacyLogin(c *contexts.Context, legacyHandle string) error {
-	if legacyHandle == c.Sub {
-		return nil
-	}
-	return deleteKeychainSlots(c, legacyHandle)
 }

@@ -13,7 +13,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/creack/pty v1.1.24
 	github.com/denisbrodbeck/machineid v1.0.1
-	github.com/entireio/auth-go v0.5.3-0.20261216050625-4b5fa70da029
+	github.com/entireio/auth-go v0.5.3-0.20261216053456-d7f2e9103ab3
 	github.com/go-faster/errors v0.8.0
 	github.com/go-faster/jx v1.2.0
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1.0.20261118131511-ef69bf247300
