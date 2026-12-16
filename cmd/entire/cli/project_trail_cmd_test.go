@@ -64,11 +64,12 @@ func (f *fakeProjectTrailCore) ResolveProject(_ context.Context, params coreapi.
 		return nil, err
 	}
 	out := &coreapi.ResolveProjectOutputBody{
-		Reference: coreapi.ProjectReference{Host: coreapi.ProjectReferenceHost(resolved.Reference.Host), Project: resolved.Reference.Project},
+		Reference: coreapi.ProjectReference{ForgePrefix: coreapi.ProjectReferenceForgePrefix(resolved.Reference.Host), Project: resolved.Reference.Project},
 	}
 	if resolved.Project != nil {
 		out.Project = coreapi.Project{
-			ID: resolved.Project.ID, Region: resolved.Project.Region,
+			Provider: coreapi.ProjectProviderGithub,
+			ID:       resolved.Project.ID, Region: resolved.Project.Region,
 			PrimaryProcessingCell: coreapi.NewOptString(resolved.Project.PrimaryProcessingCell),
 			ApiUrl:                coreapi.NewOptString(resolved.Project.APIURL),
 		}
@@ -627,7 +628,7 @@ func TestProjectTrailProjectFlag_AcceptsID(t *testing.T) {
 		item.Project.Reference.Forge, item.Project.Reference.Project = "gh", "acme"
 		assert.NoError(t, json.NewEncoder(w).Encode(item))
 	})
-	core.project = &coreapi.Project{ID: projectTrailTestProject, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
+	core.project = &coreapi.Project{Provider: coreapi.ProjectProviderGithub, ID: projectTrailTestProject, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
 	out, _, err := executeProjectTrailTest(t, "show", "42", "--project", strings.ToLower(projectTrailTestProject))
 	require.NoError(t, err)
 	require.Regexp(t, `(?m)^  Project: +gh/acme$`, out)
@@ -689,7 +690,7 @@ func TestProjectTrailProjectFlag_IDPinsTheProject(t *testing.T) {
 		t.Errorf("no request may reach the project cell, got %s %s", r.Method, r.URL.Path)
 	})
 	const requested = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
-	core.project = &coreapi.Project{ID: requested, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
+	core.project = &coreapi.Project{Provider: coreapi.ProjectProviderGithub, ID: requested, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
 	// ResolveProject answers gh/acme with projectTrailTestProject, another project.
 	_, _, err := executeProjectTrailTest(t, "show", "42", "--project", requested)
 	require.EqualError(t, err, "--project "+requested+" no longer resolves to that project; nothing was done")

@@ -6,6 +6,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// AcceptMeInvitationParams is parameters of acceptMeInvitation operation.
+type AcceptMeInvitationParams struct {
+	ID string
+}
+
 // AddOrgMemberParams is parameters of addOrgMember operation.
 type AddOrgMemberParams struct {
 	OrgId string
@@ -19,17 +24,43 @@ type AddTeamMemberParams struct {
 	AccountID string
 }
 
-// BeginPluginInstallationDeletionParams is parameters of beginPluginInstallationDeletion operation.
-type BeginPluginInstallationDeletionParams struct {
-	// Plugin installation profile.
-	Plugin string
-	// Plugin installation id.
-	ID string
+// CancelAccountBillingPurchaseParams is parameters of cancelAccountBillingPurchase operation.
+type CancelAccountBillingPurchaseParams struct {
+	PurchaseID string
 }
 
-// ConnectOrgCIDepotOrganizationParams is parameters of connectOrgCIDepotOrganization operation.
-type ConnectOrgCIDepotOrganizationParams struct {
-	OrgId string
+// CancelOrgBillingPurchaseParams is parameters of cancelOrgBillingPurchase operation.
+type CancelOrgBillingPurchaseParams struct {
+	OrgID      string
+	PurchaseID string
+}
+
+// CompleteOrgBillingSignupParams is parameters of completeOrgBillingSignup operation.
+type CompleteOrgBillingSignupParams struct {
+	OrgID string
+}
+
+// ConnectPluginTemplateParams is parameters of connectPluginTemplate operation.
+type ConnectPluginTemplateParams struct {
+	// The template's slug.
+	Template string
+}
+
+// CreateAccountBillingCheckoutPurchaseParams is parameters of createAccountBillingCheckoutPurchase operation.
+type CreateAccountBillingCheckoutPurchaseParams struct {
+	IdempotencyKey string
+}
+
+// CreateAccountBillingPromoRedemptionParams is parameters of createAccountBillingPromoRedemption operation.
+type CreateAccountBillingPromoRedemptionParams struct {
+	// Makes a repeat of this request one redemption.
+	IdempotencyKey OptString `json:",omitempty,omitzero"`
+}
+
+// CreateAccountBillingPurchaseParams is parameters of createAccountBillingPurchase operation.
+type CreateAccountBillingPurchaseParams struct {
+	// Makes a repeat of this request one purchase.
+	IdempotencyKey OptString `json:",omitempty,omitzero"`
 }
 
 // CreateBindingParams is parameters of createBinding operation.
@@ -40,6 +71,31 @@ type CreateBindingParams struct {
 // CreateNativeMirrorParams is parameters of createNativeMirror operation.
 type CreateNativeMirrorParams struct {
 	RepoId string
+}
+
+// CreateOrgBillingCheckoutPurchaseParams is parameters of createOrgBillingCheckoutPurchase operation.
+type CreateOrgBillingCheckoutPurchaseParams struct {
+	OrgID          string
+	IdempotencyKey string
+}
+
+// CreateOrgBillingPromoRedemptionParams is parameters of createOrgBillingPromoRedemption operation.
+type CreateOrgBillingPromoRedemptionParams struct {
+	OrgID string
+	// Makes a repeat of this request one redemption.
+	IdempotencyKey OptString `json:",omitempty,omitzero"`
+}
+
+// CreateOrgBillingPurchaseParams is parameters of createOrgBillingPurchase operation.
+type CreateOrgBillingPurchaseParams struct {
+	OrgID string
+	// Makes a repeat of this request one purchase.
+	IdempotencyKey OptString `json:",omitempty,omitzero"`
+}
+
+// CreateOrgBillingSettingsSessionParams is parameters of createOrgBillingSettingsSession operation.
+type CreateOrgBillingSettingsSessionParams struct {
+	OrgID string
 }
 
 // CreateOrgInvitationParams is parameters of createOrgInvitation operation.
@@ -53,6 +109,16 @@ type CreatePluginInstallationParams struct {
 	Plugin string
 }
 
+// CreateProjectInvitationParams is parameters of createProjectInvitation operation.
+type CreateProjectInvitationParams struct {
+	ProjectId string
+}
+
+// CreateRepoInvitationParams is parameters of createRepoInvitation operation.
+type CreateRepoInvitationParams struct {
+	RepoId string
+}
+
 // CreateServiceAccountSecretParams is parameters of createServiceAccountSecret operation.
 type CreateServiceAccountSecretParams struct {
 	AccountId string
@@ -61,6 +127,11 @@ type CreateServiceAccountSecretParams struct {
 // CreateTeamParams is parameters of createTeam operation.
 type CreateTeamParams struct {
 	OrgId string
+}
+
+// DeclineMeInvitationParams is parameters of declineMeInvitation operation.
+type DeclineMeInvitationParams struct {
+	ID string
 }
 
 // DeleteBindingParams is parameters of deleteBinding operation.
@@ -97,6 +168,12 @@ type DeletePluginInstallationParams struct {
 	ID string
 }
 
+// DeletePluginRegistrationParams is parameters of deletePluginRegistration operation.
+type DeletePluginRegistrationParams struct {
+	// Plugin_ followed by a ULID.
+	PluginID string
+}
+
 // DeleteProjectParams is parameters of deleteProject operation.
 type DeleteProjectParams struct {
 	ProjectId string
@@ -107,15 +184,8 @@ type DeleteRepoParams struct {
 	RepoId string
 	// Also delete the repo's native mirrors. With mirrors present the server marks every copy for
 	// teardown, answers 202, and deletes the primary once they are gone; poll GET /repos/{repoId} until
-	// 404. Without mirrors the delete runs synchronously as usual.
+	// 404. Without mirrors the delete runs synchronously as usual. Ignored for a GitHub mirror.
 	Cascade OptBool `json:",omitempty,omitzero"`
-}
-
-// DeleteRepoCIWebhookParams is parameters of deleteRepoCIWebhook operation.
-type DeleteRepoCIWebhookParams struct {
-	RepoId       string
-	ID           string
-	KeepIdentity OptBool `json:",omitempty,omitzero"`
 }
 
 // DeleteServiceAccountParams is parameters of deleteServiceAccount operation.
@@ -148,10 +218,33 @@ type DetachRepoParams struct {
 	RepoId string
 }
 
-// DisconnectOrgCIDepotOrganizationParams is parameters of disconnectOrgCIDepotOrganization operation.
-type DisconnectOrgCIDepotOrganizationParams struct {
-	OrgId   string
-	Account string
+// GetAccountBillingParams is parameters of getAccountBilling operation.
+type GetAccountBillingParams struct {
+	// All: read every section from the billing providers instead of this pod's cache, and refresh the
+	// cache. payment_method and card are older names that do the same.
+	Refresh OptGetAccountBillingRefresh `json:",omitempty,omitzero"`
+}
+
+// GetAccountBillingChargeInvoiceParams is parameters of getAccountBillingChargeInvoice operation.
+type GetAccountBillingChargeInvoiceParams struct {
+	// The id of a charge from the list.
+	ChargeID string
+}
+
+// GetAccountBillingPurchaseParams is parameters of getAccountBillingPurchase operation.
+type GetAccountBillingPurchaseParams struct {
+	PurchaseID string
+}
+
+// GetAccountBillingSpendParams is parameters of getAccountBillingSpend operation.
+type GetAccountBillingSpendParams struct {
+	// The month as YYYY-MM. Defaults to the current month.
+	Period OptString `json:",omitempty,omitzero"`
+}
+
+// GetAccountByUsernameParams is parameters of getAccountByUsername operation.
+type GetAccountByUsernameParams struct {
+	Username string
 }
 
 // GetAccountProfileParams is parameters of getAccountProfile operation.
@@ -179,10 +272,60 @@ type GetOrgParams struct {
 	OrgId string
 }
 
+// GetOrgBillingParams is parameters of getOrgBilling operation.
+type GetOrgBillingParams struct {
+	// All: read every section from the billing providers instead of this pod's cache, and refresh the
+	// cache. payment_method and card are older names that do the same.
+	Refresh OptGetOrgBillingRefresh `json:",omitempty,omitzero"`
+	OrgID   string
+}
+
+// GetOrgBillingChargeInvoiceParams is parameters of getOrgBillingChargeInvoice operation.
+type GetOrgBillingChargeInvoiceParams struct {
+	OrgID string
+	// The id of a charge from the list.
+	ChargeID string
+}
+
+// GetOrgBillingPurchaseParams is parameters of getOrgBillingPurchase operation.
+type GetOrgBillingPurchaseParams struct {
+	OrgID      string
+	PurchaseID string
+}
+
+// GetOrgBillingSpendParams is parameters of getOrgBillingSpend operation.
+type GetOrgBillingSpendParams struct {
+	OrgID string
+	// The month as YYYY-MM. Defaults to the current month.
+	Period OptString `json:",omitempty,omitzero"`
+}
+
 // GetOrgPersonAccessParams is parameters of getOrgPersonAccess operation.
 type GetOrgPersonAccessParams struct {
 	OrgId     string
 	AccountId string
+}
+
+// GetOrgTeamAccessParams is parameters of getOrgTeamAccess operation.
+type GetOrgTeamAccessParams struct {
+	// Opaque cursor from a previous response's next_cursor. It continues only the same resource type
+	// filter.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Grants per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Only grants at this resource level. A bare value means an exact match.
+	ResourceType OptGetOrgTeamAccessResourceType `json:",omitempty,omitzero"`
+	OrgId        string
+	TeamID       string
+}
+
+// GetPluginParams is parameters of getPlugin operation.
+type GetPluginParams struct {
+	// Plugin slug.
+	Plugin string
+	// Project the plugin is read for. Needs manage permission on the project. A plugin that only its
+	// owner project can install is not found for another project.
+	ProjectID OptString `json:",omitempty,omitzero"`
 }
 
 // GetPluginInstallationParams is parameters of getPluginInstallation operation.
@@ -197,9 +340,53 @@ type GetPluginInstallationParams struct {
 	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
+// GetPluginRegistrationParams is parameters of getPluginRegistration operation.
+type GetPluginRegistrationParams struct {
+	// Plugin_ followed by a ULID.
+	PluginID string
+}
+
 // GetProjectParams is parameters of getProject operation.
 type GetProjectParams struct {
 	ProjectId string
+	// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+	// up to 70 minutes old; never use a display capability to authorize a write.
+	Capabilities OptGetProjectCapabilities `json:",omitempty,omitzero"`
+	// Optional: opaque commit token from a project create, to read the project at a snapshot that
+	// contains that write.
+	CommitToken OptString `json:",omitempty,omitzero"`
+}
+
+// GetProjectPersonAccessParams is parameters of getProjectPersonAccess operation.
+type GetProjectPersonAccessParams struct {
+	// Opaque cursor from a previous response's next_cursor. It continues only the same account and
+	// project.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Grants per page.
+	PerPage   OptInt64 `json:",omitempty,omitzero"`
+	ProjectId string
+	AccountId string
+}
+
+// GetProjectPluginInstallationParams is parameters of getProjectPluginInstallation operation.
+type GetProjectPluginInstallationParams struct {
+	// Entire project.
+	ProjectId string
+	// Plugin installation profile.
+	Plugin string
+}
+
+// GetProjectTeamAccessParams is parameters of getProjectTeamAccess operation.
+type GetProjectTeamAccessParams struct {
+	// Opaque cursor from a previous response's next_cursor. It continues only the same resource type
+	// filter.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Grants per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Only grants at this resource level. A bare value means an exact match.
+	ResourceType OptGetProjectTeamAccessResourceType `json:",omitempty,omitzero"`
+	ProjectId    string
+	TeamID       string
 }
 
 // GetRepoParams is parameters of getRepo operation.
@@ -209,15 +396,12 @@ type GetRepoParams struct {
 	// jurisdiction redirects with 421. This core reports 503 when it cannot route the read. Provisioning
 	// and failed states still return 200.
 	Authoritative OptBool `json:",omitempty,omitzero"`
+	// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+	// up to 70 minutes old; never use a display capability to authorize a write.
+	Capabilities OptGetRepoCapabilities `json:",omitempty,omitzero"`
 	// Optional: opaque commit token from this repo's create, to read at a snapshot that contains that
 	// write. The lifecycle state, the placements, and a provisioning failure are always read fresh.
 	CommitToken OptString `json:",omitempty,omitzero"`
-}
-
-// GetRepoCIDeliveryParams is parameters of getRepoCIDelivery operation.
-type GetRepoCIDeliveryParams struct {
-	RepoId string
-	ID     string
 }
 
 // GetRepoDetachParams is parameters of getRepoDetach operation.
@@ -248,12 +432,23 @@ type GrantProjectAccessParams struct {
 
 // GrantRepoAccessParams is parameters of grantRepoAccess operation.
 type GrantRepoAccessParams struct {
+	// A repo_ ID, repo_ followed by the logical repository ULID, or the ULID of one placement. A repo_
+	// ID names the repository's native primary placement, which the server resolves and authorizes on
+	// every request. A placement ULID is accepted for compatibility.
 	RepoId string
 }
 
 // GrantServiceAccountAccessParams is parameters of grantServiceAccountAccess operation.
 type GrantServiceAccountAccessParams struct {
 	AccountId string
+}
+
+// ListAccountBillingChargesParams is parameters of listAccountBillingCharges operation.
+type ListAccountBillingChargesParams struct {
+	// Opaque cursor from a previous response's next_cursor.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Charges per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
 // ListAuditEventsParams is parameters of listAuditEvents operation.
@@ -277,6 +472,21 @@ type ListBindingsParams struct {
 	// Opaque cursor from a previous response's nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
 	AccountId string
+}
+
+// ListManagedPluginInstallationsParams is parameters of listManagedPluginInstallations operation.
+type ListManagedPluginInstallationsParams struct {
+	// Only installations in this state.
+	LifecycleState OptListManagedPluginInstallationsLifecycleState `json:",omitempty,omitzero"`
+	// Only installations of the plugin with this slug.
+	Plugin OptString `json:",omitempty,omitzero"`
+	// Literal case-insensitive substring match on the plugin name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It holds the filters, so repeat them
+	// unchanged.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Installations per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
 // ListMirrorCollaboratorsParams is parameters of listMirrorCollaborators operation.
@@ -303,6 +513,14 @@ type ListMirrorsParams struct {
 	Owner OptString `json:",omitempty,omitzero"`
 }
 
+// ListMyPluginAuthorizationsParams is parameters of listMyPluginAuthorizations operation.
+type ListMyPluginAuthorizationsParams struct {
+	// Opaque cursor from a previous response's next_cursor.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Authorizations per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
 // ListNativeMirrorsParams is parameters of listNativeMirrors operation.
 type ListNativeMirrorsParams struct {
 	RepoId string
@@ -316,27 +534,51 @@ type ListOIDCProvidersParams struct {
 	PageToken OptString `json:",omitempty,omitzero"`
 }
 
-// ListOrgCIDepotOrganizationsParams is parameters of listOrgCIDepotOrganizations operation.
-type ListOrgCIDepotOrganizationsParams struct {
-	OrgId string
+// ListOrgBillingChargesParams is parameters of listOrgBillingCharges operation.
+type ListOrgBillingChargesParams struct {
+	// Opaque cursor from a previous response's next_cursor.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Charges per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	OrgID   string
 }
 
 // ListOrgInvitationsParams is parameters of listOrgInvitations operation.
 type ListOrgInvitationsParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
-	OrgId     string
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys:
+	// recipient, sent, expires. recipient orders by email address; invitations to an account without an
+	// address come last. sent orders by creation time and expires by expiry time. The invitation ID
+	// breaks ties. sent:desc when omitted. A continuation may omit it, and a value that differs from the
+	// cursor's is rejected.
+	Sort  OptString `json:",omitempty,omitzero"`
+	OrgId string
 	// Lifecycle state to return; all returns every state.
 	Status OptListOrgInvitationsStatus `json:",omitempty,omitzero"`
 }
 
 // ListOrgMembersParams is parameters of listOrgMembers operation.
 type ListOrgMembersParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
 	// Sort column, name when omitted. name orders by public display name, else GitHub handle; people
 	// without either come last. role orders by membership role, owner first, then by name; collaborators
@@ -351,9 +593,16 @@ type ListOrgMembersParams struct {
 
 // ListOrgPeopleParams is parameters of listOrgPeople operation.
 type ListOrgPeopleParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
 	// Sort column, name when omitted. name orders by public display name, else GitHub handle; people
 	// without either come last. role orders by membership role, owner first, then by name; collaborators
@@ -375,6 +624,13 @@ type ListOrgPeopleParams struct {
 	Status OptListOrgPeopleStatus `json:",omitempty,omitzero"`
 	// Exact recorded grant role, including organization membership and weaker independent grants.
 	Role OptListOrgPeopleRole `json:",omitempty,omitzero"`
+	// Organization membership role of the person: owner, admin, or member. People without a membership
+	// never match; select them with membership=collaborator. Unlike role, weaker project and repository
+	// grants do not match.
+	MembershipRole OptListOrgPeopleMembershipRole `json:",omitempty,omitzero"`
+	// With role=admin, also match mirror_source_admin, the admin role that GitHub gives on a repository.
+	// Ignored for any other role.
+	IncludeSourceAdmin OptBool `json:",omitempty,omitzero"`
 }
 
 // ListOrgProjectsParams is parameters of listOrgProjects operation.
@@ -386,6 +642,23 @@ type ListOrgProjectsParams struct {
 	OrgId     string
 	// Optional: exact-match project name (case-insensitive).
 	Name OptString `json:",omitempty,omitzero"`
+}
+
+// ListOrgTeamAccessParams is parameters of listOrgTeamAccess operation.
+type ListOrgTeamAccessParams struct {
+	OrgId string
+	// Case-insensitive substring of the team ID or name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Teams with a recorded grant at this level. A bare value means an exact match.
+	Scope OptListOrgTeamAccessScope `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc. Keys: name, access. Name sorts by team
+	// name. Access sorts by recorded grant levels. Team name and ID break ties. Name ascending by
+	// default.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor that continues the filters and sort that issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Teams per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
 // ListOrgsParams is parameters of listOrgs operation.
@@ -403,21 +676,53 @@ type ListOrgsParams struct {
 	CommitToken OptString `json:",omitempty,omitzero"`
 }
 
-// ListPluginInstallationsParams is parameters of listPluginInstallations operation.
-type ListPluginInstallationsParams struct {
-	// Plugin installation profile.
-	Plugin string
-	// Entire org.
-	OrgID OptString `json:",omitempty,omitzero"`
-	// Entire project.
+// ListPluginRegistrationsParams is parameters of listPluginRegistrations operation.
+type ListPluginRegistrationsParams struct {
+	// Only plugins this project owns. Needs manage permission on the project. Omitted, every project the
+	// caller manages.
 	ProjectID OptString `json:",omitempty,omitzero"`
+	// Literal case-insensitive substring match on the plugin name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It holds the filters, so repeat them
+	// unchanged.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Plugins per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListPluginsParams is parameters of listPlugins operation.
+type ListPluginsParams struct {
+	// Project the catalog is for. It adds the unlisted plugins the project owns or has installed, and
+	// needs manage permission on the project.
+	ProjectID OptString `json:",omitempty,omitzero"`
+	// Literal case-insensitive substring match on the plugin name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Only plugins at this catalog level.
+	Listing OptListPluginsListing `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It holds the filters, so repeat them
+	// unchanged.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Plugins per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListProjectAvailablePlacementsParams is parameters of listProjectAvailablePlacements operation.
+type ListProjectAvailablePlacementsParams struct {
+	ProjectId string
 }
 
 // ListProjectCollaboratorsParams is parameters of listProjectCollaborators operation.
 type ListProjectCollaboratorsParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
 	ProjectId string
 	// Optional repository placement ID owned by this project. Adds people granted on that logical
@@ -429,10 +734,23 @@ type ListProjectCollaboratorsParams struct {
 
 // ListProjectInvitationsParams is parameters of listProjectInvitations operation.
 type ListProjectInvitationsParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys:
+	// recipient, sent, expires. recipient orders by email address; invitations to an account without an
+	// address come last. sent orders by creation time and expires by expiry time. The invitation ID
+	// breaks ties. sent:desc when omitted. A continuation may omit it, and a value that differs from the
+	// cursor's is rejected.
+	Sort      OptString `json:",omitempty,omitzero"`
 	ProjectId string
 	// Lifecycle state to return; all returns every state.
 	Status OptListProjectInvitationsStatus `json:",omitempty,omitzero"`
@@ -449,9 +767,16 @@ type ListProjectMembersParams struct {
 
 // ListProjectPeopleParams is parameters of listProjectPeople operation.
 type ListProjectPeopleParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
 	// Case-insensitive substring of account ID, public handle, or public display name.
 	Search OptString `json:",omitempty,omitzero"`
@@ -465,6 +790,55 @@ type ListProjectPeopleParams struct {
 	// and handle sorts.
 	Order     OptListProjectPeopleOrder `json:",omitempty,omitzero"`
 	ProjectId string
+	// With role=admin, also match mirror_source_admin. Each person keeps their own role. Ignored for any
+	// other role.
+	IncludeSourceAdmin OptBool `json:",omitempty,omitzero"`
+}
+
+// ListProjectPersonRepositoriesParams is parameters of listProjectPersonRepositories operation.
+type ListProjectPersonRepositoriesParams struct {
+	ProjectId string
+	AccountId string
+	// Case-insensitive substring of the repository name or ID. A complete repo_ ID matches that
+	// repository.
+	Q OptString `json:",omitempty,omitzero"`
+	// When true, leave out repositories where the account holds no role from any source, before counting
+	// and paging. Public read alone does not count as access. A cursor continues only the request that
+	// set it.
+	HasAccess OptBool `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the same project, account,
+	// and search.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Repositories per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListProjectPersonRepositoryCandidatesParams is parameters of listProjectPersonRepositoryCandidates operation.
+type ListProjectPersonRepositoryCandidatesParams struct {
+	ProjectId string
+	AccountId string
+	// Case-insensitive substring of the repository name or ID. A complete repo_ ID matches that
+	// repository.
+	Q OptString `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc. Key: name. The repository ID breaks
+	// ties. Name ascending when omitted. A continuation may omit it, and a value that differs from the
+	// cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Repositories per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListProjectPluginInstallationsParams is parameters of listProjectPluginInstallations operation.
+type ListProjectPluginInstallationsParams struct {
+	// Entire project.
+	ProjectId string
+	// Opaque cursor from a previous response's next_cursor.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Installations per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
 // ListProjectReposParams is parameters of listProjectRepos operation.
@@ -480,8 +854,69 @@ type ListProjectReposParams struct {
 	// repos that the caller can access on GitHub, after all published repos. Only a GitHub mirrors
 	// project has such repos. Ignored when name is set.
 	Scope OptListProjectReposScope `json:",omitempty,omitzero"`
+	// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+	// up to 70 minutes old; never use a display capability to authorize a write.
+	Capabilities OptListProjectReposCapabilities `json:",omitempty,omitzero"`
 	// Optional: opaque commit token from a create, to read a snapshot that contains that write.
 	CommitToken OptString `json:",omitempty,omitzero"`
+}
+
+// ListProjectTeamRepositoriesParams is parameters of listProjectTeamRepositories operation.
+type ListProjectTeamRepositoriesParams struct {
+	ProjectId string
+	TeamID    string
+	// Case-insensitive substring of the repository name or ID. A complete repo_ ID matches that
+	// repository.
+	Q OptString `json:",omitempty,omitzero"`
+	// When true, leave out repositories where the team holds no role from any source, before counting
+	// and paging. Public read alone does not count as access. A cursor continues only the request that
+	// set it.
+	HasAccess OptBool `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the same project, team,
+	// and search.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Repositories per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListProjectTeamRepositoryCandidatesParams is parameters of listProjectTeamRepositoryCandidates operation.
+type ListProjectTeamRepositoryCandidatesParams struct {
+	ProjectId string
+	TeamID    string
+	// Case-insensitive substring of the repository name or ID. A complete repo_ ID matches that
+	// repository.
+	Q OptString `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc. Key: name. The repository ID breaks
+	// ties. Name ascending when omitted. A continuation may omit it, and a value that differs from the
+	// cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Repositories per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListProjectTeamsParams is parameters of listProjectTeams operation.
+type ListProjectTeamsParams struct {
+	ProjectId string
+	// Case-insensitive substring of the team ID or name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Exact effective role.
+	Role OptListProjectTeamsRole `json:",omitempty,omitzero"`
+	// Only teams with a source of this kind. A project has only direct grants, so project matches no
+	// team.
+	Source OptListProjectTeamsSource `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys: name,
+	// role, access. name orders by team name. role orders strongest first. access orders by the listed
+	// sources. Name and team ID break ties. Name ascending when omitted. A continuation may omit it, and
+	// a value that differs from the cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Teams per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
 // ListProjectsParams is parameters of listProjects operation.
@@ -492,43 +927,18 @@ type ListProjectsParams struct {
 	PageToken OptString `json:",omitempty,omitzero"`
 	// Optional: exact-match project name (case-insensitive).
 	Name OptString `json:",omitempty,omitzero"`
+	// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+	// up to 70 minutes old; never use a display capability to authorize a write.
+	Capabilities OptListProjectsCapabilities `json:",omitempty,omitzero"`
 	// Optional: opaque commit token from a project create or delete, to list at a snapshot that contains
 	// that write. Ignored when name is set.
 	CommitToken OptString `json:",omitempty,omitzero"`
 }
 
-// ListRepoCIBuildsParams is parameters of listRepoCIBuilds operation.
-type ListRepoCIBuildsParams struct {
+// ListRepoAvailablePlacementsParams is parameters of listRepoAvailablePlacements operation.
+type ListRepoAvailablePlacementsParams struct {
 	RepoId      string
-	Commit      OptString `json:",omitempty,omitzero"`
-	Pipeline    OptString `json:",omitempty,omitzero"`
-	BuildNumber OptInt64  `json:",omitempty,omitzero"`
-	Limit       OptInt64  `json:",omitempty,omitzero"`
-}
-
-// ListRepoCIDeliveriesParams is parameters of listRepoCIDeliveries operation.
-type ListRepoCIDeliveriesParams struct {
-	RepoId    string
-	Direction OptListRepoCIDeliveriesDirection `json:",omitempty,omitzero"`
-	Limit     OptInt64                         `json:",omitempty,omitzero"`
-}
-
-// ListRepoCIProvidersParams is parameters of listRepoCIProviders operation.
-type ListRepoCIProvidersParams struct {
-	RepoId string
-}
-
-// ListRepoCIWebhookAuditParams is parameters of listRepoCIWebhookAudit operation.
-type ListRepoCIWebhookAuditParams struct {
-	RepoId    string
-	EventType OptString `json:",omitempty,omitzero"`
-	Limit     OptInt64  `json:",omitempty,omitzero"`
-	Offset    OptInt64  `json:",omitempty,omitzero"`
-}
-
-// ListRepoCIWebhooksParams is parameters of listRepoCIWebhooks operation.
-type ListRepoCIWebhooksParams struct {
-	RepoId string
+	IfNoneMatch OptString `json:",omitempty,omitzero"`
 }
 
 // ListRepoCollaboratorsParams is parameters of listRepoCollaborators operation.
@@ -551,11 +961,24 @@ type ListRepoGrantsParams struct {
 
 // ListRepoInvitationsParams is parameters of listRepoInvitations operation.
 type ListRepoInvitationsParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
-	RepoId    string
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys:
+	// recipient, sent, expires. recipient orders by email address; invitations to an account without an
+	// address come last. sent orders by creation time and expires by expiry time. The invitation ID
+	// breaks ties. sent:desc when omitted. A continuation may omit it, and a value that differs from the
+	// cursor's is rejected.
+	Sort   OptString `json:",omitempty,omitzero"`
+	RepoId string
 	// Lifecycle state to return; all returns every state.
 	Status OptListRepoInvitationsStatus `json:",omitempty,omitzero"`
 }
@@ -582,9 +1005,16 @@ type ListRepoOrgFacetsParams struct {
 
 // ListRepoPeopleParams is parameters of listRepoPeople operation.
 type ListRepoPeopleParams struct {
-	// Maximum entries to return; server may cap further.
+	// Entries per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the filters and sort that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Deprecated: use per_page. Sunset 14 June 2027. Maximum entries to return. The server returns at
+	// most 200.
 	PageSize OptInt32 `json:",omitempty,omitzero"`
-	// Opaque cursor from a previous response's nextPageToken.
+	// Deprecated: use cursor. Sunset 14 June 2027. Opaque cursor from a previous response's
+	// nextPageToken.
 	PageToken OptString `json:",omitempty,omitzero"`
 	// Case-insensitive substring of account ID, public handle, or public display name.
 	Search OptString `json:",omitempty,omitzero"`
@@ -598,6 +1028,75 @@ type ListRepoPeopleParams struct {
 	// and handle sorts.
 	Order  OptListRepoPeopleOrder `json:",omitempty,omitzero"`
 	RepoId string
+	// With role=admin, also match mirror_source_admin, the admin role that GitHub gives on a repository.
+	// Ignored for any other role.
+	IncludeSourceAdmin OptBool `json:",omitempty,omitzero"`
+}
+
+// ListRepoServiceAccountCandidatesParams is parameters of listRepoServiceAccountCandidates operation.
+type ListRepoServiceAccountCandidatesParams struct {
+	RepoId string
+	// Case-insensitive substring of the account ID or name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc. Key: name. Name and account ID break
+	// ties. Name ascending when omitted. A continuation may omit it, and a value that differs from the
+	// cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Service accounts per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// ListRepoServiceAccountsParams is parameters of listRepoServiceAccounts operation.
+type ListRepoServiceAccountsParams struct {
+	RepoId string
+	// Case-insensitive substring of the account ID or name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Exact effective role.
+	Role OptListRepoServiceAccountsRole `json:",omitempty,omitzero"`
+	// Only accounts with a source of this kind: direct is a grant on the repository, project is a grant
+	// on the owning project.
+	Source OptListRepoServiceAccountsSource `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys: name,
+	// role, access. name orders by service account name. role orders strongest first. access orders by
+	// the listed sources. Name and account ID break ties. Name ascending when omitted. A continuation
+	// may omit it, and a value that differs from the cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Service accounts per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
+	// With role=admin, also match mirror_source_admin. Each item keeps its own role. Ignored for any
+	// other role. A cursor continues only the request that set it.
+	IncludeSourceAdmin OptBool `json:",omitempty,omitzero"`
+	// Leave out accounts that Entire manages (system_managed true) before counting and paging. A cursor
+	// continues only the request that set it.
+	ExcludeSystemManaged OptBool `json:",omitempty,omitzero"`
+}
+
+// ListRepoTeamsParams is parameters of listRepoTeams operation.
+type ListRepoTeamsParams struct {
+	RepoId string
+	// Case-insensitive substring of the team ID or name.
+	Q OptString `json:",omitempty,omitzero"`
+	// Exact effective role.
+	Role OptListRepoTeamsRole `json:",omitempty,omitzero"`
+	// Only teams with a source of this kind: direct is a grant on the repository, project is a grant on
+	// the owning project.
+	Source OptListRepoTeamsSource `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys: name,
+	// role, access. name orders by team name. role orders strongest first. access orders by the listed
+	// sources. Name and team ID break ties. Name ascending when omitted. A continuation may omit it, and
+	// a value that differs from the cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
+	Cursor OptString `json:",omitempty,omitzero"`
+	// Teams per page.
+	PerPage OptInt64 `json:",omitempty,omitzero"`
 }
 
 // ListReposParams is parameters of listRepos operation.
@@ -677,13 +1176,27 @@ type ListServiceAccountsParams struct {
 	OrgId OptString `json:",omitempty,omitzero"`
 	// List the project's service accounts.
 	ProjectID OptString `json:",omitempty,omitzero"`
+	// With project_id, leave out accounts that Entire manages (system_managed true) before counting and
+	// paging. Ignored for orgId.
+	ExcludeSystemManaged OptBool `json:",omitempty,omitzero"`
 }
 
 // ListTeamMembersParams is parameters of listTeamMembers operation.
 type ListTeamMembersParams struct {
 	OrgId  string
 	TeamID string
-	// Opaque cursor from a previous response's next_cursor.
+	// Case-insensitive substring of the public display name, the username, or the GitHub handle.
+	Q OptString `json:",omitempty,omitzero"`
+	// Organization membership status.
+	Status OptListTeamMembersStatus `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys: name,
+	// status, joined. name orders by public display name, else GitHub handle, ignoring case; members
+	// without either come last. status orders active, pending, inactive. joined orders by when the
+	// member joined the organization. Name, status, and joined break ties. joined ascending when omitted.
+	//  A continuation may omit it, and a value that differs from the cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
 	Cursor OptString `json:",omitempty,omitzero"`
 	// Members per page.
 	PerPage OptInt64 `json:",omitempty,omitzero"`
@@ -692,10 +1205,25 @@ type ListTeamMembersParams struct {
 // ListTeamsParams is parameters of listTeams operation.
 type ListTeamsParams struct {
 	OrgId string
-	// Opaque cursor from a previous response's next_cursor.
+	// Case-insensitive substring of the team name.
+	Q OptString `json:",omitempty,omitzero"`
+	// True lists only directory-sync teams, false only the others. Omitted lists both.
+	DirectoryManaged OptListTeamsDirectoryManaged `json:",omitempty,omitzero"`
+	// Comma-separated sort keys, each key or key:asc or key:desc, a bare key meaning asc. Keys: name,
+	// ignoring case. Team ID breaks ties. Name ascending when omitted. A continuation may omit it, and a
+	// value that differs from the cursor's is rejected.
+	Sort OptString `json:",omitempty,omitzero"`
+	// Opaque cursor from a previous response's next_cursor. It continues only the sort and filters that
+	// issued it.
 	Cursor OptString `json:",omitempty,omitzero"`
 	// Teams per page.
 	PerPage OptInt64 `json:",omitempty,omitzero"`
+}
+
+// LookupProjectBySlugParams is parameters of lookupProjectBySlug operation.
+type LookupProjectBySlugParams struct {
+	// Host-scoped project slug: et/<project> or gh/<owner>.
+	Slug string
 }
 
 // LookupRepoBySlugParams is parameters of lookupRepoBySlug operation.
@@ -704,15 +1232,9 @@ type LookupRepoBySlugParams struct {
 	Slug string
 }
 
-// MintOrgCIGitHubActionsCredentialParams is parameters of mintOrgCIGitHubActionsCredential operation.
-type MintOrgCIGitHubActionsCredentialParams struct {
-	OrgId string
-}
-
-// PatchRepoCIWebhookParams is parameters of patchRepoCIWebhook operation.
-type PatchRepoCIWebhookParams struct {
-	RepoId string
-	ID     string
+// PreviewInvitationParams is parameters of previewInvitation operation.
+type PreviewInvitationParams struct {
+	IncludeExpired OptBool `json:",omitempty,omitzero"`
 }
 
 // RemoveOrgMemberParams is parameters of removeOrgMember operation.
@@ -728,22 +1250,18 @@ type RemoveOrgMemberByMembershipIDParams struct {
 	MembershipId string
 }
 
-// RemovePluginInstallationRepositoryParams is parameters of removePluginInstallationRepository operation.
-type RemovePluginInstallationRepositoryParams struct {
-	// Plugin installation profile.
-	Plugin string
-	// Plugin installation id.
-	ID string
-	// Public repository id.
-	RepositoryID string
-}
-
 // RemoveTeamMemberParams is parameters of removeTeamMember operation.
 type RemoveTeamMemberParams struct {
 	OrgId  string
 	TeamID string
 	// The account's ID.
 	AccountID string
+}
+
+// ReplacePluginRegistrationParams is parameters of replacePluginRegistration operation.
+type ReplacePluginRegistrationParams struct {
+	// Plugin_ followed by a ULID.
+	PluginID string
 }
 
 // ResolveHandleParams is parameters of resolveHandle operation.
@@ -772,14 +1290,18 @@ type ResolveProjectParams struct {
 	Capabilities OptResolveProjectCapabilities `json:",omitempty,omitzero"`
 }
 
-// RestorePluginInstallationRepositoryParams is parameters of restorePluginInstallationRepository operation.
-type RestorePluginInstallationRepositoryParams struct {
+// ResumePluginInstallationParams is parameters of resumePluginInstallation operation.
+type ResumePluginInstallationParams struct {
 	// Plugin installation profile.
 	Plugin string
 	// Plugin installation id.
 	ID string
-	// Public repository id.
-	RepositoryID string
+}
+
+// RevokeMyPluginAuthorizationParams is parameters of revokeMyPluginAuthorization operation.
+type RevokeMyPluginAuthorizationParams struct {
+	// Plugin_ followed by a ULID.
+	PluginID string
 }
 
 // RevokeOrgInvitationParams is parameters of revokeOrgInvitation operation.
@@ -810,6 +1332,9 @@ type RevokeProjectInvitationParams struct {
 
 // RevokeRepoAccessParams is parameters of revokeRepoAccess operation.
 type RevokeRepoAccessParams struct {
+	// A repo_ ID, repo_ followed by the logical repository ULID, or the ULID of one placement. A repo_
+	// ID names the repository's native primary placement, which the server resolves and authorizes on
+	// every request. A placement ULID is accepted for compatibility.
 	RepoId      string
 	GranteeType string
 	GranteeId   string
@@ -858,15 +1383,46 @@ type SetRepoVisibilityParams struct {
 	RepoId string
 }
 
+// SetupOrgBillingParams is parameters of setupOrgBilling operation.
+type SetupOrgBillingParams struct {
+	OrgID string
+}
+
+// SuspendPluginInstallationParams is parameters of suspendPluginInstallation operation.
+type SuspendPluginInstallationParams struct {
+	// Plugin installation profile.
+	Plugin string
+	// Plugin installation id.
+	ID string
+}
+
 // UpdateBranchProtectionParams is parameters of updateBranchProtection operation.
 type UpdateBranchProtectionParams struct {
 	RepoId string
+}
+
+// UpdateOrgParams is parameters of updateOrg operation.
+type UpdateOrgParams struct {
+	OrgId string
+}
+
+// UpdateOrgBillingParams is parameters of updateOrgBilling operation.
+type UpdateOrgBillingParams struct {
+	OrgID string
 }
 
 // UpdateOrgMemberRoleParams is parameters of updateOrgMemberRole operation.
 type UpdateOrgMemberRoleParams struct {
 	OrgId        string
 	MembershipId string
+}
+
+// UpdatePluginInstallationParams is parameters of updatePluginInstallation operation.
+type UpdatePluginInstallationParams struct {
+	// Plugin installation profile.
+	Plugin string
+	// Installation (ins_<ULID>).
+	ID string
 }
 
 // UpdateTeamParams is parameters of updateTeam operation.
@@ -883,4 +1439,10 @@ type ValidatePluginInstallRedirectParams struct {
 	RedirectURI string
 	// Opaque state the plugin put in the link.
 	State string
+}
+
+// ValidatePluginTemplateConnectParams is parameters of validatePluginTemplateConnect operation.
+type ValidatePluginTemplateConnectParams struct {
+	// The template's slug.
+	Template string
 }

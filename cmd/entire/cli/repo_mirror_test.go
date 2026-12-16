@@ -558,7 +558,7 @@ func onboardedEntry(fullName, visibility, slug string) coreapi.RepoIndexEntry {
 	return coreapi.RepoIndexEntry{
 		FullName:   fullName,
 		Visibility: visibility,
-		Provider:   coreapi.NewOptString(repoProviderGitHub),
+		Provider:   repoProviderGitHub,
 		Placements: []coreapi.RepoPlacement{{ClusterSlug: slug, Status: coreapi.RepoPlacementStatusReady, Mirror: true}},
 	}
 }
@@ -570,7 +570,7 @@ func nativeEntry(fullName, visibility, slug string) coreapi.RepoIndexEntry {
 	return coreapi.RepoIndexEntry{
 		FullName:   fullName,
 		Visibility: visibility,
-		Provider:   coreapi.NewOptString(repoProviderEntire),
+		Provider:   repoProviderEntire,
 		Placements: []coreapi.RepoPlacement{{ClusterSlug: slug, Status: coreapi.RepoPlacementStatusReady, Mirror: false}},
 	}
 }
@@ -578,7 +578,7 @@ func nativeEntry(fullName, visibility, slug string) coreapi.RepoIndexEntry {
 // onboardedMulti builds a /repos entry placed on several clusters (all ready),
 // so multi-placement grouping and the CLUSTERS cell are observable.
 func onboardedMulti(fullName, visibility string, slugs ...string) coreapi.RepoIndexEntry {
-	e := coreapi.RepoIndexEntry{FullName: fullName, Visibility: visibility, Provider: coreapi.NewOptString(repoProviderGitHub)}
+	e := coreapi.RepoIndexEntry{FullName: fullName, Visibility: visibility, Provider: repoProviderGitHub}
 	for _, s := range slugs {
 		e.Placements = append(e.Placements, coreapi.RepoPlacement{ClusterSlug: s, Status: coreapi.RepoPlacementStatusReady, Mirror: true})
 	}
@@ -1694,7 +1694,7 @@ func TestRepoView_NativeCloneURL(t *testing.T) {
 				{Slug: "us", PublicUrl: "https://" + clusterHost},
 			}}))
 		case r.URL.Path == "/api/v1/repos/"+repoID:
-			fmt.Fprintf(w, `{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`, repoID, testProjectULID)
+			fmt.Fprintf(w, `{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`, repoID, testProjectULID)
 		default:
 			t.Errorf("unexpected path %q", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
