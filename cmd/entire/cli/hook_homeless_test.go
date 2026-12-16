@@ -11,9 +11,11 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/cursor"
 	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -82,6 +84,13 @@ func dirEntries(t *testing.T, dir string) []string {
 		t.Fatal(err)
 	}
 	return got
+}
+
+// pointerFiles lists the homeless pointer files under cfg, without the
+// directory's lock file.
+func pointerFiles(t *testing.T, cfg string) []string {
+	t.Helper()
+	return slices.DeleteFunc(dirEntries(t, filepath.Join(cfg, homelessPointersDir)), func(name string) bool { return name == ".lock" })
 }
 
 func hookCmd(in *readSpy) *cobra.Command {
@@ -164,7 +173,7 @@ func TestHomelessGate_RecordsThroughExecuteAgentHook(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
+	if got := pointerFiles(t, cfg); len(got) != 1 {
 		t.Fatalf("homeless pointers = %v, want one", got)
 	}
 	logFile := filepath.Join(cache, "entire", filepath.FromSlash(homelessLogDir), logging.LogFileName)
@@ -242,9 +251,77 @@ func TestHomelessGate_FolderRuleOff(t *testing.T) {
 	}
 }
 
+// An org rule (record_orgs) narrows global enable as it does for
+// repositories: a folder outside any repository is in no org, and an invalid
+// rule records nothing global enable alone would have. A folder rule that
+// turns the start directory on still records it.
+func TestHomelessGate_OrgRule(t *testing.T) {
+	for name, tc := range map[string]struct {
+		orgs     any
+		folderOn bool
+		want     bool
+	}{
+		"orgs set":                {orgs: []string{"github.com/entireio"}},
+		"invalid orgs":            {orgs: "bogus"},
+		"orgs set, folder on":     {orgs: []string{"github.com/entireio"}, folderOn: true, want: true},
+		"invalid orgs, folder on": {orgs: "bogus", folderOn: true, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, start := homelessDirs(t, "")
+			userSettings := map[string]any{"global_enable": true, "record_orgs": tc.orgs}
+			if tc.folderOn {
+				folder := filepath.Dir(start) + string(filepath.Separator)
+				userSettings["repos"] = map[string]any{folder: map[string]any{"enabled": true}}
+			}
+			data, err := json.Marshal(userSettings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cfg, usersettings.FileName), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, stubEnv(t, start, false))
+			_, err = os.Stat(filepath.Join(cfg, homelessPointersDir))
+			if got := err == nil; got != tc.want {
+				t.Errorf("pointer directory exists = %v, want %v (%v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
+// An agent's parse warnings outside a repository (Cursor CLI resolving a
+// transcript without a worktree) go to the homeless log, not the hook's
+// stderr: the logger is installed before the hook's stdin is parsed.
+func TestHomelessGate_ParseWarningsGoToTheHomelessLog(t *testing.T) {
+	_, cache, start := homelessDirs(t, `{"global_enable": true}`)
+	t.Chdir(start)
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	in := &readSpy{r: strings.NewReader(`{"conversation_id":"conv-1","status":"completed"}`)}
+	cmd := hookCmd(in)
+	recordHomelessHook(cmd, agent.AgentNameCursor, cursor.HookNameStop, stubEnv(t, start, false))
+	l := logging.LoggerFromContext(cmd.Context())
+	if l == nil {
+		t.Fatal("no logger installed")
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(cache, "entire", filepath.FromSlash(homelessLogDir), logging.LogFileName)
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("no homeless log: %v", err)
+	}
+	if !strings.Contains(string(data), "failed to get worktree root") {
+		t.Errorf("parse warning not in the homeless log: %s", data)
+	}
+}
+
 // A hook that is not a session lifecycle event (session intent here) stops
-// once its stdin is parsed: the folder rules (which list worktrees), the
-// owner lookup and the logger are never reached, so it spawns no git.
+// once its stdin is parsed: the folder rules (which list worktrees) and the
+// owner lookup are never reached, so it spawns no git, and nothing is
+// written (the logger, installed before parsing, creates no file until a
+// line is logged).
 func TestHomelessGate_NonLifecycleStopsAfterParse(t *testing.T) {
 	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
 	env := stubEnv(t, start, true)
@@ -330,7 +407,7 @@ func TestHomelessGate_HookSequence(t *testing.T) {
 	}
 	for _, step := range steps {
 		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, step.hook, stubEnv(t, start, false))
-		files := dirEntries(t, filepath.Join(cfg, homelessPointersDir))
+		files := pointerFiles(t, cfg)
 		if len(files) != 1 {
 			t.Fatalf("%s: pointers = %v", step.hook, files)
 		}
@@ -361,7 +438,7 @@ func TestHomelessGate_ClaudeTurnIDGeneratedAndKept(t *testing.T) {
 	turnID := func(hook string) string {
 		t.Helper()
 		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, hook, stubEnv(t, start, false))
-		files := dirEntries(t, filepath.Join(cfg, homelessPointersDir))
+		files := pointerFiles(t, cfg)
 		if len(files) != 1 {
 			t.Fatalf("%s: pointers = %v", hook, files)
 		}
@@ -413,7 +490,7 @@ func TestHomelessGate_PiTurnEndStagesNothing(t *testing.T) {
 	if got := dirEntries(t, start); len(got) != 0 {
 		t.Errorf("start directory written: %v", got)
 	}
-	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
+	if got := pointerFiles(t, cfg); len(got) != 1 {
 		t.Errorf("pointers = %v, want one", got)
 	}
 }

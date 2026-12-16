@@ -61,8 +61,9 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 		"stale turn after a missed end":     {[]crossRepoPointer{stale}, []string{"h"}, a0, allAlive, ""},
 		"IDE owner hosts user terminals":    {[]crossRepoPointer{ide}, []string{"h"}, a0, allAlive, ""},
 		"owner shared with a homed session": {[]crossRepoPointer{inTurn("h", ownerA), homedSameOwner}, []string{"h"}, a0, allAlive, ""},
-		// The older session of one owner ended with /clear; the newer links.
-		"older session of the owner ended": {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, []string{"h"}, a0, allAlive, "h"},
+		// One process can run several sessions, so an older open session of
+		// the owner could have made the commit: no link.
+		"another open session of the owner": {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, []string{"h"}, a0, allAlive, ""},
 		"tie between two claimed sessions": {[]crossRepoPointer{inTurn("h", ownerA), inTurn("h2", ownerB)}, []string{"h", "h2"}, map[proclive.Identity]int{ownerA: 0, ownerB: 0}, allAlive, ""},
 		// Homed and homeless sessions in one process tree: the claim picks the
 		// homeless session nearest the commit...
