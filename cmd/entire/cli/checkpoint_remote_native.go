@@ -139,6 +139,7 @@ func entireStoreBackendError(ctx context.Context, repo, backend string) error {
 // v1 branch, `entire doctor migrate-checkpoints` converts them only while
 // git-branch is still the primary backend, and the switch back is refused
 // (entireStoreBackendError), so switching first would strand them for good.
+// Diverged checkpoints do not count (unconvertedV1Count).
 // nil once git-refs is already in effect, and when nothing is left to
 // convert. A failed count refuses too: the switch cannot be undone.
 func entireStoreUnconvertedError(ctx context.Context, repo string) error {
@@ -159,7 +160,7 @@ func entireStoreUnconvertedError(ctx context.Context, repo string) error {
 
 // countUnconvertedV1Checkpoints is how many checkpoints
 // `entire doctor migrate-checkpoints` would still convert: a dry run over the
-// same v1 copies, counting the ones whose copies diverged. Swapped in tests.
+// same v1 copies (unconvertedV1Count). Swapped in tests.
 var countUnconvertedV1Checkpoints = func(ctx context.Context) (int, error) {
 	repo, err := strategy.OpenRepository(ctx)
 	if err != nil {
@@ -173,7 +174,17 @@ var countUnconvertedV1Checkpoints = func(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("dry-run migration: %w", err)
 	}
-	return len(result.Migrated) + len(result.Diverged), nil
+	return unconvertedV1Count(result), nil
+}
+
+// unconvertedV1Count is how many checkpoints a dry-run migration found that
+// only a migration before the switch can convert. Diverged checkpoints are
+// left out: `entire doctor migrate-checkpoints` still resolves them after the
+// switch (ResolveDivergedLegacyCheckpoints) and queues their refs for the
+// store, so they block nothing, and counting them would keep a clone that
+// cannot choose a copy (no terminal) from ever switching.
+func unconvertedV1Count(result checkpoint.MigrateResult) int {
+	return len(result.Migrated)
 }
 
 // branchBackendInEffect reports whether the checkpoints config in effect

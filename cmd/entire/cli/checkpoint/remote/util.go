@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -460,7 +461,7 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	}
 
 	if isEntireProvider(config.Provider) {
-		return entireStorePushURL(originURL, config)
+		return entireStorePushURL(ctx, originURL, config)
 	}
 
 	pushInfo, err := ParseURL(pushRemoteURL)
@@ -1285,6 +1286,28 @@ func forgeTokenApplies(withToken bool, config *settings.CheckpointRemoteConfig) 
 // entireStoreWithheld returns why an Entire checkpoint repository is withheld
 // for this origin, wrapped in ErrCheckpointRemoteUnroutable; nil for other
 // providers and an Entire-native origin.
+// ErrEntireStoreNeedsGitRefs is why an Entire checkpoint repository is
+// withheld on the git-branch backend: it takes only refs/entire/checkpoints/*
+// refs, never the entire/checkpoints/v1 branch.
+var ErrEntireStoreNeedsGitRefs = errors.New("an Entire checkpoint repository takes only the git-refs checkpoint backend")
+
+// EntireStoreNeedsGitRefsError is the withheld error for an Entire checkpoint
+// repository on the git-branch backend, wrapped in
+// ErrCheckpointRemoteUnroutable, with the way out: convert existing
+// checkpoints while git-branch is still primary, then switch.
+func EntireStoreNeedsGitRefsError(repo string) error {
+	return fmt.Errorf("%w: %s/%s: %w, not the entire/checkpoints/v1 branch this repository uses; run `entire doctor migrate-checkpoints` to convert existing checkpoints first (it converts them only while git-branch is the primary backend), then `entire configure --checkpoint-backend %s`",
+		ErrCheckpointRemoteUnroutable, gitremote.ForgeNative, repo, ErrEntireStoreNeedsGitRefs, checkpoint.BackendTypeGitRefs)
+}
+
+// primaryBackendIsGitRefs reports whether git-refs is the primary checkpoint
+// backend in effect. An unreadable checkpoints config is not git-refs, as
+// pre-push reads it; that error surfaces when checkpoints are opened.
+func primaryBackendIsGitRefs(ctx context.Context) bool {
+	cfg, err := settings.LoadCheckpointsConfig(ctx)
+	return err == nil && checkpoint.PrimaryIsRefs(cfg)
+}
+
 func entireStoreWithheld(config *settings.CheckpointRemoteConfig, originURL string) error {
 	if !isEntireProvider(config.Provider) {
 		return nil
@@ -1297,8 +1320,13 @@ func entireStoreWithheld(config *settings.CheckpointRemoteConfig, originURL stri
 
 // entireStorePushURL is PushURL's answer for an Entire checkpoint repository
 // once origin is known to be Entire-native and the ownership vote passed: the
-// repository on origin's cluster.
-func entireStorePushURL(originURL string, config *settings.CheckpointRemoteConfig) (string, bool, error) {
+// repository on origin's cluster, withheld unless git-refs is the primary
+// backend (EntireStoreNeedsGitRefsError). Deciding that here, not only in
+// pre-push, gives pre-push, `entire status` and `entire enable` one answer.
+func entireStorePushURL(ctx context.Context, originURL string, config *settings.CheckpointRemoteConfig) (string, bool, error) {
+	if !primaryBackendIsGitRefs(ctx) {
+		return "", true, EntireStoreNeedsGitRefsError(config.Repo)
+	}
 	originInfo, err := ParseURL(originURL)
 	if err != nil {
 		return "", true, fmt.Errorf("%w: %w", ErrCheckpointRemoteUnroutable, err)

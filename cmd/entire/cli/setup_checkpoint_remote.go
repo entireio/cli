@@ -107,9 +107,9 @@ func prepareEnableCheckpointRemoteSelection(ctx context.Context, opts EnableOpti
 	}
 	resolved, resolveErr := strategy.ResolveCheckpointSyncRemote(ctx)
 	if resolveErr == nil && resolved.Name != "" {
-		_, dedicated, err := remote.PushURL(ctx, resolved.Name)
+		dedicated, err := dedicatedCheckpointDestination(ctx, resolved.Name)
 		if err != nil {
-			return nil, fmt.Errorf("resolve dedicated checkpoint destination: %w", err)
+			return nil, err
 		}
 		if dedicated {
 			return choice, nil
@@ -196,6 +196,21 @@ func prepareEnableCheckpointRemoteSelection(ctx context.Context, opts EnableOpti
 	}
 	picked.offered = true
 	return picked, nil
+}
+
+// dedicatedCheckpointDestination reports whether a checkpoint_remote, not
+// pushRemote itself, is where checkpoints go. A withheld one counts: it is
+// still the configured destination, so there is no remote to pick, and the
+// destination report says why it is withheld.
+func dedicatedCheckpointDestination(ctx context.Context, pushRemote string) (bool, error) {
+	_, dedicated, err := remote.PushURL(ctx, pushRemote)
+	if errors.Is(err, remote.ErrCheckpointRemoteUnroutable) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("resolve dedicated checkpoint destination: %w", err)
+	}
+	return dedicated, nil
 }
 
 func selectEnableCheckpointRemote(ctx context.Context, options []huh.Option[string], eligible int) (string, error) {

@@ -317,3 +317,38 @@ func TestEntireStore_SwitchToGitRefsRefusedWhileV1Unconverted(t *testing.T) {
 		require.ErrorContains(t, updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpoint.BackendTypeGitRefs}), "boom")
 	})
 }
+
+// Diverged checkpoints do not block the switch: migrate-checkpoints still
+// resolves them after it, so only the ones a migration would convert count.
+func TestUnconvertedV1Count_LeavesOutDiverged(t *testing.T) {
+	t.Parallel()
+	cid := id.MustCheckpointID("aa11bb22cc33")
+	assert.Equal(t, 0, unconvertedV1Count(checkpoint.MigrateResult{Diverged: []checkpoint.DivergedLegacyCheckpoint{{ID: cid}}}))
+	assert.Equal(t, 1, unconvertedV1Count(checkpoint.MigrateResult{Migrated: []id.CheckpointID{cid}, Diverged: []checkpoint.DivergedLegacyCheckpoint{{ID: cid}}}))
+}
+
+// On the git-branch backend an Entire store receives nothing, so status and
+// enable must say checkpoints stay local, not name the store as the sync
+// destination.
+//
+// Not parallel: t.Chdir.
+func TestStatusAndEnable_EntireStoreOnGitBranchIsNotSyncing(t *testing.T) {
+	_, _ = entireStoreTestRepo(t, "entire://aws-us-east-2.entire.io/et/acme/app",
+		`{"enabled":true,"checkpoints":{"primary":{"type":"git-branch"}},"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+
+	var statusOut bytes.Buffer
+	require.NoError(t, runStatus(t.Context(), &statusOut, false, false))
+	assert.Contains(t, statusOut.String(), "Checkpoints NOT syncing")
+	assert.Contains(t, statusOut.String(), "takes only the git-refs checkpoint backend")
+	assert.NotContains(t, statusOut.String(), "dedicated checkpoint remote")
+
+	cmd := newEnableCmd()
+	var enableOut bytes.Buffer
+	cmd.SetOut(&enableOut)
+	cmd.SetErr(&enableOut)
+	cmd.SetArgs(nil)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, enableOut.String(), "Checkpoints will not be uploaded and stay in this clone")
+	assert.Contains(t, enableOut.String(), "entire doctor migrate-checkpoints")
+	assert.NotContains(t, enableOut.String(), "dedicated destination")
+}

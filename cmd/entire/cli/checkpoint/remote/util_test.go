@@ -1908,7 +1908,7 @@ func TestPushURL_GlobalEnableUnclaimedCommittedRemote(t *testing.T) {
 }
 
 func TestPushURL_EntireProvider(t *testing.T) {
-	const store = `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
+	const store = `{"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
 	tests := []struct {
 		name        string
 		originURL   string
@@ -2061,10 +2061,34 @@ func TestPushURL_EntireStoreWithholdsMalformedRepo(t *testing.T) {
 	repoDir := t.TempDir()
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/proj/app")
-	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"proj/a/b"}}}`)
+	writeSettings(t, repoDir, `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"proj/a/b"}}}`)
 	t.Chdir(repoDir)
 
 	gotURL, _, err := PushURL(context.Background(), "origin")
 	require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
 	require.Empty(t, gotURL)
+}
+
+// An Entire store takes only git-refs refs, so PushURL withholds it on the
+// git-branch backend: pre-push, `entire status` and `entire enable` all ask
+// PushURL, and must agree that nothing goes out.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_EntireStoreWithheldOnGitBranch(t *testing.T) {
+	for _, backend := range []string{`"checkpoints":{"primary":{"type":"git-branch"}},`, ""} {
+		t.Run(backend, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
+			writeSettings(t, repoDir, `{"enabled":true,`+backend+`"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+			t.Chdir(repoDir)
+
+			gotURL, enabled, err := PushURL(context.Background(), "origin")
+			require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+			require.ErrorIs(t, err, ErrEntireStoreNeedsGitRefs)
+			require.ErrorContains(t, err, "entire doctor migrate-checkpoints")
+			require.True(t, enabled)
+			require.Empty(t, gotURL)
+		})
+	}
 }

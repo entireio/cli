@@ -14,7 +14,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
-	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -183,11 +182,6 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		return ps
 	}
 
-	if !ps.primaryIsRefs && remote.IsNativeURL(checkpointURL) {
-		ps.withheld = entireStoreNeedsGitRefsError(config.Repo)
-		return ps
-	}
-
 	ps.checkpointURL = checkpointURL
 	ps.checkpointRepo = config.Repo
 
@@ -211,15 +205,6 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 	}
 
 	return ps
-}
-
-// entireStoreNeedsGitRefsError is why checkpoints stay local when an
-// Entire-native checkpoint store is configured on the git-branch backend: an
-// Entire checkpoint repository takes only refs/entire/checkpoints/* refs, so
-// the entire/checkpoints/v1 branch is never pushed (or fetched) there.
-func entireStoreNeedsGitRefsError(repo string) error {
-	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes only the git-refs checkpoint backend, not the entire/checkpoints/v1 branch this repository uses; run `entire doctor migrate-checkpoints` to convert existing checkpoints first (it converts them only while git-branch is the primary backend), then `entire configure --checkpoint-backend %s`",
-		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs)
 }
 
 // FetchMetadataBranch fetches the metadata branch from the checkpoint remote URL
