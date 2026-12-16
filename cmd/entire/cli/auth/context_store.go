@@ -20,9 +20,10 @@ const removeContextAttempts = 3
 //
 // The keyring deletes run outside the contexts.json lock: a keychain prompt
 // can outlast the few seconds other processes wait for that lock. If the
-// entry meanwhile moved to other keyring slots (a re-login, or the one-time
-// migration to its account ID), those slots are deleted too before the entry
-// goes.
+// entry meanwhile moved to other keyring slots, as the one-time migration to
+// its account ID does, those slots are deleted too before the entry goes. A
+// login of the same account at the same moment reuses the same slots and is
+// not detected.
 //
 // Credential deletion comes first and is part of the success contract:
 // removing the entry and then failing the keyring delete would report
