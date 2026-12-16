@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +118,7 @@ func mismatchRecorded(t *testing.T, target string) bool {
 }
 
 // Not parallel: uses t.Chdir() and os.Stderr redirection.
-func TestDoPushRef_FormatMismatchOnOnePushURLKeepsPushingToTheOthers(t *testing.T) {
+func TestDoPushRef_FormatMismatchOnALaterPushURLKeepsPushingToTheEarlierOnes(t *testing.T) {
 	workDir, sha1Bare, _ := sha256RepoWithSHA1Remote(t)
 	t.Chdir(workDir)
 	sha256Bare := t.TempDir()
@@ -132,7 +133,7 @@ func TestDoPushRef_FormatMismatchOnOnePushURLKeepsPushingToTheOthers(t *testing.
 	first := restore()
 	require.NoError(t, err)
 	assert.Contains(t, first, "so git cannot push between them")
-	assert.Contains(t, first, "other push URLs still receive checkpoints")
+	assert.Contains(t, first, "only the URLs before it receive checkpoints")
 	assert.Equal(t, revParse(t, workDir, branch.String()), revParse(t, sha256Bare, branch.String()))
 
 	next := strings.TrimSpace(testutil.RunGit(t, workDir, "-c", "user.name=test", "-c", "user.email=test@example.com",
@@ -182,4 +183,24 @@ func TestFormatMismatchRecordLapsesAndASuccessfulPushDropsIt(t *testing.T) {
 	assert.True(t, delivered, "the retry reaches the recreated destination")
 	_, f = loadFormatMismatches(t.Context())
 	assert.Empty(t, f.Destinations, "a successful push drops the record")
+}
+
+// Not parallel: uses t.Chdir() and os.Stderr redirection.
+func TestDoPushRef_FormatMismatchOnTheFirstPushURLStopsTheRest(t *testing.T) {
+	workDir, sha1Bare, _ := sha256RepoWithSHA1Remote(t)
+	t.Chdir(workDir)
+	sha256Bare := t.TempDir()
+	testutil.RunGit(t, sha256Bare, "init", "--bare", "--object-format=sha256")
+	testutil.RunGit(t, workDir, "remote", "add", "both", sha256Bare)
+	testutil.RunGit(t, workDir, "remote", "set-url", "--add", "--push", "both", sha1Bare)
+	testutil.RunGit(t, workDir, "remote", "set-url", "--add", "--push", "both", sha256Bare)
+	branch := plumbing.NewBranchReferenceName(paths.MetadataBranchName)
+
+	restore := captureStderr(t)
+	_, err := doPushRef(context.Background(), "both", branch)
+	out := restore()
+	require.NoError(t, err)
+	assert.Contains(t, out, "only the URLs before it receive checkpoints")
+	revErr := exec.CommandContext(t.Context(), "git", "-C", sha256Bare, "rev-parse", "--verify", "-q", branch.String()).Run()
+	assert.Error(t, revErr, "git stops at the first URL it cannot push to")
 }

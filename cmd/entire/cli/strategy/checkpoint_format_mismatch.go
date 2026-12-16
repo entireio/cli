@@ -2,9 +2,12 @@ package strategy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -35,7 +38,8 @@ const formatMismatchRetryAfter = 24 * time.Hour
 
 type formatMismatchFile struct {
 	// Destinations maps a destination key, from destinationKey, to the
-	// mismatch git reported for it.
+	// mismatch git reported for it. Lapsed entries are dropped on the next
+	// save.
 	Destinations map[string]formatMismatch `json:"destinations"`
 }
 
@@ -50,15 +54,20 @@ type formatMismatch struct {
 // how many there are. A remote name stands for all of its push URLs, because
 // git pushes a branch to each of them. Renaming the remote keeps the record and
 // repointing any of its push URLs drops it.
+//
+// The key is a SHA-256 digest of the URLs, so a URL carrying credentials is
+// not copied into the record.
 func destinationKey(ctx context.Context, target string) (key string, urls int) {
-	if remote.IsURL(target) {
-		return target, 1
+	destinations := target
+	urls = 1
+	if !remote.IsURL(target) {
+		if pushURLs, err := remote.GetPushURLs(ctx, target); err == nil {
+			destinations = strings.Join(pushURLs, "\n")
+			urls = len(pushURLs)
+		}
 	}
-	pushURLs, err := remote.GetPushURLs(ctx, target)
-	if err != nil {
-		return target, 1
-	}
-	return strings.Join(pushURLs, "\n"), len(pushURLs)
+	sum := sha256.Sum256([]byte(destinations))
+	return hex.EncodeToString(sum[:]), urls
 }
 
 func loadFormatMismatches(ctx context.Context) (*os.Root, formatMismatchFile) {
@@ -78,6 +87,9 @@ func loadFormatMismatches(ctx context.Context) (*os.Root, formatMismatchFile) {
 }
 
 func saveFormatMismatches(root *os.Root, f formatMismatchFile) error {
+	maps.DeleteFunc(f.Destinations, func(_ string, entry formatMismatch) bool {
+		return time.Since(entry.RecordedAt) > formatMismatchRetryAfter
+	})
 	data, err := json.Marshal(f)
 	if err != nil {
 		return fmt.Errorf("encode checkpoint format mismatches: %w", err)
@@ -136,7 +148,7 @@ func reportFormatMismatch(ctx context.Context, target string) {
 	fmt.Fprintf(os.Stderr, "[entire] Warning: %s.\n",
 		remote.ObjectFormatMismatchMessage(target, remote.OtherObjectFormat(local), local))
 	if urls > 1 {
-		fmt.Fprintln(os.Stderr, "[entire] The remote's other push URLs still receive checkpoints.")
+		fmt.Fprintln(os.Stderr, "[entire] The remote has several push URLs. Git stops at the first one in another format, so only the URLs before it receive checkpoints.")
 	} else {
 		fmt.Fprintln(os.Stderr, "[entire] Checkpoints stay local. Pushes skip this remote for a day, or until `entire configure` points checkpoints at a remote in the same format.")
 	}

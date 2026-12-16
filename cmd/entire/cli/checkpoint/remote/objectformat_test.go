@@ -108,6 +108,8 @@ func TestIsObjectFormatMismatch(t *testing.T) {
 
 	assert.False(t, IsObjectFormatMismatch(errors.New("push failed: ! [rejected] main -> main (non-fast-forward)")))
 	assert.False(t, IsObjectFormatMismatch(nil))
+	assert.False(t, IsObjectFormatMismatch(errors.New("push failed\nremote: fatal: mismatched algorithms: client sha1; server sha256\nerror: failed to push some refs")),
+		"a remote hook quoting git's message is not this push's mismatch")
 }
 
 func TestObjectFormatMismatchMessage(t *testing.T) {
@@ -117,7 +119,7 @@ func TestObjectFormatMismatchMessage(t *testing.T) {
 		ObjectFormatMismatchMessage("origin", "sha1", "sha256"))
 }
 
-// Not parallel: uses t.Chdir().
+// Not parallel: uses t.Chdir() and t.Setenv().
 func TestCheckpointRemoteURLFollowsOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		origin string
@@ -129,6 +131,7 @@ func TestCheckpointRemoteURLFollowsOrigin(t *testing.T) {
 		{"", "git@github.com:org/checkpoints.git"},
 	} {
 		t.Run(tc.origin, func(t *testing.T) {
+			t.Setenv(CheckpointTokenEnvVar, "")
 			dir := t.TempDir()
 			testutil.RunGit(t, dir, "init")
 			if tc.origin != "" {

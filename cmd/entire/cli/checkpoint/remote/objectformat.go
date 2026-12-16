@@ -48,10 +48,19 @@ func IsObjectFormatMismatch(err error) bool {
 	return mentionsObjectFormatMismatch(text)
 }
 
+// mentionsObjectFormatMismatch reports whether git itself printed a mismatch
+// line. Lines the remote sent ("remote:") and ref status lines are skipped, so
+// a server hook quoting the message does not count.
 func mentionsObjectFormatMismatch(gitOutput string) bool {
-	for _, n := range objectFormatMismatchNeedles {
-		if strings.Contains(gitOutput, n) {
-			return true
+	for line := range strings.SplitSeq(gitOutput, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "remote:") || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "=") {
+			continue
+		}
+		for _, n := range objectFormatMismatchNeedles {
+			if strings.Contains(line, n) {
+				return true
+			}
 		}
 	}
 	return false
