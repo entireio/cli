@@ -1,0 +1,163 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/settings"
+)
+
+// The two object formats git knows.
+const (
+	formatSHA1   = "sha1"
+	formatSHA256 = "sha256"
+)
+
+// objectFormatMismatchNeedles are the messages git prints when the two sides of
+// a push or fetch use different object formats. git does not translate them.
+var objectFormatMismatchNeedles = []string{
+	"the receiving end does not support this repository's hash algorithm",
+	"mismatched algorithms:",
+}
+
+// IsObjectFormatMismatch reports whether err is git refusing a push or fetch
+// because the remote uses another object format than this repository. Retrying
+// cannot fix it.
+func IsObjectFormatMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	var pushErr *PushError
+	if errors.As(err, &pushErr) {
+		text = pushErr.Output()
+	}
+	for _, n := range objectFormatMismatchNeedles {
+		if strings.Contains(text, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// ObjectFormatMismatchMessage is the one line a user sees when a checkpoint
+// destination and the repository use different object formats.
+func ObjectFormatMismatchMessage(destination, remoteFormat, localFormat string) string {
+	return fmt.Sprintf("checkpoint remote %s uses %s, this repository uses %s. Git cannot push between them.",
+		RedactURLOrPath(destination), remoteFormat, localFormat)
+}
+
+// OtherObjectFormat is the format a remote must use when git refused it for
+// not matching local. Git has two object formats.
+func OtherObjectFormat(local string) string {
+	if local == formatSHA256 {
+		return formatSHA1
+	}
+	return formatSHA256
+}
+
+// LocalObjectFormat is the object format of the repository the process runs in:
+// "sha1" or "sha256".
+func LocalObjectFormat(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-object-format").Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse --show-object-format: %w", formatGitCommandError(ctx, err, ""))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// probeObjectFormat asks target, a remote name or URL, which object format it
+// uses.
+//
+// git has no command that prints a remote's capabilities. So this runs
+// ls-remote with a packet trace and reads the object-format capability from the
+// packets git received. A server that advertises none uses sha1, as
+// gitprotocol-capabilities(5) says. The result is empty when git received no
+// packet, as with a remote helper that lists refs itself. Then the format is
+// unknown.
+func probeObjectFormat(ctx context.Context, target string) (string, error) {
+	trace, err := os.CreateTemp("", "entire-ls-remote-trace-*")
+	if err != nil {
+		return "", fmt.Errorf("create packet trace file: %w", err)
+	}
+	defer func() { _ = os.Remove(trace.Name()) }()
+	if err := trace.Close(); err != nil {
+		return "", fmt.Errorf("create packet trace file: %w", err)
+	}
+
+	cmd := newCommand(ctx, "ls-remote", target, "HEAD")
+	disableTerminalPrompt(cmd)
+	cmd.Env = append(cmd.Env, "GIT_TRACE_PACKET="+trace.Name())
+	if _, err := cmd.Output(); err != nil {
+		return "", fmt.Errorf("git ls-remote: %w", formatGitCommandError(ctx, err, target))
+	}
+	data, err := os.ReadFile(trace.Name())
+	if err != nil {
+		return "", fmt.Errorf("read packet trace: %w", err)
+	}
+	return advertisedObjectFormat(string(data)), nil
+}
+
+// advertisedObjectFormat is the object-format capability in a packet trace,
+// read only from packets git received. It is empty when git received no packet.
+func advertisedObjectFormat(trace string) string {
+	received := false
+	for line := range strings.Lines(trace) {
+		if !receivedPacket.MatchString(line) {
+			continue
+		}
+		received = true
+		if m := objectFormatCapability.FindStringSubmatch(line); m != nil {
+			return m[1]
+		}
+	}
+	if !received {
+		return ""
+	}
+	return formatSHA1
+}
+
+// receivedPacket matches a packet git received. git traces one as
+// "<program>< <payload>".
+var receivedPacket = regexp.MustCompile(`packet:\s+\S+< `)
+
+var objectFormatCapability = regexp.MustCompile(`\bobject-format=([a-z0-9]+)`)
+
+// DestinationObjectFormat is the object format of target, a remote name or URL.
+//
+// A remote name is asked through its first push URL, because a checkpoint push
+// goes there. Its fetch URL can name another repository. Every host is asked,
+// github.com too, because one host can serve repositories in both formats.
+func DestinationObjectFormat(ctx context.Context, target string) (string, error) {
+	url := target
+	if !IsURL(target) && !isLocalPath(target) {
+		urls, err := GetPushURLs(ctx, target)
+		if err != nil {
+			return "", err
+		}
+		url = urls[0]
+	}
+	ctx, cancel := context.WithTimeout(ctx, destinationProbeTimeout)
+	defer cancel()
+	return probeObjectFormat(ctx, url)
+}
+
+// destinationProbeTimeout bounds the network call a setup check makes, so an
+// unreachable destination delays setup rather than stalling it.
+const destinationProbeTimeout = 20 * time.Second
+
+// CheckpointRemoteURL is the URL a push sends checkpoints to for the dedicated
+// checkpoint remote that config names. It is empty when no URL can be derived.
+func CheckpointRemoteURL(ctx context.Context, config *settings.CheckpointRemoteConfig) string {
+	url, ok := resolveProviderCheckpointURL(ctx, config, "")
+	if !ok {
+		return ""
+	}
+	return url
+}

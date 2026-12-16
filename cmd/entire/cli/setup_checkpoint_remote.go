@@ -59,6 +59,15 @@ func prepareEnableCheckpointRemoteCommand(cmd *cobra.Command, opts *EnableOption
 		cmd.SilenceUsage = true
 		return err
 	}
+	if opts.CheckpointRemote != "" {
+		if _, err := paths.WorktreeRoot(cmd.Context()); err == nil {
+			if err := checkCheckpointRemoteFlagFormat(cmd.Context(), opts.CheckpointRemote); err != nil {
+				cmd.SilenceUsage = true
+				return err
+			}
+			opts.checkpointRemoteFormatChecked = true
+		}
+	}
 	choice.pending = pending
 	choice.suppressClaim = opts.Yes || cmd.Flags().Changed(agentFlagName)
 	opts.checkpointRemoteChoice = choice
@@ -259,6 +268,10 @@ func prepareEnableCheckpointRemote(ctx context.Context, opts EnableOptions, expl
 	} else if dedicated {
 		return nil, fmt.Errorf("--%s cannot replace the effective dedicated checkpoint_remote destination", flagCheckpointPushRemote)
 	}
+	format, probeErr := checkpointDestinationObjectFormat(ctx, opts.CheckpointPushRemote)
+	if err := compareCheckpointDestinationFormat(ctx, opts.CheckpointPushRemote, opts.CheckpointPushRemote, format, probeErr); err != nil {
+		return nil, err
+	}
 	choice.name = opts.CheckpointPushRemote
 	return choice, nil
 }
@@ -271,6 +284,59 @@ func validateCheckpointPushRemote(ctx context.Context, root, name string) error 
 	url, err := gitRunner(ctx, root, "config", "--get", "remote."+name+".url")
 	if err != nil || strings.TrimSpace(url) == "" {
 		return fmt.Errorf("remote %q has no configured fetch URL", name)
+	}
+	return nil
+}
+
+// checkpointDestinationObjectFormat asks a checkpoint destination for its
+// object format over the network. The package tests replace it, because their
+// remotes name made-up GitHub repositories.
+var checkpointDestinationObjectFormat = remote.DestinationObjectFormat
+
+// checkCheckpointRemoteFlagFormat refuses a --checkpoint-remote destination in
+// another object format than this repository. Git cannot push between the two,
+// so every later push would fail.
+func checkCheckpointRemoteFlagFormat(ctx context.Context, value string) error {
+	provider, repo, err := parseCheckpointRemoteFlag(value)
+	if err != nil {
+		return fmt.Errorf("invalid --%s: %w", flagCheckpointRemote, err)
+	}
+	config := &settings.CheckpointRemoteConfig{Provider: provider, Repo: repo}
+	url := remote.CheckpointRemoteURL(ctx, config)
+	if url == "" {
+		return nil
+	}
+	format, probeErr := checkpointDestinationObjectFormat(ctx, url)
+	return compareCheckpointDestinationFormat(ctx, value, url, format, probeErr)
+}
+
+// compareCheckpointDestinationFormat refuses a checkpoint destination whose
+// object format differs from this repository's. display names the destination
+// in the message and target is what a push names.
+//
+// A destination that cannot be asked is not refused, and neither is one checked
+// outside a repository. Setup needs no network for anything else, and a later
+// push still reports a mismatch once.
+func compareCheckpointDestinationFormat(ctx context.Context, display, target, format string, probeErr error) error {
+	if probeErr != nil {
+		logging.Warn(ctx, "cannot read the checkpoint destination's object format",
+			slog.String("destination", gitremote.RedactURLOrPath(target)),
+			slog.String("error", probeErr.Error()))
+		return nil
+	}
+	if format == "" {
+		return nil
+	}
+	local, err := remote.LocalObjectFormat(ctx)
+	if err != nil {
+		logging.Warn(ctx, "cannot read this repository's object format", slog.String("error", err.Error()))
+		return nil
+	}
+	if format != local {
+		return errors.New(remote.ObjectFormatMismatchMessage(display, format, local))
+	}
+	if err := strategy.ClearCheckpointFormatMismatch(ctx, target); err != nil {
+		logging.Warn(ctx, "failed to clear a checkpoint format mismatch record", slog.String("error", err.Error()))
 	}
 	return nil
 }

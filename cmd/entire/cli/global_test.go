@@ -35,6 +35,11 @@ func TestMain(m *testing.M) {
 	// "unknown" instead. Tests of remoteDefaultBranch call it directly.
 	trailRemoteDefaultBranch = func(context.Context, string) (string, bool) { return "", false }
 
+	// Setup asks a checkpoint destination for its object format. The made-up
+	// GitHub remotes would reach the network, so the format reads as unknown.
+	// Tests of the check call useRealDestinationObjectFormat.
+	checkpointDestinationObjectFormat = func(context.Context, string) (string, error) { return "", nil }
+
 	// keyring.MockInit only covers in-process credential access. Several tests
 	// in this package spawn the real entire binary (or a git hook that invokes
 	// it), and testing.Testing() is false in that child — so the internal
