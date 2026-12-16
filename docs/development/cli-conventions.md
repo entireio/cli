@@ -323,7 +323,7 @@ always runnable in every build.
   take `--repo` or `--project`. A bare repo name resolves inside the account's
   own project, because core refuses a grant outside it with 422. Like `repo
   grant`, a bare value is always a name, never a ULID; a slash path goes
-  through the shared resolver, which suggests `/et/` for a forgeless one.
+  through the shared resolver, which takes `/et/` and `/gh/` paths and suggests both for a forgeless one.
   Nothing here is provider-specific: `providers` and `bind --provider <name>`
   render core's provider descriptors from `GET /oidc-providers`. A provider is
   matched by `name`, then by the deprecated `displayName` an older core sends.
@@ -677,8 +677,8 @@ always runnable in every build.
   `resolveRepoPath`, which parses
   with `parseNativeCloneRef` and resolves both segments by name only (a project
   or repo can be *named* like a ULID, so path segments never touch the
-  `looksLikeULID` passthrough); `repo delete` and `service-account grant`
-  refuse a `/gh/` ref. An `entire://` URL is not parsed by the resolver.
+  `looksLikeULID` passthrough); `repo delete` refuses a
+  `/gh/` ref. An `entire://` URL is not parsed by the resolver.
   `repo view` serves it, and `/gh/` refs, by routing on the ref before the
   resolver is reached: a `/gh/` ref
   goes to the mirror directory, and an `entire://` URL to the core fronting the
