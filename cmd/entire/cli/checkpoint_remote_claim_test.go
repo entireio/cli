@@ -533,3 +533,64 @@ func TestUnansweredCheckpointClaimTakesThePromptsOwnDefault(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "github:acme/checkpoints", prefs.CheckpointRemoteClaimDeclined)
 }
+
+// An Entire checkpoint repository committed into a clone whose origin is not
+// Entire-native is withheld: pre-push keeps checkpoints in the clone, and no
+// claim from it can change that (configure refuses the store for that origin,
+// and a hand-written local entry is withheld the same way). Enable must say
+// so, as status does, rather than name origin as the destination and offer a
+// claim. With pushing disabled reads do resolve through origin, so that
+// sentence stays, but with the native-only rule as the reason and no claim.
+//
+// Not parallel: repository CWD is process-global.
+func TestEnableAndStatusOnAnEntireStoreWithNonNativeOrigin(t *testing.T) {
+	const native = "an entire checkpoint_remote is supported only for Entire-native code repositories"
+	for _, tc := range []struct {
+		name, settings string
+		wantEnable     []string
+		wantStatus     string
+	}{
+		{
+			name:       "pushing",
+			settings:   `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`,
+			wantEnable: []string{"Checkpoints will not be uploaded and stay in this clone: ", native},
+			wantStatus: "Checkpoints NOT syncing: ",
+		},
+		{
+			name:       "push_disabled",
+			settings:   `{"enabled":true,"strategy_options":{"push_sessions":false,"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`,
+			wantEnable: []string{"Checkpoints sync to origin, not to the configured checkpoint_remote acme/checkpoints: " + native},
+			wantStatus: "Checkpoints sync to origin, not to the configured checkpoint_remote acme/checkpoints: " + native,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setupTestRepo(t)
+			testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/acme/app.git")
+			writeSettings(t, tc.settings)
+
+			cmd := newEnableCmd()
+			var enableOut bytes.Buffer
+			cmd.SetOut(&enableOut)
+			cmd.SetErr(&enableOut)
+			cmd.SetArgs(nil)
+			require.NoError(t, cmd.Execute())
+			got := enableOut.String()
+			for _, want := range tc.wantEnable {
+				assert.Contains(t, got, want)
+			}
+			if tc.name == "pushing" {
+				assert.NotContains(t, got, "Checkpoints sync to origin", "pre-push withholds; nothing goes to origin")
+				assert.NotContains(t, got, "Cannot determine checkpoint destination")
+			}
+			assert.NotContains(t, got, "settings.local.json", "no claim can put this store in use")
+			assert.NotContains(t, got, "--local --checkpoint-remote")
+
+			var statusOut bytes.Buffer
+			require.NoError(t, runStatus(t.Context(), &statusOut, false, false))
+			assert.Contains(t, statusOut.String(), tc.wantStatus)
+			assert.Contains(t, statusOut.String(), native)
+			assert.NotContains(t, statusOut.String(), "settings.local.json")
+			assert.NotContains(t, statusOut.String(), "--local --checkpoint-remote")
+		})
+	}
+}

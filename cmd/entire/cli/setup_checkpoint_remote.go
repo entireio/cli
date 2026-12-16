@@ -373,14 +373,14 @@ func (c *enableCheckpointRemoteChoice) report(ctx context.Context, w io.Writer, 
 		return
 	}
 	// Resolve a possible local claim before computing the destination summary.
-	if reportIgnoredCheckpointRemote(ctx, w, s, resolved.Name, !c.suppressClaim) {
+	if reportIgnoredUploadingCheckpointRemote(ctx, w, s, resolved.Name, !c.suppressClaim) {
 		c.changed = true
 		touched = true
 	}
 	destination := resolved.Name
 	url, dedicated, err := remote.PushURL(ctx, resolved.Name)
 	if err != nil {
-		fmt.Fprintf(w, "Cannot determine checkpoint destination: %v\n", err)
+		fmt.Fprintln(w, checkpointDestinationErrorLine(err))
 		return
 	}
 	if dedicated {
@@ -561,6 +561,10 @@ type ignoredCheckpointRemoteReport struct {
 	// Verdict is the ownership verdict behind the refusal, OwnershipOurs when
 	// ReadSide is set.
 	Verdict remote.OwnershipVerdict
+	// Unclaimable marks a store no claim from this clone can put in use: an
+	// Entire checkpoint repository with an origin that is not Entire-native.
+	// No claim is offered or named for it.
+	Unclaimable bool
 	// ReadSide marks a refusal that came from the fetch side's verdict rather
 	// than ownership.
 	ReadSide bool
@@ -576,6 +580,14 @@ func ignoredCheckpointRemote(ctx context.Context, s *settings.EntireSettings, el
 		return ignoredCheckpointRemoteReport{}, false
 	}
 	if verdict, reason := remote.InheritedCheckpointRemoteVerdict(ctx, s, electedRemote); verdict.Refused() {
+		// An Entire store is refused for any non-native origin before
+		// ownership matters, and claiming it changes nothing: name that rule,
+		// not the ownership vote, and offer no claim.
+		if strings.EqualFold(strings.TrimSpace(cr.Provider), remote.ProviderEntire) {
+			if err := remote.EntireStoreOriginError(ctx); err != nil {
+				return ignoredCheckpointRemoteReport{Repo: cr.Repo, Reason: err.Error(), Verdict: verdict, Unclaimable: true}, true
+			}
+		}
 		return ignoredCheckpointRemoteReport{
 			Repo:    cr.Repo,
 			Reason:  reason,
@@ -660,6 +672,9 @@ func reportIgnoredCheckpointRemote(ctx context.Context, w io.Writer, s *settings
 	// --checkpoint-remote <provider>:<owner>/<repo>` already performs exactly
 	// this write in one command; the prompt makes the existing remedy
 	// discoverable to someone who does not know it exists.
+	if r.Unclaimable {
+		return false
+	}
 	if allowPrompt && r.Verdict == remote.OwnershipUnprovable &&
 		settings.CheckpointRemoteLocalClaimRejection(ctx) == "" &&
 		offerToClaimCheckpointRemote(ctx, w, remote.ClaimCheckpointRemoteFlagValue(cr), repo) {
@@ -668,6 +683,29 @@ func reportIgnoredCheckpointRemote(ctx context.Context, w io.Writer, s *settings
 
 	fmt.Fprintln(w, ignoredCheckpointRemoteFix(repo, r.Remedy))
 	return false
+}
+
+// reportIgnoredUploadingCheckpointRemote is reportIgnoredCheckpointRemote for
+// a clone that uploads checkpoints. A withheld store keeps them in this clone
+// rather than falling back to electedRemote, so the ignored-store report
+// (which names that remote as the destination, and a claim) would be false;
+// it says nothing here and the caller reports PushURL's error instead
+// (checkpointDestinationErrorLine), as `entire status` does.
+func reportIgnoredUploadingCheckpointRemote(ctx context.Context, w io.Writer, s *settings.EntireSettings, electedRemote string, allowPrompt bool) bool {
+	if _, _, err := remote.PushURL(ctx, electedRemote); errors.Is(err, remote.ErrCheckpointRemoteUnroutable) {
+		return false
+	}
+	return reportIgnoredCheckpointRemote(ctx, w, s, electedRemote, allowPrompt)
+}
+
+// checkpointDestinationErrorLine reports why enable cannot name a checkpoint
+// destination. A withheld store is not unknown: pre-push keeps checkpoints in
+// this clone until the setting is fixed, and the line says so.
+func checkpointDestinationErrorLine(err error) string {
+	if errors.Is(err, remote.ErrCheckpointRemoteUnroutable) {
+		return "Checkpoints will not be uploaded and stay in this clone: " + tuiutil.SanitizeDisplayText(err.Error()) + "."
+	}
+	return fmt.Sprintf("Cannot determine checkpoint destination: %v", err)
 }
 
 // offerToClaimCheckpointRemote asks whether the configured store belongs to this
