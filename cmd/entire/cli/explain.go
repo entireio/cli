@@ -2374,10 +2374,10 @@ func computeReachableFromMain(ctx context.Context, repo *git.Repository) map[plu
 			mainBranchHash = ref.Hash()
 		}
 	}
-	if mainBranchHash == plumbing.ZeroHash {
+	if mainBranchHash.IsZero() {
 		mainBranchHash = strategy.GetMainBranchHash(repo)
 	}
-	if mainBranchHash == plumbing.ZeroHash {
+	if mainBranchHash.IsZero() {
 		return reachableFromMain
 	}
 

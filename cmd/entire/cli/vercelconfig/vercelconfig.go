@@ -175,7 +175,7 @@ func MaybeMergeMetadataBranchConfig(repo *git.Repository, rootTreeHash plumbing.
 	config := make(map[string]any)
 	var existingContents string
 	var rootEntries []object.TreeEntry
-	if rootTreeHash != plumbing.ZeroHash {
+	if !rootTreeHash.IsZero() {
 		tree, treeErr := repo.TreeObject(rootTreeHash)
 		if treeErr != nil && !errors.Is(treeErr, plumbing.ErrObjectNotFound) {
 			return plumbing.ZeroHash, fmt.Errorf("read metadata tree: %w", treeErr)

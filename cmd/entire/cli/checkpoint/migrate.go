@@ -683,7 +683,7 @@ func alreadyImported(repo *git.Repository, tip, tree plumbing.Hash, mode importM
 // treeInRefHistory reports whether any commit on the first-parent chain
 // starting at tip carries the given tree.
 func treeInRefHistory(repo *git.Repository, tip, tree plumbing.Hash) bool {
-	for h := tip; h != plumbing.ZeroHash; {
+	for h := tip; !h.IsZero(); {
 		commit, err := repo.CommitObject(h)
 		if err != nil {
 			return false

@@ -49,10 +49,8 @@ import (
 // tree. Verified here — `\.Hash\b` found 0 lines in a file where `\.Hash`
 // found 20.
 //
-// A second family, `== plumbing.ZeroHash`, is NOT covered here and is not the
-// same severity: a 64-char zero hash carries format "sha256", so it is
-// != ZeroHash while IsZero() reports true. That one is reachable in a sha256
-// repository and is tracked as its own fix rather than folded in here.
+// A second family, `== plumbing.ZeroHash`, is covered by
+// TestZeroHashComparisonsUseIsZero below.
 func TestHashComparisonsUseEqual(t *testing.T) {
 	t.Parallel()
 
@@ -93,6 +91,42 @@ func TestHashComparisonsUseEqual(t *testing.T) {
 	probe := testutil.GitGrepGuard(t, root, "-n", "-E", "--", hashComparison,
 		"--", ":(glob)cmd/**/*_test.go")
 	if strings.TrimSpace(probe) == "" {
+		t.Error("guard matched nothing in non-test or test sources; the detection pattern has gone stale")
+	}
+}
+
+// TestZeroHashComparisonsUseIsZero fails the build on a hash compared with
+// plumbing.ZeroHash using == or != rather than IsZero.
+//
+// Unlike the family above, this one is reachable. ZeroHash is the SHA-1 zero
+// id, and a 64-character zero id parsed in a SHA-256 repository carries the
+// sha256 format, so it is != ZeroHash while IsZero reports true.
+func TestZeroHashComparisonsUseIsZero(t *testing.T) {
+	t.Parallel()
+
+	root, found := testutil.GitGrepGuardRepoRoot(t)
+	if !found {
+		return
+	}
+
+	const zeroComparison = `(==|!=) plumbing\.ZeroHash|plumbing\.ZeroHash (==|!=)`
+	out := testutil.GitGrepGuard(t, root, "-n", "-E", "--", zeroComparison,
+		"--", ":(glob)cmd/**/*.go", ":(glob)internal/**/*.go")
+
+	var checked int
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		path, _, ok := strings.Cut(line, ":")
+		if !ok || !strings.HasSuffix(path, ".go") {
+			t.Fatalf("cannot parse git grep output; expected `path:line:content`, got:\n  %s", line)
+		}
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		checked++
+		t.Errorf("plumbing.ZeroHash compared with == or !=; use IsZero:\n  %s\n"+
+			"a SHA-256 zero id is != ZeroHash.", line)
+	}
+	if checked == 0 && !strings.Contains(out, "_test.go:") {
 		t.Error("guard matched nothing in non-test or test sources; the detection pattern has gone stale")
 	}
 }

@@ -119,7 +119,7 @@ func (s *GitStore) writeSession(ctx context.Context, opts WriteOptions) error {
 // the root tree itself (the per-checkpoint-ref layout, where the whole tree is
 // the checkpoint subtree).
 func (s *treeWriter) subtreeObjAt(rootTreeHash plumbing.Hash, path string) (*object.Tree, error) {
-	if rootTreeHash == plumbing.ZeroHash {
+	if rootTreeHash.IsZero() {
 		return nil, nil //nolint:nilnil // absent checkpoint (no tree yet), not an error
 	}
 	rootTree, err := s.repo.TreeObject(rootTreeHash)
@@ -2979,7 +2979,7 @@ func CreateCommit(ctx context.Context, repo *git.Repository, treeHash, parentHas
 		Message:   message,
 	}
 
-	if parentHash != plumbing.ZeroHash {
+	if !parentHash.IsZero() {
 		commit.ParentHashes = []plumbing.Hash{parentHash}
 	}
 

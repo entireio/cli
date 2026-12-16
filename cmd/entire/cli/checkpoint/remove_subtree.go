@@ -52,7 +52,7 @@ func removeTreePath(repo *git.Repository, treeHash plumbing.Hash, segments []str
 			continue
 		}
 		removed = true
-		if childHash == plumbing.ZeroHash {
+		if childHash.IsZero() {
 			continue // the child directory is now empty: drop it
 		}
 		entries = append(entries, object.TreeEntry{Name: entry.Name, Mode: filemode.Dir, Hash: childHash})
