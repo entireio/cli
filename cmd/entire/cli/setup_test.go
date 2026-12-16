@@ -5937,6 +5937,24 @@ func TestRunEnableInteractive_TrackedLocalFileDoesNotReachGitHook(t *testing.T) 
 	}
 }
 
+// The Vercel prompt saves its answer to the target file itself. The save
+// that follows the telemetry question must not write the older in-memory
+// settings over it.
+func TestRunEnableInteractive_KeepsVercelAnswerThroughFinalSave(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	if err := os.MkdirAll(".vercel", 0o755); err != nil {
+		t.Fatalf("mkdir .vercel: %v", err)
+	}
+	writeClaudeHooksFixture(t)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true})
+
+	if got := string(rawSettings(t, settings.LoadProjectRaw)["vercel"]); got != "true" {
+		t.Errorf("project vercel = %q after enable answered yes, want \"true\"", got)
+	}
+}
+
 // A target file that does not parse is refused, as the --agent path refuses
 // it, instead of being replaced by defaults.
 func TestRunEnableInteractive_RefusesUnparseableTarget(t *testing.T) {

@@ -1787,8 +1787,14 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	if opts.Yes {
 		vercelPromptFn = func() (bool, error) { return true, nil }
 	}
-	if _, err := maybePromptVercelDeploymentDisable(ctx, w, targetFile, vercelPromptFn); err != nil {
+	// The prompt saves its own answer to the target file. Carrying it into
+	// targetSettings keeps the save below from writing the older value over it.
+	vercelDisabled, err := maybePromptVercelDeploymentDisable(ctx, w, targetFile, vercelPromptFn)
+	if err != nil {
 		return err
+	}
+	if vercelDisabled {
+		targetSettings.Vercel = true
 	}
 
 	// An answer in this file or any other layer stays where it was given
