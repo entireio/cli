@@ -1762,12 +1762,15 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		warnIneffectiveExternalAgentsGrant(w, grant)
 	}
 
-	// The git hook is decided from the merged view, not the target file:
-	// absolute_git_hook_path may sit only in the local file while this
-	// enable writes settings.json. Only the write above stays scoped.
-	hookAbsoluteGitHookPath := targetSettings.AbsoluteGitHookPath
+	// The git hook is decided from the flag and the merged view, not the
+	// target file: absolute_git_hook_path may sit only in the local file
+	// while this enable writes settings.json, and the target was read
+	// without the loader's tracked-file check, so a settings.local.json
+	// committed to the repository must not reach the hook through it.
+	// Only the write above stays scoped.
+	hookAbsoluteGitHookPath := opts.AbsoluteGitHookPath
 	if mergedSettings, err := LoadEntireSettings(ctx); err != nil {
-		logging.Warn(ctx, "could not load merged settings for hook installation; proceeding with target-scoped settings only, so a local override (absolute_git_hook_path) may not be applied to the generated git hook", "error", err)
+		logging.Warn(ctx, "could not load merged settings for hook installation; proceeding with the flag only, so a local override (absolute_git_hook_path) may not be applied to the generated git hook", "error", err)
 	} else {
 		hookAbsoluteGitHookPath = hookAbsoluteGitHookPath || mergedSettings.AbsoluteGitHookPath
 	}

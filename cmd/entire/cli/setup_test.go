@@ -5889,6 +5889,17 @@ func TestRunEnableInteractive_UsesMergedAbsoluteHookPathForHookInstall(t *testin
 	if err != nil {
 		t.Fatalf("EvalSymlinks() error = %v", err)
 	}
+	hookContent := readPostCommitHook(t)
+	if !strings.Contains(hookContent, resolved) {
+		t.Errorf("expected hook to embed absolute binary path %q from the merged view, got: %s", resolved, hookContent)
+	}
+	if _, has := rawSettings(t, settings.LoadProjectRaw)["absolute_git_hook_path"]; has {
+		t.Error("local-only absolute_git_hook_path override leaked into project settings")
+	}
+}
+
+func readPostCommitHook(t *testing.T) string {
+	t.Helper()
 	hooksDir, err := strategy.GetHooksDir(context.Background())
 	if err != nil {
 		t.Fatalf("GetHooksDir() error = %v", err)
@@ -5897,11 +5908,32 @@ func TestRunEnableInteractive_UsesMergedAbsoluteHookPathForHookInstall(t *testin
 	if err != nil {
 		t.Fatalf("failed to read post-commit hook: %v", err)
 	}
-	if !strings.Contains(string(hookContent), resolved) {
-		t.Errorf("expected hook to embed absolute binary path %q from the merged view, got: %s", resolved, hookContent)
+	return string(hookContent)
+}
+
+// A settings.local.json tracked in git is repository content, not the
+// developer's own file, and the loader ignores it. The git hook follows the
+// same rule: a committed absolute_git_hook_path must not make the hook embed
+// the path of whatever binary ran the enable.
+func TestRunEnableInteractive_TrackedLocalFileDoesNotReachGitHook(t *testing.T) {
+	dir := setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	writeLocalSettings(t, `{"absolute_git_hook_path": true}`)
+	testutil.RunGit(t, dir, "add", "-f", EntireSettingsLocalFile)
+	writeClaudeHooksFixture(t)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true})
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() error = %v", err)
 	}
-	if _, has := rawSettings(t, settings.LoadProjectRaw)["absolute_git_hook_path"]; has {
-		t.Error("local-only absolute_git_hook_path override leaked into project settings")
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatalf("EvalSymlinks() error = %v", err)
+	}
+	if hookContent := readPostCommitHook(t); strings.Contains(hookContent, resolved) {
+		t.Errorf("a tracked settings.local.json made the hook embed the binary path %q: %s", resolved, hookContent)
 	}
 }
 
