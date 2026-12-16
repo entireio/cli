@@ -751,9 +751,11 @@ var checkpointFlushBudget = 2 * time.Minute
 // checkpointRefPushChunkSize is the most queued refs one batch push carries.
 //
 // It must keep one push's command line under Windows' 32,767-character
-// CreateProcess limit: every ref is one "<40-hex>:refs/entire/checkpoints/..."
-// refspec of about 95 characters on argv, so a single push of ~340 or more refs
-// fails before git starts (#2986). 200 refs is about 19,000 characters.
+// CreateProcess limit: every ref is one "<id>:refs/entire/checkpoints/..."
+// refspec on argv. The id is 40 hex characters in a SHA-1 repository and 64 in
+// a SHA-256 one, so a refspec is about 95 or 119 characters. A single push of
+// ~340 SHA-1 refs fails before git starts (#2986). 200 refs is about 19,000
+// characters under SHA-1 and about 24,000 under SHA-256.
 //
 // Within that bound it is large on purpose: every push pays a fixed cost — the
 // connection and the remote advertising every ref it holds — so a healthy link
