@@ -363,27 +363,16 @@ var readModelEnumFields = map[string][]string{
 // message when the server omits it. A field must leave this list when the
 // CLI needs it to be *present* to be correct.
 var readModelOptionalFields = map[string][]string{
-	"AcceptedInvitation":        {"role", "scope"},
-	"CreatedOrg":                {"allow_external_invitations", "capabilities"},
-	"CreatedProject":            {"capabilities", "provider"},
-	"CreatedRepo":               {"capabilities", "provider"},
-	"ListOrgPeopleOutputBody":   {"total_count"},
-	"ListReposOutputBody":       {"candidatesIncomplete"},
-	"ListTeamMembersOutputBody": {"total_count"},
-	"ListTeamsOutputBody":       {"total_count"},
-	"LookupBySlugOutputBody":    {"repoGroupId"},
+	"CreatedOrg":          {"capabilities"},
+	"CreatedProject":      {"capabilities"},
+	"CreatedRepo":         {"capabilities", "provider"},
+	"ListReposOutputBody": {"candidatesIncomplete"},
 	// `auth status` omits account_type when the login server sends no kind.
-	"MeGlobal":                 {"kind", "sso_managed"},
-	"MeIdentityHandle":         {"signs_in"},
-	"Org":                      {"allow_external_invitations", "capabilities"},
-	"OrgCapabilities":          {"canListProjects", "canManageBilling", "canView"},
-	"Project":                  {"capabilities", "provider"},
-	"ProjectCapabilities":      {"canManagePlugins"},
-	"ProjectReference":         {"forge_prefix"},
-	"Repo":                     {"capabilities", "provider"},
-	"RepoIndexEntry":           {"org", "provider", "repoGroupId"},
-	"ResourcePeopleOutputBody": {"total_count"},
-	"ResourcePersonSource":     {"grantee_id", "grantee_type"},
+	"MeGlobal":       {"kind"},
+	"Org":            {"capabilities"},
+	"Project":        {"capabilities"},
+	"Repo":           {"capabilities", "provider"},
+	"RepoIndexEntry": {"org", "provider"},
 }
 
 // readModelNullableFields lists response read-model $ref fields the server

@@ -1085,16 +1085,12 @@ func (s *AcceptedInvitation) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.Role.Set {
-			e.FieldStart("role")
-			s.Role.Encode(e)
-		}
+		e.FieldStart("role")
+		s.Role.Encode(e)
 	}
 	{
-		if s.Scope.Set {
-			e.FieldStart("scope")
-			s.Scope.Encode(e)
-		}
+		e.FieldStart("scope")
+		s.Scope.Encode(e)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -1224,8 +1220,8 @@ func (s *AcceptedInvitation) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"repoName\"")
 			}
 		case "role":
+			requiredBitSet[1] |= 1 << 1
 			if err := func() error {
-				s.Role.Reset()
 				if err := s.Role.Decode(d); err != nil {
 					return err
 				}
@@ -1234,8 +1230,8 @@ func (s *AcceptedInvitation) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"role\"")
 			}
 		case "scope":
+			requiredBitSet[1] |= 1 << 2
 			if err := func() error {
-				s.Scope.Reset()
 				if err := s.Scope.Decode(d); err != nil {
 					return err
 				}
@@ -1265,7 +1261,7 @@ func (s *AcceptedInvitation) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b00001100,
-		0b00000000,
+		0b00000110,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -17744,10 +17740,8 @@ func (s *CreatedOrg) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.AllowExternalInvitations.Set {
-			e.FieldStart("allow_external_invitations")
-			s.AllowExternalInvitations.Encode(e)
-		}
+		e.FieldStart("allow_external_invitations")
+		e.Bool(s.AllowExternalInvitations)
 	}
 	{
 		if s.Capabilities.Set {
@@ -17839,9 +17833,11 @@ func (s *CreatedOrg) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"$schema\"")
 			}
 		case "allow_external_invitations":
+			requiredBitSet[0] |= 1 << 1
 			if err := func() error {
-				s.AllowExternalInvitations.Reset()
-				if err := s.AllowExternalInvitations.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.AllowExternalInvitations = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -17967,7 +17963,7 @@ func (s *CreatedOrg) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
-		0b11010000,
+		0b11010010,
 		0b00000010,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
@@ -18234,10 +18230,8 @@ func (s *CreatedProject) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.Provider.Set {
-			e.FieldStart("provider")
-			s.Provider.Encode(e)
-		}
+		e.FieldStart("provider")
+		s.Provider.Encode(e)
 	}
 	{
 		if s.Reference.Set {
@@ -18440,8 +18434,8 @@ func (s *CreatedProject) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"primaryProcessingCell\"")
 			}
 		case "provider":
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
-				s.Provider.Reset()
 				if err := s.Provider.Decode(d); err != nil {
 					return err
 				}
@@ -18503,7 +18497,7 @@ func (s *CreatedProject) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [3]uint8{
 		0b11110000,
-		0b10000010,
+		0b10100010,
 		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
@@ -30772,10 +30766,8 @@ func (s *ListOrgPeopleOutputBody) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.TotalCount.Set {
-			e.FieldStart("total_count")
-			s.TotalCount.Encode(e)
-		}
+		e.FieldStart("total_count")
+		e.Int64(s.TotalCount)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -30871,9 +30863,11 @@ func (s *ListOrgPeopleOutputBody) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"next_cursor\"")
 			}
 		case "total_count":
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
-				s.TotalCount.Reset()
-				if err := s.TotalCount.Decode(d); err != nil {
+				v, err := d.Int64()
+				s.TotalCount = int64(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -30901,7 +30895,7 @@ func (s *ListOrgPeopleOutputBody) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000100,
+		0b00100100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -37031,10 +37025,8 @@ func (s *ListTeamMembersOutputBody) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.TotalCount.Set {
-			e.FieldStart("total_count")
-			s.TotalCount.Encode(e)
-		}
+		e.FieldStart("total_count")
+		e.Int64(s.TotalCount)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -37101,9 +37093,11 @@ func (s *ListTeamMembersOutputBody) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"next_cursor\"")
 			}
 		case "total_count":
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
-				s.TotalCount.Reset()
-				if err := s.TotalCount.Decode(d); err != nil {
+				v, err := d.Int64()
+				s.TotalCount = int64(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -37131,7 +37125,7 @@ func (s *ListTeamMembersOutputBody) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000010,
+		0b00001010,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -37265,10 +37259,8 @@ func (s *ListTeamsOutputBody) encodeFields(e *jx.Encoder) {
 		e.ArrEnd()
 	}
 	{
-		if s.TotalCount.Set {
-			e.FieldStart("total_count")
-			s.TotalCount.Encode(e)
-		}
+		e.FieldStart("total_count")
+		e.Int64(s.TotalCount)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -37335,9 +37327,11 @@ func (s *ListTeamsOutputBody) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"teams\"")
 			}
 		case "total_count":
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
-				s.TotalCount.Reset()
-				if err := s.TotalCount.Decode(d); err != nil {
+				v, err := d.Int64()
+				s.TotalCount = int64(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -37365,7 +37359,7 @@ func (s *ListTeamsOutputBody) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000100,
+		0b00001100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -37501,10 +37495,8 @@ func (s *LookupBySlugOutputBody) encodeFields(e *jx.Encoder) {
 		e.Str(s.Repo)
 	}
 	{
-		if s.RepoGroupId.Set {
-			e.FieldStart("repoGroupId")
-			s.RepoGroupId.Encode(e)
-		}
+		e.FieldStart("repoGroupId")
+		e.Str(s.RepoGroupId)
 	}
 	{
 		e.FieldStart("repoId")
@@ -37598,9 +37590,11 @@ func (s *LookupBySlugOutputBody) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"repo\"")
 			}
 		case "repoGroupId":
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
-				s.RepoGroupId.Reset()
-				if err := s.RepoGroupId.Decode(d); err != nil {
+				v, err := d.Str()
+				s.RepoGroupId = string(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -37640,7 +37634,7 @@ func (s *LookupBySlugOutputBody) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b01011110,
+		0b01111110,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -38510,10 +38504,8 @@ func (s *MeGlobal) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.SSOManaged.Set {
-			e.FieldStart("sso_managed")
-			s.SSOManaged.Encode(e)
-		}
+		e.FieldStart("sso_managed")
+		e.Bool(s.SSOManaged)
 	}
 	{
 		if s.Username.Set {
@@ -38710,9 +38702,11 @@ func (s *MeGlobal) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"service_account\"")
 			}
 		case "sso_managed":
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
-				s.SSOManaged.Reset()
-				if err := s.SSOManaged.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.SSOManaged = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -38751,7 +38745,7 @@ func (s *MeGlobal) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b01000101,
-		0b00000000,
+		0b00100000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -38951,10 +38945,8 @@ func (s *MeIdentityHandle) encodeFields(e *jx.Encoder) {
 		e.Str(s.ProviderUserId)
 	}
 	{
-		if s.SignsIn.Set {
-			e.FieldStart("signs_in")
-			s.SignsIn.Encode(e)
-		}
+		e.FieldStart("signs_in")
+		e.Bool(s.SignsIn)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -39052,9 +39044,11 @@ func (s *MeIdentityHandle) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"providerUserId\"")
 			}
 		case "signs_in":
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
-				s.SignsIn.Reset()
-				if err := s.SignsIn.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.SignsIn = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -39082,7 +39076,7 @@ func (s *MeIdentityHandle) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00110100,
+		0b01110100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -43825,72 +43819,6 @@ func (s *OIDCProviderAttributeAdditional) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
-// Encode encodes AcceptedInvitationRole as json.
-func (o OptAcceptedInvitationRole) Encode(e *jx.Encoder) {
-	if !o.Set {
-		return
-	}
-	e.Str(string(o.Value))
-}
-
-// Decode decodes AcceptedInvitationRole from json.
-func (o *OptAcceptedInvitationRole) Decode(d *jx.Decoder) error {
-	if o == nil {
-		return errors.New("invalid: unable to decode OptAcceptedInvitationRole to nil")
-	}
-	o.Set = true
-	if err := o.Value.Decode(d); err != nil {
-		return err
-	}
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s OptAcceptedInvitationRole) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *OptAcceptedInvitationRole) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
-// Encode encodes AcceptedInvitationScope as json.
-func (o OptAcceptedInvitationScope) Encode(e *jx.Encoder) {
-	if !o.Set {
-		return
-	}
-	e.Str(string(o.Value))
-}
-
-// Decode decodes AcceptedInvitationScope from json.
-func (o *OptAcceptedInvitationScope) Decode(d *jx.Decoder) error {
-	if o == nil {
-		return errors.New("invalid: unable to decode OptAcceptedInvitationScope to nil")
-	}
-	o.Set = true
-	if err := o.Value.Decode(d); err != nil {
-		return err
-	}
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s OptAcceptedInvitationScope) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *OptAcceptedInvitationScope) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
 // Encode encodes AccountIdentity as json.
 func (o OptAccountIdentity) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -44748,39 +44676,6 @@ func (s OptCreatedOrgProvider) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptCreatedOrgProvider) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
-// Encode encodes CreatedProjectProvider as json.
-func (o OptCreatedProjectProvider) Encode(e *jx.Encoder) {
-	if !o.Set {
-		return
-	}
-	e.Str(string(o.Value))
-}
-
-// Decode decodes CreatedProjectProvider from json.
-func (o *OptCreatedProjectProvider) Decode(d *jx.Decoder) error {
-	if o == nil {
-		return errors.New("invalid: unable to decode OptCreatedProjectProvider to nil")
-	}
-	o.Set = true
-	if err := o.Value.Decode(d); err != nil {
-		return err
-	}
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s OptCreatedProjectProvider) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *OptCreatedProjectProvider) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -46014,39 +45909,6 @@ func (s *OptProjectPluginInstallationSuspendedBy) UnmarshalJSON(data []byte) err
 	return s.Decode(d)
 }
 
-// Encode encodes ProjectProvider as json.
-func (o OptProjectProvider) Encode(e *jx.Encoder) {
-	if !o.Set {
-		return
-	}
-	e.Str(string(o.Value))
-}
-
-// Decode decodes ProjectProvider from json.
-func (o *OptProjectProvider) Decode(d *jx.Decoder) error {
-	if o == nil {
-		return errors.New("invalid: unable to decode OptProjectProvider to nil")
-	}
-	o.Set = true
-	if err := o.Value.Decode(d); err != nil {
-		return err
-	}
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s OptProjectProvider) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *OptProjectProvider) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
 // Encode encodes ProjectReference as json.
 func (o OptProjectReference) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -46076,39 +45938,6 @@ func (s OptProjectReference) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptProjectReference) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
-// Encode encodes ProjectReferenceForgePrefix as json.
-func (o OptProjectReferenceForgePrefix) Encode(e *jx.Encoder) {
-	if !o.Set {
-		return
-	}
-	e.Str(string(o.Value))
-}
-
-// Decode decodes ProjectReferenceForgePrefix from json.
-func (o *OptProjectReferenceForgePrefix) Decode(d *jx.Decoder) error {
-	if o == nil {
-		return errors.New("invalid: unable to decode OptProjectReferenceForgePrefix to nil")
-	}
-	o.Set = true
-	if err := o.Value.Decode(d); err != nil {
-		return err
-	}
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s OptProjectReferenceForgePrefix) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *OptProjectReferenceForgePrefix) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -46608,39 +46437,6 @@ func (s *OptResourcePersonSourceCapabilities) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
-// Encode encodes ResourcePersonSourceGranteeType as json.
-func (o OptResourcePersonSourceGranteeType) Encode(e *jx.Encoder) {
-	if !o.Set {
-		return
-	}
-	e.Str(string(o.Value))
-}
-
-// Decode decodes ResourcePersonSourceGranteeType from json.
-func (o *OptResourcePersonSourceGranteeType) Decode(d *jx.Decoder) error {
-	if o == nil {
-		return errors.New("invalid: unable to decode OptResourcePersonSourceGranteeType to nil")
-	}
-	o.Set = true
-	if err := o.Value.Decode(d); err != nil {
-		return err
-	}
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s OptResourcePersonSourceGranteeType) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *OptResourcePersonSourceGranteeType) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
 // Encode encodes string as json.
 func (o OptString) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -46826,10 +46622,8 @@ func (s *Org) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.AllowExternalInvitations.Set {
-			e.FieldStart("allow_external_invitations")
-			s.AllowExternalInvitations.Encode(e)
-		}
+		e.FieldStart("allow_external_invitations")
+		e.Bool(s.AllowExternalInvitations)
 	}
 	{
 		if s.Capabilities.Set {
@@ -46914,9 +46708,11 @@ func (s *Org) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"$schema\"")
 			}
 		case "allow_external_invitations":
+			requiredBitSet[0] |= 1 << 1
 			if err := func() error {
-				s.AllowExternalInvitations.Reset()
-				if err := s.AllowExternalInvitations.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.AllowExternalInvitations = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -47032,7 +46828,7 @@ func (s *Org) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
-		0b01101000,
+		0b01101010,
 		0b00000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
@@ -47159,26 +46955,20 @@ func (s *OrgCapabilities) encodeFields(e *jx.Encoder) {
 		e.Bool(s.CanDelete)
 	}
 	{
-		if s.CanListProjects.Set {
-			e.FieldStart("canListProjects")
-			s.CanListProjects.Encode(e)
-		}
+		e.FieldStart("canListProjects")
+		e.Bool(s.CanListProjects)
 	}
 	{
-		if s.CanManageBilling.Set {
-			e.FieldStart("canManageBilling")
-			s.CanManageBilling.Encode(e)
-		}
+		e.FieldStart("canManageBilling")
+		e.Bool(s.CanManageBilling)
 	}
 	{
 		e.FieldStart("canManageMembers")
 		e.Bool(s.CanManageMembers)
 	}
 	{
-		if s.CanView.Set {
-			e.FieldStart("canView")
-			s.CanView.Encode(e)
-		}
+		e.FieldStart("canView")
+		e.Bool(s.CanView)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -47246,9 +47036,11 @@ func (s *OrgCapabilities) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"canDelete\"")
 			}
 		case "canListProjects":
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
-				s.CanListProjects.Reset()
-				if err := s.CanListProjects.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.CanListProjects = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -47256,9 +47048,11 @@ func (s *OrgCapabilities) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"canListProjects\"")
 			}
 		case "canManageBilling":
+			requiredBitSet[0] |= 1 << 4
 			if err := func() error {
-				s.CanManageBilling.Reset()
-				if err := s.CanManageBilling.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.CanManageBilling = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -47278,9 +47072,11 @@ func (s *OrgCapabilities) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"canManageMembers\"")
 			}
 		case "canView":
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
-				s.CanView.Reset()
-				if err := s.CanView.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.CanView = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -47308,7 +47104,7 @@ func (s *OrgCapabilities) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00100111,
+		0b01111111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -54986,10 +54782,8 @@ func (s *Project) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.Provider.Set {
-			e.FieldStart("provider")
-			s.Provider.Encode(e)
-		}
+		e.FieldStart("provider")
+		s.Provider.Encode(e)
 	}
 	{
 		if s.Reference.Set {
@@ -55181,8 +54975,8 @@ func (s *Project) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"primaryProcessingCell\"")
 			}
 		case "provider":
+			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
-				s.Provider.Reset()
 				if err := s.Provider.Decode(d); err != nil {
 					return err
 				}
@@ -55244,7 +55038,7 @@ func (s *Project) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b01111000,
-		0b01000001,
+		0b01010001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -55376,10 +55170,8 @@ func (s *ProjectCapabilities) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.CanManagePlugins.Set {
-			e.FieldStart("canManagePlugins")
-			s.CanManagePlugins.Encode(e)
-		}
+		e.FieldStart("canManagePlugins")
+		e.Bool(s.CanManagePlugins)
 	}
 	{
 		e.FieldStart("canManageTrails")
@@ -55467,9 +55259,11 @@ func (s *ProjectCapabilities) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"canManageAgents\"")
 			}
 		case "canManagePlugins":
+			requiredBitSet[0] |= 1 << 4
 			if err := func() error {
-				s.CanManagePlugins.Reset()
-				if err := s.CanManagePlugins.Decode(d); err != nil {
+				v, err := d.Bool()
+				s.CanManagePlugins = bool(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -55519,7 +55313,7 @@ func (s *ProjectCapabilities) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00100111,
+		0b00110111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -58775,10 +58569,8 @@ func (s *ProjectReference) Encode(e *jx.Encoder) {
 // encodeFields encodes fields.
 func (s *ProjectReference) encodeFields(e *jx.Encoder) {
 	{
-		if s.ForgePrefix.Set {
-			e.FieldStart("forge_prefix")
-			s.ForgePrefix.Encode(e)
-		}
+		e.FieldStart("forge_prefix")
+		s.ForgePrefix.Encode(e)
 	}
 	{
 		e.FieldStart("host")
@@ -58814,8 +58606,8 @@ func (s *ProjectReference) Decode(d *jx.Decoder) error {
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
 		case "forge_prefix":
+			requiredBitSet[0] |= 1 << 0
 			if err := func() error {
-				s.ForgePrefix.Reset()
 				if err := s.ForgePrefix.Decode(d); err != nil {
 					return err
 				}
@@ -58866,7 +58658,7 @@ func (s *ProjectReference) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000110,
+		0b00000111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -63496,10 +63288,8 @@ func (s *RepoIndexEntry) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.RepoGroupId.Set {
-			e.FieldStart("repoGroupId")
-			s.RepoGroupId.Encode(e)
-		}
+		e.FieldStart("repoGroupId")
+		e.Str(s.RepoGroupId)
 	}
 	{
 		if s.Stars.Set {
@@ -63788,9 +63578,11 @@ func (s *RepoIndexEntry) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"pushedAt\"")
 			}
 		case "repoGroupId":
+			requiredBitSet[2] |= 1 << 5
 			if err := func() error {
-				s.RepoGroupId.Reset()
-				if err := s.RepoGroupId.Decode(d); err != nil {
+				v, err := d.Str()
+				s.RepoGroupId = string(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -63842,7 +63634,7 @@ func (s *RepoIndexEntry) Decode(d *jx.Decoder) error {
 	for i, mask := range [3]uint8{
 		0b10101000,
 		0b00100011,
-		0b10000010,
+		0b10100010,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -68905,10 +68697,8 @@ func (s *ResourcePeopleOutputBody) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.TotalCount.Set {
-			e.FieldStart("total_count")
-			s.TotalCount.Encode(e)
-		}
+		e.FieldStart("total_count")
+		e.Int64(s.TotalCount)
 	}
 	for k, elem := range s.AdditionalProps {
 		e.FieldStart(k)
@@ -69004,9 +68794,11 @@ func (s *ResourcePeopleOutputBody) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"next_cursor\"")
 			}
 		case "total_count":
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
-				s.TotalCount.Reset()
-				if err := s.TotalCount.Decode(d); err != nil {
+				v, err := d.Int64()
+				s.TotalCount = int64(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -69034,7 +68826,7 @@ func (s *ResourcePeopleOutputBody) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000100,
+		0b00100100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -69780,10 +69572,8 @@ func (s *ResourcePersonSource) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.GranteeID.Set {
-			e.FieldStart("grantee_id")
-			s.GranteeID.Encode(e)
-		}
+		e.FieldStart("grantee_id")
+		e.Str(s.GranteeID)
 	}
 	{
 		if s.GranteeName.Set {
@@ -69792,10 +69582,8 @@ func (s *ResourcePersonSource) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		if s.GranteeType.Set {
-			e.FieldStart("grantee_type")
-			s.GranteeType.Encode(e)
-		}
+		e.FieldStart("grantee_type")
+		s.GranteeType.Encode(e)
 	}
 	{
 		e.FieldStart("role")
@@ -69844,9 +69632,11 @@ func (s *ResourcePersonSource) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"capabilities\"")
 			}
 		case "grantee_id":
+			requiredBitSet[0] |= 1 << 1
 			if err := func() error {
-				s.GranteeID.Reset()
-				if err := s.GranteeID.Decode(d); err != nil {
+				v, err := d.Str()
+				s.GranteeID = string(v)
+				if err != nil {
 					return err
 				}
 				return nil
@@ -69864,8 +69654,8 @@ func (s *ResourcePersonSource) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"grantee_name\"")
 			}
 		case "grantee_type":
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
-				s.GranteeType.Reset()
 				if err := s.GranteeType.Decode(d); err != nil {
 					return err
 				}
@@ -69914,7 +69704,7 @@ func (s *ResourcePersonSource) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00110000,
+		0b00111010,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
