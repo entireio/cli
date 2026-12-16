@@ -38,6 +38,7 @@ type CapabilityDeclarer interface {
 //   - InventoryAwareExtractor
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
+//   - MissingHookInstaller
 //   - ModelExtractor
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
@@ -148,6 +149,12 @@ func AsStaleHookReporter(ag Agent) (StaleHookReporter, bool) {
 // add the hook timeouts an older CLI wrote its config without.
 func AsHookTimeoutRepairer(ag Agent) (HookTimeoutRepairer, bool) {
 	return builtinCapability[HookTimeoutRepairer](ag)
+}
+
+// AsMissingHookInstaller returns the agent as MissingHookInstaller if it can
+// add absent hooks without touching the rest of its config. Built-in only.
+func AsMissingHookInstaller(ag Agent) (MissingHookInstaller, bool) {
+	return builtinCapability[MissingHookInstaller](ag)
 }
 
 // AsEffectiveHookDiagnostics returns the agent as EffectiveHookDiagnostics if

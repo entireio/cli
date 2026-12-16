@@ -187,16 +187,36 @@ type StaleHookReporter interface {
 }
 
 // HookTimeoutRepairer is implemented by agents whose Entire hooks carry
-// timeouts that configs written by older CLIs lack. `entire doctor` runs the
-// repair without asking, because a user who already enabled Entire has no
-// reason to run enable again. The repair must only give Entire's own hooks a
-// missing timeout and leave everything the user chose as it is.
+// timeouts that configs written by older CLIs lack. `entire doctor` offers
+// the repair, because a user who already enabled Entire has no reason to run
+// enable again. The repair must only give Entire's own hooks a missing
+// timeout and leave everything the user chose as it is.
 type HookTimeoutRepairer interface {
 	Agent
+
+	// HasMissingHookTimeouts reports whether RepairHookTimeouts would rewrite
+	// the hook config, so doctor can say so before asking. Read-only; an
+	// absent or unreadable config reports false.
+	HasMissingHookTimeouts(ctx context.Context) bool
 
 	// RepairHookTimeouts adds the missing timeouts and reports whether it
 	// rewrote the hook config. An absent config is not an error.
 	RepairHookTimeouts(ctx context.Context) (bool, error)
+}
+
+// MissingHookInstaller is implemented by agents whose install can add only the
+// hooks this CLI writes that are absent, leaving every other entry as it is.
+// `entire doctor` uses it, with the user's yes or --force, when a
+// RequiredHooksReporter says hooks this CLI needs are missing. A full install
+// would also drop every Entire hook it does not know, which includes hooks a
+// teammate's newer CLI wrote; this one never removes or rewrites a hook,
+// backfills no timeout on an existing entry and touches no permission rule.
+type MissingHookInstaller interface {
+	Agent
+
+	// InstallMissingHooks adds the absent hooks and returns how many it
+	// added. With none to add it does not write the config.
+	InstallMissingHooks(ctx context.Context) (int, error)
 }
 
 // EffectiveHookDiagnostics marks agents whose effective hook state is reported
