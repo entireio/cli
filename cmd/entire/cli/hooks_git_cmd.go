@@ -259,7 +259,8 @@ func withPrePushRefsFromHook(cmd *cobra.Command) context.Context {
 	case "0":
 		return strategy.WithPrePushRefsUnsaved(ctx)
 	}
-	return ctx
+	// An old hook line: a user push is under way, but its refs are not passed.
+	return strategy.WithPrePushRefsNotPassed(ctx)
 }
 
 func newHooksGitPrePushCmd() *cobra.Command {

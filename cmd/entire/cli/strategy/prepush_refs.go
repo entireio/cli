@@ -112,6 +112,33 @@ func WithPrePushRefsUnsaved(ctx context.Context) context.Context {
 	return context.WithValue(ctx, prePushRefsUnsavedKey{}, true)
 }
 
+// prePushRefsMissing says why a pre-push hook run has no ref list when the
+// hook line did not report a failed save.
+type prePushRefsMissing int
+
+// The zero value means not a hook run at all (a direct caller such as a
+// checkpoint-only upload), so no user push is under way.
+const (
+	// prePushRefsNotPassed: a hook line from before Entire passed the list.
+	prePushRefsNotPassed prePushRefsMissing = iota + 1
+	// prePushRefsUnreadable: the hook line passed the list, and reading it failed.
+	prePushRefsUnreadable
+)
+
+type prePushRefsMissingKey struct{}
+
+// WithPrePushRefsNotPassed records that a git pre-push hook ran Entire through
+// a line that does not pass git's ref list. Only the hook command sets it: a
+// direct caller of PrePush has no user push to check.
+func WithPrePushRefsNotPassed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, prePushRefsMissingKey{}, prePushRefsNotPassed)
+}
+
+func prePushRefsMissingBecause(ctx context.Context) prePushRefsMissing {
+	why, _ := ctx.Value(prePushRefsMissingKey{}).(prePushRefsMissing) //nolint:errcheck // absent means not a hook run
+	return why
+}
+
 func prePushRefsUnsaved(ctx context.Context) bool {
 	unsaved, _ := ctx.Value(prePushRefsUnsavedKey{}).(bool) //nolint:errcheck // absent means saved or an old hook
 	return unsaved
@@ -165,14 +192,16 @@ func (r PrePushRef) sendsTag() bool {
 }
 
 // WithPrePushRefsFrom parses git's pre-push ref list from r and records it. A
-// list that cannot be read needs the same checks as a list the hook could
-// not save.
+// list that cannot be read leaves the refs unknown, as with an old hook, and
+// held checkpoints do not block the push over it. It is recorded as unreadable
+// so the legacy shadow branch check, which must not let a bulk push through,
+// can refuse and say what happened.
 func WithPrePushRefsFrom(ctx context.Context, r io.Reader) context.Context {
 	refs, err := ParsePrePushRefs(r)
 	if err != nil {
 		logging.Warn(ctx, "pre-push: could not read the ref list; treating it as unknown",
 			slog.String("error", err.Error()))
-		return WithPrePushRefsUnsaved(ctx)
+		return context.WithValue(ctx, prePushRefsMissingKey{}, prePushRefsUnreadable)
 	}
 	return WithPrePushRefs(ctx, refs)
 }

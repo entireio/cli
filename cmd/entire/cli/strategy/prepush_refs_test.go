@@ -158,11 +158,15 @@ func TestCheckOuterPushLegacyShadowBranches_NamesEveryBranch(t *testing.T) {
 	require.ErrorContains(t, err, "5 legacy shadow branches (entire/abcdef1-000000, entire/abcdef1-000001, entire/abcdef1-000002 and 2 more)")
 }
 
-func TestWithPrePushRefsFrom_UnreadableListIsUnsaved(t *testing.T) {
+// A ref list that cannot be read leaves the refs unknown, as an old hook does,
+// rather than failing the user's push over held checkpoints. It is not the
+// hook's failed save, whose advice (TMPDIR) would be wrong.
+func TestWithPrePushRefsFrom_UnreadableListIsUnknown(t *testing.T) {
 	t.Parallel()
 	ctx := WithPrePushRefsFrom(t.Context(), failingReader{})
 	require.False(t, prePushRefsKnown(ctx))
-	require.True(t, prePushRefsUnsaved(ctx))
+	require.False(t, prePushRefsUnsaved(ctx))
+	require.Equal(t, prePushRefsUnreadable, prePushRefsMissingBecause(ctx))
 	require.True(t, prePushRefsKnown(WithPrePushRefsFrom(t.Context(),
 		strings.NewReader("refs/heads/main "+testSHA1+" refs/heads/main "+testSHA2+"\n"))))
 }

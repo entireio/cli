@@ -295,14 +295,26 @@ func describeLegacyShadowBranches(branches []string) string {
 	return fmt.Sprintf("%d legacy shadow branches (%s%s)", len(branches), strings.Join(named, ", "), more)
 }
 
-// refuseUncheckedPushWithLegacyShadowBranches refuses a push made without
-// git's ref list while the clone has legacy shadow branches: without the list
-// a bulk push cannot be told from a normal one, so every push stops until the
-// branches are gone or the hook can pass the list. That holds for an old hook
-// line too, unlike held checkpoints, which it only warns about: these
-// snapshots must never leave the clone. Only the paths without a ref list
-// enumerate local branches.
+// refuseUncheckedPushWithLegacyShadowBranches refuses a user push made
+// without git's ref list while the clone has legacy shadow branches: without
+// the list a bulk push cannot be told from a normal one, so every push stops
+// until the branches are gone or the hook can pass the list. That holds for an
+// old hook line and an unreadable list too, unlike held checkpoints, which
+// those only warn about: these snapshots must never leave the clone. A direct
+// caller (a checkpoint-only upload) is not a user push and is never refused.
+// Only the paths without a ref list enumerate local branches.
 func refuseUncheckedPushWithLegacyShadowBranches(ctx context.Context) error {
+	var cause, howTo string
+	switch {
+	case prePushRefsUnsaved(ctx):
+		cause, howTo = "the hook could not save the list of refs this push sends", outerPushUncheckedHowTo
+	case prePushRefsMissingBecause(ctx) == prePushRefsNotPassed:
+		cause, howTo = "this pre-push hook does not pass the list of refs a push sends", outerPushOldHookHowTo
+	case prePushRefsMissingBecause(ctx) == prePushRefsUnreadable:
+		cause, howTo = "the hook could not read the list of refs this push sends", outerPushUnreadableHowTo
+	default:
+		return nil
+	}
 	branches, err := ListRemovableLegacyShadowBranches(ctx)
 	if err != nil {
 		// A hook line that reported a failed save runs inside a push, so the
@@ -317,10 +329,6 @@ func refuseUncheckedPushWithLegacyShadowBranches(ctx context.Context) error {
 	if len(branches) == 0 {
 		return nil
 	}
-	cause, howTo := "this pre-push hook does not pass the list of refs a push sends", outerPushOldHookHowTo
-	if prePushRefsUnsaved(ctx) {
-		cause, howTo = "the hook could not save the list of refs this push sends", outerPushUncheckedHowTo
-	}
 	return fmt.Errorf("%w: %s, so it cannot tell whether the push includes this clone's %s, which may contain "+
 		"unredacted working-tree files. Run 'entire doctor' to review and delete them, or: %s",
 		ErrOuterPushUncheckable, cause, describeLegacyShadowBranches(branches), howTo)
@@ -328,6 +336,8 @@ func refuseUncheckedPushWithLegacyShadowBranches(ctx context.Context) error {
 
 const outerPushOldHookHowTo = "Run 'entire enable' to update the hook (with a hook manager such as Husky, replace its Entire " +
 	"pre-push line with the one 'entire enable' prints), then push again. To push without the check, run git push with --no-verify"
+
+const outerPushUnreadableHowTo = "Push again. To push without the check, run git push with --no-verify"
 
 // checkOuterPushUnchecked refuses a push whose ref list the hook could not
 // save, while checkpoints are held and waiting: it might be a `--mirror`, and
