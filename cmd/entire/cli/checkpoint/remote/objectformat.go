@@ -212,19 +212,35 @@ const destinationProbeTimeout = 20 * time.Second
 // checkpoint remote that config names. It is empty when no URL can be derived.
 //
 // Like PushURL, it takes the transport and host from origin's push URL, so a
-// GitHub Enterprise origin names the checkpoint repository on that host. The
-// provider's public host is the fallback when origin gives none.
+// GitHub Enterprise origin names the checkpoint repository on that host, and
+// ENTIRE_CHECKPOINT_TOKEN switches it to HTTPS. The provider's public host is
+// the fallback when origin gives none, and for an entire:// origin with a
+// token.
 func CheckpointRemoteURL(ctx context.Context, config *settings.CheckpointRemoteConfig) string {
-	if urls, err := GetPushURLs(ctx, originRemote); err == nil {
-		if info, err := ParseURL(urls[0]); err == nil {
-			if url, err := deriveCheckpointURLFromInfo(info, config); err == nil {
-				return url
-			}
-		}
+	if url, ok := checkpointURLFromOrigin(ctx, config); ok {
+		return url
 	}
 	url, ok := resolveProviderCheckpointURL(ctx, config, "")
 	if !ok {
 		return ""
 	}
 	return url
+}
+
+// checkpointURLFromOrigin derives the checkpoint URL from origin's first push
+// URL, the way PushURL derives it from the push remote.
+func checkpointURLFromOrigin(ctx context.Context, config *settings.CheckpointRemoteConfig) (string, bool) {
+	urls, err := GetPushURLs(ctx, originRemote)
+	if err != nil {
+		return "", false
+	}
+	info, err := ParseURL(urls[0])
+	if err != nil || (checkpointTokenSet() && info.Protocol == ProtocolEntire) {
+		return "", false
+	}
+	url, err := deriveCheckpointURLFromInfo(withTokenTransport(info), config)
+	if err != nil {
+		return "", false
+	}
+	return url, true
 }

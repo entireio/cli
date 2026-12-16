@@ -141,3 +141,15 @@ func TestCheckpointRemoteURLFollowsOrigin(t *testing.T) {
 		})
 	}
 }
+
+// Not parallel: uses t.Chdir() and t.Setenv().
+func TestCheckpointRemoteURLUsesHTTPSWithAToken(t *testing.T) {
+	dir := t.TempDir()
+	testutil.RunGit(t, dir, "init")
+	testutil.RunGit(t, dir, "remote", "add", "origin", "ssh://git@ghe.example:2222/org/app.git")
+	t.Chdir(dir)
+	t.Setenv(CheckpointTokenEnvVar, "token")
+
+	got := CheckpointRemoteURL(t.Context(), &settings.CheckpointRemoteConfig{Provider: ProviderGitHub, Repo: "org/checkpoints"})
+	assert.Equal(t, "https://ghe.example/org/checkpoints.git", got)
+}

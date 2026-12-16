@@ -19,7 +19,12 @@ func ObjectFormat() string {
 }
 
 // InitArgs returns the arguments of a git init that creates a repository in
-// ObjectFormat, followed by args.
+// ObjectFormat, followed by args. The flag is passed only for SHA-256, so the
+// default run works with a git older than 2.29.
 func InitArgs(args ...string) []string {
-	return append([]string{"init", "--object-format=" + ObjectFormat()}, args...)
+	init := []string{"init"}
+	if ObjectFormat() == ObjectFormatSHA256 {
+		init = append(init, "--object-format="+ObjectFormatSHA256)
+	}
+	return append(init, args...)
 }

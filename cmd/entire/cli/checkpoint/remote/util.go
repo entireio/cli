@@ -464,27 +464,8 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		}
 		pushInfo = originInfo
 	}
-	withToken := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar)) != ""
-	if withToken && isDirectGitTransport(pushInfo.Protocol) {
-		// Coerce a direct (ssh/https) remote to HTTPS so the token applies,
-		// keeping the host so enterprise installations stay on their own host.
-		// An entire:// remote carries a cluster host that isn't a usable HTTPS
-		// host, so it's handled separately after the owner check below.
-		//
-		// Keep the port only when the source was already HTTPS. SSH ports
-		// (e.g., :2222) don't map to HTTPS ports on the same host.
-		port := ""
-		if pushInfo.Protocol == ProtocolHTTPS {
-			port = pushInfo.Port
-		}
-		pushInfo = &Info{
-			Protocol: ProtocolHTTPS,
-			Host:     pushInfo.Host,
-			Port:     port,
-			Owner:    pushInfo.Owner,
-			Repo:     pushInfo.Repo,
-		}
-	}
+	withToken := checkpointTokenSet()
+	pushInfo = withTokenTransport(pushInfo)
 
 	if withToken && pushInfo.Protocol == ProtocolEntire {
 		// The checkpoint token is an HTTPS credential for the provider host;
@@ -504,6 +485,36 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	}
 
 	return pushURL, true, nil
+}
+
+// checkpointTokenSet reports whether ENTIRE_CHECKPOINT_TOKEN is set.
+func checkpointTokenSet() bool {
+	return strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar)) != ""
+}
+
+// withTokenTransport is the transport a checkpoint push uses for info. With
+// ENTIRE_CHECKPOINT_TOKEN set, a direct (ssh/https) remote becomes HTTPS so the
+// token applies, keeping the host so enterprise installations stay on their
+// own host. An entire:// remote carries a cluster host that isn't a usable
+// HTTPS host, so callers handle it themselves.
+//
+// The port is kept only when the source was already HTTPS. SSH ports (e.g.,
+// :2222) don't map to HTTPS ports on the same host.
+func withTokenTransport(info *Info) *Info {
+	if !checkpointTokenSet() || !isDirectGitTransport(info.Protocol) {
+		return info
+	}
+	port := ""
+	if info.Protocol == ProtocolHTTPS {
+		port = info.Port
+	}
+	return &Info{
+		Protocol: ProtocolHTTPS,
+		Host:     info.Host,
+		Port:     port,
+		Owner:    info.Owner,
+		Repo:     info.Repo,
+	}
 }
 
 // routeToProvider resolves an owned checkpoint_remote whose URL cannot be
