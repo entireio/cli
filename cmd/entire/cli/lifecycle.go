@@ -1210,7 +1210,8 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 
 	transcriptRef := event.SessionRef
 	if transcriptRef == "" {
-		return errors.New("transcript file not specified")
+		endTurnWithoutTranscript(ctx, ag, event, sessionID)
+		return nil
 	}
 
 	// If agent implements TranscriptPreparer, materialize the transcript file.
@@ -1730,6 +1731,29 @@ func resolveTurnTokenUsage(ctx context.Context, ag agent.Agent, event *agent.Eve
 		return oob
 	}
 	return usage
+}
+
+// endTurnWithoutTranscript ends a turn whose event carries no transcript path.
+// Runtimes that import Claude-format hooks but cannot supply one (e.g. agents
+// that only export their own format after the hook returns) have nothing to
+// condense, so this warns instead of failing the hook every turn end. A
+// specified-but-missing path is still an error in handleLifecycleTurnEnd.
+//
+// The turn still ends: without the transition the session stays ACTIVE for
+// good, and commit hooks treat an ACTIVE session's commits as its work.
+func endTurnWithoutTranscript(ctx context.Context, ag agent.Agent, event *agent.Event, sessionID string) {
+	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+	logging.Warn(logCtx, "turn-end without transcript path: ending turn, nothing to condense",
+		slog.String("session_id", sessionID))
+	var turnUsage *checkpointlessTurnUsage
+	if event.TokenUsage != nil {
+		turnUsage = &checkpointlessTurnUsage{usage: event.TokenUsage}
+	}
+	transitionSessionTurnEnd(ctx, sessionID, ag.Type(), event, turnUsage)
+	if err := CleanupPrePromptState(ctx, sessionID); err != nil {
+		logging.Warn(logCtx, "failed to cleanup pre-prompt state",
+			slog.String("error", err.Error()))
+	}
 }
 
 // handleLifecycleCompaction handles context compaction: saves current progress
