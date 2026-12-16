@@ -9,7 +9,7 @@ import (
 
 func TestLabelFromMe(t *testing.T) {
 	t.Parallel()
-	const handles = `"handles":[{"provider":"github","handle":"alice","providerUserId":"1"}]`
+	const handles = `"kind":"user","sso_managed":false,"handles":[{"provider":"github","handle":"alice","providerUserId":"1","signs_in":true}]`
 	for _, tc := range []struct {
 		name   string
 		status int
