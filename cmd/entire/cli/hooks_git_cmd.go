@@ -235,13 +235,13 @@ func newHooksGitPostRewriteCmd() *cobra.Command {
 	}
 }
 
-// refuseOuterCheckpointPushWithHooksOff is the one pre-push check that runs
+// refuseOuterPushWithHooksOff is the one pre-push check that runs
 // with Entire's hooks off for this branch: no .entire, Entire disabled (which
 // committed settings can do), or settings that do not load. The clone's policy
 // may still hold checkpoints back, and legacy shadow branches stay local
 // regardless of policy.
-func refuseOuterCheckpointPushWithHooksOff(cmd *cobra.Command) error {
-	if err := strategy.CheckOuterPushHeldCheckpoints(withPrePushRefsFromHook(cmd)); err != nil {
+func refuseOuterPushWithHooksOff(cmd *cobra.Command) error {
+	if err := strategy.CheckOuterPush(withPrePushRefsFromHook(cmd)); err != nil {
 		return fmt.Errorf("pre-push: %w", err)
 	}
 	return nil
@@ -276,7 +276,7 @@ func newHooksGitPrePushCmd() *cobra.Command {
 		SilenceErrors: false,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if gitHooksDisabled {
-				return refuseOuterCheckpointPushWithHooksOff(cmd)
+				return refuseOuterPushWithHooksOff(cmd)
 			}
 
 			remote := args[0]

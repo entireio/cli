@@ -87,7 +87,7 @@ var ErrOuterPushCarriesLegacyShadowBranch = errors.New("refusing to push legacy 
 // the hook could not save it, or is an old line that never passes it.
 var ErrOuterPushUncheckable = errors.New("refusing a push that could not be checked")
 
-// CheckOuterPushHeldCheckpoints refuses the user's own push when it sends a
+// CheckOuterPush refuses the user's own push when it sends a
 // legacy shadow branch under any policy, or checkpoint content that this
 // clone's policy holds back: `--mirror`, a refs/entire refspec, the v1 branch,
 // or a waiting checkpoint's commit under another name. Git has already chosen
@@ -102,7 +102,7 @@ var ErrOuterPushUncheckable = errors.New("refusing a push that could not be chec
 // An old hook line passes no ref list, so for held checkpoints there is nothing
 // to refuse and it warns instead; with legacy shadow branches in the clone it
 // refuses, as a push whose list could not be saved does.
-func CheckOuterPushHeldCheckpoints(ctx context.Context) error {
+func CheckOuterPush(ctx context.Context) error {
 	if !prePushRefsKnown(ctx) {
 		if err := refuseUncheckedPushWithLegacyShadowBranches(ctx); err != nil {
 			return err
@@ -116,7 +116,7 @@ func CheckOuterPushHeldCheckpoints(ctx context.Context) error {
 	return checkOuterPushHeldByPolicy(ctx)
 }
 
-// checkOuterPushHeldByPolicy is the part of CheckOuterPushHeldCheckpoints that
+// checkOuterPushHeldByPolicy is the part of CheckOuterPush that
 // depends on the clone's policy, which can change during a push (the first-push
 // question). The legacy shadow branch checks do not, and run once.
 func checkOuterPushHeldByPolicy(ctx context.Context) error {
