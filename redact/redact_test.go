@@ -2704,6 +2704,179 @@ func TestString_NoSeparatorCredentialKeysRedacted(t *testing.T) {
 	})
 }
 
+// A DB-vendor key may end in a bare `pass`, but only as its own segment
+// (DB_PASS, MYSQL_ROOT_PASS) or glued to the vendor prefix (MYSQLPASS).
+func TestString_DBPassCredentialKeysRedacted(t *testing.T) {
+	t.Parallel()
+	assertStringRedactionCases(t, []stringRedactionCase{
+		{
+			name:  "db pass env var",
+			input: `DB_PASS=Xk9fQ2mZ7pLw`,
+			want:  `DB_PASS=REDACTED`,
+		},
+		{
+			name:  "mysql pass env var",
+			input: `MYSQL_PASS=Xk9fQ2mZ7pLw`,
+			want:  `MYSQL_PASS=REDACTED`,
+		},
+		{
+			name:  "quoted redis pass env var",
+			input: `REDIS_PASS="Xk9fQ2mZ7pLw"`,
+			want:  `REDIS_PASS="REDACTED"`,
+		},
+		{
+			name:  "pass after a middle segment",
+			input: `MYSQL_ROOT_PASS=Xk9fQ2mZ7pLw`,
+			want:  `MYSQL_ROOT_PASS=REDACTED`,
+		},
+		{
+			name:  "pass glued to the vendor prefix",
+			input: `MYSQLPASS=Xk9fQ2mZ7pLw`,
+			want:  `MYSQLPASS=REDACTED`,
+		},
+		{
+			name:  "prefixed db pass env var",
+			input: `APP_DB_PASS=Xk9fQ2mZ7pLw`,
+			want:  `APP_DB_PASS=REDACTED`,
+		},
+		{
+			name:  "lowercase hyphenated db pass",
+			input: `db-pass=Xk9fQ2mZ7pLw`,
+			want:  `db-pass=REDACTED`,
+		},
+		{
+			name:  "single-quoted db pass",
+			input: `DB_PASS='Xk9fQ2mZ7pLw'`,
+			want:  `DB_PASS='REDACTED'`,
+		},
+		{
+			name:  "shell reference stays visible",
+			input: `DB_PASS=$DB_PASSWORD`,
+			want:  `DB_PASS=$DB_PASSWORD`,
+		},
+	})
+}
+
+// `pass` inside a longer word, or followed by another segment, does not name
+// a password.
+func TestString_DBPassLookalikeKeysPreserved(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		`DB_BYPASS=Xk9fQ2mZ7pLw`,
+		`DB_PASSES=Xk9fQ2mZ7pLw`,
+		`DB_PASS_FILE=Xk9fQ2mZ7pLw`,
+		`PGPASSFILE=Xk9fQ2mZ7pLw`,
+		`MYDBPASS=Xk9fQ2mZ7pLw`,
+		`SMTP_PASS=Xk9fQ2mZ7pLw`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			if got := String(input); got != input {
+				t.Errorf("String(%q) = %q, want it unchanged", input, got)
+			}
+		})
+	}
+}
+
+// Pins the key shapes directly: an unrelated layer may redact some of these
+// lookalikes for its own reasons, which would hide a key-shape regression.
+func TestCredentialKeyShapes_PassAndPassphraseBoundaries(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]bool{
+		"db_pass":            true,
+		"dbpass":             true,
+		"mysql_root_pass":    true,
+		"database-pass":      true,
+		"passphrase":         true,
+		"gpg_passphrase":     true,
+		"ssh-key-passphrase": true,
+		"db_bypass":          false,
+		"redis_compass":      false,
+		"db_passes":          false,
+		"db_pass_file":       false,
+		"db_passthrough":     false,
+		"db_rootpass":        false,
+		"pgpassfile":         false,
+		"smtp_pass":          false,
+		"pass":               false,
+		"passphrase_hint":    false,
+		"passphrases":        false,
+		"passport_id":        false,
+	} {
+		if got := isSensitiveNormalizedJSONValueKey(key); got != want {
+			t.Errorf("isSensitiveNormalizedJSONValueKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
+func TestString_PassphraseCredentialKeysRedacted(t *testing.T) {
+	t.Parallel()
+	assertStringRedactionCases(t, []stringRedactionCase{
+		{
+			name:  "exported gpg passphrase",
+			input: `export GPG_PASSPHRASE=MyS3cretPhrase`,
+			want:  `export GPG_PASSPHRASE=REDACTED`,
+		},
+		{
+			name:  "bare passphrase with spaces",
+			input: `PASSPHRASE="correct horse battery staple"`,
+			want:  `PASSPHRASE="REDACTED"`,
+		},
+		{
+			name:  "lowercase multi-segment passphrase",
+			input: `ssh_key_passphrase=MyS3cretPhrase`,
+			want:  `ssh_key_passphrase=REDACTED`,
+		},
+		{
+			name:  "shell reference stays visible",
+			input: `GPG_PASSPHRASE=${GPG_PASSPHRASE}`,
+			want:  `GPG_PASSPHRASE=${GPG_PASSPHRASE}`,
+		},
+	})
+}
+
+func TestString_PassphraseLookalikeKeysPreserved(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		`PASSPHRASE_HINT=MyS3cretPhrase`,
+		`passport_id=Xk9fQ2mZ7pLw`,
+		`PASSPHRASES=MyS3cretPhrase`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			if got := String(input); got != input {
+				t.Errorf("String(%q) = %q, want it unchanged", input, got)
+			}
+		})
+	}
+}
+
+func TestJSONLContent_PassAndPassphraseJSONKeysRedacted(t *testing.T) {
+	t.Parallel()
+	input := `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"passphrase":"Xk9fQ2mZ7pLw","db_pass":"Xk9fQ2mZ7pLw","dbPass":"Xk9fQ2mZ7pLw","MySQLPass":"Xk9fQ2mZ7pLw","gpg-passphrase":"Xk9fQ2mZ7pLw","passphrase_hint":"Xk9fQ2mZ7pLw","db_bypass":"Xk9fQ2mZ7pLw"}}]}}`
+
+	result := mustJSONLContent(t, input)
+	for _, redacted := range []string{
+		`"passphrase":"REDACTED"`,
+		`"db_pass":"REDACTED"`,
+		`"dbPass":"REDACTED"`,
+		`"MySQLPass":"REDACTED"`,
+		`"gpg-passphrase":"REDACTED"`,
+	} {
+		if !strings.Contains(result, redacted) {
+			t.Errorf("expected %q in output, got: %s", redacted, result)
+		}
+	}
+	for _, preserved := range []string{
+		`"passphrase_hint":"Xk9fQ2mZ7pLw"`,
+		`"db_bypass":"Xk9fQ2mZ7pLw"`,
+	} {
+		if !strings.Contains(result, preserved) {
+			t.Errorf("expected %q to stay visible, got: %s", preserved, result)
+		}
+	}
+}
+
 func TestJSONLContent_NoSeparatorCredentialJSONKeyRedacted(t *testing.T) {
 	t.Parallel()
 	out := mustJSONLContent(t, `{"clientsecret":"correct-horse-battery"}`)
