@@ -169,3 +169,55 @@ func TestFullyCondensed_SweptSessionStaysEnded(t *testing.T) {
 	require.Equal(t, commitCheckpoint, state.LastCheckpointID.String(), "the commit should have condensed the resumed session")
 	require.NotEqual(t, sweepCheckpoint, state.LastCheckpointID)
 }
+
+// TestFullyCondensed_SweptSessionResumedBySessionStart covers the other way
+// out of ENDED. A swept session reopened by SessionStart becomes IDLE, not
+// ACTIVE, and must still drop FullyCondensed and EndedAt, so the turn that
+// follows is linked by its commit.
+func TestFullyCondensed_SweptSessionResumedBySessionStart(t *testing.T) {
+	t.Parallel()
+
+	env := NewFeatureBranchEnv(t)
+	sess := env.NewSession()
+
+	require.NoError(t, env.SimulateUserPromptSubmit(sess.ID))
+	env.WriteFile("draft.go", "package main\n")
+	sess.CreateTranscript("Draft a file", []FileChange{{Path: "draft.go", Content: "package main\n"}})
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	require.NoError(t, env.SimulateSessionEnd(sess.ID))
+
+	state, err := env.GetSessionState(sess.ID)
+	require.NoError(t, err)
+	endedAt := time.Now().Add(-48 * time.Hour)
+	state.EndedAt = &endedAt
+	require.NoError(t, env.WriteSessionState(sess.ID, state))
+
+	env.RunCLI("__sweep_sessions")
+
+	state, err = env.GetSessionState(sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, session.PhaseEnded, state.Phase, "fixture: the sweep leaves the session ENDED")
+	require.True(t, state.FullyCondensed, "fixture: the sweep marks the session FullyCondensed")
+	sweepCheckpoint := state.LastCheckpointID
+
+	require.NoError(t, env.SimulateSessionStartWithOutput(sess.ID).Err)
+
+	state, err = env.GetSessionState(sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, session.PhaseIdle, state.Phase)
+	require.False(t, state.FullyCondensed, "session start must clear FullyCondensed")
+	require.Nil(t, state.EndedAt, "session start must clear EndedAt")
+
+	require.NoError(t, env.SimulateUserPromptSubmit(sess.ID))
+	env.WriteFile("resumed.go", "package main\n")
+	sess.CreateTranscript("Add another file", []FileChange{{Path: "resumed.go", Content: "package main\n"}})
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	env.GitCommitWithHooks("Add resumed.go", "resumed.go")
+
+	commitCheckpoint := env.GetCheckpointIDFromCommitMessage(env.GetHeadHash())
+	require.NotEmpty(t, commitCheckpoint, "the resumed turn's commit should carry a checkpoint trailer")
+	state, err = env.GetSessionState(sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, commitCheckpoint, state.LastCheckpointID.String(), "the commit should have condensed the resumed session")
+	require.NotEqual(t, sweepCheckpoint, state.LastCheckpointID)
+}
