@@ -182,7 +182,7 @@ func TestSHA256Repository_CheckpointRemoteInSHA1(t *testing.T) {
 		redirectGitHubCheckpointRemote(t, env, sha1Checkpoints)
 		env.setGitConfigBaseline()
 
-		const wantMismatch = "uses sha1, this repository uses sha256. Git cannot push between them."
+		const wantMismatch = "uses sha1 and this repository uses sha256, so git cannot push between them"
 		out, err := env.RunCLIWithError("configure", "--local", "--checkpoint-remote", "github:"+checkpointRemoteRepoSlug)
 		if err == nil || !strings.Contains(out, "checkpoint remote github:"+checkpointRemoteRepoSlug+" "+wantMismatch) {
 			t.Fatalf("configure accepted a SHA-1 checkpoint remote for a SHA-256 repository (err %v):\n%s", err, out)
@@ -254,7 +254,7 @@ func TestSHA256Repository_ReadCheckpointFromSHA1Remote(t *testing.T) {
 		if err == nil {
 			t.Fatalf("explain read a checkpoint across object formats:\n%s", out)
 		}
-		if !strings.Contains(out, "uses sha1, this repository uses sha256. Git cannot fetch between them.") {
+		if !strings.Contains(out, "uses sha1 and this repository uses sha256, so git cannot fetch between them") {
 			t.Errorf("explain did not name the format mismatch:\n%s", out)
 		}
 		if strings.Contains(out, "mismatched algorithms") {

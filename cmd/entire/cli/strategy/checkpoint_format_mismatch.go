@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
@@ -18,33 +20,49 @@ import (
 // that git refused because they use another object format. It lives in the git
 // common dir beside the push queue.
 //
-// The record only stops the warning. A push to a recorded destination is
-// skipped, because git refuses it every time. Checkpoints stay local and
-// queued. Setup clears the record when its own check finds the formats match.
+// A record stops the warning from repeating on every push, and a push to a
+// recorded single-URL destination is skipped, because git refuses it every
+// time. Checkpoints stay local and queued. A record lapses after
+// formatMismatchRetryAfter, so the next push tries again and warns again if git
+// still refuses. A successful push to the destination drops the record, and so
+// does a setup check that finds the formats match.
 const formatMismatchFileName = "entire-checkpoint-format-mismatch.json"
 
+// formatMismatchRetryAfter is how long a recorded mismatch holds. A destination
+// recreated in the right format at the same URL starts receiving checkpoints
+// again within this time without anyone touching the record.
+const formatMismatchRetryAfter = 24 * time.Hour
+
 type formatMismatchFile struct {
-	// Destinations maps a destination URL to the local object format that git
-	// refused for it. A clone converted to the other format does not match.
-	Destinations map[string]string `json:"destinations"`
+	// Destinations maps a destination key, from destinationKey, to the
+	// mismatch git reported for it.
+	Destinations map[string]formatMismatch `json:"destinations"`
 }
 
-// destinationKey is the URL a push target names. A remote name resolves to its
-// first push URL, the same URL setup asks. Renaming the remote keeps the record
-// and repointing its push URL drops it.
-func destinationKey(ctx context.Context, target string) string {
+type formatMismatch struct {
+	// Format is the local object format git refused. A clone converted to the
+	// other format does not match.
+	Format     string    `json:"format"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// destinationKey names the destinations a push to target reaches and reports
+// how many there are. A remote name stands for all of its push URLs, because
+// git pushes a branch to each of them. Renaming the remote keeps the record and
+// repointing any of its push URLs drops it.
+func destinationKey(ctx context.Context, target string) (key string, urls int) {
 	if remote.IsURL(target) {
-		return target
+		return target, 1
 	}
-	urls, err := remote.GetPushURLs(ctx, target)
+	pushURLs, err := remote.GetPushURLs(ctx, target)
 	if err != nil {
-		return target
+		return target, 1
 	}
-	return urls[0]
+	return strings.Join(pushURLs, "\n"), len(pushURLs)
 }
 
 func loadFormatMismatches(ctx context.Context) (*os.Root, formatMismatchFile) {
-	f := formatMismatchFile{Destinations: map[string]string{}}
+	f := formatMismatchFile{Destinations: map[string]formatMismatch{}}
 	root, err := gitdir.Open(ctx)
 	if err != nil {
 		return nil, f
@@ -54,7 +72,7 @@ func loadFormatMismatches(ctx context.Context) (*os.Root, formatMismatchFile) {
 		return root, f
 	}
 	if err := json.Unmarshal(data, &f); err != nil || f.Destinations == nil {
-		return root, formatMismatchFile{Destinations: map[string]string{}}
+		return root, formatMismatchFile{Destinations: map[string]formatMismatch{}}
 	}
 	return root, f
 }
@@ -70,50 +88,85 @@ func saveFormatMismatches(root *os.Root, f formatMismatchFile) error {
 	return nil
 }
 
-// formatMismatchRecorded reports whether git already refused target for
-// this repository's object format. Fail-soft: an unreadable record reads as
-// none, so the push runs and git decides.
-func formatMismatchRecorded(ctx context.Context, target string) bool {
+// formatMismatchRecorded reports whether git refused target for this
+// repository's object format within formatMismatchRetryAfter, and whether a
+// push to target should be skipped for it. A remote with several push URLs is
+// never skipped, because the URLs in the right format still take the push.
+// Fail-soft: an unreadable record reads as none, so the push runs and git
+// decides.
+func formatMismatchRecorded(ctx context.Context, target string) (recorded, skip bool) {
 	_, f := loadFormatMismatches(ctx)
-	recorded, ok := f.Destinations[destinationKey(ctx, target)]
-	if !ok {
-		return false
+	if len(f.Destinations) == 0 {
+		return false, false
+	}
+	key, urls := destinationKey(ctx, target)
+	entry, ok := f.Destinations[key]
+	if !ok || time.Since(entry.RecordedAt) > formatMismatchRetryAfter {
+		return false, false
 	}
 	local, err := remote.LocalObjectFormat(ctx)
-	return err == nil && local == recorded
+	if err != nil || local != entry.Format {
+		return false, false
+	}
+	return true, urls == 1
+}
+
+// skipFormatMismatched reports whether a push to target is skipped for a
+// recorded format mismatch.
+func skipFormatMismatched(ctx context.Context, target string) bool {
+	_, skip := formatMismatchRecorded(ctx, target)
+	return skip
 }
 
 // reportFormatMismatch tells the user that target cannot take this
-// repository's checkpoints and records it. Later pushes find the record and
-// skip target without a word, so the warning appears once per destination.
+// repository's checkpoints and records it. A mismatch already on record is not
+// reported again, so the warning appears once per destination until the
+// record lapses.
 func reportFormatMismatch(ctx context.Context, target string) {
+	if recorded, _ := formatMismatchRecorded(ctx, target); recorded {
+		return
+	}
 	local, err := remote.LocalObjectFormat(ctx)
 	if err != nil {
 		logging.Warn(ctx, "cannot read the local object format after a format mismatch",
 			slog.String("error", err.Error()))
 		return
 	}
-	fmt.Fprintf(os.Stderr, "[entire] Warning: %s\n",
+	key, urls := destinationKey(ctx, target)
+	fmt.Fprintf(os.Stderr, "[entire] Warning: %s.\n",
 		remote.ObjectFormatMismatchMessage(target, remote.OtherObjectFormat(local), local))
-	fmt.Fprintln(os.Stderr, "[entire] Checkpoints stay local. Later pushes skip this remote until `entire configure` points checkpoints at a remote in the same format.")
+	if urls > 1 {
+		fmt.Fprintln(os.Stderr, "[entire] The remote's other push URLs still receive checkpoints.")
+	} else {
+		fmt.Fprintln(os.Stderr, "[entire] Checkpoints stay local. Pushes skip this remote for a day, or until `entire configure` points checkpoints at a remote in the same format.")
+	}
 	root, f := loadFormatMismatches(ctx)
 	if root == nil {
 		return
 	}
-	f.Destinations[destinationKey(ctx, target)] = local
+	f.Destinations[key] = formatMismatch{Format: local, RecordedAt: time.Now()}
 	if err := saveFormatMismatches(root, f); err != nil {
 		logging.Warn(ctx, "failed to record checkpoint format mismatch", slog.String("error", err.Error()))
 	}
 }
 
+// clearFormatMismatchAfterPush drops the record for target once a push to it
+// succeeded. Fail-soft, because the push itself is done.
+func clearFormatMismatchAfterPush(ctx context.Context, target string) {
+	if err := ClearCheckpointFormatMismatch(ctx, target); err != nil {
+		logging.Warn(ctx, "failed to clear a checkpoint format mismatch record", slog.String("error", err.Error()))
+	}
+}
+
 // ClearCheckpointFormatMismatch drops the record for target, after a check
-// found that target and the repository use the same object format.
+// found that target and the repository use the same object format, or a push
+// to it succeeded.
 func ClearCheckpointFormatMismatch(ctx context.Context, target string) error {
 	root, f := loadFormatMismatches(ctx)
-	key := destinationKey(ctx, target)
-	if root == nil {
+	if root == nil || len(f.Destinations) == 0 {
 		return nil
 	}
+	key, _ := destinationKey(ctx, target)
 	if _, ok := f.Destinations[key]; !ok {
 		return nil
 	}

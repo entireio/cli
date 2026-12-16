@@ -820,7 +820,7 @@ func doPushRef(ctx context.Context, target string, ref plumbing.ReferenceName) (
 	ctx, cancel := context.WithTimeout(ctx, checkpointPushBudget)
 	defer cancel()
 
-	if formatMismatchRecorded(ctx, target) {
+	if skipFormatMismatched(ctx, target) {
 		logging.Debug(ctx, "skipping checkpoint push: the destination uses another object format",
 			slog.String("ref", ref.String()))
 		return false, nil
@@ -1006,8 +1006,10 @@ func parsePushResult(output string) pushResult {
 
 // finishPush stops the progress dots and prints "already up-to-date" or "done"
 // depending on the push result. Only prints the settings commit hint when new
-// content was actually pushed.
+// content was actually pushed. The ref is on target, so any format mismatch
+// record for target is dropped.
 func finishPush(ctx context.Context, stop func(string), result pushResult, target string) {
+	clearFormatMismatchAfterPush(ctx, target)
 	if result.upToDate {
 		stop(" already up-to-date")
 	} else {

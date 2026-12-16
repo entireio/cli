@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +113,31 @@ func TestIsObjectFormatMismatch(t *testing.T) {
 func TestObjectFormatMismatchMessage(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t,
-		"checkpoint remote origin uses sha1, this repository uses sha256. Git cannot push between them.",
+		"checkpoint remote origin uses sha1 and this repository uses sha256, so git cannot push between them",
 		ObjectFormatMismatchMessage("origin", "sha1", "sha256"))
+}
+
+// Not parallel: uses t.Chdir().
+func TestCheckpointRemoteURLFollowsOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		want   string
+	}{
+		{"git@ghe.example:org/app.git", "git@ghe.example:org/checkpoints.git"},
+		{"https://ghe.example/org/app.git", "https://ghe.example/org/checkpoints.git"},
+		{"git@github.com:org/app.git", "git@github.com:org/checkpoints.git"},
+		{"", "git@github.com:org/checkpoints.git"},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			dir := t.TempDir()
+			testutil.RunGit(t, dir, "init")
+			if tc.origin != "" {
+				testutil.RunGit(t, dir, "remote", "add", "origin", tc.origin)
+			}
+			t.Chdir(dir)
+
+			got := CheckpointRemoteURL(t.Context(), &settings.CheckpointRemoteConfig{Provider: ProviderGitHub, Repo: "org/checkpoints"})
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

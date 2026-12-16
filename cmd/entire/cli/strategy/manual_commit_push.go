@@ -815,7 +815,7 @@ func flushCheckpointRefsWith(
 	// result is unused unless refs are actually pushed, so an ordinary push with
 	// an empty queue must not pay for it — nor print the multi-URL warning.
 	dest := resolveRefsPushDestination(pushCtx, ps)
-	if bound == batchWithinFlushBudget && formatMismatchRecorded(pushCtx, dest.target) {
+	if bound == batchWithinFlushBudget && skipFormatMismatched(pushCtx, dest.target) {
 		logging.Debug(ctx, "git-refs push: skipped, the destination uses another object format",
 			slog.Int("queued", len(existing)))
 		result.markUnsettled(existing, errors.New("the destination uses another object format"))
@@ -954,6 +954,9 @@ func adaptChunkSize(ctx context.Context, queue *checkpoint.PushQueue, size int, 
 // printing that outcome. done is false when failed chunks remain for the
 // per-ref fallback, which then owns the progress line.
 func settleBatchOnly(ctx context.Context, batch chunkPushResult, queued int, dest refsPushDestination, stop func(string)) (done bool, err error) {
+	if len(batch.failed) == 0 && batch.landed > 0 {
+		clearFormatMismatchAfterPush(ctx, dest.target)
+	}
 	if len(batch.failed) == 0 && len(batch.untried) == 0 {
 		stop(" done")
 		return true, nil

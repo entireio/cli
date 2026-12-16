@@ -335,7 +335,7 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 func warnObjectFormatMismatch(errW io.Writer, err error) {
 	var mismatch *remote.ObjectFormatMismatchError
 	if errors.As(err, &mismatch) {
-		fmt.Fprintf(errW, "Warning: %v\n", mismatch)
+		fmt.Fprintf(errW, "Warning: %v.\n", mismatch)
 	}
 }
 

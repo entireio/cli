@@ -2,7 +2,10 @@ package strategy
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -41,7 +44,7 @@ func TestDoPushRef_FormatMismatchWarnsOnceThenSkips(t *testing.T) {
 	first := restore()
 	require.NoError(t, err, "a format mismatch must not fail the user's push")
 	assert.False(t, delivered)
-	assert.Contains(t, first, "uses sha1, this repository uses sha256. Git cannot push between them.")
+	assert.Contains(t, first, "uses sha1 and this repository uses sha256, so git cannot push between them")
 	assert.NotContains(t, first, "Syncing", "fetch and rebase cannot fix a format mismatch")
 
 	restore = captureStderr(t)
@@ -79,11 +82,11 @@ func TestFormatMismatchRecordIsClearedByACheck(t *testing.T) {
 	restore := captureStderr(t)
 	reportFormatMismatch(t.Context(), "checkpoints")
 	restore()
-	assert.True(t, formatMismatchRecorded(t.Context(), "checkpoints"))
-	assert.True(t, formatMismatchRecorded(t.Context(), bareDir), "a remote name and its URL are one destination")
+	assert.True(t, mismatchRecorded(t, "checkpoints"))
+	assert.True(t, mismatchRecorded(t, bareDir), "a remote name and its URL are one destination")
 
 	require.NoError(t, ClearCheckpointFormatMismatch(t.Context(), "checkpoints"))
-	assert.False(t, formatMismatchRecorded(t.Context(), "checkpoints"))
+	assert.False(t, mismatchRecorded(t, "checkpoints"))
 }
 
 // Not parallel: uses t.Chdir() and os.Stderr redirection.
@@ -98,11 +101,85 @@ func TestFormatMismatchRecordFollowsThePushURL(t *testing.T) {
 	restore := captureStderr(t)
 	reportFormatMismatch(t.Context(), "fork")
 	restore()
-	assert.True(t, formatMismatchRecorded(t.Context(), bareDir), "the record names the URL the push went to")
-	assert.False(t, formatMismatchRecorded(t.Context(), fetch))
+	assert.True(t, mismatchRecorded(t, bareDir), "the record names the URL the push went to")
+	assert.False(t, mismatchRecorded(t, fetch))
 
 	sha256Push := t.TempDir()
 	testutil.RunGit(t, sha256Push, "init", "--bare", "--object-format=sha256")
 	testutil.RunGit(t, workDir, "remote", "set-url", "--push", "fork", sha256Push)
-	assert.False(t, formatMismatchRecorded(t.Context(), "fork"), "a new push URL is a new destination")
+	assert.False(t, mismatchRecorded(t, "fork"), "a new push URL is a new destination")
+}
+
+func mismatchRecorded(t *testing.T, target string) bool {
+	t.Helper()
+	recorded, _ := formatMismatchRecorded(t.Context(), target)
+	return recorded
+}
+
+// Not parallel: uses t.Chdir() and os.Stderr redirection.
+func TestDoPushRef_FormatMismatchOnOnePushURLKeepsPushingToTheOthers(t *testing.T) {
+	workDir, sha1Bare, _ := sha256RepoWithSHA1Remote(t)
+	t.Chdir(workDir)
+	sha256Bare := t.TempDir()
+	testutil.RunGit(t, sha256Bare, "init", "--bare", "--object-format=sha256")
+	testutil.RunGit(t, workDir, "remote", "add", "both", sha256Bare)
+	testutil.RunGit(t, workDir, "remote", "set-url", "--add", "--push", "both", sha256Bare)
+	testutil.RunGit(t, workDir, "remote", "set-url", "--add", "--push", "both", sha1Bare)
+	branch := plumbing.NewBranchReferenceName(paths.MetadataBranchName)
+
+	restore := captureStderr(t)
+	_, err := doPushRef(context.Background(), "both", branch)
+	first := restore()
+	require.NoError(t, err)
+	assert.Contains(t, first, "so git cannot push between them")
+	assert.Contains(t, first, "other push URLs still receive checkpoints")
+	assert.Equal(t, revParse(t, workDir, branch.String()), revParse(t, sha256Bare, branch.String()))
+
+	next := strings.TrimSpace(testutil.RunGit(t, workDir, "-c", "user.name=test", "-c", "user.email=test@example.com",
+		"commit-tree", "-m", "next", "-p", branch.String(), branch.String()+"^{tree}"))
+	testutil.RunGit(t, workDir, "update-ref", branch.String(), next)
+
+	restore = captureStderr(t)
+	_, err = doPushRef(context.Background(), "both", branch)
+	second := restore()
+	require.NoError(t, err)
+	assert.NotContains(t, second, "cannot push between them", "a recorded mismatch is not reported again")
+	assert.Equal(t, next, revParse(t, sha256Bare, branch.String()), "the URL in the right format still receives checkpoints")
+}
+
+// Not parallel: uses t.Chdir() and os.Stderr redirection.
+func TestFormatMismatchRecordLapsesAndASuccessfulPushDropsIt(t *testing.T) {
+	workDir, bareDir, _ := sha256RepoWithSHA1Remote(t)
+	t.Chdir(workDir)
+	branch := plumbing.NewBranchReferenceName(paths.MetadataBranchName)
+
+	restore := captureStderr(t)
+	reportFormatMismatch(t.Context(), bareDir)
+	restore()
+	require.True(t, mismatchRecorded(t, bareDir))
+
+	require.NoError(t, os.RemoveAll(bareDir))
+	testutil.RunGit(t, t.TempDir(), "init", "--bare", "--object-format=sha256", bareDir)
+	restore = captureStderr(t)
+	delivered, err := doPushRef(context.Background(), bareDir, branch)
+	restore()
+	require.NoError(t, err)
+	assert.False(t, delivered, "a fresh record still skips the destination")
+
+	root, f := loadFormatMismatches(t.Context())
+	require.NotNil(t, root)
+	for key, entry := range f.Destinations {
+		entry.RecordedAt = time.Now().Add(-formatMismatchRetryAfter - time.Minute)
+		f.Destinations[key] = entry
+	}
+	require.NoError(t, saveFormatMismatches(root, f))
+	assert.False(t, mismatchRecorded(t, bareDir), "a record lapses after formatMismatchRetryAfter")
+
+	restore = captureStderr(t)
+	delivered, err = doPushRef(context.Background(), bareDir, branch)
+	restore()
+	require.NoError(t, err)
+	assert.True(t, delivered, "the retry reaches the recreated destination")
+	_, f = loadFormatMismatches(t.Context())
+	assert.Empty(t, f.Destinations, "a successful push drops the record")
 }

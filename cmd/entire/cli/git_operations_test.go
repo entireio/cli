@@ -671,7 +671,7 @@ func TestFetchBlobsByHash_ObjectFormatMismatchSkipsFallback(t *testing.T) {
 	err := FetchBlobsByHash(t.Context(), []plumbing.Hash{plumbing.NewHash("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")})
 	require.Error(t, err)
 	assert.True(t, remote.IsObjectFormatMismatch(err), "error %v", err)
-	assert.Contains(t, err.Error(), "uses sha256, this repository uses sha1. Git cannot fetch between them.")
+	assert.Contains(t, err.Error(), "uses sha256 and this repository uses sha1, so git cannot fetch between them")
 	assert.NotContains(t, err.Error(), "fallback")
 }
 

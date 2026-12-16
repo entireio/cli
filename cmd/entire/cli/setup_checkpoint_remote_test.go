@@ -700,7 +700,7 @@ func TestEnableCheckpointPushRemote_RefusesAnotherObjectFormat(t *testing.T) {
 	cmd.SetArgs([]string{"--checkpoint-push-remote", "fork"})
 	err = cmd.Execute()
 
-	require.EqualError(t, err, "checkpoint remote fork uses sha256, this repository uses sha1. Git cannot push between them.")
+	require.EqualError(t, err, "checkpoint remote fork uses sha256 and this repository uses sha1, so git cannot push between them")
 	after, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
 	require.NoError(t, err)
 	require.Equal(t, config, after)
@@ -708,7 +708,7 @@ func TestEnableCheckpointPushRemote_RefusesAnotherObjectFormat(t *testing.T) {
 }
 
 func TestCheckCheckpointRemoteFlagFormat(t *testing.T) {
-	const mismatch = "checkpoint remote github:org/checkpoints uses %s, this repository uses %s. Git cannot push between them."
+	const mismatch = "checkpoint remote github:org/checkpoints uses %s and this repository uses %s, so git cannot push between them"
 	for _, tc := range []struct {
 		local, remote string
 		want          string

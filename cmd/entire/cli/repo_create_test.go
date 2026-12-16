@@ -1312,6 +1312,16 @@ func TestRepoCreate_DefaultsToTheLocalObjectFormat(t *testing.T) {
 			wantNotice: "Using object format sha1 from the local repository.\n",
 		},
 		{
+			name: "bare sha256 repository",
+			dir: func(t *testing.T) string {
+				dir := t.TempDir()
+				testutil.RunGit(t, dir, "init", "--bare", "--object-format=sha256")
+				return dir
+			},
+			wantFormat: "sha256",
+			wantNotice: "Using object format sha256 from the local repository.\n",
+		},
+		{
 			name: "outside a repository",
 			dir:  func(t *testing.T) string { return t.TempDir() },
 		},
@@ -1388,14 +1398,6 @@ func TestRepoCreate_UnreadableLocalRepositoryStopsTheCreate(t *testing.T) {
 		name string
 		dir  func(t *testing.T) string
 	}{
-		{
-			name: "bare repository",
-			dir: func(t *testing.T) string {
-				dir := t.TempDir()
-				testutil.RunGit(t, dir, "init", "--bare", "--object-format=sha256")
-				return dir
-			},
-		},
 		{
 			name: "malformed config",
 			dir: func(t *testing.T) string {

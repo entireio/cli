@@ -69,7 +69,7 @@ type ObjectFormatMismatchError struct {
 }
 
 func (e *ObjectFormatMismatchError) Error() string {
-	return fmt.Sprintf("remote %s uses %s, this repository uses %s. Git cannot fetch between them.",
+	return fmt.Sprintf("remote %s uses %s and this repository uses %s, so git cannot fetch between them",
 		e.Remote, e.RemoteFormat, e.LocalFormat)
 }
 
@@ -97,7 +97,7 @@ func fetchMismatchError(ctx context.Context, err error, output []byte, dir, remo
 // ObjectFormatMismatchMessage is the one line a user sees when a checkpoint
 // destination and the repository use different object formats.
 func ObjectFormatMismatchMessage(destination, remoteFormat, localFormat string) string {
-	return fmt.Sprintf("checkpoint remote %s uses %s, this repository uses %s. Git cannot push between them.",
+	return fmt.Sprintf("checkpoint remote %s uses %s and this repository uses %s, so git cannot push between them",
 		RedactURLOrPath(destination), remoteFormat, localFormat)
 }
 
@@ -210,7 +210,18 @@ const destinationProbeTimeout = 20 * time.Second
 
 // CheckpointRemoteURL is the URL a push sends checkpoints to for the dedicated
 // checkpoint remote that config names. It is empty when no URL can be derived.
+//
+// Like PushURL, it takes the transport and host from origin's push URL, so a
+// GitHub Enterprise origin names the checkpoint repository on that host. The
+// provider's public host is the fallback when origin gives none.
 func CheckpointRemoteURL(ctx context.Context, config *settings.CheckpointRemoteConfig) string {
+	if urls, err := GetPushURLs(ctx, originRemote); err == nil {
+		if info, err := ParseURL(urls[0]); err == nil {
+			if url, err := deriveCheckpointURLFromInfo(info, config); err == nil {
+				return url
+			}
+		}
+	}
 	url, ok := resolveProviderCheckpointURL(ctx, config, "")
 	if !ok {
 		return ""

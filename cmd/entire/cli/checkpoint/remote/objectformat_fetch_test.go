@@ -56,7 +56,7 @@ func TestFetchReportsObjectFormatMismatch(t *testing.T) {
 			})
 			require.Error(t, err)
 			assert.True(t, IsObjectFormatMismatch(err), "git's refusal %v", err)
-			assert.Contains(t, err.Error(), "uses "+tc.remote+", this repository uses "+tc.local+". Git cannot fetch between them.")
+			assert.Contains(t, err.Error(), "uses "+tc.remote+" and this repository uses "+tc.local+", so git cannot fetch between them")
 		})
 	}
 }
@@ -71,7 +71,7 @@ func TestFetchBlobsReportsObjectFormatMismatch(t *testing.T) {
 	err := FetchBlobs(t.Context(), bare, []string{strings.Repeat("1", 64)})
 	require.Error(t, err)
 	assert.True(t, IsObjectFormatMismatch(err), "git's refusal %v", err)
-	assert.Contains(t, err.Error(), "uses sha1, this repository uses sha256. Git cannot fetch between them.")
+	assert.Contains(t, err.Error(), "uses sha1 and this repository uses sha256, so git cannot fetch between them")
 }
 
 // mismatchedCandidatesFixture is a sha1 work repository with two read
@@ -116,7 +116,7 @@ func TestFetchCheckpointRefFrom_MismatchIsNotAbsence(t *testing.T) {
 			require.Error(t, err)
 			require.NotErrorIs(t, err, plumbing.ErrReferenceNotFound)
 			assert.True(t, IsObjectFormatMismatch(err), "error %v", err)
-			assert.Contains(t, err.Error(), "uses sha256, this repository uses sha1. Git cannot fetch between them.")
+			assert.Contains(t, err.Error(), "uses sha256 and this repository uses sha1, so git cannot fetch between them")
 
 			_, revErr := exec.CommandContext(t.Context(), "git", "-C", work, "rev-parse", "--verify", formatTestRef.String()).Output()
 			assert.Error(t, revErr)
