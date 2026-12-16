@@ -512,6 +512,10 @@ func TestResolveCheckpointFetchTarget_WithCheckpointRemote(t *testing.T) {
 
 	target := resolveCheckpointFetchTarget(context.Background())
 	assert.Equal(t, "git@github.com:org/checkpoints.git", target)
+
+	targets, readRemotes := checkpointBlobFetchTargets(context.Background())
+	assert.Equal(t, []string{target}, targets)
+	assert.False(t, readRemotes, "a dedicated store is not the read-candidate chain the fallback asks, so a mismatch on it must not skip the fallback")
 }
 
 // Not parallel: uses t.Chdir()
@@ -611,7 +615,9 @@ func TestFetchBlobsByHash_FetchesMissingBlob(t *testing.T) {
 	gitRun(t, fallbackDir, "remote", "add", "origin", originDir)
 	testutil.WriteCheckpointPushRemoteSetting(t, fallbackDir, "upstream")
 	t.Chdir(fallbackDir)
-	require.Equal(t, []string{upstreamDir, originDir}, checkpointBlobFetchTargets(ctx))
+	targets, readRemotes := checkpointBlobFetchTargets(ctx)
+	require.Equal(t, []string{upstreamDir, originDir}, targets)
+	require.True(t, readRemotes)
 
 	var attempted []string
 	fetch := func(candidateCtx context.Context, target string, _ []string) error {
@@ -1103,7 +1109,8 @@ func TestFetchBlobsByHash_ChainBudgetBoundsTheWholeOperation(t *testing.T) {
 	// The ceiling, not targets x perTarget, decides how long the user waits. The
 	// bound has to be below the loop's own worst case or it proves nothing;
 	// slack on top absorbs a loaded CI box.
-	targetCount := len(checkpointBlobFetchTargets(t.Context()))
+	targets, _ := checkpointBlobFetchTargets(t.Context())
+	targetCount := len(targets)
 	require.GreaterOrEqual(t, targetCount, 2,
 		"setup: the ceiling can only be shown to bind against a multi-candidate chain")
 	loopWorstCase := time.Duration(targetCount) * perTarget

@@ -847,7 +847,7 @@ func fetchBlobsByHash(
 	loopCtx, cancelLoop := context.WithTimeout(ctx, remote.ReadChainLoopBudget(chainBudget))
 	defer cancelLoop()
 
-	targets := checkpointBlobFetchTargets(ctx)
+	targets, readRemotes := checkpointBlobFetchTargets(ctx)
 
 	hashStrs := make([]string, len(hashes))
 	for i, h := range hashes {
@@ -855,7 +855,10 @@ func fetchBlobsByHash(
 	}
 
 	var firstErr error
-	allMismatched := len(targets) > 0
+	// Only targets from the read-candidate chain may end the fetch on a
+	// mismatch. A dedicated checkpoint store says nothing about the read
+	// remotes the fallback asks.
+	allMismatched := len(targets) > 0 && readRemotes
 	for i, fetchTarget := range targets {
 		candidateCtx, cancel := context.WithTimeout(loopCtx, fetchTimeout)
 		fetchErr := fetchBlobs(candidateCtx, fetchTarget, hashStrs)
@@ -902,18 +905,19 @@ func fetchBlobsByHash(
 // target (its URL when resolvable — reusing the checkpoint-token URL
 // derivation — else the bare remote name). An empty candidate chain keeps the
 // legacy single-target shape so error reporting matches today's remoteless
-// behavior.
-func checkpointBlobFetchTargets(ctx context.Context) []string {
+// behavior. readRemotes reports whether the targets are the read-candidate
+// chain, the remotes FetchMetadataBranch falls back to.
+func checkpointBlobFetchTargets(ctx context.Context) (targets []string, readRemotes bool) {
 	if remote.Configured(ctx) {
-		return []string{resolveCheckpointFetchTarget(ctx)}
+		return []string{resolveCheckpointFetchTarget(ctx)}, false
 	}
 	candidates := strategy.CheckpointReadRemotes(ctx)
 	if len(candidates) == 0 {
-		return []string{resolveCheckpointFetchTarget(ctx)}
+		return []string{resolveCheckpointFetchTarget(ctx)}, true
 	}
-	targets := make([]string, 0, len(candidates))
+	targets = make([]string, 0, len(candidates))
 	for _, name := range candidates {
 		targets = append(targets, remote.CheckpointFetchTargetFrom(ctx, name))
 	}
-	return targets
+	return targets, true
 }
