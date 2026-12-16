@@ -10,13 +10,19 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
+// removeContextAttempts bounds how often RemoveContext starts over because
+// the entry changed while its credentials were being deleted.
+const removeContextAttempts = 3
+
 // RemoveContext deletes the named context's keyring tokens, then its
 // contexts.json entry. A missing context is a no-op. File.Delete clears
 // current_context when name was the active one.
 //
 // The keyring deletes run outside the contexts.json lock: a keychain prompt
-// can outlast the few seconds other processes wait for that lock. The entry
-// is then removed only if it still names the same keyring slots.
+// can outlast the few seconds other processes wait for that lock. If the
+// entry meanwhile moved to other keyring slots (a re-login, or the one-time
+// migration to its account ID), those slots are deleted too before the entry
+// goes.
 //
 // Credential deletion comes first and is part of the success contract:
 // removing the entry and then failing the keyring delete would report
@@ -26,26 +32,44 @@ import (
 // fails) is benign — the context reads as not logged in and a retried logout
 // no-ops the deletes.
 func RemoveContext(name string) error {
+	if err := removeContext(name); err != nil {
+		return fmt.Errorf("remove context %q: %w", name, err)
+	}
+	return nil
+}
+
+func removeContext(name string) error {
 	f, err := contexts.Load(userdirs.Config())
 	if err != nil {
-		return fmt.Errorf("remove context %q: %w", name, err)
+		return err //nolint:wrapcheck // RemoveContext wraps it
 	}
 	c := f.Find(name)
-	if c == nil {
-		return nil
-	}
-	if err := deleteContextKeychain(c); err != nil {
-		return fmt.Errorf("remove context %q: remove credentials: %w", name, err)
-	}
-	if err := contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) {
-		current := f.Find(name)
-		if current == nil || current.KeychainService != c.KeychainService || current.KeychainAccount() != c.KeychainAccount() {
-			return false, nil
+	for range removeContextAttempts {
+		if c == nil {
+			return nil
 		}
-		f.Delete(name)
-		return true, nil
-	}); err != nil {
-		return fmt.Errorf("remove context %q: %w", name, err)
+		if err := deleteContextKeychain(c); err != nil {
+			return fmt.Errorf("remove credentials: %w", err)
+		}
+		deleted := c
+		c = nil
+		if err := contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) {
+			current := f.Find(name)
+			if current == nil {
+				return false, nil
+			}
+			if current.KeychainService != deleted.KeychainService || current.KeychainAccount() != deleted.KeychainAccount() {
+				c = current
+				return false, nil
+			}
+			f.Delete(name)
+			return true, nil
+		}); err != nil {
+			return err //nolint:wrapcheck // RemoveContext wraps it
+		}
+	}
+	if c != nil {
+		return errors.New("the saved login kept changing while logging out; run the command again")
 	}
 	return nil
 }
