@@ -13,40 +13,41 @@ import (
 // RemoveContext deletes the named context's keyring tokens, then its
 // contexts.json entry. A missing context is a no-op. File.Delete clears
 // current_context when name was the active one.
-func RemoveContext(name string) error {
-	if err := removeContextLocked(func(f *contexts.File) *contexts.Context {
-		return f.Find(name)
-	}); err != nil {
-		return fmt.Errorf("remove context %q: %w", name, err)
-	}
-	return nil
-}
-
-// removeContextLocked deletes the context selected by pick — keyring slots
-// first, then the contexts.json entry — inside a single locked Modify, so
-// selection, credential deletion, and entry removal can't interleave with a
-// concurrent `auth switch` or login. A nil pick result is a no-op.
+//
+// The keyring deletes run outside the contexts.json lock: a keychain prompt
+// can outlast the few seconds other processes wait for that lock. The entry
+// is then removed only if it still names the same keyring slots.
 //
 // Credential deletion comes first and is part of the success contract:
 // removing the entry and then failing the keyring delete would report
 // "Logged out." while the long-lived refresh token survives on the machine,
-// mintable by any keyring-capable process. A delete error aborts the Modify,
-// leaving the entry intact for a retry. The inverse partial failure (slots
-// deleted, entry write fails) is benign — the context reads as not logged in
-// and a retried logout no-ops the deletes.
-func removeContextLocked(pick func(*contexts.File) *contexts.Context) error {
-	//nolint:wrapcheck // callers wrap with their own operation context
-	return contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) {
-		c := pick(f)
-		if c == nil {
+// mintable by any keyring-capable process. A delete error leaves the entry
+// intact for a retry. The inverse partial failure (slots deleted, entry write
+// fails) is benign — the context reads as not logged in and a retried logout
+// no-ops the deletes.
+func RemoveContext(name string) error {
+	f, err := contexts.Load(userdirs.Config())
+	if err != nil {
+		return fmt.Errorf("remove context %q: %w", name, err)
+	}
+	c := f.Find(name)
+	if c == nil {
+		return nil
+	}
+	if err := deleteContextKeychain(c); err != nil {
+		return fmt.Errorf("remove context %q: remove credentials: %w", name, err)
+	}
+	if err := contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) {
+		current := f.Find(name)
+		if current == nil || current.KeychainService != c.KeychainService || current.KeychainAccount() != c.KeychainAccount() {
 			return false, nil
 		}
-		if err := deleteContextKeychain(c); err != nil {
-			return false, fmt.Errorf("remove credentials for %q: %w", c.Name, err)
-		}
-		f.Delete(c.Name)
+		f.Delete(name)
 		return true, nil
-	})
+	}); err != nil {
+		return fmt.Errorf("remove context %q: %w", name, err)
+	}
+	return nil
 }
 
 // deleteContextKeychain removes every keyring slot a context owns: the paired
