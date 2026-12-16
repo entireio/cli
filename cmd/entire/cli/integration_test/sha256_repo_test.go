@@ -15,92 +15,108 @@ import (
 func TestSHA256Repository_EnableAndFirstCheckpoint(t *testing.T) {
 	t.Parallel()
 	requireGitSHA256Support(t)
+	ForEachBackend(t, func(t *testing.T, backend string) {
+		env := NewTestEnv(t)
+		env.CheckpointStore = backend
 
-	env := NewTestEnv(t)
+		// Set up the SHA-256 repo and initial commit directly via git CLI rather
+		// than going through `entire enable --init-repo`. Integration tests
+		// deliberately avoid the bootstrap path and invoke hooks via
+		// getTestBinary() instead, so they exercise the same binary under test.
+		gitOutput(t, "", "init", "--object-format=sha256", env.RepoDir)
+		gitOutput(t, env.RepoDir, "config", "user.name", "Test User")
+		gitOutput(t, env.RepoDir, "config", "user.email", "test@example.com")
+		gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
+		env.WriteFile("README.md", "# SHA-256 repo\n")
+		gitOutput(t, env.RepoDir, "add", "README.md")
+		gitOutput(t, env.RepoDir, "commit", "-m", "Initial SHA-256 commit")
 
-	// Set up the SHA-256 repo and initial commit directly via git CLI rather
-	// than going through `entire enable --init-repo`. Integration tests
-	// deliberately avoid the bootstrap path and invoke hooks via
-	// getTestBinary() instead, so they exercise the same binary under test.
-	gitOutput(t, "", "init", "--object-format=sha256", env.RepoDir)
-	gitOutput(t, env.RepoDir, "config", "user.name", "Test User")
-	gitOutput(t, env.RepoDir, "config", "user.email", "test@example.com")
-	gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
-	env.WriteFile("README.md", "# SHA-256 repo\n")
-	gitOutput(t, env.RepoDir, "add", "README.md")
-	gitOutput(t, env.RepoDir, "commit", "-m", "Initial SHA-256 commit")
+		output := env.RunCLI(
+			"enable",
+			"--agent", agentClaudeCode,
+			"--telemetry=false",
+			"--checkpoint-backend", backend,
+		)
 
-	// Pin the git-branch backend: this test asserts the v1-branch condensation
-	// flow in a SHA-256 repo, and first-run enable now defaults new setups to
-	// git-refs.
-	output := env.RunCLI(
-		"enable",
-		"--agent", agentClaudeCode,
-		"--telemetry=false",
-		"--checkpoint-backend", "branch",
-	)
-	if !strings.Contains(output, paths.MetadataBranchName) {
-		t.Fatalf("expected enable to create %s branch, got output:\n%s", paths.MetadataBranchName, output)
-	}
+		if got := gitOutput(t, env.RepoDir, "rev-parse", "--show-object-format=storage"); got != "sha256" {
+			t.Fatalf("repository object format = %q, want sha256", got)
+		}
 
-	if got := gitOutput(t, env.RepoDir, "rev-parse", "--show-object-format=storage"); got != "sha256" {
-		t.Fatalf("repository object format = %q, want sha256", got)
-	}
+		var initialMetadataHead string
+		if backend == StoreGitBranch {
+			if !strings.Contains(output, paths.MetadataBranchName) {
+				t.Fatalf("expected enable to create %s branch, got output:\n%s", paths.MetadataBranchName, output)
+			}
+			initialMetadataHead = gitOutput(t, env.RepoDir, "rev-parse", paths.MetadataBranchName)
+			requireHexLen(t, "initial metadata branch HEAD", initialMetadataHead)
+		}
 
-	initialHead := gitOutput(t, env.RepoDir, "rev-parse", "HEAD")
-	requireHexLen(t, "initial HEAD", initialHead)
-	initialMetadataHead := gitOutput(t, env.RepoDir, "rev-parse", paths.MetadataBranchName)
-	requireHexLen(t, "initial metadata branch HEAD", initialMetadataHead)
+		initialHead := gitOutput(t, env.RepoDir, "rev-parse", "HEAD")
+		requireHexLen(t, "initial HEAD", initialHead)
 
-	sess := env.NewSession()
-	prompt := "Create a file in the SHA-256 repo"
-	if err := env.SimulateUserPromptSubmitWithPromptAndTranscriptPath(sess.ID, prompt, sess.TranscriptPath); err != nil {
-		t.Fatalf("user-prompt-submit failed: %v", err)
-	}
+		sess := env.NewSession()
+		prompt := "Create a file in the SHA-256 repo"
+		if err := env.SimulateUserPromptSubmitWithPromptAndTranscriptPath(sess.ID, prompt, sess.TranscriptPath); err != nil {
+			t.Fatalf("user-prompt-submit failed: %v", err)
+		}
 
-	const mainContent = "package main\n\nfunc main() {}\n"
-	env.WriteFile("main.go", mainContent)
-	sess.CreateTranscript(prompt, []FileChange{{Path: "main.go", Content: mainContent}})
-	if err := env.SimulateStop(sess.ID, sess.TranscriptPath); err != nil {
-		t.Fatalf("stop hook failed creating first checkpoint: %v", err)
-	}
+		const mainContent = "package main\n\nfunc main() {}\n"
+		env.WriteFile("main.go", mainContent)
+		sess.CreateTranscript(prompt, []FileChange{{Path: "main.go", Content: mainContent}})
+		if err := env.SimulateStop(sess.ID, sess.TranscriptPath); err != nil {
+			t.Fatalf("stop hook failed creating first checkpoint: %v", err)
+		}
 
-	state, err := env.GetSessionState(sess.ID)
-	if err != nil {
-		t.Fatalf("GetSessionState failed: %v", err)
-	}
-	if state == nil || state.StepCount != 1 {
-		t.Fatalf("session StepCount after first checkpoint = %#v, want 1", state)
-	}
+		state, err := env.GetSessionState(sess.ID)
+		if err != nil {
+			t.Fatalf("GetSessionState failed: %v", err)
+		}
+		if state == nil || state.StepCount != 1 {
+			t.Fatalf("session StepCount after first checkpoint = %#v, want 1", state)
+		}
 
-	// The recorded turn-end content hash is in the repository's object format.
-	recorded := env.AssertTurnEndRecorded(sess.ID, "main.go")
-	requireHexLen(t, "recorded file hash", recorded.TouchedFileHashes["main.go"])
+		// The recorded turn-end content hash is in the repository's object format.
+		recorded := env.AssertTurnEndRecorded(sess.ID, "main.go")
+		requireHexLen(t, "recorded file hash", recorded.TouchedFileHashes["main.go"])
 
-	env.GitCommitWithHooks("Add SHA-256 main", "main.go")
-	userHead := gitOutput(t, env.RepoDir, "rev-parse", "HEAD")
-	requireHexLen(t, "user commit", userHead)
-	if userHead == initialHead {
-		t.Fatal("expected user commit to advance HEAD")
-	}
+		env.GitCommitWithHooks("Add SHA-256 main", "main.go")
+		userHead := gitOutput(t, env.RepoDir, "rev-parse", "HEAD")
+		requireHexLen(t, "user commit", userHead)
+		if userHead == initialHead {
+			t.Fatal("expected user commit to advance HEAD")
+		}
 
-	metadataHead := gitOutput(t, env.RepoDir, "rev-parse", paths.MetadataBranchName)
-	requireHexLen(t, "checkpoint metadata commit", metadataHead)
-	if metadataHead == initialMetadataHead {
-		t.Fatal("expected metadata branch to advance after condensing the first checkpoint")
-	}
+		checkpointID := env.LatestCheckpointID()
+		if checkpointID == "" {
+			t.Fatal("no checkpoint ID after the commit")
+		}
 
-	subject := gitOutput(t, env.RepoDir, "log", "-1", "--format=%s", paths.MetadataBranchName)
-	if !strings.HasPrefix(subject, "Checkpoint: ") {
-		t.Fatalf("metadata branch latest subject = %q, want Checkpoint: <id>", subject)
-	}
-	checkpointID := strings.TrimPrefix(subject, "Checkpoint: ")
-	if len(checkpointID) != 12 {
-		t.Fatalf("checkpoint ID length = %d, want 12: %q", len(checkpointID), checkpointID)
-	}
-	if _, found := env.ReadFileFromBranch(paths.MetadataBranchName, SessionMetadataPath(checkpointID)); !found {
-		t.Fatalf("expected session metadata for checkpoint %s on %s", checkpointID, paths.MetadataBranchName)
-	}
+		if backend == StoreGitRefs {
+			ref := checkpointRefName(checkpointID)
+			requireHexLen(t, "checkpoint ref "+ref, gitOutput(t, env.RepoDir, "rev-parse", ref))
+			tree := gitOutput(t, env.RepoDir, "ls-tree", "-r", "--format=%(objectname)", ref)
+			if tree == "" {
+				t.Fatalf("checkpoint ref %s holds an empty tree", ref)
+			}
+			for line := range strings.Lines(tree) {
+				requireHexLen(t, "blob in "+ref, strings.TrimSpace(line))
+			}
+			return
+		}
+
+		metadataHead := gitOutput(t, env.RepoDir, "rev-parse", paths.MetadataBranchName)
+		requireHexLen(t, "checkpoint metadata commit", metadataHead)
+		if metadataHead == initialMetadataHead {
+			t.Fatal("expected metadata branch to advance after condensing the first checkpoint")
+		}
+		subject := gitOutput(t, env.RepoDir, "log", "-1", "--format=%s", paths.MetadataBranchName)
+		if subject != "Checkpoint: "+checkpointID {
+			t.Fatalf("metadata branch latest subject = %q, want Checkpoint: %s", subject, checkpointID)
+		}
+		if _, found := env.ReadFileFromBranch(paths.MetadataBranchName, SessionMetadataPath(checkpointID)); !found {
+			t.Fatalf("expected session metadata for checkpoint %s on %s", checkpointID, paths.MetadataBranchName)
+		}
+	})
 }
 
 // TestSHA256Repository_CheckpointPushToRemote covers both checkpoint backends
@@ -156,6 +172,95 @@ func TestSHA256Repository_CheckpointPushToRemote(t *testing.T) {
 			t.Fatalf("remote has no checkpoint refs:\n%s", refs)
 		}
 	})
+}
+
+// TestSHA256Repository_CheckpointRemoteInSHA1 covers a SHA-256 repository whose
+// GitHub checkpoint_remote is a SHA-1 repository. Git cannot push between the
+// two. Setup asks the destination and refuses it. A push that meets it anyway
+// reports the mismatch once and stays fail-soft. When the destination becomes
+// a SHA-256 repository, setup accepts it and the queued checkpoints go out.
+func TestSHA256Repository_CheckpointRemoteInSHA1(t *testing.T) {
+	t.Parallel()
+	requireGitSHA256Support(t)
+	ForEachBackend(t, func(t *testing.T, backend string) {
+		env := NewTestEnv(t)
+		env.CheckpointStore = backend
+		gitOutput(t, "", "init", "--object-format=sha256", "-b", "main", env.RepoDir)
+		gitOutput(t, env.RepoDir, "config", "user.name", testAuthorName)
+		gitOutput(t, env.RepoDir, "config", "user.email", testAuthorEmail)
+		gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
+		gitOutput(t, env.RepoDir, "config", "core.hooksPath", filepath.Join(env.RepoDir, ".git", "hooks"))
+		env.setGitConfigBaseline()
+		env.InitEntire()
+		env.WriteFile(".gitignore", ".entire/\n")
+		env.WriteFile("README.md", "# SHA-256 repo\n")
+		env.GitAdd(".gitignore")
+		env.GitAdd("README.md")
+		env.GitCommit("Initial commit")
+		env.GitCheckoutNewBranch("feature/sha256")
+
+		// The URLs github:org/checkpoints derives are redirected at local
+		// bares, so setup and push ask a real repository without the network.
+		origin := t.TempDir()
+		gitOutput(t, origin, "init", "--bare", "--object-format=sha256")
+		gitOutput(t, env.RepoDir, "remote", "add", "origin", "file://"+origin)
+		sha1Checkpoints := t.TempDir()
+		gitOutput(t, sha1Checkpoints, "init", "--bare", "--object-format=sha1")
+		redirectGitHubCheckpointRemote(t, env, sha1Checkpoints)
+		env.setGitConfigBaseline()
+
+		const wantMismatch = "uses sha1, this repository uses sha256. Git cannot push between them."
+		out, err := env.RunCLIWithError("configure", "--local", "--checkpoint-remote", "github:"+checkpointRemoteRepoSlug)
+		if err == nil || !strings.Contains(out, "checkpoint remote github:"+checkpointRemoteRepoSlug+" "+wantMismatch) {
+			t.Fatalf("configure accepted a SHA-1 checkpoint remote for a SHA-256 repository (err %v):\n%s", err, out)
+		}
+
+		// The same destination, written into settings by hand, as an older CLI
+		// or a teammate's committed settings would leave it.
+		setCheckpointRemote(t, env, paths.SettingsFileName, "github", checkpointRemoteRepoSlug)
+		setCheckpointRemote(t, env, "settings.local.json", "github", checkpointRemoteRepoSlug)
+		env.GitPush("origin", "HEAD")
+
+		if createCheckpointedCommit(t, env, "Add a", "a.go", "package a\n", "Add a") == "" {
+			t.Fatal("no checkpoint ID after condensation")
+		}
+
+		first := env.RunPrePushOutput("origin")
+		if !strings.Contains(first, wantMismatch) {
+			t.Fatalf("the first push did not report the format mismatch:\n%s", first)
+		}
+		second := env.RunPrePushOutput("origin")
+		if strings.Contains(second, wantMismatch) {
+			t.Fatalf("a later push reported the mismatch again:\n%s", second)
+		}
+		if env.CheckpointsPresentOnRemote(sha1Checkpoints) {
+			t.Fatal("a checkpoint reached a SHA-1 remote")
+		}
+
+		sha256Checkpoints := t.TempDir()
+		gitOutput(t, sha256Checkpoints, "init", "--bare", "--object-format=sha256")
+		gitOutput(t, env.RepoDir, "config", "--remove-section", "url.file://"+sha1Checkpoints)
+		redirectGitHubCheckpointRemote(t, env, sha256Checkpoints)
+		env.setGitConfigBaseline()
+		env.RunCLI("configure", "--local", "--checkpoint-remote", "github:"+checkpointRemoteRepoSlug)
+
+		env.RunPrePushOutput("origin")
+		if !env.CheckpointsPresentOnRemote(sha256Checkpoints) {
+			t.Fatal("the queued checkpoints did not reach the SHA-256 checkpoint remote")
+		}
+	})
+}
+
+// redirectGitHubCheckpointRemote points both URLs that github:org/checkpoints
+// can derive at bare.
+func redirectGitHubCheckpointRemote(t *testing.T, env *TestEnv, bare string) {
+	t.Helper()
+	for _, derived := range []string{
+		"https://github.com/" + checkpointRemoteRepoSlug + ".git",
+		"git@github.com:" + checkpointRemoteRepoSlug + ".git",
+	} {
+		gitOutput(t, env.RepoDir, "config", "--add", "url.file://"+bare+".insteadOf", derived)
+	}
 }
 
 func requireGitSHA256Support(t *testing.T) {
