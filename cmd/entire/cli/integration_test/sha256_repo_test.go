@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -258,6 +259,53 @@ func TestSHA256Repository_ReadCheckpointFromSHA1Remote(t *testing.T) {
 		}
 		if strings.Contains(out, "mismatched algorithms") {
 			t.Errorf("explain printed git's raw error:\n%s", out)
+		}
+	})
+}
+
+// TestSHA256Repository_DeleteCheckpoint deletes a checkpoint in a SHA-256
+// repository, locally and on its SHA-256 remote. The local delete goes
+// through a compare-and-swap whose zero id must be SHA-256 wide.
+func TestSHA256Repository_DeleteCheckpoint(t *testing.T) {
+	t.Parallel()
+	requireGitSHA256Support(t)
+	ForEachBackend(t, func(t *testing.T, backend string) {
+		env := newSHA256FeatureEnv(t, backend)
+		bare := t.TempDir()
+		gitOutput(t, bare, "init", "--bare", "--object-format=sha256")
+		gitOutput(t, env.RepoDir, "remote", "add", "origin", bare)
+		env.setGitConfigBaseline()
+		env.GitPush("origin", "HEAD")
+
+		checkpointID := createCheckpointedCommit(t, env, "Add a", "a.go", "package a\n", "Add a")
+		env.RunPrePush("origin")
+		if !env.CheckpointExistsOnRemote(bare, checkpointID) {
+			t.Fatalf("fixture: checkpoint %s was not pushed", checkpointID)
+		}
+
+		var plan struct {
+			SessionStates []struct {
+				SessionID string `json:"session_id"`
+			} `json:"session_states"`
+		}
+		if err := json.Unmarshal([]byte(env.RunCLI("checkpoint", "delete", checkpointID, "--dry-run", "--json")), &plan); err != nil {
+			t.Fatalf("parse the delete plan: %v", err)
+		}
+		for _, state := range plan.SessionStates {
+			if err := env.SimulateSessionEnd(state.SessionID); err != nil {
+				t.Fatalf("end session %s: %v", state.SessionID, err)
+			}
+		}
+
+		out := env.RunCLI("checkpoint", "delete", checkpointID, "--force")
+		if !strings.Contains(out, "Deleted checkpoint "+checkpointID) {
+			t.Fatalf("delete did not report success:\n%s", out)
+		}
+		if env.checkpointExistsLocally(checkpointID) {
+			t.Error("the local copy is still there")
+		}
+		if env.CheckpointExistsOnRemote(bare, checkpointID) {
+			t.Error("the remote copy is still there")
 		}
 	})
 }

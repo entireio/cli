@@ -78,8 +78,19 @@ func prepareRefCAS(
 	if err := refName.Validate(); err != nil {
 		return nil, fmt.Errorf("validate ref for compare-and-swap: %w", err)
 	}
-	oldValue := strings.Repeat("0", newHash.HexSize())
-	if expectedHash != plumbing.ZeroHash {
+	// A zero id goes to git at the repository's width. plumbing.ZeroHash is
+	// SHA-1 wide, so the width comes from whichever side is a real id: the new
+	// one for a create, the expected one for a delete.
+	width := newHash.HexSize()
+	if newHash.IsZero() && !expectedHash.IsZero() {
+		width = expectedHash.HexSize()
+	}
+	newValue := newHash.String()
+	if newHash.IsZero() {
+		newValue = strings.Repeat("0", width)
+	}
+	oldValue := strings.Repeat("0", width)
+	if !expectedHash.IsZero() {
 		oldValue = expectedHash.String()
 	}
 
@@ -122,7 +133,7 @@ func prepareRefCAS(
 	}{
 		{request: "start", response: "start: ok"},
 		{request: "option no-deref"},
-		{request: fmt.Sprintf("update %s %s %s", refName, newHash, oldValue)},
+		{request: fmt.Sprintf("update %s %s %s", refName, newValue, oldValue)},
 		{request: "prepare", response: "prepare: ok"},
 	}
 	for _, command := range commands {
