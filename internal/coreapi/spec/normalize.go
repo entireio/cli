@@ -35,13 +35,6 @@
 // Only response read models are loosened; request-body enums stay strict so
 // we still reject a bad value we are about to send.
 //
-// Transform 2b (forward- and backward-compat, non-load-bearing read-model
-// fields): drop selected fields from a read model's "required" list (see
-// readModelOptionalFields). The client does not depend on their presence —
-// it either ignores them or reads them through an Opt accessor with a safe
-// default — so a server that does not send them yet must not fail the whole
-// request.
-//
 // Transform 2c (read-model fields sent as null): wrap selected $ref fields in
 // anyOf [$ref, null] (see readModelNullableFields). The server sends JSON null
 // for an absent object the spec types as the object alone, and ogen's
@@ -111,7 +104,6 @@ func run() error {
 	pluginOps := dropPluginOperations(doc)
 	ops := foldErrorResponses(doc)
 	loosened := loosenReadModelEnums(doc)
-	optional := loosenReadModelRequired(doc)
 	nullable := allowReadModelNulls(doc)
 	legacyCounts := dropLegacyTotalCount(doc) + dropDeprecatedFields(doc)
 	schemes, err := dropInteractiveSecurity(doc)
@@ -130,7 +122,7 @@ func run() error {
 		return fmt.Errorf("write spec: %w", err)
 	}
 
-	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) optional, made %d read-model field(s) nullable, dropped %d deprecated field(s), dropped %d plugin-only operation(s), dropped %d interactive security scheme(s) → %s\n", ops, loosened, optional, nullable, legacyCounts, pluginOps, schemes, outPath)
+	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) nullable, dropped %d deprecated field(s), dropped %d plugin-only operation(s), dropped %d interactive security scheme(s) → %s\n", ops, loosened, nullable, legacyCounts, pluginOps, schemes, outPath)
 	return nil
 }
 
@@ -353,31 +345,6 @@ var readModelEnumFields = map[string][]string{
 	"TeamMember": {"status"},
 }
 
-// readModelOptionalFields lists response read-model fields the spec marks
-// required but the client does not depend on, keyed by component schema name.
-// loosenReadModelRequired drops them from "required" so a server that
-// predates the field, a server that has dropped it, or a test fake that
-// omits it, still decodes.
-//
-// "Does not depend on" is the bar, not "never reads": a field may be read
-// through its Opt accessor with a safe default, where absence degrades one
-// branch rather than failing the response — Repo.provider is read exactly
-// that way by `repo protection list`, which falls back to the generic empty
-// message when the server omits it. A field must leave this list when the
-// CLI needs it to be *present* to be correct.
-var readModelOptionalFields = map[string][]string{
-	"CreatedOrg":          {"capabilities"},
-	"CreatedProject":      {"capabilities"},
-	"CreatedRepo":         {"capabilities", "provider"},
-	"ListReposOutputBody": {"candidatesIncomplete"},
-	// `auth status` omits account_type when the login server sends no kind.
-	"MeGlobal":       {"kind"},
-	"Org":            {"capabilities"},
-	"Project":        {"capabilities"},
-	"Repo":           {"capabilities", "provider"},
-	"RepoIndexEntry": {"org", "provider"},
-}
-
 // readModelNullableFields lists response read-model $ref fields the server
 // sends as JSON null, keyed by component schema name.
 //
@@ -466,34 +433,6 @@ func dropDeprecatedFields(doc map[string]any) int {
 				return slices.Contains(fields, name)
 			})
 		}
-	}
-	return count
-}
-
-// loosenReadModelRequired removes each field named in readModelOptionalFields
-// from its schema's "required" list. Returns the number of fields removed.
-func loosenReadModelRequired(doc map[string]any) int {
-	schemas := componentSchemas(doc)
-	count := 0
-	for schemaName, fields := range readModelOptionalFields {
-		schema, ok := schemas[schemaName].(map[string]any)
-		if !ok {
-			continue
-		}
-		required, ok := schema["required"].([]any)
-		if !ok {
-			continue
-		}
-		kept := make([]any, 0, len(required))
-		for _, r := range required {
-			name, _ := r.(string)
-			if slices.Contains(fields, name) {
-				count++
-				continue
-			}
-			kept = append(kept, r)
-		}
-		schema["required"] = kept
 	}
 	return count
 }

@@ -7607,8 +7607,8 @@ type CreatedOrg struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
 	// Whether an organization that enforces single sign-on still admits accounts by invitation.
-	AllowExternalInvitations bool               `json:"allow_external_invitations"`
-	Capabilities             OptOrgCapabilities `json:"capabilities"`
+	AllowExternalInvitations bool            `json:"allow_external_invitations"`
+	Capabilities             OrgCapabilities `json:"capabilities"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
 	// Deprecated: schema marks this property as deprecated.
@@ -7641,7 +7641,7 @@ func (s *CreatedOrg) GetAllowExternalInvitations() bool {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *CreatedOrg) GetCapabilities() OptOrgCapabilities {
+func (s *CreatedOrg) GetCapabilities() OrgCapabilities {
 	return s.Capabilities
 }
 
@@ -7701,7 +7701,7 @@ func (s *CreatedOrg) SetAllowExternalInvitations(val bool) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *CreatedOrg) SetCapabilities(val OptOrgCapabilities) {
+func (s *CreatedOrg) SetCapabilities(val OrgCapabilities) {
 	s.Capabilities = val
 }
 
@@ -7882,8 +7882,8 @@ type CreatedProject struct {
 	Schema OptURI `json:"$schema"`
 	// Public entire-api base URL for the assigned cell. Empty when unassigned or routing is unavailable;
 	// do not fall back to another cell.
-	ApiUrl       OptString              `json:"apiUrl"`
-	Capabilities OptProjectCapabilities `json:"capabilities"`
+	ApiUrl       OptString           `json:"apiUrl"`
+	Capabilities ProjectCapabilities `json:"capabilities"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
 	// Deprecated: schema marks this property as deprecated.
@@ -7930,7 +7930,7 @@ func (s *CreatedProject) GetApiUrl() OptString {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *CreatedProject) GetCapabilities() OptProjectCapabilities {
+func (s *CreatedProject) GetCapabilities() ProjectCapabilities {
 	return s.Capabilities
 }
 
@@ -8020,7 +8020,7 @@ func (s *CreatedProject) SetApiUrl(val OptString) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *CreatedProject) SetCapabilities(val OptProjectCapabilities) {
+func (s *CreatedProject) SetCapabilities(val ProjectCapabilities) {
 	s.Capabilities = val
 }
 
@@ -8229,11 +8229,11 @@ func (s *CreatedProjectProvider) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/CreatedRepo
 type CreatedRepo struct {
 	// A URL to the JSON Schema for this object.
-	Schema       OptURI              `json:"$schema"`
-	Candidate    OptRepoCandidate    `json:"candidate"`
-	Capabilities OptRepoCapabilities `json:"capabilities"`
-	ClusterHost  OptString           `json:"clusterHost"`
-	ClusterSlug  OptString           `json:"clusterSlug"`
+	Schema       OptURI           `json:"$schema"`
+	Candidate    OptRepoCandidate `json:"candidate"`
+	Capabilities RepoCapabilities `json:"capabilities"`
+	ClusterHost  OptString        `json:"clusterHost"`
+	ClusterSlug  OptString        `json:"clusterSlug"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
 	// Deprecated: schema marks this property as deprecated.
@@ -8261,7 +8261,7 @@ type CreatedRepo struct {
 	// Web app page of the repo's project. Set on a single-repo read. Absent when the project has no web
 	// route.
 	ProjectURL        OptString `json:"project_url"`
-	Provider          OptString `json:"provider"`
+	Provider          string    `json:"provider"`
 	ProvisionAttempts OptInt64  `json:"provisionAttempts"`
 	ProvisionReason   OptString `json:"provisionReason"`
 	RepoGroupId       OptString `json:"repoGroupId"`
@@ -8286,7 +8286,7 @@ func (s *CreatedRepo) GetCandidate() OptRepoCandidate {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *CreatedRepo) GetCapabilities() OptRepoCapabilities {
+func (s *CreatedRepo) GetCapabilities() RepoCapabilities {
 	return s.Capabilities
 }
 
@@ -8391,7 +8391,7 @@ func (s *CreatedRepo) GetProjectURL() OptString {
 }
 
 // GetProvider returns the value of Provider.
-func (s *CreatedRepo) GetProvider() OptString {
+func (s *CreatedRepo) GetProvider() string {
 	return s.Provider
 }
 
@@ -8441,7 +8441,7 @@ func (s *CreatedRepo) SetCandidate(val OptRepoCandidate) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *CreatedRepo) SetCapabilities(val OptRepoCapabilities) {
+func (s *CreatedRepo) SetCapabilities(val RepoCapabilities) {
 	s.Capabilities = val
 }
 
@@ -8546,7 +8546,7 @@ func (s *CreatedRepo) SetProjectURL(val OptString) {
 }
 
 // SetProvider sets the value of Provider.
-func (s *CreatedRepo) SetProvider(val OptString) {
+func (s *CreatedRepo) SetProvider(val string) {
 	s.Provider = val
 }
 
@@ -16867,8 +16867,8 @@ func (s *ListReposOrder) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/ListReposOutputBody
 type ListReposOutputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema               OptURI  `json:"$schema"`
-	CandidatesIncomplete OptBool `json:"candidatesIncomplete"`
+	Schema               OptURI `json:"$schema"`
+	CandidatesIncomplete bool   `json:"candidatesIncomplete"`
 	// Pass back to fetch the next page; empty when no more entries.
 	NextPageToken   OptString        `json:"nextPageToken"`
 	Repos           []RepoIndexEntry `json:"repos"`
@@ -16882,7 +16882,7 @@ func (s *ListReposOutputBody) GetSchema() OptURI {
 }
 
 // GetCandidatesIncomplete returns the value of CandidatesIncomplete.
-func (s *ListReposOutputBody) GetCandidatesIncomplete() OptBool {
+func (s *ListReposOutputBody) GetCandidatesIncomplete() bool {
 	return s.CandidatesIncomplete
 }
 
@@ -16912,7 +16912,7 @@ func (s *ListReposOutputBody) SetSchema(val OptURI) {
 }
 
 // SetCandidatesIncomplete sets the value of CandidatesIncomplete.
-func (s *ListReposOutputBody) SetCandidatesIncomplete(val OptBool) {
+func (s *ListReposOutputBody) SetCandidatesIncomplete(val bool) {
 	s.CandidatesIncomplete = val
 }
 
@@ -18032,7 +18032,7 @@ type MeGlobal struct {
 	// project, and absent when no project owns it.
 	HomeJurisdiction OptString `json:"homeJurisdiction"`
 	// The kind of account that the credential authenticates.
-	Kind OptString `json:"kind"`
+	Kind string `json:"kind"`
 	// The providers the account may link a handle of now. Absent when none.
 	LinkableProviders []string `json:"linkable_providers"`
 	// The organization that manages the account. Absent when the account has no recorded managing
@@ -18092,7 +18092,7 @@ func (s *MeGlobal) GetHomeJurisdiction() OptString {
 }
 
 // GetKind returns the value of Kind.
-func (s *MeGlobal) GetKind() OptString {
+func (s *MeGlobal) GetKind() string {
 	return s.Kind
 }
 
@@ -18172,7 +18172,7 @@ func (s *MeGlobal) SetHomeJurisdiction(val OptString) {
 }
 
 // SetKind sets the value of Kind.
-func (s *MeGlobal) SetKind(val OptString) {
+func (s *MeGlobal) SetKind(val string) {
 	s.Kind = val
 }
 
@@ -24803,52 +24803,6 @@ func (o OptOrg) Or(d Org) Org {
 	return d
 }
 
-// NewOptOrgCapabilities returns new OptOrgCapabilities with value set to v.
-func NewOptOrgCapabilities(v OrgCapabilities) OptOrgCapabilities {
-	return OptOrgCapabilities{
-		Value: v,
-		Set:   true,
-	}
-}
-
-// OptOrgCapabilities is optional OrgCapabilities.
-type OptOrgCapabilities struct {
-	Value OrgCapabilities
-	Set   bool
-}
-
-// IsSet returns true if OptOrgCapabilities was set.
-func (o OptOrgCapabilities) IsSet() bool { return o.Set }
-
-// Reset unsets value.
-func (o *OptOrgCapabilities) Reset() {
-	var v OrgCapabilities
-	o.Value = v
-	o.Set = false
-}
-
-// SetTo sets value to v.
-func (o *OptOrgCapabilities) SetTo(v OrgCapabilities) {
-	o.Set = true
-	o.Value = v
-}
-
-// Get returns value and boolean that denotes whether value was set.
-func (o OptOrgCapabilities) Get() (v OrgCapabilities, ok bool) {
-	if !o.Set {
-		return v, false
-	}
-	return o.Value, true
-}
-
-// Or returns value if set, or given parameter if does not.
-func (o OptOrgCapabilities) Or(d OrgCapabilities) OrgCapabilities {
-	if v, ok := o.Get(); ok {
-		return v
-	}
-	return d
-}
-
 // NewOptOrgDirectorySync returns new OptOrgDirectorySync with value set to v.
 func NewOptOrgDirectorySync(v OrgDirectorySync) OptOrgDirectorySync {
 	return OptOrgDirectorySync{
@@ -25211,52 +25165,6 @@ func (o OptProject) Get() (v Project, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptProject) Or(d Project) Project {
-	if v, ok := o.Get(); ok {
-		return v
-	}
-	return d
-}
-
-// NewOptProjectCapabilities returns new OptProjectCapabilities with value set to v.
-func NewOptProjectCapabilities(v ProjectCapabilities) OptProjectCapabilities {
-	return OptProjectCapabilities{
-		Value: v,
-		Set:   true,
-	}
-}
-
-// OptProjectCapabilities is optional ProjectCapabilities.
-type OptProjectCapabilities struct {
-	Value ProjectCapabilities
-	Set   bool
-}
-
-// IsSet returns true if OptProjectCapabilities was set.
-func (o OptProjectCapabilities) IsSet() bool { return o.Set }
-
-// Reset unsets value.
-func (o *OptProjectCapabilities) Reset() {
-	var v ProjectCapabilities
-	o.Value = v
-	o.Set = false
-}
-
-// SetTo sets value to v.
-func (o *OptProjectCapabilities) SetTo(v ProjectCapabilities) {
-	o.Set = true
-	o.Value = v
-}
-
-// Get returns value and boolean that denotes whether value was set.
-func (o OptProjectCapabilities) Get() (v ProjectCapabilities, ok bool) {
-	if !o.Set {
-		return v, false
-	}
-	return o.Value, true
-}
-
-// Or returns value if set, or given parameter if does not.
-func (o OptProjectCapabilities) Or(d ProjectCapabilities) ProjectCapabilities {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -25861,52 +25769,6 @@ func (o OptRepoCandidateVisibility) Or(d RepoCandidateVisibility) RepoCandidateV
 	return d
 }
 
-// NewOptRepoCapabilities returns new OptRepoCapabilities with value set to v.
-func NewOptRepoCapabilities(v RepoCapabilities) OptRepoCapabilities {
-	return OptRepoCapabilities{
-		Value: v,
-		Set:   true,
-	}
-}
-
-// OptRepoCapabilities is optional RepoCapabilities.
-type OptRepoCapabilities struct {
-	Value RepoCapabilities
-	Set   bool
-}
-
-// IsSet returns true if OptRepoCapabilities was set.
-func (o OptRepoCapabilities) IsSet() bool { return o.Set }
-
-// Reset unsets value.
-func (o *OptRepoCapabilities) Reset() {
-	var v RepoCapabilities
-	o.Value = v
-	o.Set = false
-}
-
-// SetTo sets value to v.
-func (o *OptRepoCapabilities) SetTo(v RepoCapabilities) {
-	o.Set = true
-	o.Value = v
-}
-
-// Get returns value and boolean that denotes whether value was set.
-func (o OptRepoCapabilities) Get() (v RepoCapabilities, ok bool) {
-	if !o.Set {
-		return v, false
-	}
-	return o.Value, true
-}
-
-// Or returns value if set, or given parameter if does not.
-func (o OptRepoCapabilities) Or(d RepoCapabilities) RepoCapabilities {
-	if v, ok := o.Get(); ok {
-		return v
-	}
-	return d
-}
-
 // NewOptRepoPrimaries returns new OptRepoPrimaries with value set to v.
 func NewOptRepoPrimaries(v RepoPrimaries) OptRepoPrimaries {
 	return OptRepoPrimaries{
@@ -26464,9 +26326,9 @@ type Org struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
 	// Whether an organization that enforces single sign-on still admits accounts by invitation.
-	AllowExternalInvitations bool               `json:"allow_external_invitations"`
-	Capabilities             OptOrgCapabilities `json:"capabilities"`
-	CreatedAt                time.Time          `json:"createdAt"`
+	AllowExternalInvitations bool            `json:"allow_external_invitations"`
+	Capabilities             OrgCapabilities `json:"capabilities"`
+	CreatedAt                time.Time       `json:"createdAt"`
 	// Whether the organization has a linked directory for directory sync. linked: at least one directory
 	// is linked now. not_linked: no directory is linked, including an organization without single
 	// sign-on; a directory can still be configured but unable to sync. unknown: the status is not
@@ -26494,7 +26356,7 @@ func (s *Org) GetAllowExternalInvitations() bool {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *Org) GetCapabilities() OptOrgCapabilities {
+func (s *Org) GetCapabilities() OrgCapabilities {
 	return s.Capabilities
 }
 
@@ -26549,7 +26411,7 @@ func (s *Org) SetAllowExternalInvitations(val bool) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *Org) SetCapabilities(val OptOrgCapabilities) {
+func (s *Org) SetCapabilities(val OrgCapabilities) {
 	s.Capabilities = val
 }
 
@@ -30288,10 +30150,10 @@ type Project struct {
 	Schema OptURI `json:"$schema"`
 	// Public entire-api base URL for the assigned cell. Empty when unassigned or routing is unavailable;
 	// do not fall back to another cell.
-	ApiUrl       OptString              `json:"apiUrl"`
-	Capabilities OptProjectCapabilities `json:"capabilities"`
-	CreatedAt    time.Time              `json:"createdAt"`
-	ID           string                 `json:"id"`
+	ApiUrl       OptString           `json:"apiUrl"`
+	Capabilities ProjectCapabilities `json:"capabilities"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	ID           string              `json:"id"`
 	// Stored name. For a GitHub project it is an internal key: read reference.project for the public
 	// name.
 	Name    string `json:"name"`
@@ -30332,7 +30194,7 @@ func (s *Project) GetApiUrl() OptString {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *Project) GetCapabilities() OptProjectCapabilities {
+func (s *Project) GetCapabilities() ProjectCapabilities {
 	return s.Capabilities
 }
 
@@ -30417,7 +30279,7 @@ func (s *Project) SetApiUrl(val OptString) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *Project) SetCapabilities(val OptProjectCapabilities) {
+func (s *Project) SetCapabilities(val ProjectCapabilities) {
 	s.Capabilities = val
 }
 
@@ -33351,29 +33213,29 @@ type RemoveTeamMemberNoContent struct{}
 // Ref: #/components/schemas/Repo
 type Repo struct {
 	// A URL to the JSON Schema for this object.
-	Schema            OptURI              `json:"$schema"`
-	Candidate         OptRepoCandidate    `json:"candidate"`
-	Capabilities      OptRepoCapabilities `json:"capabilities"`
-	ClusterHost       OptString           `json:"clusterHost"`
-	ClusterSlug       OptString           `json:"clusterSlug"`
-	DetachedAt        OptDateTime         `json:"detachedAt"`
-	Foreign           OptBool             `json:"foreign"`
-	FullName          OptString           `json:"fullName"`
-	ID                string              `json:"id"`
-	Jurisdiction      OptString           `json:"jurisdiction"`
-	LastPushedAt      OptDateTime         `json:"lastPushedAt"`
-	MirrorSuspended   OptBool             `json:"mirrorSuspended"`
-	MirrorSuspendedAt OptString           `json:"mirrorSuspendedAt"`
-	Name              string              `json:"name"`
-	ObjectFormat      OptString           `json:"objectFormat"`
-	OwningProjectId   string              `json:"owningProjectId"`
-	Path              OptString           `json:"path"`
-	Placements        []RepoPlacement     `json:"placements"`
-	Primaries         OptRepoPrimaries    `json:"primaries"`
+	Schema            OptURI           `json:"$schema"`
+	Candidate         OptRepoCandidate `json:"candidate"`
+	Capabilities      RepoCapabilities `json:"capabilities"`
+	ClusterHost       OptString        `json:"clusterHost"`
+	ClusterSlug       OptString        `json:"clusterSlug"`
+	DetachedAt        OptDateTime      `json:"detachedAt"`
+	Foreign           OptBool          `json:"foreign"`
+	FullName          OptString        `json:"fullName"`
+	ID                string           `json:"id"`
+	Jurisdiction      OptString        `json:"jurisdiction"`
+	LastPushedAt      OptDateTime      `json:"lastPushedAt"`
+	MirrorSuspended   OptBool          `json:"mirrorSuspended"`
+	MirrorSuspendedAt OptString        `json:"mirrorSuspendedAt"`
+	Name              string           `json:"name"`
+	ObjectFormat      OptString        `json:"objectFormat"`
+	OwningProjectId   string           `json:"owningProjectId"`
+	Path              OptString        `json:"path"`
+	Placements        []RepoPlacement  `json:"placements"`
+	Primaries         OptRepoPrimaries `json:"primaries"`
 	// Web app page of the repo's project. Set on a single-repo read. Absent when the project has no web
 	// route.
 	ProjectURL        OptString `json:"project_url"`
-	Provider          OptString `json:"provider"`
+	Provider          string    `json:"provider"`
 	ProvisionAttempts OptInt64  `json:"provisionAttempts"`
 	ProvisionReason   OptString `json:"provisionReason"`
 	RepoGroupId       OptString `json:"repoGroupId"`
@@ -33395,7 +33257,7 @@ func (s *Repo) GetCandidate() OptRepoCandidate {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *Repo) GetCapabilities() OptRepoCapabilities {
+func (s *Repo) GetCapabilities() RepoCapabilities {
 	return s.Capabilities
 }
 
@@ -33485,7 +33347,7 @@ func (s *Repo) GetProjectURL() OptString {
 }
 
 // GetProvider returns the value of Provider.
-func (s *Repo) GetProvider() OptString {
+func (s *Repo) GetProvider() string {
 	return s.Provider
 }
 
@@ -33530,7 +33392,7 @@ func (s *Repo) SetCandidate(val OptRepoCandidate) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *Repo) SetCapabilities(val OptRepoCapabilities) {
+func (s *Repo) SetCapabilities(val RepoCapabilities) {
 	s.Capabilities = val
 }
 
@@ -33620,7 +33482,7 @@ func (s *Repo) SetProjectURL(val OptString) {
 }
 
 // SetProvider sets the value of Provider.
-func (s *Repo) SetProvider(val OptString) {
+func (s *Repo) SetProvider(val string) {
 	s.Provider = val
 }
 
@@ -34522,11 +34384,11 @@ type RepoIndexEntry struct {
 	LastPushedAt    OptDateTime      `json:"lastPushedAt"`
 	Name            string           `json:"name"`
 	OpenPrCount     OptInt64         `json:"openPrCount"`
-	Org             OptString        `json:"org"`
+	Org             string           `json:"org"`
 	Permission      OptString        `json:"permission"`
 	Placements      []RepoPlacement  `json:"placements"`
 	Primaries       OptRepoPrimaries `json:"primaries"`
-	Provider        OptString        `json:"provider"`
+	Provider        string           `json:"provider"`
 	PushedAt        OptDateTime      `json:"pushedAt"`
 	RepoGroupId     string           `json:"repoGroupId"`
 	Stars           OptInt64         `json:"stars"`
@@ -34610,7 +34472,7 @@ func (s *RepoIndexEntry) GetOpenPrCount() OptInt64 {
 }
 
 // GetOrg returns the value of Org.
-func (s *RepoIndexEntry) GetOrg() OptString {
+func (s *RepoIndexEntry) GetOrg() string {
 	return s.Org
 }
 
@@ -34630,7 +34492,7 @@ func (s *RepoIndexEntry) GetPrimaries() OptRepoPrimaries {
 }
 
 // GetProvider returns the value of Provider.
-func (s *RepoIndexEntry) GetProvider() OptString {
+func (s *RepoIndexEntry) GetProvider() string {
 	return s.Provider
 }
 
@@ -34735,7 +34597,7 @@ func (s *RepoIndexEntry) SetOpenPrCount(val OptInt64) {
 }
 
 // SetOrg sets the value of Org.
-func (s *RepoIndexEntry) SetOrg(val OptString) {
+func (s *RepoIndexEntry) SetOrg(val string) {
 	s.Org = val
 }
 
@@ -34755,7 +34617,7 @@ func (s *RepoIndexEntry) SetPrimaries(val OptRepoPrimaries) {
 }
 
 // SetProvider sets the value of Provider.
-func (s *RepoIndexEntry) SetProvider(val OptString) {
+func (s *RepoIndexEntry) SetProvider(val string) {
 	s.Provider = val
 }
 

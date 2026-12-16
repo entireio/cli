@@ -1100,7 +1100,7 @@ func TestRepoList_NoProjectListsEverything(t *testing.T) {
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
 	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
-	unplaced := coreapi.RepoIndexEntry{FullName: "acme/pending", Visibility: "public", Provider: coreapi.NewOptString(repoProviderEntire)}
+	unplaced := coreapi.RepoIndexEntry{FullName: "acme/pending", Visibility: "public", Provider: repoProviderEntire}
 	entries := func() []coreapi.RepoIndexEntry {
 		return []coreapi.RepoIndexEntry{nativeEntry("acme/web", "private", "us"), unplaced}
 	}

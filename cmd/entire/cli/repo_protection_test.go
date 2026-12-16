@@ -80,7 +80,7 @@ func (f *fakeProtectionServer) handler(t *testing.T) http.HandlerFunc {
 			// An empty provider stands in for a core that predates the
 			// field: it must be absent from the body, not sent as "".
 			if provider != "" {
-				repo.Provider = coreapi.NewOptString(provider)
+				repo.Provider = provider
 			}
 			if err := printJSON(w, repo); err != nil {
 				t.Errorf("encode repo response: %v", err)

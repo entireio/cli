@@ -274,9 +274,7 @@ func projectOwners(me *coreapi.GetMeOutputBody, orgs []coreapi.Org) ([]projectOw
 	}
 	creatable := make([]coreapi.Org, 0, len(orgs))
 	for _, o := range orgs {
-		// An org that reports no capabilities is offered: the server still
-		// refuses a create the caller may not make.
-		if caps, ok := o.Capabilities.Get(); !ok || caps.CanCreateProject {
+		if o.Capabilities.CanCreateProject {
 			creatable = append(creatable, o)
 		}
 	}

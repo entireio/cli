@@ -740,7 +740,7 @@ func resolveRepoFilters(filters []string, repos []coreapi.RepoIndexEntry) (repoI
 		byName[name] = append(byName[name], r)
 		byID[r.ID] = r
 		slug := checkpointRepoSlug(r)
-		if forge, _ := forgeOfEntry(r); forge == "" && !r.Provider.IsSet() {
+		if forge, _ := forgeOfEntry(r); forge == "" && r.Provider == "" {
 			// Legacy rows omit provider and placements; their names were
 			// bare GitHub names or explicitly forge-qualified native names.
 			if strings.Count(name, "/") == 2 && (strings.HasPrefix(name, "gh/") || strings.HasPrefix(name, "et/")) {

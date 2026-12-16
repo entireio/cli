@@ -65,41 +65,11 @@ The detach result is the same shape: `entire repo mirror detach` displays each
 precondition list and the status set as growing. Locked in by
 `TestDetachRepo_UnknownEnumValuesPassThrough` and
 `TestGetRepoDetach_UnknownStatusPassesThrough`.
+The `provider` fields and `RepoIndexEntry.permission` are loosened the same
+way. `repo protection list` treats any provider other than `github` and
+`entire` as unknown. `TestListRepos_UnknownPermissionPassesThrough` locks in
+`permission`.
 Retire the allowlist entries as upstream loosens the corresponding fields.
-
-## 2b. New read-model fields ship as `required`
-
-**Symptom:** `capabilities` on `Org`, `Project` and `Repo`, `Repo.provider`,
-`org`/`provider` on `RepoIndexEntry`, and `ListReposOutputBody.candidatesIncomplete`
-were added as `required`. ogen's
-decoder then fails the whole response when a field is absent, so a core that
-predates the field, or a mixed-version roll, breaks every list, get and
-repo-routing call in a client that does not depend on any of them.
-
-The create responses (`CreatedOrg`, `CreatedProject`, `CreatedRepo`) repeat the
-shape of their read models and so repeat the problem.
-
-**Fix upstream:** add read-model fields as optional until every deployment
-sends them, then tighten.
-
-**Workaround:** `spec/normalize.go` (`loosenReadModelRequired`, allowlist
-`readModelOptionalFields`) drops the listed fields from `required`. The new
-`provider` and `RepoIndexEntry.permission` enums are also in
-`readModelEnumFields`, since the CLI displays them or tests for the values it
-knows and treats everything else as unknown (`repo protection list` tests
-`Repo.provider` for `"github"` and `"entire"` separately, with a third
-rendering for anything else — an absent or unrecognized provider must not
-fall into either known value's branch). Remove an entry when the CLI needs
-the field to be *present* to be correct — reading it through its `Opt`
-accessor with a safe default is not that.
-
-Locked in by `TestListRepos_UnsentRequiredReadFieldsDecode` and
-`TestListOrgsAndProjects_UnsentCapabilitiesDecode` in `client_test.go`.
-`RepoIndexEntry` gets the dedicated test because `ListRepos` is the widest
-consumer: the consolidated index is what `resolveRepoCellPlacement` routes with
-and what `search`, `repo mirror` and the dispatch wizard page through, so a
-decode failure there takes out cell routing and search together rather than
-one command.
 
 ## 2c. Nullable objects are typed as the object alone
 

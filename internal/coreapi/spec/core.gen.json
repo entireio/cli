@@ -2338,6 +2338,7 @@
           "name",
           "region",
           "createdAt",
+          "capabilities",
           "allow_external_invitations"
         ],
         "type": "object"
@@ -2437,7 +2438,8 @@
           "ownerType",
           "ownerId",
           "region",
-          "createdAt"
+          "createdAt",
+          "capabilities"
         ],
         "type": "object"
       },
@@ -2563,7 +2565,9 @@
         "required": [
           "id",
           "owningProjectId",
-          "name"
+          "name",
+          "provider",
+          "capabilities"
         ],
         "type": "object"
       },
@@ -4853,7 +4857,8 @@
         },
         "required": [
           "repos",
-          "truncated"
+          "truncated",
+          "candidatesIncomplete"
         ],
         "type": "object"
       },
@@ -5258,6 +5263,7 @@
         },
         "required": [
           "accountId",
+          "kind",
           "createdAt",
           "handles",
           "sso_managed"
@@ -5978,6 +5984,7 @@
           "name",
           "region",
           "createdAt",
+          "capabilities",
           "allow_external_invitations"
         ],
         "type": "object"
@@ -7572,7 +7579,8 @@
           "ownerType",
           "ownerId",
           "region",
-          "createdAt"
+          "createdAt",
+          "capabilities"
         ],
         "type": "object"
       },
@@ -8341,7 +8349,9 @@
         "required": [
           "id",
           "owningProjectId",
-          "name"
+          "name",
+          "provider",
+          "capabilities"
         ],
         "type": "object"
       },
@@ -8685,6 +8695,8 @@
           "clusterSlug",
           "name",
           "full_name",
+          "org",
+          "provider",
           "visibility",
           "placements"
         ],

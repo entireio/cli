@@ -529,7 +529,7 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 
 	// Trimmed from a real EU-served /me for an AU-homed account.
 	body := `{
-      "global": {
+      "global": {"kind":"user",
         "accountId":"01KYNMWZ7DDDM2H42SM8TBTQP9","handle":"toothbrush",
         "homeJurisdiction":"au","createdAt":"2026-07-29T00:37:55.565548Z","sso_managed":false,
         "handles":[{"provider":"github","handle":"toothbrush","providerUserId":"423357","signs_in":true}]
@@ -561,8 +561,8 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 	if p.AccountID != "01KYNMWZ7DDDM2H42SM8TBTQP9" {
 		t.Errorf("AccountID = %q, want global.accountId", p.AccountID)
 	}
-	if p.Kind != "" || p.ServiceAccountName != "" {
-		t.Errorf("Kind = %q, ServiceAccountName = %q, want neither from a /me that sends no kind", p.Kind, p.ServiceAccountName)
+	if p.Kind != "user" || p.ServiceAccountName != "" {
+		t.Errorf("Kind = %q, ServiceAccountName = %q, want user and no service account", p.Kind, p.ServiceAccountName)
 	}
 }
 
@@ -572,7 +572,7 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 func TestDefaultFetchProfile_ServiceAccount(t *testing.T) {
 	t.Parallel()
 	body := `{
-      "global": {
+      "global": {"kind":"user",
         "accountId":"svc_01M8520QR8AN1NAZE0K7YSFR6Y","kind":"service_account",
         "service_account":{"name":"builders","project_id":"01M8520QR8AN1NAZE0K7YSFR6Z"},
         "homeJurisdiction":"us","createdAt":"2026-12-01T00:00:00Z","handles":[],"sso_managed":false

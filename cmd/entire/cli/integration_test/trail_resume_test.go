@@ -141,8 +141,9 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/project-resolver/gh/entireio":
 			writeTrailResumeIntegrationJSON(t, w, map[string]any{
-				"project": map[string]string{
-					"id": projectID, "name": "entireio", "region": "us", "ownerId": projectID,
+				"project": map[string]any{
+					"capabilities": map[string]bool{"canCreateRepository": true, "canDelete": false, "canManageAccess": false, "canManageTrails": false, "canManagePlugins": false},
+					"id":           projectID, "name": "entireio", "region": "us", "ownerId": projectID,
 					"ownerType": "org", "provider": "github", "createdAt": "2026-09-01T00:00:00Z",
 					"primaryProcessingCell": trailResumeIntegrationClusterSlug, "apiUrl": serverURLWithPath(r, ""),
 				},

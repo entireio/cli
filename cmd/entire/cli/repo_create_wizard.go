@@ -115,9 +115,7 @@ func repoCreateProjects(projects []coreapi.Project) []repoProject {
 		if isMirrorProjectName(p.Name) {
 			continue
 		}
-		// A project that reports no capabilities is offered: the server still
-		// refuses a create the caller may not make.
-		if caps, ok := p.Capabilities.Get(); ok && !caps.CanCreateRepository {
+		if !p.Capabilities.CanCreateRepository {
 			continue
 		}
 		n, counts := p.RepositoryCount.Get()

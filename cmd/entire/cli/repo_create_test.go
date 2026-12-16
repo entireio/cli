@@ -495,7 +495,7 @@ func wizardTestProjects() []coreapi.Project {
 			Provider: coreapi.ProjectProviderEntire,
 			ID:       id, Name: name, OwnerName: coreapi.NewOptString(owner), Region: "us",
 			RepositoryCount: coreapi.NewOptInt64(repos),
-			Capabilities:    coreapi.NewOptProjectCapabilities(coreapi.ProjectCapabilities{CanCreateRepository: canCreate}),
+			Capabilities:    coreapi.ProjectCapabilities{CanCreateRepository: canCreate},
 		}
 	}
 	return []coreapi.Project{
@@ -525,13 +525,12 @@ func fixedNames(t *testing.T, byProject map[string][]string) *repoNameIndex {
 
 func TestRepoCreateProjects_OnlyCreatableSortedByName(t *testing.T) {
 	t.Parallel()
-	projects := append(wizardTestProjects(), coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: "01ARZ3NDEKTSV4RRFFQ69G5FA4", Name: "nocaps"})
-	rows := repoCreateProjects(projects)
+	rows := repoCreateProjects(wizardTestProjects())
 	names := make([]string, len(rows))
 	for i, r := range rows {
 		names[i] = r.name
 	}
-	require.Equal(t, []string{"Acme", "beta", "nocaps"}, names, "a project reporting no capabilities is offered; the server decides")
+	require.Equal(t, []string{"Acme", "beta"}, names)
 }
 
 func TestRepoCreateProjects_LeavesOutMirrorProjects(t *testing.T) {
@@ -540,7 +539,7 @@ func TestRepoCreateProjects_LeavesOutMirrorProjects(t *testing.T) {
 		Provider: coreapi.ProjectProviderGithub,
 		ID:       "01KSAMGR8YW1KR3RF03RC70K93", Name: mirrorProjectNamePrefix + "01KSAMGR8YW1KR3RF03RC70K93",
 		OwnerName:    coreapi.NewOptString("acme-inc"),
-		Capabilities: coreapi.NewOptProjectCapabilities(coreapi.ProjectCapabilities{CanCreateRepository: true}),
+		Capabilities: coreapi.ProjectCapabilities{CanCreateRepository: true},
 	}
 	rows := repoCreateProjects(append(wizardTestProjects(), mirror))
 	for _, r := range rows {

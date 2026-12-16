@@ -163,9 +163,9 @@ func reportNoProtectionRules(ctx context.Context, cmd *cobra.Command, c *coreapi
 			return err
 		}
 		note = fmt.Sprintf("%s (looking it up failed: %v)", protectionUnknownNote, err)
-	case repo.Response.Provider.Or("") == repoProviderGitHub:
+	case repo.Response.Provider == repoProviderGitHub:
 		note = protectionMirrorNote
-	case repo.Response.Provider.Or("") == repoProviderEntire:
+	case repo.Response.Provider == repoProviderEntire:
 		note = "" // the one case that positively establishes "native".
 	}
 	if jsonRequested(cmd) {
