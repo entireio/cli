@@ -15,7 +15,10 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
-const legacyCoreURL = "https://core.example.com"
+const (
+	legacyCoreURL = "https://core.example.com"
+	legacySub     = "acct-alice"
+)
 
 func isolateLegacyLogins(t *testing.T) (cfgDir, tokensPath string, notices *bytes.Buffer) {
 	t.Helper()
@@ -45,9 +48,9 @@ func legacyContext(name, handle string) *contexts.Context {
 	}
 }
 
-func seedLegacyTokens(t *testing.T, c *contexts.Context, sub, refresh string) string {
+func seedLegacyTokens(t *testing.T, c *contexts.Context, refresh string) string {
 	t.Helper()
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, legacyCoreURL, sub, c.LegacyHandle, time.Now().Add(time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, legacyCoreURL, legacySub, c.LegacyHandle, time.Now().Add(time.Hour).Unix()))
 	access := tokenstore.EncodeTokenWithExpiration(jwt, 3600)
 	if err := tokenstore.Set(c.KeychainService, c.LegacyHandle, access); err != nil {
 		t.Fatalf("seed access: %v", err)
@@ -63,7 +66,7 @@ func seedLegacyTokens(t *testing.T, c *contexts.Context, sub, refresh string) st
 func TestCopyLegacyLogin_CopiesSlotsUnderSub(t *testing.T) {
 	isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "alice")
-	access := seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+	access := seedLegacyTokens(t, c, "entr_refresh")
 
 	sub, err := copyLegacyLogin(c)
 	if err != nil {
@@ -86,7 +89,7 @@ func TestCopyLegacyLogin_CopiesSlotsUnderSub(t *testing.T) {
 func TestCopyLegacyLogin_WithoutRefreshToken(t *testing.T) {
 	isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "alice")
-	seedLegacyTokens(t, c, "acct-alice", "")
+	seedLegacyTokens(t, c, "")
 
 	if _, err := copyLegacyLogin(c); err != nil {
 		t.Fatalf("copyLegacyLogin: %v", err)
@@ -108,7 +111,7 @@ func TestCopyLegacyLogin_NoStoredTokenIsAbsent(t *testing.T) {
 func TestCopyLegacyLogin_KeyringReadFailureIsAnError(t *testing.T) {
 	_, tokensPath, _ := isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "alice")
-	seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+	seedLegacyTokens(t, c, "entr_refresh")
 
 	for name, failing := range map[string]string{
 		"access":  c.KeychainService,
@@ -141,7 +144,7 @@ func TestRetireLegacyLogin_DeletesLegacySlots(t *testing.T) {
 	isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "alice")
 	c.JurisdictionAudiences = []string{"https://us.example.com"}
-	seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+	seedLegacyTokens(t, c, "entr_refresh")
 	if err := tokenstore.Set(tokenstore.JurisdictionService("https://us.example.com"), "alice", "juri"); err != nil {
 		t.Fatalf("seed jurisdiction: %v", err)
 	}
@@ -169,7 +172,7 @@ func TestRetireLegacyLogin_DeletesLegacySlots(t *testing.T) {
 func TestRetireLegacyLogin_KeepsSlotsWhenHandleWasSub(t *testing.T) {
 	isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "acct-alice")
-	seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+	seedLegacyTokens(t, c, "entr_refresh")
 	c.Sub = "acct-alice"
 
 	if err := retireLegacyLogin(c, "acct-alice"); err != nil {
@@ -190,7 +193,7 @@ func TestLoginTokenForContext_MigratesLegacyLogins(t *testing.T) {
 	if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: alice.Name, Contexts: []*contexts.Context{alice, gone}}); err != nil {
 		t.Fatalf("seed contexts: %v", err)
 	}
-	access := seedLegacyTokens(t, alice, "acct-alice", "entr_refresh")
+	access := seedLegacyTokens(t, alice, "entr_refresh")
 
 	stale, err := contexts.Load(cfgDir)
 	if err != nil {
@@ -232,7 +235,7 @@ func TestKeychainAccountFor_MigratedContextDoesNotMigrate(t *testing.T) {
 	if err := contexts.Save(cfgDir, &contexts.File{Contexts: []*contexts.Context{legacy}}); err != nil {
 		t.Fatalf("seed contexts: %v", err)
 	}
-	seedLegacyTokens(t, legacy, "acct-alice", "")
+	seedLegacyTokens(t, legacy, "")
 
 	current := &contexts.Context{Name: "bob@core.example.com", CoreURL: legacyCoreURL, Sub: "acct-bob", KeychainService: legacy.KeychainService}
 	if got := keychainAccountFor(current); got != "acct-bob" {
@@ -254,7 +257,7 @@ func TestKeychainAccountFor_FailedMigrationFallsBackToHandle(t *testing.T) {
 	if err := contexts.Save(cfgDir, &contexts.File{Contexts: []*contexts.Context{legacy}}); err != nil {
 		t.Fatalf("seed contexts: %v", err)
 	}
-	seedLegacyTokens(t, legacy, "acct-alice", "")
+	seedLegacyTokens(t, legacy, "")
 	t.Cleanup(tokenstore.UseFailingBackendForTesting(tokensPath, func(string, string) bool { return true }))
 
 	if got := keychainAccountFor(legacy); got != "alice" {
