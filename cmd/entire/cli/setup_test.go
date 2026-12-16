@@ -5955,6 +5955,37 @@ func TestRunEnableInteractive_KeepsVercelAnswerThroughFinalSave(t *testing.T) {
 	}
 }
 
+// Selecting an external agent writes the external_agents grant into the
+// local file between the two saves of a first enable. With --local that file
+// is the target, and the save after the telemetry question must not write
+// the older in-memory settings over the grant.
+func TestRunEnableInteractive_LocalTarget_KeepsExternalAgentsGrantThroughFinalSave(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	const name = "ext-grant-survives"
+	externalDir := t.TempDir()
+	writeExternalAgentBinary(t, externalDir, name)
+	t.Setenv("ENTIRE_TEST_EXTERNAL_PRESENT", "1")
+	t.Setenv("PATH", externalDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	external.DiscoverAndRegisterAlways(context.Background())
+	ag, err := agent.Get(types.AgentName(name))
+	if err != nil {
+		t.Fatalf("agent.Get(%s) error = %v", name, err)
+	}
+
+	var buf bytes.Buffer
+	if err := runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true}); err != nil {
+		t.Fatalf("runEnableInteractive() error = %v\n%s", err, buf.String())
+	}
+
+	if got := string(rawSettings(t, settings.LoadLocalRaw)["external_agents"]); got != "true" {
+		t.Errorf("local external_agents = %q after selecting an external agent, want \"true\"", got)
+	}
+}
+
 // Bare `entire` in a repository that is not set up yet runs the first-time
 // enable with no flags, so telemetry is an open question there, as it is for
 // `entire enable` and `entire agent`: an answer already given in the user

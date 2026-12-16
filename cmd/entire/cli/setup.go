@@ -557,6 +557,33 @@ func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile str
 	}
 }
 
+// saveTelemetryToTarget sets the target file's "telemetry" key and keeps every
+// other key the file holds. A nil telemetry means the answer lives in another
+// layer, so this file is left as it is.
+func saveTelemetryToTarget(ctx context.Context, telemetry *bool, targetFile string) error {
+	if telemetry == nil {
+		return nil
+	}
+	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
+	switch targetFile {
+	case settings.EntireSettingsLocalFile:
+		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
+	case settings.EntireSettingsFile:
+	default:
+		return fmt.Errorf("unknown settings target %q", targetFile)
+	}
+	path, raw, _, err := load(ctx)
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(*telemetry)
+	if err != nil {
+		return fmt.Errorf("marshal telemetry: %w", err)
+	}
+	raw["telemetry"] = value
+	return save(ctx, path, raw)
+}
+
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
 // Supported providers: "github", "gitlab". The provider is normalized the same way
 // the resolver (remote.providerHost) reads it, so the flag cannot reject a spelling
@@ -1745,10 +1772,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return err
 	}
 
-	saveSettings := func() error {
-		return saveSettingsToTarget(ctx, targetSettings, targetFile)
-	}
-	if err := saveSettings(); err != nil {
+	if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
@@ -1787,14 +1811,8 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	if opts.Yes {
 		vercelPromptFn = func() (bool, error) { return true, nil }
 	}
-	// The prompt saves its own answer to the target file. Carrying it into
-	// targetSettings keeps the save below from writing the older value over it.
-	vercelDisabled, err := maybePromptVercelDeploymentDisable(ctx, w, targetFile, vercelPromptFn)
-	if err != nil {
+	if _, err := maybePromptVercelDeploymentDisable(ctx, w, targetFile, vercelPromptFn); err != nil {
 		return err
-	}
-	if vercelDisabled {
-		targetSettings.Vercel = true
 	}
 
 	// An answer in this file or any other layer stays where it was given
@@ -1802,8 +1820,10 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
-	// Save again to persist telemetry choice
-	if err := saveSettings(); err != nil {
+	// Only the telemetry key is written here, on a fresh read of the target:
+	// the Vercel prompt and the external-agents grant wrote their own keys to
+	// it since the save above, and a save of targetSettings would erase them.
+	if err := saveTelemetryToTarget(ctx, targetSettings.Telemetry, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
