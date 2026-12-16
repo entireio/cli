@@ -815,7 +815,8 @@ func parseCheckpointRefNames(output []byte) []plumbing.ReferenceName {
 // land in the object store, never in local refs, so both tiers are legal).
 //
 // If fetching by hash fails on every target, falls back to a full metadata
-// branch fetch.
+// branch fetch. It does not when every target uses another object format than
+// this repository.
 func FetchBlobsByHash(ctx context.Context, hashes []plumbing.Hash) error {
 	return fetchBlobsByHash(ctx, hashes, remote.ReadFetchTimeout, remote.ReadChainBudget, remote.FetchBlobs)
 }
@@ -854,6 +855,7 @@ func fetchBlobsByHash(
 	}
 
 	var firstErr error
+	allMismatched := len(targets) > 0
 	for i, fetchTarget := range targets {
 		candidateCtx, cancel := context.WithTimeout(loopCtx, fetchTimeout)
 		fetchErr := fetchBlobs(candidateCtx, fetchTarget, hashStrs)
@@ -864,12 +866,18 @@ func fetchBlobsByHash(
 		if firstErr == nil {
 			firstErr = fetchErr
 		}
+		allMismatched = allMismatched && remote.IsObjectFormatMismatch(fetchErr)
 		logging.Debug(ctx, "fetch-by-hash failed on target",
 			slog.Int("blob_count", len(hashes)),
 			slog.String("fetch_target", remote.RedactURLOrPath(fetchTarget)),
 			slog.Int("target_index", i),
 			slog.String("error", fetchErr.Error()),
 		)
+	}
+
+	if allMismatched {
+		// The fallback asks the same remotes, which git refuses the same way.
+		return firstErr
 	}
 
 	logging.Debug(ctx, "fetch-by-hash failed, falling back to full metadata fetch",

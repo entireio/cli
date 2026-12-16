@@ -21,9 +21,12 @@ const (
 
 // objectFormatMismatchNeedles are the messages git prints when the two sides of
 // a push or fetch use different object formats. git does not translate them.
+// A protocol v2 fetch prints "mismatched algorithms", a protocol v0 fetch the
+// "object format" line.
 var objectFormatMismatchNeedles = []string{
 	"the receiving end does not support this repository's hash algorithm",
 	"mismatched algorithms:",
+	"Server does not support this repository's object format",
 }
 
 // IsObjectFormatMismatch reports whether err is git refusing a push or fetch
@@ -33,17 +36,62 @@ func IsObjectFormatMismatch(err error) bool {
 	if err == nil {
 		return false
 	}
+	var mismatch *ObjectFormatMismatchError
+	if errors.As(err, &mismatch) {
+		return true
+	}
 	text := err.Error()
 	var pushErr *PushError
 	if errors.As(err, &pushErr) {
 		text = pushErr.Output()
 	}
+	return mentionsObjectFormatMismatch(text)
+}
+
+func mentionsObjectFormatMismatch(gitOutput string) bool {
 	for _, n := range objectFormatMismatchNeedles {
-		if strings.Contains(text, n) {
+		if strings.Contains(gitOutput, n) {
 			return true
 		}
 	}
 	return false
+}
+
+// ObjectFormatMismatchError is git refusing to fetch from a remote that uses
+// another object format than this repository. Its message names both formats
+// in place of git's own text. Unwrap gives the git error.
+type ObjectFormatMismatchError struct {
+	// Remote is the remote name or URL, redacted.
+	Remote       string
+	RemoteFormat string
+	LocalFormat  string
+	Err          error
+}
+
+func (e *ObjectFormatMismatchError) Error() string {
+	return fmt.Sprintf("remote %s uses %s, this repository uses %s. Git cannot fetch between them.",
+		e.Remote, e.RemoteFormat, e.LocalFormat)
+}
+
+func (e *ObjectFormatMismatchError) Unwrap() error { return e.Err }
+
+// fetchMismatchError is err as an *ObjectFormatMismatchError when output, from
+// a fetch run in dir, shows that remote uses another object format. Otherwise
+// it is err.
+func fetchMismatchError(ctx context.Context, err error, output []byte, dir, remote string) error {
+	if !mentionsObjectFormatMismatch(string(output)) {
+		return err
+	}
+	local, formatErr := localObjectFormatIn(ctx, dir)
+	if formatErr != nil {
+		return err
+	}
+	return &ObjectFormatMismatchError{
+		Remote:       RedactURLOrPath(remote),
+		RemoteFormat: OtherObjectFormat(local),
+		LocalFormat:  local,
+		Err:          err,
+	}
 }
 
 // ObjectFormatMismatchMessage is the one line a user sees when a checkpoint
@@ -65,7 +113,15 @@ func OtherObjectFormat(local string) string {
 // LocalObjectFormat is the object format of the repository the process runs in:
 // "sha1" or "sha256".
 func LocalObjectFormat(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-object-format").Output()
+	return localObjectFormatIn(ctx, "")
+}
+
+// localObjectFormatIn is LocalObjectFormat for the repository at dir. An empty
+// dir is the current directory.
+func localObjectFormatIn(ctx context.Context, dir string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-object-format")
+	cmd.Dir = dir
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --show-object-format: %w", formatGitCommandError(ctx, err, ""))
 	}

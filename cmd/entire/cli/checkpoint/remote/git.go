@@ -376,7 +376,7 @@ func Fetch(ctx context.Context, opts FetchOptions) ([]byte, error) {
 		if cause := context.Cause(cmdCtx); errors.Is(cause, ErrFetchStalled) {
 			err = cause
 		}
-		return out, errWithGitOutput(fmt.Errorf("git fetch: %w", err), out, opts.Remote)
+		return out, fetchMismatchError(ctx, errWithGitOutput(fmt.Errorf("git fetch: %w", err), out, opts.Remote), out, opts.Dir, opts.Remote)
 	}
 	return out, nil
 }
@@ -481,9 +481,11 @@ func FetchBlobs(ctx context.Context, remote string, hashes []string) error {
 		redactedURL := RedactURL(remote)
 		msg := strings.TrimSpace(strings.ReplaceAll(string(output), remote, redactedURL))
 		if msg != "" {
-			return fmt.Errorf("git fetch-pack from %s: %s: %w", redactedURL, msg, err)
+			err = fmt.Errorf("git fetch-pack from %s: %s: %w", redactedURL, msg, err)
+		} else {
+			err = fmt.Errorf("git fetch-pack from %s: %w", redactedURL, err)
 		}
-		return fmt.Errorf("git fetch-pack from %s: %w", redactedURL, err)
+		return fetchMismatchError(ctx, err, output, "", remote)
 	}
 	return nil
 }

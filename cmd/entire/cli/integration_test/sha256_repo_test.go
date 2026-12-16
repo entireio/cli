@@ -127,21 +127,7 @@ func TestSHA256Repository_CheckpointPushToRemote(t *testing.T) {
 	t.Parallel()
 	requireGitSHA256Support(t)
 	ForEachBackend(t, func(t *testing.T, backend string) {
-		env := NewTestEnv(t)
-		env.CheckpointStore = backend
-		gitOutput(t, "", "init", "--object-format=sha256", "-b", "main", env.RepoDir)
-		gitOutput(t, env.RepoDir, "config", "user.name", testAuthorName)
-		gitOutput(t, env.RepoDir, "config", "user.email", testAuthorEmail)
-		gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
-		gitOutput(t, env.RepoDir, "config", "core.hooksPath", filepath.Join(env.RepoDir, ".git", "hooks"))
-		env.setGitConfigBaseline()
-		env.InitEntire()
-		env.WriteFile(".gitignore", ".entire/\n")
-		env.WriteFile("README.md", "# SHA-256 repo\n")
-		env.GitAdd(".gitignore")
-		env.GitAdd("README.md")
-		env.GitCommit("Initial commit")
-		env.GitCheckoutNewBranch("feature/sha256")
+		env := newSHA256FeatureEnv(t, backend)
 
 		bare := t.TempDir()
 		gitOutput(t, bare, "init", "--bare", "--object-format=sha256")
@@ -183,21 +169,7 @@ func TestSHA256Repository_CheckpointRemoteInSHA1(t *testing.T) {
 	t.Parallel()
 	requireGitSHA256Support(t)
 	ForEachBackend(t, func(t *testing.T, backend string) {
-		env := NewTestEnv(t)
-		env.CheckpointStore = backend
-		gitOutput(t, "", "init", "--object-format=sha256", "-b", "main", env.RepoDir)
-		gitOutput(t, env.RepoDir, "config", "user.name", testAuthorName)
-		gitOutput(t, env.RepoDir, "config", "user.email", testAuthorEmail)
-		gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
-		gitOutput(t, env.RepoDir, "config", "core.hooksPath", filepath.Join(env.RepoDir, ".git", "hooks"))
-		env.setGitConfigBaseline()
-		env.InitEntire()
-		env.WriteFile(".gitignore", ".entire/\n")
-		env.WriteFile("README.md", "# SHA-256 repo\n")
-		env.GitAdd(".gitignore")
-		env.GitAdd("README.md")
-		env.GitCommit("Initial commit")
-		env.GitCheckoutNewBranch("feature/sha256")
+		env := newSHA256FeatureEnv(t, backend)
 
 		// The URLs github:org/checkpoints derives are redirected at local
 		// bares, so setup and push ask a real repository without the network.
@@ -249,6 +221,67 @@ func TestSHA256Repository_CheckpointRemoteInSHA1(t *testing.T) {
 			t.Fatal("the queued checkpoints did not reach the SHA-256 checkpoint remote")
 		}
 	})
+}
+
+// TestSHA256Repository_ReadCheckpointFromSHA1Remote covers a SHA-256 clone
+// that reads a checkpoint a SHA-1 clone pushed. Git cannot fetch between the
+// two, so the read fails. The error names both formats, not git's own text.
+func TestSHA256Repository_ReadCheckpointFromSHA1Remote(t *testing.T) {
+	t.Parallel()
+	requireGitSHA256Support(t)
+	ForEachBackend(t, func(t *testing.T, backend string) {
+		writer := NewFeatureBranchEnv(t)
+		writer.CheckpointStore = backend
+		sha1Remote := writer.SetupBareRemote()
+		checkpointID := createCheckpointedCommit(t, writer, "Add a", "a.go", "package a\n", "Add a")
+		writer.RunPrePush("origin")
+		if !writer.CheckpointExistsOnRemote(sha1Remote, checkpointID) {
+			t.Fatalf("checkpoint %s did not reach the SHA-1 remote", checkpointID)
+		}
+
+		env := newSHA256FeatureEnv(t, backend)
+		origin := t.TempDir()
+		gitOutput(t, origin, "init", "--bare", "--object-format=sha256")
+		gitOutput(t, env.RepoDir, "remote", "add", "origin", "file://"+origin)
+		gitOutput(t, env.RepoDir, "remote", "add", "upstream", "file://"+sha1Remote)
+		env.setGitConfigBaseline()
+		env.PatchSettings(map[string]any{
+			"strategy_options": map[string]any{"checkpoint_push_remote": "upstream"},
+		})
+
+		out, err := env.RunCLIWithError("checkpoint", "explain", "--checkpoint", checkpointID)
+		if err == nil {
+			t.Fatalf("explain read a checkpoint across object formats:\n%s", out)
+		}
+		if !strings.Contains(out, "uses sha1, this repository uses sha256. Git cannot fetch between them.") {
+			t.Errorf("explain did not name the format mismatch:\n%s", out)
+		}
+		if strings.Contains(out, "mismatched algorithms") {
+			t.Errorf("explain printed git's raw error:\n%s", out)
+		}
+	})
+}
+
+// newSHA256FeatureEnv is a SHA-256 repository with Entire initialized on the
+// given backend, one commit on main, and feature/sha256 checked out.
+func newSHA256FeatureEnv(t *testing.T, backend string) *TestEnv {
+	t.Helper()
+	env := NewTestEnv(t)
+	env.CheckpointStore = backend
+	gitOutput(t, "", "init", "--object-format=sha256", "-b", "main", env.RepoDir)
+	gitOutput(t, env.RepoDir, "config", "user.name", testAuthorName)
+	gitOutput(t, env.RepoDir, "config", "user.email", testAuthorEmail)
+	gitOutput(t, env.RepoDir, "config", "commit.gpgsign", "false")
+	gitOutput(t, env.RepoDir, "config", "core.hooksPath", filepath.Join(env.RepoDir, ".git", "hooks"))
+	env.setGitConfigBaseline()
+	env.InitEntire()
+	env.WriteFile(".gitignore", ".entire/\n")
+	env.WriteFile("README.md", "# SHA-256 repo\n")
+	env.GitAdd(".gitignore")
+	env.GitAdd("README.md")
+	env.GitCommit("Initial commit")
+	env.GitCheckoutNewBranch("feature/sha256")
+	return env
 }
 
 // redirectGitHubCheckpointRemote points both URLs that github:org/checkpoints

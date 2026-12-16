@@ -656,6 +656,25 @@ func TestFetchBlobsByHash_FailsWhenBlobUnreachable(t *testing.T) {
 	require.Error(t, err, "FetchBlobsByHash should fail when blob is unreachable and no fallback succeeds")
 }
 
+// Not parallel: uses t.Chdir()
+// The metadata-branch fallback asks the same remotes, which git refuses for
+// the same reason.
+func TestFetchBlobsByHash_ObjectFormatMismatchSkipsFallback(t *testing.T) {
+	originDir := t.TempDir()
+	gitRun(t, originDir, "init", "--bare", "--object-format=sha256")
+
+	localDir := t.TempDir()
+	testutil.InitRepo(t, localDir)
+	gitRun(t, localDir, "remote", "add", "origin", originDir)
+	t.Chdir(localDir)
+
+	err := FetchBlobsByHash(t.Context(), []plumbing.Hash{plumbing.NewHash("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")})
+	require.Error(t, err)
+	assert.True(t, remote.IsObjectFormatMismatch(err), "error %v", err)
+	assert.Contains(t, err.Error(), "uses sha256, this repository uses sha1. Git cannot fetch between them.")
+	assert.NotContains(t, err.Error(), "fallback")
+}
+
 // gitRun runs a git command in dir and fails the test on error.
 func gitRun(t *testing.T, dir string, args ...string) {
 	t.Helper()
