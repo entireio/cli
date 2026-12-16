@@ -528,6 +528,24 @@ func settingsTargetFile(ctx context.Context, useLocal, useProject bool) (string,
 	return settings.EntireSettingsFile, configDisplayProject
 }
 
+// loadEnableTarget loads the settings file an enable writes, and only that
+// file, so the struct saved back holds nothing from the other layers (see
+// setEnabledFlag). A missing file loads as defaults, so a first-time enable
+// still works. A file that does not parse is refused rather than replaced,
+// since a save over it would drop every key it holds, including any written
+// by a newer CLI.
+func loadEnableTarget(ctx context.Context, targetFile, configDisplay string) (*EntireSettings, error) {
+	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
+	if err != nil {
+		targetFileAbs = targetFile
+	}
+	s, err := settings.LoadFromFile(targetFileAbs)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to enable: %s could not be parsed (invalid JSON, or written by a newer entire version); fix or remove it, or upgrade the CLI, then retry: %w", configDisplay, err)
+	}
+	return s, nil
+}
+
 func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
@@ -537,6 +555,33 @@ func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile str
 	default:
 		return fmt.Errorf("unknown settings target %q", targetFile)
 	}
+}
+
+// saveTelemetryToTarget sets the target file's "telemetry" key and keeps every
+// other key the file holds. A nil telemetry means the answer lives in another
+// layer, so this file is left as it is.
+func saveTelemetryToTarget(ctx context.Context, telemetry *bool, targetFile string) error {
+	if telemetry == nil {
+		return nil
+	}
+	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
+	switch targetFile {
+	case settings.EntireSettingsLocalFile:
+		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
+	case settings.EntireSettingsFile:
+	default:
+		return fmt.Errorf("unknown settings target %q", targetFile)
+	}
+	path, raw, _, err := load(ctx)
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(*telemetry)
+	if err != nil {
+		return fmt.Errorf("marshal telemetry: %w", err)
+	}
+	raw["telemetry"] = value
+	return save(ctx, path, raw)
 }
 
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
@@ -1004,7 +1049,7 @@ func newSetupCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "configure",
-		Short: "Update Entire settings in the current repository",
+		Short: "Update Entire settings for this repository, or your session intent default for every repository with --global",
 		// A stray argument usually means a boolean value written after a
 		// space, as in "--session-intent false", which sets the flag to true.
 		Args: func(_ *cobra.Command, args []string) error {
@@ -1013,7 +1058,9 @@ func newSetupCmd() *cobra.Command {
 			}
 			return nil
 		},
-		Long: `Update non-agent Entire settings in the current repository.
+		Long: `Update non-agent Entire settings for this repository. With --global,
+--session-intent sets your default for every repository, which a repository's
+own choice still overrides, and runs outside a repository too.
 
 Manages telemetry, git-hook installation mode, strategy options, summary
 provider configuration, and session intent. Agent installation is handled by 'entire agent'.
@@ -1652,6 +1699,30 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	// uses this so the import offer only fires on the very first enable.
 	firstRun := !settings.IsSetUpAny(ctx)
 
+	// Determine which settings file to write to
+	// First run always creates settings.json (no prompt)
+	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+
+	if showNotification {
+		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
+		fmt.Fprintln(w, "  Use --project to update the project settings file.")
+	}
+
+	targetFile, configDisplay := EntireSettingsFile, configDisplayProject
+	if shouldUseLocal {
+		targetFile, configDisplay = EntireSettingsLocalFile, configDisplayLocal
+	}
+
+	// Loaded from the target file only, never the merged view, so the save
+	// below writes this file's own keys plus what enable decides here and
+	// nothing from clone preferences, the user settings file or the local
+	// file (see setEnabledFlag). Loaded before any hook is installed, so a
+	// refused target changes nothing.
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
+	if err != nil {
+		return err
+	}
+
 	// Uninstall hooks for agents that were previously active but are no longer selected
 	if err := uninstallDeselectedAgentHooks(ctx, w, agents); err != nil {
 		return fmt.Errorf("failed to clean up deselected agents: %w", err)
@@ -1679,16 +1750,9 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Load existing settings to preserve other options (like strategy_options.push)
-	settings, err := LoadEntireSettings(ctx)
-	if err != nil {
-		// If we can't load, start with defaults
-		settings = &EntireSettings{}
-	}
-	// Update the specific fields
-	settings.Enabled = true
+	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
-		settings.AbsoluteGitHookPath = true
+		targetSettings.AbsoluteGitHookPath = true
 	}
 
 	// Auto-enable external_agents if any selected agent is external. Deferred
@@ -1702,30 +1766,13 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		}
 	}
 
-	opts.applyStrategyOptions(settings)
+	opts.applyStrategyOptions(targetSettings)
 
-	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+	if err := applyCheckpointBackendFlag(targetSettings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
-	// Determine which settings file to write to
-	// First run always creates settings.json (no prompt)
-	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-
-	if showNotification {
-		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
-		fmt.Fprintln(w, "  Use --project to update the project settings file.")
-	}
-
-	// Save settings to the appropriate file.
-	targetFile := EntireSettingsFile
-	if shouldUseLocal {
-		targetFile = EntireSettingsLocalFile
-	}
-	saveSettings := func() error {
-		return saveSettingsToTarget(ctx, settings, targetFile)
-	}
-	if err := saveSettings(); err != nil {
+	if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
@@ -1739,18 +1786,24 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		warnIneffectiveExternalAgentsGrant(w, grant)
 	}
 
-	// Use settings values (merged from existing config + flags) for hook installation
-	// This ensures re-running `entire enable` without flags preserves existing settings
-	if _, err := strategy.InstallGitHook(ctx, true, settings.AbsoluteGitHookPath); err != nil {
+	// The git hook is decided from the flag and the merged view, not the
+	// target file: absolute_git_hook_path may sit only in the local file
+	// while this enable writes settings.json, and the target was read
+	// without the loader's tracked-file check, so a settings.local.json
+	// committed to the repository must not reach the hook through it.
+	// Only the write above stays scoped.
+	hookAbsoluteGitHookPath := opts.AbsoluteGitHookPath
+	if mergedSettings, err := LoadEntireSettings(ctx); err != nil {
+		logging.Warn(ctx, "could not load merged settings for hook installation; proceeding with the flag only, so a local override (absolute_git_hook_path) may not be applied to the generated git hook", "error", err)
+	} else {
+		hookAbsoluteGitHookPath = hookAbsoluteGitHookPath || mergedSettings.AbsoluteGitHookPath
+	}
+	if _, err := strategy.InstallGitHook(ctx, true, hookAbsoluteGitHookPath); err != nil {
 		return fmt.Errorf("failed to install git hooks: %w", err)
 	}
-	strategy.CheckAndWarnHookManagers(ctx, w, settings.AbsoluteGitHookPath)
+	strategy.CheckAndWarnHookManagers(ctx, w, hookAbsoluteGitHookPath)
 	fmt.Fprintln(w, "  ✓ Installed hooks")
 
-	configDisplay := configDisplayProject
-	if shouldUseLocal {
-		configDisplay = configDisplayLocal
-	}
 	fmt.Fprintln(w, "  ✓ Configured project")
 	fmt.Fprintf(w, "    %s\n", configDisplay)
 
@@ -1762,22 +1815,15 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return err
 	}
 
-	// Ask about telemetry consent (only if not already asked).
-	// --yes skips the interactive prompt but still respects --telemetry=false
-	// and ENTIRE_TELEMETRY_OPTOUT — it only auto-answers the interactive question.
-	if opts.Yes {
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			settings.Telemetry = &f
-		} else if settings.Telemetry == nil {
-			t := true
-			settings.Telemetry = &t
-		}
-	} else if err := promptTelemetryConsent(settings, opts.Telemetry); err != nil {
+	// An answer in this file or any other layer stays where it was given
+	// rather than being copied into the file written here.
+	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
-	// Save again to persist telemetry choice
-	if err := saveSettings(); err != nil {
+	// Only the telemetry key is written here, on a fresh read of the target:
+	// the Vercel prompt and the external-agents grant wrote their own keys to
+	// it since the save above, and a save of targetSettings would erase them.
+	if err := saveTelemetryToTarget(ctx, targetSettings.Telemetry, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
@@ -1810,6 +1856,21 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	printSetupCheckpointDestinationNote(ctx, w)
 
 	return nil
+}
+
+// telemetryAnswered reports whether a telemetry answer is already stored: in
+// target, or in the merged view, which folds in the user settings file and
+// the local file. An unreadable merged view counts as unanswered.
+func telemetryAnswered(ctx context.Context, target *EntireSettings) bool {
+	if target.Telemetry != nil {
+		return true
+	}
+	merged, err := LoadEntireSettings(ctx)
+	if err != nil {
+		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer; asking", "error", err)
+		return false
+	}
+	return merged.Telemetry != nil
 }
 
 // printEnabledStatus prints agents, a hint about `entire agent`, and the
@@ -2534,28 +2595,12 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	// Resolve the target file up front so the load below is scoped to that
 	// file's own content rather than the merged view (see setEnabledFlag for
 	// why: writing the merged struct back into a single scope leaks the other
-	// scope's fields into it).
+	// scope's fields into it). The local var is named targetSettings so it
+	// does not shadow the settings package for the rest of the function.
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
 	if err != nil {
-		targetFileAbs = targetFile
-	}
-
-	// Load existing settings from the target file only, to preserve other
-	// options already set there (like strategy_options.push) without pulling
-	// in the other scope's overrides. The local var is named targetSettings so
-	// it does not shadow the settings package for the rest of the function.
-	//
-	// On a parse/validation failure we refuse rather than start from defaults:
-	// the previous behavior silently replaced a settings.json holding real
-	// content (strategy_options, log_level, and — under DisallowUnknownFields —
-	// any key written by a newer CLI) with a bare {"enabled": true}, destroying
-	// the user's config. A missing file is NOT an error here (LoadFromFile
-	// returns defaults for it), so first-time enable still works. This mirrors
-	// updateStrategyOptions, which already refuses on an unparseable target file.
-	targetSettings, err := settings.LoadFromFile(targetFileAbs)
-	if err != nil {
-		return fmt.Errorf("refusing to enable: %s could not be parsed (invalid JSON, or written by a newer entire version); fix or remove it, or upgrade the CLI, then retry: %w", configDisplay, err)
+		return err
 	}
 	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
@@ -2894,26 +2939,37 @@ func appendShellCompletion(rcFile, completionLine string) (err error) {
 	return nil
 }
 
-// promptTelemetryConsent asks the user if they want to enable telemetry.
-// It modifies settings.Telemetry based on the user's choice or flags.
-// The caller is responsible for saving settings.
+// promptTelemetryConsent asks the user if they want to enable telemetry,
+// unless settings already holds an answer. It modifies settings.Telemetry
+// based on the user's choice or flags. The caller is responsible for saving
+// settings.
 func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error {
-	// Handle --telemetry=false flag first (always overrides existing setting)
-	if !telemetryFlag {
+	return decideTelemetry(settings, telemetryFlag, settings.Telemetry != nil, false)
+}
+
+// decideTelemetry settles settings.Telemetry in one order for the paths
+// that ask: the interactive enable and promptTelemetryConsent. (The --agent
+// path never asks and keeps its own check, where the environment opt-out
+// always writes false.) --telemetry=false always writes an opt-out. An
+// answer already given (answered) is kept, wherever it lives.
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, so it never
+// overrides an answer from another layer. assumeYes (--yes) records consent
+// instead of asking; it changes nothing else.
+func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) error {
+	switch {
+	case !telemetryFlag:
 		f := false
 		settings.Telemetry = &f
 		return nil
-	}
-
-	// Skip if already asked
-	if settings.Telemetry != nil {
+	case answered:
 		return nil
-	}
-
-	// Skip if env var disables telemetry (record as disabled)
-	if os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
+	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
 		f := false
 		settings.Telemetry = &f
+		return nil
+	case assumeYes:
+		t := true
+		settings.Telemetry = &t
 		return nil
 	}
 
@@ -2996,96 +3052,108 @@ func loadVercelConfigIfPresent(root *os.Root, name string) (map[string]any, bool
 
 func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, targetFile string, promptFn func() (bool, error)) (bool, error) {
 	repoRoot, rootErr := paths.WorktreeRoot(ctx)
-	if rootErr == nil {
-		// Through the worktree's root: these are working-tree files, so they
-		// arrive by clone, and a joined path handed to os.Stat/os.ReadFile
-		// resolves wherever a checked-in symlink points. In-repo links are
-		// still followed, which is what a monorepo's shared vercel.json needs —
-		// see worktreeFileName for why the root alone does not give that.
-		worktree, err := worktreedir.OpenAt(repoRoot)
-		if err != nil {
-			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not open the worktree: %v\n", err)
-			return false, nil
-		}
+	if rootErr != nil {
+		// Outside a repository there is no Vercel project to ask about.
+		return false, nil //nolint:nilerr // enable goes on without the prompt
+	}
 
-		// vercelJSONName is empty exactly when vercel.json is absent, so it is
-		// both the name to read by and the presence flag; a second bool would be
-		// the same fact twice.
-		vercelJSONName, err := worktreeFileName(repoRoot, worktree, vercelconfig.FileName)
-		if err != nil {
-			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", vercelconfig.FileName, err)
-			return false, nil
-		}
+	// Through the worktree's root: these are working-tree files, so they
+	// arrive by clone, and a joined path handed to os.Stat/os.ReadFile
+	// resolves wherever a checked-in symlink points. In-repo links are
+	// still followed, which is what a monorepo's shared vercel.json needs —
+	// see worktreeFileName for why the root alone does not give that.
+	worktree, err := worktreedir.OpenAt(repoRoot)
+	if err != nil {
+		fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not open the worktree: %v\n", err)
+		return false, nil
+	}
 
-		hasVercelProject := vercelJSONName != ""
-		if !hasVercelProject {
-			for _, name := range []string{".vercel", "vercel.ts"} {
-				found, statErr := worktreeFileName(repoRoot, worktree, name)
-				if statErr != nil {
-					fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", name, statErr)
-					return false, nil
-				}
-				if found != "" {
-					hasVercelProject = true
-					break
-				}
-			}
-		}
+	vercelJSONName, hasVercelProject := detectVercelProject(w, repoRoot, worktree)
+	if !hasVercelProject {
+		return false, nil
+	}
 
-		if !hasVercelProject {
-			return false, nil
-		}
+	configDisplay := configDisplayProject
+	if targetFile == settings.EntireSettingsLocalFile {
+		configDisplay = configDisplayLocal
+	}
 
-		configDisplay := configDisplayProject
-		if targetFile == settings.EntireSettingsLocalFile {
-			configDisplay = configDisplayLocal
-		}
+	targetSettingsPath := filepath.Join(repoRoot, targetFile)
+	targetSettings, err := settings.LoadFromFile(targetSettingsPath)
+	if err != nil {
+		return false, fmt.Errorf("load settings: %w", err)
+	}
+	if targetSettings.Vercel {
+		return false, nil
+	}
+	// An answer in effect from another layer, such as the local file, is
+	// not asked again; only the write stays scoped to the target.
+	merged, loadErr := settings.Load(ctx)
+	if loadErr != nil {
+		logging.Warn(ctx, "could not read the merged settings to check for a Vercel answer; asking", "error", loadErr)
+	} else if merged.Vercel {
+		return false, nil
+	}
 
-		targetSettingsPath := filepath.Join(repoRoot, targetFile)
-		targetSettings, err := settings.LoadFromFile(targetSettingsPath)
-		if err != nil {
-			return false, fmt.Errorf("load settings: %w", err)
-		}
-		if targetSettings.Vercel {
-			return false, nil
-		}
-
-		if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
-			config != nil && alreadyDisabled {
-			targetSettings.Vercel = true
-			if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
-				return false, fmt.Errorf("save settings: %w", err)
-			}
-			fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
-			return true, nil
-		}
-
-		if promptFn == nil {
-			if !interactive.CanPromptInteractively() {
-				fmt.Fprintf(w, "Note: Vercel detected. Run `entire configure` interactively to disable deployments for `%s` branches.\n", vercelconfig.BranchPattern)
-				return false, nil
-			}
-			promptFn = promptVercelDeploymentDisable
-		}
-
-		disableDeployments, err := promptFn()
-		if err != nil {
-			return false, fmt.Errorf("vercel prompt: %w", err)
-		}
-		if !disableDeployments {
-			return false, nil
-		}
-
+	if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
+		config != nil && alreadyDisabled {
 		targetSettings.Vercel = true
 		if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 			return false, fmt.Errorf("save settings: %w", err)
 		}
-
-		fmt.Fprintf(w, "✓ Updated %s to block Vercel deploys of Entire metadata branch\n", configDisplay)
+		fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
 		return true, nil
 	}
 
-	return false, nil
+	if promptFn == nil {
+		if !interactive.CanPromptInteractively() {
+			fmt.Fprintf(w, "Note: Vercel detected. Run `entire configure` interactively to disable deployments for `%s` branches.\n", vercelconfig.BranchPattern)
+			return false, nil
+		}
+		promptFn = promptVercelDeploymentDisable
+	}
+
+	disableDeployments, err := promptFn()
+	if err != nil {
+		return false, fmt.Errorf("vercel prompt: %w", err)
+	}
+	if !disableDeployments {
+		return false, nil
+	}
+
+	targetSettings.Vercel = true
+	if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
+		return false, fmt.Errorf("save settings: %w", err)
+	}
+
+	fmt.Fprintf(w, "✓ Updated %s to block Vercel deploys of Entire metadata branch\n", configDisplay)
+	return true, nil
+}
+
+// detectVercelProject reports the name vercel.json is checked in under, empty
+// when there is none, and whether the worktree holds a Vercel project at all:
+// a vercel.json, a .vercel directory or a vercel.ts. A check that fails is
+// noted on w and counts as no project, so enable goes on without the prompt.
+func detectVercelProject(w io.Writer, repoRoot string, worktree *os.Root) (vercelJSONName string, found bool) {
+	vercelJSONName, err := worktreeFileName(repoRoot, worktree, vercelconfig.FileName)
+	if err != nil {
+		fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", vercelconfig.FileName, err)
+		return "", false
+	}
+	if vercelJSONName != "" {
+		return vercelJSONName, true
+	}
+	for _, name := range []string{".vercel", "vercel.ts"} {
+		marker, statErr := worktreeFileName(repoRoot, worktree, name)
+		if statErr != nil {
+			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", name, statErr)
+			return "", false
+		}
+		if marker != "" {
+			return "", true
+		}
+	}
+	return "", false
 }
 
 func promptVercelDeploymentDisable() (bool, error) {
