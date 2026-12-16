@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"runtime"
@@ -18,6 +19,8 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/procsignal"
 	"github.com/spf13/cobra"
@@ -299,7 +302,7 @@ func runLogin(ctx context.Context, outW, errW io.Writer, client deviceAuthClient
 		return fmt.Errorf("complete login: %w", err)
 	}
 
-	return persistLogin(outW, client.BaseURL(), issuer, result.accessToken, result.refreshToken)
+	return persistLogin(ctx, outW, client.BaseURL(), issuer, result.accessToken, result.refreshToken)
 }
 
 type loginTokens struct {
@@ -457,7 +460,7 @@ func runBrowserLogin(ctx context.Context, outW, errW io.Writer, flow browserAuth
 		return fmt.Errorf("complete login: %w", err)
 	}
 
-	return persistLogin(outW, baseURL, issuer, token, refreshToken)
+	return persistLogin(ctx, outW, baseURL, issuer, token, refreshToken)
 }
 
 // persistLogin validates the freshly-issued access token and records it in
@@ -481,7 +484,7 @@ func runBrowserLogin(ctx context.Context, outW, errW io.Writer, flow browserAuth
 // A jurisdiction the account is not homed in can legitimately mint (the apex
 // geo-routes the device flow, so an AU-homed account can be served by EU); the
 // home region travels in the home_jurisdiction claim, not in iss.
-func persistLogin(outW io.Writer, dialled, adoptedIssuer, token, refreshToken string) error {
+func persistLogin(ctx context.Context, outW io.Writer, dialled, adoptedIssuer, token, refreshToken string) error {
 	expected := dialled
 	if adoptedIssuer != "" {
 		expected = adoptedIssuer
@@ -493,12 +496,46 @@ func persistLogin(outW io.Writer, dialled, adoptedIssuer, token, refreshToken st
 	// Record the login in the shared contexts.json credential model — the
 	// single store every consumer (control plane, data API, git remote
 	// helper, entiredb's CLIs) resolves against.
-	if _, err := auth.RecordLoginContext(token, refreshToken, true); err != nil {
+	if _, err := auth.RecordLoginContext(token, refreshToken, loginLabel(ctx, expected, token), true); err != nil {
 		return fmt.Errorf("save login: %w", withHeadlessStoreHint(err))
 	}
 
 	fmt.Fprintln(outW, loginCompleteLine(token, dialled))
 	return nil
+}
+
+// loginLabelTimeout bounds the /me lookup that names a new login. The login
+// has already succeeded, so a slow login server only costs the friendly name.
+const loginLabelTimeout = 5 * time.Second
+
+// loginLabel is a seam so tests never ask a real login server.
+var loginLabel = labelFromMe
+
+// labelFromMe asks coreURL's /me how to name a new login: the account's
+// username, else "<provider>:<email>" for the provider it signed in through.
+// It returns "" when /me fails or has neither, which leaves the name to the
+// token's claims.
+func labelFromMe(ctx context.Context, coreURL, token string) string {
+	ctx, cancel := context.WithTimeout(ctx, loginLabelTimeout)
+	defer cancel()
+	client, err := coreapi.NewWithBearer(coreURL, token)
+	if err != nil {
+		logging.Debug(ctx, "login: cannot name the login from /me", slog.String("error", err.Error()))
+		return ""
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		logging.Debug(ctx, "login: cannot name the login from /me", slog.String("error", err.Error()))
+		return ""
+	}
+	if username, _ := me.Global.Username.Get(); username != "" {
+		return username
+	}
+	provider := me.Auth.Provider
+	if email := me.Global.ProviderEmails.Value[provider]; provider != "" && email != "" {
+		return provider + ":" + email
+	}
+	return ""
 }
 
 // loginCompleteLine names the issuer when it differs from the host the user

@@ -44,8 +44,9 @@ func (e *credStoreWriteError) Unwrap() []error { return []error{e.inner, ErrCred
 //
 // Contexts are keyed by account (core URL + sub): logging in again as the
 // same account updates its context in place whichever provider it signed in
-// through, while a second account on the same core gets its own context
-// (named handle@host). contexts.File.NameFor owns that naming.
+// through, while a second account on the same core gets its own context,
+// named <label>@<host> by contexts.File.NameFor. label is the caller's
+// friendlier name for the account, or "" to name it from the token's claims.
 //
 // activate controls current_context: true makes the just-completed login
 // active (kubectl use-context style); false records it without switching
@@ -58,7 +59,7 @@ func (e *credStoreWriteError) Unwrap() []error { return []error{e.inner, ErrCred
 // keychain layout.
 //
 // Returns the context name on success.
-func RecordLoginContext(rawToken, refreshToken string, activate bool) (string, error) {
+func RecordLoginContext(rawToken, refreshToken, label string, activate bool) (string, error) {
 	claims, err := tokens.ParseClaims(rawToken)
 	if err != nil {
 		return "", fmt.Errorf("parse login token claims: %w", err)
@@ -110,7 +111,7 @@ func RecordLoginContext(rawToken, refreshToken string, activate bool) (string, e
 	var replacedLegacy *contexts.Context
 	if modErr := contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) {
 		var existing *contexts.Context
-		name, existing = f.NameFor(claims)
+		name, existing = f.NameFor(claims, label)
 		next := &contexts.Context{
 			Name:            name,
 			CoreURL:         coreURL,

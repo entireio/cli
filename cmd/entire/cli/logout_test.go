@@ -775,7 +775,7 @@ func seedLogin(t *testing.T, coreURL, handle string) {
 	t.Helper()
 	exp := time.Now().Add(time.Hour).Unix()
 	jwt := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, coreURL, handle, handle, exp))
-	if _, err := auth.RecordLoginContext(jwt, "", true); err != nil {
+	if _, err := auth.RecordLoginContext(jwt, "", "", true); err != nil {
 		t.Fatalf("seed login %s: %v", handle, err)
 	}
 }
@@ -787,7 +787,7 @@ func seedExpiredLogin(t *testing.T, coreURL, handle string) {
 	seedLogin(t, coreURL, handle)
 	if _, err := auth.RecordLoginContext(
 		makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, coreURL, handle, handle, time.Now().Add(time.Hour).Unix())),
-		"entr_old", true); err != nil {
+		"entr_old", "", true); err != nil {
 		t.Fatalf("seed refresh token: %v", err)
 	}
 	past := time.Now().Add(-time.Hour).Unix()

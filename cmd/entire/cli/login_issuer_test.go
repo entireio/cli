@@ -350,7 +350,7 @@ func TestPersistLogin_DispatchedLoginNamesTheRegion(t *testing.T) {
 
 	var out bytes.Buffer
 	token := loginTestJWT(t, testRegionalIssuer)
-	if err := persistLogin(&out, "https://auth.entire.io", testRegionalIssuer, token, "refresh-token"); err != nil {
+	if err := persistLogin(t.Context(), &out, "https://auth.entire.io", testRegionalIssuer, token, "refresh-token"); err != nil {
 		t.Fatalf("persistLogin() = %v, want nil", err)
 	}
 	if !strings.Contains(out.String(), testRegionalIssuer) {
@@ -393,7 +393,7 @@ func TestPersistLogin_RejectsATokenFromAnotherRegion(t *testing.T) {
 	var out bytes.Buffer
 	// Handed off to us.auth.entire.io; token claims eu.auth.entire.io.
 	token := loginTestJWT(t, "https://eu.auth.entire.io")
-	err := persistLogin(&out, "https://auth.entire.io", testRegionalIssuer, token, "refresh-token")
+	err := persistLogin(t.Context(), &out, "https://auth.entire.io", testRegionalIssuer, token, "refresh-token")
 	if err == nil {
 		t.Fatal("persistLogin() = nil, want an iss-mismatch rejection")
 	}

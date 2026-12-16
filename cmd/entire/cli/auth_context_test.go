@@ -28,7 +28,7 @@ func TestResolveStatusTarget_PrefersActiveContext(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
+	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp)), "", "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestResolveStatusTarget_PrefersRefreshedToken(t *testing.T) {
 
 	// Stored token is expired; a raw read would 401 at /me → "re-login".
 	expired := time.Now().Add(-time.Hour).Unix()
-	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, expired)), "entr_refresh", true); err != nil {
+	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, expired)), "entr_refresh", "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
 
@@ -89,7 +89,7 @@ func TestResolveStatusTarget_FallsBackToStoredWhenRefreshFails(t *testing.T) {
 
 	exp := time.Now().Add(time.Hour).Unix()
 	stored := makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp))
-	if _, err := auth.RecordLoginContext(stored, "", true); err != nil {
+	if _, err := auth.RecordLoginContext(stored, "", "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
 
@@ -119,7 +119,7 @@ func TestResolveStatusTarget_UnreachableKeyringErrors(t *testing.T) {
 
 	exp := time.Now().Add(time.Hour).Unix()
 	stored := makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp))
-	if _, err := auth.RecordLoginContext(stored, "", true); err != nil {
+	if _, err := auth.RecordLoginContext(stored, "", "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
 	// The login is saved, but the keyring now cannot be searched.
@@ -191,7 +191,7 @@ func TestRunAuthContexts(t *testing.T) {
 
 	exp := time.Now().Add(time.Hour).Unix()
 	token := makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core.example.com","sub":"alice","handle":"alice","exp":%d}`, exp))
-	if _, err := auth.RecordLoginContext(token, "", true); err != nil {
+	if _, err := auth.RecordLoginContext(token, "", "", true); err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}
 
@@ -222,10 +222,10 @@ func TestCompleteContextNames(t *testing.T) {
 	exp := time.Now().Add(time.Hour).Unix()
 
 	// Two contexts; the second one recorded with activate=true is current.
-	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-a.example.com","sub":"alice","handle":"alice","exp":%d}`, exp)), "", false); err != nil {
+	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-a.example.com","sub":"alice","handle":"alice","exp":%d}`, exp)), "", "", false); err != nil {
 		t.Fatalf("record core-a: %v", err)
 	}
-	currentName, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-b.example.com","sub":"bob","handle":"bob","exp":%d}`, exp)), "", true)
+	currentName, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-b.example.com","sub":"bob","handle":"bob","exp":%d}`, exp)), "", "", true)
 	if err != nil {
 		t.Fatalf("record core-b: %v", err)
 	}
@@ -294,7 +294,7 @@ func setupContextsForUse(t *testing.T, hosts ...string) []string {
 	names := make([]string, 0, len(hosts))
 	for i, host := range hosts {
 		claims := fmt.Sprintf(`{"iss":"https://%s","sub":"user-%d","handle":"user-%d","exp":%d}`, host, i, i, exp)
-		name, err := auth.RecordLoginContext(makeContextJWT(t, claims), "", i == 0)
+		name, err := auth.RecordLoginContext(makeContextJWT(t, claims), "", "", i == 0)
 		if err != nil {
 			t.Fatalf("record %s: %v", host, err)
 		}

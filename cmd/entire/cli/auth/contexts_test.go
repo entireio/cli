@@ -96,7 +96,7 @@ func TestRecordLoginContext_RefreshFirstOrdering(t *testing.T) {
 
 	exp := time.Now().Add(2 * time.Hour).Unix()
 	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"alice","exp":%d}`, coreURL, sub, exp))
-	if _, err := RecordLoginContext(token, "entr_login_new", true); err == nil {
+	if _, err := RecordLoginContext(token, "entr_login_new", "", true); err == nil {
 		t.Fatal("RecordLoginContext: want error when access write fails")
 	}
 	// The refresh token must already be the new one (written first), and no
@@ -120,14 +120,14 @@ func TestRecordLoginContext_WritesContextAndToken(t *testing.T) {
 	const coreURL = "https://core.example.com"
 	const sub = "acct-alice"
 	exp := time.Now().Add(2 * time.Hour).Unix()
-	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"alice","exp":%d}`, coreURL, sub, exp))
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"alice","provider":"github","exp":%d}`, coreURL, sub, exp))
 
-	name, err := RecordLoginContext(token, "", true)
+	name, err := RecordLoginContext(token, "", "", true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}
-	if name != "alice@core.example.com" {
-		t.Fatalf("context name = %q, want alice@core.example.com", name)
+	if name != "github:alice@core.example.com" {
+		t.Fatalf("context name = %q, want github:alice@core.example.com", name)
 	}
 
 	// Context recorded and made current.
@@ -199,11 +199,11 @@ func TestRemoveContext(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	first, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "entr_a", true)
+	first, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "entr_a", "", true)
 	if err != nil {
 		t.Fatalf("record a: %v", err)
 	}
-	active, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "entr_b", true)
+	active, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "entr_b", "", true)
 	if err != nil {
 		t.Fatalf("record b: %v", err)
 	}
@@ -245,10 +245,10 @@ func TestSetCurrentContext(t *testing.T) {
 
 	// Two contexts from two cores; the second becomes current on login.
 	exp := time.Now().Add(time.Hour).Unix()
-	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
+	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "", "alice", true); err != nil {
 		t.Fatalf("record a: %v", err)
 	}
-	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
+	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "", "alice", true); err != nil {
 		t.Fatalf("record b: %v", err)
 	}
 
@@ -290,19 +290,19 @@ func TestRecordLoginContext_SameCoreDifferentAccountsCoexist(t *testing.T) {
 	const coreURL = "https://core.example.com"
 	exp := time.Now().Add(time.Hour).Unix()
 
-	aliceName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp)), "", true)
+	aliceName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","provider":"github","exp":%d}`, coreURL, exp)), "", "", true)
 	if err != nil {
 		t.Fatalf("record alice: %v", err)
 	}
-	bobName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-bob","handle":"bob","exp":%d}`, coreURL, exp)), "", true)
+	bobName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-bob","handle":"google-456","provider":"google","exp":%d}`, coreURL, exp)), "", "google:bob@gmail.com", true)
 	if err != nil {
 		t.Fatalf("record bob: %v", err)
 	}
-	if aliceName != "alice@core.example.com" {
-		t.Fatalf("first login name = %q, want alice@core.example.com", aliceName)
+	if aliceName != "github:alice@core.example.com" {
+		t.Fatalf("first login name = %q, want github:alice@core.example.com", aliceName)
 	}
-	if bobName != "bob@core.example.com" {
-		t.Fatalf("second login name = %q, want bob@core.example.com", bobName)
+	if bobName != "google:bob@gmail.com@core.example.com" {
+		t.Fatalf("second login name = %q, want google:bob@gmail.com@core.example.com", bobName)
 	}
 
 	f, err := contexts.Load(cfgDir)
@@ -316,8 +316,9 @@ func TestRecordLoginContext_SameCoreDifferentAccountsCoexist(t *testing.T) {
 		t.Fatalf("alice context lost or wrong sub: %+v", a)
 	}
 
-	// The same account through another provider reuses alice's context.
-	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"google-123","exp":%d}`, coreURL, exp)), "", true)
+	// The same account through another provider, now with a username, keeps
+	// alice's context and its name.
+	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"google-123","provider":"google","exp":%d}`, coreURL, exp)), "", "alice", true)
 	if err != nil {
 		t.Fatalf("re-login alice: %v", err)
 	}
@@ -359,7 +360,7 @@ func TestRecordLoginContext_ReplacesLegacyContext(t *testing.T) {
 	}
 
 	exp := time.Now().Add(time.Hour).Unix()
-	name, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp)), "new-refresh", true)
+	name, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp)), "new-refresh", "", true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}
@@ -392,7 +393,7 @@ func TestRecordLoginContext_RejectsTokenWithoutSub(t *testing.T) {
 	t.Cleanup(restore)
 
 	token := makeJWT(t, `{"iss":"https://core.example.com","handle":"alice"}`)
-	if _, err := RecordLoginContext(token, "", true); err == nil {
+	if _, err := RecordLoginContext(token, "", "", true); err == nil {
 		t.Fatal("expected error for token without sub claim, got nil")
 	}
 }
@@ -402,7 +403,7 @@ func TestRecordLoginContext_RejectsTokenWithoutIssuer(t *testing.T) {
 	t.Cleanup(restore)
 
 	token := makeJWT(t, `{"sub":"alice","handle":"alice"}`)
-	if _, err := RecordLoginContext(token, "", true); err == nil {
+	if _, err := RecordLoginContext(token, "", "", true); err == nil {
 		t.Fatal("expected error for token without iss claim, got nil")
 	}
 }
@@ -419,7 +420,7 @@ func TestRemoveContext_KeychainDeleteFailureAbortsLogout(t *testing.T) {
 
 	exp := time.Now().Add(time.Hour).Unix()
 	token := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp))
-	name, err := RecordLoginContext(token, testRefreshToken, true)
+	name, err := RecordLoginContext(token, testRefreshToken, "", true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}

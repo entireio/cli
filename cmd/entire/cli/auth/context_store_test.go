@@ -28,7 +28,7 @@ func seedAccountWithJurisdictionTokens(t *testing.T, handle string, audiences ..
 
 	exp := time.Now().Add(time.Hour).Unix()
 	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, testCoreURL, handle, handle, exp))
-	name, err := RecordLoginContext(token, testRefreshToken, true)
+	name, err := RecordLoginContext(token, testRefreshToken, "", true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext(%s): %v", handle, err)
 	}
@@ -222,7 +222,7 @@ func TestRecordLoginContext_ReloginKeepsJurisdictionAudiences(t *testing.T) {
 	name, _ := seedLoginWithJurisdictionTokens(t, audience)
 
 	exp := time.Now().Add(2 * time.Hour).Unix()
-	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, testCoreURL, exp)), testRefreshToken, true)
+	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, testCoreURL, exp)), testRefreshToken, "", true)
 	if err != nil {
 		t.Fatalf("re-login: %v", err)
 	}
