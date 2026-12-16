@@ -487,25 +487,11 @@ func qualifyRepoRef(forge, ownerRepo string) string {
 	return forge + "/" + ownerRepo
 }
 
-// forgeOfEntry reads which forge backs a directory entry. `provider` is the
-// field that answers it ("github" | "entire"), but it is optional and open on
-// the client (normalize.go strips its enum), so an entry that omits it falls
-// back to its placements' `mirror` flag — which agrees with provider on every
-// row of the live index, GitHub repos marking every placement true and native
-// repos every placement false.
-//
-// The flag is the FALLBACK and not the primary signal on purpose:
-// cell_fanout.go documents that `mirror` must never decide which placement
-// routes a repo, and keying the common path on it would invite exactly that
-// confusion. An entry with neither signal yields "" — a row in no forge's view,
-// rather than one bucketed into whichever is tested first.
-// It also reports whether `provider` is what answered. That matters to the
-// caller: the placement filter below may only be applied when it did NOT, since
-// the flag would then be both the classifier and the filter.
+// forgeOfEntry reads which forge backs a directory entry, and reports whether
+// `provider` answered. An empty provider falls back to the placements'
+// `mirror` flag. The caller applies its placement filter only when provider
+// answered, so the flag is never both classifier and filter.
 func forgeOfEntry(e coreapi.RepoIndexEntry) (forge string, fromProvider bool) {
-	// An empty provider falls through to the flag below. A provider this build
-	// does not know is a definite answer of "neither of ours", so a future
-	// forge's repo is not given a /gh/ clone URL.
 	if e.Provider != "" {
 		switch e.Provider {
 		case repoProviderGitHub:

@@ -741,8 +741,6 @@ func resolveRepoFilters(filters []string, repos []coreapi.RepoIndexEntry) (repoI
 		byID[r.ID] = r
 		slug := checkpointRepoSlug(r)
 		if forge, _ := forgeOfEntry(r); forge == "" && r.Provider == "" {
-			// A row with no provider and no placements names its repo as a
-			// bare GitHub name or a forge-qualified native name.
 			if strings.Count(name, "/") == 2 && (strings.HasPrefix(name, "gh/") || strings.HasPrefix(name, "et/")) {
 				slug = name
 			} else if strings.Count(name, "/") == 1 {

@@ -28,11 +28,6 @@ const (
 	protectionEmpty      = "Nothing is protected yet."
 	protectionMirrorNote = "GitHub mirror: branch protection is governed by the upstream repository. " +
 		"Its default branch is always protected on Entire; no rules can be added here."
-	// protectionUnknownNote covers every empty list whose provider was not
-	// established: empty, a value this build does not know
-	// (a forge added later), or a lookup that failed. Each of those is
-	// "we could not find out", which is not the same as "nothing is
-	// protected" — see reportNoProtectionRules.
 	protectionUnknownNote = "No branch-protection rules are set here on Entire. This repository's " +
 		"provider could not be determined, so whether protection is governed elsewhere is unknown; " +
 		"a mirror's rules are its upstream's."
@@ -136,15 +131,8 @@ func newRepoProtectionListCmd() *cobra.Command {
 // upstream's, and the data plane protects its default branch regardless — so
 // "nothing is protected" would misstate it.
 //
-// All three outcomes are identified positively, and "native" is not the else
-// of "mirror". `provider` may be empty and is open
-// (`readModelEnumFields` drops its enum, so a forge added later decodes
-// verbatim), and in JSON mode the lookup may fail outright. Every one of
-// those is "we could not find out", which is not evidence that nothing is
-// protected — treating it as such is how an unqualified "Nothing is
-// protected yet." would come to hide a mirror's upstream rules. Only
-// repoProviderEntire earns that sentence; everything else gets
-// protectionUnknownNote.
+// Only repoProviderEntire earns "Nothing is protected yet."; any other
+// provider, or a failed lookup, gets protectionUnknownNote.
 //
 // The caveat reaches --json callers too, on stderr: stdout stays the bare
 // array a script parses, but a script concluding "no rules ⇒ nothing is

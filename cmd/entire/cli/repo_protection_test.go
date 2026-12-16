@@ -335,11 +335,6 @@ func TestRepoProtection_NameNeedsProject(t *testing.T) {
 	assert.Empty(t, fake.patches)
 }
 
-// "Nothing is protected yet." asserts that nothing protects this repository,
-// so it needs the provider to be positively "entire". `provider` may be empty
-// and is open (its enum is stripped, so a forge added later decodes verbatim), and the lookup can fail outright — each of those
-// is "we could not find out", and answering it with the native sentence is
-// how an empty list would come to hide a mirror's upstream rules.
 func TestRepoProtection_EmptyListNeedsAPositivelyNativeProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
