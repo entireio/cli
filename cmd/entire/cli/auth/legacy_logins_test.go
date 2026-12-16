@@ -208,6 +208,42 @@ func TestRemoveContext_HoldsTheRefreshLock(t *testing.T) {
 	}
 }
 
+// A writer that skips the refresh lock and moves the entry to other keychain
+// slots mid-logout gets an error, and the entry stays for a retry to clean up.
+func TestRemoveContext_KeepsAnEntryThatMovedMidLogout(t *testing.T) {
+	cfgDir, tokensPath, _ := isolateLegacyLogins(t)
+	alice := legacyContext("core.example.com", "alice")
+	if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: alice.Name, Contexts: []*contexts.Context{alice}}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	seedLegacyTokens(t, alice, "entr_refresh")
+
+	moved := false
+	t.Cleanup(tokenstore.UseObservingBackendForTesting(tokensPath, func(op, _, _ string) {
+		if op != "delete" || moved {
+			return
+		}
+		moved = true
+		if err := contexts.Modify(cfgDir, func(f *contexts.File) (bool, error) {
+			f.Find(alice.Name).Sub = legacySub
+			return true, nil
+		}); err != nil {
+			t.Errorf("move mid-logout: %v", err)
+		}
+	}))
+
+	if err := RemoveContext(alice.Name); err == nil {
+		t.Fatal("RemoveContext: want an error when the entry moved mid-logout")
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if f.Find(alice.Name) == nil {
+		t.Fatal("entry removed although its credentials moved")
+	}
+}
+
 // Reading the tokens of a login saved by an earlier release migrates every
 // such login first, reports the ones with no credentials left, and reads
 // from the migrated slot.
