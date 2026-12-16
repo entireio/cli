@@ -10,12 +10,12 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/e2e/agents"
 	"github.com/entireio/cli/e2e/entire"
 	"github.com/entireio/cli/e2e/testutil"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 func TestMain(m *testing.M) {

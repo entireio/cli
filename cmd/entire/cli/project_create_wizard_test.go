@@ -22,10 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/internal/coreapi"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 const (
@@ -737,8 +737,8 @@ func TestWizardLoginNote_SilentUnderEntireToken(t *testing.T) {
 	require.NoError(t, contexts.Save(dir, &contexts.File{
 		CurrentContext: "work",
 		Contexts: []*contexts.Context{
-			{Name: "work", CoreURL: "https://core.work.example", Handle: "me", KeychainService: "kc:work"},
-			{Name: "home", CoreURL: "https://core.home.example", Handle: "me", KeychainService: "kc:home"},
+			{Name: "work", CoreURL: "https://core.work.example", Sub: "me", KeychainService: "kc:work"},
+			{Name: "home", CoreURL: "https://core.home.example", Sub: "me", KeychainService: "kc:home"},
 		},
 	}))
 	require.Equal(t, "Using context 'work'.", wizardLoginNote(), "two logins saved: the active one is named")

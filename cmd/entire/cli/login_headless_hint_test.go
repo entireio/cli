@@ -28,11 +28,11 @@ func failingTokenStore(t *testing.T) {
 }
 
 // loginTestJWT builds a token that passes validateReceivedToken and carries
-// the iss/handle claims RecordLoginContext keys on.
+// the iss/sub claims RecordLoginContext keys on.
 func loginTestJWT(t *testing.T, issuer string) string {
 	t.Helper()
 	exp := time.Now().Add(time.Hour).Unix()
-	return makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, issuer, exp))
+	return makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, issuer, exp))
 }
 
 // A login that reaches token persistence and fails there must tell headless
@@ -105,7 +105,7 @@ func TestPersistLogin_NonStoreFailure_NoHint(t *testing.T) {
 
 	exp := time.Now().Add(time.Hour).Unix()
 	// iss mismatch with baseURL fails validateReceivedToken before any store write.
-	token := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://other.test","handle":"alice","exp":%d}`, exp))
+	token := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://other.test","sub":"alice","handle":"alice","exp":%d}`, exp))
 
 	var out bytes.Buffer
 	err := persistLogin(&out, "https://example.test", "", token, "refresh-token")

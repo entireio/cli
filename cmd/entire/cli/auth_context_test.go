@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/spf13/cobra"
 )
@@ -28,7 +28,7 @@ func TestResolveStatusTarget_PrefersActiveContext(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
+	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestResolveStatusTarget_PrefersRefreshedToken(t *testing.T) {
 
 	// Stored token is expired; a raw read would 401 at /me → "re-login".
 	expired := time.Now().Add(-time.Hour).Unix()
-	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","handle":"alice","exp":%d}`, expired)), "entr_refresh", true); err != nil {
+	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, expired)), "entr_refresh", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
 
@@ -88,7 +88,7 @@ func TestResolveStatusTarget_FallsBackToStoredWhenRefreshFails(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	stored := makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","handle":"alice","exp":%d}`, exp))
+	stored := makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp))
 	if _, err := auth.RecordLoginContext(stored, "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestResolveStatusTarget_UnreachableKeyringErrors(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	stored := makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","handle":"alice","exp":%d}`, exp))
+	stored := makeContextJWT(t, fmt.Sprintf(`{"iss":"`+testCoreURL+`","sub":"alice","handle":"alice","exp":%d}`, exp))
 	if _, err := auth.RecordLoginContext(stored, "", true); err != nil {
 		t.Fatalf("record context: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestRunAuthContexts(t *testing.T) {
 	}
 
 	exp := time.Now().Add(time.Hour).Unix()
-	token := makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core.example.com","handle":"alice","exp":%d}`, exp))
+	token := makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core.example.com","sub":"alice","handle":"alice","exp":%d}`, exp))
 	if _, err := auth.RecordLoginContext(token, "", true); err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestRunAuthContexts(t *testing.T) {
 		t.Fatalf("runAuthContexts: %v", err)
 	}
 	got := out.String()
-	for _, hdr := range []string{"CONTEXT", "HANDLE", "LOGIN SERVER"} {
+	for _, hdr := range []string{"CONTEXT", "LOGIN SERVER"} {
 		if !strings.Contains(got, hdr) {
 			t.Fatalf("listing = %q, want column header %q", got, hdr)
 		}
@@ -208,11 +208,8 @@ func TestRunAuthContexts(t *testing.T) {
 	if !strings.Contains(got, activeContextMarker) {
 		t.Fatalf("listing = %q, want the active context flagged %q", got, activeContextMarker)
 	}
-	if !strings.Contains(got, "core.example.com") {
-		t.Fatalf("listing = %q, want context core.example.com", got)
-	}
-	if !strings.Contains(got, "alice") {
-		t.Fatalf("listing = %q, want handle alice", got)
+	if !strings.Contains(got, "alice@core.example.com") {
+		t.Fatalf("listing = %q, want context alice@core.example.com", got)
 	}
 }
 
@@ -225,10 +222,10 @@ func TestCompleteContextNames(t *testing.T) {
 	exp := time.Now().Add(time.Hour).Unix()
 
 	// Two contexts; the second one recorded with activate=true is current.
-	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-a.example.com","handle":"alice","exp":%d}`, exp)), "", false); err != nil {
+	if _, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-a.example.com","sub":"alice","handle":"alice","exp":%d}`, exp)), "", false); err != nil {
 		t.Fatalf("record core-a: %v", err)
 	}
-	currentName, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-b.example.com","handle":"bob","exp":%d}`, exp)), "", true)
+	currentName, err := auth.RecordLoginContext(makeContextJWT(t, fmt.Sprintf(`{"iss":"https://core-b.example.com","sub":"bob","handle":"bob","exp":%d}`, exp)), "", true)
 	if err != nil {
 		t.Fatalf("record core-b: %v", err)
 	}
@@ -241,7 +238,7 @@ func TestCompleteContextNames(t *testing.T) {
 		t.Fatalf("completions = %v, want 2 entries", got)
 	}
 
-	// Each entry is "name\tdescription" carrying handle and core URL; the
+	// Each entry is "name\tdescription" carrying the core URL; the
 	// active context is annotated "(active)" and no other entry is.
 	var activeCount int
 	for _, entry := range got {
@@ -253,8 +250,8 @@ func TestCompleteContextNames(t *testing.T) {
 			if !strings.Contains(desc, "(active)") {
 				t.Fatalf("active entry %q missing (active) marker", entry)
 			}
-			if !strings.Contains(desc, "bob") || !strings.Contains(desc, "core-b.example.com") {
-				t.Fatalf("active entry %q missing handle/core URL", entry)
+			if !strings.Contains(desc, "core-b.example.com") {
+				t.Fatalf("active entry %q missing core URL", entry)
 			}
 			activeCount++
 		} else if strings.Contains(desc, "(active)") {
@@ -296,7 +293,7 @@ func setupContextsForUse(t *testing.T, hosts ...string) []string {
 	exp := time.Now().Add(time.Hour).Unix()
 	names := make([]string, 0, len(hosts))
 	for i, host := range hosts {
-		claims := fmt.Sprintf(`{"iss":"https://%s","handle":"user-%d","exp":%d}`, host, i, exp)
+		claims := fmt.Sprintf(`{"iss":"https://%s","sub":"user-%d","handle":"user-%d","exp":%d}`, host, i, i, exp)
 		name, err := auth.RecordLoginContext(makeContextJWT(t, claims), "", i == 0)
 		if err != nil {
 			t.Fatalf("record %s: %v", host, err)
@@ -378,14 +375,14 @@ func TestSelectContextToUse_NoTerminalNamesThePositional(t *testing.T) {
 }
 
 // TestContextPickerTable pins the picker rows: one per context, valued by the
-// name SetCurrentContext takes, carrying the handle and login server that tell
+// name SetCurrentContext takes, carrying the login server that tells
 // similarly-named logins apart, and exactly one marked active.
 func TestContextPickerTable(t *testing.T) {
 	t.Parallel()
 
 	all := []*contexts.Context{
-		{Name: "prod", Handle: "alice", CoreURL: "https://core-a.example.com"},
-		{Name: "staging", Handle: "bob", CoreURL: "https://core-b.example.com"},
+		{Name: "prod", Sub: "alice", CoreURL: "https://core-a.example.com"},
+		{Name: "staging", Sub: "bob", CoreURL: "https://core-b.example.com"},
 		{Name: "bare"},
 	}
 
@@ -394,7 +391,7 @@ func TestContextPickerTable(t *testing.T) {
 		t.Fatalf("options = %d, want one per context (%d)", len(options), len(all))
 	}
 
-	for _, col := range []string{"CONTEXT", "HANDLE", "LOGIN SERVER"} {
+	for _, col := range []string{"CONTEXT", "LOGIN SERVER"} {
 		if !strings.Contains(header, col) {
 			t.Errorf("header = %q, want column %q (the same ones `auth contexts` prints)", header, col)
 		}
@@ -419,27 +416,27 @@ func TestContextPickerTable(t *testing.T) {
 		t.Fatalf("want exactly one (active) row, got %d", activeCount)
 	}
 
-	// Missing handle / login server become the listing's placeholder dash, so
-	// the row keeps its columns instead of collapsing to a bare name.
-	if got := strings.Fields(options[2].Key); len(got) != 3 || got[0] != "bare" || got[1] != placeholderDash || got[2] != placeholderDash {
-		t.Errorf("row for a handle-less, URL-less context = %q, want name plus two %q placeholders", options[2].Key, placeholderDash)
+	// A missing login server becomes the listing's placeholder dash, so the
+	// row keeps its columns instead of collapsing to a bare name.
+	if got := strings.Fields(options[2].Key); len(got) != 2 || got[0] != "bare" || got[1] != placeholderDash {
+		t.Errorf("row for a URL-less context = %q, want name plus a %q placeholder", options[2].Key, placeholderDash)
 	}
-	if !strings.Contains(options[0].Key, "alice") || !strings.Contains(options[0].Key, "core-a.example.com") {
-		t.Errorf("row = %q, want the handle and login server", options[0].Key)
+	if !strings.Contains(options[0].Key, "core-a.example.com") {
+		t.Errorf("row = %q, want the login server", options[0].Key)
 	}
 }
 
 // TestContextPickerTable_ColumnsAlign pins the alignment that makes this a
-// table rather than three fields with spaces between them: every column starts
+// table rather than two fields with spaces between them: every column starts
 // at the same offset in the header and in every row, and the header is
 // indented past huh's cursor so it sits above the option text.
 func TestContextPickerTable_ColumnsAlign(t *testing.T) {
 	t.Parallel()
 
 	all := []*contexts.Context{
-		{Name: "p", Handle: "a-very-long-handle", CoreURL: "https://short"},
-		{Name: "a-very-long-context-name", Handle: "b", CoreURL: "https://a-much-longer-login-server.example.com"},
-		{Name: "mid", Handle: "carol", CoreURL: "https://core.example.com"},
+		{Name: "p", Sub: "a-very-long-handle", CoreURL: "https://short"},
+		{Name: "a-very-long-context-name", Sub: "b", CoreURL: "https://a-much-longer-login-server.example.com"},
+		{Name: "mid", Sub: "carol", CoreURL: "https://core.example.com"},
 	}
 
 	header, options := contextPickerTable(all, "mid")
@@ -452,8 +449,8 @@ func TestContextPickerTable_ColumnsAlign(t *testing.T) {
 	// indents the rows itself). Anchored on the labels rather than on gaps,
 	// because "LOGIN SERVER" contains a space of its own.
 	bare := strings.TrimPrefix(header, selectOptionIndent)
-	want := make([]int, 0, 3)
-	for _, col := range []string{"CONTEXT", "HANDLE", "LOGIN SERVER"} {
+	want := make([]int, 0, 2)
+	for _, col := range []string{"CONTEXT", "LOGIN SERVER"} {
 		at := strings.Index(bare, col)
 		if at < 0 {
 			t.Fatalf("header %q is missing column %q", header, col)
@@ -465,7 +462,7 @@ func TestContextPickerTable_ColumnsAlign(t *testing.T) {
 	// space-separated runs.
 	for _, opt := range options {
 		got := columnOffsets(opt.Key)
-		if len(got) < 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		if len(got) < 2 || got[0] != want[0] || got[1] != want[1] {
 			t.Errorf("row %q starts columns at %v, want the header's %v", opt.Key, got, want)
 		}
 	}
@@ -480,8 +477,8 @@ func TestContextTableMatchesPicker(t *testing.T) {
 	t.Parallel()
 
 	all := []*contexts.Context{
-		{Name: "prod", Handle: "alice", CoreURL: "https://core-a.example.com"},
-		{Name: "staging", Handle: "bob", CoreURL: "https://a-much-longer-login-server.example.com"},
+		{Name: "prod", Sub: "alice", CoreURL: "https://core-a.example.com"},
+		{Name: "staging", Sub: "bob", CoreURL: "https://a-much-longer-login-server.example.com"},
 		{Name: "bare"},
 	}
 

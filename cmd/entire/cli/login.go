@@ -546,7 +546,7 @@ func withHeadlessStoreHint(err error) error {
 //
 // It also enforces what the contexts model needs up front:
 // RecordLoginContext — the sole persistence path — keys the context and
-// keychain slot on the token's iss and handle/sub claims, so a token
+// keychain slot on the token's iss and sub claims, so a token
 // without parseable claims can never complete a login. Rejecting it here
 // names the requirement instead of surfacing a parse error from the save
 // step. Entire-core always issues claim-bearing JWTs; opaque-token-only
@@ -562,8 +562,8 @@ func validateReceivedToken(rawToken, issuerURL string, now time.Time) error {
 	if claims.Issuer == "" {
 		return errors.New("token has no iss claim; cannot record a login context")
 	}
-	if claims.Handle == "" && claims.Subject == "" {
-		return errors.New("token has no handle or sub claim; cannot record a login context")
+	if claims.Subject == "" {
+		return errors.New("token has no sub claim; cannot record a login context")
 	}
 
 	// iss check: the token must claim to come from the issuer we sent

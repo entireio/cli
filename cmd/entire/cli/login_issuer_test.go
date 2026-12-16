@@ -310,12 +310,12 @@ func TestValidateReceivedToken_AcceptsRegionalIssuerUnderTheApex(t *testing.T) {
 	now := time.Now()
 	exp := now.Add(time.Hour).Unix()
 
-	ok := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://us.auth.entire.io","handle":"alice","exp":%d}`, exp))
+	ok := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://us.auth.entire.io","sub":"alice","handle":"alice","exp":%d}`, exp))
 	if err := validateReceivedToken(ok, "https://auth.entire.io", now); err != nil {
 		t.Fatalf("validateReceivedToken(regional iss) = %v, want nil", err)
 	}
 
-	evil := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://auth.entire.io.evil.com","handle":"alice","exp":%d}`, exp))
+	evil := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://auth.entire.io.evil.com","sub":"alice","handle":"alice","exp":%d}`, exp))
 	if err := validateReceivedToken(evil, "https://auth.entire.io", now); err == nil {
 		t.Fatal("validateReceivedToken(lookalike iss) = nil, want an iss-mismatch error")
 	}
@@ -325,8 +325,8 @@ func TestLoginCompleteLine(t *testing.T) {
 	t.Parallel()
 
 	exp := time.Now().Add(time.Hour).Unix()
-	regional := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://us.auth.entire.io","handle":"alice","exp":%d}`, exp))
-	same := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://auth.entire.io","handle":"alice","exp":%d}`, exp))
+	regional := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://us.auth.entire.io","sub":"alice","handle":"alice","exp":%d}`, exp))
+	same := makeJWT(t, `{"alg":"RS256"}`, fmt.Sprintf(`{"iss":"https://auth.entire.io","sub":"alice","handle":"alice","exp":%d}`, exp))
 
 	if got := loginCompleteLine(regional, "https://auth.entire.io"); !strings.Contains(got, "https://us.auth.entire.io") {
 		t.Errorf("loginCompleteLine(regional) = %q, want it to name the issuer", got)

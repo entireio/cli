@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -54,17 +54,25 @@ func removeContextLocked(pick func(*contexts.File) *contexts.Context) error {
 // recorded audience — each of those authorizes git against every repo the
 // account can reach. A missing entry is fine; any other failure surfaces so
 // logout doesn't claim success over surviving credentials.
+func deleteContextKeychain(c *contexts.Context) error {
+	if c == nil {
+		return nil
+	}
+	return deleteKeychainSlots(c, c.KeychainAccount())
+}
+
+// deleteKeychainSlots removes c's keyring slots stored under account.
 //
 // Deletion runs longest-lived-first — refresh (indefinite), jurisdiction (8h),
 // access (an hour at most) — so a mid-sequence failure leaves behind only the
 // shorter-lived credential. Unrecorded jurisdiction slots are unreachable (no
 // enumeration API) and left to expire.
-func deleteContextKeychain(c *contexts.Context) error {
-	if c == nil || c.Handle == "" {
+func deleteKeychainSlots(c *contexts.Context, account string) error {
+	if account == "" {
 		return nil
 	}
 	if c.KeychainService != "" {
-		if err := tokenstore.Delete(tokenstore.RefreshService(c.KeychainService), c.Handle); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
+		if err := tokenstore.Delete(tokenstore.RefreshService(c.KeychainService), account); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 			return fmt.Errorf("delete refresh token: %w", err)
 		}
 	}
@@ -75,12 +83,12 @@ func deleteContextKeychain(c *contexts.Context) error {
 		if strings.TrimSpace(audience) == "" {
 			continue
 		}
-		if err := tokenstore.Delete(tokenstore.JurisdictionService(audience), c.Handle); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
+		if err := tokenstore.Delete(tokenstore.JurisdictionService(audience), account); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 			return fmt.Errorf("delete jurisdiction token for %s: %w", audience, err)
 		}
 	}
 	if c.KeychainService != "" {
-		if err := tokenstore.Delete(c.KeychainService, c.Handle); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
+		if err := tokenstore.Delete(c.KeychainService, account); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 			return fmt.Errorf("delete access token: %w", err)
 		}
 	}

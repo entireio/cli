@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -27,7 +27,7 @@ func seedAccountWithJurisdictionTokens(t *testing.T, handle string, audiences ..
 	t.Helper()
 
 	exp := time.Now().Add(time.Hour).Unix()
-	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":%q,"exp":%d}`, testCoreURL, handle, exp))
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, testCoreURL, handle, handle, exp))
 	name, err := RecordLoginContext(token, testRefreshToken, true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext(%s): %v", handle, err)
@@ -222,7 +222,7 @@ func TestRecordLoginContext_ReloginKeepsJurisdictionAudiences(t *testing.T) {
 	name, _ := seedLoginWithJurisdictionTokens(t, audience)
 
 	exp := time.Now().Add(2 * time.Hour).Unix()
-	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, testCoreURL, exp)), testRefreshToken, true)
+	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, testCoreURL, exp)), testRefreshToken, true)
 	if err != nil {
 		t.Fatalf("re-login: %v", err)
 	}
@@ -257,8 +257,8 @@ func TestContextsVsStoredContexts_OverrideScope(t *testing.T) {
 	if err := contexts.Save(cfgDir, &contexts.File{
 		CurrentContext: defaultCtx,
 		Contexts: []*contexts.Context{
-			{Name: defaultCtx, CoreURL: testCoreURL, Handle: "me", KeychainService: "kc:prod"},
-			{Name: overrideCtx, CoreURL: "https://staging.example.com", Handle: "me", KeychainService: "kc:staging"},
+			{Name: defaultCtx, CoreURL: testCoreURL, Sub: "me", KeychainService: "kc:prod"},
+			{Name: overrideCtx, CoreURL: "https://staging.example.com", Sub: "me", KeychainService: "kc:staging"},
 		},
 	}); err != nil {
 		t.Fatalf("seed contexts: %v", err)

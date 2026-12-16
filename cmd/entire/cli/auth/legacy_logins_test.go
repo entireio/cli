@@ -1,0 +1,270 @@
+package auth
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/entireio/auth-go/contexts"
+	"github.com/entireio/cli/internal/entireclient/tokenstore"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+)
+
+const legacyCoreURL = "https://core.example.com"
+
+func isolateLegacyLogins(t *testing.T) (cfgDir, tokensPath string, notices *bytes.Buffer) {
+	t.Helper()
+	cfgDir = t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, cfgDir)
+	t.Setenv(userdirs.EnvCacheHome, t.TempDir())
+	tokensPath = filepath.Join(t.TempDir(), "tokens.json")
+	t.Cleanup(tokenstore.UseFileBackendForTesting(tokensPath))
+
+	notices = &bytes.Buffer{}
+	prevW := legacyLoginNoticeW
+	legacyLoginNoticeW = notices
+	legacyLoginMigration = sync.Once{}
+	t.Cleanup(func() {
+		legacyLoginNoticeW = prevW
+		legacyLoginMigration = sync.Once{}
+	})
+	return cfgDir, tokensPath, notices
+}
+
+func legacyContext(name, handle string) *contexts.Context {
+	return &contexts.Context{
+		Name:            name,
+		CoreURL:         legacyCoreURL,
+		LegacyHandle:    handle,
+		KeychainService: tokenstore.CoreKeyringService(legacyCoreURL),
+	}
+}
+
+func seedLegacyTokens(t *testing.T, c *contexts.Context, sub, refresh string) string {
+	t.Helper()
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, legacyCoreURL, sub, c.LegacyHandle, time.Now().Add(time.Hour).Unix()))
+	access := tokenstore.EncodeTokenWithExpiration(jwt, 3600)
+	if err := tokenstore.Set(c.KeychainService, c.LegacyHandle, access); err != nil {
+		t.Fatalf("seed access: %v", err)
+	}
+	if refresh != "" {
+		if err := tokenstore.Set(tokenstore.RefreshService(c.KeychainService), c.LegacyHandle, refresh); err != nil {
+			t.Fatalf("seed refresh: %v", err)
+		}
+	}
+	return access
+}
+
+func TestCopyLegacyLogin_CopiesSlotsUnderSub(t *testing.T) {
+	isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	access := seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+
+	sub, err := copyLegacyLogin(c)
+	if err != nil {
+		t.Fatalf("copyLegacyLogin: %v", err)
+	}
+	if sub != "acct-alice" {
+		t.Fatalf("sub = %q, want acct-alice", sub)
+	}
+	if got, _ := tokenstore.Get(c.KeychainService, sub); got != access { //nolint:errcheck // read-back
+		t.Fatalf("access under sub = %q, want the stored value byte for byte", got)
+	}
+	if got, _ := tokenstore.Get(tokenstore.RefreshService(c.KeychainService), sub); got != "entr_refresh" { //nolint:errcheck // read-back
+		t.Fatalf("refresh under sub = %q, want entr_refresh", got)
+	}
+	if got, _ := tokenstore.Get(c.KeychainService, "alice"); got != access { //nolint:errcheck // read-back
+		t.Fatalf("legacy access = %q, want it left for Retire", got)
+	}
+}
+
+func TestCopyLegacyLogin_WithoutRefreshToken(t *testing.T) {
+	isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	seedLegacyTokens(t, c, "acct-alice", "")
+
+	if _, err := copyLegacyLogin(c); err != nil {
+		t.Fatalf("copyLegacyLogin: %v", err)
+	}
+	if _, err := tokenstore.Get(tokenstore.RefreshService(c.KeychainService), "acct-alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+		t.Fatalf("refresh under sub: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCopyLegacyLogin_NoStoredTokenIsAbsent(t *testing.T) {
+	isolateLegacyLogins(t)
+
+	sub, err := copyLegacyLogin(legacyContext("core.example.com", "alice"))
+	if err != nil || sub != "" {
+		t.Fatalf("copyLegacyLogin = (%q, %v), want (\"\", nil) for a login with no token", sub, err)
+	}
+}
+
+func TestCopyLegacyLogin_KeyringReadFailureIsAnError(t *testing.T) {
+	_, tokensPath, _ := isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+
+	for name, failing := range map[string]string{
+		"access":  c.KeychainService,
+		"refresh": tokenstore.RefreshService(c.KeychainService),
+	} {
+		t.Run(name, func(t *testing.T) {
+			restore := tokenstore.UseFailingGetBackendForTesting(tokensPath, func(service, _ string) bool { return service == failing })
+			defer restore()
+			if sub, err := copyLegacyLogin(c); err == nil {
+				t.Fatalf("copyLegacyLogin = %q, want an error when the %s slot can't be read", sub, name)
+			}
+		})
+	}
+}
+
+func TestCopyLegacyLogin_TokenWithoutSubIsAnError(t *testing.T) {
+	isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice"}`, legacyCoreURL))
+	if err := tokenstore.Set(c.KeychainService, "alice", tokenstore.EncodeTokenWithExpiration(jwt, 3600)); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if sub, err := copyLegacyLogin(c); err == nil {
+		t.Fatalf("copyLegacyLogin = %q, want an error for a token without sub", sub)
+	}
+}
+
+func TestRetireLegacyLogin_DeletesLegacySlots(t *testing.T) {
+	isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	c.JurisdictionAudiences = []string{"https://us.example.com"}
+	seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+	if err := tokenstore.Set(tokenstore.JurisdictionService("https://us.example.com"), "alice", "juri"); err != nil {
+		t.Fatalf("seed jurisdiction: %v", err)
+	}
+	if _, err := copyLegacyLogin(c); err != nil {
+		t.Fatalf("copyLegacyLogin: %v", err)
+	}
+	c.Sub = "acct-alice"
+
+	if err := retireLegacyLogin(c, "alice"); err != nil {
+		t.Fatalf("retireLegacyLogin: %v", err)
+	}
+	for _, slot := range []string{c.KeychainService, tokenstore.RefreshService(c.KeychainService), tokenstore.JurisdictionService("https://us.example.com")} {
+		if v, err := tokenstore.Get(slot, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+			t.Fatalf("legacy slot %s survived: value=%q err=%v", slot, v, err)
+		}
+	}
+	if _, err := tokenstore.Get(c.KeychainService, "acct-alice"); err != nil {
+		t.Fatalf("migrated access slot was deleted: %v", err)
+	}
+	if err := retireLegacyLogin(c, "alice"); err != nil {
+		t.Fatalf("retiring already-deleted slots: %v", err)
+	}
+}
+
+func TestRetireLegacyLogin_KeepsSlotsWhenHandleWasSub(t *testing.T) {
+	isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "acct-alice")
+	seedLegacyTokens(t, c, "acct-alice", "entr_refresh")
+	c.Sub = "acct-alice"
+
+	if err := retireLegacyLogin(c, "acct-alice"); err != nil {
+		t.Fatalf("retireLegacyLogin: %v", err)
+	}
+	if _, err := tokenstore.Get(c.KeychainService, "acct-alice"); err != nil {
+		t.Fatalf("access slot was deleted although it is the migrated one: %v", err)
+	}
+}
+
+// Reading the tokens of a login saved by an earlier release migrates every
+// such login first, reports the ones with no credentials left, and reads
+// from the migrated slot.
+func TestLoginTokenForContext_MigratesLegacyLogins(t *testing.T) {
+	cfgDir, _, notices := isolateLegacyLogins(t)
+	alice := legacyContext("core.example.com", "alice")
+	gone := legacyContext("gone@core.example.com", "gone")
+	if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: alice.Name, Contexts: []*contexts.Context{alice, gone}}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	access := seedLegacyTokens(t, alice, "acct-alice", "entr_refresh")
+
+	stale, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	token, err := LoginTokenForContext(stale.Find(alice.Name))
+	if err != nil {
+		t.Fatalf("LoginTokenForContext: %v", err)
+	}
+	if want, _ := tokenstore.DecodeTokenWithExpiration(access); token != want {
+		t.Fatalf("token = %q, want the migrated login's token", token)
+	}
+
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if c := f.Find(alice.Name); c == nil || c.Sub != "acct-alice" || c.LegacyHandle != "" {
+		t.Fatalf("alice = %+v, want migrated to sub acct-alice", c)
+	}
+	if f.Find(gone.Name) != nil {
+		t.Fatalf("login with no stored token should have been removed")
+	}
+	if _, err := tokenstore.Get(alice.KeychainService, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+		t.Fatalf("legacy access slot survived migration: %v", err)
+	}
+	if got := notices.String(); !strings.Contains(got, `Removed saved login "gone@core.example.com"`) || !strings.Contains(got, "entire login") {
+		t.Fatalf("notice = %q, want it to name the removed login and the fix", got)
+	}
+	if strings.Contains(notices.String(), `login "`+alice.Name+`"`) {
+		t.Fatalf("notice = %q, must not mention the migrated login", notices.String())
+	}
+}
+
+// A login that already has a sub never triggers the migration.
+func TestKeychainAccountFor_MigratedContextDoesNotMigrate(t *testing.T) {
+	cfgDir, _, _ := isolateLegacyLogins(t)
+	legacy := legacyContext("core.example.com", "alice")
+	if err := contexts.Save(cfgDir, &contexts.File{Contexts: []*contexts.Context{legacy}}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	seedLegacyTokens(t, legacy, "acct-alice", "")
+
+	current := &contexts.Context{Name: "bob@core.example.com", CoreURL: legacyCoreURL, Sub: "acct-bob", KeychainService: legacy.KeychainService}
+	if got := keychainAccountFor(current); got != "acct-bob" {
+		t.Fatalf("account = %q, want acct-bob", got)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c := f.Find(legacy.Name); c == nil || c.Sub != "" || c.LegacyHandle != "alice" {
+		t.Fatalf("legacy context = %+v, want it untouched", c)
+	}
+}
+
+// A failed migration is not fatal: the login keeps working from its handle.
+func TestKeychainAccountFor_FailedMigrationFallsBackToHandle(t *testing.T) {
+	cfgDir, tokensPath, _ := isolateLegacyLogins(t)
+	legacy := legacyContext("core.example.com", "alice")
+	if err := contexts.Save(cfgDir, &contexts.File{Contexts: []*contexts.Context{legacy}}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	seedLegacyTokens(t, legacy, "acct-alice", "")
+	t.Cleanup(tokenstore.UseFailingBackendForTesting(tokensPath, func(string, string) bool { return true }))
+
+	if got := keychainAccountFor(legacy); got != "alice" {
+		t.Fatalf("account = %q, want the legacy handle after a failed migration", got)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c := f.Find(legacy.Name); c == nil || c.LegacyHandle != "alice" {
+		t.Fatalf("legacy context = %+v, want it kept for the next run", c)
+	}
+}
