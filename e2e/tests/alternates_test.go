@@ -39,7 +39,7 @@ func TestAlternates_RelativeObjectAlternate_CheckpointSync(t *testing.T) {
 
 	// Build the shared object store. Its objects become the alternate; the work
 	// repo will hold none of these locally.
-	testutil.Git(t, parent, "init", "shared")
+	testutil.Git(t, parent, testutil.InitArgs("shared")...)
 	testutil.Git(t, shared, "config", "user.name", "Alt Test")
 	testutil.Git(t, shared, "config", "user.email", "alt@test.local")
 	writeRepoFile(t, shared, "base.txt", "base\n")
@@ -68,7 +68,7 @@ func TestAlternates_RelativeObjectAlternate_CheckpointSync(t *testing.T) {
 	testutil.Git(t, shared, "checkout", "cp")
 
 	// Bare remote seeded with R1 as the checkpoint branch tip.
-	testutil.Git(t, parent, "init", "--bare", "origin.git")
+	testutil.Git(t, parent, testutil.InitArgs("--bare", "origin.git")...)
 	testutil.Git(t, shared, "push", originBare, "remoteside:refs/heads/entire/checkpoints/v1")
 
 	// Shared clone: --shared makes work resolve objects from shared via an

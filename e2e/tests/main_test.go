@@ -80,6 +80,13 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", store)
 
+	switch objectFormat := os.Getenv("E2E_OBJECT_FORMAT"); objectFormat {
+	case "", testutil.ObjectFormatSHA1, testutil.ObjectFormatSHA256:
+	default:
+		fmt.Fprintf(os.Stderr, "preflight: E2E_OBJECT_FORMAT=%q, want %s or %s\n", objectFormat, testutil.ObjectFormatSHA1, testutil.ObjectFormatSHA256)
+		os.Exit(1)
+	}
+
 	// Resolve the entire binary (set by mise run build via E2E_ENTIRE_BIN).
 	entireBin := entire.BinPath()
 	if err := ensureHookEntireBinary(entireBin); err != nil {

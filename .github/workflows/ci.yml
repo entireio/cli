@@ -93,9 +93,11 @@ jobs:
     strategy:
       fail-fast: false
       # Run the (no-cost, no-API) Vogon canary against each checkpoint backend so
-      # the git-refs store is guarded on every PR alongside the default git-branch.
+      # the git-refs store is guarded on every PR alongside the default git-branch,
+      # and in SHA-256 repositories as well as SHA-1 ones.
       matrix:
         checkpoint_store: [git-branch, git-refs]
+        object_format: [sha1, sha256]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,6 +106,7 @@ jobs:
       - name: E2E Canary
         env:
           E2E_CHECKPOINT_STORE: ${{ matrix.checkpoint_store }}
+          E2E_OBJECT_FORMAT: ${{ matrix.object_format }}
         run: mise run test:e2e:canary
 
   # The Vogon canary on Windows: no API calls, so it runs on every PR. Vogon
