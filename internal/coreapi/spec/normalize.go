@@ -54,6 +54,9 @@
 // operation's security list is refused rather than performed — see
 // dropInteractiveSecurity.
 //
+// Transform 4 (plugin-only operations): drop operations that only plugin
+// tokens can call, and the plugin schemes, which the CLI never holds.
+//
 // Run via `go generate ./internal/coreapi/...` (the first generate step in
 // gen.go), or by hand after refreshing the spec:
 //
@@ -67,6 +70,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -99,10 +103,12 @@ func run() error {
 		return fmt.Errorf("parse spec: %w", err)
 	}
 
+	pluginOps := dropPluginOperations(doc)
 	ops := foldErrorResponses(doc)
 	loosened := loosenReadModelEnums(doc)
 	optional := loosenReadModelRequired(doc)
 	nullable := allowReadModelNulls(doc)
+	legacyCounts := dropLegacyTotalCount(doc)
 	schemes, err := dropInteractiveSecurity(doc)
 	if err != nil {
 		return err
@@ -119,7 +125,7 @@ func run() error {
 		return fmt.Errorf("write spec: %w", err)
 	}
 
-	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) optional, made %d read-model field(s) nullable, dropped %d interactive security scheme(s) → %s\n", ops, loosened, optional, nullable, schemes, outPath)
+	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) optional, made %d read-model field(s) nullable, dropped %d legacy totalCount field(s), dropped %d plugin-only operation(s), dropped %d interactive security scheme(s) → %s\n", ops, loosened, optional, nullable, legacyCounts, pluginOps, schemes, outPath)
 	return nil
 }
 
@@ -128,6 +134,69 @@ func run() error {
 // the generated client: it mints a bearer itself and hands it over as
 // bearerAuth. ogen also has no generator for openIdConnect and stops on it.
 var interactiveSecuritySchemes = map[string]bool{"oauth2": true, "oidc": true}
+
+// pluginSecuritySchemes are the tokens core issues to plugin installations.
+// The CLI never holds one, so an operation that offers only these is a plugin
+// endpoint the CLI cannot call.
+var pluginSecuritySchemes = map[string]bool{"automationToken": true, "pluginToken": true, "pluginUserToken": true}
+
+// dropPluginOperations removes every operation whose security alternatives all
+// name a plugin scheme, prunes path items left with no operation, and removes
+// pluginSecuritySchemes from components.securitySchemes. An operation that
+// also offers another alternative keeps it. Returns the number of operations
+// removed.
+func dropPluginOperations(doc map[string]any) int {
+	removed := 0
+	if paths, ok := doc["paths"].(map[string]any); ok {
+		for path, item := range paths {
+			pathItem, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			for method, op := range pathItem {
+				operation, ok := op.(map[string]any)
+				if !httpMethods[method] || !ok {
+					continue
+				}
+				sec, ok := operation["security"].([]any)
+				if !ok {
+					continue
+				}
+				kept := slices.DeleteFunc(slices.Clone(sec), func(req any) bool {
+					reqMap, ok := req.(map[string]any)
+					if !ok {
+						return false
+					}
+					for name := range reqMap {
+						if pluginSecuritySchemes[name] {
+							return true
+						}
+					}
+					return false
+				})
+				switch {
+				case len(kept) == len(sec):
+				case len(kept) == 0:
+					delete(pathItem, method)
+					removed++
+				default:
+					operation["security"] = kept
+				}
+			}
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(pathItem)), func(k string) bool { return httpMethods[k] }) {
+				delete(paths, path)
+			}
+		}
+	}
+	if components, ok := doc["components"].(map[string]any); ok {
+		if schemes, ok := components["securitySchemes"].(map[string]any); ok {
+			for name := range pluginSecuritySchemes {
+				delete(schemes, name)
+			}
+		}
+	}
+	return removed
+}
 
 // dropInteractiveSecurity removes interactiveSecuritySchemes from
 // components.securitySchemes, from the document-level security list, and
@@ -244,7 +313,6 @@ func filterSecurityRequirements(reqs []any) ([]any, error) {
 // value before sending it.
 var readModelEnumFields = map[string][]string{
 	"CreatedRepo":        {"objectFormat", "provider", "state", "visibility"},
-	"DetachAccessEntry":  {"source", "subjectType"},
 	"DetachPrecondition": {"precondition"},
 	"DetachRepoResult":   {"status"},
 	"Invitation":         {"role", "status"},
@@ -284,7 +352,6 @@ var readModelOptionalFields = map[string][]string{
 	"CreatedOrg":          {"capabilities"},
 	"CreatedProject":      {"capabilities"},
 	"CreatedRepo":         {"capabilities", "provider"},
-	"DetachRepoResult":    {"access"},
 	"ListReposOutputBody": {"candidatesIncomplete"},
 	// `auth status` omits account_type when the login server sends no kind.
 	"MeGlobal":       {"kind"},
@@ -324,6 +391,35 @@ func allowReadModelNulls(doc map[string]any) int {
 		}}
 		return true
 	})
+}
+
+// dropLegacyTotalCount removes the deprecated totalCount alias from every
+// schema that also has total_count. ogen maps both names to the Go field
+// TotalCount and aborts on the conflict. Core keeps the alias until its June
+// 2027 sunset. Returns the number of fields removed.
+func dropLegacyTotalCount(doc map[string]any) int {
+	count := 0
+	for _, raw := range componentSchemas(doc) {
+		schema, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		props, ok := schema["properties"].(map[string]any)
+		if !ok {
+			continue
+		}
+		_, hasLegacy := props["totalCount"]
+		_, hasCurrent := props["total_count"]
+		if !hasLegacy || !hasCurrent {
+			continue
+		}
+		delete(props, "totalCount")
+		if required, ok := schema["required"].([]any); ok {
+			schema["required"] = slices.DeleteFunc(required, func(v any) bool { return v == "totalCount" })
+		}
+		count++
+	}
+	return count
 }
 
 // loosenReadModelRequired removes each field named in readModelOptionalFields

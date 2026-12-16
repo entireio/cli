@@ -540,12 +540,11 @@ func rawJSONClient(t *testing.T, body string) *Client {
 
 // TestDetachRepo_UnknownEnumValuesPassThrough: the detach result's precondition
 // slugs and status are documented as growing sets that `entire repo mirror
-// detach` prints, so a new value must decode. Access source and subject type
-// must decode too: an older core still sends them, and `--json` prints them.
+// detach` prints, so a new value must decode.
 func TestDetachRepo_UnknownEnumValuesPassThrough(t *testing.T) {
 	t.Parallel()
 
-	c := rawJSONClient(t, `{"dryRun":false,"eligible":true,"requestedBy":"01H0000000000000000000000A","targetProject":"01H000000000000000000000P1","name":"web","preconditions":[{"precondition":"no-open-trails","passed":true}],"access":[{"subjectType":"bot","subjectId":"x","role":"reader","source":"plugin","coveredByTargetProject":true}],"status":"queued"}`)
+	c := rawJSONClient(t, `{"dryRun":false,"eligible":true,"requestedBy":"01H0000000000000000000000A","targetProject":"01H000000000000000000000P1","name":"web","preconditions":[{"precondition":"no-open-trails","passed":true}],"status":"queued"}`)
 
 	out, err := c.DetachRepo(context.Background(), &DetachRepoBody{TargetProject: "01H000000000000000000000P1"}, DetachRepoParams{RepoId: "01H0000000000000000000000R"})
 	if err != nil {
@@ -554,28 +553,8 @@ func TestDetachRepo_UnknownEnumValuesPassThrough(t *testing.T) {
 	if got := out.Preconditions[0].Precondition; got != "no-open-trails" {
 		t.Errorf("Precondition = %q, want the unknown value passed through", got)
 	}
-	if got := out.Access[0]; got.SubjectType != "bot" || got.Source != "plugin" {
-		t.Errorf("Access = %+v, want the unknown values passed through", got)
-	}
 	if got := out.Status.Or(""); got != "queued" {
 		t.Errorf("Status = %q, want the unknown value passed through", got)
-	}
-}
-
-// TestDetachRepo_UnsentAccessDecodes: the CLI no longer shows the detach's
-// access list, and core drops it after this release, so a result without
-// `access` must decode.
-func TestDetachRepo_UnsentAccessDecodes(t *testing.T) {
-	t.Parallel()
-
-	c := rawJSONClient(t, `{"dryRun":true,"eligible":true,"requestedBy":"01H0000000000000000000000A","targetProject":"01H000000000000000000000P1","name":"web","preconditions":[{"precondition":"single-placement","passed":true}]}`)
-
-	out, err := c.DetachRepo(context.Background(), &DetachRepoBody{TargetProject: "01H000000000000000000000P1"}, DetachRepoParams{RepoId: "01H0000000000000000000000R"})
-	if err != nil {
-		t.Fatalf("DetachRepo without access must decode, got: %v", err)
-	}
-	if !out.Eligible {
-		t.Errorf("Eligible = false, want true")
 	}
 }
 
