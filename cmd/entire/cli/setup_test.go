@@ -5955,6 +5955,34 @@ func TestRunEnableInteractive_KeepsVercelAnswerThroughFinalSave(t *testing.T) {
 	}
 }
 
+// Bare `entire` in a repository that is not set up yet runs the first-time
+// enable with no flags, so telemetry is an open question there, as it is for
+// `entire enable` and `entire agent`: an answer already given in the user
+// settings file stays in effect and nothing is written to the project file.
+func TestRootCmd_FirstRunLeavesTelemetryToTheUserSettingsAnswer(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeHooksFixture(t)
+
+	cmd := NewRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("entire (first run) error = %v\n%s", err, out.String())
+	}
+
+	if got, has := rawSettings(t, settings.LoadProjectRaw)["telemetry"]; has {
+		t.Errorf("project telemetry = %s, want none written: the user settings file already answers", got)
+	}
+}
+
 // A target file that does not parse is refused, as the --agent path refuses
 // it, instead of being replaced by defaults.
 func TestRunEnableInteractive_RefusesUnparseableTarget(t *testing.T) {
