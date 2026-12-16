@@ -5122,70 +5122,45 @@ func TestManageAgents_YesWorksNonInteractive(t *testing.T) {
 	}
 }
 
-func TestEnableYes_TelemetryRespectsOptOut(t *testing.T) {
-	// Cannot use t.Parallel() because subtests use t.Setenv
-
-	t.Run("yes with telemetry=false", func(t *testing.T) {
-		s := &EntireSettings{}
-		opts := EnableOptions{Telemetry: false}
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if s.Telemetry == nil || *s.Telemetry != false {
-			t.Errorf("expected telemetry=false when --yes --telemetry=false, got %v", s.Telemetry)
-		}
-	})
-
-	t.Run("yes with ENTIRE_TELEMETRY_OPTOUT", func(t *testing.T) {
-		t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "1")
-		s := &EntireSettings{}
-		opts := EnableOptions{Telemetry: true}
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if s.Telemetry == nil || *s.Telemetry != false {
-			t.Errorf("expected telemetry=false with ENTIRE_TELEMETRY_OPTOUT, got %v", s.Telemetry)
-		}
-	})
-
-	t.Run("yes defaults to telemetry enabled", func(t *testing.T) {
-		s := &EntireSettings{}
-		opts := EnableOptions{Telemetry: true}
-		if !opts.Telemetry {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if s.Telemetry == nil || *s.Telemetry != true {
-			t.Errorf("expected telemetry=true with --yes (default), got %v", s.Telemetry)
-		}
-	})
-
-	t.Run("yes preserves existing telemetry setting", func(t *testing.T) {
-		existing := false
-		s := &EntireSettings{Telemetry: &existing}
-		opts := EnableOptions{Telemetry: true}
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if *s.Telemetry != false {
-			t.Errorf("expected existing telemetry=false to be preserved, got %v", *s.Telemetry)
-		}
-	})
+// decideTelemetry settles the answer in one order for the paths that ask:
+// --telemetry=false always opts out, an answer already given is kept,
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, and --yes records
+// consent instead of asking.
+func TestDecideTelemetry(t *testing.T) {
+	// No t.Parallel(): subtests set ENTIRE_TELEMETRY_OPTOUT.
+	ptr := func(b bool) *bool { return &b }
+	tests := []struct {
+		name      string
+		existing  *bool
+		flag      bool
+		answered  bool
+		assumeYes bool
+		envOptOut string
+		want      *bool
+	}{
+		{name: "flag false opts out", flag: false, assumeYes: true, want: ptr(false)},
+		{name: "flag false opts out over an answer", existing: ptr(true), flag: false, answered: true, want: ptr(false)},
+		{name: "answer in the target is kept", existing: ptr(false), flag: true, answered: true, assumeYes: true, want: ptr(false)},
+		{name: "answer elsewhere is kept and not written", flag: true, answered: true, assumeYes: true, want: nil},
+		{name: "answer elsewhere beats the environment opt-out", flag: true, answered: true, assumeYes: true, envOptOut: "1", want: nil},
+		{name: "environment opt-out answers an open question", flag: true, assumeYes: true, envOptOut: "1", want: ptr(false)},
+		{name: "yes records consent", flag: true, assumeYes: true, want: ptr(true)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ENTIRE_TELEMETRY_OPTOUT", tt.envOptOut)
+			s := &EntireSettings{Telemetry: tt.existing}
+			if err := decideTelemetry(s, tt.flag, tt.answered, tt.assumeYes); err != nil {
+				t.Fatalf("decideTelemetry() error = %v", err)
+			}
+			switch {
+			case tt.want == nil && s.Telemetry != nil:
+				t.Errorf("telemetry = %v, want unset", *s.Telemetry)
+			case tt.want != nil && (s.Telemetry == nil || *s.Telemetry != *tt.want):
+				t.Errorf("telemetry = %v, want %v", s.Telemetry, *tt.want)
+			}
+		})
+	}
 }
 
 func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
@@ -5788,8 +5763,8 @@ func TestConfirmUninstall_NamesUserTierExclusionScope(t *testing.T) {
 // layer a merged Load folds on top of the project file populated: the user
 // settings file's preferences and this repository's repos entry, clone
 // preferences, and, with local, a local file without an enabled key, which
-// does not claim the repository. A first-time enable used to write all of
-// them into the file it created.
+// does not claim the repository. Every one of them must stay out of the file
+// a first-time enable creates.
 func firstRunRepoWithLowerLayers(t *testing.T, local bool) {
 	t.Helper()
 	dir := setupTestRepo(t)
@@ -5859,9 +5834,9 @@ func enableInteractively(t *testing.T, opts EnableOptions) {
 }
 
 // A first-time enable creates the committed settings.json from nothing but
-// what it decides itself. It used to save the merged Load, so a person's
-// preferences, their private checkpoint destination, the clone's review
-// profiles and the local file's keys all became team settings.
+// what it decides itself: a person's preferences, their private checkpoint
+// destination, the clone's review profiles and the local file's keys are
+// not team settings and stay in their own files.
 func TestRunEnableInteractive_FirstRun_DoesNotCopyLowerLayersIntoProject(t *testing.T) {
 	firstRunRepoWithLowerLayers(t, true)
 

@@ -2918,12 +2918,14 @@ func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error 
 	return decideTelemetry(settings, telemetryFlag, settings.Telemetry != nil, false)
 }
 
-// decideTelemetry settles settings.Telemetry in one order for every enable
-// path. --telemetry=false always writes an opt-out. An answer already given
-// (answered) is kept, wherever it lives. ENTIRE_TELEMETRY_OPTOUT answers only
-// an open question, so it never overrides an answer from another layer.
-// assumeYes (--yes) records consent instead of asking; it changes nothing
-// else.
+// decideTelemetry settles settings.Telemetry in one order for the paths
+// that ask: the interactive enable and promptTelemetryConsent. (The --agent
+// path never asks and keeps its own check, where the environment opt-out
+// always writes false.) --telemetry=false always writes an opt-out. An
+// answer already given (answered) is kept, wherever it lives.
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, so it never
+// overrides an answer from another layer. assumeYes (--yes) records consent
+// instead of asking; it changes nothing else.
 func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) error {
 	switch {
 	case !telemetryFlag:
