@@ -261,9 +261,10 @@ func TestRunSessionSweep_CondensesOldEndedZombie_LeavesFreshAlone(t *testing.T) 
 		assert.False(t, strategy.IsCondensableEndedSession(zombieAfter),
 			"old zombie must not remain condensable after the sweep")
 		// ...and its state must show CondenseSessionByID actually ran, not
-		// that the predicate merely stopped matching: the skip path (no
-		// transcript/files — this fixture) and the full condense path both
-		// set FullyCondensed=true and keep PhaseEnded.
+		// that the predicate merely stopped matching. This fixture has no
+		// transcript or files, so it reaches the skip path only, which sets
+		// FullyCondensed=true and keeps PhaseEnded. The full condense path
+		// is covered by TestFullyCondensed_SweptSessionStaysEnded.
 		assert.True(t, zombieAfter.FullyCondensed, "swept zombie must be marked fully condensed")
 		assert.Equal(t, session.PhaseEnded, zombieAfter.Phase, "swept zombie must stay ENDED")
 	}
