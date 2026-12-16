@@ -252,6 +252,37 @@ func suggestRepoName(rest string) (string, bool) {
 	return s, true
 }
 
+// parseRepoCreateArgs is the request the command line names, before any
+// default or prompt fills it in.
+func parseRepoCreateArgs(args []string, objectFormat, visibility string) (repoCreateRequest, error) {
+	req := repoCreateRequest{}
+	if len(args) == 1 {
+		// Trimmed once for both paths, as the wizard trims what is
+		// typed, so ' web ' names the same repo either way and a blank
+		// name counts as missing. The trimmed name is what gets checked
+		// AND what gets sent.
+		req.name = strings.TrimSpace(args[0])
+	}
+	if err := refuseGitSuffixRepoName(req.name); err != nil {
+		return req, err
+	}
+	if objectFormat != "" {
+		parsed, err := parseObjectFormat(objectFormat)
+		if err != nil {
+			return req, err
+		}
+		req.objectFormat = parsed
+	}
+	if visibility != "" {
+		parsed, err := parseVisibility(visibility)
+		if err != nil {
+			return req, err
+		}
+		req.visibility = parsed
+	}
+	return req, nil
+}
+
 func newRepoCreateCmd() *cobra.Command {
 	var (
 		projectRef   string
@@ -278,6 +309,11 @@ object.
 
 --project, --visibility and --object-format are the flag form: give any
 of them and both a name and --project are required.
+
+Without --object-format, a run inside a git repository creates the
+repository with that repository's object format (sha1 or sha256) and
+says so on stderr. The wizard starts from it too. Outside a git
+repository the server's default applies.
 
 --visibility is set once the repository is ready, or straight after
 creation with --no-wait: public grants read-only (pull) access to any
@@ -313,33 +349,10 @@ and recovery instructions go to stderr.`,
 		},
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			req := repoCreateRequest{}
-			if len(args) == 1 {
-				// Trimmed once for both paths, as the wizard trims what is
-				// typed, so ' web ' names the same repo either way and a blank
-				// name counts as missing. The trimmed name is what gets checked
-				// AND what gets sent.
-				req.name = strings.TrimSpace(args[0])
-			}
-			if err := refuseGitSuffixRepoName(req.name); err != nil {
+			req, err := parseRepoCreateArgs(args, objectFormat, visibility)
+			if err != nil {
 				cmd.SilenceUsage = true
 				return err
-			}
-			if objectFormat != "" {
-				parsed, err := parseObjectFormat(objectFormat)
-				if err != nil {
-					cmd.SilenceUsage = true
-					return err
-				}
-				req.objectFormat = parsed
-			}
-			if visibility != "" {
-				parsed, err := parseVisibility(visibility)
-				if err != nil {
-					cmd.SilenceUsage = true
-					return err
-				}
-				req.visibility = parsed
 			}
 			opts := repoCreateOptions{noWait: noWait, waitTimeout: waitTimeout}
 			if req.name == "" || projectRef == "" {
@@ -361,6 +374,13 @@ and recovery instructions go to stderr.`,
 					return repoCreateMissingInput(req.name, projectRef, errRepoCreateFlagsNeedInput)
 				}
 				return runRepoCreateWizard(cmd, req.name, opts)
+			}
+			if req.objectFormat == "" {
+				local, err := defaultRepoObjectFormat(cmd)
+				if err != nil {
+					return err
+				}
+				req.objectFormat = local
 			}
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				ctx, cancel := context.WithTimeout(ctx, waitTimeout)
@@ -384,7 +404,7 @@ and recovery instructions go to stderr.`,
 	// (the wizard asks for it): agents read this list and never have a
 	// terminal, so it is the only place they learn it.
 	cmd.Flags().StringVar(&projectRef, projectFlagName, "", "Owning project, as et/<name> (required; run in a terminal without --project, --visibility or --object-format to be asked instead)")
-	cmd.Flags().StringVar(&objectFormat, repoCreateFlagObjectFormat, "", "Git object format for the repository: sha1 or sha256 (defaults to the server default)")
+	cmd.Flags().StringVar(&objectFormat, repoCreateFlagObjectFormat, "", "Git object format for the repository: sha1 or sha256 (defaults to the current git repository's format, else the server default)")
 	cmd.Flags().StringVar(&visibility, repoCreateFlagVisibility, "", "Visibility to set after creation: public or private (new repositories are private)")
 	addJSONFlag(cmd)
 	return cmd
