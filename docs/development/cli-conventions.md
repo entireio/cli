@@ -1090,14 +1090,12 @@ Hidden commands opt into being advertised here by setting
 renders live and lists non-hidden commands, the experimental commands appear in
 `agent-help` in developer/nightly builds and are absent in stable releases — the
 advertised surface is build-dependent, matching what `entire help` shows.
-No-channel agents (Cursor, Copilot CLI, Factory Droid, MCP hosts — no
+No-channel agents (Cursor, Copilot CLI, Factory Droid — no
 context-injection channel and no agent-help skill template) reach it without an
 active push. All of them can discover it passively: it is visible in `entire
 help`, the `entire status` footer points at it, and `entire status --json`
 exposes it as the `agent_help` field. On top of that, Factory AI Droid (which is
-banner-only) gets the pointer appended to its SessionStart hook banner, and
-MCP-host agents can launch the hidden `entire mcp` stdio server, which exposes
-`agent_help` and `entire_status` as MCP tools using the same live rendering.
+banner-only) gets the pointer appended to its SessionStart hook banner.
 Enabling a no-channel agent with `--agent-help-skill` reports the skill
 unsupported and points the agent at this passive path instead.
 
@@ -1105,8 +1103,7 @@ Cobra-native aliases (no hint): `sessions` → `session`, `cp`/`checkpoints` →
 `checkpoint`.
 
 Hidden infrastructure commands: `hooks`,
-`curl-bash-post-install`, `__send_analytics`, `__sweep_sessions`, `mcp` (MCP
-stdio server for MCP-host agents).
+`curl-bash-post-install`, `__send_analytics`, `__sweep_sessions`.
 
 Diagnostic subcommands live alongside `doctor.go` as `doctor_logs.go` and
 `doctor_bundle.go`. Group roots and noun-group children live in files

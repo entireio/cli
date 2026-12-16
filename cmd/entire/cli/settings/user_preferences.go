@@ -460,8 +460,7 @@ func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, p
 // an error means "could not read the remote config" and may be transient.
 //
 // Same shape, and the same long-lived-process caveat, as versionedPaths in
-// opf_command_trust.go: a developer who changes a remote mid-session in
-// `entire mcp` keeps the old answer until restart.
+// opf_command_trust.go.
 type originKeysResult struct {
 	keys []string
 }

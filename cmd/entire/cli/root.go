@@ -216,7 +216,6 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(inGroup(newSearchCmd(), groupSessions))                            // 'search' — canonical top-level spelling; 'checkpoint search' stays a working alias
 
 	// Hidden infrastructure.
-	cmd.AddCommand(exemptFromConfigCheck(newMCPCmd(cmd))) // MCP stdio server for MCP-host agents
 	cmd.AddCommand(exemptFromConfigCheck(newHooksCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendAnalyticsCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newCurlBashPostInstallCmd()))

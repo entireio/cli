@@ -207,7 +207,7 @@ func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
 // agentHelpCommand is the invocation a coding agent runs to get machine-readable
 // usage. It is surfaced both in the human status footer (writeAgentHelpHint) and
 // in `entire status --json` (statusJSON.AgentHelp), so no-channel agents (Cursor,
-// Copilot CLI, Factory Droid, MCP hosts) can discover entire's surface by reading
+// Copilot CLI, Factory Droid) can discover entire's surface by reading
 // either output.
 const agentHelpCommand = "entire agent-help"
 

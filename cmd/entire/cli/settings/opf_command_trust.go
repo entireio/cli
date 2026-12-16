@@ -211,9 +211,9 @@ type probeKey struct {
 // successful determinations are cached; an error means "could not verify" and
 // may be transient.
 //
-// Process-scoped, which is right for hooks but stale for a long-lived `entire
-// mcp` server: a developer who untracks the file mid-session keeps the old
-// verdict until restart. ClearVersionedPathCache exists for tests; see the
+// Process-scoped, which is right for hooks but stale for a long-lived process:
+// a developer who untracks the file mid-session keeps the old verdict until
+// restart. ClearVersionedPathCache exists for tests; see the
 // context-scoped precedent in strategy/git_remote_cache.go if this ever needs
 // to become request-scoped.
 var (
