@@ -445,7 +445,7 @@ func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pus
 		if answer == checkpointPushAnswerSuperseded {
 			// The check before the question ran while the policy was unset; the
 			// policy stored meanwhile decides this push.
-			if err := CheckOuterPushHeldCheckpoints(ctx); err != nil {
+			if err := checkOuterPushHeldByPolicy(ctx); err != nil {
 				return err
 			}
 		}

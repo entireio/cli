@@ -1,7 +1,6 @@
 package strategy
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -119,11 +118,51 @@ type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("stdin went away") }
 
-// A ref list that cannot be read leaves the refs unknown, as an old hook does,
-// rather than failing the user's push over it.
-func TestWithPrePushRefsFrom_UnreadableListIsUnknown(t *testing.T) {
+func TestPrePushRef_LegacyShadowBranch(t *testing.T) {
 	t.Parallel()
-	require.False(t, prePushRefsKnown(WithPrePushRefsFrom(context.Background(), failingReader{})))
-	require.True(t, prePushRefsKnown(WithPrePushRefsFrom(context.Background(),
+	const branch = "entire/ABcdef123-123456"
+	const shadow = "refs/heads/" + branch
+	const main = "refs/heads/main"
+	for _, tt := range []struct {
+		ref  PrePushRef
+		want string
+	}{
+		{PrePushRef{LocalRef: shadow, RemoteRef: main}, branch},
+		{PrePushRef{LocalRef: "HEAD", RemoteRef: shadow}, branch},
+		{PrePushRef{LocalRef: "refs/tags/" + branch}, ""},
+		{PrePushRef{LocalRef: "refs/heads/entire/abcdef1"}, ""},
+		{PrePushRef{LocalRef: "refs/heads/entire/checkpoints/v1"}, ""},
+		{PrePushRef{LocalRef: shadow, RemoteRef: strings.Repeat("x", maxPrePushFieldLen), Truncated: true}, branch},
+	} {
+		require.Equal(t, tt.want, tt.ref.legacyShadowBranch(), "%s -> %s", tt.ref.LocalRef, tt.ref.RemoteRef)
+	}
+}
+
+func TestCheckOuterPushLegacyShadowBranches_NamesEveryBranch(t *testing.T) {
+	t.Parallel()
+	line := func(branch string) PrePushRef {
+		return PrePushRef{LocalRef: "refs/heads/" + branch, LocalSHA: testSHA1, RemoteRef: "refs/heads/" + branch}
+	}
+	require.NoError(t, checkOuterPushLegacyShadowBranches([]PrePushRef{line("main")}))
+
+	err := checkOuterPushLegacyShadowBranches([]PrePushRef{line("main"), line("entire/abcdef1-000001")})
+	require.ErrorIs(t, err, ErrOuterPushCarriesLegacyShadowBranch)
+	require.ErrorContains(t, err, "legacy shadow branch entire/abcdef1-000001")
+
+	var lines []PrePushRef
+	for i := range 5 {
+		lines = append(lines, line(fmt.Sprintf("entire/abcdef1-00000%d", i)))
+	}
+	lines = append(lines, lines[0])
+	err = checkOuterPushLegacyShadowBranches(lines)
+	require.ErrorContains(t, err, "5 legacy shadow branches (entire/abcdef1-000000, entire/abcdef1-000001, entire/abcdef1-000002 and 2 more)")
+}
+
+func TestWithPrePushRefsFrom_UnreadableListIsUnsaved(t *testing.T) {
+	t.Parallel()
+	ctx := WithPrePushRefsFrom(t.Context(), failingReader{})
+	require.False(t, prePushRefsKnown(ctx))
+	require.True(t, prePushRefsUnsaved(ctx))
+	require.True(t, prePushRefsKnown(WithPrePushRefsFrom(t.Context(),
 		strings.NewReader("refs/heads/main "+testSHA1+" refs/heads/main "+testSHA2+"\n"))))
 }

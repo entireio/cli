@@ -238,7 +238,8 @@ func newHooksGitPostRewriteCmd() *cobra.Command {
 // refuseOuterCheckpointPushWithHooksOff is the one pre-push check that runs
 // with Entire's hooks off for this branch: no .entire, Entire disabled (which
 // committed settings can do), or settings that do not load. The clone's policy
-// may still hold checkpoints back, and the user's own push must not send them.
+// may still hold checkpoints back, and legacy shadow branches stay local
+// regardless of policy.
 func refuseOuterCheckpointPushWithHooksOff(cmd *cobra.Command) error {
 	if err := strategy.CheckOuterPushHeldCheckpoints(withPrePushRefsFromHook(cmd)); err != nil {
 		return fmt.Errorf("pre-push: %w", err)
@@ -295,8 +296,8 @@ func newHooksGitPrePushCmd() *cobra.Command {
 			// returns errors for privacy-critical failures (OPF rewrite —
 			// e.g., V1DivergedError, BootstrapTooLargeError,
 			// V1RefMovedError, OPFRuntimeFailedError,
-			// OPFNoCategoriesError, or a push carrying checkpoint refs
-			// under the manual push policy); transient
+			// OPFNoCategoriesError, or a push carrying legacy shadow branches
+			// or held checkpoint refs); transient
 			// checkpoint-push failures are logged and swallowed before
 			// reaching this point. See strategy/manual_commit_push.go
 			// for the contract. We wrap with a short "pre-push:" prefix

@@ -137,6 +137,19 @@ func warnPrePushRefsUnknown(ctx context.Context, w io.Writer) {
 		"`entire enable` to update the hook.")
 }
 
+// legacyShadowBranch checks both ends of a refspec, including a shadow
+// branch pushed under another name. The oldest suffixless names are
+// indistinguishable from user branches named after a short commit ID.
+func (r PrePushRef) legacyShadowBranch() string {
+	// A name cut short at maxPrePushFieldLen is far too long to match.
+	for _, ref := range []string{r.LocalRef, r.RemoteRef} {
+		if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok && isAutoDeletableLegacyShadowBranch(branch) {
+			return branch
+		}
+	}
+	return ""
+}
+
 // checkpointRefName is whichever side of the line names a checkpoint ref.
 func (r PrePushRef) checkpointRefName() string {
 	if isCheckpointRefName(r.LocalRef) {
@@ -152,14 +165,14 @@ func (r PrePushRef) sendsTag() bool {
 }
 
 // WithPrePushRefsFrom parses git's pre-push ref list from r and records it. A
-// list that cannot be read leaves the refs unknown, as with an old hook, and
-// the user's push is not blocked over it.
+// list that cannot be read needs the same checks as a list the hook could
+// not save.
 func WithPrePushRefsFrom(ctx context.Context, r io.Reader) context.Context {
 	refs, err := ParsePrePushRefs(r)
 	if err != nil {
 		logging.Warn(ctx, "pre-push: could not read the ref list; treating it as unknown",
 			slog.String("error", err.Error()))
-		return ctx
+		return WithPrePushRefsUnsaved(ctx)
 	}
 	return WithPrePushRefs(ctx, refs)
 }
