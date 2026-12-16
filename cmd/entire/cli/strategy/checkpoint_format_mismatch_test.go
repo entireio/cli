@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -173,7 +175,11 @@ func TestFormatMismatchRecordLapsesAndASuccessfulPushDropsIt(t *testing.T) {
 		entry.RecordedAt = time.Now().Add(-formatMismatchRetryAfter - time.Minute)
 		f.Destinations[key] = entry
 	}
-	require.NoError(t, saveFormatMismatches(root, f))
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	require.NoError(t, jsonutil.WriteFileAtomicIn(root, formatMismatchFileName, data, 0o600))
+	_, stored := loadFormatMismatches(t.Context())
+	require.Len(t, stored.Destinations, 1, "the backdated entry is on disk, so the read-time check decides")
 	assert.False(t, mismatchRecorded(t, bareDir), "a record lapses after formatMismatchRetryAfter")
 
 	restore = captureStderr(t)

@@ -815,8 +815,11 @@ func parseCheckpointRefNames(output []byte) []plumbing.ReferenceName {
 // land in the object store, never in local refs, so both tiers are legal).
 //
 // If fetching by hash fails on every target, falls back to a full metadata
-// branch fetch. It does not when every target uses another object format than
-// this repository.
+// branch fetch. It does not when the targets are the checkpoint read
+// candidates and every one uses another object format than this repository,
+// because the fallback asks the same remotes. A mismatch on a configured
+// checkpoint_remote still falls back, since the fallback also asks the read
+// candidates.
 func FetchBlobsByHash(ctx context.Context, hashes []plumbing.Hash) error {
 	return fetchBlobsByHash(ctx, hashes, remote.ReadFetchTimeout, remote.ReadChainBudget, remote.FetchBlobs)
 }
