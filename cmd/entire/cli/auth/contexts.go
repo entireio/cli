@@ -58,6 +58,9 @@ func (e *credStoreWriteError) Unwrap() []error { return []error{e.inner, ErrCred
 // in-CLI git remote helper, and entiredb's CLIs, which share this file and
 // keychain layout.
 //
+// It holds the login server's refresh lock while it writes, so a refresh in
+// another process can't overwrite the new tokens with the previous login's.
+//
 // Returns the context name on success.
 func RecordLoginContext(rawToken, refreshToken, label string, activate bool) (string, error) {
 	claims, err := tokens.ParseClaims(rawToken)
@@ -74,6 +77,12 @@ func RecordLoginContext(rawToken, refreshToken, label string, activate bool) (st
 	}
 
 	keychainService := tokenstore.CoreKeyringService(coreURL)
+
+	release, err := lockLoginServer(context.Background(), coreURL)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 
 	expiresIn := int64(defaultContextTokenTTL.Seconds())
 	if !claims.ExpiresAt.IsZero() {

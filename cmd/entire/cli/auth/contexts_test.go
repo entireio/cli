@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -107,6 +108,51 @@ func TestRecordLoginContext_RefreshFirstOrdering(t *testing.T) {
 	if v, err := tokenstore.Get(svc, sub); !errors.Is(err, tokenstore.ErrNotFound) {
 		t.Fatalf("access slot = %q (err=%v); a fresh access token must not be committed when its write failed", v, err)
 	}
+}
+
+// RecordLoginContext writes the new tokens under the login server's refresh
+// lock, so a refresh in another process can't overwrite them with the
+// previous login's.
+func TestRecordLoginContext_HoldsTheRefreshLock(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	const coreURL = "https://core.example.com"
+	writes := 0
+	t.Cleanup(tokenstore.UseObservingBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"), func(op, service, _ string) {
+		if op != "set" {
+			return
+		}
+		writes++
+		if !refreshLockHeld(t, coreURL) {
+			t.Errorf("wrote %s without the refresh lock", service)
+		}
+	}))
+
+	exp := time.Now().Add(2 * time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","exp":%d}`, coreURL, exp))
+	if _, err := RecordLoginContext(token, "entr_refresh", "", true); err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	if writes == 0 {
+		t.Fatal("login wrote nothing; the test exercised nothing")
+	}
+	if refreshLockHeld(t, coreURL) {
+		t.Fatal("login kept the refresh lock")
+	}
+}
+
+func refreshLockHeld(t *testing.T, coreURL string) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	release, err := lockLoginServer(ctx, coreURL)
+	if err == nil {
+		release()
+		return false
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("probe refresh lock: %v", err)
+	}
+	return true
 }
 
 func TestRecordLoginContext_WritesContextAndToken(t *testing.T) {

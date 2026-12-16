@@ -145,6 +145,22 @@ func newContextTokenManager(c *contexts.Context, transport http.RoundTripper, al
 	return mgr, nil
 }
 
+// lockLoginServer takes the refresh lock that a tokenmanager for coreURL holds
+// while it refreshes, so a login or logout rewriting that server's
+// credentials can't interleave with a refresh, login or logout in another
+// process. Don't use a tokenmanager for coreURL while holding it.
+func lockLoginServer(ctx context.Context, coreURL string) (release func(), err error) {
+	lockDir, err := tokenManagerLockDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve auth lock directory: %w", err)
+	}
+	release, err = tokenmanager.AcquireRefreshLock(ctx, lockDir, oauthClientID, strings.TrimRight(coreURL, "/"))
+	if err != nil {
+		return nil, fmt.Errorf("lock login server %s: %w", coreURL, err)
+	}
+	return release, nil
+}
+
 // tokenManagerLockDir puts auth-go's cross-process refresh lock in Entire's
 // per-user cache instead of auth-go's default, os.UserCacheDir()/auth-go.
 // That default ignores XDG_CACHE_HOME on macOS, so spawned test binaries,

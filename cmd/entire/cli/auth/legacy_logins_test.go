@@ -169,39 +169,32 @@ func TestDeleteKeychainSlots_RetiresLegacySlots(t *testing.T) {
 	}
 }
 
-// A login that migrates to its account ID while logout deletes its legacy
-// credentials still ends logged out: the credentials under the account ID go
-// too, and so does the entry.
-func TestRemoveContext_FollowsALoginMigratedMidLogout(t *testing.T) {
+// Logout deletes credentials under the login server's refresh lock, so no
+// refresh, login or migration in another process can rewrite them meanwhile.
+func TestRemoveContext_HoldsTheRefreshLock(t *testing.T) {
 	cfgDir, tokensPath, _ := isolateLegacyLogins(t)
 	alice := legacyContext("core.example.com", "alice")
 	if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: alice.Name, Contexts: []*contexts.Context{alice}}); err != nil {
 		t.Fatalf("seed contexts: %v", err)
 	}
 	seedLegacyTokens(t, alice, "entr_refresh")
-	if _, err := copyLegacyLogin(alice); err != nil {
-		t.Fatalf("copyLegacyLogin: %v", err)
-	}
 
-	migrated := false
-	t.Cleanup(tokenstore.UseObservingBackendForTesting(tokensPath, func(op, _, user string) {
-		if op != "delete" || user != "alice" || migrated {
+	deletes := 0
+	t.Cleanup(tokenstore.UseObservingBackendForTesting(tokensPath, func(op, service, _ string) {
+		if op != "delete" {
 			return
 		}
-		migrated = true
-		if err := contexts.Modify(cfgDir, func(f *contexts.File) (bool, error) {
-			f.Find(alice.Name).Sub = legacySub
-			return true, nil
-		}); err != nil {
-			t.Errorf("migrate mid-logout: %v", err)
+		deletes++
+		if !refreshLockHeld(t, alice.CoreURL) {
+			t.Errorf("deleted %s without the refresh lock", service)
 		}
 	}))
 
 	if err := RemoveContext(alice.Name); err != nil {
 		t.Fatalf("RemoveContext: %v", err)
 	}
-	if !migrated {
-		t.Fatal("the login never migrated mid-logout; the test exercised nothing")
+	if deletes == 0 {
+		t.Fatal("logout deleted nothing; the test exercised nothing")
 	}
 	f, err := contexts.Load(cfgDir)
 	if err != nil {
@@ -210,10 +203,8 @@ func TestRemoveContext_FollowsALoginMigratedMidLogout(t *testing.T) {
 	if f.Find(alice.Name) != nil {
 		t.Fatal("entry survived logout")
 	}
-	for _, account := range []string{"alice", legacySub} {
-		if v, err := tokenstore.Get(tokenstore.RefreshService(alice.KeychainService), account); !errors.Is(err, tokenstore.ErrNotFound) {
-			t.Errorf("refresh token under %s survived logout: value=%q err=%v", account, v, err)
-		}
+	if refreshLockHeld(t, alice.CoreURL) {
+		t.Fatal("logout kept the refresh lock")
 	}
 }
 
