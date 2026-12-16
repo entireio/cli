@@ -564,24 +564,14 @@ func saveTelemetryToTarget(ctx context.Context, telemetry *bool, targetFile stri
 	if telemetry == nil {
 		return nil
 	}
-	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
-		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
+		return setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "telemetry", *telemetry)
 	case settings.EntireSettingsFile:
+		return setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "telemetry", *telemetry)
 	default:
 		return fmt.Errorf("unknown settings target %q", targetFile)
 	}
-	path, raw, _, err := load(ctx)
-	if err != nil {
-		return err
-	}
-	value, err := json.Marshal(*telemetry)
-	if err != nil {
-		return fmt.Errorf("marshal telemetry: %w", err)
-	}
-	raw["telemetry"] = value
-	return save(ctx, path, raw)
 }
 
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
@@ -2056,46 +2046,47 @@ func disableInUserSettings(ctx context.Context, w io.Writer, globalOnly bool) er
 // (log_level, absolute_git_hook_path, personal strategy_options/checkpoint_remote, ...) on
 // top of settings.json. Writing that merged struct back into one file would
 // leak a developer's local-only overrides into the shared, committed project
-// file whenever a write resolves to settings.json. setEnabledRaw
+// file whenever a write resolves to settings.json. setRawBool
 // therefore edits only the "enabled" key in each file's own content; its
 // sibling saveEnabledState applies the same rule to a caller-provided,
 // already-target-scoped struct.
 func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error {
 	if useProjectSettings {
-		if err := setEnabledRaw(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, enabled); err != nil {
+		if err := setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save settings: %w", err)
 		}
 		// Also update local if it exists, so it doesn't override.
 		if localExists(ctx) {
-			if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, enabled); err != nil {
+			if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", enabled); err != nil {
 				return fmt.Errorf("failed to save local settings: %w", err)
 			}
 		}
 	} else {
-		if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, enabled); err != nil {
+		if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save local settings: %w", err)
 		}
 	}
 	return nil
 }
 
-// setEnabledRaw loads a settings file via load, sets its "enabled" key, and
-// writes it back via save, preserving every other key already in that file.
-func setEnabledRaw(
+// setRawBool loads a settings file via load, sets one boolean key, and writes
+// it back via save, preserving every other key already in that file.
+func setRawBool(
 	ctx context.Context,
 	load func(context.Context) (path string, raw map[string]json.RawMessage, exists bool, err error),
 	save func(ctx context.Context, path string, raw map[string]json.RawMessage) error,
-	enabled bool,
+	key string,
+	value bool,
 ) error {
 	path, raw, _, err := load(ctx)
 	if err != nil {
 		return err
 	}
-	value, err := json.Marshal(enabled)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("marshal enabled flag: %w", err)
+		return fmt.Errorf("marshal %s: %w", key, err)
 	}
-	raw["enabled"] = value
+	raw[key] = encoded
 	return save(ctx, path, raw)
 }
 
@@ -2114,7 +2105,7 @@ func saveEnabledState(ctx context.Context, s *EntireSettings, useProjectSettings
 		}
 		// Also sync just the enabled key to local if it exists, so it doesn't override.
 		if localExists(ctx) {
-			if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, s.Enabled); err != nil {
+			if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", s.Enabled); err != nil {
 				return fmt.Errorf("failed to save local settings: %w", err)
 			}
 		}
