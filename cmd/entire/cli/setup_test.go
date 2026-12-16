@@ -5186,6 +5186,7 @@ func TestDecideTelemetry(t *testing.T) {
 func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir and t.Setenv
 	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
 	testutil.WriteFile(t, ".", "f.txt", "init")
 	testutil.GitAdd(t, ".", "f.txt")
 	testutil.GitCommit(t, ".", "init")
@@ -5215,6 +5216,9 @@ func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
 	}
 	if !s.Enabled {
 		t.Error("expected enabled=true")
+	}
+	if !s.IsTelemetryEnabled() {
+		t.Errorf("telemetry = %v, want true: --yes records consent", s.Telemetry)
 	}
 }
 
@@ -6101,6 +6105,66 @@ func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *test
 			}
 			if merged.Telemetry == nil || !*merged.Telemetry {
 				t.Errorf("effective telemetry = %v, want the user settings file's true", merged.Telemetry)
+			}
+		})
+	}
+}
+
+// `enable --agent` settles telemetry by the same rule as the interactive
+// enable, except that it never asks: an answer in the user settings file
+// stays there, --telemetry=false still writes an opt-out,
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, --yes records
+// consent, and without --yes an open question stays open.
+func TestSetupAgentHooksNonInteractive_Telemetry(t *testing.T) {
+	const answeredInUserFile = `{"preferences": {"telemetry": true}}`
+	tests := []struct {
+		name          string
+		userFile      string // the user settings file's content, "" for none
+		opts          EnableOptions
+		envOptOut     string
+		wantProject   string // the project file's raw telemetry value, "" for absent
+		wantEffective bool
+	}{
+		{name: "answered elsewhere is left there", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true}, wantProject: "", wantEffective: true},
+		{name: "answered elsewhere is left there with yes", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true, Yes: true}, wantProject: "", wantEffective: true},
+		{name: "explicit opt-out is still written", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: false}, wantProject: "false", wantEffective: true},
+		{name: "environment opt-out does not override an answer", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true}, envOptOut: "1", wantProject: "", wantEffective: true},
+		{name: "environment opt-out answers an open question", opts: EnableOptions{Telemetry: true, Yes: true}, envOptOut: "1", wantProject: "false"},
+		{name: "yes records consent", opts: EnableOptions{Telemetry: true, Yes: true}, wantProject: "true", wantEffective: true},
+		{name: "an open question stays open without yes", opts: EnableOptions{Telemetry: true}, wantProject: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupTestRepo(t)
+			clearEnableEnvOverrides(t)
+			t.Setenv("ENTIRE_TELEMETRY_OPTOUT", tt.envOptOut)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			if tt.userFile != "" {
+				userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+				if err := os.WriteFile(userFile, []byte(tt.userFile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeClaudeHooksFixture(t)
+
+			ag, err := agent.Get(agent.AgentNameClaudeCode)
+			if err != nil {
+				t.Fatalf("agent.Get(claude-code) error = %v", err)
+			}
+			var buf bytes.Buffer
+			if err := setupAgentHooksNonInteractive(context.Background(), &buf, ag, tt.opts); err != nil {
+				t.Fatalf("setupAgentHooksNonInteractive() error = %v\n%s", err, buf.String())
+			}
+
+			if got := string(rawSettings(t, settings.LoadProjectRaw)["telemetry"]); got != tt.wantProject {
+				t.Errorf("project telemetry = %q, want %q", got, tt.wantProject)
+			}
+			merged, err := LoadEntireSettings(context.Background())
+			if err != nil {
+				t.Fatalf("LoadEntireSettings: %v", err)
+			}
+			if got := merged.IsTelemetryEnabled(); got != tt.wantEffective {
+				t.Errorf("effective telemetry = %v, want %v", got, tt.wantEffective)
 			}
 		})
 	}

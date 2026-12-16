@@ -2618,12 +2618,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return err
 	}
 
-	// Handle telemetry for non-interactive mode
-	// Note: if telemetry is nil (not configured), it defaults to disabled
-	if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-		f := false
-		targetSettings.Telemetry = &f
-	}
+	// This path never asks. A question nothing settles stays open: the key
+	// is not written, which leaves telemetry off (see IsTelemetryEnabled).
+	settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes)
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
@@ -2949,29 +2946,11 @@ func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error 
 	return decideTelemetry(settings, telemetryFlag, settings.Telemetry != nil, false)
 }
 
-// decideTelemetry settles settings.Telemetry in one order for the paths
-// that ask: the interactive enable and promptTelemetryConsent. (The --agent
-// path never asks and keeps its own check, where the environment opt-out
-// always writes false.) --telemetry=false always writes an opt-out. An
-// answer already given (answered) is kept, wherever it lives.
-// ENTIRE_TELEMETRY_OPTOUT answers only an open question, so it never
-// overrides an answer from another layer. assumeYes (--yes) records consent
-// instead of asking; it changes nothing else.
+// decideTelemetry settles settings.Telemetry for the paths that ask: the
+// interactive enable and promptTelemetryConsent. It asks only when
+// settleTelemetryWithoutAsking leaves the question open.
 func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) error {
-	switch {
-	case !telemetryFlag:
-		f := false
-		settings.Telemetry = &f
-		return nil
-	case answered:
-		return nil
-	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
-		f := false
-		settings.Telemetry = &f
-		return nil
-	case assumeYes:
-		t := true
-		settings.Telemetry = &t
+	if settleTelemetryWithoutAsking(settings, telemetryFlag, answered, assumeYes) {
 		return nil
 	}
 
@@ -2993,6 +2972,33 @@ func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYe
 
 	settings.Telemetry = &consent
 	return nil
+}
+
+// settleTelemetryWithoutAsking applies, in one order for every enable path,
+// the telemetry rules that need no prompt, and reports whether they settled
+// the question. --telemetry=false always writes an opt-out. An answer
+// already given (answered) is kept, wherever it lives.
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, so it never
+// overrides an answer from another layer. assumeYes (--yes) records consent;
+// it changes nothing else. Otherwise the question is open and settings is
+// left as it was: decideTelemetry then asks, and the --agent path, which
+// cannot ask, writes nothing.
+func settleTelemetryWithoutAsking(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) bool {
+	switch {
+	case !telemetryFlag:
+		f := false
+		settings.Telemetry = &f
+	case answered:
+	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
+		f := false
+		settings.Telemetry = &f
+	case assumeYes:
+		t := true
+		settings.Telemetry = &t
+	default:
+		return false
+	}
+	return true
 }
 
 // worktreeFileName reports the name to read a working-tree file by, following a
