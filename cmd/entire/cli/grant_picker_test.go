@@ -1083,8 +1083,8 @@ func endlessOrgMembersServer(t *testing.T, row func(page, i int) coreapi.OrgMemb
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := printJSON(w, &coreapi.ListOrgMembersOutputBody{
-			Members:       members,
-			NextPageToken: coreapi.NewOptString(fmt.Sprintf("page-%d", pages+1)),
+			Members:    members,
+			NextCursor: coreapi.NewOptString(fmt.Sprintf("page-%d", pages+1)),
 		}); err != nil {
 			t.Errorf("encode members: %v", err)
 		}
@@ -1266,8 +1266,8 @@ func truncatedAddPoolServer(t *testing.T, held []coreapi.ProjectGrant) *httptest
 				members[i] = member(fmt.Sprintf("github:u%d-%d", memberPages, i), fmt.Sprintf("acct-%d-%d", memberPages, i))
 			}
 			payload = &coreapi.ListOrgMembersOutputBody{
-				Members:       members,
-				NextPageToken: coreapi.NewOptString(fmt.Sprintf("page-%d", memberPages+1)),
+				Members:    members,
+				NextCursor: coreapi.NewOptString(fmt.Sprintf("page-%d", memberPages+1)),
 			}
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			payload = &coreapi.ListProjectMembersOutputBody{Members: held}

@@ -58573,10 +58573,6 @@ func (s *ProjectReference) encodeFields(e *jx.Encoder) {
 		s.ForgePrefix.Encode(e)
 	}
 	{
-		e.FieldStart("host")
-		s.Host.Encode(e)
-	}
-	{
 		e.FieldStart("project")
 		e.Str(s.Project)
 	}
@@ -58589,10 +58585,9 @@ func (s *ProjectReference) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfProjectReference = [3]string{
+var jsonFieldsNameOfProjectReference = [2]string{
 	0: "forge_prefix",
-	1: "host",
-	2: "project",
+	1: "project",
 }
 
 // Decode decodes ProjectReference from json.
@@ -58615,18 +58610,8 @@ func (s *ProjectReference) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"forge_prefix\"")
 			}
-		case "host":
-			requiredBitSet[0] |= 1 << 1
-			if err := func() error {
-				if err := s.Host.Decode(d); err != nil {
-					return err
-				}
-				return nil
-			}(); err != nil {
-				return errors.Wrap(err, "decode field \"host\"")
-			}
 		case "project":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 1
 			if err := func() error {
 				v, err := d.Str()
 				s.Project = string(v)
@@ -58658,7 +58643,7 @@ func (s *ProjectReference) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000111,
+		0b00000011,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -58798,46 +58783,6 @@ func (s ProjectReferenceForgePrefix) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *ProjectReferenceForgePrefix) UnmarshalJSON(data []byte) error {
-	d := jx.DecodeBytes(data)
-	return s.Decode(d)
-}
-
-// Encode encodes ProjectReferenceHost as json.
-func (s ProjectReferenceHost) Encode(e *jx.Encoder) {
-	e.Str(string(s))
-}
-
-// Decode decodes ProjectReferenceHost from json.
-func (s *ProjectReferenceHost) Decode(d *jx.Decoder) error {
-	if s == nil {
-		return errors.New("invalid: unable to decode ProjectReferenceHost to nil")
-	}
-	v, err := d.StrBytes()
-	if err != nil {
-		return err
-	}
-	// Try to use constant string.
-	switch ProjectReferenceHost(v) {
-	case ProjectReferenceHostEt:
-		*s = ProjectReferenceHostEt
-	case ProjectReferenceHostGh:
-		*s = ProjectReferenceHostGh
-	default:
-		*s = ProjectReferenceHost(v)
-	}
-
-	return nil
-}
-
-// MarshalJSON implements stdjson.Marshaler.
-func (s ProjectReferenceHost) MarshalJSON() ([]byte, error) {
-	e := jx.Encoder{}
-	s.Encode(&e)
-	return e.Bytes(), nil
-}
-
-// UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *ProjectReferenceHost) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

@@ -116,7 +116,7 @@ func mirrorResolverHandler(t *testing.T, ref coreapi.ProjectReference) http.Hand
 // gh/<owner> resolves through Core's project resolver, as trail commands do.
 func TestResolveProjectRef_Mirror(t *testing.T) {
 	t.Parallel()
-	c, calls := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{Host: "gh", Project: "acme"}))
+	c, calls := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{ForgePrefix: "gh", Project: "acme"}))
 	r, err := resolveProjectRefResolved(context.Background(), c, "gh/acme")
 	require.NoError(t, err)
 	assert.Equal(t, resolvedRef{ID: ulidProjectWidgets, Name: mirrorProject.Name, Ref: "gh/acme", Mirror: true}, r)
@@ -146,7 +146,7 @@ func TestResolveProjectRef_MirrorErrors(t *testing.T) {
 	}
 	t.Run("a different reference", func(t *testing.T) {
 		t.Parallel()
-		c, _ := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{Host: "gh", Project: "other"}))
+		c, _ := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{ForgePrefix: "gh", Project: "other"}))
 		_, err := resolveProjectRef(context.Background(), c, "gh/acme")
 		require.EqualError(t, err, "core resolved gh/acme to a project that is not that GitHub owner's")
 	})
@@ -259,7 +259,7 @@ func mirrorProjectServer(t *testing.T) *httptest.Server {
 		case strings.HasSuffix(r.URL.Path, "/projects") && r.URL.Query().Get("name") == mirrorProject.Name:
 			body = &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(mirrorProject)}
 		case strings.HasSuffix(r.URL.Path, "/project-resolver/gh/acme"):
-			body = &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: coreapi.ProjectReference{Host: "gh", Project: "acme"}}
+			body = &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: coreapi.ProjectReference{ForgePrefix: "gh", Project: "acme"}}
 		case strings.HasSuffix(r.URL.Path, "/projects/"+ulidProjectWidgets):
 			body = &mirrorProject
 		case strings.HasSuffix(r.URL.Path, "/projects/"+ulidProjectWidgets+"/repos"):

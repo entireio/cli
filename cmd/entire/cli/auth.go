@@ -495,8 +495,8 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 	}
 	if reg, ok := me.Regional.Get(); ok {
 		p.DisplayName, _ = reg.DisplayName.Get()
-		p.Email, _ = reg.Email.Get()
 	}
+	p.Email, _ = me.Global.Email.Get()
 	return p
 }
 

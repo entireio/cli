@@ -8008,22 +8008,12 @@
             ],
             "type": "string"
           },
-          "host": {
-            "deprecated": true,
-            "description": "Deprecated: use forge_prefix.",
-            "enum": [
-              "et",
-              "gh"
-            ],
-            "type": "string"
-          },
           "project": {
             "type": "string"
           }
         },
         "required": [
           "forge_prefix",
-          "host",
           "project"
         ],
         "type": "object"

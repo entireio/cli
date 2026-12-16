@@ -57,6 +57,9 @@
 // Transform 3b (legacy total count): drop the deprecated totalCount alias that
 // sits beside total_count, because ogen maps both to one Go field and aborts.
 //
+// Transform 3c (deprecated fields): drop fields in deprecatedFields, so the
+// generated types do not offer a deprecated name beside its successor.
+//
 // Transform 4 (plugin-only operations): drop operations that only plugin
 // tokens can call, and the plugin schemes, which the CLI never holds.
 //
@@ -110,7 +113,7 @@ func run() error {
 	loosened := loosenReadModelEnums(doc)
 	optional := loosenReadModelRequired(doc)
 	nullable := allowReadModelNulls(doc)
-	legacyCounts := dropLegacyTotalCount(doc)
+	legacyCounts := dropLegacyTotalCount(doc) + dropDeprecatedFields(doc)
 	schemes, err := dropInteractiveSecurity(doc)
 	if err != nil {
 		return err
@@ -127,7 +130,7 @@ func run() error {
 		return fmt.Errorf("write spec: %w", err)
 	}
 
-	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) optional, made %d read-model field(s) nullable, dropped %d legacy totalCount field(s), dropped %d plugin-only operation(s), dropped %d interactive security scheme(s) → %s\n", ops, loosened, optional, nullable, legacyCounts, pluginOps, schemes, outPath)
+	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) optional, made %d read-model field(s) nullable, dropped %d deprecated field(s), dropped %d plugin-only operation(s), dropped %d interactive security scheme(s) → %s\n", ops, loosened, optional, nullable, legacyCounts, pluginOps, schemes, outPath)
 	return nil
 }
 
@@ -432,6 +435,37 @@ func dropLegacyTotalCount(doc map[string]any) int {
 			schema["required"] = slices.DeleteFunc(required, func(v any) bool { return v == "totalCount" })
 		}
 		count++
+	}
+	return count
+}
+
+// deprecatedFields lists deprecated response fields the CLI replaced with a
+// successor core serves beside them, keyed by component schema name.
+// ProjectReference.host is the old name of forge_prefix.
+var deprecatedFields = map[string][]string{
+	"ProjectReference": {"host"},
+}
+
+// dropDeprecatedFields removes each field named in deprecatedFields from its
+// schema's properties and "required" list. Returns the number removed.
+func dropDeprecatedFields(doc map[string]any) int {
+	schemas := componentSchemas(doc)
+	count := forEachListedProperty(doc, deprecatedFields, func(props map[string]any, field string) bool {
+		_, present := props[field]
+		delete(props, field)
+		return present
+	})
+	for schemaName, fields := range deprecatedFields {
+		schema, ok := schemas[schemaName].(map[string]any)
+		if !ok {
+			continue
+		}
+		if required, ok := schema["required"].([]any); ok {
+			schema["required"] = slices.DeleteFunc(required, func(v any) bool {
+				name, _ := v.(string)
+				return slices.Contains(fields, name)
+			})
+		}
 	}
 	return count
 }

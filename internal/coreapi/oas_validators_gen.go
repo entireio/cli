@@ -9173,17 +9173,6 @@ func (s *ProjectReference) Validate() error {
 			Error: err,
 		})
 	}
-	if err := func() error {
-		if err := s.Host.Validate(); err != nil {
-			return err
-		}
-		return nil
-	}(); err != nil {
-		failures = append(failures, validate.FieldError{
-			Name:  "host",
-			Error: err,
-		})
-	}
 	if len(failures) > 0 {
 		return &validate.Error{Fields: failures}
 	}
@@ -9191,17 +9180,6 @@ func (s *ProjectReference) Validate() error {
 }
 
 func (s ProjectReferenceForgePrefix) Validate() error {
-	switch s {
-	case "et":
-		return nil
-	case "gh":
-		return nil
-	default:
-		return errors.Errorf("invalid value: %v", s)
-	}
-}
-
-func (s ProjectReferenceHost) Validate() error {
 	switch s {
 	case "et":
 		return nil

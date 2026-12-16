@@ -167,7 +167,7 @@ func (f *saFakeCore) serve(w http.ResponseWriter, r *http.Request) {
 				ID: saTestProjectID, Name: mirrorProjectNamePrefix + "1234", OwnerName: coreapi.NewOptString("acme"),
 				OwnerType: coreapi.ProjectOwnerTypeOrg,
 			},
-			Reference: coreapi.ProjectReference{Host: "gh", Project: "acme"},
+			Reference: coreapi.ProjectReference{ForgePrefix: "gh", Project: "acme"},
 		})
 	case "GET /api/v1/projects/" + saTestProjectID:
 		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: saTestProjectID, Name: "acme", OwnerType: coreapi.ProjectOwnerTypeOrg})

@@ -64,7 +64,7 @@ func (f *fakeProjectTrailCore) ResolveProject(_ context.Context, params coreapi.
 		return nil, err
 	}
 	out := &coreapi.ResolveProjectOutputBody{
-		Reference: coreapi.ProjectReference{Host: coreapi.ProjectReferenceHost(resolved.Reference.Host), Project: resolved.Reference.Project},
+		Reference: coreapi.ProjectReference{ForgePrefix: coreapi.ProjectReferenceForgePrefix(resolved.Reference.Host), Project: resolved.Reference.Project},
 	}
 	if resolved.Project != nil {
 		out.Project = coreapi.Project{

@@ -32293,23 +32293,14 @@ func (s *ProjectProvider) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/ProjectReference
 type ProjectReference struct {
-	ForgePrefix ProjectReferenceForgePrefix `json:"forge_prefix"`
-	// Deprecated: use forge_prefix.
-	//
-	// Deprecated: schema marks this property as deprecated.
-	Host            ProjectReferenceHost `json:"host"`
-	Project         string               `json:"project"`
+	ForgePrefix     ProjectReferenceForgePrefix `json:"forge_prefix"`
+	Project         string                      `json:"project"`
 	AdditionalProps ProjectReferenceAdditional
 }
 
 // GetForgePrefix returns the value of ForgePrefix.
 func (s *ProjectReference) GetForgePrefix() ProjectReferenceForgePrefix {
 	return s.ForgePrefix
-}
-
-// GetHost returns the value of Host.
-func (s *ProjectReference) GetHost() ProjectReferenceHost {
-	return s.Host
 }
 
 // GetProject returns the value of Project.
@@ -32325,11 +32316,6 @@ func (s *ProjectReference) GetAdditionalProps() ProjectReferenceAdditional {
 // SetForgePrefix sets the value of ForgePrefix.
 func (s *ProjectReference) SetForgePrefix(val ProjectReferenceForgePrefix) {
 	s.ForgePrefix = val
-}
-
-// SetHost sets the value of Host.
-func (s *ProjectReference) SetHost(val ProjectReferenceHost) {
-	s.Host = val
 }
 
 // SetProject sets the value of Project.
@@ -32388,50 +32374,6 @@ func (s *ProjectReferenceForgePrefix) UnmarshalText(data []byte) error {
 		return nil
 	case ProjectReferenceForgePrefixGh:
 		*s = ProjectReferenceForgePrefixGh
-		return nil
-	default:
-		return errors.Errorf("invalid value: %q", data)
-	}
-}
-
-// Deprecated: use forge_prefix.
-//
-// Deprecated: schema marks this type as deprecated.
-type ProjectReferenceHost string
-
-const (
-	ProjectReferenceHostEt ProjectReferenceHost = "et"
-	ProjectReferenceHostGh ProjectReferenceHost = "gh"
-)
-
-// AllValues returns all ProjectReferenceHost values.
-func (ProjectReferenceHost) AllValues() []ProjectReferenceHost {
-	return []ProjectReferenceHost{
-		ProjectReferenceHostEt,
-		ProjectReferenceHostGh,
-	}
-}
-
-// MarshalText implements encoding.TextMarshaler.
-func (s ProjectReferenceHost) MarshalText() ([]byte, error) {
-	switch s {
-	case ProjectReferenceHostEt:
-		return []byte(s), nil
-	case ProjectReferenceHostGh:
-		return []byte(s), nil
-	default:
-		return nil, errors.Errorf("invalid value: %q", s)
-	}
-}
-
-// UnmarshalText implements encoding.TextUnmarshaler.
-func (s *ProjectReferenceHost) UnmarshalText(data []byte) error {
-	switch ProjectReferenceHost(data) {
-	case ProjectReferenceHostEt:
-		*s = ProjectReferenceHostEt
-		return nil
-	case ProjectReferenceHostGh:
-		*s = ProjectReferenceHostGh
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
