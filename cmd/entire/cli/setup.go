@@ -2570,6 +2570,18 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("agent %s does not support hooks", agentName)
 	}
 
+	// Resolve the target file up front so the load below is scoped to that
+	// file's own content rather than the merged view (see setEnabledFlag for
+	// why: writing the merged struct back into a single scope leaks the other
+	// scope's fields into it). Loaded before any hook is installed, so a
+	// refused target changes nothing. The local var is named targetSettings
+	// so it does not shadow the settings package for the rest of the function.
+	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
+	if err != nil {
+		return err
+	}
+
 	fmt.Fprintf(w, "  Agent: %s\n", ag.Type())
 
 	// Install agent hooks (agent hooks don't depend on settings). The install
@@ -2592,16 +2604,6 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Resolve the target file up front so the load below is scoped to that
-	// file's own content rather than the merged view (see setEnabledFlag for
-	// why: writing the merged struct back into a single scope leaks the other
-	// scope's fields into it). The local var is named targetSettings so it
-	// does not shadow the settings package for the rest of the function.
-	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
-	if err != nil {
-		return err
-	}
 	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
 		targetSettings.AbsoluteGitHookPath = true

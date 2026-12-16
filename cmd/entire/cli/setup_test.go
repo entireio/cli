@@ -748,6 +748,26 @@ func TestSetupAgentHooksNonInteractive_RefusesToClobberUnparseableSettings(t *te
 	}
 }
 
+// The target file is checked before any hook is installed, as on the
+// interactive path, so a refused `enable --agent` changes nothing.
+func TestSetupAgentHooksNonInteractive_RefusesUnparseableTargetBeforeInstallingHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeLocalSettings(t, `{"log_level": `)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	err = setupAgentHooksNonInteractive(context.Background(), &buf, ag, EnableOptions{Telemetry: true, UseLocalSettings: true})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("setupAgentHooksNonInteractive() error = %v, want a refusal naming the unparseable file", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(".claude", "settings.json")); !os.IsNotExist(statErr) {
+		t.Errorf("agent hooks were installed before the refusal: %v", statErr)
+	}
+}
+
 func TestSetupAgentHooksNonInteractive_InstallsCodexWhenDiscoveryIsUnresolved(t *testing.T) {
 	ag, linkedRoot := setupCodexAgentWithUnresolvedDiscovery(t)
 
