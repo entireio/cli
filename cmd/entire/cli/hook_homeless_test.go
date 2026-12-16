@@ -318,8 +318,10 @@ func TestHomelessGate_ParseWarningsGoToTheHomelessLog(t *testing.T) {
 }
 
 // A hook that is not a session lifecycle event (session intent here) stops
-// once its stdin is parsed: the folder rules (which list worktrees), the
-// owner lookup and the logger are never reached, so it spawns no git.
+// once its stdin is parsed: the folder rules (which list worktrees) and the
+// owner lookup are never reached, so it spawns no git, and nothing is
+// written (the logger, installed before parsing, creates no file until a
+// line is logged).
 func TestHomelessGate_NonLifecycleStopsAfterParse(t *testing.T) {
 	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
 	env := stubEnv(t, start, true)

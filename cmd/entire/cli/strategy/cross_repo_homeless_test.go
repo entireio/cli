@@ -294,9 +294,10 @@ func TestHomelessPointer_EndedIsSticky(t *testing.T) {
 	}
 }
 
-// A file in either pointer directory that holds no pointer (a temp file left
-// by a killed write) is removed once untouched for homelessPointerMaxAge; a
-// recent one stays, since a write may be in progress.
+// A file in the homeless pointer directory that holds no pointer (a temp file
+// left by a killed write) is removed once untouched for homelessPointerMaxAge;
+// a recent one stays, since a write may be in progress. Homed GC keeps such
+// files, as before.
 func TestGC_RemovesStaleUnreadableFiles(t *testing.T) {
 	globalOn(t)
 	now := time.Now()
@@ -321,8 +322,9 @@ func TestGC_RemovesStaleUnreadableFiles(t *testing.T) {
 		} else {
 			gcCrossRepoPointers(context.Background(), current)
 		}
-		if _, err := root.Lstat(".tmp-old"); !os.IsNotExist(err) {
-			t.Errorf("%s: stale unreadable file kept: %v", dir, err)
+		_, err = root.Lstat(".tmp-old")
+		if removed := os.IsNotExist(err); removed != (dir == crossRepoHomelessDir) {
+			t.Errorf("%s: stale unreadable file removed = %v", dir, removed)
 		}
 		if _, err := root.Lstat(".tmp-new"); err != nil {
 			t.Errorf("%s: recent unreadable file removed: %v", dir, err)

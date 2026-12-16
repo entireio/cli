@@ -203,19 +203,6 @@ func readCrossRepoDirIn(root *os.Root, limit int) (pointers []namedCrossRepoPoin
 	return pointers, unreadable
 }
 
-// removeStaleUnreadable removes the entries among names (none of which holds
-// a pointer) untouched for homelessPointerMaxAge, so they do not stay forever
-// and take GC sample slots. A directory stays.
-func removeStaleUnreadable(root *os.Root, names []string, now time.Time) {
-	for _, name := range names {
-		info, err := osroot.LstatNoSymlinks(root, name)
-		if err != nil || info.IsDir() || now.Sub(info.ModTime()) <= homelessPointerMaxAge {
-			continue
-		}
-		_ = osroot.RemoveNoSymlinks(root, name) //nolint:errcheck // the next pass retries
-	}
-}
-
 // sampleDirNames returns a uniform random sample of at most limit entry names
 // of root itself. It lists the directory in batches of limit and keeps a
 // reservoir, so memory stays bounded and no full listing is materialized or
@@ -268,8 +255,7 @@ func gcCrossRepoPointers(ctx context.Context, current crossRepoPointer) {
 	}
 	defer root.Close()
 	check := proclive.NewChecker()
-	pointers, unreadable := readCrossRepoDirIn(root, crossRepoGCMaxFiles)
-	removeStaleUnreadable(root, unreadable, time.Now())
+	pointers, _ := readCrossRepoDirIn(root, crossRepoGCMaxFiles)
 	for _, p := range pointers {
 		dead := check(p.Owner) == proclive.LivenessDead
 		if dead || (p.Owner == current.Owner && p.SessionID != current.SessionID && pointerSessionEnded(ctx, p.crossRepoPointer)) {

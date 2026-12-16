@@ -188,3 +188,16 @@ func samePointer(a, b crossRepoPointer) bool {
 	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
 	return a == b
 }
+
+// removeStaleUnreadable removes the entries among names (none of which holds
+// a pointer) untouched for homelessPointerMaxAge, so they do not stay forever
+// and take GC sample slots. A directory stays.
+func removeStaleUnreadable(root *os.Root, names []string, now time.Time) {
+	for _, name := range names {
+		info, err := osroot.LstatNoSymlinks(root, name)
+		if err != nil || info.IsDir() || now.Sub(info.ModTime()) <= homelessPointerMaxAge {
+			continue
+		}
+		_ = osroot.RemoveNoSymlinks(root, name) //nolint:errcheck // the next pass retries
+	}
+}

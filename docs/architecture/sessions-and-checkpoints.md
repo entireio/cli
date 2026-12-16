@@ -564,9 +564,12 @@ state. Its agent hooks record only a **homeless pointer**; nothing links its
 commits yet.
 
 - **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
-  without `global_enable`, when a `repos` rule turns the start directory off,
-  for an agent that publishes no session ID (`agent.CallerSessionIdentifier`),
-  or when `proclive` cannot identify the agent process. Logs go to
+  without `global_enable`, for an agent that publishes no session ID
+  (`agent.CallerSessionIdentifier`), for any hook other than session start,
+  turn start, turn end and session end (it stops after parsing), when a
+  `repos` rule turns the start directory off, under an org rule
+  (`record_orgs`, or an invalid one) unless a folder rule turns the start
+  directory on, or when `proclive` cannot identify the agent process. Logs go to
   `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
 - **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
   session end write it; session end sets `ended`, which stays set until a
@@ -578,8 +581,8 @@ commits yet.
 - **GC** (session start and end, at most 256 files per pass): removes pointers
   of ended sessions (`ended` or owner exited; a newer session of the same owner
   ends nothing, since one process can run several) and pointers untouched for
-  30 days. Files in either pointer directory that hold no pointer are removed
-  after 30 days too. GC judges pointers unlocked, then removes each under the
+  30 days. Files in this directory that hold no pointer are removed after 30
+  days too. GC judges pointers unlocked, then removes each under the
   directory's `.lock` only if it still holds the state judged, so a pointer
   rewritten meanwhile (a resume) stays; without the lock it removes nothing.
   Writers update pointers under the same lock, waiting at most 2 s and then
