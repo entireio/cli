@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -430,6 +431,52 @@ func TestRecordLoginContext_ReplacesLegacyContext(t *testing.T) {
 		if v, err := tokenstore.Get(slot, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
 			t.Fatalf("legacy slot %s survived: value=%q err=%v", slot, v, err)
 		}
+	}
+}
+
+// A login whose superseded legacy tokens can't be deleted still succeeds, and
+// tells the user which keychain entry was left behind.
+func TestRecordLoginContext_LegacyDeleteFailureWarns(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	notices := &bytes.Buffer{}
+	prevW := legacyLoginNoticeW
+	legacyLoginNoticeW = notices
+	t.Cleanup(func() { legacyLoginNoticeW = prevW })
+
+	const coreURL = "https://core.example.com"
+	svc := tokenstore.CoreKeyringService(coreURL)
+	if err := contexts.Save(cfgDir, &contexts.File{
+		CurrentContext: "core.example.com",
+		Contexts: []*contexts.Context{{
+			Name: "core.example.com", CoreURL: coreURL, LegacyHandle: "alice", KeychainService: svc,
+		}},
+	}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	failRefreshDelete := func(service, user string) bool {
+		return service == tokenstore.RefreshService(svc) && user == "alice"
+	}
+	t.Cleanup(tokenstore.UseFailingDeleteBackendForTesting(path, failRefreshDelete))
+	if err := tokenstore.Set(tokenstore.RefreshService(svc), "alice", "old-refresh"); err != nil {
+		t.Fatalf("seed refresh: %v", err)
+	}
+
+	exp := time.Now().Add(time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp))
+	if _, err := RecordLoginContext(token, "new-refresh", "", true); err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c := f.Find("core.example.com"); c == nil || c.Sub != "acct-alice" {
+		t.Fatalf("context = %+v, want it saved under sub acct-alice", c)
+	}
+	if got := notices.String(); !strings.Contains(got, `account "alice"`) || !strings.Contains(got, svc) {
+		t.Fatalf("notice = %q, want it to name the leftover keychain entry", got)
 	}
 }
 

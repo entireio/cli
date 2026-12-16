@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/auth-go/tokens"
-	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -146,8 +144,8 @@ func RecordLoginContext(rawToken, refreshToken, label string, activate bool) (st
 
 	if replacedLegacy != nil && replacedLegacy.LegacyHandle != sub {
 		if err := deleteKeychainSlots(replacedLegacy, replacedLegacy.LegacyHandle); err != nil {
-			logging.Warn(context.Background(), "failed to delete superseded login tokens",
-				slog.String("context", name), slog.String("error", err.Error()))
+			fmt.Fprintf(legacyLoginNoticeW, "Warning: couldn't delete the previous credentials of login %q (keychain service %q, account %q): %v\n",
+				name, replacedLegacy.KeychainService, replacedLegacy.LegacyHandle, err)
 		}
 	}
 
