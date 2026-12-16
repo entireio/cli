@@ -397,17 +397,9 @@ Rules that are yours rather than a repository's (your employee ID, your clients'
 - `entire status` and `entire doctor` list the rule sets in effect with their source (`repo`, `user:all`, `user:repo <key>`) and every entry that was not applied. Patterns are counted, never printed.
 - Older CLI releases (v0.13.7 and earlier) ignore the block and keep it when they rewrite the file, so `preferences` and `repos` are unaffected. They also do not apply these rules, so upgrade every `entire` binary on a machine that relies on them.
 
-### Sessions started outside a repository: the personal checkpoint store
+### Sessions started outside a repository
 
-With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. Nothing about the session is pushed beyond the marker.
-
-At each marker Entire also writes the session's transcript so far as a **checkpoint in your personal checkpoint store**, under the marker's checkpoint ID:
-
-- **Where:** a bare git repository at `~/.local/share/entire/personal/checkpoints.git` (`$XDG_DATA_HOME/entire/...` when set, `%LOCALAPPDATA%\entire\...` on Windows, or under `$ENTIRE_DATA_DIR`). Each checkpoint is a standard one (`refs/entire/checkpoints/<shard>/<id>`), with this session as session 0. The directories are `0700`. Not the cache directory, which the OS may purge, and not the config directory, which holds login tokens and is often synced.
-- **Redaction:** the built-in layers plus your `user_redaction.all` rules only, in a separate process started, detached, outside any repository, so the commit does not wait for it. The committing repository's rules and `user_redaction.repos` entries do not apply, because the transcript belongs to no repository. Images are dropped. If any part of that rule set cannot be applied, or redaction fails, nothing is written; errors go to the user cache log (`logs/homeless/entire.log`). A separate process is needed because redaction holds one configuration per process; a per-call redaction API would remove it.
-- **Disabled inside a repository.** If the data directory is inside a git repository (dotfiles kept in git at `~`), nothing is written, because that repository's rules would apply; `entire doctor` says so.
-- **Not pushed yet.** Each checkpoint is queued in the store's own push queue, but nothing uploads it yet. Nothing derived from the transcript is written to the repositories the session committed to.
-- **Retention:** kept until you remove it: no age or size limit, and no Entire command deletes it (it is per user and holds checkpoints not yet uploaded; repository-scoped commands such as `entire clean --all` leave it alone). `entire doctor` reports where it is, how many checkpoints it holds and the disk they use; delete that directory to remove it.
+With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. The session's transcript is not stored or pushed anywhere.
 
 Limits:
 

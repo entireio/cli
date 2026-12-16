@@ -589,7 +589,7 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   writing without it.
 - **Turn state**: turn start sets `turn_state: "in_progress"`, `turn_started_at`
   and `turn_id` (the agent's, else a generated one); turn end, session start
-  and session end set `idle`. `transcript_path` comes from the hook.
+  and session end set `idle`.
 - **Linking** (`selectCrossRepoPointer` reads both directories; repository gate
   unchanged: `IsSetUpAndEnabled` plus the user-tier `repos` rule): a homeless
   pointer is linked only when the caller-session variable names it, its owner
@@ -603,20 +603,11 @@ recorded repositories are linked at commit time with marker-only checkpoints.
 - **Marker**: the cross-repo marker with `home_repo_id` omitted and `turn_id`
   set; `cross_repo.commit_sha` is the commit. No transcript, prompts or token
   usage; `files_touched` is the committed files. A marker that cannot be
-  written is logged and the commit keeps its trailer. After a successful
-  write the checkpoint ID is appended to the pointer's `checkpoint_ids`. No
-  session event clears it, but it is removed with the pointer once the session
-  has ended or aged out. `entire checkpoint explain` prints "session started
+  written is logged and the commit keeps its trailer. Post-commit takes the
+  turn ID from the pointer selection chose (`stampedHomelessPointer`: the
+  owner in the commit's ancestry). The transcript is stored nowhere yet.
+  `entire checkpoint explain` prints "session started
   outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
-- **Personal checkpoint** (`personal_store.go`): after the marker, post-commit
-  starts a detached `entire __personal_checkpoint` child that writes the redacted
-  transcript so far as a standard committed checkpoint, under the marker's
-  checkpoint ID, to the personal checkpoint store: a bare repository at
-  `userdirs.DataRoot()/personal/checkpoints.git`, written with the same
-  git-refs store (`checkpoint.OpenRefsStoreAt`) and queued in its own push
-  queue. Nothing pushes it yet. The content goes through condensation's own
-  sanitize, image-drop and redaction helpers, with the prefix cache in the
-  store's git dir. See [Security and privacy](../security-and-privacy.md).
 
 ### Turn-End State
 
