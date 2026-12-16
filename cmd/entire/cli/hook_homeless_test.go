@@ -18,6 +18,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
@@ -120,6 +121,7 @@ func stubEnv(t *testing.T, start string, failOn bool) homelessHookEnv {
 			}
 			return testOwner, true
 		},
+		spawnSessionRef: func(strategy.SessionRefRequest) {},
 	}
 }
 

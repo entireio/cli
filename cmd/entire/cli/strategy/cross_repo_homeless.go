@@ -67,17 +67,18 @@ type HomelessEvent struct {
 // RecordHomelessOwner updates the homeless pointer of sessionID, a session
 // started outside any repository, with ev. Only with global enable on.
 // Session start and end also collect old pointers. Best effort: failures are
-// logged.
-func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) {
+// logged. It returns the session's start time, saved on its first event, or
+// zero when nothing is recorded.
+func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) time.Time {
 	if !crossRepoRecording(ctx, sessionID) {
-		return
+		return time.Time{}
 	}
 	logCtx := logging.WithComponent(ctx, "cross-repo")
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
 	if err != nil {
 		logging.Debug(logCtx, "could not open the homeless session pointers",
 			slog.String("error", err.Error()))
-		return
+		return time.Time{}
 	}
 	defer root.Close()
 	now := ev.Now
@@ -98,6 +99,9 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p = prev
 	}
 	p.AgentType, p.UpdatedAt = ev.AgentType, now
+	if p.StartedAt.IsZero() {
+		p.StartedAt = now
+	}
 	// Sticky: hooks run in separate processes, so a turn event can land after
 	// the session end. Only a session start (a resume) reopens the session.
 	switch ev.Kind {
@@ -107,14 +111,17 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p.Ended = false
 	case HomelessTurnStart, HomelessTurnEnd:
 	}
+	started := p.StartedAt
 	if err := writeCrossRepoPointerIn(root, p); err != nil {
 		logging.Debug(logCtx, "could not record a session started outside a repository",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		started = time.Time{}
 	}
 	release()
 	if ev.Kind == HomelessSessionStart || ev.Kind == HomelessSessionEnd {
 		gcHomelessPointers(ctx, root, p, now, proclive.NewChecker())
 	}
+	return started
 }
 
 // lockHomeless takes the homeless pointers' lock, waiting at most
@@ -182,10 +189,11 @@ func removeUnchangedHomeless(ctx context.Context, root *os.Root, candidates []na
 
 // samePointer reports whether a and b hold the same pointer state.
 func samePointer(a, b crossRepoPointer) bool {
-	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) || !a.StartedAt.Equal(b.StartedAt) {
 		return false
 	}
 	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
+	a.StartedAt, b.StartedAt = time.Time{}, time.Time{}
 	return a == b
 }
 
