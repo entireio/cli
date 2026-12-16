@@ -218,7 +218,7 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 // Entire checkpoint repository takes only refs/entire/checkpoints/* refs, so
 // the entire/checkpoints/v1 branch is never pushed (or fetched) there.
 func entireStoreNeedsGitRefsError(repo string) error {
-	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes only the git-refs checkpoint backend, not the entire/checkpoints/v1 branch this repository uses; run `entire configure --checkpoint-backend %s`, then `entire doctor migrate-checkpoints` to copy existing checkpoints",
+	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes only the git-refs checkpoint backend, not the entire/checkpoints/v1 branch this repository uses; run `entire doctor migrate-checkpoints` to convert existing checkpoints first (it converts them only while git-branch is the primary backend), then `entire configure --checkpoint-backend %s`",
 		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs)
 }
 

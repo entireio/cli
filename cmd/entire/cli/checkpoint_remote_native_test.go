@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -244,4 +247,73 @@ func TestCheckEntireCheckpointRemote_BackendChangeChecksConfiguredStore(t *testi
 			require.NoError(t, err)
 		})
 	}
+}
+
+// The switch from git-branch to git-refs is refused while v1 checkpoints have
+// no ref: an Entire store never receives v1, migrate-checkpoints converts them
+// only before the switch, and the switch back is refused. Covers configure
+// --checkpoint-backend with a configured store and --checkpoint-backend with
+// --checkpoint-remote together.
+//
+// Not parallel: t.Chdir.
+func TestEntireStore_SwitchToGitRefsRefusedWhileV1Unconverted(t *testing.T) {
+	ctx := context.Background()
+	const branchStore = `{"enabled":true,"checkpoints":{"primary":{"type":"git-branch"}},"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"proj/checkpoints"}}}`
+	// Writes one checkpoint to entire/checkpoints/v1 of the repository
+	// entireStoreTestRepo moved into.
+	writeV1 := func(t *testing.T) {
+		t.Helper()
+		repo, err := strategy.OpenRepository(context.Background())
+		require.NoError(t, err)
+		defer repo.Close()
+		writeCommittedResumeCheckpoint(t, repo, id.MustCheckpointID("aa11bb22cc33"), "session-v1", time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC))
+	}
+
+	t.Run("configured store, unconverted", func(t *testing.T) {
+		_, _ = entireStoreTestRepo(t, "", branchStore)
+		writeV1(t)
+		err := updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpointBackendRefsAlias})
+		require.ErrorContains(t, err, "1 checkpoint(s) on the entire/checkpoints/v1 branch")
+		require.ErrorContains(t, err, "entire doctor migrate-checkpoints")
+		cfg, cfgErr := settings.LoadCheckpointsConfig(ctx)
+		require.NoError(t, cfgErr)
+		assert.False(t, checkpoint.PrimaryIsRefs(cfg), "a refused switch leaves the backend unchanged")
+	})
+
+	t.Run("configured store, migrated", func(t *testing.T) {
+		_, _ = entireStoreTestRepo(t, "", branchStore)
+		writeV1(t)
+		require.NoError(t, runMigrateCheckpoints(ctx, io.Discard, false, ""))
+		require.NoError(t, updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpoint.BackendTypeGitRefs}))
+		cfg, cfgErr := settings.LoadCheckpointsConfig(ctx)
+		require.NoError(t, cfgErr)
+		assert.True(t, checkpoint.PrimaryIsRefs(cfg))
+	})
+
+	t.Run("configured store, nothing on v1", func(t *testing.T) {
+		_, _ = entireStoreTestRepo(t, "", branchStore)
+		require.NoError(t, updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpoint.BackendTypeGitRefs}))
+	})
+
+	t.Run("new store with the backend in one run", func(t *testing.T) {
+		_, _ = entireStoreTestRepo(t, "entire://aws-us-east-2.entire.io/et/acme/app", `{"enabled":true,"checkpoints":{"primary":{"type":"git-branch"}}}`)
+		writeV1(t)
+		opts := EnableOptions{CheckpointRemote: "entire:acme/checkpoints", CheckpointBackend: checkpoint.BackendTypeGitRefs}
+		err := opts.checkEntireCheckpointRemote(ctx, io.Discard, checkpoint.BackendTypeGitRefs)
+		require.ErrorContains(t, err, "entire doctor migrate-checkpoints")
+	})
+
+	t.Run("other stores keep switching freely", func(t *testing.T) {
+		_, _ = entireStoreTestRepo(t, "", `{"enabled":true,"checkpoints":{"primary":{"type":"git-branch"}},"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"proj/checkpoints"}}}`)
+		writeV1(t)
+		require.NoError(t, updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpoint.BackendTypeGitRefs}))
+	})
+
+	t.Run("count failure refuses", func(t *testing.T) {
+		_, _ = entireStoreTestRepo(t, "", branchStore)
+		orig := countUnconvertedV1Checkpoints
+		t.Cleanup(func() { countUnconvertedV1Checkpoints = orig })
+		countUnconvertedV1Checkpoints = func(context.Context) (int, error) { return 0, errors.New("boom") }
+		require.ErrorContains(t, updateCheckpointBackend(ctx, io.Discard, EnableOptions{CheckpointBackend: checkpoint.BackendTypeGitRefs}), "boom")
+	})
 }

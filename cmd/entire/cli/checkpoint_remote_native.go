@@ -14,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
@@ -120,13 +121,59 @@ func entireStoreBackendError(ctx context.Context, repo, backend string) error {
 	if typ, err := resolveCheckpointBackendType(backend); backend != "" && err == nil {
 		backend = typ // the "refs"/"branch" aliases name the same backends
 	}
-	if backend == checkpoint.BackendTypeGitRefs || (backend == "" && !branchBackendInEffect(ctx)) {
+	if backend == checkpoint.BackendTypeGitRefs {
+		return entireStoreUnconvertedError(ctx, repo)
+	}
+	if backend == "" && !branchBackendInEffect(ctx) {
 		return nil
 	}
 	// repo can come from committed settings: no terminal escapes in the error.
 	repo = tuiutil.SanitizeDisplayText(repo)
-	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes checkpoints only as refs/entire/checkpoints/* refs, not on the entire/checkpoints/v1 branch this repository uses; switch first with `entire configure --checkpoint-backend %s` (`entire doctor migrate-checkpoints` then copies existing checkpoints), or pass --checkpoint-backend %s with --checkpoint-remote",
+	return fmt.Errorf("%s/%s is an Entire checkpoint repository, which takes checkpoints only as refs/entire/checkpoints/* refs, not on the entire/checkpoints/v1 branch this repository uses; switch with `entire configure --checkpoint-backend %s`, or pass --checkpoint-backend %s with --checkpoint-remote",
 		gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs, checkpoint.BackendTypeGitRefs)
+}
+
+// entireStoreUnconvertedError refuses the switch from git-branch to git-refs
+// for an Entire checkpoint repository while checkpoints on the
+// entire/checkpoints/v1 branch have no ref yet. That store never receives the
+// v1 branch, `entire doctor migrate-checkpoints` converts them only while
+// git-branch is still the primary backend, and the switch back is refused
+// (entireStoreBackendError), so switching first would strand them for good.
+// nil once git-refs is already in effect, and when nothing is left to
+// convert. A failed count refuses too: the switch cannot be undone.
+func entireStoreUnconvertedError(ctx context.Context, repo string) error {
+	if !branchBackendInEffect(ctx) {
+		return nil
+	}
+	n, err := countUnconvertedV1Checkpoints(ctx)
+	if err != nil {
+		return fmt.Errorf("check for checkpoints still on the entire/checkpoints/v1 branch before switching to %s: %w", checkpoint.BackendTypeGitRefs, err)
+	}
+	if n == 0 {
+		return nil
+	}
+	repo = tuiutil.SanitizeDisplayText(repo)
+	return fmt.Errorf("%d checkpoint(s) on the entire/checkpoints/v1 branch have no refs/entire/checkpoints/* ref yet, and %s/%s never receives that branch; run `entire doctor migrate-checkpoints` first (it converts them only while git-branch is the primary backend), then switch to %s",
+		n, gitremote.ForgeNative, repo, checkpoint.BackendTypeGitRefs)
+}
+
+// countUnconvertedV1Checkpoints is how many checkpoints
+// `entire doctor migrate-checkpoints` would still convert: a dry run over the
+// same v1 copies, counting the ones whose copies diverged. Swapped in tests.
+var countUnconvertedV1Checkpoints = func(ctx context.Context) (int, error) {
+	repo, err := strategy.OpenRepository(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("open repository: %w", err)
+	}
+	defer repo.Close()
+	result, err := checkpoint.MigrateBranchToRefs(ctx, repo, checkpoint.MigrateOptions{
+		DryRun:      true,
+		ReadRemotes: strategy.CheckpointReadRemotes(ctx),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("dry-run migration: %w", err)
+	}
+	return len(result.Migrated) + len(result.Diverged), nil
 }
 
 // branchBackendInEffect reports whether the checkpoints config in effect
