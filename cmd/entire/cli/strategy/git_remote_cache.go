@@ -83,9 +83,9 @@ type remoteSnapshot struct {
 // main() installs this on the root context, which is the whole process. Answers
 // are partitioned per repository (see gitRemoteCache), so a command
 // walking several repositories stays correct. What process scope does NOT give is
-// freshness over time: a command that runs long enough for a remote to be added
-// underneath it needs a fresh window per unit of work rather than one snapshot
-// for its whole lifetime.
+// freshness over time: every command is short-lived, so a remote added by another
+// process mid-command is not observed. A command that changes remotes itself
+// calls InvalidateGitRemoteCache; nothing here refreshes on a timer.
 func WithGitRemoteCache(ctx context.Context) context.Context {
 	if cacheFromContext(ctx) != nil {
 		return ctx
