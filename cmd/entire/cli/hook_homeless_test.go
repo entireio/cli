@@ -86,6 +86,13 @@ func dirEntries(t *testing.T, dir string) []string {
 	return got
 }
 
+// pointerFiles lists the homeless pointer files under cfg, without the
+// directory's lock file.
+func pointerFiles(t *testing.T, cfg string) []string {
+	t.Helper()
+	return slices.DeleteFunc(dirEntries(t, filepath.Join(cfg, homelessPointersDir)), func(name string) bool { return name == ".lock" })
+}
+
 func hookCmd(in *readSpy) *cobra.Command {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -166,7 +173,7 @@ func TestHomelessGate_RecordsThroughExecuteAgentHook(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
+	if got := pointerFiles(t, cfg); len(got) != 1 {
 		t.Fatalf("homeless pointers = %v, want one", got)
 	}
 	logFile := filepath.Join(cache, "entire", filepath.FromSlash(homelessLogDir), logging.LogFileName)
@@ -398,7 +405,7 @@ func TestHomelessGate_HookSequence(t *testing.T) {
 	}
 	for _, step := range steps {
 		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, step.hook, stubEnv(t, start, false))
-		files := dirEntries(t, filepath.Join(cfg, homelessPointersDir))
+		files := pointerFiles(t, cfg)
 		if len(files) != 1 {
 			t.Fatalf("%s: pointers = %v", step.hook, files)
 		}
@@ -440,7 +447,7 @@ func TestHomelessGate_PiTurnEndStagesNothing(t *testing.T) {
 	if got := dirEntries(t, start); len(got) != 0 {
 		t.Errorf("start directory written: %v", got)
 	}
-	if got := dirEntries(t, filepath.Join(cfg, homelessPointersDir)); len(got) != 1 {
+	if got := pointerFiles(t, cfg); len(got) != 1 {
 		t.Errorf("pointers = %v, want one", got)
 	}
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
@@ -31,7 +33,15 @@ const (
 	// crossRepoGCMaxFiles bounds the pointers one GC pass examines, so a
 	// hook never pays for an arbitrarily large directory.
 	crossRepoGCMaxFiles = 256
+	// homelessLockName is the lock file in crossRepoHomelessDir: a pointer's
+	// read-modify-write and GC's removals hold it, so GC removes only the
+	// pointer state it judged.
+	homelessLockName = ".lock"
 )
+
+// homelessLockTimeout bounds the wait for homelessLockName, so a hook never
+// hangs on it; a variable for tests.
+var homelessLockTimeout = 2 * time.Second
 
 // HomelessEventKind is the lifecycle event a homeless pointer records.
 type HomelessEventKind int
@@ -74,6 +84,15 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	// Without the lock (another holder past homelessLockTimeout), the event is
+	// still written: losing it is worse than racing GC, which removes nothing
+	// unlocked.
+	release, err := lockHomeless(ctx, root)
+	if err != nil {
+		logging.Debug(logCtx, "could not lock the homeless session pointers; writing without it",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		release = func() {}
+	}
 	p := crossRepoPointer{SessionID: sessionID, AgentType: ev.AgentType, Owner: ev.Owner}
 	if prev, ok := readCrossRepoPointerIn(root, crossRepoPointerName(p)); ok {
 		p = prev
@@ -92,9 +111,18 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		logging.Debug(logCtx, "could not record a session started outside a repository",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
+	release()
 	if ev.Kind == HomelessSessionStart || ev.Kind == HomelessSessionEnd {
-		gcHomelessPointers(root, p, now, proclive.NewChecker())
+		gcHomelessPointers(ctx, root, p, now, proclive.NewChecker())
 	}
+}
+
+// lockHomeless takes the homeless pointers' lock, waiting at most
+// homelessLockTimeout.
+func lockHomeless(ctx context.Context, root *os.Root) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, homelessLockTimeout)
+	defer cancel()
+	return flock.AcquireContextIn(ctx, root, homelessLockName) //nolint:wrapcheck // flock names the lock
 }
 
 // homelessPointerEnded reports whether p's session is over: its session end
@@ -110,16 +138,53 @@ func homelessPointerEnded(p crossRepoPointer, check func(proclive.Identity) proc
 // pointers, those of ended sessions and those untouched for
 // homelessPointerMaxAge, and files holding no pointer untouched that long.
 // current (just written) stays, so a session end is visible until the next
-// pass.
-func gcHomelessPointers(root *os.Root, current crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) {
+// pass. Pointers are judged unlocked and removed under the lock, only if
+// unchanged since (removeUnchangedHomeless).
+func gcHomelessPointers(ctx context.Context, root *os.Root, current crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) {
+	removeUnchangedHomeless(ctx, root, homelessGCCandidates(root, current, now, check))
+}
+
+// homelessGCCandidates returns the pointers gcHomelessPointers would remove,
+// as read, and removes stale files that hold no pointer (never the lock).
+func homelessGCCandidates(root *os.Root, current crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) []namedCrossRepoPointer {
 	named, unreadable := readCrossRepoDirIn(root, crossRepoGCMaxFiles)
-	removeStaleUnreadable(root, unreadable, now)
+	removeStaleUnreadable(root, slices.DeleteFunc(unreadable, func(name string) bool { return name == homelessLockName }), now)
+	var candidates []namedCrossRepoPointer
 	for _, p := range named {
 		if p.SessionID == current.SessionID && p.Owner == current.Owner {
 			continue
 		}
 		if now.Sub(p.UpdatedAt) > homelessPointerMaxAge || homelessPointerEnded(p.crossRepoPointer, check) {
-			_ = osroot.RemoveNoSymlinks(root, p.name) //nolint:errcheck // the next pass retries
+			candidates = append(candidates, p)
 		}
 	}
+	return candidates
+}
+
+// removeUnchangedHomeless removes each candidate whose file still holds the
+// pointer as judged. A pointer rewritten since (a resume, a turn event) is
+// kept. Without the lock it removes nothing.
+func removeUnchangedHomeless(ctx context.Context, root *os.Root, candidates []namedCrossRepoPointer) {
+	if len(candidates) == 0 {
+		return
+	}
+	release, err := lockHomeless(ctx, root)
+	if err != nil {
+		return
+	}
+	defer release()
+	for _, judged := range candidates {
+		if cur, ok := readCrossRepoPointerIn(root, judged.name); ok && samePointer(cur, judged.crossRepoPointer) {
+			_ = osroot.RemoveNoSymlinks(root, judged.name) //nolint:errcheck // the next pass retries
+		}
+	}
+}
+
+// samePointer reports whether a and b hold the same pointer state.
+func samePointer(a, b crossRepoPointer) bool {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return false
+	}
+	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
+	return a == b
 }

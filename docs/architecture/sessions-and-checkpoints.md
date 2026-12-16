@@ -579,7 +579,11 @@ commits yet.
   of ended sessions (`ended` or owner exited; a newer session of the same owner
   ends nothing, since one process can run several) and pointers untouched for
   30 days. Files in either pointer directory that hold no pointer are removed
-  after 30 days too.
+  after 30 days too. GC judges pointers unlocked, then removes each under the
+  directory's `.lock` only if it still holds the state judged, so a pointer
+  rewritten meanwhile (a resume) stays; without the lock it removes nothing.
+  Writers update pointers under the same lock, waiting at most 2 s and then
+  writing without it.
 
 ### Turn-End State
 

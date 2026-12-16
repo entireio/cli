@@ -12,6 +12,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -112,6 +113,7 @@ func TestHomelessPointer_InvisibleToV0137(t *testing.T) {
 	}
 	homeless := filepath.Join(cfg, crossRepoHomelessDir)
 	entries, err := os.ReadDir(homeless)
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == homelessLockName })
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("homeless pointers: %v, %v", entries, err)
 	}
@@ -145,7 +147,7 @@ func TestHomelessGC_KeepsConcurrentSessionsOfOneOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	gcHomelessPointers(root, second, second.UpdatedAt, allAlive)
+	gcHomelessPointers(context.Background(), root, second, second.UpdatedAt, allAlive)
 	if got := len(readCrossRepoPointersIn(root)); got != 2 {
 		t.Fatalf("%d pointers remain, want both sessions of the owner", got)
 	}
@@ -160,6 +162,105 @@ func TestHomelessGC_KeepsConcurrentSessionsOfOneOwner(t *testing.T) {
 	dead := func(proclive.Identity) proclive.Liveness { return proclive.LivenessDead }
 	if !homelessPointerEnded(second, dead) {
 		t.Fatal("a session of an exited owner is not ended")
+	}
+}
+
+// GC removes only the pointer state it judged: a pointer rewritten between
+// GC's read and its removal (a resume here) stays, while an untouched
+// candidate goes.
+func TestHomelessGC_KeepsAPointerRewrittenAfterJudging(t *testing.T) {
+	globalOn(t)
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	resumed := crossRepoPointer{SessionID: "resumed", Owner: ownerA, Ended: true, UpdatedAt: t0}
+	ended := crossRepoPointer{SessionID: "ended", Owner: ownerB, Ended: true, UpdatedAt: t0}
+	for _, p := range []crossRepoPointer{resumed, ended} {
+		if err := writeCrossRepoPointerIn(root, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := crossRepoPointer{SessionID: "current", Owner: ownerC, UpdatedAt: t0}
+	candidates := homelessGCCandidates(root, current, t0, allAlive)
+	if len(candidates) != 2 {
+		t.Fatalf("%d candidates, want both ended pointers", len(candidates))
+	}
+	resumed.Ended, resumed.UpdatedAt = false, t0.Add(time.Second)
+	if err := writeCrossRepoPointerIn(root, resumed); err != nil {
+		t.Fatal(err)
+	}
+	removeUnchangedHomeless(context.Background(), root, candidates)
+	got := readCrossRepoPointersIn(root)
+	if len(got) != 1 || got[0].SessionID != "resumed" || got[0].Ended {
+		t.Fatalf("pointers after GC = %+v, want only the resumed one", got)
+	}
+}
+
+// GC never removes the lock file, however old, and removes nothing while
+// another process holds the lock (it does not wait past
+// homelessLockTimeout).
+func TestHomelessGC_LockFile(t *testing.T) {
+	globalOn(t)
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	prev := homelessLockTimeout
+	homelessLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { homelessLockTimeout = prev })
+
+	ended := crossRepoPointer{SessionID: "ended", Owner: ownerB, Ended: true, UpdatedAt: t0}
+	if err := writeCrossRepoPointerIn(root, ended); err != nil {
+		t.Fatal(err)
+	}
+	held, err := flock.AcquireIn(root, homelessLockName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := now.Add(-homelessPointerMaxAge - time.Hour)
+	if err := root.Chtimes(homelessLockName, old, old); err != nil {
+		t.Fatal(err)
+	}
+	current := crossRepoPointer{SessionID: "current", Owner: ownerA, UpdatedAt: now}
+	gcHomelessPointers(context.Background(), root, current, now, allAlive)
+	if got := len(readCrossRepoPointersIn(root)); got != 1 {
+		t.Fatalf("%d pointers after GC with the lock held, want 1 (nothing removed)", got)
+	}
+	held()
+
+	gcHomelessPointers(context.Background(), root, current, now, allAlive)
+	if got := len(readCrossRepoPointersIn(root)); got != 0 {
+		t.Fatalf("%d pointers after GC, want 0", got)
+	}
+	if _, err := root.Lstat(homelessLockName); err != nil {
+		t.Fatalf("lock file removed: %v", err)
+	}
+}
+
+// A record that cannot take the lock within homelessLockTimeout still writes
+// its pointer: losing a session start or turn is worse than racing GC.
+func TestHomelessPointer_RecordsWhenLockTimesOut(t *testing.T) {
+	globalOn(t)
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	prev := homelessLockTimeout
+	homelessLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { homelessLockTimeout = prev })
+	held, err := flock.AcquireIn(root, homelessLockName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held()
+	record(context.Background(), HomelessTurnStart, ownerA, t0)
+	if got := readHomeless(t); len(got) != 1 || got[0].SessionID != "s1" {
+		t.Fatalf("pointers = %+v, want the session's pointer", got)
 	}
 }
 
@@ -216,7 +317,7 @@ func TestGC_RemovesStaleUnreadableFiles(t *testing.T) {
 		}
 		current := crossRepoPointer{SessionID: "current", Owner: ownerA, UpdatedAt: now}
 		if dir == crossRepoHomelessDir {
-			gcHomelessPointers(root, current, now, allAlive)
+			gcHomelessPointers(context.Background(), root, current, now, allAlive)
 		} else {
 			gcCrossRepoPointers(context.Background(), current)
 		}
@@ -247,11 +348,11 @@ func TestGC_Bounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
+	gcHomelessPointers(context.Background(), root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
 	if got := len(readCrossRepoPointersIn(root)); got != total-crossRepoGCMaxFiles {
 		t.Fatalf("after a bounded pass %d pointers remain, want %d", got, total-crossRepoGCMaxFiles)
 	}
-	gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
+	gcHomelessPointers(context.Background(), root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
 	if got := len(readCrossRepoPointersIn(root)); got != 0 {
 		t.Fatalf("after a second pass %d pointers remain", got)
 	}
@@ -264,7 +365,7 @@ func TestGC_Bounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	gcHomelessPointers(root, current, now, allAlive)
+	gcHomelessPointers(context.Background(), root, current, now, allAlive)
 	var kept []string
 	for _, p := range readCrossRepoPointersIn(root) {
 		kept = append(kept, p.SessionID)
@@ -302,7 +403,7 @@ func TestGC_BoundedPassesReachEveryEntry(t *testing.T) {
 		t.Fatalf("sample holds %d names, want %d", len(got), crossRepoGCMaxFiles)
 	}
 	for range 60 {
-		gcHomelessPointers(root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
+		gcHomelessPointers(context.Background(), root, crossRepoPointer{SessionID: "current", Owner: ownerA}, now, allAlive)
 	}
 	if got := len(readCrossRepoPointersIn(root)); got != retained {
 		t.Fatalf("%d pointers remain, want the %d retained ones", got, retained)
