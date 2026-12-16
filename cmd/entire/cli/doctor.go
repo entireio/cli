@@ -239,10 +239,6 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// entry that could not be applied.
 	checkUserRedaction(cmd)
 
-	// The personal checkpoint store (sessions started outside a repository):
-	// how many checkpoints, the disk they use and where it is.
-	reportPersonalStore(cmd)
-
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
 	// not about where the next ones go.
@@ -2030,33 +2026,4 @@ func writeCodexPrimaryCheckoutRemedy(w io.Writer) {
 func writeCodexTrackedHooksRemedy(w io.Writer) {
 	fmt.Fprintln(w, "  .codex/hooks.json is tracked — commit it and make sure the root worktree has it")
 	fmt.Fprintln(w, "  (merge to the default branch, or check that branch out there).")
-}
-
-// reportPersonalStore reports the personal checkpoint store, which holds the
-// sessions started outside a repository, when it has any checkpoints: how
-// many, the disk they use and where it is, so users can find it. No command
-// deletes it: it is per user and holds checkpoints not yet uploaded.
-func reportPersonalStore(cmd *cobra.Command) {
-	w := cmd.OutOrStdout()
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := strategy.PersonalStoreRefusal(ctx); errors.Is(err, strategy.ErrPersonalStoreInRepo) {
-		fmt.Fprintf(w, "Checkpoints of sessions started outside a repository are disabled: %v\n", err)
-		fmt.Fprintln(w, "  Move the Entire data directory (ENTIRE_DATA_DIR) out of that repository to enable them.")
-		fmt.Fprintln(w)
-	}
-	path, checkpoints, size, err := strategy.PersonalStoreUsage(ctx)
-	if err != nil {
-		fmt.Fprintf(w, "Personal checkpoint store: could not measure (%v)\n\n", err)
-		return
-	}
-	if checkpoints == 0 {
-		return
-	}
-	fmt.Fprintf(w, "Personal checkpoint store: %d %s of sessions started outside a repository, %s on disk\n", checkpoints, pluralize("checkpoint", checkpoints), humanizeBytes(int(size)))
-	fmt.Fprintf(w, "  Location: %s\n", path)
-	fmt.Fprintln(w, "  Kept until you remove it; Entire does not delete it.")
-	fmt.Fprintln(w)
 }

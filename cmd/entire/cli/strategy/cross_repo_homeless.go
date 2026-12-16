@@ -2,10 +2,8 @@ package strategy
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
-	"reflect"
 	"slices"
 	"time"
 
@@ -22,8 +20,8 @@ import (
 // record is a homeless pointer (Worktree ""), written by the agent's own
 // hooks on session start, turn start, turn end and session end. A commit in a
 // recorded repository links to such a session only while one of its turns is
-// in progress (homelessLinkable), with a marker checkpoint, and its redacted
-// transcript goes to the personal checkpoint store (personal_store.go).
+// in progress (homelessLinkable), with a marker checkpoint carrying its
+// session ID. Its transcript is stored nowhere yet.
 
 // crossRepoHomelessDir holds the homeless pointers, apart from
 // crossRepoPointersDir: binaries that predate them (v0.13.7 and older) read
@@ -81,8 +79,6 @@ type HomelessEvent struct {
 	// TurnID is the agent's turn ID on a turn start, if it sends one; else
 	// one is generated.
 	TurnID string
-	// TranscriptPath is the agent's transcript, when the event names it.
-	TranscriptPath string
 	// Now is the event time; zero means time.Now.
 	Now time.Time
 }
@@ -143,9 +139,6 @@ func applyHomelessEvent(p *crossRepoPointer, ev HomelessEvent, now time.Time) {
 		p.Ended = false
 	case HomelessTurnStart, HomelessTurnEnd:
 	}
-	if ev.TranscriptPath != "" {
-		p.TranscriptPath = ev.TranscriptPath
-	}
 	if ev.Kind != HomelessTurnStart {
 		p.TurnState = homelessTurnIdle
 		return
@@ -201,29 +194,6 @@ func homelessLinkable(p crossRepoPointer, all []crossRepoPointer, now time.Time,
 		}
 		return q.Worktree != "" || !homelessPointerEnded(q, check)
 	})
-}
-
-// appendHomelessCheckpointID appends cpID to the CheckpointIDs of the
-// homeless pointer of sessionID and owner, under the homeless lock.
-func appendHomelessCheckpointID(sessionID string, owner proclive.Identity, cpID string) error {
-	root, err := openCrossRepoPointers(crossRepoHomelessDir, false)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	release, err := lockHomeless(context.Background(), root)
-	if err != nil {
-		return err
-	}
-	defer release()
-	p, ok := readCrossRepoPointerIn(root, crossRepoPointerName(crossRepoPointer{SessionID: sessionID, Owner: owner}))
-	if !ok {
-		return fmt.Errorf("no homeless pointer for session %s", sessionID)
-	}
-	if !slices.Contains(p.CheckpointIDs, cpID) {
-		p.CheckpointIDs = append(p.CheckpointIDs, cpID)
-	}
-	return writeCrossRepoPointerIn(root, p)
 }
 
 // lockHomeless takes the homeless pointers' lock, waiting at most
@@ -296,7 +266,7 @@ func samePointer(a, b crossRepoPointer) bool {
 	}
 	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
 	a.TurnStartedAt, b.TurnStartedAt = time.Time{}, time.Time{}
-	return reflect.DeepEqual(a, b)
+	return a == b
 }
 
 // removeStaleUnreadable removes the entries among names (none of which holds

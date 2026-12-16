@@ -220,7 +220,6 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newCurlBashPostInstallCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRefreshTrailEnablementCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSweepSessionsCmd()))
-	cmd.AddCommand(exemptFromConfigCheck(newPersonalCheckpointCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRedactionConfigCmd()))
 

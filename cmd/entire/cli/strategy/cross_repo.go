@@ -58,9 +58,8 @@ type crossRepoPointer struct {
 	Owner     proclive.Identity `json:"owner"`
 	Worktree  string            `json:"worktree"`
 
-	// The fields below are set on homeless pointers only. All but
-	// CheckpointIDs are provisional: they may change shape before a session
-	// store reads them.
+	// The fields below are set on homeless pointers only. They are
+	// provisional: they may change shape before a session store reads them.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	Ended     bool      `json:"ended,omitempty"`
 	// TurnID, TurnState and TurnStartedAt describe the latest turn: a commit
@@ -68,14 +67,6 @@ type crossRepoPointer struct {
 	TurnID        string    `json:"turn_id,omitempty"`
 	TurnState     string    `json:"turn_state,omitempty"`
 	TurnStartedAt time.Time `json:"turn_started_at,omitzero"`
-	// TranscriptPath is the agent's live transcript, written redacted to the
-	// personal checkpoint store at each linked commit (personal_store.go).
-	TranscriptPath string `json:"transcript_path,omitempty"`
-	// CheckpointIDs lists every marker checkpoint linked to the session, in
-	// order. Appended after each marker write; no session event clears it,
-	// but the list goes with the pointer when gcHomelessPointers removes it
-	// after the session ends or ages out.
-	CheckpointIDs []string `json:"checkpoint_ids,omitempty"`
 }
 
 // crossRepoPointerName is the pointer file name for a session and its owner: a
@@ -510,12 +501,6 @@ type crossRepoSource struct {
 	Agent        types.AgentType
 	TurnID       string
 	HomeWorktree string
-	// TranscriptPath is the live transcript of a homeless session, written
-	// redacted to the personal checkpoint store (personal_store.go); empty
-	// when homed.
-	TranscriptPath string
-	// Owner is the agent process of the homeless pointer selection chose.
-	Owner proclive.Identity
 }
 
 // crossRepoCommitSession returns the session whose agent is making this
@@ -540,7 +525,7 @@ func crossRepoCommitSession(ctx context.Context) *crossRepoSource {
 // when it is homeless.
 func pointerSource(ctx context.Context, p *crossRepoPointer) *crossRepoSource {
 	if p.Worktree == "" {
-		return &crossRepoSource{SessionID: p.SessionID, Agent: p.AgentType, TurnID: p.TurnID, TranscriptPath: p.TranscriptPath, Owner: p.Owner}
+		return &crossRepoSource{SessionID: p.SessionID, Agent: p.AgentType, TurnID: p.TurnID}
 	}
 	home := loadPointerHome(ctx, p)
 	if home == nil {
@@ -673,27 +658,16 @@ func hasLiveLocalSession(ctx context.Context, sessionID string) bool {
 // postCommitCrossRepo writes the marker for the session prepareCrossRepoCommitMsg
 // stamped the commit for, and reports whether it handled the commit. A
 // marker that cannot be written leaves the trailer, which readers treat as a
-// commit with no checkpoint. For a homeless session it also records the
-// marker in the session's pointer and writes its personal checkpoint.
+// commit with no checkpoint.
 func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, stampedSessionIDs []string) bool {
 	src := stampedCrossRepoSource(ctx, stampedSessionIDs)
 	if src == nil {
 		return false
 	}
-	logCtx := logging.WithComponent(ctx, "cross-repo")
 	if err := s.writeCrossRepoMarker(ctx, repo, cpID, src, commit, worktreePath); err != nil {
-		logging.Warn(logCtx, "post-commit: could not link a session from outside this repository",
-			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
-		return true
-	}
-	if src.HomeWorktree != "" {
-		return true
-	}
-	if err := appendHomelessCheckpointID(src.SessionID, src.Owner, cpID.String()); err != nil {
-		logging.Warn(logCtx, "post-commit: could not record the checkpoint in the session's pointer",
+		logging.Warn(logging.WithComponent(ctx, "cross-repo"), "post-commit: could not link a session from outside this repository",
 			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
 	}
-	writePersonalCheckpoint(ctx, src, cpID)
 	return true
 }
 

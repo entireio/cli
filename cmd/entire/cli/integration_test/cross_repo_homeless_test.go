@@ -10,31 +10,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
-	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 )
 
 // Sessions started outside any repository (global enable): the agent's hooks
 // fire in a plain directory and record a homeless pointer. A commit its agent
-// makes in a recorded repository during a turn gets a marker checkpoint with
-// no transcript, and the transcript so far is written, redacted with the
-// built-ins and user_redaction.all only, as a checkpoint under the marker's ID
-// in the personal checkpoint store (a bare repository under the data
-// directory).
-
-const (
-	homelessUserSecret = "acmetok_abcdefghijkl" // matches user_redaction.all
-	homelessRepoSecret = "repoonly_123456"      // matches only B's rules
-	homelessUserRules  = `"user_redaction": {"all": {"custom_redactions": {"ACME": "acmetok_[a-z]{12}"}}}`
-)
+// makes in a recorded repository during a turn gets a trailer and a marker
+// checkpoint carrying the session ID, with no transcript.
 
 type homelessEnv struct {
-	configDir, dataDir, claudeDir, startDir string
-	extra                                   []string
-	a, b                                    *TestEnv
-	waitA, waitB                            func()
+	configDir, claudeDir, startDir string
+	extra                          []string
+	a, b                           *TestEnv
 }
 
 func newHomelessEnv(t *testing.T) *homelessEnv {
@@ -43,7 +31,7 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 		t.Skip("process ancestry is not supported on this platform")
 	}
 	h := &homelessEnv{}
-	h.extra, h.claudeDir = userTierEnv(t, `{"global_enable": true, `+homelessUserRules+`}`)
+	h.extra, h.claudeDir = userTierEnv(t, `{"global_enable": true}`)
 	for _, kv := range h.extra {
 		if v, ok := strings.CutPrefix(kv, "ENTIRE_CONFIG_DIR="); ok {
 			h.configDir = v
@@ -53,20 +41,12 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each test gets its own personal store, not the run-wide data directory.
-	h.dataDir = filepath.Join(root, "data")
-	h.extra = append(h.extra, "ENTIRE_DATA_DIR="+h.dataDir)
 	h.startDir = filepath.Join(root, "start")
 	if err := os.MkdirAll(h.startDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	h.a = crossRepoEnv(t, filepath.Join(root, "a"), h.extra)
 	h.b = crossRepoEnv(t, filepath.Join(root, "b"), h.extra)
-	// The personal checkpoint child runs detached: wait for it before asserting on the store,
-	// and before the temp directories it writes are removed.
-	h.waitA, h.waitB = trackDetachedChildren(t, h.a), trackDetachedChildren(t, h.b)
-	// B's own rule must not reach the personal checkpoint.
-	h.b.WriteFile(".entire/settings.local.json", `{"enabled": true, "redaction": {"custom_redactions": {"REPO": "repoonly_[0-9]{6}"}}}`)
 	return h
 }
 
@@ -85,12 +65,11 @@ func (h *homelessEnv) hook(t *testing.T, name, sessionID, transcript string) {
 	}
 }
 
-// startTurn writes a transcript holding both secrets and starts a turn of
-// sessionID.
+// startTurn writes a transcript and starts a turn of sessionID.
 func (h *homelessEnv) startTurn(t *testing.T, sessionID string) string {
 	t.Helper()
 	transcript := filepath.Join(h.startDir, sessionID+".jsonl")
-	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"use ` + homelessUserSecret + ` and ` + homelessRepoSecret + `"}}` + "\n"
+	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"commit in a and b"}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -112,48 +91,6 @@ func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, c
 	env.GitCommitWithHooksAsAgent("agent commit "+file, file)
 	sha = env.GetHeadHash()
 	return sha, env.GetCheckpointIDFromCommitMessage(sha)
-}
-
-// personalCheckpoints waits for the personal checkpoint children and returns the personal
-// store's checkpoints by ID, with session 0's content.
-func (h *homelessEnv) personalCheckpoints(t *testing.T) map[string]*checkpoint.SessionContent {
-	t.Helper()
-	h.waitA()
-	h.waitB()
-	dir := filepath.Join(h.dataDir, "personal", "checkpoints.git")
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return nil
-	}
-	refs, err := gitrepo.ListRefs(t.Context(), dir, checkpoint.CheckpointRefPrefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, err := gitrepo.OpenPath(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
-	store := checkpoint.OpenRefsStoreAt(repo)
-	out := map[string]*checkpoint.SessionContent{}
-	for ref := range refs {
-		cpID, ok := checkpoint.ParseRef(ref)
-		if !ok {
-			t.Fatalf("unexpected ref %s", ref)
-		}
-		content, err := store.ReadSessionContent(t.Context(), cpID, 0)
-		if err != nil {
-			t.Fatalf("read personal checkpoint %s: %v", cpID, err)
-		}
-		out[cpID.String()] = content
-	}
-	return out
-}
-
-func (h *homelessEnv) assertNoPersonalCheckpoints(t *testing.T, why string) {
-	t.Helper()
-	if got := h.personalCheckpoints(t); len(got) != 0 {
-		t.Errorf("personal checkpoints written %s: %d", why, len(got))
-	}
 }
 
 // assertHomelessMarker checks cpID is a content-less marker of sessionID for
@@ -184,9 +121,8 @@ func assertHomelessMarker(t *testing.T, env *TestEnv, cpID, sha, sessionID strin
 	}
 }
 
-// Commits in A and B during one turn: two markers, no transcript in either
-// repository, a personal checkpoint per marker redacted with the user's rules
-// and not B's, and both checkpoint IDs in the session's pointer.
+// Commits in A and B during one turn: two markers carrying the session and
+// turn IDs, and no transcript in either repository.
 func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
@@ -204,34 +140,13 @@ func TestHomeless_CommitsInTwoReposLinkWithMarkers(t *testing.T) {
 	assertHomelessMarker(t, h.a, cpA, shaA, sess)
 	assertHomelessMarker(t, h.b, cpB, shaB, sess)
 
-	personal := h.personalCheckpoints(t)
-	if len(personal) != 2 || personal[cpA] == nil || personal[cpB] == nil {
-		t.Fatalf("personal checkpoints = %v; want %s and %s", personal, cpA, cpB)
-	}
-	for cpID, c := range personal {
-		if c.Metadata.SessionID != sess {
-			t.Errorf("personal checkpoint %s is for session %q", cpID, c.Metadata.SessionID)
-		}
-		if strings.Contains(string(c.Transcript), homelessUserSecret) {
-			t.Errorf("personal checkpoint %s keeps the user_redaction.all secret", cpID)
-		}
-		if !strings.Contains(string(c.Transcript), homelessRepoSecret) {
-			t.Errorf("personal checkpoint %s was redacted with B's repository-only rule", cpID)
-		}
-	}
-	// Nothing derived from the transcript lands in either repository's .git.
-	for _, env := range []*TestEnv{h.a, h.b} {
-		if entries, _ := os.ReadDir(filepath.Join(env.RepoDir, ".git", checkpoint.RedactCacheDirName)); len(entries) != 0 { //nolint:errcheck // absent is fine
-			t.Errorf("%s: redaction cache holds %d entries for a homeless session", env.RepoDir, len(entries))
-		}
-	}
 	pointers, _ := filepath.Glob(filepath.Join(h.configDir, "session-owners-homeless", "*.json")) //nolint:errcheck // checked below
 	if len(pointers) != 1 {
 		t.Fatalf("homeless pointers = %v", pointers)
 	}
 	raw, err := os.ReadFile(pointers[0])
-	if err != nil || !strings.Contains(string(raw), `"checkpoint_ids":["`+cpA+`","`+cpB+`"]`) {
-		t.Errorf("pointer does not list both checkpoints: %s", raw)
+	if err != nil {
+		t.Fatal(err)
 	}
 	// Claude's prompt hook sends no turn ID; the generated one reaches both
 	// the pointer and the marker.
@@ -257,11 +172,10 @@ func TestHomeless_CommitAfterTurnEndIsUnlinked(t *testing.T) {
 	if sha, cpID := commitAsSession(t, h.b, sess, "late.txt"); cpID != "" {
 		t.Fatalf("commit after turn end linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
 	}
-	h.assertNoPersonalCheckpoints(t, "for an unlinked commit")
 }
 
 // A repository whose settings turn Entire off gets nothing: no trailer, no
-// marker, no personal checkpoint.
+// marker.
 func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
@@ -274,7 +188,6 @@ func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {
 	if _, found := h.b.ReadFileFromBranch(paths.MetadataBranchName, "."); found {
 		t.Error("checkpoint ref written in an excluded repository")
 	}
-	h.assertNoPersonalCheckpoints(t, "for an excluded repository")
 }
 
 // Two sessions running at once on different agent processes: each commit
@@ -331,8 +244,7 @@ func TestHomeless_AmbiguousOwnerIsUnlinked(t *testing.T) {
 	}
 }
 
-// A marker that cannot be written keeps the commit's trailer and writes no
-// personal checkpoint and no checkpoint ID.
+// A marker that cannot be written keeps the commit's trailer.
 func TestHomeless_MarkerWriteFailureKeepsTrailer(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
@@ -350,25 +262,6 @@ func TestHomeless_MarkerWriteFailureKeepsTrailer(t *testing.T) {
 	if cpID == "" {
 		t.Fatalf("trailer dropped after a failed marker write:\n%s", h.b.GetCommitMessage(sha))
 	}
-	h.assertNoPersonalCheckpoints(t, "without a marker")
-}
-
-// A user_redaction.all rule that cannot be applied writes no personal
-// checkpoint;
-// the marker is still written.
-func TestHomeless_UnloadedUserRuleWritesNoCopy(t *testing.T) {
-	t.Parallel()
-	h := newHomelessEnv(t)
-	const sess = "homeless-sess-6"
-	h.startTurn(t, sess)
-	bad := `{"global_enable": true, "user_redaction": {"all": {"custom_redactions": {"BAD": "("}}}}`
-	if err := os.WriteFile(filepath.Join(h.configDir, "settings.json"), []byte(bad), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, cpID := commitAsSession(t, h.b, sess, "bad-rule.txt"); cpID == "" {
-		t.Fatal("commit not linked")
-	}
-	h.assertNoPersonalCheckpoints(t, "with a user rule unapplied")
 }
 
 // writeHomelessPointer files an in-progress homeless pointer for sessionID

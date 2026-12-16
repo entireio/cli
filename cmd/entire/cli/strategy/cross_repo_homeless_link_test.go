@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -64,7 +63,7 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 		// One process can run several sessions, so an older open session of
 		// the owner could have made the commit: no link.
 		"another open session of the owner": {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, []string{"h"}, a0, allAlive, ""},
-		"tie between two claimed sessions": {[]crossRepoPointer{inTurn("h", ownerA), inTurn("h2", ownerB)}, []string{"h", "h2"}, map[proclive.Identity]int{ownerA: 0, ownerB: 0}, allAlive, ""},
+		"tie between two claimed sessions":  {[]crossRepoPointer{inTurn("h", ownerA), inTurn("h2", ownerB)}, []string{"h", "h2"}, map[proclive.Identity]int{ownerA: 0, ownerB: 0}, allAlive, ""},
 		// Homed and homeless sessions in one process tree: the claim picks the
 		// homeless session nearest the commit...
 		"homeless nearer than a homed outer session": {[]crossRepoPointer{inTurn("h", ownerA), homedOuter}, []string{"h"}, map[proclive.Identity]int{ownerA: 0, ownerB: 1}, allAlive, "h"},
@@ -90,7 +89,7 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 	}
 }
 
-// Turn start records an in-progress turn with an ID and the transcript; turn
+// Turn start records an in-progress turn with an ID; turn
 // end and session start leave it idle, so a commit after either is unlinked.
 func TestHomelessRecorder_TurnState(t *testing.T) {
 	globalOn(t)
@@ -99,9 +98,9 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 	if p := readHomeless(t)[0]; p.TurnState != homelessTurnIdle {
 		t.Fatalf("after session start: %+v", p)
 	}
-	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(time.Minute), TranscriptPath: "/t.jsonl"})
+	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(time.Minute)})
 	p := readHomeless(t)[0]
-	if p.TurnState != homelessTurnInProgress || p.TurnID == "" || !p.TurnStartedAt.Equal(t0.Add(time.Minute)) || p.TranscriptPath != "/t.jsonl" {
+	if p.TurnState != homelessTurnInProgress || p.TurnID == "" || !p.TurnStartedAt.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("after turn start: %+v", p)
 	}
 	if !homelessLinkable(p, []crossRepoPointer{p}, t0.Add(2*time.Minute), allAlive) {
@@ -109,7 +108,7 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 	}
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnEnd, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(3 * time.Minute)})
 	p = readHomeless(t)[0]
-	if p.TurnState != homelessTurnIdle || p.TranscriptPath != "/t.jsonl" {
+	if p.TurnState != homelessTurnIdle {
 		t.Fatalf("after turn end: %+v", p)
 	}
 	if homelessLinkable(p, []crossRepoPointer{p}, t0.Add(4*time.Minute), allAlive) {
@@ -118,26 +117,6 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(5 * time.Minute), TurnID: "agent-turn"})
 	if p = readHomeless(t)[0]; p.TurnID != "agent-turn" {
 		t.Fatalf("the agent's turn ID was not kept: %+v", p)
-	}
-}
-
-// Checkpoint IDs appended after marker writes survive every later event,
-// session end included (garbage collection of an ended pointer is separate).
-func TestPointer_CheckpointIDsSurviveLaterEvents(t *testing.T) {
-	globalOn(t)
-	ctx := context.Background()
-	record(ctx, HomelessTurnStart, ownerA, t0)
-	for _, cp := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "aaaaaaaaaaaa"} {
-		if err := appendHomelessCheckpointID("s1", ownerA, cp); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, kind := range []HomelessEventKind{HomelessTurnEnd, HomelessSessionStart, HomelessTurnStart, HomelessSessionEnd} {
-		record(ctx, kind, ownerA, t0.Add(time.Duration(i+1)*time.Minute))
-	}
-	got := readHomeless(t)
-	if len(got) != 1 || !slices.Equal(got[0].CheckpointIDs, []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}) {
-		t.Fatalf("checkpoint IDs after later events: %+v", got)
 	}
 }
 
@@ -159,23 +138,6 @@ func TestStampedHomelessPointer_UsesSelectedOwner(t *testing.T) {
 	}
 	if stampedHomelessPointer(pointers, "s", evidence(nil, nil).depth) != nil {
 		t.Fatal("picked a pointer whose owner is no ancestor")
-	}
-}
-
-// The checkpoint ID goes to the selected owner's pointer only.
-func TestAppendHomelessCheckpointID_SelectedPointerOnly(t *testing.T) {
-	globalOn(t)
-	ctx := context.Background()
-	record(ctx, HomelessTurnStart, ownerA, t0)
-	record(ctx, HomelessTurnStart, ownerB, t0.Add(time.Minute))
-	if err := appendHomelessCheckpointID("s1", ownerA, "aaaaaaaaaaaa"); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range readHomeless(t) {
-		want := p.Owner == ownerA
-		if slices.Contains(p.CheckpointIDs, "aaaaaaaaaaaa") != want {
-			t.Errorf("pointer of %+v: checkpoint IDs %v", p.Owner, p.CheckpointIDs)
-		}
 	}
 }
 
