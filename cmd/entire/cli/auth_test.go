@@ -572,7 +572,7 @@ func TestDefaultFetchProfile_HomeJurisdictionFromGlobal(t *testing.T) {
 func TestDefaultFetchProfile_ServiceAccount(t *testing.T) {
 	t.Parallel()
 	body := `{
-      "global": {"kind":"user",
+      "global": {
         "accountId":"svc_01M8520QR8AN1NAZE0K7YSFR6Y","kind":"service_account",
         "service_account":{"name":"builders","project_id":"01M8520QR8AN1NAZE0K7YSFR6Z"},
         "homeJurisdiction":"us","createdAt":"2026-12-01T00:00:00Z","handles":[],"sso_managed":false
