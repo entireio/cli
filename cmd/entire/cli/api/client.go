@@ -188,6 +188,18 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("round trip: %w", err)
 	}
+	// net/http quotes malformed Location headers in errors before it runs
+	// CheckRedirect. Reject them here so signed URLs stay out of diagnostics.
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if location := resp.Header.Get("Location"); location != "" {
+			if _, err := r.URL.Parse(location); err != nil {
+				_ = resp.Body.Close()
+				return nil, errors.New("invalid redirect location")
+			}
+		}
+	}
 	if t.source != nil && token != "" && resp.StatusCode == http.StatusUnauthorized {
 		t.source.Unauthorized(token)
 	}
@@ -317,6 +329,12 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, he
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		// A refused redirect can include a signed storage URL in the error.
+		if e, ok := errors.AsType[*url.Error](err); ok && e.URL != endpoint {
+			redacted := *e
+			redacted.URL = "[redacted]"
+			err = &redacted
+		}
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	return resp, nil
@@ -346,11 +364,13 @@ func DecodeJSON(resp *http.Response, dest any) error {
 // extension entire-api sets on every error; it is what support needs to find
 // the server-side trace, so it is carried through to HTTPError.
 type ErrorResponse struct {
-	Error     any    `json:"error"`
-	Detail    string `json:"detail"`
-	Title     string `json:"title"`
-	Code      string `json:"code"`
-	RequestID string `json:"request_id"`
+	Error  any    `json:"error"`
+	Detail string `json:"detail"`
+	// BlockingTrail is the number of another trail that caused the refusal.
+	BlockingTrail int    `json:"blocking_trail"`
+	Title         string `json:"title"`
+	Code          string `json:"code"`
+	RequestID     string `json:"request_id"`
 }
 
 // ErrorCode extracts the stable machine-readable code, if the server sent one.
@@ -401,6 +421,11 @@ type HTTPError struct {
 	Code string
 	// RequestID is the RFC 9457 request_id extension when the server sent one.
 	RequestID string
+	// Detail is the server's specific reason when it sent one besides Message.
+	Detail string
+	// BlockingTrail is the number of another trail the server named as the
+	// cause, such as one beneath the trail in a stack merge; 0 when none.
+	BlockingTrail int
 }
 
 func (e *HTTPError) Error() string {
@@ -441,8 +466,12 @@ func CheckResponse(resp *http.Response) error {
 	if err := json.Unmarshal(body, &parsed); err == nil {
 		apiError.RequestID = strings.TrimSpace(parsed.RequestID)
 		apiError.Code = parsed.ErrorCode()
+		apiError.BlockingTrail = parsed.BlockingTrail
 		if message := parsed.Message(); message != "" {
 			apiError.Message = message
+			if detail := strings.TrimSpace(parsed.Detail); detail != message {
+				apiError.Detail = detail
+			}
 			return apiError
 		}
 	}

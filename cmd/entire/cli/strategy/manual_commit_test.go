@@ -333,10 +333,18 @@ func TestManualCommit_ListAllSessionStates_CleansUpStaleSessions(t *testing.T) {
 		CheckpointTokenUsage: &agent.TokenUsage{},
 	}
 
+	// Session 8: ENDED with nothing to condense, but entire-api holds its
+	// intent and has not heard the end. KEPT so a later session start can
+	// resend the end.
+	endedWithUnsentIntentEnd := &SessionState{
+		SessionID: "ended-with-unsent-intent-end", BaseCommit: "hhh8888", StartedAt: now.Add(-2 * time.Hour), Phase: "ended",
+		SessionIntent: &session.IntentState{Text: "ship it", SentText: "ship it", EndedAt: &endedAt},
+	}
+
 	fixtures := []*SessionState{legacyEmpty, idleUnknownOwner, idleDeadOwner, staleEnded, idleWithEndedAt, endedWithSteps, activeNoShadow, condensedIdle, recordEnded,
-		endedWithTokens, endedWithSubagentTokens, endedWithOffsets, endedWithTokenOffset, endedWithSubagentBaseline, endedWithZeroTokens}
+		endedWithTokens, endedWithSubagentTokens, endedWithOffsets, endedWithTokenOffset, endedWithSubagentBaseline, endedWithZeroTokens, endedWithUnsentIntentEnd}
 	wantKept := []string{"active-no-shadow", "condensed-idle", "ended-with-steps", "record-ended", "idle-dead-owner", "idle-unknown-owner", "legacy-empty-phase",
-		"ended-with-tokens", "ended-with-subagent-tokens", "ended-with-offsets", "ended-with-token-offset", "ended-with-subagent-baseline"}
+		"ended-with-tokens", "ended-with-subagent-tokens", "ended-with-offsets", "ended-with-token-offset", "ended-with-subagent-baseline", "ended-with-unsent-intent-end"}
 	for _, state := range fixtures {
 		if err := s.saveSessionState(context.Background(), state); err != nil {
 			t.Fatalf("saveSessionState(%s) error = %v", state.SessionID, err)
@@ -391,6 +399,53 @@ func TestManualCommit_ListAllSessionStates_CleansUpStaleSessions(t *testing.T) {
 		if loaded != nil {
 			t.Errorf("stale session %s should have been cleared from disk", staleID)
 		}
+	}
+}
+
+// TestIsOrphanedSessionState_SessionIntentEnd pins that an ended state with
+// nothing to condense is kept while entire-api may hold its intent and has not
+// heard the end, and is deleted once the end is sent or was never needed.
+func TestIsOrphanedSessionState_SessionIntentEnd(t *testing.T) {
+	t.Parallel()
+	endedAt := time.Now().Add(-time.Hour)
+	tests := []struct {
+		name         string
+		intent       *session.IntentState
+		wantOrphaned bool
+	}{
+		{name: "no intent", intent: nil, wantOrphaned: true},
+		{
+			name:         "sent intent, end not sent",
+			intent:       &session.IntentState{Text: "ship it", SentText: "ship it", EndedAt: &endedAt},
+			wantOrphaned: false,
+		},
+		{
+			name:         "sent intent, end sent",
+			intent:       &session.IntentState{Text: "ship it", SentText: "ship it", EndedAt: &endedAt, EndedSent: true},
+			wantOrphaned: true,
+		},
+		{
+			name:         "intent never reached entire-api",
+			intent:       &session.IntentState{Text: "ship it", EndedAt: &endedAt},
+			wantOrphaned: true,
+		},
+		{
+			name: "end attempt may have landed",
+			intent: &session.IntentState{
+				Text: "ship it", EndedAt: &endedAt,
+				Attempt: &session.IntentAttempt{Key: "k", EndedAt: &endedAt},
+			},
+			wantOrphaned: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			state := &SessionState{SessionID: "s", BaseCommit: "abc1234", Phase: "ended", SessionIntent: tt.intent}
+			if got := isOrphanedSessionState(state); got != tt.wantOrphaned {
+				t.Errorf("isOrphanedSessionState() = %v, want %v", got, tt.wantOrphaned)
+			}
+		})
 	}
 }
 
@@ -798,7 +853,7 @@ func TestManualCommit_PrepareCommitMsg_SkipsSessionWithoutContent(t *testing.T) 
 
 	s := &ManualCommitStrategy{}
 
-	err := s.InitializeSession(context.Background(), "test-session-no-content", agent.AgentTypeClaudeCode, "", "", "")
+	err := s.startTurn(context.Background(), "test-session-no-content", agent.AgentTypeClaudeCode, "", "", "")
 	require.NoError(t, err)
 
 	state, err := s.loadSessionState(context.Background(), "test-session-no-content")

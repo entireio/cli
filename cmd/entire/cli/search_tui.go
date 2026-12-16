@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,7 @@ const (
 	searchAccent       = palette.Accent  // primary accent (titles, tabs, selection)
 	searchDetailAccent = palette.Accent2 // detail card framing
 	searchCommitAccent = palette.Blue    // commit nodes and type tags
+	searchTrailAccent  = palette.Cyan    // trail nodes and type tags
 )
 
 func newSearchStyles(ss statusStyles) searchStyles {
@@ -133,11 +135,36 @@ const (
 	typeFilterCheckpoints typeFilter = typeFilter(search.TypeCheckpoint)
 	typeFilterCommits     typeFilter = typeFilter(search.TypeCommit)
 	typeFilterSessions    typeFilter = typeFilter(search.TypeSession)
+	typeFilterTrails      typeFilter = typeFilter(search.TypeTrail)
 	typeFilterCode        typeFilter = "code"
 )
 
 // tabOrder is the left-to-right tab sequence cycled by the ←/→ keys.
-var tabOrder = []typeFilter{typeFilterCommits, typeFilterSessions, typeFilterCode}
+var tabOrder = []typeFilter{typeFilterCommits, typeFilterSessions, typeFilterTrails, typeFilterCode}
+
+// initialTab is the leftmost tab the search's --types can fill: opening on a
+// tab --types left out would show an empty list.
+func initialTab(cfg search.Config) typeFilter {
+	if len(cfg.Types) == 0 || slices.Contains(cfg.Types, "commits") {
+		return typeFilterCommits
+	}
+	if slices.Contains(cfg.Types, "sessions") || slices.Contains(cfg.Types, "checkpoints") {
+		return typeFilterSessions
+	}
+	if slices.Contains(cfg.Types, search.TypesTrails) {
+		return typeFilterTrails
+	}
+	return typeFilterCommits
+}
+
+// hasSearchTab reports whether a tab of the interactive search lists any of
+// types. Repos and PRs have none: a search for only those would open on empty
+// tabs with its matches out of reach.
+func hasSearchTab(types []string) bool {
+	return len(types) == 0 || slices.ContainsFunc(types, func(t string) bool {
+		return t == "commits" || t == "sessions" || t == "checkpoints" || t == search.TypesTrails
+	})
+}
 
 // searchModel is the bubbletea model for interactive search results.
 type searchModel struct {
@@ -166,12 +193,11 @@ type searchModel struct {
 	// TUI search shares the invocation's discovery cache.
 	semanticSearch semanticSearcher
 
-	// fallbackRepos is the startup repo scope to reuse for re-searches that
-	// carry no inline repo: override when searchCfg names no current repo
-	// (origin unreadable, explicit --repo given). Without it a plain query
-	// after an override would clear Repos and leave semantic search with no
-	// scope at all, while code search keeps its startup scope.
-	fallbackRepos []string
+	// Re-search defaults are separate from the initial query's inline scope.
+	// The command sets these from persistent flags and lazily resolves origin
+	// when a removed inline filter leaves no explicit scope.
+	fallbackRepos      []string
+	codeSearchDefaults *codeSearchOpts
 
 	// warning is the current search's completeness note (partial cell
 	// failure, truncated repo index), shown in the status row — the TUI
@@ -253,32 +279,38 @@ func (m searchModel) selectedCodeResult() *codesearch.Result {
 // computeTypeCounts calculates per-tab counts from the loaded results,
 // falling back to API-provided counts when available. Checkpoints have no tab
 // (they fold into sessions server-side), so they are not counted here.
-func (m searchModel) computeTypeCounts() (commits, sessions int) {
+func (m searchModel) computeTypeCounts() (commits, sessions, trails int) {
 	if m.counts != nil {
-		return m.counts.Commits, m.counts.Sessions
+		trails = m.loadedCount(typeFilterTrails)
+		if m.counts.Trails != nil {
+			trails = *m.counts.Trails
+		}
+		return m.counts.Commits, m.counts.Sessions, trails
 	}
+	return m.loadedCount(typeFilterCommits), m.loadedCount(typeFilterSessions), m.loadedCount(typeFilterTrails)
+}
+
+func (m searchModel) loadedCount(f typeFilter) int {
+	n := 0
 	for _, r := range m.results {
-		switch typeFilter(r.Type) {
-		case typeFilterCommits:
-			commits++
-		case typeFilterSessions:
-			sessions++
-		case typeFilterAll, typeFilterCode, typeFilterCheckpoints:
-			// not shown as a tab; skip
+		if typeFilter(r.Type) == f {
+			n++
 		}
 	}
-	return
+	return n
 }
 
 // tabTotal returns the active tab's server-side result count and whether it is
 // a lower bound. Falls back to the loaded count where no per-type total exists.
 func (m searchModel) tabTotal() (total int, lowerBound bool) {
-	cm, ss := m.computeTypeCounts()
+	cm, ss, tr := m.computeTypeCounts()
 	switch m.filterType {
 	case typeFilterCommits:
 		return cm, m.countsLowerBound["commits"]
 	case typeFilterSessions:
 		return ss, m.countsLowerBound["sessions"] || m.countsLowerBound["checkpoints"]
+	case typeFilterTrails:
+		return tr, m.countsLowerBound["trails"]
 	case typeFilterAll:
 		return max(m.total, len(m.results)), false
 	case typeFilterCode, typeFilterCheckpoints:
@@ -325,13 +357,10 @@ func newSearchModel(results []search.Result, query string, total int, cfg search
 		styles:     styles,
 		browseVP:   viewport.New(viewport.WithWidth(ss.width), viewport.WithHeight(1)), // height set on first WindowSizeMsg
 		darkBg:     termenv.HasDarkBackground(),
-		filterType: typeFilterCommits, // default to the leftmost tab (Commits), matching the web UI order
+		filterType: initialTab(cfg),
 		// Command layer overrides with its session searcher; instrumented
 		// anyway so a forgotten override never silently drops telemetry.
 		semanticSearch: instrumentSemanticSearcher("entire search", newSemanticSearcher(false)),
-	}
-	if cfg.Owner == "" || cfg.Repo == "" {
-		m.fallbackRepos = cfg.Repos
 	}
 	if codeOpts != nil {
 		m.codeSearchOpts = *codeOpts
@@ -391,7 +420,7 @@ func (m searchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:cyclop 
 		}
 		m.apiPage++
 		if len(msg.results) > 0 {
-			m.results = append(m.results, msg.results...)
+			m.results = appendTrailPage(m.results, msg.results)
 		} else {
 			// API returned no more results — cap total so fetch-ahead stops asking.
 			m.total = len(m.results)
@@ -492,12 +521,15 @@ func (m searchModel) updateSearchMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		if codeQuery != "" {
 			willFireCodeSearch = true
 			opts := m.codeSearchOpts
+			if m.codeSearchDefaults != nil {
+				opts = *m.codeSearchDefaults
+			}
 			opts.query = codeQuery
 			// Always reset to the model's default repo scope, then apply
 			// inline overrides. This prevents a stale repo list from a
 			// previous query leaking into the next one.
-			opts.repoFilters = m.codeSearchOpts.repoFilters
 			if len(inlineRepos) > 0 {
+				opts.resolveRepos = nil
 				if hasAllReposFilter(inlineRepos) {
 					opts.repoFilters = nil
 				} else {
@@ -703,6 +735,13 @@ func (m searchModel) performSearch(cfg search.Config) tea.Cmd {
 
 func performCodeSearch(opts codeSearchOpts, gen uint64) tea.Cmd {
 	return func() tea.Msg {
+		if opts.resolveRepos != nil {
+			repos, err := opts.resolveRepos()
+			if err != nil {
+				return codeSearchResultsMsg{err: err, gen: gen}
+			}
+			opts.repoFilters = repos
+		}
 		resp, err := searchAllCells(context.Background(), opts)
 		return codeSearchResultsMsg{resp: resp, err: err, gen: gen}
 	}
@@ -830,7 +869,7 @@ func (m searchModel) viewSearchMode() string {
 
 // viewTypeTabs renders the type filter tabs with counts.
 func (m searchModel) viewTypeTabs() string {
-	cmCount, ssCount := m.computeTypeCounts()
+	cmCount, ssCount, trCount := m.computeTypeCounts()
 
 	renderTab := func(label string, filter typeFilter, count int, lowerBound bool) string {
 		suffix := ""
@@ -856,6 +895,7 @@ func (m searchModel) viewTypeTabs() string {
 	tabs := []string{
 		renderTab("Commits", typeFilterCommits, cmCount, m.countsLowerBound["commits"]),
 		renderTab("Sessions", typeFilterSessions, ssCount, m.countsLowerBound["sessions"] || m.countsLowerBound["checkpoints"]),
+		renderTab("Trails", typeFilterTrails, trCount, m.countsLowerBound["trails"]),
 		renderTab("Code", typeFilterCode, len(m.codeResults), false),
 	}
 
@@ -1229,8 +1269,7 @@ func (m searchModel) renderCodeDetail(r codesearch.Result, contentWidth int, sho
 
 // resultNodeStyle returns the accent style for a result's graph node and type
 // tag: accent (magenta) for checkpoints, bright magenta for sessions, blue for
-// commits. The
-// selected node is always rendered in the shared selection accent.
+// commits, cyan for trails. The selected node is always rendered in the shared selection accent.
 func resultNodeStyle(s searchStyles, resultType string, selected bool) lipgloss.Style {
 	if !s.colorEnabled {
 		return lipgloss.NewStyle()
@@ -1243,6 +1282,8 @@ func resultNodeStyle(s searchStyles, resultType string, selected bool) lipgloss.
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchDetailAccent))
 	case search.TypeCommit:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchCommitAccent))
+	case search.TypeTrail:
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchTrailAccent))
 	default: // checkpoint and unknown
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(searchAccent))
 	}
@@ -1267,6 +1308,9 @@ func formatResultID(r search.Result) string {
 	if r.Type == search.TypeCommit && r.Commit != nil && len(r.Commit.CommitSHA) > 7 {
 		return r.Commit.CommitSHA[:7]
 	}
+	if r.Trail != nil && r.Trail.ProjectTrail != nil && r.Trail.ProjectTrail.Number > 0 {
+		return "#" + strconv.Itoa(r.Trail.ProjectTrail.Number)
+	}
 	return r.ResultID()
 }
 
@@ -1279,6 +1323,8 @@ func (m searchModel) renderDetailContent(r search.Result, contentWidth int, show
 		return m.renderCommitDetail(r, contentWidth, showSections)
 	case search.TypeSession:
 		return m.renderSessionDetail(r, contentWidth, showSections)
+	case search.TypeTrail:
+		return m.renderTrailDetail(r, contentWidth, showSections)
 	default:
 		return m.renderCheckpointDetail(r, contentWidth, showSections)
 	}
@@ -1483,6 +1529,54 @@ func (m searchModel) renderSessionDetail(r search.Result, contentWidth int, show
 	}
 	w.field("Created", formatDetailCreatedAt(ss.CreatedAt, m.styles))
 
+	return w.String()
+}
+
+// renderTrailDetail shows the parent Trail (absent for a Change with no parent)
+// and each of its matched Changes on this page.
+func (m searchModel) renderTrailDetail(r search.Result, contentWidth int, showSections bool) string {
+	w := m.newDetailWriter("Trail Detail", contentWidth, showSections)
+	tr := r.Trail
+	if tr == nil {
+		return w.String()
+	}
+	if p := tr.ProjectTrail; p != nil {
+		w.section("TRAIL")
+		w.field("Trail", "#"+strconv.Itoa(p.Number))
+		w.wrappedField("Title", p.Title)
+		if p.Status != "" {
+			w.field("Status", p.Status)
+		}
+		if p.Intent != "" {
+			w.wrappedField("Intent", stringutil.CollapseWhitespace(p.Intent))
+		}
+	}
+	for _, c := range tr.Changes {
+		w.section("CHANGE #" + strconv.Itoa(c.Number))
+		w.wrappedField("Title", c.Title)
+		w.field("Status", c.Status)
+		w.field("Repo", compactRepo(c.Org, c.Repo))
+		if c.Branch != "" {
+			w.field("Branch", c.Branch)
+		}
+		if c.Author.Login != "" {
+			w.field("Author", c.Author.Login)
+		}
+		w.matchField(c.SearchMeta)
+		for _, sec := range c.MatchedSections {
+			w.wrappedField("Matched", sec.Section+": "+stringutil.CollapseWhitespace(sec.Snippet))
+		}
+		if len(c.FilesTouched) > 0 {
+			files := strings.Join(c.FilesTouched, ", ")
+			if !c.FilesTouchedComplete {
+				files += ", …"
+			}
+			w.wrappedField("Files", files)
+		}
+		if c.HTMLURL != "" {
+			w.field("URL", c.HTMLURL)
+		}
+	}
 	return w.String()
 }
 

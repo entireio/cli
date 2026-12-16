@@ -631,9 +631,13 @@ func readCheckpointSessions(ctx context.Context, repo *git.Repository, plan *Che
 	if err != nil || summary == nil {
 		return
 	}
-	for i := range summary.Sessions {
-		meta, metaErr := store.ReadSessionMetadata(ctx, plan.CheckpointID, i)
-		if metaErr != nil || meta == nil {
+	sessions, err := store.ReadSessionsMetadata(ctx, plan.CheckpointID)
+	if err != nil {
+		return
+	}
+	for _, session := range sessions {
+		meta := session.Metadata
+		if session.Err != nil || meta == nil {
 			continue
 		}
 		entry := CheckpointDeleteSession{SessionID: meta.SessionID, Agent: string(meta.Agent)}

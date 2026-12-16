@@ -24,8 +24,7 @@ func headOf(t *testing.T, dir string) plumbing.Hash {
 }
 
 func TestListRefs_ReturnsEachRefByItsExactName(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := initGitlinkRepo(t)
 	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "one")
 	head := headOf(t, dir)
@@ -41,8 +40,7 @@ func TestListRefs_ReturnsEachRefByItsExactName(t *testing.T) {
 }
 
 func TestPackRefs_PacksTheMatchingRefs(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := initGitlinkRepo(t)
 	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "one")
 	gitIn(t, dir, "update-ref", "refs/entire/checkpoints/ab/0000000000ab", headOf(t, dir).String())
@@ -58,8 +56,7 @@ func TestPackRefs_PacksTheMatchingRefs(t *testing.T) {
 
 // Both run on hook paths, so a cancelled context stops them.
 func TestListRefsAndPackRefs_StopOnACancelledContext(t *testing.T) {
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := initGitlinkRepo(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -76,8 +73,7 @@ func TestPackRefs_PacksOnAGitWithoutInclude(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in git is a POSIX shell script")
 	}
-	// Not parallel: isolateGitConfig and the PATH override use t.Setenv.
-	isolateGitConfig(t)
+	// Not parallel: the PATH override uses t.Setenv.
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 	shimDir := t.TempDir()
@@ -92,4 +88,36 @@ func TestPackRefs_PacksOnAGitWithoutInclude(t *testing.T) {
 
 	_, err = os.Stat(filepath.Join(dir, ".git", "refs", "entire", "checkpoints", "ab", "0000000000ab"))
 	require.ErrorIs(t, err, os.ErrNotExist, "the loose ref is packed")
+}
+
+func TestUpdateRefs_AppliesEveryUpdateOrNone(t *testing.T) {
+	t.Parallel()
+	dir := initGitlinkRepo(t)
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "one")
+	one := headOf(t, dir)
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "two")
+	two := headOf(t, dir)
+	gitIn(t, dir, "update-ref", "refs/entire/checkpoints/ab/0000000000ab", one.String())
+	list := func() map[plumbing.ReferenceName]plumbing.Hash {
+		refs, err := ListRefs(t.Context(), dir, "refs/entire/checkpoints/")
+		require.NoError(t, err)
+		return refs
+	}
+
+	err := UpdateRefs(t.Context(), dir, []RefUpdate{
+		{Name: "refs/entire/checkpoints/cd/0000000000cd", New: one},
+		{Name: "refs/entire/checkpoints/ab/0000000000ab", New: two, Old: two}, // wrong old value
+	})
+	require.Error(t, err)
+	assert.Equal(t, map[plumbing.ReferenceName]plumbing.Hash{
+		"refs/entire/checkpoints/ab/0000000000ab": one,
+	}, list(), "a refused update applies none of the batch")
+
+	require.NoError(t, UpdateRefs(t.Context(), dir, []RefUpdate{
+		{Name: "refs/entire/checkpoints/cd/0000000000cd", New: one},
+		{Name: "refs/entire/checkpoints/ab/0000000000ab", Old: one}, // delete
+	}))
+	assert.Equal(t, map[plumbing.ReferenceName]plumbing.Hash{
+		"refs/entire/checkpoints/cd/0000000000cd": one,
+	}, list())
 }

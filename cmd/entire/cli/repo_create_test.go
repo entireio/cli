@@ -432,10 +432,10 @@ func TestRepoCreate_VisibilityFlag(t *testing.T) {
 		stdout, stderr, err := execRepoCreateArgs(t, "web", "--project", "acme", "--visibility", "public")
 		var silent *SilentError
 		require.ErrorAs(t, err, &silent, "the failure is explained on stderr, not reprinted")
-		require.Contains(t, stdout, "✓ Created repo /et/acme/web")
+		require.Contains(t, stdout, "✓ Created repo et/acme/web")
 		require.NotContains(t, stdout, "Next steps", "next steps would read as success")
 		require.Contains(t, stderr, "was created, but setting its visibility to public failed")
-		require.Contains(t, stderr, "entire repo edit /et/acme/web --visibility public")
+		require.Contains(t, stderr, "entire repo edit et/acme/web --visibility public")
 		require.NotContains(t, stderr, testCreatedRepoID, "the repo is addressed by its path, not its id")
 		require.Len(t, f.createBodies, 1)
 	})
@@ -454,9 +454,9 @@ func TestRepoCreate_NextSteps(t *testing.T) {
 		stdout, _, err := execRepoCreateArgs(t, "web", "--project", testCreateProjectAcme)
 		require.NoError(t, err)
 		require.Contains(t, stdout, "Next steps")
-		require.Contains(t, stdout, "entire repo clone /et/acme/web")
-		require.Contains(t, stdout, "entire repo remote add origin /et/acme/web --override")
-		require.Contains(t, stdout, "entire repo mirror add /et/acme/web")
+		require.Contains(t, stdout, "entire repo clone et/acme/web")
+		require.Contains(t, stdout, "entire repo remote add origin et/acme/web --override")
+		require.Contains(t, stdout, "entire repo mirror add et/acme/web")
 	})
 
 	t.Run("from the resolved project name", func(t *testing.T) {
@@ -464,7 +464,7 @@ func TestRepoCreate_NextSteps(t *testing.T) {
 		f.serve()
 		stdout, _, err := execRepoCreateArgs(t, "web", "--project", "acme")
 		require.NoError(t, err)
-		require.Contains(t, stdout, "entire repo clone /et/acme/web")
+		require.Contains(t, stdout, "entire repo clone et/acme/web")
 	})
 
 	t.Run("from the server's path, for a project given as a ULID", func(t *testing.T) {
@@ -472,8 +472,8 @@ func TestRepoCreate_NextSteps(t *testing.T) {
 		f.serve()
 		stdout, _, err := execRepoCreateArgs(t, "web", "--project", testCreateProjectAcme)
 		require.NoError(t, err)
-		require.Contains(t, stdout, "✓ Created repo /et/acme/web")
-		require.Contains(t, stdout, "entire repo clone /et/acme/web")
+		require.Contains(t, stdout, "✓ Created repo et/acme/web")
+		require.Contains(t, stdout, "entire repo clone et/acme/web")
 		require.NotContains(t, stdout, testCreatedRepoID)
 	})
 
@@ -525,18 +525,31 @@ func fixedNames(t *testing.T, byProject map[string][]string) *repoNameIndex {
 func TestRepoCreateProjects_OnlyCreatableSortedByName(t *testing.T) {
 	t.Parallel()
 	projects := append(wizardTestProjects(), coreapi.Project{ID: "01ARZ3NDEKTSV4RRFFQ69G5FA4", Name: "nocaps"})
-	rows, hidden := repoCreateProjects(projects)
+	rows := repoCreateProjects(projects)
 	names := make([]string, len(rows))
 	for i, r := range rows {
 		names[i] = r.name
 	}
 	require.Equal(t, []string{"Acme", "beta", "nocaps"}, names, "a project reporting no capabilities is offered; the server decides")
-	require.Equal(t, 1, hidden)
+}
+
+func TestRepoCreateProjects_LeavesOutMirrorProjects(t *testing.T) {
+	t.Parallel()
+	mirror := coreapi.Project{
+		ID: "01KSAMGR8YW1KR3RF03RC70K93", Name: mirrorProjectNamePrefix + "01KSAMGR8YW1KR3RF03RC70K93",
+		OwnerName:    coreapi.NewOptString("acme-inc"),
+		Capabilities: coreapi.NewOptProjectCapabilities(coreapi.ProjectCapabilities{CanCreateRepository: true}),
+	}
+	rows := repoCreateProjects(append(wizardTestProjects(), mirror))
+	for _, r := range rows {
+		require.NotEqual(t, mirror.ID, r.id, "a GitHub owner's project holds mirrors only, as the flag form says")
+	}
+	require.Len(t, rows, 2)
 }
 
 func TestRepoProject_LabelsAlign(t *testing.T) {
 	t.Parallel()
-	rows, _ := repoCreateProjects(wizardTestProjects())
+	rows := repoCreateProjects(wizardTestProjects())
 	require.Equal(t, "Acme    (acme-inc, us, 3 repos)", rows[0].label(6))
 	require.Equal(t, "beta    (acme-inc, us, 1 repo)", rows[1].label(6))
 	require.Equal(t, "bare", repoProject{name: "bare"}.label(6))
@@ -601,7 +614,7 @@ func TestRepoCreateState_SummaryNamesNoIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Project        Acme\n"+
 		"Name           my web\n"+
-		"Path           /et/Acme/my web\n"+
+		"Path           et/Acme/my web\n"+
 		"Visibility     private\n"+
 		"Object format  sha1 (server default)\n"+
 		"Command        entire repo create 'my web' --project Acme --visibility private", s.summary())
@@ -729,7 +742,7 @@ func TestRepoCreate_CompleteFlagsSkipTheWizard(t *testing.T) {
 	})
 	stdout, _, err := execRepoCreateArgs(t, "web", "--project", "acme")
 	require.NoError(t, err)
-	require.Contains(t, stdout, "✓ Created repo /et/acme/web\n")
+	require.Contains(t, stdout, "✓ Created repo et/acme/web\n")
 	require.NotContains(t, stdout, testCreatedRepoID)
 	require.Len(t, f.createBodies, 1)
 	require.NotContains(t, f.createBodies[0], "objectFormat", "omitted flags stay out of the request")
@@ -757,8 +770,8 @@ func TestRepoCreateWizard_CreatesWhatTheSummaryShowed(t *testing.T) {
 	require.Equal(t, testCreateProjectBeta, f.createBodies[0]["projectId"])
 	require.Equal(t, "sha256", f.createBodies[0]["objectFormat"])
 	require.Equal(t, []string{`{"visibility":"public"}`}, f.visBodies)
-	require.Contains(t, stdout, "✓ Created repo /et/beta/web")
-	require.Contains(t, stdout, "entire repo mirror add /et/beta/web")
+	require.Contains(t, stdout, "✓ Created repo et/beta/web")
+	require.Contains(t, stdout, "entire repo mirror add et/beta/web")
 }
 
 // Not parallel: sets env vars and swaps package-level seams.
@@ -824,11 +837,11 @@ func TestRepoCreateWizard_AccessibleRun(t *testing.T) {
 	require.Contains(t, shown, "1. acme")
 	require.Contains(t, shown, "2. beta")
 	require.NotContains(t, shown, "locked")
-	require.Contains(t, shown, "1 project hidden: you can't create repositories in it.")
+	require.NotContains(t, shown, "hidden", "left-out projects go unmentioned")
 	require.Contains(t, shown, "Command        entire repo create web --project beta --visibility public --object-format sha256")
 	require.NotContains(t, shown, testCreateProjectBeta, "no id is ever shown")
 
-	require.Contains(t, stdout, "✓ Created repo /et/beta/web")
+	require.Contains(t, stdout, "✓ Created repo et/beta/web")
 	require.NotContains(t, stdout, "Which project", "prompts stay off stdout")
 	require.Equal(t, []string{`{"visibility":"public"}`}, f.visBodies)
 	require.Len(t, f.createBodies, 1)
@@ -887,7 +900,7 @@ func TestRepoCreate_VisibilitySurvivesTheReadinessSnapshot(t *testing.T) {
 	stdout, _, err := execRepoCreateArgs(t, "web", "--project", "acme", "--visibility", "private")
 	require.NoError(t, err)
 	require.Empty(t, f.visBodies)
-	require.Contains(t, stdout, "✓ Created repo /et/acme/web")
+	require.Contains(t, stdout, "✓ Created repo et/acme/web")
 }
 
 // A readiness wait that runs out --wait-timeout still leaves the requested
@@ -934,7 +947,7 @@ func TestRepoCreate_NoVisibilityWhenProvisioningFailed(t *testing.T) {
 	_, stderr, err := execRepoCreateArgs(t, "web", "--project", "acme", "--visibility", "public")
 	require.ErrorContains(t, err, "provisioning failed")
 	require.Empty(t, f.visBodies)
-	require.Contains(t, stderr, "Visibility was not set. Once the repository is active, set it with: entire repo edit /et/acme/web --visibility public")
+	require.Contains(t, stderr, "Visibility was not set. Once the repository is active, set it with: entire repo edit et/acme/web --visibility public")
 	require.NotContains(t, stderr, "setting its visibility to public failed")
 }
 
@@ -1106,8 +1119,8 @@ func TestRepoCreate_NamesTheProjectOnlyWhenNothingElseDoes(t *testing.T) {
 		f.serve()
 		stdout, _, err := execRepoCreateArgs(t, "web", "--project", testCreateProjectAcme)
 		require.NoError(t, err)
-		require.Contains(t, stdout, "✓ Created repo /et/acme/web")
-		require.Contains(t, stdout, "entire repo clone /et/acme/web")
+		require.Contains(t, stdout, "✓ Created repo et/acme/web")
+		require.Contains(t, stdout, "entire repo clone et/acme/web")
 		require.Equal(t, 1, f.projectGets)
 	})
 
@@ -1187,12 +1200,12 @@ func TestRepoCreate_VisibilityFailureComesLast(t *testing.T) {
 	require.Greater(t, failed, created, "the failure is the last word:\n%s", out)
 }
 
-// The folder suggestion maps the separators folder names use and repo names
-// refuse onto hyphens before it is shape-checked.
+// The folder suggestion maps the spaces folder names use and repo names refuse
+// onto hyphens before it is shape-checked; underscores are legal and kept.
 //
 // Not parallel: changes the working directory.
 func TestRepoCreateFolderName_MapsSeparators(t *testing.T) {
-	for folder, want := range map[string]string{"my_app": "my-app", "My App": "my-app", "_tools_": "tools"} {
+	for folder, want := range map[string]string{"my_app": "my_app", "My App": "my-app", " tools ": "tools", "_tools_": "_tools_", "Advent_Of Code": "advent_of-code"} {
 		dir := filepath.Join(t.TempDir(), folder)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		testutil.InitRepo(t, dir)

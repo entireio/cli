@@ -20,6 +20,7 @@ type tokensProfileReport struct {
 	CheckpointsAnalyzed      int                           `json:"checkpoints_analyzed"`
 	CheckpointsWithTokenData int                           `json:"checkpoints_with_token_data"`
 	MissingTokenData         int                           `json:"missing_token_data"`
+	CheckpointsUnavailable   int                           `json:"checkpoints_unavailable,omitempty"`
 	MetadataReadWarnings     int                           `json:"metadata_read_warnings,omitempty"`
 	Tokens                   *sessionTokensUsage           `json:"tokens,omitempty"`
 	Signals                  []tokensProfileSignal         `json:"signals,omitempty"`
@@ -153,6 +154,13 @@ func buildTokensProfileReport(ctx context.Context, store checkpoint.PersistentSt
 		}
 
 		summary, err := store.Read(ctx, info.CheckpointID)
+		if errors.Is(err, checkpoint.ErrCheckpointDataUnavailable) {
+			// One checkpoint whose files are missing from this clone must not
+			// cost the profile of every other one. It is not a checkpoint
+			// without token usage, so it is counted apart from those.
+			report.CheckpointsUnavailable++
+			continue
+		}
 		if err != nil {
 			return tokensProfileReport{}, fmt.Errorf("failed to read checkpoint %s: %w", info.CheckpointID, err)
 		}
@@ -200,18 +208,21 @@ func tokensProfileCheckpointUsage(ctx context.Context, store checkpoint.Persiste
 		return nil, false, nil
 	}
 
-	metas := make([]*checkpoint.Metadata, 0, len(summary.Sessions))
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr //nolint:wrapcheck // Propagating context cancellation.
+		}
+		return checkpointTokenUsage(summary, nil, true), true, nil
+	}
+	metas := make([]*checkpoint.Metadata, 0, len(sessions))
 	metadataReadWarning := false
-	for i := range len(summary.Sessions) {
-		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, false, ctxErr //nolint:wrapcheck // Propagating context cancellation.
-			}
+	for _, session := range sessions {
+		if session.Err != nil {
 			metadataReadWarning = true
 			continue
 		}
-		metas = append(metas, meta)
+		metas = append(metas, session.Metadata)
 	}
 	return checkpointTokenUsage(summary, metas, metadataReadWarning), metadataReadWarning, nil
 }
@@ -355,6 +366,9 @@ func tokensProfileLimitations(report tokensProfileReport) []string {
 	if report.MissingTokenData > 0 {
 		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s did not include token usage.", report.MissingTokenData, tokenPluralSuffix(report.MissingTokenData)))
 	}
+	if report.CheckpointsUnavailable > 0 {
+		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s could not be read: their data is missing from this clone and could not be fetched.", report.CheckpointsUnavailable, tokenPluralSuffix(report.CheckpointsUnavailable)))
+	}
 	if report.MetadataReadWarnings > 0 {
 		limitations = append(limitations, fmt.Sprintf("%d checkpoint%s had incomplete session metadata; profile used root token summaries or readable sessions where available.", report.MetadataReadWarnings, tokenPluralSuffix(report.MetadataReadWarnings)))
 	}
@@ -375,6 +389,9 @@ func writeTokensProfileText(w io.Writer, report tokensProfileReport) {
 	fmt.Fprintf(w, "Checkpoints analyzed: %d\n", report.CheckpointsAnalyzed)
 	fmt.Fprintf(w, "With token data:      %d\n", report.CheckpointsWithTokenData)
 	fmt.Fprintf(w, "Missing token data:   %d\n", report.MissingTokenData)
+	if report.CheckpointsUnavailable > 0 {
+		fmt.Fprintf(w, "Unavailable:          %d\n", report.CheckpointsUnavailable)
+	}
 	if report.MetadataReadWarnings > 0 {
 		fmt.Fprintf(w, "Metadata warnings:    %d\n", report.MetadataReadWarnings)
 	}

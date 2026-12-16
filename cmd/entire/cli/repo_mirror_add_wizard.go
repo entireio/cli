@@ -19,6 +19,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/uiform"
 	"github.com/entireio/cli/internal/coreapi"
 )
@@ -259,7 +260,7 @@ type mirrorTarget struct {
 
 // ref renders the target the way the user named it, for a result row.
 func (t mirrorTarget) ref() string {
-	return "/" + t.forge + "/" + t.owner + "/" + t.repo
+	return qualifyRepoRef(t.forge, t.owner+"/"+t.repo)
 }
 
 // clientHost is the cluster host this target's control-plane calls are
@@ -329,7 +330,7 @@ func (r mirrorResult) ref() string {
 	if r.forge == "" {
 		return r.owner + "/" + r.repo
 	}
-	return "/" + r.forge + "/" + r.owner + "/" + r.repo
+	return qualifyRepoRef(r.forge, r.owner+"/"+r.repo)
 }
 
 var mirrorCreateResultColumns = []string{colHeaderRepo, colHeaderRegion, colHeaderStatus, colHeaderCloneURL}
@@ -445,8 +446,7 @@ func ensureMirrorWizardAuth(ctx context.Context, errW io.Writer, insecure bool) 
 	profile, err := defaultFetchProfile(ctx, target.coreURL, target.token)
 	if err != nil {
 		if isKeychainTokenRejected(err) {
-			fmt.Fprintf(errW, "Login for %s is no longer valid. Run 'entire login' to re-authenticate.\n", target.coreURL)
-			return "", NewSilentError(errors.New("login no longer valid"))
+			return "", printSilentErrorf(errW, errors.New("login no longer valid"), "Login for %s is no longer valid. Run 'entire login' to re-authenticate.\n", target.coreURL)
 		}
 		return "", fmt.Errorf("validate auth: %w", err)
 	}
@@ -466,7 +466,7 @@ func pickRepos(ctx context.Context, w io.Writer, repos []coreapi.AvailableMirror
 	for i, m := range repos {
 		key := m.Owner + "/" + m.Repo
 		repoByKey[key] = m
-		options[i] = huh.NewOption("/"+mirrorCloneForge+"/"+key, key)
+		options[i] = huh.NewOption(qualifyRepoRef(mirrorCloneForge, key), key)
 	}
 
 	var selected []string
@@ -845,7 +845,7 @@ func reportMirrorResults(outW, errW io.Writer, results []mirrorResult) error {
 	if failures > 0 {
 		for _, r := range results {
 			if r.err != nil {
-				fmt.Fprintf(errW, "%s @ %s: %v\n", r.ref(), r.regionLabel, r.err)
+				tuiutil.FprintfTerminalText(errW, "%s @ %s: %v\n", r.ref(), r.regionLabel, r.err)
 			}
 		}
 		return NewSilentError(fmt.Errorf("%d mirror(s) failed", failures))

@@ -18,6 +18,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/stretchr/testify/require"
 )
@@ -261,12 +262,36 @@ func TestDropImages_WinsOverExternalize(t *testing.T) {
 	requireStoredTranscriptHasOnePixelImage(t, env, SessionFilePath(env.GetLatestCheckpointIDFromHistory(), paths.TranscriptFileName))
 }
 
-// The warning that externalize_images is ignored goes to the log, not to the
-// terminal: git shows hook output to whoever runs `git commit`.
+// redaction.images reaches the pipeline. Externalize comes first because an
+// unreadable key would fail closed to drop, which a drop-only check can't tell
+// apart from a working one.
+func TestDropImages_ImagesKey(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	writeLocalSettings(t, env, `{"redaction":{"images":"externalize"}}`)
+	b64 := testImage("images-key")
+
+	session := startClaudeSessionWithImage(t, env, b64)
+	cpID := env.GetLatestCheckpointIDFromHistory()
+	require.NotEmpty(t, cpID)
+	_, ok := env.ReadFileFromBranch(paths.MetadataBranchName, SessionFilePath(cpID, paths.AssetsManifestFile))
+	require.True(t, ok, `images: "externalize" should store the image as an asset`)
+
+	writeLocalSettings(t, env, `{"redaction":{"images":"drop"}}`)
+	require.NoError(t, env.SimulateStop(session.ID, session.TranscriptPath))
+	requireNoImageStored(t, env, b64)
+	requireStoredTranscriptHasOnePixelImage(t, env, SessionFilePath(cpID, paths.TranscriptFileName))
+}
+
+// The warning that ENTIRE_EXTERNALIZE_IMAGES is ignored while images are
+// dropped goes to the log, not to the terminal: git shows hook output to
+// whoever runs `git commit`. The log check proves the warning fired, so the
+// hook-output check can't pass vacuously.
 func TestDropImages_IgnoredExternalizeWarningStaysOutOfHookOutput(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
-	writeLocalSettings(t, env, dropAndExternalizeImageSettings)
+	env.ExtraEnv = append(env.ExtraEnv, "ENTIRE_EXTERNALIZE_IMAGES=1")
+	writeLocalSettings(t, env, dropImagesSettings)
 
 	session := env.NewSession()
 	require.NoError(t, os.WriteFile(session.TranscriptPath, []byte(claudeTranscriptWithImage(testImage("warn"))), 0o644))
@@ -290,7 +315,10 @@ func TestDropImages_IgnoredExternalizeWarningStaysOutOfHookOutput(t *testing.T) 
 	require.NoError(t, err, string(postOut))
 
 	require.NotEmpty(t, env.GetLatestCheckpointIDFromHistory(), "the commit should have been condensed")
-	require.NotContains(t, string(prepOut)+string(postOut), "externalize_images")
+	require.NotContains(t, string(prepOut)+string(postOut), "ENTIRE_EXTERNALIZE_IMAGES")
+	logData, err := os.ReadFile(filepath.Join(env.RepoDir, filepath.FromSlash(logging.LogsDir), logging.LogFileName))
+	require.NoError(t, err)
+	require.Contains(t, string(logData), "ENTIRE_EXTERNALIZE_IMAGES is ignored", "the warning should have fired")
 }
 
 // Assets a commit stored before the setting was turned on are cleared when

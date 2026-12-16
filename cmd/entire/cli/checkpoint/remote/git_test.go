@@ -1203,23 +1203,137 @@ func TestWithBatchModeSSH(t *testing.T) {
 			want: "/usr/bin/ssh -i key -o BatchMode=yes -o ConnectTimeout=60",
 		},
 		{
-			name: "non-OpenSSH client gets no ConnectTimeout",
+			name: "plink that already runs -batch is left untouched",
 			in: func(t *testing.T) []string {
 				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink -batch")
 			},
-			want: "plink -batch -o BatchMode=yes",
+			want: "plink -batch",
+		},
+		{
+			name: "plink gets -batch, not -o options it rejects",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink.exe -i key.ppk")
+			},
+			want: "plink.exe -i key.ppk -batch",
+		},
+		{
+			name: "single-quoted plink path with spaces is recognized",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH_COMMAND='C:\Program Files\PuTTY\plink.exe'`)
+			},
+			want: `'C:\Program Files\PuTTY\plink.exe' -batch`,
+		},
+		{
+			name: "GIT_SSH plink path with spaces is quoted as one word",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH=C:\Program Files\PuTTY\PLINK.EXE`)
+			},
+			want: `'C:\Program Files\PuTTY\PLINK.EXE' -batch`,
+		},
+		{
+			name: "GIT_SSH TortoisePlink needs nothing: git passes -batch itself",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH=C:\TortoiseGit\bin\TortoisePlink.exe`)
+			},
+			want: "",
+		},
+		{
+			name: "GIT_SSH_VARIANT=plink declares a wrapper as plink",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT=plink")
+			},
+			want: "my-wrapper -batch",
+		},
+		{
+			name: "GIT_SSH_VARIANT=ssh declares a wrapper as OpenSSH",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT=ssh")
+			},
+			want: "my-wrapper -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "ssh.variant=simple config takes no options",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", rawGitConfigFile(t, "[ssh]\n\tvariant = simple\n"))
+			},
+			want: "my-wrapper",
+		},
+		{
+			name: "variant auto still detects plink from the program name",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH=C:\PuTTY\plink.exe`, rawGitConfigFile(t, "[ssh]\n\tvariant = auto\n"))
+			},
+			want: `'C:\PuTTY\plink.exe' -batch`,
+		},
+		{
+			name: "GIT_SSH_VARIANT=auto still gives OpenSSH its timeout",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=ssh", "GIT_SSH_VARIANT=auto")
+			},
+			want: "ssh -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "unreadable git config leaves the user's ssh command alone",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "",
+		},
+		{
+			name: "unreadable git config does not stop extending GIT_SSH_COMMAND",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=ssh", rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "ssh -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "unreadable git config leaves a GIT_SSH plink alone",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH=plink", rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "",
+		},
+		{
+			name: "plink flags are case-sensitive: -BATCH is not -batch",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink -BATCH")
+			},
+			want: "plink -BATCH -batch",
+		},
+		{
+			name: "GIT_SSH_VARIANT env beats ssh.variant config",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT=plink",
+					rawGitConfigFile(t, "[ssh]\n\tvariant = simple\n"))
+			},
+			want: "my-wrapper -batch",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			out := withBatchModeSSH(context.Background(), tt.in(t))
+			in := tt.in(t)
+			out := withBatchModeSSH(context.Background(), in)
 			got, ok := envToMap(out)["GIT_SSH_COMMAND"]
+			if tt.want == "" {
+				assert.False(t, ok, "GIT_SSH_COMMAND should not be set")
+				assert.Equal(t, in, out, "env should be returned unchanged")
+				return
+			}
 			assert.True(t, ok, "GIT_SSH_COMMAND should be set")
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// rawGitConfigFile writes content as a global gitconfig and returns the
+// GIT_CONFIG_GLOBAL env entry pointing at it.
+func rawGitConfigFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return "GIT_CONFIG_GLOBAL=" + path
 }
 
 func TestUnreachableRemoteLine(t *testing.T) {
@@ -1659,19 +1773,23 @@ func TestFetch_AbortStalledKillsSilentFetch(t *testing.T) {
 }
 
 // A slow transfer that keeps reporting progress must run as long as it needs.
+// The idle clock starts before git does, so the window also has to cover
+// starting git and the fake ssh: at 1s a loaded -race run reported a stall
+// before the first progress line. 2s keeps a 10x margin over the 0.2s gaps
+// while the 3s transfer still outlives it.
 //
 // Not parallel: sets stallAbortIdle and env vars.
 func TestFetch_AbortStalledLetsProgressingFetchRun(t *testing.T) {
-	remote := fakeSSH(t, "for i in 1 2 3 4 5 6 7 8; do echo progress $i >&2; sleep 0.2; done\nexit 1\n")
+	remote := fakeSSH(t, "i=1; while [ $i -le 15 ]; do echo progress $i >&2; sleep 0.2; i=$((i+1)); done\nexit 1\n")
 	orig := stallAbortIdle
-	stallAbortIdle = 1 * time.Second
+	stallAbortIdle = 2 * time.Second
 	t.Cleanup(func() { stallAbortIdle = orig })
 
 	elapsed, err := abortStalledFetch(t, remote)
 	require.Error(t, err, "the fake ssh always fails")
 	require.NotErrorIs(t, err, ErrFetchStalled)
 	assert.Greater(t, elapsed, stallAbortIdle, "the fetch must outlive the idle window")
-	assert.Contains(t, err.Error(), "progress 8")
+	assert.Contains(t, err.Error(), "progress 15")
 }
 
 // GIT_SSH names a program git runs without a shell; once it is carried into
@@ -1742,36 +1860,5 @@ func TestFetch_AbortStalledRequestsProgress(t *testing.T) {
 		} else {
 			assert.NotContains(t, string(out), "objects")
 		}
-	}
-}
-
-func TestIsOpenSSHCommand(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		cmd  string
-		prog string // firstCmdlineWord's result; "" when !ok
-		ok   bool
-		want bool
-	}{
-		{cmd: "ssh", prog: "ssh", ok: true, want: true},
-		{cmd: "  ssh -i key", prog: "ssh", ok: true, want: true},
-		{cmd: "/usr/bin/ssh -o BatchMode=yes", prog: "/usr/bin/ssh", ok: true, want: true},
-		// Unquoted backslashes are escapes, as in git's split_cmdline.
-		{cmd: `C:\OpenSSH\SSH.EXE -v`, prog: `C:OpenSSHSSH.EXE`, ok: true, want: false},
-		{cmd: `'C:\Windows\System32\OpenSSH\SSH.EXE' -v`, prog: `C:\Windows\System32\OpenSSH\SSH.EXE`, ok: true, want: true},
-		{cmd: `'C:\Program Files\it'\''s\ssh.exe' -v`, prog: `C:\Program Files\it's\ssh.exe`, ok: true, want: true},
-		{cmd: `"/opt/my dir/ssh" -v`, prog: "/opt/my dir/ssh", ok: true, want: true},
-		{cmd: `/opt/my\ dir/ssh -v`, prog: "/opt/my dir/ssh", ok: true, want: true},
-		{cmd: "plink -batch", prog: "plink", ok: true, want: false},
-		{cmd: "ssh-wrapper", prog: "ssh-wrapper", ok: true, want: false},
-		{cmd: "'ssh", ok: false, want: false},
-		{cmd: `ssh\`, ok: false, want: false},
-		{cmd: "", ok: false, want: false},
-		{cmd: "   ", ok: false, want: false},
-	} {
-		prog, ok := firstCmdlineWord(tc.cmd)
-		assert.Equal(t, tc.ok, ok, "firstCmdlineWord ok for %q", tc.cmd)
-		assert.Equal(t, tc.prog, prog, "firstCmdlineWord for %q", tc.cmd)
-		assert.Equal(t, tc.want, isOpenSSHCommand(tc.cmd), "isOpenSSHCommand(%q)", tc.cmd)
 	}
 }

@@ -2212,7 +2212,9 @@ func TestShellCompletionTarget(t *testing.T) {
 	tests := []struct {
 		name             string
 		shell            string
+		installerPathDir string
 		createBashProf   bool
+		useXDGConfigHome bool
 		wantShell        string
 		wantRCBase       string // basename of rc file
 		wantCompletion   string
@@ -2248,6 +2250,22 @@ func TestShellCompletionTarget(t *testing.T) {
 			wantCompletion: "entire completion fish | source",
 		},
 		{
+			name:             "fish_xdg_config_home",
+			shell:            "/usr/bin/fish",
+			useXDGConfigHome: true,
+			wantShell:        "Fish",
+			wantRCBase:       filepath.Join("fish", "config.fish"),
+			wantCompletion:   "entire completion fish | source",
+		},
+		{
+			name:             "installer_path_fallback",
+			shell:            "fish",
+			installerPathDir: "/Users/Example User/.local/bin",
+			wantShell:        "Fish",
+			wantRCBase:       filepath.Join(".config", "fish", "config.fish"),
+			wantCompletion:   `env PATH='/Users/Example User/.local/bin':"$PATH" entire completion fish | source`,
+		},
+		{
 			name:             "empty_shell",
 			shell:            "",
 			wantErrUnsupport: true,
@@ -2259,6 +2277,13 @@ func TestShellCompletionTarget(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("SHELL", tt.shell)
+			t.Setenv("XDG_CONFIG_HOME", "")
+
+			configRoot := home
+			if tt.useXDGConfigHome {
+				configRoot = filepath.Join(home, "xdg-config")
+				t.Setenv("XDG_CONFIG_HOME", configRoot)
+			}
 
 			if tt.createBashProf {
 				if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(""), 0o644); err != nil {
@@ -2266,7 +2291,7 @@ func TestShellCompletionTarget(t *testing.T) {
 				}
 			}
 
-			shellName, rcFile, completion, err := shellCompletionTarget()
+			shellName, rcFile, completion, err := shellCompletionTarget(tt.installerPathDir)
 
 			if tt.wantErrUnsupport {
 				if !errors.Is(err, errUnsupportedShell) {
@@ -2280,12 +2305,126 @@ func TestShellCompletionTarget(t *testing.T) {
 			if shellName != tt.wantShell {
 				t.Errorf("shellName = %q, want %q", shellName, tt.wantShell)
 			}
-			wantRC := filepath.Join(home, tt.wantRCBase)
+			wantRC := filepath.Join(configRoot, tt.wantRCBase)
 			if rcFile != wantRC {
 				t.Errorf("rcFile = %q, want %q", rcFile, wantRC)
 			}
 			if completion != tt.wantCompletion {
 				t.Errorf("completion = %q, want %q", completion, tt.wantCompletion)
+			}
+		})
+	}
+}
+
+func TestQuoteShellWord(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "backslash", value: `/tmp/a\b/bin`, want: `'/tmp/a'\\'b/bin'`},
+		{name: "backslash_before_quote", value: `/tmp/a\'b/bin`, want: `'/tmp/a'\\''\''b/bin'`},
+		{name: "spaces", value: "/Users/Example User/.local/bin", want: "'/Users/Example User/.local/bin'"},
+		{name: "single_quote", value: "/Users/O'Brien/.local/bin", want: "'/Users/O'\\''Brien/.local/bin'"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := quoteShellWord(tt.value); got != tt.want {
+				t.Fatalf("quoteShellWord(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQuoteShellWord_RoundTrip(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shell syntax")
+	}
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			t.Parallel()
+			binary, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skipf("%s unavailable: %v", shell, err)
+			}
+			home := t.TempDir()
+			args := []string{"-c"}
+			switch shell {
+			case "fish":
+				args = []string{"--no-config", "-c"}
+			case "zsh":
+				args = []string{"-f", "-c"}
+			}
+			for _, value := range []string{
+				"/Users/Example User/.local/bin",
+				"/Users/O'Brien/.local/bin",
+				`/tmp/a\b/bin`,
+				`/tmp/a\\b/bin`,
+				`/tmp/a\'b/bin`,
+				"/tmp/$HOME;$(echo unsafe)/bin",
+			} {
+				cmd := exec.CommandContext(t.Context(), binary, append(args, "printf '%s' "+quoteShellWord(value))...)
+				cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "PATH=/usr/bin:/bin"}
+				out, err := cmd.CombinedOutput()
+				if err != nil || string(out) != value {
+					t.Fatalf("%s round trip %q = %q, err=%v", shell, value, out, err)
+				}
+			}
+		})
+	}
+}
+
+// The installer runs post-install on a first install only when
+// `entire curl-bash-post-install --help` lists --path-dir, so the real command
+// must advertise the flag and accept it.
+func TestCurlBashPostInstallPathDirFlag(t *testing.T) {
+	// The literal scripts/install.sh searches the help output for.
+	const installerProbe = "--path-dir"
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SHELL", "")
+
+	root := NewRootCmd()
+	var help bytes.Buffer
+	root.SetOut(&help)
+	root.SetErr(&help)
+	root.SetArgs([]string{"curl-bash-post-install", "--help"})
+	if err := root.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("--help: %v", err)
+	}
+	if !strings.Contains(help.String(), installerProbe) {
+		t.Fatalf("help does not list %s, so the installer would skip post-install:\n%s", installerProbe, help.String())
+	}
+
+	root = NewRootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"curl-bash-post-install", installerProbe, "/tmp/entire/bin"})
+	if err := root.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("%s rejected: %v\n%s", installerProbe, err, out.String())
+	}
+	if !strings.Contains(out.String(), "Shell completion not available") {
+		t.Fatalf("post-install did not run: %q", out.String())
+	}
+}
+
+func TestPrintShellCompletionActivation(t *testing.T) {
+	t.Parallel()
+	for _, installDir := range []string{"", "/tmp/entire/bin"} {
+		t.Run("installer_path_"+strconv.FormatBool(installDir != ""), func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			printShellCompletionActivation(&out, installDir)
+			if got := strings.Contains(out.String(), "Complete the installer's PATH setup."); got != (installDir != "") {
+				t.Fatalf("unexpected PATH guidance: %q", out.String())
+			}
+			if !strings.Contains(out.String(), "Restart your shell to activate shell completion.") {
+				t.Fatalf("restart guidance must name completion: %q", out.String())
 			}
 		})
 	}
@@ -2704,11 +2843,76 @@ func TestEnableCmd_ForceOnConfiguredRepo_UsesConfigureFlow(t *testing.T) {
 	}
 
 	output := stdout.String()
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected enable --force to route to configure flow, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents without a TTY, got: %s", output)
 	}
 	if strings.Contains(output, "Entire is already enabled.") {
 		t.Fatalf("expected enable --force to avoid the lightweight re-enable path, got: %s", output)
+	}
+}
+
+// TestEnableCmd_ForceWithoutTTY_RewritesOutdatedHooks pins the #2535 symptom,
+// not just the summary line: a Claude Code config under the stale Task/TodoWrite
+// matchers must be current after a non-interactive `entire enable --force`.
+func TestEnableCmd_ForceWithoutTTY_RewritesOutdatedHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	writeOutdatedClaudeHooks(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	hf, ok := agent.AsHookFreshness(ag)
+	if !ok {
+		t.Fatal("claude-code does not implement HookFreshness")
+	}
+	if got := hf.CheckHookConfig(context.Background()); got != agent.HooksOutdated {
+		t.Fatalf("fixture CheckHookConfig() = %v, want HooksOutdated", got)
+	}
+
+	cmd := newEnableCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--force"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("enable --force error = %v", err)
+	}
+
+	if got := hf.CheckHookConfig(context.Background()); got != agent.HooksCurrent {
+		t.Fatalf("CheckHookConfig() after enable --force = %v, want HooksCurrent; output: %s", got, stdout.String())
+	}
+	data, err := os.ReadFile(filepath.Join(".claude", "settings.json"))
+	if err != nil {
+		t.Fatalf("read .claude/settings.json: %v", err)
+	}
+	if strings.Contains(string(data), `"TodoWrite"`) {
+		t.Fatalf("expected the stale TodoWrite matcher to be stripped, got: %s", data)
+	}
+}
+
+func TestEnableCmd_ForceWithoutInstalledAgents_ShowsSelectionGuidance(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	cmd := newEnableCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--force"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("enable --force error = %v", err)
+	}
+
+	output := stdout.String()
+	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
+		t.Fatalf("expected selection guidance when no agents are installed, got: %s", output)
+	}
+	if strings.Contains(output, "Reinstalled agents") {
+		t.Fatalf("expected nothing to be reinstalled, got: %s", output)
 	}
 }
 
@@ -2729,8 +2933,8 @@ func TestEnableCmd_ForceOnConfiguredDisabledRepo_Reenables(t *testing.T) {
 	}
 
 	output := stdout.String()
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected enable --force to route through manage agents before enabling, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents before enabling, got: %s", output)
 	}
 	if !strings.Contains(output, "Entire is now enabled.") {
 		t.Fatalf("expected enable --force to still enable the repo, got: %s", output)
@@ -2765,8 +2969,8 @@ func TestEnableCmd_ForceAndStrategyFlagsOnConfiguredDisabledRepo_ReenablesAndUpd
 	if !strings.Contains(output, "Settings updated") {
 		t.Fatalf("expected strategy flags to be applied, got: %s", output)
 	}
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected force handling to still reach manage agents, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents, got: %s", output)
 	}
 	if !strings.Contains(output, "Entire is now enabled.") {
 		t.Fatalf("expected repo to be enabled after updating settings, got: %s", output)
@@ -5555,4 +5759,24 @@ func linkTo(t *testing.T, dir, target string) {
 // flag or reports current status.
 func runEnableOnConfiguredRepo(ctx context.Context, cmd *cobra.Command, opts EnableOptions) error {
 	return runEnableOnConfiguredRepoWithPreflight(ctx, cmd, opts, nil)
+}
+
+// The user-settings exclusion covers every clone of the repository, so the
+// summary names that scope, and only when uninstall will write it.
+func TestConfirmUninstall_NamesUserTierExclusionScope(t *testing.T) {
+	t.Parallel()
+	for _, exclusion := range []bool{true, false} {
+		var stdout, stderr bytes.Buffer
+		_, err := confirmUninstall(newUninstallPrinter(&stdout, &stderr), uninstallSummary{
+			entireDirExists:   true,
+			userTierExclusion: exclusion,
+		})
+		if err == nil {
+			t.Fatal("expected the no-terminal guard to stop after the summary")
+		}
+		out := stdout.String()
+		if got := strings.Contains(out, "user settings") && strings.Contains(out, "every clone and worktree of this repository"); got != exclusion {
+			t.Errorf("exclusion=%v: summary names the cross-clone scope=%v, got:\n%s", exclusion, got, out)
+		}
+	}
 }

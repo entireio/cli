@@ -80,6 +80,10 @@ type pushSettings struct {
 	// When set, checkpoint/trails branches are pushed directly to this URL
 	// instead of the remote name. Empty means use the remote name.
 	checkpointURL string
+	// checkpointRepo is the configured store's owner/name, set with
+	// checkpointURL. Safe to show, unlike the URL, which can carry
+	// credentials.
+	checkpointRepo string
 	// pushDisabled is true if push_sessions is explicitly set to false.
 	pushDisabled bool
 	// checkpointRemoteConfigured records that settings NAME a checkpoint_remote,
@@ -87,6 +91,10 @@ type pushSettings struct {
 	// either "none configured" or "configured and refused", and only the second
 	// is worth telling the user about.
 	checkpointRemoteConfigured bool
+	// malformedCheckpointRemote describes a checkpoint_remote entry settings
+	// rejected (settings.MalformedCheckpointRemote), so checkpoints go to the
+	// push remote as if none were configured. Empty when absent or usable.
+	malformedCheckpointRemote string
 	// withheld is set when the configured checkpoint_remote is this
 	// developer's but no URL can be built for it. Checkpoints must then stay
 	// local: the push remote is not where they asked for them to go.
@@ -96,6 +104,10 @@ type pushSettings struct {
 	// checkpoints config (LoadCheckpointsConfig is uncached: two whole-file
 	// reads and JSON parses per call).
 	primaryIsRefs bool
+	// globalOnly records that global enable is on and the developer never
+	// claimed the repository, for the one-time push notice. A committed
+	// `enabled: true` does not count: anyone who can push may write it.
+	globalOnly bool
 }
 
 // pushTarget returns the target to use for git push/fetch commands for checkpoint branches.
@@ -133,10 +145,23 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		remote:        pushRemoteName,
 		pushDisabled:  s.IsPushSessionsDisabled(),
 		primaryIsRefs: primaryIsGitRefs(ctx),
+		globalOnly:    s.UnclaimedByDeveloper(),
 	}
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		malformed := s.MalformedCheckpointRemote()
+		if malformed == "" {
+			return ps
+		}
+		// A malformed entry the developer wrote themselves is withheld, not
+		// fallen back from. PushURL asks the same helper, on the settings
+		// already loaded, so a raw-URL push is exempt on both paths.
+		if _, err := remote.WithheldMalformedCheckpointRemoteForPush(ctx, s, pushRemoteName); err != nil {
+			ps.withheld = err
+			return ps
+		}
+		ps.malformedCheckpointRemote = malformed
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true
@@ -158,6 +183,7 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 	}
 
 	ps.checkpointURL = checkpointURL
+	ps.checkpointRepo = config.Repo
 
 	// If the v1 checkpoint branch doesn't exist locally, try to fetch it from the URL.
 	// This is a one-time operation — once the branch exists locally, subsequent pushes

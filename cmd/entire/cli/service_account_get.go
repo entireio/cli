@@ -14,15 +14,25 @@ func newSAGetCmd() *cobra.Command {
 		Short: "Show a service account",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCoreObject(cmd, saColumns, saRow, func(ctx context.Context, c *coreapi.Client) (*coreapi.ServiceAccount, error) {
+			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				r, err := resolveSARef(ctx, c, args[0])
 				if err != nil {
-					return nil, err
+					return err
 				}
-				if r.record != nil {
-					return r.record, nil
+				sa := r.record
+				if sa == nil {
+					if sa, err = c.GetServiceAccount(ctx, coreapi.GetServiceAccountParams{AccountId: r.ID}); err != nil {
+						return err
+					}
 				}
-				return c.GetServiceAccount(ctx, coreapi.GetServiceAccountParams{AccountId: r.ID})
+				if jsonRequested(cmd) {
+					return printJSON(cmd.OutOrStdout(), sa)
+				}
+				project, err := saProjectRef(ctx, c, cmd.ErrOrStderr(), r, sa.ProjectID.Or(""))
+				if err != nil {
+					return err
+				}
+				return printFields(cmd.OutOrStdout(), saColumns, saRow(*sa, project))
 			})
 		},
 	}
