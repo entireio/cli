@@ -76,6 +76,15 @@ decoder then fails the whole response when a field is absent, so a core that
 predates the field, or a mixed-version roll, breaks every list, get and
 repo-routing call in a client that does not depend on any of them.
 
+The refresh to the Dec 2026 spec added more required read-model fields the CLI
+does not use: `MeGlobal.sso_managed`, `MeIdentityHandle.signs_in`,
+`allow_external_invitations` on `Org`/`CreatedOrg`, `provider` on
+`Project`/`CreatedProject`, `ProjectReference.forge_prefix`,
+`repoGroupId` on `RepoIndexEntry`/`LookupBySlugOutputBody`, the new
+`OrgCapabilities`/`ProjectCapabilities` flags, `total_count` on the people and
+team listings, and `AcceptedInvitation`/`ResourcePersonSource` fields. All are
+in `readModelOptionalFields` for the same reason.
+
 The create responses (`CreatedOrg`, `CreatedProject`, `CreatedRepo`) repeat the
 shape of their read models and so repeat the problem.
 
