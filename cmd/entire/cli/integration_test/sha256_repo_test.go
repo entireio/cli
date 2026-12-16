@@ -310,6 +310,27 @@ func TestSHA256Repository_DeleteCheckpoint(t *testing.T) {
 	})
 }
 
+func TestSHA256Repository_MigrateCheckpointsToRefs(t *testing.T) {
+	t.Parallel()
+	requireGitSHA256Support(t)
+	env := newSHA256FeatureEnv(t, StoreGitBranch)
+	checkpointID := createCheckpointedCommit(t, env, "Add a", "a.go", "package a\n", "Add a")
+
+	env.RunCLI("doctor", "migrate-checkpoints")
+
+	ref := strings.TrimSpace(testutil.RunGit(t, env.RepoDir, "for-each-ref", "--format=%(refname) %(objectname)", checkpointRefPrefix+"*/"+checkpointID))
+	name, id, ok := strings.Cut(ref, " ")
+	if !ok || len(id) != 64 {
+		t.Fatalf("migration did not write a SHA-256 checkpoint ref for %s: %q", checkpointID, ref)
+	}
+	testutil.RunGit(t, env.RepoDir, "fsck", "--no-dangling", "--connectivity-only", name)
+
+	env.CheckpointStore = StoreGitRefs
+	if out, err := env.RunCLIWithError("checkpoint", "explain", "--checkpoint", checkpointID); err != nil {
+		t.Fatalf("explain after migration: %v\n%s", err, out)
+	}
+}
+
 // newSHA256FeatureEnv is a SHA-256 repository with Entire initialized on the
 // given backend, one commit on main, and feature/sha256 checked out.
 func newSHA256FeatureEnv(t *testing.T, backend string) *TestEnv {

@@ -154,6 +154,39 @@ func TestProjectAgentExecuteRefusesUnsafeClaims(t *testing.T) {
 	require.Error(t, validateProjectAgentClaim(c))
 }
 
+func TestValidateProjectAgentClaim_CommitIDWidths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id    string
+		valid bool
+	}{
+		{strings.Repeat("c", 40), true},
+		{strings.Repeat("c", 64), true},
+		{strings.Repeat("c", 39), false},
+		{strings.Repeat("c", 41), false},
+		{strings.Repeat("c", 63), false},
+		{strings.Repeat("c", 65), false},
+		{strings.Repeat("C", 64), false},
+	} {
+		t.Run(fmt.Sprintf("%d/%s", len(tc.id), tc.id[:1]), func(t *testing.T) {
+			t.Parallel()
+			for _, field := range []string{"head", "base"} {
+				c := agentServeClaim()
+				if field == "head" {
+					c.HeadSHA = tc.id
+				} else {
+					c.BaseSHA = tc.id
+				}
+				if tc.valid {
+					require.NoError(t, validateProjectAgentClaim(c), field)
+				} else {
+					require.Error(t, validateProjectAgentClaim(c), field)
+				}
+			}
+		})
+	}
+}
+
 func TestProjectAgentLimitedOutput(t *testing.T) {
 	t.Parallel()
 	var b projectAgentLimitedBuffer

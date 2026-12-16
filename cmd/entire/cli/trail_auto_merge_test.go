@@ -19,6 +19,8 @@ import (
 
 const autoMergeTestHead = "0123456789abcdef0123456789abcdef01234567"
 
+const autoMergeTestHeadSHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 func echoAutoMerge(request map[string]any) api.TrailResource {
 	sw, _ := request["auto_merge"].(map[string]any) //nolint:errcheck // absent means off
 	on, _ := sw["enabled"].(bool)                   //nolint:errcheck // absent means off
@@ -40,6 +42,7 @@ func TestTrailAutoMerge_SwitchesTheSelectedChange(t *testing.T) {
 		}{
 			{[]string{"auto-merge"}, map[string]any{"enabled": true}, "Auto-merge is on for trail #"},
 			{[]string{"auto-merge", "--head", strings.ToUpper(autoMergeTestHead)}, map[string]any{"enabled": true, "expected_head_sha": autoMergeTestHead}, "merges it as @alice once its blocking gates pass"},
+			{[]string{"auto-merge", "--head", autoMergeTestHeadSHA256}, map[string]any{"enabled": true, "expected_head_sha": autoMergeTestHeadSHA256}, "merges it as @alice once its blocking gates pass"},
 			{[]string{"auto-merge", "--off"}, map[string]any{"enabled": false}, "Auto-merge is off for trail #"},
 		} {
 			t.Run(fmt.Sprintf("project=%t/%v", project, tc.args), func(t *testing.T) {
@@ -72,6 +75,8 @@ func TestTrailAutoMerge_RefusesABadHeadBeforeSending(t *testing.T) {
 	// Serial: replaces global clients.
 	for _, args := range [][]string{
 		{"auto-merge", "--head", "0123456"},
+		{"auto-merge", "--head", autoMergeTestHead + "0"},
+		{"auto-merge", "--head", autoMergeTestHeadSHA256[:63]},
 		{"auto-merge", "--off", "--head", autoMergeTestHead},
 	} {
 		patches, _, err := runTrailChangeUpdate(t, true, args, echoAutoMerge)
