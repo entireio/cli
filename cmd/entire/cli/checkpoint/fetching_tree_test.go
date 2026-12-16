@@ -216,3 +216,22 @@ func TestFetchingTreeFileClassifiesFetchFailures(t *testing.T) {
 		require.ErrorIs(t, err, ErrCheckpointDataUnavailable)
 	})
 }
+
+func TestFetchingTreeReadFileViaGitKeepsEntryHash(t *testing.T) {
+	for _, objectFormat := range []string{"sha1", "sha256"} {
+		t.Run(objectFormat, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.RunGit(t, repoDir, "init", "--quiet", "--object-format="+objectFormat)
+			testutil.WriteFile(t, repoDir, "fixture.txt", "checkpoint content")
+			blobHash := strings.TrimSpace(testutil.RunGit(t, repoDir, "hash-object", "-w", "fixture.txt"))
+			t.Chdir(repoDir)
+
+			hash, ok := plumbing.FromHex(blobHash)
+			require.True(t, ok)
+			tree := &FetchingTree{ctx: t.Context()}
+			file, err := tree.readFileViaGit("fixture.txt", &object.TreeEntry{Hash: hash})
+			require.NoError(t, err)
+			require.Equal(t, blobHash, file.Hash.String())
+		})
+	}
+}
