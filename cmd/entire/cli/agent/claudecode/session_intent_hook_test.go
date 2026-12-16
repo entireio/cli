@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	agentpkg "github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -247,17 +248,177 @@ func TestMissingSessionIntentHook_SettingsClaudeLoads(t *testing.T) {
 			}
 			writeUserSettings(t, tt.user)
 			if tt.local {
-				local := ClaudeSettings{}
-				local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
-				data, err := json.Marshal(local)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".claude", "settings.local.json"), data, 0o600))
+				writeLocalIntentHook(t, filepath.Join(tempDir, ".claude"))
 			}
 
 			ctx := context.Background()
 			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, tt.inSession))
 			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
 		})
+	}
+}
+
+// In a linked worktree Claude Code reads settings.local.json at the main
+// checkout's root, and still reads a legacy file in the launch directory
+// alongside it. A worktree's own local file therefore catches the echo when
+// the session was launched at the worktree's root, but not when it was
+// launched from a subdirectory. The missing-required-hooks check still
+// reports the shared file.
+func TestMissingSessionIntentHook_LinkedWorktreeLocalFile(t *testing.T) {
+	tests := []struct {
+		name      string
+		launchDir string // relative to the worktree; "" leaves $CLAUDE_PROJECT_DIR unset
+		inSession bool
+		inMain    bool // the local file sits at the main checkout's root, not the worktree's
+		want      bool
+	}{
+		{name: "worktree's own local file, launched at its root", launchDir: ".", inSession: true},
+		{name: "worktree's own local file, run by hand at its root"},
+		{name: "worktree's own local file, launched from a subdirectory", launchDir: "sub", inSession: true, want: true},
+		{name: "main checkout's local file, launched at the worktree root", launchDir: ".", inSession: true, inMain: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			main := t.TempDir()
+			testutil.InitRepo(t, main)
+			testutil.WriteFile(t, main, "f.txt", "x")
+			testutil.GitAdd(t, main, "f.txt")
+			testutil.GitCommit(t, main, "init")
+			wt := filepath.Join(t.TempDir(), "wt")
+			testutil.RunGit(t, main, "worktree", "add", "-q", wt)
+			t.Chdir(wt)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			removePostToolUseMatcher(t, wt, sessionIntentToolMatcher)
+			if tt.launchDir != "" {
+				launchDir := filepath.Join(wt, tt.launchDir)
+				require.NoError(t, os.MkdirAll(launchDir, 0o750))
+				t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			}
+			localDir := filepath.Join(wt, ".claude")
+			if tt.inMain {
+				localDir = filepath.Join(main, ".claude")
+			}
+			writeLocalIntentHook(t, localDir)
+
+			ctx := context.Background()
+			require.Equal(t, tt.want, a.MissingSessionIntentHook(ctx, tt.inSession))
+			require.True(t, a.MissingRequiredHooks(ctx), "the shared file still lacks the hook")
+		})
+	}
+}
+
+// writeLocalIntentHook writes a settings.local.json in dir whose only hook is
+// Entire's session-intent hook under Bash.
+func writeLocalIntentHook(t *testing.T, dir string) {
+	t.Helper()
+	local := ClaudeSettings{}
+	local.Hooks.PostToolUse = []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand()}}}}
+	data, err := json.Marshal(local)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.local.json"), data, 0o600))
+}
+
+// Claude Code skips a hook whose if rule does not match the tool call, so the
+// intent hook counts only when its rule matches the documented echo. A Bash
+// rule matches the whole command with * for any text, so a rule with no *
+// matches one exact command, and a trailing :* is the older spelling of a
+// trailing " *", with its space: Bash(ech:*) no more matches echo than
+// Bash(ech *) does. A rule Entire cannot parse, or an empty Bash() the docs
+// do not define, counts: not knowing must never report the intent unsent.
+func TestHasSessionIntentHook_IfCondition(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		ifRule string
+		want   bool
+	}{
+		{ifRule: "", want: true},
+		{ifRule: "Bash(echo *)", want: true},
+		{ifRule: "Bash(echo:*)", want: true},
+		{ifRule: "Bash(*)", want: true},
+		{ifRule: "Bash(echo*)", want: true},
+		{ifRule: "Bash", want: true},
+		{ifRule: "Bash()", want: true},
+		{ifRule: `Bash(echo "Entire-Session-Intent: goal")`, want: true},
+		{ifRule: "Bash(echo *", want: true},
+		{ifRule: "not a rule", want: true},
+		{ifRule: `Bash(echo "Entire-Session-Intent:*)`},
+		{ifRule: "Bash(ech:*)"},
+		{ifRule: "Bash(echo:* goal)"},
+		{ifRule: "Bash(echo .*)"},
+		{ifRule: "Bash(git *)"},
+		{ifRule: "Bash(echo)"},
+		{ifRule: "Edit(*.ts)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ifRule, func(t *testing.T) {
+			t.Parallel()
+			matchers := []ClaudeHookMatcher{{Matcher: "Bash", Hooks: []ClaudeHookEntry{{Type: "command", Command: sessionIntentHookCommand(), If: tt.ifRule}}}}
+			require.Equal(t, tt.want, hasSessionIntentHook(matchers))
+		})
+	}
+}
+
+// An intent hook whose if no longer matches the echo catches nothing, so the
+// intent is reported unsent and doctor is pointed at the hooks, whether the
+// narrowed entry is in the shared file or in the user-level hooks a session
+// launched from a subdirectory runs instead.
+func TestMissingSessionIntentHook_NarrowedIf(t *testing.T) {
+	tests := []struct {
+		name      string
+		launchDir string
+		user      userSettingsState
+		narrow    string // the settings file whose intent entry is narrowed: "shared" or "user"
+	}{
+		{name: "shared file", launchDir: ".", narrow: "shared"},
+		{name: "user-level hooks", launchDir: "sub", user: userHooksWithIntent, narrow: "user"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			tempDir := t.TempDir()
+			t.Chdir(tempDir)
+			a := &ClaudeCodeAgent{}
+			_, err := a.InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+			launchDir := filepath.Join(tempDir, tt.launchDir)
+			require.NoError(t, os.MkdirAll(launchDir, 0o750))
+			t.Setenv("CLAUDE_PROJECT_DIR", launchDir)
+			writeUserSettings(t, tt.user)
+			switch tt.narrow {
+			case "shared":
+				editPostToolUse(t, tempDir, setSessionIntentIf("Bash(git *)"))
+			case "user":
+				editPostToolUse(t, tempDir, dropMatcher(sessionIntentToolMatcher))
+				editPostToolUseAt(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ClaudeSettingsFileName), setSessionIntentIf("Bash(git *)"))
+			}
+
+			ctx := context.Background()
+			require.True(t, a.MissingSessionIntentHook(ctx, true))
+			require.True(t, a.MissingRequiredHooks(ctx))
+		})
+	}
+}
+
+// setSessionIntentIf returns an edit that sets the if rule on every Entire
+// session-intent entry.
+func setSessionIntentIf(rule string) func([]ClaudeHookMatcher) []ClaudeHookMatcher {
+	return func(ms []ClaudeHookMatcher) []ClaudeHookMatcher {
+		for i := range ms {
+			for j := range ms[i].Hooks {
+				if isSessionIntentCommand(ms[i].Hooks[j].Command) {
+					ms[i].Hooks[j].If = rule
+				}
+			}
+		}
+		return ms
 	}
 }
 

@@ -286,17 +286,50 @@ func TestProjectHookSupersedesVerb_LaunchDirectory(t *testing.T) {
 	}
 }
 
+// In a main checkout the launch directory's legacy local file is the root
+// file itself, so it is listed once: the two roots are compared by identity,
+// since a checkout reached through a symlink has git name its root by the
+// resolved path while the common directory keeps the path the process used.
+func TestProjectSettingsLocations_MainCheckoutThroughSymlink(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	t.Chdir(link)
+	t.Setenv("CLAUDE_PROJECT_DIR", link)
+	ctx := context.Background()
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rels []string
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, false) {
+		rels = append(rels, loc.rel)
+	}
+	want := []string{claudeLocalSettingsRel, ".claude/" + ClaudeSettingsFileName}
+	if !slices.Equal(rels, want) {
+		t.Errorf("projectSettingsLocations() rels = %q, want %q", rels, want)
+	}
+}
+
 // In a linked worktree Claude Code reads settings.local.json at the main
-// checkout's root, not the worktree's, so a hook there covers the session and
-// one left only in the worktree's own .claude does not.
+// checkout's root, so a hook there covers the session. The worktree's own
+// file counts only when the session was launched there, since Claude Code
+// still reads a legacy file in the starting directory; with the launch
+// directory unknown it does not.
 func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 	older := "entire hooks claude-code user-prompt-submit"
 	for name, tc := range map[string]struct {
-		inMain bool
-		want   bool
+		inMain         bool
+		launchedAtRoot bool
+		want           bool
 	}{
-		"local file at the main checkout root": {true, true},
-		"local file only in the worktree":      {false, false},
+		"local file at the main checkout root":                  {true, false, true},
+		"local file only in the worktree":                       {false, false, false},
+		"local file only in the worktree, launched at its root": {false, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -309,6 +342,9 @@ func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 			wt := filepath.Join(t.TempDir(), "wt")
 			testutil.RunGit(t, main, "worktree", "add", "-q", wt)
 			t.Chdir(wt)
+			if tc.launchedAtRoot {
+				t.Setenv("CLAUDE_PROJECT_DIR", wt)
+			}
 			dir := filepath.Join(wt, ".claude")
 			if tc.inMain {
 				dir = filepath.Join(main, ".claude")
