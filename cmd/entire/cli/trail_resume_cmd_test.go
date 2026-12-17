@@ -21,6 +21,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/cmd/entire/cli/trailers"
 	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
@@ -294,6 +295,105 @@ func TestResolveTrailCheckpointSessionsIncludesAllBranchCheckpoints(t *testing.T
 	}
 	if sessions[1].SessionID != "old-session" || sessions[1].CheckpointID != oldCP.String() {
 		t.Fatalf("second session = %#v, want older checkpoint session", sessions[1])
+	}
+}
+
+// TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef covers
+// resuming a teammate's trail: the branch exists only as origin/<branch> and
+// its git-refs checkpoint was pushed from the teammate's machine, so there is
+// no local checkpoint ref. The preview must fetch it on demand, as the restore
+// does, rather than report "checkpoint not found".
+// Not parallel: uses t.Chdir.
+func TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef(t *testing.T) {
+	bareDir := t.TempDir()
+	gitRun(t, bareDir, "init", "--bare", "-q", bareDir)
+	bareURL := "file://" + filepath.ToSlash(bareDir)
+	settingsBody := `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}}}`
+
+	author := t.TempDir()
+	testutil.InitRepo(t, author)
+	testutil.WriteFile(t, author, "f.txt", "init")
+	testutil.GitAdd(t, author, "f.txt")
+	testutil.GitCommit(t, author, "init")
+	defaultBranch := gitDefaultBranch(t, author)
+	gitRun(t, author, "remote", "add", "origin", bareURL)
+	gitRun(t, author, "push", "-q", "-u", "origin", "HEAD:"+defaultBranch)
+	gitRun(t, bareDir, "symbolic-ref", "HEAD", "refs/heads/"+defaultBranch)
+	if err := os.MkdirAll(filepath.Join(author, ".entire"), 0o755); err != nil {
+		t.Fatalf("mkdir .entire: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(author, ".entire", "settings.json"), []byte(settingsBody), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	t.Chdir(author)
+
+	authorRepo, err := git.PlainOpen(author)
+	if err != nil {
+		t.Fatalf("open author repo: %v", err)
+	}
+	t.Cleanup(func() { _ = authorRepo.Close() })
+	stores, err := checkpoint.Open(context.Background(), authorRepo, checkpoint.OpenOptions{})
+	if err != nil {
+		t.Fatalf("open author checkpoint store: %v", err)
+	}
+	cpID := id.MustCheckpointID("01KVBJCWYA4YW6J5M9GP655HZN")
+	const sessionID = "session-from-teammate"
+	const prompt = "update the pricing page"
+	if err := stores.Persistent.Write(context.Background(), checkpoint.Session{
+		CheckpointID: cpID,
+		SessionID:    sessionID,
+		CreatedAt:    time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
+		Strategy:     resumeTestStrategy,
+		Branch:       "feature/trail",
+		Transcript:   redact.AlreadyRedacted([]byte(`{"type":"user","message":{"content":[{"type":"text","text":"` + prompt + `"}]}}` + "\n")),
+		Prompts:      []string{prompt},
+		Agent:        agent.AgentTypeClaudeCode,
+		AuthorName:   "Test",
+		AuthorEmail:  "test@example.com",
+	}); err != nil {
+		t.Fatalf("write checkpoint: %v", err)
+	}
+	refName, err := checkpoint.RefName(cpID)
+	if err != nil {
+		t.Fatalf("checkpoint ref name: %v", err)
+	}
+	gitRun(t, author, "push", "-q", "origin", refName.String()+":"+refName.String())
+
+	gitRun(t, author, "checkout", "-q", "-b", "feature/trail")
+	testutil.WriteFile(t, author, "pricing.txt", "free first")
+	testutil.GitAdd(t, author, "pricing.txt")
+	msgPath := filepath.Join(author, ".git", "COMMIT_EDITMSG_TEST")
+	if err := os.WriteFile(msgPath, []byte(trailers.FormatCheckpoint("pricing page", cpID)), 0o644); err != nil {
+		t.Fatalf("write commit message: %v", err)
+	}
+	gitRun(t, author, "commit", "-q", "-F", msgPath)
+	gitRun(t, author, "push", "-q", "origin", "HEAD:feature/trail")
+
+	resumer := filepath.Join(t.TempDir(), "resumer")
+	gitRun(t, t.TempDir(), "clone", "-q", "--branch", defaultBranch, bareURL, resumer)
+	if err := os.MkdirAll(filepath.Join(resumer, ".entire"), 0o755); err != nil {
+		t.Fatalf("mkdir .entire: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(resumer, ".entire", "settings.json"), []byte(settingsBody), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	if refs := gitOutput(t, resumer, "for-each-ref", "--format=%(refname)", "refs/heads/feature/trail", refName.String()); strings.TrimSpace(refs) != "" {
+		t.Fatalf("resumer must start with neither the trail branch nor the checkpoint ref locally, has:\n%s", refs)
+	}
+	t.Chdir(resumer)
+
+	sessions, skipped, err := resolveTrailCheckpointSessions(context.Background(), "feature/trail")
+	if err != nil {
+		t.Fatalf("resolveTrailCheckpointSessions() error = %v", err)
+	}
+	if skipped != 0 {
+		t.Fatalf("skipped = %d, want 0", skipped)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("sessions len = %d, want 1: %#v", len(sessions), sessions)
+	}
+	if sessions[0].SessionID != sessionID || sessions[0].CheckpointID != cpID.String() || sessions[0].LastPrompt != prompt {
+		t.Fatalf("session = %#v, want %s from checkpoint %s", sessions[0], sessionID, cpID)
 	}
 }
 

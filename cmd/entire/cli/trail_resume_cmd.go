@@ -224,15 +224,13 @@ func runTrailResume(cmd *cobra.Command, mode *trailMode, opts trailResumeOptions
 	}
 
 	sessions, sessionsSkipped, sessionErr := resolveTrailResumeSessionContexts(ctx, branch)
+	// An unavailable section is reported once, inside the context below (text
+	// and JSON alike), not again as a stderr warning.
 	sessions, sessionsSkipped, sessionsUnavailable := knownTrailResumeSessionsForContext(sessions, sessionsSkipped, sessionErr)
-	if sessionsUnavailable != "" {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load trail checkpoint sessions: %s\n", sessionsUnavailable)
-	}
 
 	findings, findingsErr := loadTrailResumeFindingsContext(ctx, client, found.ID)
 	if findingsErr != nil {
 		findings.Unavailable = findingsErr.Error()
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not load trail findings: %v\n", findingsErr)
 	}
 
 	display := *found
@@ -434,7 +432,11 @@ func resolveTrailCheckpointSessions(ctx context.Context, branch string) ([]trail
 		return nil, 0, nil
 	}
 
-	stores, err := checkpoint.Open(ctx, repo, checkpoint.OpenOptions{BlobFetcher: FetchBlobsByHash, ReadRemotes: strategy.CheckpointReadRemotes(ctx)})
+	// The branch's checkpoints are usually someone else's, pushed from another
+	// machine: without RefFetcher a git-refs checkpoint that has no local ref
+	// yet reads as not found, so the preview must fetch on demand exactly as
+	// the restore that follows it does.
+	stores, err := checkpoint.Open(ctx, repo, checkpoint.OpenOptions{BlobFetcher: FetchBlobsByHash, RefFetcher: FetchCheckpointRef, ReadRemotes: strategy.CheckpointReadRemotes(ctx)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("open checkpoint store: %w", err)
 	}
