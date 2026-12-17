@@ -1036,7 +1036,8 @@ auto-selection is a cluster rule (git remotes and the cluster-addressed
 that acts as one says which on stderr (`Using context 'x'.`,
 `auth.AnnounceContext` via `auth.ActingContext`, once per process;
 `git-remote-entire` keeps its own auto-select notice) — but not when the user
-named the identity with `--context`/`$ENTIRE_CONTEXT`. Resolve with
+named the identity with `--context`/`$ENTIRE_CONTEXT`. A repository's
+`entire.context` binding is still named, as `Using context 'x' (this repo).` Resolve with
 `auth.ActiveContext` instead when the login is only being described rather than
 acted as, and call `auth.SilenceContextNotice` when a command must stay quiet
 for its whole run (`entire agent-help` does). `activity`/`recap` fall back from

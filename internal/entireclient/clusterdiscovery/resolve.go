@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/entireio/auth-go/contexts"
+	"github.com/entireio/cli/cmd/entire/cli/repobinding"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 )
 
@@ -207,8 +208,8 @@ func (e *noAuthContextError) Unwrap() error { return ErrNoAuthContext }
 //
 // The tiers, in order:
 //
-//  1. An explicit `--context`/$ENTIRE_CONTEXT selection, when the resource
-//     accepts it. A saved-but-untrusted one is a hard error that never falls
+//  1. An explicit `--context`/$ENTIRE_CONTEXT/entire.context selection, when
+//     the resource accepts it. A saved-but-untrusted one is a hard error that never falls
 //     through: the user named that identity, so quietly acting as another is
 //     the very failure the override exists to prevent.
 //  2. The stored current_context, when the resource accepts it. `entire auth
@@ -232,7 +233,7 @@ func (e *noAuthContextError) Unwrap() error { return ErrNoAuthContext }
 //
 // See docs/architecture/upstream-host-resolution.md#account-selection.
 func selectLoginContext(f *contexts.File, subject, host string, t loginTargets, debugf DebugFunc) (*contexts.Context, error) {
-	// An explicit --context/$ENTIRE_CONTEXT naming no saved login fails here,
+	// An explicit --context/$ENTIRE_CONTEXT/entire.context naming no saved login fails here,
 	// before any eligibility talk: "that context doesn't exist" and "that context
 	// isn't trusted here" are different mistakes with different fixes.
 	sel, err := f.Active()
@@ -326,9 +327,18 @@ func ambiguousContextError(subject string, eligible []*contexts.Context) error {
 // "which login?".
 func describeSelection(sel contexts.Selection) string {
 	if sel.Explicit() {
-		return fmt.Sprintf("context %s (from %s)", sel.Context.Name, sel.Source)
+		return fmt.Sprintf("context %s (from %s)", sel.Context.Name, selectionSource(sel))
 	}
 	return "active context " + sel.Context.Name
+}
+
+// selectionSource names what chose an explicit selection: the flag, the
+// variable, or the repository's entire.context and where git found it.
+func selectionSource(sel contexts.Selection) string {
+	if sel.FromRepo() {
+		return repobinding.Describe(sel.Origin)
+	}
+	return sel.Source
 }
 
 // contextEligible reports whether c's core is among the resource's advertised
@@ -409,7 +419,10 @@ func eligibleContexts(f *contexts.File, coreURLs []string) []*contexts.Context {
 func renderUnusableActiveContext(subject string, sel contexts.Selection, eligible []*contexts.Context, t loginTargets) string {
 	names := strings.Join(contextNames(eligible), ", ")
 	switchHint := "Switch with `entire auth switch <context>`, then re-run your command."
-	if sel.Explicit() {
+	switch {
+	case sel.FromRepo():
+		switchHint = "Bind this repo to one with `entire auth switch <context> --this-repo`, or remove the binding with `entire auth switch --this-repo --unset`, then re-run your command."
+	case sel.Explicit():
 		switchHint = fmt.Sprintf("Name one with `--context <context>` (or %s), then re-run your command.", contexts.EnvContextVar)
 	}
 	switch {
@@ -439,7 +452,7 @@ func renderUnusableActiveContext(subject string, sel contexts.Selection, eligibl
 func loginLabel(sel contexts.Selection) string {
 	role := "your active login"
 	if sel.Explicit() {
-		role = "the login selected by " + sel.Source
+		role = "the login selected by " + selectionSource(sel)
 	}
 	if core := normalizeCoreURL(sel.Context.CoreURL); core != "" {
 		return fmt.Sprintf("%s %q (%s)", role, sel.Context.Name, core)

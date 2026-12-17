@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -587,25 +586,24 @@ func runProjectCreateWizard(cmd *cobra.Command, name string) error {
 	})
 }
 
-// wizardLoginNote is the "Using context 'x'." line a wizard shows on its first
-// page in place of the notice printed above the form, which the wizard
-// silences. Same rule as that notice: only when several logins are saved and
-// none was picked for this invocation with --context; empty otherwise.
+// wizardLoginNote is the acting-login notice a wizard shows on its first page
+// in place of the one printed above the form, which the wizard silences. Empty
+// when no notice is due (auth.ContextNotice).
 func wizardLoginNote() string {
 	// ENTIRE_TOKEN wins over every saved login (coreapi.New never resolves a
 	// context then), so naming one would name the wrong identity.
-	if contexts.Requested() || os.Getenv(auth.EnvTokenVar) != "" {
+	if os.Getenv(auth.EnvTokenVar) != "" {
 		return ""
 	}
 	all, _, err := auth.StoredContexts()
-	if err != nil || len(all) < 2 {
+	if err != nil {
 		return ""
 	}
 	c, ok, err := auth.ActiveContext()
 	if err != nil || !ok {
 		return ""
 	}
-	return fmt.Sprintf("Using context '%s'.", c.Name)
+	return auth.ContextNotice(len(all), c.Name)
 }
 
 // suggestProjectName turns a folder name into a project name the server

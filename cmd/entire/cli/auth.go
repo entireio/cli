@@ -256,6 +256,9 @@ func newAuthStatusCmd() *cobra.Command {
 				// No target resolved, so no server to name.
 				return fail("", err)
 			}
+			if !target.envToken {
+				target = withContextChoice(target, auth.ChooseContext)
+			}
 			// We send the session token to target.coreURL; enforce TLS on it.
 			if !applyInsecureHTTPAuth(insecureHTTPAuth) && target.coreURL != "" {
 				if err := api.RequireSecureURL(target.coreURL); err != nil {
@@ -270,6 +273,35 @@ func newAuthStatusCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
 	return cmd
+}
+
+// withContextChoice adds the stored default and what chose the acting login
+// to t. Resolving t already read the same state, so a failure here leaves t as
+// it is rather than failing the command.
+func withContextChoice(t statusTarget, choose func() (auth.ContextChoice, error)) statusTarget {
+	choice, err := choose()
+	if err != nil {
+		return t
+	}
+	t.defaultContext = choice.Default
+	t.contextSource = choice.Selection.Source
+	t.contextOrigin = choice.Selection.Origin
+	return t
+}
+
+func contextSourceJSON(t statusTarget) (source, origin string) {
+	switch t.contextSource {
+	case "--context":
+		return "flag", ""
+	case "$" + contexts.EnvContextVar:
+		return "env", ""
+	case contexts.RepoBindingKey:
+		return "repo", t.contextOrigin
+	}
+	if t.activeContext != "" {
+		return "default", ""
+	}
+	return "", ""
 }
 
 // authProfile is the subset of the core API's GET /me that `entire auth
@@ -340,6 +372,12 @@ type statusTarget struct {
 	// separates one login from another.
 	distinctServers int
 	envToken        bool
+	// defaultContext is the stored current_context. contextSource and
+	// contextOrigin say what chose activeContext, as contexts.Selection does;
+	// both are empty when it is the default.
+	defaultContext string
+	contextSource  string
+	contextOrigin  string
 	// credential says which credential supplied an envToken target: a raw
 	// ENTIRE_TOKEN bearer or an exchanged service account secret.
 	credential auth.CredentialSource
@@ -730,10 +768,19 @@ func writeAuthStatusText(w io.Writer, d authStatusData, opts authStatusOptions) 
 	// wait until there are others. With a sole login there is nothing to
 	// distinguish it from, and naming it describes a choice the user does not
 	// have.
-	if t.totalContexts > 1 {
+	if t.totalContexts > 1 || t.contextSource != "" {
 		if t.activeContext != "" {
-			rows = append(rows, authContextRow(sty, t.activeContext, t.coreURL, t.distinctServers > 1))
+			row := authContextRow(sty, t.activeContext, t.coreURL, t.distinctServers > 1)
+			if t.contextSource != "" {
+				row.Value += sty.render(sty.dim, " · ") + "set by " + contextSourceLabel(t.contextSource, t.contextOrigin)
+			}
+			rows = append(rows, row)
 		}
+		if t.defaultContext != "" && t.defaultContext != t.activeContext {
+			rows = append(rows, explainRow{Label: "default context", Value: t.defaultContext})
+		}
+	}
+	if t.totalContexts > 1 {
 		rows = append(rows, authContextsCountRow(sty, t.totalContexts))
 	}
 	rows = append(rows, explainRow{Label: authTokenRowLabel, Value: tokenstore.BackendDescription()})
@@ -841,6 +888,13 @@ type authStatusJSON struct {
 	// genuine zero must be emitted, while "not counted" (ENTIRE_TOKEN mode
 	// never reads contexts.json) must be absent.
 	AvailableContexts *int `json:"available_contexts,omitempty"`
+	// ContextSource says what chose Context: flag (--context), env
+	// ($ENTIRE_CONTEXT), repo (entire.context, read from ContextOrigin as
+	// `git config --show-origin` prints it) or default (current_context,
+	// which DefaultContext names).
+	ContextSource  string `json:"context_source,omitempty"`
+	ContextOrigin  string `json:"context_origin,omitempty"`
+	DefaultContext string `json:"default_context,omitempty"`
 }
 
 // accountKindServiceAccount is /me's global.kind for a service account.
@@ -871,6 +925,8 @@ func buildAuthStatusJSON(d authStatusData, opts authStatusOptions) authStatusJSO
 	if !t.envToken {
 		total := t.totalContexts
 		out.AvailableContexts = &total
+		out.DefaultContext = t.defaultContext
+		out.ContextSource, out.ContextOrigin = contextSourceJSON(t)
 	}
 	// Where a bearer came from is settled before /me is consulted, so it is
 	// reported whatever /me said of it. A script told only

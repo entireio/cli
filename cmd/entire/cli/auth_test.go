@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/internal/coreapi"
@@ -984,6 +985,55 @@ func TestRunAuthStatus_MultipleContextsHint(t *testing.T) {
 	// acting. Neither is worth a line without the other.
 	if !hasMetadataLabel(out.String(), "context") {
 		t.Fatalf("output = %q, want the active-context row alongside the count", out.String())
+	}
+}
+
+// A login chosen by the repo's entire.context says so, and the default it
+// overrides is named too.
+func TestRunAuthStatus_RepoBoundContext(t *testing.T) {
+	t.Parallel()
+
+	target := statusTarget{
+		coreURL: testCoreURL, token: "tok", activeContext: "work", totalContexts: 2,
+		defaultContext: "home", contextSource: contexts.RepoBindingKey, contextOrigin: "file:.git/config",
+	}
+	var out bytes.Buffer
+	if err := runAuthStatus(context.Background(), &out, okProfile, noSessions, target, authStatusOptions{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !hasMetadataRow(out.String(), "context", "work · set by entire.context in .git/config") {
+		t.Fatalf("output = %q, want the context row naming the binding", out.String())
+	}
+	if !hasMetadataRow(out.String(), "default context", "home") {
+		t.Fatalf("output = %q, want the overridden default named", out.String())
+	}
+
+	got := decodeAuthStatusJSON(t, okProfile, noSessions, target, authStatusOptions{})
+	if got.Context != "work" || got.ContextSource != "repo" || got.ContextOrigin != "file:.git/config" || got.DefaultContext != "home" {
+		t.Fatalf("json = %+v, want context work from repo (file:.git/config), default home", got)
+	}
+
+	plain := statusTarget{coreURL: testCoreURL, token: "tok", activeContext: "home", totalContexts: 2, defaultContext: "home"}
+	got = decodeAuthStatusJSON(t, okProfile, noSessions, plain, authStatusOptions{})
+	if got.ContextSource != "default" || got.ContextOrigin != "" {
+		t.Fatalf("json = %+v, want context_source default with no origin", got)
+	}
+}
+
+func TestWithContextChoice(t *testing.T) {
+	t.Parallel()
+
+	choice := auth.ContextChoice{
+		Default:   "home",
+		Selection: contexts.Selection{Source: contexts.RepoBindingKey, Origin: "file:.git/config"},
+	}
+	got := withContextChoice(statusTarget{activeContext: "work"}, func() (auth.ContextChoice, error) { return choice, nil })
+	if got.defaultContext != "home" || got.contextSource != contexts.RepoBindingKey || got.contextOrigin != "file:.git/config" {
+		t.Fatalf("target = %+v, want the choice copied in", got)
+	}
+	failed := withContextChoice(statusTarget{activeContext: "work"}, func() (auth.ContextChoice, error) { return choice, errors.New("boom") })
+	if failed.contextSource != "" || failed.defaultContext != "" {
+		t.Fatalf("target = %+v, want it untouched on error", failed)
 	}
 }
 

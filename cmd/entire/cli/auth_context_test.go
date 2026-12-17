@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/spf13/cobra"
 )
@@ -287,6 +290,11 @@ func TestCompleteContextNames_NoContexts(t *testing.T) {
 func setupContextsForUse(t *testing.T, hosts ...string) []string {
 	t.Helper()
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv(contexts.EnvContextVar, "")
+	if err := os.Unsetenv(contexts.EnvContextVar); err != nil {
+		t.Fatal(err)
+	}
+	contexts.SetFlagOverrideForTest(t, "")
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
@@ -313,7 +321,7 @@ func TestSelectContextToUse_NoContexts(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 
-	got, err := selectContextToUse(cmd)
+	got, err := selectContextToUse(cmd, false, "")
 	if err != nil {
 		t.Fatalf("selectContextToUse: %v", err)
 	}
@@ -336,7 +344,7 @@ func TestSelectContextToUse_SingleContextNeedsNoPicker(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 
-	got, err := selectContextToUse(cmd)
+	got, err := selectContextToUse(cmd, false, "")
 	if err != nil {
 		t.Fatalf("selectContextToUse: %v", err)
 	}
@@ -359,7 +367,7 @@ func TestSelectContextToUse_NoTerminalNamesThePositional(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 
-	got, err := selectContextToUse(cmd)
+	got, err := selectContextToUse(cmd, false, "")
 	if err == nil {
 		t.Fatalf("selected %q, want an error when the picker can't render", got)
 	}
@@ -485,7 +493,7 @@ func TestContextTableMatchesPicker(t *testing.T) {
 	// A bytes.Buffer is not a terminal, so the listing renders unstyled — the
 	// only difference the picker's rows would otherwise have.
 	var listing bytes.Buffer
-	renderContextsTable(&listing, all, "staging")
+	renderContextsTable(&listing, all, "staging", "")
 	want := strings.Split(strings.TrimRight(listing.String(), "\n"), "\n")
 
 	header, options := contextPickerTable(all, "staging")
@@ -526,6 +534,8 @@ func columnOffsets(line string) []int {
 // reaches the picker instead of failing argument validation.
 func TestAuthSwitchCmd_ArgsAndSwitch(t *testing.T) {
 	names := setupContextsForUse(t, "core-a.example.com", "core-b.example.com")
+	gitenv.IsolateRepository(t)
+	t.Chdir(t.TempDir())
 
 	cmd := newAuthSwitchCmd()
 	if err := cmd.Args(cmd, nil); err != nil {
@@ -551,5 +561,203 @@ func TestAuthSwitchCmd_ArgsAndSwitch(t *testing.T) {
 	}
 	if current != names[1] {
 		t.Fatalf("current context = %q, want %q", current, names[1])
+	}
+}
+
+func chdirToNewRepo(t *testing.T) string {
+	t.Helper()
+	gitenv.IsolateRepository(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	return dir
+}
+
+func runAuthSwitch(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := newAuthSwitchCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.ExecuteContext(t.Context())
+	return out.String(), err
+}
+
+func localBinding(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", "config", "--local", "--get", contexts.RepoBindingKey)
+	cmd.Dir = dir
+	cmd.Env = gitenv.Isolated()
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read local binding: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestAuthSwitchCmd_ThisRepo(t *testing.T) {
+	names := setupContextsForUse(t, "core-a.example.com", "core-b.example.com")
+	dir := chdirToNewRepo(t)
+
+	out, err := runAuthSwitch(t, names[1], "--this-repo")
+	if err != nil {
+		t.Fatalf("switch --this-repo: %v", err)
+	}
+	if want := fmt.Sprintf("Now using context %q (this repo).\n", names[1]); out != want {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+	if got := localBinding(t, dir); got != names[1] {
+		t.Fatalf("entire.context = %q, want %q", got, names[1])
+	}
+	if _, current, _ := auth.StoredContexts(); current != names[0] {
+		t.Fatalf("default = %q, want it untouched at %q", current, names[0])
+	}
+
+	out, err = runAuthSwitch(t, names[0])
+	if err != nil {
+		t.Fatalf("switch: %v", err)
+	}
+	want := fmt.Sprintf("Now using context %q (global).\nThis repo stays on %q (entire.context in .git/config).\n", names[0], names[1])
+	if out != want {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+
+	out, err = runAuthSwitch(t, "--this-repo", "--unset")
+	if err != nil {
+		t.Fatalf("--this-repo --unset: %v", err)
+	}
+	if out != "Removed this repo's login binding.\n" {
+		t.Fatalf("output = %q, want the removal confirmed", out)
+	}
+	if got := localBinding(t, dir); got != "" {
+		t.Fatalf("entire.context = %q after unset, want none", got)
+	}
+
+	out, err = runAuthSwitch(t, "--this-repo", "--unset")
+	if err != nil {
+		t.Fatalf("second --unset: %v", err)
+	}
+	if !strings.Contains(out, "nothing to remove") {
+		t.Fatalf("output = %q, want nothing-to-remove", out)
+	}
+
+	out, err = runAuthSwitch(t, names[0])
+	if err != nil {
+		t.Fatalf("switch in an unbound repo: %v", err)
+	}
+	if strings.Contains(out, "stays on") {
+		t.Fatalf("output = %q, want no binding line in an unbound repo", out)
+	}
+}
+
+func TestAuthSwitchCmd_ThisRepoRejects(t *testing.T) {
+	names := setupContextsForUse(t, "core-a.example.com")
+	dir := chdirToNewRepo(t)
+
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"nope", "--this-repo"}, `no login context named "nope"`},
+		{[]string{"--unset"}, "--unset only applies with --this-repo"},
+		{[]string{names[0], "--this-repo", "--unset"}, "takes no context name"},
+	}
+	for _, tc := range cases {
+		_, err := runAuthSwitch(t, tc.args...)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("switch %v: err = %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	if got := localBinding(t, dir); got != "" {
+		t.Fatalf("entire.context = %q, want nothing written by a rejected switch", got)
+	}
+}
+
+func TestAuthSwitchCmd_ThisRepoOutsideRepo(t *testing.T) {
+	names := setupContextsForUse(t, "core-a.example.com")
+	gitenv.IsolateRepository(t)
+	t.Chdir(t.TempDir())
+
+	_, err := runAuthSwitch(t, names[0], "--this-repo")
+	if err == nil || !strings.Contains(err.Error(), "--this-repo must run inside a git repository") {
+		t.Fatalf("err = %v, want the outside-a-repo message", err)
+	}
+}
+
+func TestAuthSwitchCmd_UnsetReportsInheritedBinding(t *testing.T) {
+	names := setupContextsForUse(t, "core-a.example.com", "core-b.example.com")
+	dir := chdirToNewRepo(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[entire]\n\tcontext = "+names[0]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	if _, err := runAuthSwitch(t, names[1], "--this-repo"); err != nil {
+		t.Fatalf("switch --this-repo: %v", err)
+	}
+	out, err := runAuthSwitch(t, "--this-repo", "--unset")
+	if err != nil {
+		t.Fatalf("--unset: %v", err)
+	}
+	want := fmt.Sprintf("This repo still uses %q (entire.context in %s).", names[0], global)
+	if !strings.Contains(filepath.ToSlash(out), filepath.ToSlash(want)) {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+	if got := localBinding(t, dir); got != "" {
+		t.Fatalf("entire.context = %q, want the local key gone", got)
+	}
+}
+
+func TestRunAuthContexts_ShowsRepoBinding(t *testing.T) {
+	names := setupContextsForUse(t, "core-a.example.com", "core-b.example.com")
+	contexts.SetRepoBindingLookupForTest(t, func() (contexts.RepoBinding, error) {
+		return contexts.RepoBinding{Name: names[1], Origin: "file:.git/config"}, nil
+	})
+
+	var out bytes.Buffer
+	if err := runAuthContexts(&out); err != nil {
+		t.Fatalf("runAuthContexts: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		activeContextMarker,
+		defaultContextMarker,
+		fmt.Sprintf("Active here: %q, set by entire.context in .git/config.", names[1]),
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("listing = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestRunAuthContexts_UnknownRepoBindingStillLists(t *testing.T) {
+	names := setupContextsForUse(t, "core-a.example.com")
+	contexts.SetRepoBindingLookupForTest(t, func() (contexts.RepoBinding, error) {
+		return contexts.RepoBinding{Name: "gone", Origin: "file:.git/config"}, nil
+	})
+
+	var out bytes.Buffer
+	if err := runAuthContexts(&out); err != nil {
+		t.Fatalf("runAuthContexts: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		names[0],
+		defaultContextMarker,
+		`entire.context in .git/config selects "gone", which is not saved.`,
+		"entire auth switch --this-repo --unset",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("listing = %q, want %q", got, want)
+		}
 	}
 }

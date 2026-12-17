@@ -80,3 +80,34 @@ func TestSilenceContextNotice(t *testing.T) {
 		t.Fatalf("notice = %q, want none after SilenceContextNotice", notice.String())
 	}
 }
+
+// A repo binding is still named, marked as this repo's, since nothing on the
+// command line said which login acts.
+func TestContextNotice_NamesRepoBinding(t *testing.T) {
+	configDir := isolateCellClientEnv(t, "")
+	seedProdAndStagingContexts(t, configDir, prodFixture.name)
+	contexts.SetRepoBindingLookupForTest(t, func() (contexts.RepoBinding, error) {
+		return contexts.RepoBinding{Name: stagingFixture.name, Origin: "file:.git/config"}, nil
+	})
+	var notice strings.Builder
+	CaptureContextNoticeForTest(t, &notice)
+
+	c, ok, err := ActingContext()
+	if err != nil || !ok {
+		t.Fatalf("ActingContext() ok = %v, err = %v", ok, err)
+	}
+	if c.Name != stagingFixture.name {
+		t.Fatalf("acting = %q, want the bound %q", c.Name, stagingFixture.name)
+	}
+	if got := notice.String(); got != "Using context 'me@partial' (this repo).\n" {
+		t.Fatalf("notice = %q, want the bound login marked as this repo's", got)
+	}
+
+	if got := ContextNotice(1, stagingFixture.name); got != "" {
+		t.Fatalf("ContextNotice with one saved login = %q, want none", got)
+	}
+	t.Setenv(contexts.EnvContextVar, prodFixture.name)
+	if got := ContextNotice(2, prodFixture.name); got != "" {
+		t.Fatalf("ContextNotice under $ENTIRE_CONTEXT = %q, want none", got)
+	}
+}
