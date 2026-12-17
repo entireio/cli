@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 
 	"github.com/entireio/auth-go/contexts"
-	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // contextNoticeW receives the acting-login notice. Package-level for the same
@@ -66,15 +65,6 @@ func ContextNotice(saved int, name string) string {
 		return fmt.Sprintf("Using context '%s' (this repo).", name)
 	}
 	return fmt.Sprintf("Using context '%s'.", name)
-}
-
-func boundHere(name string) bool {
-	f, err := contexts.Load(userdirs.Config())
-	if err != nil {
-		return false
-	}
-	sel, err := f.Active()
-	return err == nil && sel.FromRepo() && sel.Context.Name == name
 }
 
 // announceLogin is announceContext for a login picked by host discovery.

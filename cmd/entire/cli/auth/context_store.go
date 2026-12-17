@@ -183,6 +183,18 @@ func ChooseContext() (ContextChoice, error) {
 	return choice, nil
 }
 
+// boundHere reports whether name is acting because the repository's
+// entire.context chose it. contexts.Active memoizes the binding lookup, so this
+// costs a contexts.json read, not another git call.
+func boundHere(name string) bool {
+	f, err := contexts.Load(userdirs.Config())
+	if err != nil {
+		return false
+	}
+	sel, err := f.Active()
+	return err == nil && sel.FromRepo() && sel.Context.Name == name
+}
+
 // ActiveContext returns the selected login, or ok=false when there is none. It
 // is a plain accessor: it reads, it does not announce. Callers that go on to
 // *act* as the login want ActingContext instead.
