@@ -1498,7 +1498,7 @@ func fetchBranchFromRemote(ctx context.Context, remote, branchName string) error
 		return err
 	}
 	refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", branchName, branchName)
-	cmd := exec.CommandContext(ctx, "git", "fetch", "--no-tags", remote, refspec)
+	cmd := exec.CommandContext(ctx, "git", "fetch", "--no-tags", "--no-write-fetch-head", remote, refspec)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 	}

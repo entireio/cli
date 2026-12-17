@@ -156,6 +156,27 @@ without rewriting", which is false, and it would have grown the number of
 index-rewriting call sites from one to eleven. That is why the guard test exists
 rather than a comment.
 
+#### `git fetch` Writes FETCH_HEAD - Always Pass `--no-write-fetch-head`
+
+**Every `git fetch` Entire runs must pass `--no-write-fetch-head`.** `remote.Fetch`
+adds it; hand-built fetches put it on the same line as `"fetch"`. The guard
+`TestGitFetchCallSitesDoNotWriteFetchHead` in `cmd/entire/cli/gitrepo/` fails the
+build on a call site without it, outside a short allowlist with reasons.
+
+`git pull` runs its own fetch, then reads `.git/FETCH_HEAD` to find what to merge
+or rebase onto. Entire fetches concurrently, from hooks and from programs that
+poll `entire checkpoint explain`. A fetch landing between those two steps
+replaces the file, so the user's pull fails with "no such ref was fetched",
+"Cannot rebase onto multiple branches", or "refusing to merge unrelated
+histories" (it tried to merge the checkpoint branch). Issue #3399 measured 143
+of 200 pulls failing against a loop of checkpoint fetches, and none with the
+flag. Entire reads fetched objects through the refspec's destination ref, never
+through FETCH_HEAD. The flag needs Git 2.29, the minimum the README and
+installation docs state; don't add a version fallback.
+
+The one exception fetches into Entire's own plugin index clone, where the
+following `reset --hard FETCH_HEAD` needs the file.
+
 #### Git Subprocesses in Hooks - Keep the Commit Index
 
 Git subprocesses that target a repository independently of the current hook must

@@ -837,7 +837,7 @@ func attachGitCommand(ctx context.Context, args ...string) *exec.Cmd {
 func fetchRemotesForAttach(ctx context.Context, remotes []string) {
 	for _, remote := range remotes {
 		fetchCtx, cancel := context.WithTimeout(ctx, attachFetchTimeout)
-		_ = attachGitCommand(fetchCtx, "fetch", "--quiet", "--no-tags", "--", remote).Run() //nolint:errcheck // best-effort; see doc comment
+		_ = attachGitCommand(fetchCtx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", remote).Run() //nolint:errcheck // best-effort; see doc comment
 		cancel()
 	}
 }

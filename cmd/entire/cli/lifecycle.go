@@ -1510,6 +1510,8 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		})
 	}
 
+	recordTurnSessionIntent(ctx, ag, sessionID, preState, transcriptData)
+
 	// Check if there are any changes
 	totalChanges := len(relModifiedFiles) + len(relNewFiles) + len(relDeletedFiles)
 	if totalChanges == 0 && len(elsewhere) > 0 {

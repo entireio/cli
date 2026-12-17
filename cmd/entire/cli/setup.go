@@ -564,24 +564,14 @@ func saveTelemetryToTarget(ctx context.Context, telemetry *bool, targetFile stri
 	if telemetry == nil {
 		return nil
 	}
-	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
-		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
+		return setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "telemetry", *telemetry)
 	case settings.EntireSettingsFile:
+		return setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "telemetry", *telemetry)
 	default:
 		return fmt.Errorf("unknown settings target %q", targetFile)
 	}
-	path, raw, _, err := load(ctx)
-	if err != nil {
-		return err
-	}
-	value, err := json.Marshal(*telemetry)
-	if err != nil {
-		return fmt.Errorf("marshal telemetry: %w", err)
-	}
-	raw["telemetry"] = value
-	return save(ctx, path, raw)
 }
 
 // parseCheckpointRemoteFlag parses a "provider:owner/repo" string into its components.
@@ -1817,7 +1807,8 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	// An answer in this file or any other layer stays where it was given
 	// rather than being copied into the file written here.
-	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes); err != nil {
+	willAsk := telemetryWillAsk(opts.Telemetry, opts.Yes)
+	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, willAsk), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
 	// Only the telemetry key is written here, on a fresh read of the target:
@@ -1860,15 +1851,18 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 // telemetryAnswered reports whether a telemetry answer is already stored: in
 // target, or in the merged view, which folds in the user settings file and
-// the local file. An unreadable merged view counts as unanswered.
-func telemetryAnswered(ctx context.Context, target *EntireSettings) bool {
+// the local file. When the merged view cannot be read, an answer may exist
+// that nobody could check, so the question counts as open only if the caller
+// will ask a person (willAsk); otherwise it counts as answered, so that
+// neither --yes nor ENTIRE_TELEMETRY_OPTOUT writes over it.
+func telemetryAnswered(ctx context.Context, target *EntireSettings, willAsk bool) bool {
 	if target.Telemetry != nil {
 		return true
 	}
 	merged, err := LoadEntireSettings(ctx)
 	if err != nil {
-		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer; asking", "error", err)
-		return false
+		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer", "error", err, "asking", willAsk)
+		return !willAsk
 	}
 	return merged.Telemetry != nil
 }
@@ -2056,46 +2050,47 @@ func disableInUserSettings(ctx context.Context, w io.Writer, globalOnly bool) er
 // (log_level, absolute_git_hook_path, personal strategy_options/checkpoint_remote, ...) on
 // top of settings.json. Writing that merged struct back into one file would
 // leak a developer's local-only overrides into the shared, committed project
-// file whenever a write resolves to settings.json. setEnabledRaw
+// file whenever a write resolves to settings.json. setRawBool
 // therefore edits only the "enabled" key in each file's own content; its
 // sibling saveEnabledState applies the same rule to a caller-provided,
 // already-target-scoped struct.
 func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error {
 	if useProjectSettings {
-		if err := setEnabledRaw(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, enabled); err != nil {
+		if err := setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save settings: %w", err)
 		}
 		// Also update local if it exists, so it doesn't override.
 		if localExists(ctx) {
-			if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, enabled); err != nil {
+			if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", enabled); err != nil {
 				return fmt.Errorf("failed to save local settings: %w", err)
 			}
 		}
 	} else {
-		if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, enabled); err != nil {
+		if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save local settings: %w", err)
 		}
 	}
 	return nil
 }
 
-// setEnabledRaw loads a settings file via load, sets its "enabled" key, and
-// writes it back via save, preserving every other key already in that file.
-func setEnabledRaw(
+// setRawBool loads a settings file via load, sets one boolean key, and writes
+// it back via save, preserving every other key already in that file.
+func setRawBool(
 	ctx context.Context,
 	load func(context.Context) (path string, raw map[string]json.RawMessage, exists bool, err error),
 	save func(ctx context.Context, path string, raw map[string]json.RawMessage) error,
-	enabled bool,
+	key string,
+	value bool,
 ) error {
 	path, raw, _, err := load(ctx)
 	if err != nil {
 		return err
 	}
-	value, err := json.Marshal(enabled)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("marshal enabled flag: %w", err)
+		return fmt.Errorf("marshal %s: %w", key, err)
 	}
-	raw["enabled"] = value
+	raw[key] = encoded
 	return save(ctx, path, raw)
 }
 
@@ -2114,7 +2109,7 @@ func saveEnabledState(ctx context.Context, s *EntireSettings, useProjectSettings
 		}
 		// Also sync just the enabled key to local if it exists, so it doesn't override.
 		if localExists(ctx) {
-			if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, s.Enabled); err != nil {
+			if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", s.Enabled); err != nil {
 				return fmt.Errorf("failed to save local settings: %w", err)
 			}
 		}
@@ -2570,6 +2565,14 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("agent %s does not support hooks", agentName)
 	}
 
+	// Checked before any hook is installed, so a refused target changes
+	// nothing. The result is discarded: the file is read again for the save,
+	// after the install.
+	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+	if _, err := loadEnableTarget(ctx, targetFile, configDisplay); err != nil {
+		return err
+	}
+
 	fmt.Fprintf(w, "  Agent: %s\n", ag.Type())
 
 	// Install agent hooks (agent hooks don't depend on settings). The install
@@ -2592,12 +2595,12 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Resolve the target file up front so the load below is scoped to that
-	// file's own content rather than the merged view (see setEnabledFlag for
-	// why: writing the merged struct back into a single scope leaks the other
-	// scope's fields into it). The local var is named targetSettings so it
-	// does not shadow the settings package for the rest of the function.
-	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+	// Loaded from the target file only, never the merged view (see
+	// setEnabledFlag for why: writing the merged struct back into a single
+	// scope leaks the other scope's fields into it), and only now, so an
+	// edit made to the file while the agent's hook installer ran is kept.
+	// The local var is named targetSettings so it does not shadow the
+	// settings package for the rest of the function.
 	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
 	if err != nil {
 		return err
@@ -2616,15 +2619,21 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return err
 	}
 
-	// Handle telemetry for non-interactive mode
-	// Note: if telemetry is nil (not configured), it defaults to disabled
-	if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-		f := false
-		targetSettings.Telemetry = &f
-	}
+	// This path never asks, and --yes records no consent here, so assumeYes
+	// is always false. It often runs on a repository that is already
+	// enabled, where consent in the committed file would opt in teammates
+	// who have not answered, and in the local file it would outrank every
+	// later opt-out written anywhere else. The interactive enable differs:
+	// its --yes still records consent in the file a first enable creates. A
+	// question nothing settles stays open: the key is not written, which
+	// leaves telemetry off (see IsTelemetryEnabled).
+	telemetrySettled := settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, false), false)
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
+	}
+	if !telemetrySettled && opts.Yes {
+		printTelemetryNotAsked(w)
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
 		return err
@@ -2947,29 +2956,11 @@ func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error 
 	return decideTelemetry(settings, telemetryFlag, settings.Telemetry != nil, false)
 }
 
-// decideTelemetry settles settings.Telemetry in one order for the paths
-// that ask: the interactive enable and promptTelemetryConsent. (The --agent
-// path never asks and keeps its own check, where the environment opt-out
-// always writes false.) --telemetry=false always writes an opt-out. An
-// answer already given (answered) is kept, wherever it lives.
-// ENTIRE_TELEMETRY_OPTOUT answers only an open question, so it never
-// overrides an answer from another layer. assumeYes (--yes) records consent
-// instead of asking; it changes nothing else.
+// decideTelemetry settles settings.Telemetry for the paths that ask: the
+// interactive enable and promptTelemetryConsent. It asks only when
+// settleTelemetryWithoutAsking leaves the question open.
 func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) error {
-	switch {
-	case !telemetryFlag:
-		f := false
-		settings.Telemetry = &f
-		return nil
-	case answered:
-		return nil
-	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
-		f := false
-		settings.Telemetry = &f
-		return nil
-	case assumeYes:
-		t := true
-		settings.Telemetry = &t
+	if settleTelemetryWithoutAsking(settings, telemetryFlag, answered, assumeYes) {
 		return nil
 	}
 
@@ -2991,6 +2982,41 @@ func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYe
 
 	settings.Telemetry = &consent
 	return nil
+}
+
+// settleTelemetryWithoutAsking applies, in one order, the telemetry rules
+// that need no prompt, and reports whether they settled the question.
+// --telemetry=false always writes an opt-out. An answer already given
+// (answered) is kept, wherever it lives. ENTIRE_TELEMETRY_OPTOUT answers
+// only an open question, so it never overrides an answer from another layer.
+// assumeYes records consent; it changes nothing else. Only the interactive
+// enable passes its --yes as assumeYes; the --agent path always passes false.
+// Otherwise the question is open and settings is left as it was:
+// decideTelemetry then asks, and the --agent path, which cannot ask, writes
+// nothing.
+func settleTelemetryWithoutAsking(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) bool {
+	switch {
+	case !telemetryFlag:
+		f := false
+		settings.Telemetry = &f
+	case answered:
+	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
+		f := false
+		settings.Telemetry = &f
+	case assumeYes:
+		t := true
+		settings.Telemetry = &t
+	default:
+		return false
+	}
+	return true
+}
+
+// telemetryWillAsk reports whether an open question reaches a person in
+// decideTelemetry: none of settleTelemetryWithoutAsking's rules for an open
+// question settles it first. The two must change together.
+func telemetryWillAsk(telemetryFlag, assumeYes bool) bool {
+	return telemetryFlag && !assumeYes && os.Getenv("ENTIRE_TELEMETRY_OPTOUT") == ""
 }
 
 // worktreeFileName reports the name to read a working-tree file by, following a
