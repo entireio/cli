@@ -1922,6 +1922,127 @@ func TestFetchMetadataBranch_SlowFailureScope(t *testing.T) {
 	})
 }
 
+// A caller that opted in answers from a fetch that finished within the window,
+// its success and its failure alike; every other caller, and an expired
+// record, fetches again.
+//
+// Not parallel: uses t.Chdir()
+func TestFetchMetadataBranch_RecentFetchReuse(t *testing.T) {
+	srcRef := "refs/heads/" + paths.MetadataBranchName
+
+	t.Run("a success is reused without contacting the remote", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir))
+
+		gone := remoteDir + ".gone"
+		require.NoError(t, os.Rename(remoteDir, gone))
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir), "the fetch that just worked must be reused")
+		require.Error(t, FetchMetadataBranch(context.Background(), remoteDir),
+			"a caller that did not opt in must fetch, and so see the remote is gone")
+	})
+
+	t.Run("another process's failure is reused", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		root, err := gitdir.Open(ctx)
+		require.NoError(t, err)
+		require.NoError(t, writeFetchRecord(root, checkpointRemoteRecentFetchName, recentFetch{
+			Remote: remote.RedactURL(remoteDir),
+			Ref:    srcRef,
+			OK:     false,
+			PID:    os.Getpid() + 1,
+			At:     time.Now(),
+		}))
+
+		require.ErrorIs(t, FetchMetadataBranch(ctx, remoteDir), errRecentFetchFailed)
+	})
+
+	t.Run("this process retries its own failure", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		gone := remoteDir + ".gone"
+		require.NoError(t, os.Rename(remoteDir, gone))
+		err := FetchMetadataBranch(ctx, remoteDir)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errRecentFetchFailed)
+
+		require.NoError(t, os.Rename(gone, remoteDir))
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir),
+			"a transient failure must not make the same command's fallback report a miss")
+	})
+
+	t.Run("an expired outcome fetches again", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		root, err := gitdir.Open(ctx)
+		require.NoError(t, err)
+		require.NoError(t, writeFetchRecord(root, checkpointRemoteRecentFetchName, recentFetch{
+			Remote: remote.RedactURL(remoteDir),
+			Ref:    srcRef,
+			OK:     false,
+			At:     time.Now().Add(-recentFetchReuseWindow - time.Second),
+		}))
+
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir))
+		assert.True(t, testutil.BranchExists(t, localDir, paths.MetadataBranchName))
+	})
+
+	t.Run("another remote's outcome is not reused", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		root, err := gitdir.Open(ctx)
+		require.NoError(t, err)
+		require.NoError(t, writeFetchRecord(root, checkpointRemoteRecentFetchName, recentFetch{
+			Remote: "https://example.invalid/other.git",
+			Ref:    srcRef,
+			OK:     false,
+			At:     time.Now(),
+		}))
+
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir))
+	})
+
+	t.Run("an outcome dated in the future is not reused", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		root, err := gitdir.Open(ctx)
+		require.NoError(t, err)
+		require.NoError(t, writeFetchRecord(root, checkpointRemoteRecentFetchName, recentFetch{
+			Remote: remote.RedactURL(remoteDir),
+			Ref:    srcRef,
+			OK:     false,
+			PID:    os.Getpid() + 1,
+			At:     time.Now().Add(time.Hour),
+		}))
+
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir))
+	})
+
+	t.Run("a fetch cut short leaves no outcome", func(t *testing.T) {
+		t.Setenv(foregroundFetchBudgetEnvVar, "1s")
+		t.Setenv(remote.CheckpointTokenEnvVar, "")
+		_, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		url, _ := silentHTTPRemote(t)
+		ctx := WithRecentFetchReuse(context.Background())
+
+		require.ErrorIs(t, FetchMetadataBranch(ctx, url), errForegroundFetchBudget)
+		assert.False(t, readFetchRecord(ctx, "", checkpointRemoteRecentFetchName, &recentFetch{}),
+			"a fetch that ran out of budget says nothing about the remote")
+
+		require.ErrorIs(t, FetchMetadataBranch(ctx, url), errRecentSlowFetchFailure)
+		assert.False(t, readFetchRecord(ctx, "", checkpointRemoteRecentFetchName, &recentFetch{}),
+			"a fetch refused by the slow-failure record says nothing about the remote")
+	})
+}
+
 // silentHTTPRemote returns the URL of a server that accepts connections and
 // never answers, and a count of the connections it accepted.
 func silentHTTPRemote(t *testing.T) (string, *atomic.Int32) {

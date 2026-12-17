@@ -159,6 +159,7 @@ type stuckSession struct {
 
 // checkUserConfig reports an unusable config.json.
 // Doctor skips the root guard, so it reports here, whatever ENTIRE_TOKEN says.
+// The returned error is silent: the lines above are the user-facing message.
 func checkUserConfig(cmd *cobra.Command) error {
 	err := userconfig.Check()
 	if err == nil {
@@ -169,23 +170,35 @@ func checkUserConfig(cmd *cobra.Command) error {
 	tuiutil.FprintfTerminalText(w, "  %v\n", err)
 	fmt.Fprintln(w, "  Most entire commands refuse to run until it is fixed.")
 	fmt.Fprintln(w)
-	return err //nolint:wrapcheck // already names the file
+	return NewSilentError(err)
 }
 
 func runSessionsFix(cmd *cobra.Command, force bool) error {
-	var finalErr error
+	// The config check does not need a repository, and doctor is where an
+	// invalid config.json is reported. Most checks below read the repo.
+	// Outside one, each fails on its own and the report is a stack of wrapped
+	// git errors. Stop and name the absence once, the same way `doctor bundle`
+	// and `doctor logs` do. A failure to find out which repository this is
+	// (git missing, dubious ownership) never reaches here: reportBrokenEntireDir
+	// already stopped the command.
+	finalErr := checkUserConfig(cmd)
 
-	// First: other commands refuse to run.
-	if err := checkUserConfig(cmd); err != nil {
-		finalErr = NewSilentError(err)
+	ctx := cmd.Context()
+	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		// The per-user checks among those below read only per-user state, so
+		// they still report here: with global enable, doctor run from outside
+		// any repository is how a developer checks their user-level hooks, and
+		// it is the only place an unreadable user settings file is named.
+		checkUserLevelHooks(cmd)
+		checkUserRedaction(cmd)
+		cmd.SilenceUsage = true
+		return errors.New("not a git repository")
 	}
 
 	// Check 2: Disconnected metadata branches
 	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, force))
 
 	fmt.Fprintln(cmd.OutOrStdout())
-
-	ctx := cmd.Context()
 
 	// Ahead of checkGitHooks, which is the check a symlinked hooks directory
 	// makes fail: the cause should be on screen before the failure it explains.
