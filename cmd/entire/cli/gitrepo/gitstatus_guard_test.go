@@ -103,7 +103,7 @@ func TestGitStatusCallSitesPassNoOptionalLocks(t *testing.T) {
 	}
 }
 
-type safeGitDiffCall struct {
+type safeGitCall struct {
 	path     string
 	fragment string
 	reason   string
@@ -125,7 +125,7 @@ type safeGitDiffCall struct {
 // "diff" literal (a JSON tag, a map key, a subcommand name) will fail this
 // guard, and the remedy is an allowlist entry whose reason says it is not a
 // worktree-comparing invocation, which the error text points at.
-var safeGitDiffCalls = []safeGitDiffCall{
+var safeGitDiffCalls = []safeGitCall{
 	{
 		path:     "internal/transcript/codexitem/daemon.go",
 		fragment: "`json:\"diff\"`",
