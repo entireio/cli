@@ -14,6 +14,10 @@ type IntentState struct {
 	// Text is the latest intent, redacted, and SetAt when the agent stated it.
 	Text  string    `json:"text"`
 	SetAt time.Time `json:"set_at"`
+	// ReadAtTurnEnd records that Text was read from the turn's transcript at
+	// turn end because no tool hook caught its echo. Only such an intent may
+	// be replaced from a transcript again; a hook's write clears it.
+	ReadAtTurnEnd bool `json:"read_at_turn_end,omitempty"`
 
 	// SentText and SentSetAt are the intent and intent_at entire-api last
 	// accepted; they differ from Text and SetAt while a send is pending or

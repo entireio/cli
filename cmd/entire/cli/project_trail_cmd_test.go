@@ -64,11 +64,12 @@ func (f *fakeProjectTrailCore) ResolveProject(_ context.Context, params coreapi.
 		return nil, err
 	}
 	out := &coreapi.ResolveProjectOutputBody{
-		Reference: coreapi.ProjectReference{Host: coreapi.ProjectReferenceHost(resolved.Reference.Host), Project: resolved.Reference.Project},
+		Reference: coreapi.ProjectReference{ForgePrefix: coreapi.ProjectReferenceForgePrefix(resolved.Reference.Host), Project: resolved.Reference.Project},
 	}
 	if resolved.Project != nil {
 		out.Project = coreapi.Project{
-			ID: resolved.Project.ID, Region: resolved.Project.Region,
+			Provider: coreapi.ProjectProviderGithub,
+			ID:       resolved.Project.ID, Region: resolved.Project.Region,
 			PrimaryProcessingCell: coreapi.NewOptString(resolved.Project.PrimaryProcessingCell),
 			ApiUrl:                coreapi.NewOptString(resolved.Project.APIURL),
 		}
@@ -323,7 +324,7 @@ func TestProjectTrailShowOmitsURLWithoutOne(t *testing.T) {
 }
 
 // projectTrailWireJSON is a project trail as the server sends it: a derived
-// phase next to the lifecycle status, lastActivityAt, and no updatedAt key.
+// phase next to the stored status, lastActivityAt, and no updatedAt key.
 func projectTrailWireJSON(phase string) string {
 	phaseField := ""
 	if phase != "" {
@@ -342,7 +343,8 @@ func TestProjectTrailShowPhaseAndLastActivity(t *testing.T) {
 	})
 	out, _, err := executeProjectTrailTest(t, "show", "42", "--project", "gh/acme")
 	require.NoError(t, err)
-	require.Regexp(t, `(?m)^  Status:\s+open\n  Phase:\s+complete$`, out, "phase follows the lifecycle status it does not replace")
+	require.Regexp(t, `(?m)^  Phase:\s+complete$`, out)
+	require.NotContains(t, out, "Status:")
 	require.Regexp(t, `(?m)^  Last activity:\s+2026-10-29T17:52:10Z$`, out)
 	require.NotContains(t, out, "0001-01-01")
 	require.NotContains(t, out, "Updated:")
@@ -394,6 +396,34 @@ func TestProjectTrailUpdateAtomicConditionalPatch(t *testing.T) {
 	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--title", "New intent", "--intent=", "--remove-assignee", "alice", "--add-assignee", "bob")
 	require.NoError(t, err)
 	require.Equal(t, []string{http.MethodGet, http.MethodPatch}, methods)
+}
+
+func TestProjectTrailCloseAndReopen(t *testing.T) {
+	item := projectTrailTestResource()
+	item.Capabilities = &api.ProjectTrailCapabilities{CanEdit: true, CanChangeStatus: new(true)}
+	item.Changes, item.Phase = nil, "planning"
+	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"plan"`)
+		if r.Method == http.MethodPatch {
+			var patch api.ProjectTrailUpdateRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&patch))
+			if !assert.NotNil(t, patch.Status) {
+				return
+			}
+			item.Status = *patch.Status
+			if item.Status == "closed" {
+				item.Phase = "closed"
+			} else {
+				item.Phase = "planning"
+			}
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(item))
+	})
+	for _, step := range []struct{ status, phase string }{{"closed", "closed"}, {"open", "planning"}} {
+		out, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--status", step.status)
+		require.NoError(t, err)
+		require.Regexp(t, `(?m)^  Phase:\s+`+step.phase+`$`, out)
+	}
 }
 
 func TestProjectTrailUpdateRefusesMissingETagAndConflicts(t *testing.T) {
@@ -504,6 +534,7 @@ func TestProjectTrailValidationBeforeIO(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
 		{"create", "--title", ""}, {"create", "--title", "Intent", "--status", "merged"},
+		{"create", "--title", "Intent", "--status", "closed"},
 		{"update", "--status", "merged"}, {"update"}, {"show", "feature/a"},
 		{"show", projectTrailTestID, "extra"},
 		{"create", "--title", "Intent", "--no-branch", "--base", "main"},
@@ -597,7 +628,7 @@ func TestProjectTrailProjectFlag_AcceptsID(t *testing.T) {
 		item.Project.Reference.Forge, item.Project.Reference.Project = "gh", "acme"
 		assert.NoError(t, json.NewEncoder(w).Encode(item))
 	})
-	core.project = &coreapi.Project{ID: projectTrailTestProject, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
+	core.project = &coreapi.Project{Provider: coreapi.ProjectProviderGithub, ID: projectTrailTestProject, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
 	out, _, err := executeProjectTrailTest(t, "show", "42", "--project", strings.ToLower(projectTrailTestProject))
 	require.NoError(t, err)
 	require.Regexp(t, `(?m)^  Project: +gh/acme$`, out)
@@ -659,11 +690,62 @@ func TestProjectTrailProjectFlag_IDPinsTheProject(t *testing.T) {
 		t.Errorf("no request may reach the project cell, got %s %s", r.Method, r.URL.Path)
 	})
 	const requested = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
-	core.project = &coreapi.Project{ID: requested, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
+	core.project = &coreapi.Project{Provider: coreapi.ProjectProviderGithub, ID: requested, Name: mirrorProjectNamePrefix + "1", OwnerName: coreapi.NewOptString("acme")}
 	// ResolveProject answers gh/acme with projectTrailTestProject, another project.
 	_, _, err := executeProjectTrailTest(t, "show", "42", "--project", requested)
 	require.EqualError(t, err, "--project "+requested+" no longer resolves to that project; nothing was done")
 
 	_, _, err = executeProjectTrailTest(t, "list", "--project", requested)
 	require.ErrorContains(t, err, "no longer resolves to that project")
+}
+
+func TestProjectTrailStatusWithoutVisibleChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		phase, status string
+		linked        bool
+	}{
+		{"planning", "open", false},
+		{"building", "open", true},
+		{"complete", "open", true},
+		{"closed", "open", true},
+		{"closed", "closed", false},
+		{"", "open", false},
+	} {
+		item := api.ProjectTrail{Phase: tc.phase, Status: tc.status}
+		assert.Equal(t, tc.linked, hasLinkedChanges(item, &projectTrailTarget{}), "phase=%q status=%q", tc.phase, tc.status)
+	}
+}
+
+func TestProjectTrailStatusCapability(t *testing.T) {
+	t.Parallel()
+	current := api.ProjectTrail{Status: "open", Phase: "planning", Capabilities: &api.ProjectTrailCapabilities{CanEdit: true, CanChangeStatus: new(false)}}
+	target := &projectTrailTarget{}
+	require.ErrorIs(t, checkTrailStatusUpdate(current, target, new("closed")), errLinkedTrailStatus)
+	require.NoError(t, checkTrailStatusUpdate(current, target, new("open")))
+	require.NoError(t, checkTrailStatusUpdate(current, target, nil))
+	current.Capabilities.CanEdit = false
+	require.ErrorContains(t, checkTrailStatusUpdate(current, target, new("closed")), "permission")
+	// A change selector can predate an unlink. Prefer the newer trail read.
+	target.Change = &projectTrailCurrentChange{}
+	current.Capabilities = &api.ProjectTrailCapabilities{CanEdit: true, CanChangeStatus: new(true)}
+	require.NoError(t, checkTrailStatusUpdate(current, target, new("closed")))
+	current.Capabilities.CanChangeStatus = nil
+	require.ErrorIs(t, checkTrailStatusUpdate(current, target, new("closed")), errLinkedTrailStatus)
+}
+
+func TestProjectTrailCloseConflict(t *testing.T) {
+	item := projectTrailTestResource()
+	item.Changes, item.Phase = nil, "planning"
+	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"code":"trail_has_changes","error":"linked"}`)
+			return
+		}
+		w.Header().Set("ETag", `"plan"`)
+		assert.NoError(t, json.NewEncoder(w).Encode(item))
+	})
+	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--status", "closed")
+	require.ErrorIs(t, err, errLinkedTrailStatus)
 }

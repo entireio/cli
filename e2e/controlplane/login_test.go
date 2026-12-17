@@ -280,11 +280,8 @@ func (a *approver) stepGitHub(current *url.URL) error {
 		a.submitted = true
 		return a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubSignIn}).Click()
 	}
-	// OAuth consent for the Entire app: the first-time grant, and possibly the
-	// page some CI runs stall on. Those stalls cluster in busy CI hours, which
-	// suggests GitHub's reauthorization after ten OAuth sign-ins in an hour,
-	// but twelve sign-ins in an hour did not reproduce it, so the stalled page
-	// is unknown; describePage names it in the failure. A consent form submits
+	// OAuth consent for the Entire app: the first-time grant, and GitHub's
+	// reauthorization, which busy CI hours trigger. A consent form submits
 	// the grant with its name="authorize" value="1" button, whose label names
 	// the app's owner rather than the app. Only the OAuth page is answered.
 	if current.Path != "/login/oauth/authorize" {
@@ -297,13 +294,25 @@ func (a *approver) stepGitHub(current *url.URL) error {
 	}
 	authorize := a.page.Locator(`form button[name="authorize"][value="1"]`).
 		Or(a.page.GetByRole(*playwright.AriaRoleButton, playwright.PageGetByRoleOptions{Name: gitHubAuthorizeApp})).First()
-	if visible, _ := authorize.IsVisible(); visible {
-		if enabled, _ := authorize.IsEnabled(); enabled {
-			a.consent = append(a.consent, describePage(a.page))
-			return authorize.Click()
-		}
+	if visible, _ := authorize.IsVisible(); !visible {
+		return nil
 	}
-	return nil
+	if enabled, _ := authorize.IsEnabled(); !enabled {
+		a.engage(authorize)
+		return nil
+	}
+	a.consent = append(a.consent, describePage(a.page))
+	return authorize.Click()
+}
+
+// engage makes the page look focused and in use: GitHub keeps the OAuth
+// Authorize button disabled against clickjacking, and a headless page never
+// earns it on its own. The next step clicks the button once it is enabled.
+// Best effort: a button that never enables is left to the stall check, which
+// describes the page.
+func (a *approver) engage(button playwright.Locator) {
+	_ = a.page.BringToFront()
+	_ = button.Hover(playwright.LocatorHoverOptions{Force: playwright.Bool(true), Timeout: playwright.Float(1000)})
 }
 
 // grantsToEntire reports whether the OAuth page on current hands its grant to

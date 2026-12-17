@@ -193,7 +193,7 @@ func orgPagesHandler(t *testing.T, pages ...[]coreapi.Org) http.HandlerFunc {
 
 func TestResolveProjectRef(t *testing.T) {
 	t.Parallel()
-	matched := coreapi.NewOptProject(coreapi.Project{ID: ulidProjectWidgets, Name: "widgets", OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})
+	matched := coreapi.NewOptProject(coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: ulidProjectWidgets, Name: "widgets", OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})
 
 	t.Run("ULID passes through without a network call", func(t *testing.T) {
 		t.Parallel()
@@ -1117,7 +1117,7 @@ func TestToProjectList(t *testing.T) {
 
 	t.Run("set project yields one element", func(t *testing.T) {
 		t.Parallel()
-		got := toProjectList(coreapi.NewOptProject(coreapi.Project{ID: ulidProjectWidgets, Name: "widgets"}))
+		got := toProjectList(coreapi.NewOptProject(coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: ulidProjectWidgets, Name: "widgets"}))
 		if len(got) != 1 || got[0].ID != ulidProjectWidgets {
 			t.Errorf("toProjectList = %+v, want one widgets project", got)
 		}

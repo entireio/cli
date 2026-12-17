@@ -63,13 +63,9 @@ func loadNativeRepo(ctx context.Context, c *coreapi.Client, ref mirrorRepoRef) (
 // primary and region instead of a generic refusal, and costs no round trip
 // because both inputs were already fetched.
 func checkNativeMirrorTarget(repo *coreapi.Repo, clusters []coreapi.Cluster, clusterSlug, ref string) error {
-	// Provider is optional on the wire, so an UNSET one is "the server did not
-	// say" and is left for the server to judge — the same reasoning the state
-	// check below applies, and the same `repo protection` uses. Only a value
-	// that definitely names another forge is refused here; failing closed on ""
-	// would reject every repo whose provider the response omits, with a message
-	// quoting an empty string.
-	if provider := repo.Provider.Or(""); provider != "" && provider != repoProviderEntire {
+	// An empty provider is left for the server to judge. Only a value that
+	// names another forge is refused here.
+	if provider := repo.Provider; provider != "" && provider != repoProviderEntire {
 		return fmt.Errorf("repo %s is not an Entire-native repository (provider %q); only native repos have native mirrors", ref, provider)
 	}
 	// State is an open string on the client, so an UNSET one is "the server

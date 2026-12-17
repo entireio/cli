@@ -17,6 +17,8 @@ const (
 	saResourceProject = "project"
 )
 
+const saRepoPathShapes = nativeCloneForge + "/<project>/<repo> or " + mirrorCloneForge + "/<owner>/<repo>"
+
 // saTarget is a grant's repo or project.
 type saTarget struct {
 	kind  string
@@ -26,7 +28,7 @@ type saTarget struct {
 
 // addSATargetFlags wires --repo and --project.
 func addSATargetFlags(cmd *cobra.Command, repo, project *string) {
-	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its et/<project>/<repo> path or entire.com URL")
+	cmd.Flags().StringVar(repo, "repo", "", "Repo name in the service account's project, or its "+saRepoPathShapes+" path or entire.com URL")
 	cmd.Flags().StringVar(project, "project", "", "The service account's own project: et/<name> or gh/<owner>")
 	cmd.MarkFlagsOneRequired("repo", "project")
 	cmd.MarkFlagsMutuallyExclusive("repo", "project")
@@ -45,23 +47,12 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 	labelRef := repo
 	var err error
 	if strings.Contains(repo, "/") {
-		// A path names its own project. A forgeless <project>/<repo> gets the
-		// /et/ suggestion.
+		// The shared resolver suggests forges for a forgeless pair; only a ref
+		// with no reading on either forge needs this command's message.
 		tr := newTypedRef(repo)
 		labelRef = trimRefPrefix(redactRefForError(tr.canon))
-		if declaresForge(tr.canon, mirrorCloneForge) {
-			// Core refuses service-account access to a GitHub mirror, whose
-			// access follows GitHub; say so before asking.
-			return saTarget{}, fmt.Errorf("repo %s is a GitHub mirror; service accounts can be granted Entire repos only", labelRef)
-		}
-		if !declaresForge(tr.canon, nativeCloneForge) {
-			// Only the /et/ reading can work here, so only it is suggested.
-			// With no valid et/ reading there is nothing to suggest: the
-			// gh/ reading would be refused above.
-			if s := bareRefSuggestions(tr.canon, nativeCloneForge); len(s) > 0 {
-				return saTarget{}, fmt.Errorf("repo ref %q must name its forge — did you mean %s?", labelRef, s[0])
-			}
-			return saTarget{}, fmt.Errorf("invalid repo ref %q: expected a repo name or its %s/<project>/<repo> path", labelRef, nativeCloneForge)
+		if !declaresForge(tr.canon, nativeCloneForge) && !declaresForge(tr.canon, mirrorCloneForge) && len(bareRefSuggestions(tr.canon)) == 0 {
+			return saTarget{}, fmt.Errorf("invalid repo ref %q: expected a repo name or its %s path", labelRef, saRepoPathShapes)
 		}
 		r, err = resolveRepoRefResolved(ctx, c, tr.canon, "")
 		err = tr.wrapErr(err)
@@ -75,7 +66,7 @@ func resolveSATarget(ctx context.Context, c *coreapi.Client, sa saRef, repo, pro
 		r, err = resolveRepoInProject(ctx, c, repo, sa.ProjectID)
 		// The generic miss says "or pass a ULID", which is what they did.
 		if looksLikeULID(repo) && errors.Is(err, errNamedRefNotFound) {
-			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s/<project>/<repo> path, not a ULID", repo, nativeCloneForge)
+			return saTarget{}, fmt.Errorf("no repo named %q in the service account's project; --repo takes a repo name or its %s path, not a ULID", repo, saRepoPathShapes)
 		}
 	}
 	if err != nil {

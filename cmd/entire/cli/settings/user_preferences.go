@@ -460,8 +460,7 @@ func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, p
 // an error means "could not read the remote config" and may be transient.
 //
 // Same shape, and the same long-lived-process caveat, as versionedPaths in
-// opf_command_trust.go: a developer who changes a remote mid-session in
-// `entire mcp` keeps the old answer until restart.
+// opf_command_trust.go.
 type originKeysResult struct {
 	keys []string
 }
@@ -624,7 +623,10 @@ func (s *EntireSettings) UserTierSuppliesCheckpointRemote(config *CheckpointRemo
 	if s == nil || s.userCheckpointRemote == nil || config == nil {
 		return false
 	}
-	return *s.userCheckpointRemote == *config
+	// Compared as GetCheckpointRemote reads it (repo trimmed), so a padded
+	// user-tier entry still vouches for the destination it names.
+	return s.userCheckpointRemote.Provider == config.Provider &&
+		strings.TrimSpace(s.userCheckpointRemote.Repo) == config.Repo
 }
 
 // UserSettingsReadError reports why the user settings file cannot be read,

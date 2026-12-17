@@ -28,11 +28,11 @@ func TestParseHookEvent_PostToolUse_SessionIntent(t *testing.T) {
 		{
 			// A subagent's hook carries the root's session_id, so without this
 			// guard its echo would replace the user's intent.
-			name:  "subagent echo is ignored",
+			name:  "subagent echo records no intent",
 			input: `{"session_id":"s1","agent_id":"child","agent_type":"worker","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: not mine\""}}`,
 		},
 		{
-			name:  "chained echo publishes nothing",
+			name:  "chained echo records no intent",
 			input: `{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \"Entire-Session-Intent: x\"; ls"}}`,
 		},
 		{
@@ -46,7 +46,8 @@ func TestParseHookEvent_PostToolUse_SessionIntent(t *testing.T) {
 			event, err := (&CodexAgent{}).ParseHookEvent(context.Background(), HookNamePostToolUse, strings.NewReader(tt.input))
 			require.NoError(t, err)
 			if tt.wantIntent == "" {
-				require.Nil(t, event)
+				// The call still shows the session is running.
+				requireToolActivity(t, event, "s1")
 				return
 			}
 			require.NotNil(t, event)

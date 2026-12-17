@@ -41,7 +41,7 @@ Shared command bodies do not check the mode. Retiring legacy means deleting
 ```sh
 entire trail list --project gh/entireio --json
 entire trail list --project gh/entireio --limit 50 --page-token '<nextPageToken>'
-entire trail list --mine --status open   # yours, across every project and region
+entire trail list --mine --phase building   # yours, across every project and region
 entire trail show 42 --project gh/entireio
 entire trail create --title 'Cross-repository work' --intent 'What we want to accomplish'
 entire trail create --title 'Repository-scoped plan' --no-branch
@@ -54,6 +54,10 @@ entire trail finding list 42 --repo gh/entireio/cli --branch feature/work
 entire trail finding list cli/1503 --project gh/entireio
 entire trail comment add --trail 42 --body 'Cross-repository plan'
 ```
+
+Use `--phase` to filter by lifecycle before pagination. The legacy `--status`
+filter still matches stored status, not activity: a trail with changes can have
+status `open` even when its phase is `complete` or `closed`.
 
 Use `--intent` (or its hidden alias `--body`, not both). On update, omit the
 flag to keep the current intent or pass `--intent=` to clear it.
@@ -90,7 +94,7 @@ Updated cells return `body` and `intent` with the same value.
   creating a Change cannot extend scope without project management.
   `--no-branch` skips the Change. `--no-branch --project` without `--repo`
   instead creates unscoped intent, which requires project management.
-- `attachment add|list|remove` work on the trail's inline intent images through
+- `attachment add|list|download|remove` work on trail attachments through
   `/{host}/{project}/trails/{trail}/attachments`. `add` reads the type from the
   file's bytes and accepts only PNG, JPEG, GIF, and WebP up to 10 MiB, since
   the cell trusts the declared type and only those render inline. It
@@ -98,6 +102,10 @@ Updated cells return `body` and `intent` with the same value.
   caller's token (HTTPS only, except loopback), and completes it, then
   prints `![image](attachment:<id>)`: the line that displays the image in
   the intent. Keep these lines when editing intent read from `show --json`. `remove` requires `--force`.
+  `download` saves all ready attachments or just the one selected by `--id`.
+  It uses the same trail selector as `list`, requests a fresh authorized redirect
+  per file and fetches storage bytes without the API bearer. Files in the current
+  directory use `<attachment-id>-<filename>` and existing files are never replaced.
 - Project intent has only `open` and `closed` lifecycle states. `draft` is
   rejected locally by project create/update/link/list; legacy branch-work
   lifecycle values are unchanged.
