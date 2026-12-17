@@ -38,21 +38,6 @@ func TestGitPushWithHooks_LegacyShadowBranch(t *testing.T) {
 		})
 	}
 
-	// A shadow branch published before the check existed survives local
-	// cleanup as a remote-tracking ref, which a mirror to a new remote sends.
-	t.Run("mirror with only a remote-tracking copy", func(t *testing.T) {
-		t.Parallel()
-		env := NewFeatureBranchEnv(t)
-		bareDir := env.SetupEmptyNamedBareRemote("origin")
-		setCheckpointPushPolicy(t, env, "automatic")
-		testutil.RunGit(t, env.RepoDir, "update-ref", "refs/remotes/old/"+shadow, "HEAD")
-
-		output, err := gitPushArgs(t, env, "--mirror", "origin")
-		require.Error(t, err, "%s", output)
-		require.Contains(t, output, "legacy shadow branch old/"+shadow)
-		require.Empty(t, testutil.RunGit(t, bareDir, "for-each-ref"), "the whole push must stop")
-	})
-
 	t.Run("disabled repository and unsaved ref list", func(t *testing.T) {
 		t.Parallel()
 		env := NewFeatureBranchEnv(t)

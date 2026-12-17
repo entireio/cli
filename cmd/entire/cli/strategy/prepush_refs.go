@@ -173,27 +173,8 @@ func (r PrePushRef) legacyShadowBranch() string {
 		if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok && isAutoDeletableLegacyShadowBranch(branch) {
 			return branch
 		}
-		if tracking := remoteTrackingLegacyShadowBranch(ref); tracking != "" {
-			return tracking
-		}
 	}
 	return ""
-}
-
-// remoteTrackingLegacyShadowBranch names a remote-tracking copy of a legacy
-// shadow branch ("origin/entire/<commit>-<worktree>"), which outlives the
-// local branch and is sent by `git push --mirror`. Remote names may contain
-// slashes, so the branch is whatever follows the last "/entire/".
-func remoteTrackingLegacyShadowBranch(ref string) string {
-	tracking, ok := strings.CutPrefix(ref, "refs/remotes/")
-	if !ok {
-		return ""
-	}
-	i := strings.LastIndex(tracking, "/entire/")
-	if i <= 0 || !isAutoDeletableLegacyShadowBranch(tracking[i+1:]) {
-		return ""
-	}
-	return tracking
 }
 
 // checkpointRefName is whichever side of the line names a checkpoint ref.
