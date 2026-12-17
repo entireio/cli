@@ -617,8 +617,8 @@ func TestAuthSwitchCmd_ThisRepo(t *testing.T) {
 	if got := localBinding(t, dir); got != names[1] {
 		t.Fatalf("entire.context = %q, want %q", got, names[1])
 	}
-	if _, current, _ := auth.StoredContexts(); current != names[0] {
-		t.Fatalf("default = %q, want it untouched at %q", current, names[0])
+	if _, current, err := auth.StoredContexts(); err != nil || current != names[0] {
+		t.Fatalf("default = %q (err %v), want it untouched at %q", current, err, names[0])
 	}
 
 	out, err = runAuthSwitch(t, names[0])

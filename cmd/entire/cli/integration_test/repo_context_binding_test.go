@@ -22,9 +22,9 @@ import (
 )
 
 var (
-	remoteHelperOnce sync.Once
-	remoteHelperDir  string
-	remoteHelperErr  error
+	remoteHelperOnce     sync.Once
+	remoteHelperDir      string
+	errRemoteHelperBuild error
 )
 
 // buildRemoteHelper builds git-remote-entire next to the shared test binary,
@@ -34,7 +34,7 @@ func buildRemoteHelper(t *testing.T) string {
 	remoteHelperOnce.Do(func() {
 		dir := filepath.Join(filepath.Dir(getTestBinary()), "remote-helper")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			remoteHelperErr = err
+			errRemoteHelperBuild = err
 			return
 		}
 		name := "git-remote-entire"
@@ -44,13 +44,13 @@ func buildRemoteHelper(t *testing.T) string {
 		build := exec.CommandContext(context.Background(), "go", "build", "-o", filepath.Join(dir, name), ".")
 		build.Dir = filepath.Join(findModuleRoot(), "cmd", "git-remote-entire")
 		if out, err := build.CombinedOutput(); err != nil {
-			remoteHelperErr = err
+			errRemoteHelperBuild = err
 			t.Logf("build git-remote-entire: %s", out)
 			return
 		}
 		remoteHelperDir = dir
 	})
-	require.NoError(t, remoteHelperErr)
+	require.NoError(t, errRemoteHelperBuild)
 	return remoteHelperDir
 }
 

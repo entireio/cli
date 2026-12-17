@@ -289,17 +289,25 @@ func withContextChoice(t statusTarget, choose func() (auth.ContextChoice, error)
 	return t
 }
 
+// The context_source values of `auth status --json`.
+const (
+	contextSourceFlag    = "flag"
+	contextSourceEnv     = "env"
+	contextSourceRepo    = "repo"
+	contextSourceDefault = "default"
+)
+
 func contextSourceJSON(t statusTarget) (source, origin string) {
 	switch t.contextSource {
 	case "--context":
-		return "flag", ""
+		return contextSourceFlag, ""
 	case "$" + contexts.EnvContextVar:
-		return "env", ""
+		return contextSourceEnv, ""
 	case contexts.RepoBindingKey:
-		return "repo", t.contextOrigin
+		return contextSourceRepo, t.contextOrigin
 	}
 	if t.activeContext != "" {
-		return "default", ""
+		return contextSourceDefault, ""
 	}
 	return "", ""
 }
