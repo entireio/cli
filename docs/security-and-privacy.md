@@ -399,6 +399,18 @@ Rules that are yours rather than a repository's (your employee ID, your clients'
 - `entire status` and `entire doctor` list the rule sets in effect with their source (`repo`, `user:all`, `user:repo <key>`) and every entry that was not applied. Patterns are counted, never printed.
 - Older CLI releases (v0.13.7 and earlier) ignore the block and keep it when they rewrite the file, so `preferences` and `repos` are unaffected. They also do not apply these rules, so upgrade every `entire` binary on a machine that relies on them.
 
+### Sessions started outside a repository
+
+With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. The session's transcript is not stored or pushed anywhere.
+
+Limits:
+
+- Commits in repositories without Entire's hooks are not linked (there is nothing to run at commit time).
+- Agents that do not publish a session ID to the processes they start are not recorded.
+- Codex runs these hooks only after you approve them with `/hooks`.
+- Windows records nothing.
+- Only commits made while a turn is in progress are linked: commits after the turn ends (a file watcher, a tmux pane, background work, a post-turn hook) are not, and a commit whose maker is ambiguous is never guessed.
+
 ### Self-tests via `samples[]`
 
 Each rule may declare an array of `{input, redacted}` pairs. On the next process startup after editing the pack, Entire runs each sample and emits a `slog.Warn` for any mismatch:

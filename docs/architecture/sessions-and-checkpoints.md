@@ -558,6 +558,62 @@ other repository's own git hooks; nothing scans for it later.
   no `entire enable`) has nothing to run at commit time, so its commits are not
   linked until it has hooks.
 
+#### Sessions started outside a repository (global enable)
+
+An agent started in a folder that is not a git repository has no session
+state. Its agent hooks record only a **homeless pointer**. Its commits in
+recorded repositories are linked at commit time with marker-only checkpoints.
+
+- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
+  without `global_enable`, for an agent that publishes no session ID
+  (`agent.CallerSessionIdentifier`), for any hook other than session start,
+  turn start, turn end and session end (it stops after parsing), when a
+  `repos` rule turns the start directory off, under an org rule
+  (`record_orgs`, or an invalid one) unless a folder rule turns the start
+  directory on, or when `proclive` cannot identify the agent process. Logs go to
+  `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
+- **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
+  session end write it; session end sets `ended`, which stays set until a
+  session start (resume). It is the homed pointer with
+  `worktree: ""`, `updated_at` and `ended`.
+- **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
+  `session-owners/`, whose files v0.13.7 and older rewrite with their older
+  struct. `entire disable --global` removes both.
+- **GC** (session start and end, at most 256 files per pass): removes pointers
+  of ended sessions (`ended` or owner exited; a newer session of the same owner
+  ends nothing, since one process can run several) and pointers untouched for
+  30 days. Files in this directory that hold no pointer are removed after 30
+  days too. GC judges pointers unlocked, then removes each under the
+  directory's `.lock` only if it still holds the state judged, so a pointer
+  rewritten meanwhile (a resume) stays; without the lock it removes nothing.
+  Writers update pointers under the same lock, waiting at most 2 s and then
+  writing without it.
+- **Turn state**: turn start sets `turn_state: "in_progress"`, `turn_started_at`
+  and `turn_id` (the agent's, else a generated one); turn end and session end
+  set `idle`. Session start leaves it unchanged: Claude Code fires one after
+  auto-compaction, mid-turn, and a new process or `/clear` gets a new pointer
+  with no turn.
+- **Linking** (`selectCrossRepoPointer` reads both directories; repository gate
+  unchanged: `IsSetUpAndEnabled` plus the user-tier `repos` rule): a homeless
+  pointer is linked only when the caller-session variable names it (session
+  ID, and agent when known), its owner is in the committing process's
+  ancestry, and `homelessLinkable` holds: the owner is not an IDE that hosts
+  the user's terminals, the session has not ended, a turn is in progress, and
+  the turn started within 6 hours. Other sessions on the same owner do not
+  block a claim, since one process can run several and the variable names
+  which. Unclaimed, a homeless ancestor still competes, so a tie (several
+  sessions on one owner with no variable) leaves the commit unlinked.
+  Commits after turn end (watchers, tmux panes, background work, post-turn
+  hooks) are not linked.
+- **Marker**: the cross-repo marker with `home_repo_id` omitted and `turn_id`
+  set; `cross_repo.commit_sha` is the commit. No transcript, prompts or token
+  usage; `files_touched` is the committed files. A marker that cannot be
+  written is logged and the commit keeps its trailer. Post-commit takes the
+  turn ID from the pointer selection chose (`stampedHomelessPointer`: the
+  owner in the commit's ancestry). The transcript is stored nowhere yet.
+  `entire checkpoint explain` prints "session started
+  outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
+
 ### Turn-End State
 
 A turn end (`SaveStep`) writes no git objects. It records the turn into session state and leaves the transcript on local disk:
