@@ -146,7 +146,7 @@ var geteuid = os.Geteuid
 // ENTIRE_CONFIG_DIR and the other explicit overrides beat this. Windows uses
 // os.UserHomeDir unchanged.
 func Home() (string, error) {
-	if runtime.GOOS != goosWindows && (geteuid() == 0 || os.Getenv("HOME") == "") {
+	if runtime.GOOS != "windows" && (geteuid() == 0 || os.Getenv("HOME") == "") {
 		if u, err := user.Current(); err == nil && u.HomeDir != "" {
 			return u.HomeDir, nil
 		}
@@ -298,7 +298,7 @@ func EnsurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	if runtime.GOOS == goosWindows {
+	if runtime.GOOS == "windows" {
 		return nil
 	}
 	info, err := os.Stat(dir)
