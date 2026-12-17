@@ -1943,16 +1943,36 @@ func TestFetchMetadataBranch_RecentFetchReuse(t *testing.T) {
 			"a caller that did not opt in must fetch, and so see the remote is gone")
 	})
 
-	t.Run("a failure is reused", func(t *testing.T) {
-		_, localDir := setupCheckpointFetchRepos(t)
+	t.Run("another process's failure is reused", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
 		t.Chdir(localDir)
 		ctx := WithRecentFetchReuse(context.Background())
-		missing := filepath.Join(t.TempDir(), "missing.git")
+		root, err := gitdir.Open(ctx)
+		require.NoError(t, err)
+		require.NoError(t, writeFetchRecord(root, checkpointRemoteRecentFetchName, recentFetch{
+			Remote: remote.RedactURL(remoteDir),
+			Ref:    srcRef,
+			OK:     false,
+			PID:    os.Getpid() + 1,
+			At:     time.Now(),
+		}))
 
-		err := FetchMetadataBranch(ctx, missing)
+		require.ErrorIs(t, FetchMetadataBranch(ctx, remoteDir), errRecentFetchFailed)
+	})
+
+	t.Run("this process retries its own failure", func(t *testing.T) {
+		remoteDir, localDir := setupCheckpointFetchRepos(t)
+		t.Chdir(localDir)
+		ctx := WithRecentFetchReuse(context.Background())
+		gone := remoteDir + ".gone"
+		require.NoError(t, os.Rename(remoteDir, gone))
+		err := FetchMetadataBranch(ctx, remoteDir)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, errRecentFetchFailed)
-		require.ErrorIs(t, FetchMetadataBranch(ctx, missing), errRecentFetchFailed)
+
+		require.NoError(t, os.Rename(gone, remoteDir))
+		require.NoError(t, FetchMetadataBranch(ctx, remoteDir),
+			"a transient failure must not make the same command's fallback report a miss")
 	})
 
 	t.Run("an expired outcome fetches again", func(t *testing.T) {

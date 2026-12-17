@@ -434,18 +434,21 @@ func writeSlowFetchFailure(root *os.Root, f slowFetchFailure) error {
 }
 
 // recentFetch is the record checkpointRemoteRecentFetchName holds. It keeps no
-// git output, only whether the fetch worked.
+// git output, only whether the fetch worked and which process ran it.
 type recentFetch struct {
 	Remote string    `json:"remote"` // redacted
 	Ref    string    `json:"ref"`
 	OK     bool      `json:"ok"`
+	PID    int       `json:"pid"`
 	At     time.Time `json:"at"`
 }
 
 // recentFetchOutcome reports whether ctx opted in with WithRecentFetchReuse
 // and a foreground fetch of srcRef from remoteURL finished within
 // recentFetchReuseWindow, returning that fetch's result: nil when it worked,
-// an errRecentFetchFailed error when it did not.
+// an errRecentFetchFailed error when it did not. A failure this process
+// recorded is not reused: a command's fallback retries its own failed fetch,
+// so one transient error doesn't make it report a checkpoint as missing.
 func recentFetchOutcome(ctx context.Context, remoteURL, srcRef string) (bool, error) {
 	if ctx.Value(recentFetchReuseKey{}) == nil {
 		return false, nil
@@ -456,7 +459,7 @@ func recentFetchOutcome(ctx context.Context, remoteURL, srcRef string) (bool, er
 		return false, nil
 	}
 	age := time.Since(f.At)
-	if age < 0 || age >= recentFetchReuseWindow {
+	if age < 0 || age >= recentFetchReuseWindow || (!f.OK && f.PID == os.Getpid()) {
 		return false, nil
 	}
 	logging.Debug(ctx, "checkpoint-remote: reusing a recent fetch",
@@ -487,6 +490,7 @@ func recordRecentFetch(fetchCtx context.Context, remoteURL, srcRef string, fetch
 			Remote: remote.RedactURL(remoteURL),
 			Ref:    srcRef,
 			OK:     fetchErr == nil,
+			PID:    os.Getpid(),
 			At:     time.Now(),
 		})
 	}
