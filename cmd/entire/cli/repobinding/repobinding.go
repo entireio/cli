@@ -28,8 +28,12 @@ func Install() {
 	})
 }
 
+// commandLineOrigin is the origin git reports for `git -c` values.
+const commandLineOrigin = "command line:"
+
 // Lookup returns the entire.context in effect for the current repository. It
-// is zero when the key is unset or the process is outside a repository.
+// is zero when the key is unset, or when the process is outside a repository
+// and the value does not come from `git -c`.
 func Lookup(ctx context.Context) (contexts.RepoBinding, error) {
 	return lookup(ctx, "", nil)
 }
@@ -83,6 +87,10 @@ func lookup(ctx context.Context, dir string, env []string) (contexts.RepoBinding
 	if len(fields) < 2 {
 		return contexts.RepoBinding{}, fmt.Errorf("read %s: unexpected output %q", contexts.RepoBindingKey, out)
 	}
+	b := contexts.RepoBinding{Name: fields[1], Origin: fields[0]}
+	if b.Origin == commandLineOrigin {
+		return b, nil
+	}
 	in, err := inRepo(ctx, dir, env)
 	if err != nil {
 		return contexts.RepoBinding{}, err
@@ -90,7 +98,7 @@ func lookup(ctx context.Context, dir string, env []string) (contexts.RepoBinding
 	if !in {
 		return contexts.RepoBinding{}, nil
 	}
-	return contexts.RepoBinding{Name: fields[1], Origin: fields[0]}, nil
+	return b, nil
 }
 
 func inRepo(ctx context.Context, dir string, env []string) (bool, error) {

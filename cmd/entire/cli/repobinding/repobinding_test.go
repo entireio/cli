@@ -55,6 +55,14 @@ func TestLookup(t *testing.T) {
 		assert.Equal(t, contexts.RepoBinding{Name: "personal", Origin: "command line:"}, b)
 	})
 
+	t.Run("command line outside a repo", func(t *testing.T) {
+		t.Parallel()
+		env := append(testutil.GitIsolatedEnv(), "GIT_CONFIG_PARAMETERS='entire.context'='personal'")
+		b, err := lookup(t.Context(), t.TempDir(), env)
+		require.NoError(t, err)
+		assert.Equal(t, contexts.RepoBinding{Name: "personal", Origin: "command line:"}, b)
+	})
+
 	t.Run("includeIf file", func(t *testing.T) {
 		t.Parallel()
 		dir := newRepo(t)

@@ -233,7 +233,7 @@ with the git CLI (`repobinding.Lookup`: `git config --show-origin --get`, plus
 inheriting the environment, so includes, `git -c entire.context=… push` (which
 reaches the remote helper through `GIT_CONFIG_PARAMETERS`) and the repository
 selectors git exports to hooks and remote helpers all apply. Outside a
-repository there is no binding, even from global config. Both binaries install
+repository only a `git -c` value counts, not one from global config. Both binaries install
 the lookup at startup (`repobinding.Install`); `contexts.Active` calls it at
 most once per process, and only when neither override is set. A failed read
 fails closed rather than falling back to the default.

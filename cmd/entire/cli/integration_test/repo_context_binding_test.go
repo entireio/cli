@@ -86,12 +86,13 @@ func TestRemoteHelper_HonoursRepoBinding(t *testing.T) {
 	}))
 
 	tests := []struct {
-		name       string
-		binding    string
-		gitArgs    []string
-		extraEnv   []string
-		wantStderr []string
-		notStderr  string
+		name        string
+		binding     string
+		outsideRepo bool
+		gitArgs     []string
+		extraEnv    []string
+		wantStderr  []string
+		notStderr   string
 	}{
 		{
 			name:       "local binding",
@@ -104,6 +105,12 @@ func TestRemoteHelper_HonoursRepoBinding(t *testing.T) {
 			wantStderr: []string{`entire.context (command line:) selected login context "nope"`},
 		},
 		{
+			name:        "git -c binding outside a repo",
+			gitArgs:     []string{"-c", "entire.context=nope"},
+			outsideRepo: true,
+			wantStderr:  []string{`entire.context (command line:) selected login context "nope"`},
+		},
+		{
 			name:       "ENTIRE_CONTEXT outranks the binding",
 			binding:    "nope",
 			extraEnv:   []string{contexts.EnvContextVar + "=other"},
@@ -114,7 +121,10 @@ func TestRemoteHelper_HonoursRepoBinding(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			repo := newBoundRepo(t, tt.binding)
+			repo := t.TempDir()
+			if !tt.outsideRepo {
+				repo = newBoundRepo(t, tt.binding)
+			}
 			args := append(append([]string{}, tt.gitArgs...), "ls-remote", "entire://git.partial.to/et/proj/repo")
 			cmd := execx.NonInteractive(t.Context(), "git", args...)
 			cmd.Dir = repo
