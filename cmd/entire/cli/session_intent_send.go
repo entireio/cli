@@ -83,6 +83,16 @@ func awayFromHomeAttrs(sessionID, root, home string) []any {
 // a sender for it. It makes no network call itself, and a failure never fails
 // the hook.
 func recordSessionIntent(ctx context.Context, sessionID, intent string) {
+	storeSessionIntent(ctx, sessionID, intent, time.Time{})
+}
+
+// storeSessionIntent is recordSessionIntent for an intent read at turn end
+// when turnStart is set: it then also leaves alone an intent recorded at or
+// after turnStart, which a tool hook caught during the turn and which is at
+// least as new as anything read from the transcript. turnStart has whole
+// seconds, so an intent recorded earlier in the second the turn started is
+// kept as well.
+func storeSessionIntent(ctx context.Context, sessionID, intent string, turnStart time.Time) {
 	logCtx := logging.WithComponent(ctx, "session-intent")
 	if !sessionIntentSendingOn(ctx) {
 		return
@@ -122,6 +132,9 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 			st.SessionIntent = si
 		}
 		if si.Text == text || si.EndedAt != nil {
+			return strategy.ErrMutationSkip
+		}
+		if !turnStart.IsZero() && si.Text != "" && !si.SetAt.Before(turnStart) {
 			return strategy.ErrMutationSkip
 		}
 		si.Text = text

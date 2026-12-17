@@ -94,6 +94,57 @@ func (b *TranscriptBuilder) AddToolResult(toolUseID string) {
 	})
 }
 
+// AddBashToolUse adds a top-level Bash tool use running command.
+// Returns the tool use ID for use with AddToolResultContent.
+func (b *TranscriptBuilder) AddBashToolUse(command string) string {
+	return b.AddToolUseInput("Bash", map[string]interface{}{"command": command}, false)
+}
+
+// AddToolUseInput adds a toolName tool use with input, on a sidechain line
+// (a subagent's) when sidechain is set. Returns the tool use ID.
+func (b *TranscriptBuilder) AddToolUseInput(toolName string, input map[string]interface{}, sidechain bool) string {
+	b.toolUseCounter++
+	toolUseID := fmt.Sprintf("toolu_%d", b.toolUseCounter)
+	line := map[string]interface{}{
+		"uuid": fmt.Sprintf("asst-%d", len(b.messages)+1),
+		"type": roleAssistant,
+		"message": map[string]interface{}{
+			"content": []interface{}{map[string]interface{}{
+				"type":  blockTypeToolUse,
+				"id":    toolUseID,
+				"name":  toolName,
+				"input": input,
+			}},
+		},
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	}
+	if sidechain {
+		line["isSidechain"] = true
+	}
+	b.messages = append(b.messages, line)
+	return toolUseID
+}
+
+// AddToolResultContent adds a tool result with the given content for a
+// previous tool use, marked as an error when isError is set.
+func (b *TranscriptBuilder) AddToolResultContent(toolUseID, content string, isError bool) {
+	b.messages = append(b.messages, map[string]interface{}{
+		"uuid": fmt.Sprintf("user-%d", len(b.messages)+1),
+		"type": roleUser,
+		"message": map[string]interface{}{
+			"content": []map[string]interface{}{
+				{
+					"type":        blockTypeToolResult,
+					"tool_use_id": toolUseID,
+					"content":     content,
+					"is_error":    isError,
+				},
+			},
+		},
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
 // AddTaskToolUse adds a Task tool invocation (for subagent calls).
 // Returns the tool use ID for use with AddTaskToolResult.
 func (b *TranscriptBuilder) AddTaskToolUse(toolUseID, prompt string) string {
