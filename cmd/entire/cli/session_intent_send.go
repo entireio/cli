@@ -83,15 +83,25 @@ func awayFromHomeAttrs(sessionID, root, home string) []any {
 // a sender for it. It makes no network call itself, and a failure never fails
 // the hook.
 func recordSessionIntent(ctx context.Context, sessionID, intent string) {
-	storeSessionIntent(ctx, sessionID, intent, time.Time{})
+	storeSessionIntent(ctx, sessionID, intent, nil)
 }
 
-// storeSessionIntent is recordSessionIntent for an intent read from the
-// turn's transcript at turn end when statedAt, the time of the line that
-// states it, is set. Such an intent never replaces one a tool hook recorded:
-// it is stored only over no intent, or over one also read at turn end that
-// was set before statedAt, so a stale read cannot put an older echo back.
-func storeSessionIntent(ctx context.Context, sessionID, intent string, statedAt time.Time) {
+// recordSessionIntentReadAtTurnEnd is recordSessionIntent for an intent read
+// from the turn's transcript at turn end, where statedAt is the time of the
+// line that states it. Such an intent never replaces one a tool hook
+// recorded: it is stored only over no intent, or over one also read at turn
+// end and stated before statedAt, so a stale read cannot put an older echo
+// back.
+func recordSessionIntentReadAtTurnEnd(ctx context.Context, sessionID, intent string, statedAt time.Time) {
+	if statedAt.IsZero() {
+		return
+	}
+	storeSessionIntent(ctx, sessionID, intent, &statedAt)
+}
+
+// storeSessionIntent stores an intent a tool hook caught (statedAt nil, the
+// intent is dated now) or one read at turn end and stated at statedAt.
+func storeSessionIntent(ctx context.Context, sessionID, intent string, statedAt *time.Time) {
 	logCtx := logging.WithComponent(ctx, "session-intent")
 	if !sessionIntentSendingOn(ctx) {
 		return
@@ -133,13 +143,16 @@ func storeSessionIntent(ctx context.Context, sessionID, intent string, statedAt 
 		if si.Text == text || si.EndedAt != nil {
 			return strategy.ErrMutationSkip
 		}
-		readAtTurnEnd := !statedAt.IsZero()
-		if readAtTurnEnd && si.Text != "" && (!si.ReadAtTurnEnd || !statedAt.After(si.SetAt)) {
-			return strategy.ErrMutationSkip
+		setAt := now
+		if statedAt != nil {
+			if si.Text != "" && (!si.ReadAtTurnEnd || !statedAt.After(si.SetAt)) {
+				return strategy.ErrMutationSkip
+			}
+			setAt = *statedAt
 		}
 		si.Text = text
-		si.SetAt = now
-		si.ReadAtTurnEnd = readAtTurnEnd
+		si.SetAt = setAt
+		si.ReadAtTurnEnd = statedAt != nil
 		if !si.Blocked(now) {
 			si.SpawnedAt = &now
 			spawn = true

@@ -2018,11 +2018,16 @@ func TestSessionIntent_TurnEndRecordsUncaughtIntent(t *testing.T) {
 	env, server := newSessionIntentEnv(t)
 	sess := env.NewSession()
 	require.NoFileExists(t, sess.TranscriptPath, "a first turn starts before its transcript exists")
-	runUncaughtIntentTurn(t, env, sess, ran("ls"), ran(intentEchoCommand("make the button red")))
+	startClaudeTurn(t, env, sess, "make the button red")
+	statedAt := time.Now().UTC().Truncate(time.Millisecond)
+	sess.TranscriptBuilder.Now = func() time.Time { return statedAt }
+	writeClaudeTurn(t, sess, "make the button red", ran("ls"), ran(intentEchoCommand("make the button red")))
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
 
 	si := sessionIntentState(t, env, sess.ID)
 	require.NotNil(t, si, "the turn end recorded no intent")
 	require.Equal(t, "make the button red", si.Text)
+	require.True(t, si.SetAt.Equal(statedAt), "the intent is dated when the agent stated it, not when the turn ended: %s, want %s", si.SetAt, statedAt)
 	require.True(t, spawnedRecently(t, env, sess.ID), "the turn end must start a sender")
 
 	runSender(t, env, sess.ID)
