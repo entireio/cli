@@ -546,10 +546,16 @@ func TestDetectPII_AddressLocalityTail(t *testing.T) {
 		// "Street, Unit, City, ST ZIP" collapses to one token.
 		{"456 Oak Ave, Suite 5", "[REDACTED_ADDRESS], Suite 5"},
 		{"456 Oak Ave, Unit 12, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
+		{"456 Oak Ave, Apt #4, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
+		{"456 Oak Ave, Ste. 200, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
 		{"5 Main St, Suite 5, Meeting at noon", "[REDACTED_ADDRESS], Suite 5, Meeting at noon"},
 		{"Room 12, Building C", "Room 12, Building C"},
 		// A truncated ZIP+4 is refused rather than partially extended.
 		{"5 Main St, Springfield, IL 62701-12", "[REDACTED_ADDRESS], Springfield, IL 62701-12"},
+		// A city word running into a token the region patterns did not
+		// take keeps the whole token, not just its letters.
+		{"221 Baker Street, London NW16XE", "[REDACTED_ADDRESS]"},
+		{"5 Main St, OR97477 today", "[REDACTED_ADDRESS] today"},
 		// No street line, no claim: locality text alone is untouched.
 		{"Springfield, OR 97477", "Springfield, OR 97477"},
 		{"meet in, Room 4", "meet in, Room 4"},

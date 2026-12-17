@@ -134,13 +134,17 @@ var (
 	addressUSRegion  = `[A-Z]{2}[ \t]+\d{5}(?:-\d{4})?`
 	addressUKRegion  = `[A-Z]{1,2}\d[A-Z\d]?[ \t]+\d[A-Z]{2}`
 	addressRegionSep = `(?:,[ \t]*|[ \t]+)`
-	// A secondary-unit designator plus its identifier and trailing comma,
-	// e.g. "Unit 12," — only valid inside a region-anchored span.
-	addressUnitPrefix = `(?:` +
-		`(?:Suite|Ste|Unit|Apt|Apartment|Floor|Fl|Room|Rm|Dept|Department|` +
+	// addressUnitDesignators are USPS secondary-unit designators. They are
+	// address grammar, not a locality: a city-only extension never starts with
+	// one, and a region-anchored extension may skip over one ("Unit 12,").
+	addressUnitDesignators = `(?:Suite|Ste|Unit|Apt|Apartment|Floor|Fl|Room|Rm|Dept|Department|` +
 		`Building|Bldg|Bldng|Lot|Space|Box|Po|Pmb|Hangar|Hanger|Slip|Trlr|` +
-		`Trailer|Camp|Pier|Dock|Berth)[ \t]+[A-Za-z0-9][A-Za-z0-9-]*[ \t]*,[ \t]*` +
-		`)?`
+		`Trailer|Camp|Pier|Dock|Berth)`
+	// A secondary-unit designator plus its identifier and trailing comma,
+	// e.g. "Unit 12,", "Apt #4," or "Ste. 200," — only valid inside a
+	// region-anchored span.
+	addressUnitPrefix = `(?:` + addressUnitDesignators +
+		`\.?(?:[ \t]+#?|[ \t]*#)[ \t]*[A-Za-z0-9][A-Za-z0-9-]*[ \t]*,[ \t]*)?`
 
 	// City plus a required region: the postcode vouches for the whole span,
 	// so a secondary-unit segment may precede the city.
@@ -158,9 +162,7 @@ var (
 	// First-word check for the city-only extension.
 	addressUnitDesignator = regexp.MustCompile(
 		`(?i)^[ \t]*(?:[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\b)?[ \t]*,[ \t]*` +
-			`(?:Suite|Ste|Unit|Apt|Apartment|Floor|Fl|Room|Rm|Dept|Department|` +
-			`Building|Bldg|Bldng|Lot|Space|Box|Po|Pmb|Hangar|Hanger|Slip|Trlr|` +
-			`Trailer|Camp|Pier|Dock|Berth)\b`)
+			addressUnitDesignators + `\b`)
 )
 
 // emailAllowPatterns are email patterns that should NOT be treated as PII.
@@ -307,7 +309,7 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 				loc[0], loc[1] = start, end
 			}
 			if builtinAddress {
-				loc[1] = extendAddressLocality(s, loc[1])
+				loc[1] = extendAddressLocality(text, loc[1])
 			}
 			regions = append(regions, taggedRegion{
 				region:    region{loc[0], loc[1]},
@@ -403,6 +405,10 @@ func mayMatchPII(re *regexp.Regexp, s string) bool {
 // designator (Suite, Unit, ...) is address grammar rather than a locality
 // and is rejected; a region-anchored span is always taken because the
 // postcode vouches for it.
+//
+// s must be the text the street line was matched in: for the built-in
+// patterns that is the unemphasized text, so a closing markdown underscore
+// does not hide the word boundary after a ZIP or postcode.
 func extendAddressLocality(s string, end int) int {
 	rest := s[end:]
 	for _, re := range []*regexp.Regexp{addressTailFull, addressTailRegion, addressTailCity} {
@@ -417,8 +423,16 @@ func extendAddressLocality(s string, end int) int {
 		pos := end + len(m)
 		// A '-' + digit right after a ZIP means a truncated ZIP+4; refuse
 		// the partial region rather than leak the remainder.
-		if pos < len(s) && s[pos] == '-' && pos+1 < len(s) && s[pos+1] >= '0' && s[pos+1] <= '9' {
+		if pos+1 < len(s) && s[pos] == '-' && isDigit(s[pos+1]) {
 			return end
+		}
+		// A city word that runs straight into a digit is the start of a
+		// token the region patterns did not take (London NW16XE): take the
+		// whole token rather than leave its tail in clear.
+		if re == addressTailCity && pos < len(s) && isDigit(s[pos]) {
+			for pos < len(s) && isASCIIAlnum(s[pos]) {
+				pos++
+			}
 		}
 		return pos
 	}
