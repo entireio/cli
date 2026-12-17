@@ -247,8 +247,8 @@ func TestCrossRepoHomeID_DoesNotNameTheRepository(t *testing.T) {
 // A claim is evidence only for a pointer of the claiming agent.
 func TestSelectCrossRepoPointer_ClaimMatchesAgentType(t *testing.T) {
 	t.Parallel()
-	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA, AgentType: agent.AgentTypeClaudeCode}
-	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB, AgentType: agent.AgentTypeClaudeCode}
+	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA, AgentType: agent.AgentTypeClaudeCode, Worktree: "/w"}
+	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB, AgentType: agent.AgentTypeClaudeCode, Worktree: "/w"}
 	depths := map[proclive.Identity]int{ownerA: 2, ownerB: 1}
 	claim := func(id string, at types.AgentType) agent.CallerSessionCandidate {
 		return agent.CallerSessionCandidate{SessionID: id, AgentType: at}
@@ -284,8 +284,8 @@ func TestSelectCrossRepoPointer_SharedOwnerClaimNeedsRecency(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	older := now.Add(-time.Hour)
-	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA}
-	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA}
+	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA, Worktree: "/w"}
+	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA, Worktree: "/w"}
 	last := func(times map[string]time.Time) func(crossRepoPointer) *time.Time {
 		return func(p crossRepoPointer) *time.Time {
 			if at, ok := times[p.SessionID]; ok {
