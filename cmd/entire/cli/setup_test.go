@@ -5212,7 +5212,8 @@ func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
 		t.Errorf("expected 'Ready.' in output, got: %s", output)
 	}
 
-	// Verify settings were saved with telemetry enabled (--yes default)
+	// --yes with --agent asks nothing about telemetry and records nothing;
+	// it says where to set it instead.
 	s, err := LoadEntireSettings(context.Background())
 	if err != nil {
 		t.Fatalf("failed to load settings: %v", err)
@@ -5220,8 +5221,11 @@ func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
 	if !s.Enabled {
 		t.Error("expected enabled=true")
 	}
-	if !s.IsTelemetryEnabled() {
-		t.Errorf("telemetry = %v, want true: --yes records consent", s.Telemetry)
+	if s.Telemetry != nil {
+		t.Errorf("telemetry = %v, want unset: --yes with --agent records no consent", *s.Telemetry)
+	}
+	if !strings.Contains(output, "Telemetry was not asked about") {
+		t.Errorf("expected a note that telemetry was not asked about, got: %s", output)
 	}
 }
 
@@ -6116,10 +6120,10 @@ func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *test
 // `enable --agent` settles telemetry by the same rule as the interactive
 // enable, except that it never asks: an answer in the user settings file
 // stays there, --telemetry=false still writes an opt-out,
-// ENTIRE_TELEMETRY_OPTOUT answers only an open question, --yes records
-// consent in the person's own local file rather than the committed one, where
-// it would opt in the whole team, and without --yes an open question stays
-// open.
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, and otherwise the
+// question stays open. --yes does not record consent here: in the committed
+// file it would opt in the whole team, and in the local file it would outrank
+// every later opt-out written anywhere else.
 func TestSetupAgentHooksNonInteractive_Telemetry(t *testing.T) {
 	const answeredInUserFile = `{"preferences": {"telemetry": true}}`
 	tests := []struct {
@@ -6133,13 +6137,13 @@ func TestSetupAgentHooksNonInteractive_Telemetry(t *testing.T) {
 		wantEffective bool
 	}{
 		{name: "an answer in the target survives the environment opt-out", projectFile: `{"enabled": true, "telemetry": true}`, opts: EnableOptions{Telemetry: true}, envOptOut: "1", wantProject: "true", wantEffective: true},
-		{name: "yes records consent in the local target", opts: EnableOptions{Telemetry: true, Yes: true, UseLocalSettings: true}, wantLocal: "true", wantEffective: true},
+		{name: "yes leaves an open question open in the local target", opts: EnableOptions{Telemetry: true, Yes: true, UseLocalSettings: true}},
 		{name: "answered elsewhere is left there", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true}, wantProject: "", wantEffective: true},
 		{name: "answered elsewhere is left there with yes", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true, Yes: true}, wantProject: "", wantEffective: true},
 		{name: "explicit opt-out is still written", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: false}, wantProject: "false", wantEffective: true},
 		{name: "environment opt-out does not override an answer", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true}, envOptOut: "1", wantProject: "", wantEffective: true},
 		{name: "environment opt-out answers an open question", opts: EnableOptions{Telemetry: true, Yes: true}, envOptOut: "1", wantProject: "false"},
-		{name: "yes records consent in the local file, not the committed one", opts: EnableOptions{Telemetry: true, Yes: true}, wantProject: "", wantLocal: "true", wantEffective: true},
+		{name: "yes leaves an open question open", opts: EnableOptions{Telemetry: true, Yes: true}},
 		{name: "an open question stays open without yes", opts: EnableOptions{Telemetry: true}, wantProject: ""},
 	}
 	for _, tt := range tests {

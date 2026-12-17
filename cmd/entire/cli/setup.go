@@ -2618,20 +2618,18 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return err
 	}
 
-	// This path never asks. --yes is kept out of the shared rule and its
-	// consent recorded in the local file below instead: the target may be
-	// the committed file, where one person's --yes would opt in the whole
-	// team. A question nothing settles stays open: the key is not written,
-	// which leaves telemetry off (see IsTelemetryEnabled).
-	settled := settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, false), false)
+	// This path never asks, and --yes records no consent here: in the
+	// committed file it would opt in the whole team, and in the local file
+	// it would outrank every later opt-out written anywhere else. A question
+	// nothing settles stays open: the key is not written, which leaves
+	// telemetry off (see IsTelemetryEnabled).
+	telemetrySettled := settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, false), false)
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
-	if !settled && opts.Yes {
-		if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "telemetry", true); err != nil {
-			fmt.Fprintf(w, "Warning: telemetry choice not saved: %v\n", err)
-		}
+	if !telemetrySettled && opts.Yes {
+		printTelemetryNotAsked(w)
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
 		return err
