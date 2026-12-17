@@ -37,7 +37,8 @@ import (
 // (checkpoint.WriteSessionRef) to a bare repository under the per-user data
 // directory: <data>/personal/sessions.git. The ref holds the transcript
 // redacted with the repository-independent rule set (the built-ins plus
-// user_redaction.all). Nothing pushes it yet. It is per user, so no
+// user_redaction.all), and queues the ref for upload to the personal
+// repository (personal_store_upload.go). It is per user, so no
 // repository-scoped command deletes it: `entire doctor` reports where it is
 // and `entire personal-repo reset` removes it.
 //
@@ -253,10 +254,11 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("write the session ref: %w", err)
 	}
-	if wrote {
-		gcPersonalStore(ctx, dir)
+	if !wrote {
+		return false, nil
 	}
-	return wrote, nil
+	gcPersonalStore(ctx, dir)
+	return true, enqueueSessionRef(ctx, repo, ref)
 }
 
 // readSessionTranscript reads req's transcript through ag's session store

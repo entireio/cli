@@ -18,7 +18,8 @@ import (
 
 // sessionRefCmdName is the hidden command a homeless session's turn end and
 // session end start, detached, to write its session ref to the personal
-// store (strategy.WriteSessionRefFor).
+// store (strategy.WriteSessionRefFor), then, when a personal repository is
+// set, the detached upload.
 const sessionRefCmdName = "__session_ref"
 
 // sessionRefTimeout bounds the detached child's work, its wait for an
@@ -44,7 +45,10 @@ func newSessionRefCmd() *cobra.Command {
 			defer cancel()
 			req, err := flags.request()
 			if err == nil {
-				_, err = strategy.WriteSessionRefFor(ctx, req)
+				var wrote bool
+				if wrote, err = strategy.WriteSessionRefFor(ctx, req); wrote && err == nil {
+					startPersonalRepoDrainIfSet(ctx, spawnPersonalRepoDrain)
+				}
 			}
 			if err != nil {
 				msg := err.Error()

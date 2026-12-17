@@ -316,3 +316,42 @@ func TestWriteSessionRef_ConcurrentWritersAllLand(t *testing.T) {
 	}
 	assert.Equal(t, writers-1, commits, "every write is one commit on a linear history")
 }
+
+// Recovering lost local history writes the local tree as one commit on top of
+// the remote tip, so the next push fast-forwards and the remote's commits stay
+// in its history.
+func TestRebaseSessionRef_WritesLocalTreeOnRemoteTip(t *testing.T) {
+	t.Parallel()
+	repo, _ := newBareStore(t)
+	ctx := context.Background()
+	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	require.NoError(t, err)
+	remoteRef := plumbing.ReferenceName("refs/entire-fetch-tmp/remote")
+	_, err = WriteSessionRef(ctx, repo, remoteRef, content(lines(2, 100)))
+	require.NoError(t, err)
+	remoteTip := readStored(t, repo, remoteRef).commit
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(4, 0)))
+	require.NoError(t, err)
+	local := readStored(t, repo, ref)
+
+	got, err := RebaseSessionRef(ctx, repo, ref, remoteTip.Hash)
+	require.NoError(t, err)
+	rebased := readStored(t, repo, ref)
+	assert.Equal(t, got, rebased.commit.Hash)
+	assert.Equal(t, []plumbing.Hash{remoteTip.Hash}, rebased.commit.ParentHashes)
+	assert.Equal(t, local.commit.TreeHash, rebased.commit.TreeHash, "the local tree is kept whole")
+
+	// The next write appends on top of the rebased tip.
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(5, 0)))
+	require.NoError(t, err)
+	assert.Equal(t, []plumbing.Hash{got}, readStored(t, repo, ref).commit.ParentHashes)
+}
+
+func TestRebaseSessionRef_MissingRef(t *testing.T) {
+	t.Parallel()
+	repo, _ := newBareStore(t)
+	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	require.NoError(t, err)
+	_, err = RebaseSessionRef(context.Background(), repo, ref, plumbing.ZeroHash)
+	require.Error(t, err)
+}
