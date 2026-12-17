@@ -122,7 +122,7 @@ func (f *fakePersonalCore) server(t *testing.T) string {
 				ClusterHost:  coreapi.NewOptString(f.clusterHost),
 				Path:         coreapi.NewOptString("/et/my-sessions/checkpoints"),
 				Visibility:   coreapi.NewOptString(f.visibility),
-				Capabilities: coreapi.NewOptRepoCapabilities(coreapi.RepoCapabilities{CanPull: true, CanPush: f.canPush}),
+				Capabilities: coreapi.RepoCapabilities{CanPull: true, CanPush: f.canPush},
 				Placements:   []coreapi.RepoPlacement{},
 			}
 		case "/repos/" + testPersonalRepoID + "/grants":
@@ -131,7 +131,7 @@ func (f *fakePersonalCore) server(t *testing.T) string {
 			body = &coreapi.ListRepoCollaboratorsOutputBody{Collaborators: f.repoCollaborators}
 		case "/projects/" + testPersonalProject:
 			body = &coreapi.Project{
-				ID: testPersonalProject, Name: "my-sessions", OwnerId: f.ownerID, OwnerType: f.ownerType,
+				Provider: coreapi.ProjectProviderEntire, ID: testPersonalProject, Name: "my-sessions", OwnerId: f.ownerID, OwnerType: f.ownerType,
 				OwnerName: coreapi.NewOptString("someone"), CreatedAt: time.Unix(0, 0).UTC(), Region: "us",
 			}
 		case "/projects/" + testPersonalProject + "/members":

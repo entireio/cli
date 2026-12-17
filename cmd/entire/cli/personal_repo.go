@@ -218,7 +218,7 @@ func countOtherProjectMembers(ctx context.Context, c *coreapi.Client, projectID,
 
 func countOtherProjectCollaborators(ctx context.Context, c *coreapi.Client, projectID, account string) (int, error) {
 	return countPages("project collaborators", func(token coreapi.OptString) (int, string, error) {
-		out, err := c.ListProjectCollaborators(ctx, coreapi.ListProjectCollaboratorsParams{ProjectId: projectID, PageToken: token})
+		out, err := c.ListProjectCollaborators(ctx, coreapi.ListProjectCollaboratorsParams{ProjectId: projectID, Cursor: token})
 		if err != nil {
 			return 0, "", err
 		}
@@ -232,7 +232,7 @@ func countOtherProjectCollaborators(ctx context.Context, c *coreapi.Client, proj
 				n++
 			}
 		}
-		return n, out.Response.NextPageToken.Or(""), nil
+		return n, out.Response.NextCursor.Or(""), nil
 	})
 }
 
@@ -279,7 +279,7 @@ func countOtherRepoCollaborators(ctx context.Context, c *coreapi.Client, repoID,
 // personalRepoUploadURL checks the caller can push to repo and returns its
 // entire:// URL.
 func personalRepoUploadURL(repo *coreapi.Repo) (string, error) {
-	if caps, ok := repo.Capabilities.Get(); !ok || !caps.CanPush {
+	if !repo.Capabilities.CanPush {
 		name := strings.TrimPrefix(strings.TrimSpace(repo.Path.Or("")), "/")
 		if name == "" {
 			name = repo.Name
