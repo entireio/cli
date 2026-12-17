@@ -19,7 +19,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
-	_ "github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/agent/vogon"
@@ -6180,6 +6180,45 @@ func TestSetupAgentHooksNonInteractive_Telemetry(t *testing.T) {
 				t.Errorf("effective telemetry = %v, want %v", got, tt.wantEffective)
 			}
 		})
+	}
+}
+
+// hookInstallEditsTarget is Claude Code with a hook install during which
+// something else rewrites the settings file the enable is about to save.
+type hookInstallEditsTarget struct {
+	*claudecode.ClaudeCodeAgent
+
+	edit func()
+}
+
+func (a hookInstallEditsTarget) InstallHooks(ctx context.Context, force bool) (int, error) {
+	n, err := a.ClaudeCodeAgent.InstallHooks(ctx, force)
+	a.edit()
+	return n, err
+}
+
+// The target is checked before the hook install but read for the save only
+// after it, so an edit made while an agent's installer runs is kept.
+func TestSetupAgentHooksNonInteractive_KeepsAnEditMadeDuringHookInstall(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	writeSettings(t, `{"enabled": true, "telemetry": true}`)
+
+	claude, ok := claudecode.NewClaudeCodeAgent().(*claudecode.ClaudeCodeAgent)
+	if !ok {
+		t.Fatal("NewClaudeCodeAgent() is not a *ClaudeCodeAgent")
+	}
+	ag := hookInstallEditsTarget{ClaudeCodeAgent: claude, edit: func() {
+		writeSettings(t, `{"enabled": true, "telemetry": false}`)
+	}}
+	var buf bytes.Buffer
+	if err := setupAgentHooksNonInteractive(context.Background(), &buf, ag, EnableOptions{Telemetry: true}); err != nil {
+		t.Fatalf("setupAgentHooksNonInteractive() error = %v\n%s", err, buf.String())
+	}
+
+	if got, want := string(rawSettings(t, settings.LoadProjectRaw)["telemetry"]), "false"; got != want {
+		t.Errorf("project telemetry = %q, want %q: the edit made during the hook install was overwritten", got, want)
 	}
 }
 
