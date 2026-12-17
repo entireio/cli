@@ -3563,6 +3563,11 @@ type StartedTurn struct {
 	// AgentType is the session's owner after this turn start's corrections;
 	// empty when no owner is known.
 	AgentType types.AgentType
+	// PreviousTurnRunning: the session's last turn had not ended when this one
+	// started, as when the user interrupted it and the agent sent no Stop.
+	// Read under the lock. It has no time bound: a prompt sent an hour after
+	// an interrupt still finds that turn's edits unsaved.
+	PreviousTurnRunning bool
 }
 
 // ErrDuplicateTurnStart is InitializeSessionForPrompt finding that this
@@ -3694,6 +3699,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	// start won the race and saved its own; either way the saved one is the
 	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
+		previousTurnRunning := state.Phase.IsActive()
 		if err := claimTurnStart(state, dedupe); err != nil {
 			return err
 		}
@@ -3704,7 +3710,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 		}
 		captureSessionBranch(repo, state)
 		captureSessionOwner(state)
-		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType, PreviousTurnRunning: previousTurnRunning}
 		return nil
 	})
 	if errors.Is(mutErr, ErrDuplicateTurnStart) {
@@ -3752,6 +3758,7 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 			slog.String("adopted_into_worktree", state.AdoptedIntoWorktreePath))
 		return out, ErrMutationSkip
 	}
+	previousTurnRunning := state.Phase.IsActive()
 	if err := claimTurnStart(state, in.dedupe); err != nil {
 		return out, err
 	}
@@ -3816,7 +3823,7 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 
 	state.LastCheckpointID = ""
 	state.TurnCheckpointIDs = nil
-	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
+	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType, PreviousTurnRunning: previousTurnRunning}
 	return out, nil
 }
 

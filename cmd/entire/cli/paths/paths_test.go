@@ -254,3 +254,28 @@ func TestNormalizeMSYSPath(t *testing.T) {
 		})
 	}
 }
+
+// TestWithDriveLetterWindows: MSYS and drive-less spellings get the cwd's
+// drive; a UNC path, in either slash, is already absolute.
+func TestWithDriveLetterWindows(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != osWindows {
+		if got := WithDriveLetter("/c/repo/a.txt", "/repo"); got != "/c/repo/a.txt" {
+			t.Errorf("WithDriveLetter = %q, want it unchanged off Windows", got)
+		}
+		return
+	}
+	cwd := `D:\repo`
+	for p, want := range map[string]string{
+		"/c/repo/a.txt":        "C:/repo/a.txt",
+		"/repo/a.txt":          "D:/repo/a.txt",
+		`\repo\a.txt`:          `D:\repo\a.txt`,
+		"//server/share/a.txt": "//server/share/a.txt",
+		`\\server\share\a.txt`: `\\server\share\a.txt`,
+		`D:\repo\a.txt`:        `D:\repo\a.txt`,
+	} {
+		if got := WithDriveLetter(p, cwd); got != want {
+			t.Errorf("WithDriveLetter(%q) = %q, want %q", p, got, want)
+		}
+	}
+}
