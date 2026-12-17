@@ -3,6 +3,11 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -622,4 +627,103 @@ func TestApplyTransition_ClearEndedAtRunsDespiteHandlerError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Nil(t, state.EndedAt, "ClearEndedAt must run despite earlier handler error")
+}
+
+// transitions the doc deliberately leaves out: they change nothing, so drawing
+// them would only add noise to the scenario document.
+var undocumentedNoOps = []string{
+	"idle --> idle : TurnEnd",
+	"idle --> idle : SessionStart",
+	"ended --> ended : TurnEnd",
+	"ended --> ended : SessionStop",
+	"ended --> ended : Compaction",
+}
+
+func TestCheckpointScenariosDiagramMatchesCode(t *testing.T) {
+	t.Parallel()
+
+	docPath := filepath.Join("..", "..", "..", "..", "docs", "architecture", "checkpoint-scenarios.md")
+	content, err := os.ReadFile(docPath)
+	require.NoError(t, err)
+
+	block, ok := firstMermaidStateDiagram(string(content))
+	require.True(t, ok, "checkpoint-scenarios.md has no state diagram")
+
+	docEdges := mermaidEdges(block)
+	codeEdges := mermaidEdges(MermaidDiagram())
+	omitted := make(map[string]bool, len(undocumentedNoOps))
+	for _, edge := range undocumentedNoOps {
+		omitted[edge] = true
+	}
+
+	var missing, extra []string
+	for edge := range codeEdges {
+		if !docEdges[edge] && !omitted[edge] {
+			missing = append(missing, edge)
+		}
+	}
+	for edge := range docEdges {
+		if !codeEdges[edge] {
+			extra = append(extra, edge)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+
+	assert.Empty(t, missing, "transitions of the state machine that the doc neither shows nor lists as an omitted no-op")
+	assert.Empty(t, extra, "transitions in the doc that the state machine does not have")
+}
+
+// firstMermaidStateDiagram returns the body of the first mermaid block that
+// holds a state diagram.
+func firstMermaidStateDiagram(doc string) (string, bool) {
+	const fence = "```mermaid\n"
+	rest := doc
+	for {
+		start := strings.Index(rest, fence)
+		if start < 0 {
+			return "", false
+		}
+		rest = rest[start+len(fence):]
+		end := strings.Index(rest, "```")
+		if end < 0 {
+			return "", false
+		}
+		if block := rest[:end]; strings.Contains(block, "stateDiagram") {
+			return block, true
+		}
+		rest = rest[end:]
+	}
+}
+
+// mermaidEdges turns a state diagram into a set of "from --> to : event" edges.
+// State declarations, the start marker and parenthetical annotations are
+// dropped, so the doc can keep its hook names next to the events.
+func mermaidEdges(diagram string) map[string]bool {
+	edges := make(map[string]bool)
+	for _, line := range strings.Split(diagram, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "stateDiagram") || strings.HasPrefix(line, "state ") {
+			continue
+		}
+		from, rest, found := strings.Cut(line, "-->")
+		if !found {
+			continue
+		}
+		from = strings.TrimSpace(from)
+		if from == "[*]" {
+			continue
+		}
+		to, label, _ := strings.Cut(rest, ":")
+		// Keep the event and its condition, drop the action after the slash:
+		// the doc names actions where they matter and that is not what this
+		// test is checking.
+		label, _, _ = strings.Cut(label, "/")
+		label = strings.TrimSpace(label)
+		if i := strings.Index(label, "("); i >= 0 {
+			label = strings.TrimSpace(label[:i])
+		}
+		edges[fmt.Sprintf("%s --> %s : %s", strings.ToLower(from), strings.ToLower(strings.TrimSpace(to)), label)] = true
+	}
+	return edges
 }
