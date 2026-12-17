@@ -129,6 +129,11 @@ func TestPrePushRef_LegacyShadowBranch(t *testing.T) {
 	}{
 		{PrePushRef{LocalRef: shadow, RemoteRef: main}, branch},
 		{PrePushRef{LocalRef: "HEAD", RemoteRef: shadow}, branch},
+		{PrePushRef{LocalRef: "refs/remotes/origin/" + branch, RemoteRef: "refs/remotes/origin/" + branch}, "origin/" + branch},
+		{PrePushRef{LocalRef: "refs/remotes/team/fork/" + branch}, "team/fork/" + branch},
+		{PrePushRef{LocalRef: "refs/remotes/" + branch}, ""},
+		{PrePushRef{LocalRef: "refs/remotes/origin/entire/checkpoints/v1"}, ""},
+		{PrePushRef{LocalRef: "refs/remotes/origin/main"}, ""},
 		{PrePushRef{LocalRef: "refs/tags/" + branch}, ""},
 		{PrePushRef{LocalRef: "refs/heads/entire/abcdef1"}, ""},
 		{PrePushRef{LocalRef: "refs/heads/entire/checkpoints/v1"}, ""},
