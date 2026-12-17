@@ -10,6 +10,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/cursor"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 )
 
@@ -50,20 +51,21 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 		check    func(proclive.Identity) proclive.Liveness
 		want     string
 	}{
-		"claimed in-progress turn links":    {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, a0, allAlive, "h"},
-		"owner not an ancestor":             {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, nil, allAlive, ""},
-		"unclaimed is never linked":         {[]crossRepoPointer{inTurn("h", ownerA)}, nil, a0, allAlive, ""},
-		"env names another session":         {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"zz"}, a0, allAlive, ""},
-		"ended session":                     {[]crossRepoPointer{ended}, []string{"h"}, a0, allAlive, ""},
-		"owner exited":                      {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, a0, dead, ""},
-		"idle after turn end":               {[]crossRepoPointer{idle}, []string{"h"}, a0, allAlive, ""},
-		"stale turn after a missed end":     {[]crossRepoPointer{stale}, []string{"h"}, a0, allAlive, ""},
-		"IDE owner hosts user terminals":    {[]crossRepoPointer{ide}, []string{"h"}, a0, allAlive, ""},
-		"owner shared with a homed session": {[]crossRepoPointer{inTurn("h", ownerA), homedSameOwner}, []string{"h"}, a0, allAlive, ""},
-		// One process can run several sessions, so an older open session of
-		// the owner could have made the commit: no link.
-		"another open session of the owner": {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, []string{"h"}, a0, allAlive, ""},
-		"tie between two claimed sessions":  {[]crossRepoPointer{inTurn("h", ownerA), inTurn("h2", ownerB)}, []string{"h", "h2"}, map[proclive.Identity]int{ownerA: 0, ownerB: 0}, allAlive, ""},
+		"claimed in-progress turn links": {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, a0, allAlive, "h"},
+		"owner not an ancestor":          {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, nil, allAlive, ""},
+		"unclaimed is never linked":      {[]crossRepoPointer{inTurn("h", ownerA)}, nil, a0, allAlive, ""},
+		"env names another session":      {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"zz"}, a0, allAlive, ""},
+		"ended session":                  {[]crossRepoPointer{ended}, []string{"h"}, a0, allAlive, ""},
+		"owner exited":                   {[]crossRepoPointer{inTurn("h", ownerA)}, []string{"h"}, a0, dead, ""},
+		"idle after turn end":            {[]crossRepoPointer{idle}, []string{"h"}, a0, allAlive, ""},
+		"stale turn after a missed end":  {[]crossRepoPointer{stale}, []string{"h"}, a0, allAlive, ""},
+		"IDE owner hosts user terminals": {[]crossRepoPointer{ide}, []string{"h"}, a0, allAlive, ""},
+		// One process can run several sessions; the claim names which.
+		"named session beside a homed one on its owner": {[]crossRepoPointer{inTurn("h", ownerA), homedSameOwner}, []string{"h"}, a0, allAlive, "h"},
+		"two sessions on one owner, env names one":      {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, []string{"h"}, a0, allAlive, "h"},
+		"two sessions on one owner, no env":             {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, nil, a0, allAlive, ""},
+		"two sessions on one owner, env names unknown":  {[]crossRepoPointer{inTurn("h", ownerA), otherInTurn}, []string{"zz"}, a0, allAlive, ""},
+		"tie between two claimed sessions":              {[]crossRepoPointer{inTurn("h", ownerA), inTurn("h2", ownerB)}, []string{"h", "h2"}, map[proclive.Identity]int{ownerA: 0, ownerB: 0}, allAlive, ""},
 		// Homed and homeless sessions in one process tree: the claim picks the
 		// homeless session nearest the commit...
 		"homeless nearer than a homed outer session": {[]crossRepoPointer{inTurn("h", ownerA), homedOuter}, []string{"h"}, map[proclive.Identity]int{ownerA: 0, ownerB: 1}, allAlive, "h"},
@@ -77,7 +79,7 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ev := evidence(tc.env, tc.depths)
-			ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, tc.pointers, now, tc.check) }
+			ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, now, tc.check) }
 			got := selectCrossRepoPointer(tc.pointers, ev)
 			switch {
 			case tc.want == "" && got != nil:
@@ -86,6 +88,47 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 				t.Fatalf("got %+v, want session %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A claim names a session and its agent: another agent's variable carrying
+// the same ID does not link it.
+func TestSelect_HomelessClaimMatchesAgent(t *testing.T) {
+	t.Parallel()
+	now := t0.Add(time.Minute)
+	pointers := []crossRepoPointer{inTurn("h", ownerA), inTurn("h2", ownerA)}
+	for agentType, want := range map[types.AgentType]string{agent.AgentTypeClaudeCode: "h", agent.AgentTypeCodex: ""} {
+		ev := evidence(nil, map[proclive.Identity]int{ownerA: 0})
+		ev.envClaims = []agent.CallerSessionCandidate{{SessionID: "h", AgentType: agentType}}
+		ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, now, allAlive) }
+		got := selectCrossRepoPointer(pointers, ev)
+		if (want == "" && got != nil) || (want != "" && (got == nil || got.SessionID != want)) {
+			t.Errorf("claim by %s: got %+v, want %q", agentType, got, want)
+		}
+	}
+}
+
+// Codex app-server runs concurrent threads in one process: every git
+// process has the app-server as its parent, and only CODEX_SESSION_ID (the
+// thread's own ID, which Codex hooks also report as the session ID) tells
+// them apart. Each commit links to the thread its variable names.
+func TestSelect_HomelessCodexThreadsInOneProcess(t *testing.T) {
+	t.Parallel()
+	now := t0.Add(time.Minute)
+	const threadA, threadB = "01a2817d-4688-7431-9732-d5e8f48c6d55", "01a2817d-46ff-78f1-9785-6b88ed64e255"
+	codexThread := func(id string) crossRepoPointer {
+		p := inTurn(id, ownerA)
+		p.AgentType = agent.AgentTypeCodex
+		return p
+	}
+	pointers := []crossRepoPointer{codexThread(threadA), codexThread(threadB)}
+	for _, want := range []string{threadA, threadB} {
+		ev := evidence(nil, map[proclive.Identity]int{ownerA: 0})
+		ev.envClaims = []agent.CallerSessionCandidate{{SessionID: want, AgentType: agent.AgentTypeCodex}}
+		ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, now, allAlive) }
+		if got := selectCrossRepoPointer(pointers, ev); got == nil || got.SessionID != want {
+			t.Errorf("CODEX_SESSION_ID=%s: got %+v", want, got)
+		}
 	}
 }
 
@@ -104,7 +147,7 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 	if p.TurnState != homelessTurnInProgress || p.TurnID == "" || !p.TurnStartedAt.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("after turn start: %+v", p)
 	}
-	if !homelessLinkable(p, []crossRepoPointer{p}, t0.Add(2*time.Minute), allAlive) {
+	if !homelessLinkable(p, t0.Add(2*time.Minute), allAlive) {
 		t.Fatal("a recorded turn start is not linkable")
 	}
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnEnd, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(3 * time.Minute)})
@@ -112,7 +155,7 @@ func TestHomelessRecorder_TurnState(t *testing.T) {
 	if p.TurnState != homelessTurnIdle {
 		t.Fatalf("after turn end: %+v", p)
 	}
-	if homelessLinkable(p, []crossRepoPointer{p}, t0.Add(4*time.Minute), allAlive) {
+	if homelessLinkable(p, t0.Add(4*time.Minute), allAlive) {
 		t.Fatal("a session after turn end is linkable")
 	}
 	RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0.Add(5 * time.Minute), TurnID: "agent-turn"})

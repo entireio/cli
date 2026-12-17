@@ -24,8 +24,12 @@ var (
 // evidence builds commit evidence: env session IDs and the owners' ancestry
 // depths.
 func evidence(env []string, depths map[proclive.Identity]int) crossRepoEvidence {
+	var claims []agent.CallerSessionCandidate
+	for _, id := range env {
+		claims = append(claims, agent.CallerSessionCandidate{SessionID: id})
+	}
 	return crossRepoEvidence{
-		envSessionIDs: env,
+		envClaims: claims,
 		depth: func(id proclive.Identity) int {
 			if d, ok := depths[id]; ok {
 				return d

@@ -176,29 +176,21 @@ func readHomelessPointers() []crossRepoPointer {
 }
 
 // homelessLinkable reports whether a commit may link to the homeless pointer
-// p, given every pointer read (homed and homeless), beyond the selection
-// rules every pointer meets (ancestry, the caller-session variable naming
-// it): its owner is not an IDE that hosts the user's terminals, its session
-// has not ended, a turn is in progress (a commit after turn end, from a
-// watcher, a tmux pane or background work, stays unlinked) and that turn is
-// fresh (started within homelessTurnMaxAge), and no
-// other live session shares its owner.
-func homelessLinkable(p crossRepoPointer, all []crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) bool {
+// p beyond the selection rules every pointer meets (ancestry, the
+// caller-session variable naming it): its owner is not an IDE that hosts the
+// user's terminals, its session has not ended, a turn is in progress (a
+// commit after turn end, from a watcher, a tmux pane or background work,
+// stays unlinked) and that turn is fresh (started within
+// homelessTurnMaxAge). Other sessions on the same owner do not matter: the
+// claim names the session (one process can run several).
+func homelessLinkable(p crossRepoPointer, now time.Time, check func(proclive.Identity) proclive.Liveness) bool {
 	if ownerHostsUserTerminals(p.AgentType) || p.TurnState != homelessTurnInProgress {
 		return false
 	}
 	if now.Sub(p.TurnStartedAt) > homelessTurnMaxAge {
 		return false
 	}
-	if homelessPointerEnded(p, check) {
-		return false
-	}
-	return !slices.ContainsFunc(all, func(q crossRepoPointer) bool {
-		if q.Owner != p.Owner || q.SessionID == p.SessionID {
-			return false
-		}
-		return q.Worktree != "" || !homelessPointerEnded(q, check)
-	})
+	return !homelessPointerEnded(p, check)
 }
 
 // lockHomeless takes the homeless pointers' lock, waiting at most

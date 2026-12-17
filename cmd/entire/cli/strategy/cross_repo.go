@@ -332,15 +332,23 @@ func ClearCrossRepoPointers() error {
 }
 
 // crossRepoEvidence is what identifies the session behind a commit: the
-// caller-session IDs agents published in the environment, the owner's position
+// caller sessions agents published in the environment, the owner's position
 // in the committing process's ancestry (-1 when it is not an ancestor),
 // consulted only when one owner hosts several sessions, whether a session is
 // active, and whether a homeless pointer may be linked (homelessLinkable).
 type crossRepoEvidence struct {
-	envSessionIDs []string
-	depth         func(proclive.Identity) int
-	active        func(crossRepoPointer) bool
-	linkable      func(crossRepoPointer) bool
+	envClaims []agent.CallerSessionCandidate
+	depth     func(proclive.Identity) int
+	active    func(crossRepoPointer) bool
+	linkable  func(crossRepoPointer) bool
+}
+
+// claims reports whether the environment names p's session, by ID and, when
+// both are known, by agent.
+func (ev crossRepoEvidence) claims(p crossRepoPointer) bool {
+	return slices.ContainsFunc(ev.envClaims, func(c agent.CallerSessionCandidate) bool {
+		return c.SessionID == p.SessionID && (c.AgentType == "" || p.AgentType == "" || c.AgentType == p.AgentType)
+	})
 }
 
 // selectCrossRepoPointer picks the pointer of the session making this commit,
@@ -350,7 +358,8 @@ type crossRepoEvidence struct {
 // agent.
 //
 // Claimed: when a caller-session variable is present, only the ancestor
-// pointers it names count, and they must name one session; a variable naming
+// pointers it names (session and agent) count, and they must name one
+// session, even when one owner hosts several; a variable naming
 // no ancestor pointer leaves the commit unlinked. A nested agent inherits its
 // parent's variable (Claude runs OpenCode, which exports none), so the claim
 // also fails when another session's owner is nearer the commit than the
@@ -364,7 +373,8 @@ type crossRepoEvidence struct {
 // A homeless pointer (its session started outside any repository) is only
 // ever claimed, never picked by ancestry alone, and only when linkable says
 // so. Unclaimed, it still competes, so it leaves the commit unlinked rather
-// than let another session take it.
+// than let another session take it: with several sessions on one owner and
+// no claim, the commit stays unlinked.
 func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *crossRepoPointer {
 	var ancestors []crossRepoPointer
 	for _, p := range pointers {
@@ -372,9 +382,9 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 			ancestors = append(ancestors, p)
 		}
 	}
-	if len(ev.envSessionIDs) > 0 {
+	if len(ev.envClaims) > 0 {
 		claimed := uniqueSession(ancestors, func(p crossRepoPointer) bool {
-			if !slices.Contains(ev.envSessionIDs, p.SessionID) {
+			if !ev.claims(p) {
 				return false
 			}
 			return p.Worktree != "" || (ev.linkable != nil && ev.linkable(p))
@@ -435,10 +445,6 @@ func uniqueSession(pointers []crossRepoPointer, keep func(crossRepoPointer) bool
 
 // commitEvidence gathers the evidence of the process making this commit.
 func commitEvidence(ctx context.Context) crossRepoEvidence {
-	var envIDs []string
-	for _, c := range agent.CallerSessionCandidates() {
-		envIDs = append(envIDs, c.SessionID)
-	}
 	ancestry, ok := commitAncestry(ctx)
 	depth := func(proclive.Identity) int { return -1 }
 	if ok {
@@ -451,7 +457,7 @@ func commitEvidence(ctx context.Context) crossRepoEvidence {
 		state := loadPointerHome(ctx, &p)
 		return state != nil && state.Phase.IsActive()
 	}
-	return crossRepoEvidence{envSessionIDs: envIDs, depth: depth, active: active}
+	return crossRepoEvidence{envClaims: agent.CallerSessionCandidates(), depth: depth, active: active}
 }
 
 // errNotCrossRepo: the session is this repository's own, or not there.
@@ -513,7 +519,7 @@ func crossRepoCommitSession(ctx context.Context) *crossRepoSource {
 	pointers := append(readCrossRepoPointers(), readHomelessPointers()...)
 	ev := commitEvidence(ctx)
 	now, check := time.Now(), proclive.NewChecker()
-	ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, pointers, now, check) }
+	ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, now, check) }
 	p := selectCrossRepoPointer(pointers, ev)
 	if p == nil {
 		return nil

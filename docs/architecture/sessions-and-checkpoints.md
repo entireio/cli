@@ -594,12 +594,14 @@ recorded repositories are linked at commit time with marker-only checkpoints.
   with no turn.
 - **Linking** (`selectCrossRepoPointer` reads both directories; repository gate
   unchanged: `IsSetUpAndEnabled` plus the user-tier `repos` rule): a homeless
-  pointer is linked only when the caller-session variable names it, its owner
-  is in the committing process's ancestry, and `homelessLinkable` holds: the
-  owner is not an IDE that hosts the user's terminals, the session has not
-  ended, a turn is in progress, the turn started within 6 hours, and no
-  other live session shares the owner. Unclaimed, a
-  homeless ancestor still competes, so a tie leaves the commit unlinked.
+  pointer is linked only when the caller-session variable names it (session
+  ID, and agent when known), its owner is in the committing process's
+  ancestry, and `homelessLinkable` holds: the owner is not an IDE that hosts
+  the user's terminals, the session has not ended, a turn is in progress, and
+  the turn started within 6 hours. Other sessions on the same owner do not
+  block a claim, since one process can run several and the variable names
+  which. Unclaimed, a homeless ancestor still competes, so a tie (several
+  sessions on one owner with no variable) leaves the commit unlinked.
   Commits after turn end (watchers, tmux panes, background work, post-turn
   hooks) are not linked.
 - **Marker**: the cross-repo marker with `home_repo_id` omitted and `turn_id`

@@ -218,8 +218,9 @@ func TestHomeless_ConcurrentSessionsLinkTheirOwn(t *testing.T) {
 }
 
 // The agent process that made the commit also owns a session homed in a
-// repository: the commit is not guessed onto either.
-func TestHomeless_AmbiguousOwnerIsUnlinked(t *testing.T) {
+// repository: the caller-session variable names which one made it, and with
+// no variable the commit is not guessed onto either.
+func TestHomeless_SharedOwnerLinksTheNamedSession(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
 	const sess = "homeless-sess-5"
@@ -239,8 +240,15 @@ func TestHomeless_AmbiguousOwnerIsUnlinked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(homed, "homed.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if sha, cpID := commitAsSession(t, h.b, sess, "ambiguous.txt"); cpID != "" {
-		t.Fatalf("ambiguous commit linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
+	sha, cpID := commitAsSession(t, h.b, sess, "named.txt")
+	if cpID == "" {
+		t.Fatalf("commit naming its session not linked:\n%s", h.b.GetCommitMessage(sha))
+	}
+	assertHomelessMarker(t, h.b, cpID, sha, sess)
+	h.b.WriteFile("unnamed.txt", "no caller-session variable")
+	h.b.GitCommitWithHooksAsAgent("unnamed commit", "unnamed.txt")
+	if sha := h.b.GetHeadHash(); h.b.GetCheckpointIDFromCommitMessage(sha) != "" {
+		t.Fatalf("ambiguous commit linked:\n%s", h.b.GetCommitMessage(sha))
 	}
 }
 
