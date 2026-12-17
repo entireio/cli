@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/cursor"
@@ -267,6 +268,46 @@ func TestSelectCrossRepoPointer_ClaimMatchesAgentType(t *testing.T) {
 			ev := evidence(nil, depths)
 			ev.claims = tc.claims
 			got := selectCrossRepoPointer([]crossRepoPointer{pa, pb}, ev)
+			switch {
+			case tc.want == "" && got != nil:
+				t.Fatalf("got session %q, want no link", got.SessionID)
+			case tc.want != "" && (got == nil || got.SessionID != tc.want):
+				t.Fatalf("got %+v, want session %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// One owner hosting the claimed session and another: the claim links only
+// when its session is also the most recent there, as in caller resolution.
+func TestSelectCrossRepoPointer_SharedOwnerClaimNeedsRecency(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	older := now.Add(-time.Hour)
+	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA}
+	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA}
+	last := func(times map[string]time.Time) func(crossRepoPointer) *time.Time {
+		return func(p crossRepoPointer) *time.Time {
+			if at, ok := times[p.SessionID]; ok {
+				return &at
+			}
+			return nil
+		}
+	}
+	tests := map[string]struct {
+		last func(crossRepoPointer) *time.Time
+		want string
+	}{
+		"claimed and newest links":        {last(map[string]time.Time{"s1": now, "s2": older}), "s1"},
+		"claimed but older is unlinked":   {last(map[string]time.Time{"s1": older, "s2": now}), ""},
+		"unreadable homes keep the claim": {last(nil), "s1"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ev := evidence([]string{"s1"}, map[proclive.Identity]int{ownerA: 1})
+			ev.lastInteraction = tc.last
+			got := selectCrossRepoPointer([]crossRepoPointer{s1, s2}, ev)
 			switch {
 			case tc.want == "" && got != nil:
 				t.Fatalf("got session %q, want no link", got.SessionID)

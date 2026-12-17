@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -225,11 +226,12 @@ func ClearCrossRepoPointers() error {
 // caller-session claims agents published in the environment, the owner's
 // position in the committing process's ancestry (-1 when it is not an
 // ancestor), and, consulted only when one owner hosts several sessions,
-// whether a session is active.
+// whether a session is active and when it last interacted.
 type crossRepoEvidence struct {
-	claims []agent.CallerSessionCandidate
-	depth  func(proclive.Identity) int
-	active func(crossRepoPointer) bool
+	claims          []agent.CallerSessionCandidate
+	depth           func(proclive.Identity) int
+	active          func(crossRepoPointer) bool
+	lastInteraction func(crossRepoPointer) *time.Time
 }
 
 // selectCrossRepoPointer picks the pointer of the session making this commit,
@@ -246,7 +248,10 @@ type crossRepoEvidence struct {
 // yet started a turn, or a different agent's session) could be the nearer
 // one, so it leaves the commit unlinked rather than falling back to an outer
 // session; so does another session's owner nearer than every claimed one (a
-// nested agent inheriting its parent's variable, Claude runs OpenCode).
+// nested agent inheriting its parent's variable, Claude runs OpenCode). When
+// one owner hosts several sessions, the claimed one links only if it is also
+// the most recent there, as in caller resolution; their homes are read for
+// that, and only then.
 //
 // Unclaimed: the ancestor pointers must name one session. An owner that hosts
 // the user's terminals (an IDE) proves nothing by ancestry, so its pointers do
@@ -257,6 +262,11 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 		cands := make([]rankCandidate, len(pointers))
 		for i, p := range pointers {
 			cands[i] = rankCandidate{SessionID: p.SessionID, AgentType: p.AgentType, Depth: ev.depth(p.Owner)}
+		}
+		for i, p := range pointers {
+			if ev.lastInteraction != nil && cands[i].Depth >= 0 && hostsOtherSession(pointers, p) {
+				cands[i].LastInteraction = ev.lastInteraction(p)
+			}
 		}
 		r := rankCallers(ev.claims, cands)
 		if r.Verdict != rankIdentified || !r.Claimed || cands[r.Winner].Depth < 0 {
@@ -277,6 +287,14 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 		return nil
 	}
 	return uniqueSession(unclaimed, ev.active)
+}
+
+// hostsOtherSession reports whether p's owner also has a pointer of another
+// session.
+func hostsOtherSession(pointers []crossRepoPointer, p crossRepoPointer) bool {
+	return slices.ContainsFunc(pointers, func(q crossRepoPointer) bool {
+		return q.Owner == p.Owner && q.SessionID != p.SessionID
+	})
 }
 
 // oneOwner reports whether pointers is non-empty and has a single owner.
@@ -315,7 +333,13 @@ func commitEvidence(ctx context.Context) crossRepoEvidence {
 		state := loadPointerHome(ctx, &p)
 		return state != nil && state.Phase.IsActive()
 	}
-	return crossRepoEvidence{claims: agent.CallerSessionCandidates(), depth: depth, active: active}
+	lastInteraction := func(p crossRepoPointer) *time.Time {
+		if state := loadPointerHome(ctx, &p); state != nil {
+			return state.LastInteractionTime
+		}
+		return nil
+	}
+	return crossRepoEvidence{claims: agent.CallerSessionCandidates(), depth: depth, active: active, lastInteraction: lastInteraction}
 }
 
 // errNotCrossRepo: the session is this repository's own, or not there.

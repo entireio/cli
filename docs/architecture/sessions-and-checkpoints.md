@@ -540,7 +540,9 @@ other repository's own git hooks; nothing scans for it later.
   another agent's session) could be the nearer one and leaves the commit
   unlinked rather than falling back to an outer session; so does another
   session's owner nearer the commit than every claimed one (a nested agent
-  inheriting its parent's variable). Without one,
+  inheriting its parent's variable). When one owner hosts several sessions,
+  the claimed one links only if its home records it as the most recent
+  there. Without one,
   pointers of owners that host the user's terminals (IDE-hosted agents) do not
   count, and the rest must name one session; when they share one owner, only
   its active sessions count. Any ambiguity leaves the commit unlinked.
