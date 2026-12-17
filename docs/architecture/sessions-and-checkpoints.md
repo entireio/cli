@@ -532,15 +532,22 @@ other repository's own git hooks; nothing scans for it later.
   only a pointer whose owner is an ancestor of the committing process counts;
   a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
   inherited from an outer agent. When a caller-session variable is present,
-  only the ancestor pointers it names count and they must name one session; a
-  variable naming no ancestor pointer leaves the commit unlinked (no
-  fallback), and so does another session's owner nearer the commit than the
-  claimed one (a nested agent inheriting its parent's variable). Without one,
+  pointers and claims are ranked by `rankCallers` (see
+  [caller-session resolution](../development/caller-session-resolution.md)):
+  the commit links only to a claimed session whose ancestor pointer is the
+  nearest, so nested agents that both publish a variable link the innermost.
+  A claim that names no ancestor pointer of its agent (untracked, no turn yet,
+  another agent's session) could be the nearer one and leaves the commit
+  unlinked rather than falling back to an outer session; so does another
+  session's owner nearer the commit than every claimed one (a nested agent
+  inheriting its parent's variable). Without one,
   pointers of owners that host the user's terminals (IDE-hosted agents) do not
   count, and the rest must name one session; when they share one owner, only
   its active sessions count. Any ambiguity leaves the commit unlinked.
-  Known limit: a nested agent that writes no pointer but inherits an outer
-  agent's variable links to the outer session. Where `proclive` cannot walk
+  Known limits: a nested agent that publishes no variable and writes no
+  pointer is invisible, so the commit links to the outer session; and when an
+  outer session homed in B runs an agent homed elsewhere, B's session takes the
+  commit (`ownedByRepoSession`). Where `proclive` cannot walk
   ancestry (Windows), nothing is an ancestor, so nothing links.
 - **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
   checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/cursor"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
@@ -21,11 +22,15 @@ var (
 	ownerC = proclive.Identity{PID: 103, Start: "c", Host: "h"}
 )
 
-// evidence builds commit evidence: env session IDs and the owners' ancestry
-// depths.
+// evidence builds commit evidence: env session IDs (claims of no particular
+// agent) and the owners' ancestry depths.
 func evidence(env []string, depths map[proclive.Identity]int) crossRepoEvidence {
+	var claims []agent.CallerSessionCandidate
+	for _, id := range env {
+		claims = append(claims, agent.CallerSessionCandidate{SessionID: id})
+	}
 	return crossRepoEvidence{
-		envSessionIDs: env,
+		claims: claims,
 		depth: func(id proclive.Identity) int {
 			if d, ok := depths[id]; ok {
 				return d
@@ -57,7 +62,18 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 		"env names no pointer":                      {[]crossRepoPointer{pa}, evidence([]string{"zz"}, nil), ""},
 		"single ancestor links":                     {[]crossRepoPointer{pa, pb}, evidence(nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
 		"ambiguous ancestry is unlinked":            {[]crossRepoPointer{pa, pb}, evidence(nil, both), ""},
-		"ambiguous env is unlinked":                 {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), ""},
+		// Claude (sa, outer) runs `codex exec` (sb, nearer); both publish a
+		// variable and both owners are ancestors: the innermost made it.
+		"nested claims link the innermost":        {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), "sb"},
+		"nested claims on one owner are unlinked": {[]crossRepoPointer{pa, {SessionID: "sb", Owner: ownerA}}, evidence([]string{"sa", "sb"}, both), ""},
+		// The inner agent's claim names no pointer (untracked, or its first
+		// turn has not landed): it may be the nearer one, so the outer
+		// session's pointer is not linked in its place.
+		"outer claim with an unplaced inner claim is unlinked": {[]crossRepoPointer{pa}, evidence([]string{"sa", "zz"}, both), ""},
+		"inner claim without an ancestor pointer is unlinked":  {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, map[proclive.Identity]int{ownerA: 1}), ""},
+		// A session may have a stale pointer of an exited owner beside the
+		// live one; any placed pointer places the claim.
+		"claim placed by any of its pointers": {[]crossRepoPointer{{SessionID: "sb", Owner: ownerC}, pb, pa}, evidence([]string{"sa", "sb"}, both), "sb"},
 		// Claude (sa, outer) runs OpenCode (sb, nearer), which inherits
 		// Claude's variable: the claim is not evidence for sa.
 		"env claim with a nearer owner is unlinked": {[]crossRepoPointer{pa, pb}, evidence([]string{"sa"}, both), ""},
@@ -224,5 +240,39 @@ func TestCrossRepoHomeID_DoesNotNameTheRepository(t *testing.T) {
 	}
 	if crossRepoHomeID("") != "" {
 		t.Fatal("empty key must give an empty ID")
+	}
+}
+
+// A claim is evidence only for a pointer of the claiming agent.
+func TestSelectCrossRepoPointer_ClaimMatchesAgentType(t *testing.T) {
+	t.Parallel()
+	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA, AgentType: agent.AgentTypeClaudeCode}
+	pb := crossRepoPointer{SessionID: "sb", Owner: ownerB, AgentType: agent.AgentTypeClaudeCode}
+	depths := map[proclive.Identity]int{ownerA: 2, ownerB: 1}
+	claim := func(id string, at types.AgentType) agent.CallerSessionCandidate {
+		return agent.CallerSessionCandidate{SessionID: id, AgentType: at}
+	}
+	tests := map[string]struct {
+		claims []agent.CallerSessionCandidate
+		want   string
+	}{
+		"matching agent links":           {[]agent.CallerSessionCandidate{claim("sb", agent.AgentTypeClaudeCode)}, "sb"},
+		"another agent's claim is not":   {[]agent.CallerSessionCandidate{claim("sb", agent.AgentTypeCodex)}, ""},
+		"mismatched inner blocks outer":  {[]agent.CallerSessionCandidate{claim("sa", agent.AgentTypeClaudeCode), claim("sb", agent.AgentTypeCodex)}, ""},
+		"nested matching claims link in": {[]agent.CallerSessionCandidate{claim("sa", agent.AgentTypeClaudeCode), claim("sb", agent.AgentTypeClaudeCode)}, "sb"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ev := evidence(nil, depths)
+			ev.claims = tc.claims
+			got := selectCrossRepoPointer([]crossRepoPointer{pa, pb}, ev)
+			switch {
+			case tc.want == "" && got != nil:
+				t.Fatalf("got session %q, want no link", got.SessionID)
+			case tc.want != "" && (got == nil || got.SessionID != tc.want):
+				t.Fatalf("got %+v, want session %q", got, tc.want)
+			}
+		})
 	}
 }

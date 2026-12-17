@@ -110,6 +110,16 @@ func TestMain(m *testing.M) {
 		os.Unsetenv(name)
 	}
 
+	// The developer's agent publishes its session ID into this process, and
+	// spawned children inherit it. An unplaced claim makes caller ranking
+	// ambiguous, so a leaked one changes what tests that never set one see.
+	// Tests that need a claim set it with t.Setenv.
+	for _, name := range agent.CallerSessionEnvVars() {
+		if err := os.Unsetenv(name); err != nil {
+			panic(fmt.Errorf("failed to unset %s: %w", name, err))
+		}
+	}
+
 	// Register a default ConfigSource so tests that call ConfigScoped
 	// (directly or indirectly via Commit/CreateTag) don't fail with
 	// "no config loader registered".

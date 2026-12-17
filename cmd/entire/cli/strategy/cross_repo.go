@@ -222,14 +222,14 @@ func ClearCrossRepoPointers() error {
 }
 
 // crossRepoEvidence is what identifies the session behind a commit: the
-// caller-session IDs agents published in the environment, the owner's position
-// in the committing process's ancestry (-1 when it is not an ancestor), and,
-// consulted only when one owner hosts several sessions, whether a session is
-// active.
+// caller-session claims agents published in the environment, the owner's
+// position in the committing process's ancestry (-1 when it is not an
+// ancestor), and, consulted only when one owner hosts several sessions,
+// whether a session is active.
 type crossRepoEvidence struct {
-	envSessionIDs []string
-	depth         func(proclive.Identity) int
-	active        func(crossRepoPointer) bool
+	claims []agent.CallerSessionCandidate
+	depth  func(proclive.Identity) int
+	active func(crossRepoPointer) bool
 }
 
 // selectCrossRepoPointer picks the pointer of the session making this commit,
@@ -238,36 +238,38 @@ type crossRepoEvidence struct {
 // counts: a caller-session variable alone may be inherited from an outer
 // agent.
 //
-// Claimed: when a caller-session variable is present, only the ancestor
-// pointers it names count, and they must name one session; a variable naming
-// no ancestor pointer leaves the commit unlinked. A nested agent inherits its
-// parent's variable (Claude runs OpenCode, which exports none), so the claim
-// also fails when another session's owner is nearer the commit than the
-// claimed session's owner.
+// Claimed: when a caller-session variable is present, the pointers are ranked
+// with the claims (rankCallers) and the commit links only to an identified,
+// claimed winner whose owner is an ancestor. Nested agents that both publish a
+// variable (Claude runs `codex exec`) therefore link the innermost. A claim
+// that cannot be placed (its session has no ancestor pointer: untracked, not
+// yet started a turn, or a different agent's session) could be the nearer
+// one, so it leaves the commit unlinked rather than falling back to an outer
+// session; so does another session's owner nearer than every claimed one (a
+// nested agent inheriting its parent's variable, Claude runs OpenCode).
 //
 // Unclaimed: the ancestor pointers must name one session. An owner that hosts
 // the user's terminals (an IDE) proves nothing by ancestry, so its pointers do
 // not count. When one owner hosts several sessions (OpenCode), only its active
 // sessions count, and more than one leaves the commit unlinked.
 func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *crossRepoPointer {
-	var ancestors []crossRepoPointer
-	for _, p := range pointers {
-		if ev.depth(p.Owner) >= 0 {
-			ancestors = append(ancestors, p)
+	if len(ev.claims) > 0 {
+		cands := make([]rankCandidate, len(pointers))
+		for i, p := range pointers {
+			cands[i] = rankCandidate{SessionID: p.SessionID, AgentType: p.AgentType, Depth: ev.depth(p.Owner)}
 		}
-	}
-	if len(ev.envSessionIDs) > 0 {
-		claimed := uniqueSession(ancestors, func(p crossRepoPointer) bool {
-			return slices.Contains(ev.envSessionIDs, p.SessionID)
-		})
-		if claimed == nil || nearerOwner(ancestors, claimed, ev.depth) {
+		r := rankCallers(ev.claims, cands)
+		if r.Verdict != rankIdentified || !r.Claimed || cands[r.Winner].Depth < 0 {
 			return nil
 		}
-		return claimed
+		return &pointers[r.Winner]
 	}
-	unclaimed := slices.DeleteFunc(slices.Clone(ancestors), func(p crossRepoPointer) bool {
-		return ownerHostsUserTerminals(p.AgentType)
-	})
+	var unclaimed []crossRepoPointer
+	for _, p := range pointers {
+		if ev.depth(p.Owner) >= 0 && !ownerHostsUserTerminals(p.AgentType) {
+			unclaimed = append(unclaimed, p)
+		}
+	}
 	if found := uniqueSession(unclaimed, func(crossRepoPointer) bool { return true }); found != nil {
 		return found
 	}
@@ -275,15 +277,6 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 		return nil
 	}
 	return uniqueSession(unclaimed, ev.active)
-}
-
-// nearerOwner reports whether a pointer of another session has an owner
-// nearer the commit than claimed's owner.
-func nearerOwner(ancestors []crossRepoPointer, claimed *crossRepoPointer, depth func(proclive.Identity) int) bool {
-	d := depth(claimed.Owner)
-	return slices.ContainsFunc(ancestors, func(p crossRepoPointer) bool {
-		return p.SessionID != claimed.SessionID && depth(p.Owner) < d
-	})
 }
 
 // oneOwner reports whether pointers is non-empty and has a single owner.
@@ -313,10 +306,6 @@ func uniqueSession(pointers []crossRepoPointer, keep func(crossRepoPointer) bool
 
 // commitEvidence gathers the evidence of the process making this commit.
 func commitEvidence(ctx context.Context) crossRepoEvidence {
-	var envIDs []string
-	for _, c := range agent.CallerSessionCandidates() {
-		envIDs = append(envIDs, c.SessionID)
-	}
 	ancestry, ok := commitAncestry(ctx)
 	depth := func(proclive.Identity) int { return -1 }
 	if ok {
@@ -326,7 +315,7 @@ func commitEvidence(ctx context.Context) crossRepoEvidence {
 		state := loadPointerHome(ctx, &p)
 		return state != nil && state.Phase.IsActive()
 	}
-	return crossRepoEvidence{envSessionIDs: envIDs, depth: depth, active: active}
+	return crossRepoEvidence{claims: agent.CallerSessionCandidates(), depth: depth, active: active}
 }
 
 // errNotCrossRepo: the session is this repository's own, or not there.
