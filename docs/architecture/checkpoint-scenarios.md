@@ -13,18 +13,40 @@ The system uses:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> IDLE : SessionStart
+    direction LR
+    [*] --> IDLE
 
     IDLE --> ACTIVE : TurnStart (UserPromptSubmit)
     ACTIVE --> IDLE : TurnEnd (Stop hook)
-    ACTIVE --> ACTIVE : GitCommit / Condense
-    IDLE --> IDLE : GitCommit / Condense
+    ACTIVE --> ACTIVE : TurnStart (interrupted)
+    ACTIVE --> ACTIVE : SessionStart (stale)
+
+    IDLE --> IDLE : GitCommit
+    ACTIVE --> ACTIVE : GitCommit
+    IDLE --> IDLE : GitCommit [rebase]
+    ACTIVE --> ACTIVE : GitCommit [rebase]
+
+    IDLE --> IDLE : Compaction
+    ACTIVE --> ACTIVE : Compaction
 
     IDLE --> ENDED : SessionStop
     ACTIVE --> ENDED : SessionStop
-    ENDED --> ACTIVE : TurnStart (session resume)
-    ENDED --> ENDED : GitCommit / CondenseIfFilesTouched
+
+    ENDED --> ACTIVE : TurnStart
+    ENDED --> IDLE : SessionStart
+    ENDED --> ENDED : GitCommit [files]
+    ENDED --> ENDED : GitCommit [no files]
+    ENDED --> ENDED : GitCommit [rebase]
 ```
+
+TurnStart comes from the UserPromptSubmit hook and TurnEnd from the Stop hook; GitCommit comes from the
+post-commit hook and Compaction from PreCompress. A commit condenses the session. Once the session has ended,
+a commit condenses it only if the session touched files, discards it when it touched none (`DiscardIfNoFiles`),
+and does nothing at all while a rebase is in progress, which is why no checkpoint is written for a commit made
+mid-rebase. SessionStart returns an ended session to IDLE (`ClearEndedAt`) and warns about a stale session
+when the session is still active (`WarnStaleSession`). The transitions that change neither the phase nor the
+state, a TurnEnd or SessionStart while idle and a SessionStop or Compaction once ended, are left out of the
+diagram.
 
 ---
 
