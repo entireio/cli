@@ -107,6 +107,10 @@ func TestSummarizeTrailApprovals(t *testing.T) {
 			{Author: "alice", Event: "approve", CreatedAt: at(10)},
 			{Author: "alice", Event: "approve", CreatedAt: at(11)},
 		}, "approved by alice"},
+		{"a withdrawn approval no longer counts", []api.TrailApproval{
+			{Author: "alice", Event: "approve", CreatedAt: at(10)},
+			{Author: "alice", Event: "withdrawn", CreatedAt: at(11)},
+		}, "no reviews yet"},
 		{"anonymous records are ignored", []api.TrailApproval{{Event: "approve", CreatedAt: at(10)}}, "no reviews yet"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -391,6 +395,7 @@ func TestWorkingTrailCommandsKeepProjectAndRepoNumbersSeparate(t *testing.T) {
 		method, suffix, event string
 	}{
 		{[]string{"approve", "42"}, http.MethodPost, "/approvals", "approve"},
+		{[]string{"unapprove", "42"}, http.MethodPost, "/approvals", "withdraw"},
 		{[]string{"approvals", "42"}, http.MethodGet, "/approvals", ""},
 		{[]string{"finding", "list", "42", "--json"}, http.MethodGet, "/reviews/comments", ""},
 	} {

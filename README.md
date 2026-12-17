@@ -121,6 +121,7 @@ entire trail ready                      # mark this branch's change ready for re
 entire trail retarget --base release/2  # change the base branch it merges into
 entire trail attachment add shot.png    # upload an image; prints the line that shows it in the description
 entire trail approve
+entire trail unapprove                  # withdraw your approval (Entire-native repos)
 entire trail rerun-review               # review the current head again (--agent <id> for one agent)
 entire trail update-branch              # merge the base into the branch on the server (Entire-native repos)
 entire trail merge                      # merge this branch's change into its base

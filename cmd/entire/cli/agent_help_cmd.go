@@ -135,6 +135,7 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail sessions":  {agentHelpAudienceReadOnly, false},
 	"trail stack":     {agentHelpAudienceReadOnly, false},
 	"trail approve":   {agentHelpAudienceTaskDriven, false},
+	"trail unapprove": {agentHelpAudienceUserOwned, false},
 	"trail checkout":  {agentHelpAudienceTaskDriven, false},
 	"trail comment":   {agentHelpAudienceTaskDriven, false},
 	"trail finding":   {agentHelpAudienceTaskDriven, false},

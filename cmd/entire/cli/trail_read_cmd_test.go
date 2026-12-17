@@ -192,6 +192,14 @@ func TestTrailStack_JSONPassesTheServersResponseThrough(t *testing.T) {
 	assert.JSONEq(t, `{"stack":null}`, out)
 }
 
+func TestTrailTimeline_ShowsWithdrawnApproval(t *testing.T) {
+	// Serial: replaces global clients.
+	body := json.RawMessage(`{"items":[{"id":"w","kind":"approval","actor":{"login":"bob"},"occurredAt":"2026-10-29T15:50:00Z","approvalStatus":"withdrawn"}]}`)
+	_, out, err := readTrailChange(t, "timeline", body)
+	require.NoError(t, err)
+	assert.Contains(t, out, "approval            bob               withdrawn\n")
+}
+
 func TestTrailTimeline_AnUnreadableItemDoesNotHideTheRest(t *testing.T) {
 	// Serial: replaces global clients.
 	body := json.RawMessage(`{"items":[
