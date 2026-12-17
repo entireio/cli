@@ -123,6 +123,39 @@ func (x *crossRepo) killOwners(t *testing.T) {
 	}
 }
 
+// editPointers applies edit to every pointer of sessionID, removing the
+// pointer when edit returns false.
+func (x *crossRepo) editPointers(t *testing.T, sessionID string, edit func(p map[string]any) bool) {
+	t.Helper()
+	found := false
+	for _, file := range x.pointerFiles(t) {
+		var p map[string]any
+		data, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(data, &p) != nil {
+			t.Fatalf("read pointer %s: %v", file, err)
+		}
+		if p["session_id"] != sessionID {
+			continue
+		}
+		found = true
+		if !edit(p) {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if data, err = json.Marshal(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !found {
+		t.Fatalf("no pointer for session %s", sessionID)
+	}
+}
+
 // commitInB commits file in B as the agent and returns the commit's
 // checkpoint ID, or "" when the commit was not linked.
 func (x *crossRepo) commitInB(t *testing.T, file string) (sha, cpID string) {
@@ -365,4 +398,42 @@ func assertMarkerJSONExport(t *testing.T, env *TestEnv, cpID, sha, sessionID str
 	if s.SessionID != sessionID || s.CrossRepo == nil || s.CrossRepo.CommitSHA != sha || len(s.CrossRepo.HomeRepoID) != 32 {
 		t.Errorf("export session does not carry the marker:\n%s", out)
 	}
+}
+
+// Nested agents that both publish a variable: an outer agent (here Codex,
+// owned by the test binary's parent) runs an inner one (Claude, owned by the
+// test binary), which commits in B. Both owners are ancestors of the commit
+// hook, so the innermost session is the committer and is linked. When the
+// inner session has no pointer, its claim cannot be placed and could be the
+// nearer one, so the commit is not linked to the outer session either.
+func TestCrossRepo_NestedClaimsLinkTheInnermost(t *testing.T) {
+	t.Parallel()
+	parent, ok := proclive.IdentityOf(os.Getppid())
+	if !ok {
+		t.Skip("parent identity is not available")
+	}
+	x := newCrossRepo(t)
+	inner := x.sess
+	outer := x.a.NewSession()
+	if err := x.a.SimulateUserPromptSubmitWithPromptAndTranscriptPath(outer.ID, "run the inner agent", outer.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit: %v", err)
+	}
+	x.editPointers(t, outer.ID, func(p map[string]any) bool {
+		p["owner"], p["agent"] = parent, "Codex"
+		return true
+	})
+	// A real hook runs under git's hook shell, never as the agent's child.
+	x.b.HooksViaShell = true
+	x.b.ExtraEnv = append(x.b.ExtraEnv, "CODEX_SESSION_ID="+outer.ID, "CLAUDE_CODE_SESSION_ID="+inner.ID)
+
+	sha, cpID := x.commitInB(t, "nested.txt")
+	if cpID == "" {
+		t.Fatalf("nested agent commit in B not linked:\n%s", x.b.GetCommitMessage(sha))
+	}
+	if meta := readSessionMetadata(t, x.b, cpID); meta.CrossRepo == nil || meta.SessionID != inner.ID {
+		t.Fatalf("checkpoint %s: session %q, marker %+v; want a marker of the inner session %q", cpID, meta.SessionID, meta.CrossRepo, inner.ID)
+	}
+
+	x.editPointers(t, inner.ID, func(map[string]any) bool { return false })
+	x.assertUnlinked(t, "inner-unplaced.txt")
 }

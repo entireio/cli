@@ -193,18 +193,12 @@ func (s *ManualCommitStrategy) findSessionByCommitAncestry(ctx context.Context, 
 // its lifetime, e.g. after a resume. Two unplaced depths means nothing located
 // either, and recency is the last thing left — deliberate rather than a
 // fallthrough, though a caller that treats the result as an identification
-// must not use it (see claimsRuledOut, which is why resolveCallerIdentity
-// reports caller-ambiguous in exactly that case).
+// must not use it.
 //
-// The one shared piece between commit attribution
-// (findSessionByCommitAncestry, above) and caller resolution
-// (resolveCallerIdentity in caller_session.go). Their loops differ in what
-// they admit as a candidate, so only the comparison is common — an earlier
-// revision extracted the whole loop, which stopped paying for itself the
-// moment caller resolution merged its ancestry pass into the environment one
-// and left the extraction with a single caller. Attribution never passes an
-// unplaced depth today; the contract above holds regardless, so a future
-// caller that does needs no change here.
+// Used by commit attribution (findSessionByCommitAncestry, above). Caller
+// resolution and cross-repository linking rank with rankCallers instead, which
+// also weighs the environment's claims; attribution never passes an unplaced
+// depth today, and the contract above holds regardless.
 func isNearerOwner(depth, bestDepth int, state, best *SessionState) bool {
 	if (depth >= 0) != (bestDepth >= 0) {
 		return depth >= 0

@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
+	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
@@ -469,5 +471,128 @@ func TestResolveCallerSession_UnplacedClaimShadowsADistantAncestryWinner(t *test
 	}
 	if got.Resolution.IsCaller() {
 		t.Error("IsCaller() = true while an unplaced claim could be nearer")
+	}
+}
+
+// ancestorAt returns the identity of our ancestor at depth, skipping the test
+// when the walk is unavailable or too short (a container whose chain ends
+// early). Depth 0 is avoided by the callers below: an owner that is our
+// immediate parent cannot be shadowed, which would hide the rule under test.
+func ancestorAt(t *testing.T, depth int) proclive.Identity {
+	t.Helper()
+	ancestry, ok := proclive.CurrentAncestry()
+	if !ok {
+		t.Skip("platform cannot introspect processes; ancestry cannot arbitrate here by design")
+	}
+	chain := ancestry.Chain()
+	if len(chain) <= depth {
+		t.Skipf("need an ancestor at depth %d; the walk found %d", depth, len(chain))
+	}
+	return chain[depth]
+}
+
+// saveOwnedState saves a session owned by owner.
+func saveOwnedState(t *testing.T, id string, owner *proclive.Identity, agentType types.AgentType, phase session.Phase, last time.Time) {
+	t.Helper()
+	state := &SessionState{
+		SessionID:           id,
+		BaseCommit:          "abc1234",
+		WorktreePath:        "/some/other/worktree",
+		StartedAt:           last,
+		LastInteractionTime: &last,
+		Phase:               phase,
+		AgentType:           agentType,
+		Owner:               owner,
+	}
+	if err := SaveSessionState(context.Background(), state); err != nil {
+		t.Fatalf("SaveSessionState(%q): %v", id, err)
+	}
+}
+
+// Nested agents that both publish a variable and both recorded an owner:
+// Claude Code runs `codex exec`, which runs us. Ancestry places both claims,
+// so the nearer one is the caller and nothing is left to shadow it.
+func TestResolveCallerSession_NestedPlacedClaimsPickTheInnermost(t *testing.T) {
+	clearCallerSessionEnv(t)
+	callerSessionRepo(t)
+	inner, outer := ancestorAt(t, 1), ancestorAt(t, 2)
+
+	now := time.Now()
+	// The outer session interacted last, so recency alone would pick it.
+	saveOwnedState(t, "outer-claude", &outer, agent.AgentTypeClaudeCode, session.PhaseActive, now)
+	saveOwnedState(t, "inner-codex", &inner, agent.AgentTypeCodex, session.PhaseActive, now.Add(-time.Hour))
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "outer-claude")
+	t.Setenv("CODEX_SESSION_ID", "inner-codex")
+
+	got := ResolveCallerSession(context.Background())
+	if got.SessionID != "inner-codex" || got.Resolution != ResolutionCallerEnv {
+		t.Errorf("ResolveCallerSession() = %+v, want inner-codex via caller-env", got)
+	}
+}
+
+// One owner process hosting several sessions (Codex app-server threads,
+// OpenCode serve, a resumed Claude): ancestry places them at the same depth.
+// The claim must not lose to a more recent unclaimed session and still be
+// reported as identified; it wins only when it is also the most recent, since
+// nothing has verified that every agent's variable follows the current session
+// of a long-lived process.
+func TestResolveCallerSession_SharedOwnerTie(t *testing.T) {
+	now := time.Now()
+	tests := map[string]struct {
+		claimedLast, otherLast time.Time
+		claim                  bool
+		otherPhase             session.Phase
+		wantID                 string
+		want                   SessionResolution
+	}{
+		// Before the fix: the newer unclaimed session won and was reported as
+		// the identified caller.
+		"claimed but older is ambiguous":   {now.Add(-time.Hour), now, true, session.PhaseIdle, "claimed", ResolutionCallerAmbiguous},
+		"claimed and newest is the caller": {now, now.Add(-time.Hour), true, session.PhaseIdle, "claimed", ResolutionCallerEnv},
+		// No claim: recency picks, unless another session on the owner is
+		// mid-turn and could equally be the one running us.
+		"no claim, other idle picks the newest": {now.Add(-time.Hour), now, false, session.PhaseIdle, "other", ResolutionAncestry},
+		"no claim, other active is ambiguous":   {now, now.Add(-time.Hour), false, session.PhaseActive, "claimed", ResolutionCallerAmbiguous},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			clearCallerSessionEnv(t)
+			callerSessionRepo(t)
+			owner := ancestorAt(t, 1)
+			saveOwnedState(t, "claimed", &owner, agent.AgentTypeCodex, session.PhaseIdle, tc.claimedLast)
+			saveOwnedState(t, "other", &owner, agent.AgentTypeCodex, tc.otherPhase, tc.otherLast)
+			if tc.claim {
+				t.Setenv("CODEX_SESSION_ID", "claimed")
+			}
+
+			got := ResolveCallerSession(context.Background())
+			if got.SessionID != tc.wantID || got.Resolution != tc.want {
+				t.Errorf("ResolveCallerSession() = %+v, want %s via %s", got, tc.wantID, tc.want)
+			}
+		})
+	}
+}
+
+// A claim names a session ID whose state belongs to a different agent. The
+// claim is not evidence for that state, so it neither identifies it nor is
+// ruled out; the state is still reported, as a guess.
+func TestResolveCallerSession_ClaimOfAnotherAgentsStateIsAmbiguous(t *testing.T) {
+	for name, placed := range map[string]bool{"placed": true, "unplaced": false} {
+		t.Run(name, func(t *testing.T) {
+			clearCallerSessionEnv(t)
+			callerSessionRepo(t)
+			var owner *proclive.Identity
+			if placed {
+				id := ancestorAt(t, 1)
+				owner = &id
+			}
+			saveOwnedState(t, "shared-id", owner, agent.AgentTypeClaudeCode, session.PhaseActive, time.Now())
+			t.Setenv("CODEX_SESSION_ID", "shared-id")
+
+			got := ResolveCallerSession(context.Background())
+			if got.SessionID != "shared-id" || got.Resolution != ResolutionCallerAmbiguous || !got.Tracked {
+				t.Errorf("ResolveCallerSession() = %+v, want tracked shared-id via caller-ambiguous", got)
+			}
+		})
 	}
 }

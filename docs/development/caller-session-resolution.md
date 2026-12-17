@@ -45,7 +45,7 @@ callers reuse `session current`'s diagnostic; JSON and agent-brief modes leave
 stdout empty and exit non-zero rather than emitting a token report.
 
 **`caller-ambiguous` is a third outcome of that tier, and it does not satisfy
-`IsCaller()`.** The rule (`claimsRuledOut`) is that **the winner is believed
+`IsCaller()`.** The rule (`rankCallers`) is that **the winner is believed
 only when no session the environment named could be nearer to us than it is.**
 A claim reached our environment, so its agent is certainly somewhere in our
 ancestry; what is unknown is where. A claim we could not place — untracked, so
@@ -146,9 +146,51 @@ nobody asked with someone else's session.
 
 Several tier-1 claims at once is the normal **nested** case, not a conflict: a
 `codex exec` run from Claude Code's shell tool inherits the outer agent's
-variables through the inner agent's process. Tracked claims are ranked by
-ancestry depth (nearest wins), then by most recent interaction when ancestry
-cannot separate them.
+variables through the inner agent's process. **The innermost agent wins, and
+only when the evidence places every competing claim** (`rankCallers`, in
+`strategy/caller_rank.go`):
+
+- Candidates are ranked by their owner's ancestry depth; the nearest wins.
+  Env order, agent names and process names never order anything.
+- A claim names a candidate only when the session ID matches **and** the agent
+  types agree (either may be empty, for legacy state). A claim whose ID matches
+  another agent's session is unplaced; the resolver reports that session as
+  `caller-ambiguous` (still `Tracked`), not `caller-env`.
+- An unplaced claim shadows the winner as above, so "outer tracked, inner
+  untracked" is `caller-ambiguous` and never the outer session.
+- **Equal depth across distinct sessions** means one process hosts several
+  (Codex app-server threads, OpenCode serve, a resumed Claude). A claim breaks
+  that tie only when its session is also the most recent of the tied; a claim
+  against recency is `caller-ambiguous`. Nothing has yet verified, per agent,
+  that the variable follows the *current* session of a long-lived process
+  (Claude `/clear` and `/resume`, Codex app-server threads), so the claim is
+  not trusted on its own. Adopting "the claim always wins the tie" needs that
+  verification first. With no claim among the tied, the most recent wins
+  (`ancestry`) unless another tied session is ACTIVE, which is
+  `caller-ambiguous`.
+
+Cross-repository linking (`selectCrossRepoPointer`) ranks owner pointers with
+the same helper whenever a claim is present, and links only an identified,
+claimed winner whose owner is an ancestor. Homed commit linking
+(`newCommitProvenance`, `findSessionByCommitAncestry`) does not use it yet:
+nested claimed sessions there still both earn whole-commit credit. The three
+paths stay distinct in what they admit as candidates.
+
+Known limits, all fail-closed or accepted:
+
+- **Stale inherited variables.** A process that outlives the agent whose
+  variable it inherited (a tmux server started inside a Claude session) keeps
+  publishing that claim. Its owner is no longer an ancestor, so it is unplaced
+  and makes an otherwise clean answer `caller-ambiguous`. Dropping a claim
+  because its recorded owner is provably not an ancestor would be unsafe for
+  agents whose hooks run under a different long-lived process from their
+  commands.
+- **Invisible inner agents.** An inner agent that publishes no variable *and*
+  is untracked (OpenCode 1, or any agent without a variable and without
+  Entire's hooks) leaves no evidence, so the outer claim still wins as
+  identified. Nothing can close this without a signal from the inner agent.
+- **Depth 0 and one shared process.** The depth-0 exemption cannot see an
+  unplaced claim whose session lives on that same parent process.
 
 **Tests that touch this must clear the variables**, derived from
 `agent.CallerSessionEnvVars()` rather than hand-listed. `go test` is routinely
