@@ -36,18 +36,20 @@ func TestCheckpointExplain_LocalMissLeavesFetchHeadAlone(t *testing.T) {
 	})
 }
 
-// A polling caller must not fetch from the checkpoint store on every call,
-// whether the checkpoint it asks about is missing or already local (#3399).
+// A polling caller must not fetch from the checkpoint store on every call
+// (#3399). On git-branch a checkpoint already local never fetches; git-refs
+// fetches the legacy v1 branch even then.
 func TestCheckpointExplain_RepeatedCallsFetchAtMostOnce(t *testing.T) {
 	t.Parallel()
 	ForEachBackend(t, func(t *testing.T, backend string) {
 		for _, tc := range []struct {
-			name  string
-			id    func(present string) string
-			found bool
+			name       string
+			id         func(present string) string
+			found      bool
+			maxFetches int
 		}{
-			{"absent", func(string) string { return absentCheckpointID(backend) }, false},
-			{"present", func(present string) string { return present }, true},
+			{"absent", func(string) string { return absentCheckpointID(backend) }, false, 1},
+			{"present", func(present string) string { return present }, true, presentMaxFetches(backend)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -70,7 +72,7 @@ func TestCheckpointExplain_RepeatedCallsFetchAtMostOnce(t *testing.T) {
 						fetches = append(fetches, line)
 					}
 				}
-				assert.LessOrEqual(t, len(fetches), 1,
+				assert.LessOrEqual(t, len(fetches), tc.maxFetches,
 					"three explains must not each fetch from the checkpoint store:\n%s", strings.Join(fetches, "\n"))
 			})
 		}
@@ -90,6 +92,13 @@ func explainFetchFixture(t *testing.T, backend string) (*TestEnv, *forgeTranspor
 	pushWithHooksOutput(t, env, "origin")
 	require.True(t, env.CheckpointExistsOnRemote(store, id), "fixture: the store holds a checkpoint")
 	return env, ft, id
+}
+
+func presentMaxFetches(backend string) int {
+	if backend == StoreGitRefs {
+		return 1
+	}
+	return 0
 }
 
 func absentCheckpointID(backend string) string {
