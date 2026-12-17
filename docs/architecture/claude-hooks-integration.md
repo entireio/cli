@@ -4,7 +4,9 @@ This document describes the hooks that Entire installs in Claude Code's `.claude
 
 ## Overview
 
-Entire integrates with Claude Code through these hooks that fire at different points during a session:
+Entire integrates with Claude Code through these hooks that fire at different points during a session.
+Each hook normalizes its input into a lifecycle event, and `DispatchLifecycleEvent()` in `lifecycle.go`
+routes it to the handler named below:
 
 | Hook                     | Trigger                        | Purpose                                        |
 | ------------------------ | ------------------------------ | ---------------------------------------------- |
@@ -37,7 +39,7 @@ Entire integrates with Claude Code through these hooks that fire at different po
 ### `SessionStart`
 
 - **Command**: `entire hooks claude-code session-start`
-- **Handler**: `handleSessionStart()` in `hooks_claudecode_handlers.go:907`
+- **Handler**: `handleLifecycleSessionStart()` in `lifecycle.go`
 
 Fires when a new chat session begins in Claude Code.
 
@@ -50,7 +52,7 @@ Fires when a new chat session begins in Claude Code.
 ### `UserPromptSubmit`
 
 - **Command**: `entire hooks claude-code user-prompt-submit`
-- **Handler**: `captureInitialState()` in `hooks_claudecode_handlers.go:248`
+- **Handler**: `handleLifecycleTurnStart()` in `lifecycle.go`
 
 Fires every time the user submits a prompt. Prepares the repository state tracking _before_ Claude makes any changes.
 
@@ -78,7 +80,7 @@ Fires every time the user submits a prompt. Prepares the repository state tracki
 ### `Stop`
 
 - **Command**: `entire hooks claude-code stop`
-- **Handler**: `commitWithMetadata()` in `hooks_claudecode_handlers.go:288`
+- **Handler**: `handleLifecycleTurnEnd()` in `lifecycle.go`
 
 Fires when Claude finishes responding. Does **not** fire on user interrupt (Ctrl+C).
 
@@ -135,7 +137,7 @@ Fires when Claude finishes responding. Does **not** fire on user interrupt (Ctrl
 ### `PreToolUse[Agent]`
 
 - **Command**: `entire hooks claude-code pre-task`
-- **Handler**: `handlePreTask()` in `hooks_claudecode_handlers.go:668`
+- **Handler**: `handleLifecycleSubagentStart()` in `lifecycle.go`
 
 Fires just before a subagent (Agent tool) begins execution. Captures the current state so that file changes can be computed when the task completes.
 
@@ -158,7 +160,7 @@ Fires just before a subagent (Agent tool) begins execution. Captures the current
 ### `PostToolUse[Agent]`
 
 - **Command**: `entire hooks claude-code post-task`
-- **Handler**: `handlePostTask()` in `hooks_claudecode_handlers.go:770`
+- **Handler**: `handleLifecycleSubagentEnd()` in `lifecycle.go`
 
 Fires after a subagent finishes its work. Completes the subagent's task record on session state; the record is materialized into the parent session's checkpoint at the next condensation.
 
