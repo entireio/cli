@@ -6245,8 +6245,15 @@ func TestAgentAdd_LeavesAnOpenTelemetryQuestionOpen(t *testing.T) {
 		t.Fatalf("agent add claude-code error = %v\n%s", err, out.String())
 	}
 
-	if got, has := rawSettings(t, settings.LoadProjectRaw)["telemetry"]; has {
+	project := rawSettings(t, settings.LoadProjectRaw)
+	if got := string(project["enabled"]); got != "true" {
+		t.Fatalf("project enabled = %q, want true: agent add saved no settings\n%s", got, out.String())
+	}
+	if got, has := project["telemetry"]; has {
 		t.Errorf("project telemetry = %s, want none written", got)
+	}
+	if got, has := rawSettings(t, settings.LoadLocalRaw)["telemetry"]; has {
+		t.Errorf("local telemetry = %s, want none written", got)
 	}
 }
 
@@ -6321,7 +6328,11 @@ func TestEnable_YesDoesNotRecordConsentWhenOtherLayersAreUnreadable(t *testing.T
 				t.Logf("enable error = %v", err)
 			}
 
-			if got, has := rawSettings(t, settings.LoadLocalRaw)["telemetry"]; has {
+			local := rawSettings(t, settings.LoadLocalRaw)
+			if got := string(local["enabled"]); got != "true" {
+				t.Fatalf("local enabled = %q, want true: the enable did not reach the telemetry decision\n%s", got, buf.String())
+			}
+			if got, has := local["telemetry"]; has {
 				t.Errorf("local telemetry = %s, want none written", got)
 			}
 			writeSettings(t, `{}`)
