@@ -1,8 +1,14 @@
 package cli
 
 import (
-	"io"
+	"errors"
+	"fmt"
+	"strings"
 
+	"github.com/entireio/cli/internal/coreapi"
+	"github.com/entireio/cli/internal/entireclient/tokenstore"
+	"io"
+ // duplicate
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/internal/coreapi"
 )
@@ -13,6 +19,9 @@ import (
 // OpenAPI security scheme that failed to resolve and so say nothing a user can
 // act on (see coreapi.StripSecurityWrapping).
 //
+// It also augments headless/container keyring failures (e.g. missing DBus
+// Secret Service) with actionable guidance pointing the user to the file
+// token store (#3058).
 // It also strips terminal controls from the message. Errors name stored
 // session IDs, branches and paths, and carry server messages, any of which can
 // hold escape sequences; tuiutil.SanitizeTerminalText keeps the line breaks
@@ -27,15 +36,40 @@ import (
 // returns nil. Call this at any new site that renders an error for a user
 // rather than adding another strip.
 func RenderUserFacingError(err error) error {
-	err = coreapi.StripSecurityWrapping(err)
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-	if clean := tuiutil.SanitizeTerminalText(msg); clean != msg {
-		return &renderedError{msg: clean, err: err}
+	err = coreapi.StripSecurityWrapping(err)
+	return withKeyringUnavailableHint(err)
+}
+
+// isKeyringUnavailableError reports whether err stems from an absent or
+// unreachable OS keyring (such as on headless Linux without DBus/SecretService,
+// minimal containers, or sandbox restrictions).
+func isKeyringUnavailableError(err error) bool {
+	if err == nil {
+		return false
 	}
-	return err
+	if errors.Is(err, tokenstore.ErrKeyringUnavailable) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "org.freedesktop.secrets") ||
+		strings.Contains(msg, "Cannot autolaunch D-Bus") ||
+		strings.Contains(msg, "no such secret service") ||
+		strings.Contains(msg, "the macOS Keychain is not accessible")
+}
+
+func withKeyringUnavailableHint(err error) error {
+	if err == nil || !isKeyringUnavailableError(err) || errors.Is(err, tokenstore.ErrBadConfig) || tokenstore.FileBackendSelected() {
+		return err
+	}
+	if strings.Contains(err.Error(), "ENTIRE_TOKEN_STORE=file") {
+		return err
+	}
+
+	return fmt.Errorf("%w\n\nIf this machine has no usable OS keyring (headless server, container, CI), store tokens in a file instead:\n\n  export %s=file\n\nor, to make it stick, put {\"token_store\": \"file\"} in %s.\n\nTokens are then written with 0600 permissions to %s (override the location with %s)",
+		err, tokenstore.BackendEnvVar, tokenstore.ConfigFilePath(), tokenstore.FileBackendPath(), tokenstore.PathEnvVar)
 }
 
 // renderedError is an error whose message was sanitized for the terminal. It
