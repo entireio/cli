@@ -61,7 +61,7 @@ func blockedAcmeMirror() coreapi.Mirror {
 // entryWithMirrorIDs is a /repos entry whose placements carry their mirror
 // IDs, as the live index returns them.
 func entryWithMirrorIDs(fullName string, ids ...string) coreapi.RepoIndexEntry {
-	e := coreapi.RepoIndexEntry{FullName: fullName, Visibility: "private", Provider: coreapi.NewOptString(repoProviderGitHub)}
+	e := coreapi.RepoIndexEntry{FullName: fullName, Visibility: "private", Provider: repoProviderGitHub}
 	for _, id := range ids {
 		e.Placements = append(e.Placements, coreapi.RepoPlacement{ID: id, ClusterSlug: "us", Status: coreapi.RepoPlacementStatusReady, Mirror: true})
 	}

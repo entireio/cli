@@ -44,8 +44,8 @@ func recordingCore(t *testing.T) (*httptest.Server, func() []string) {
 			assert.NoError(t, printJSON(w, &coreapi.ListReposOutputBody{
 				Repos: []coreapi.RepoIndexEntry{{
 					ID: "01R", Name: "r", FullName: "o/r",
-					Org:      coreapi.NewOptString("o"),
-					Provider: coreapi.NewOptString(repoProviderGitHub), Visibility: "public",
+					Org:      "o",
+					Provider: repoProviderGitHub, Visibility: "public",
 					Jurisdiction: "us", Cell: "c", ClusterSlug: "us",
 				}},
 			}))

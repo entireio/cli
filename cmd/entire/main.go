@@ -33,7 +33,7 @@ func main() {
 	// same two answers; one command can elect several times. Answers are
 	// partitioned per git working directory, so a command walking several repos
 	// stays correct. `entire repo remote add` invalidates after re-pointing a
-	// remote, and `entire mcp` narrows this to one window per request.
+	// remote.
 	ctx = strategy.WithGitRemoteCache(ctx)
 
 	// Handle interrupt signals

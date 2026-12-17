@@ -255,7 +255,7 @@ func otherUnsupportedClause(n int, dir string) string {
 // Deliberately not memoized. The Lstat and the one-level listing are free next
 // to the `git rev-parse` that WorktreeRoot runs — measured 8.2µs against a
 // ~millisecond subprocess — and a cached "it was fine" is a stale answer in a
-// long-lived process such as `entire mcp`.
+// long-lived process.
 func RequireEntireDir(ctx context.Context) error {
 	root, err := WorktreeRoot(ctx)
 	switch {

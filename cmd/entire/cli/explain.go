@@ -316,7 +316,8 @@ Note: --session filters the list view; the positional arg, --commit, and --check
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Check if Entire is disabled
+			// Programs poll explain, so a miss answers from a fetch that just ran.
+			cmd.SetContext(strategy.WithRecentFetchReuse(cmd.Context()))
 			if checkDisabledGuard(cmd.Context(), cmd.OutOrStdout()) {
 				return nil
 			}

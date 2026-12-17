@@ -62,6 +62,12 @@ function findOnPath(name: string): string | null {
 // session_intent hook, which parses the command itself.
 const SESSION_INTENT_MARKER = "Entire-Session-Intent:";
 
+// Any tool call shows the session is still running. The session_intent hook,
+// called without a command, sends entire-api a "still here" when one is due
+// (every 15 minutes); tool results call it at most this often, so not every
+// call starts a process, but a due one goes out within minutes.
+const STILL_HERE_CHECK_INTERVAL_MS = 5 * 60_000;
+
 // isFixedDir reports whether a PATH entry names a directory independent of
 // the working directory. A Windows entry rooted without a drive ("\bin")
 // follows the current drive, so only drive-letter and UNC roots count there.
@@ -179,6 +185,10 @@ export default function (pi: ExtensionAPI) {
   // a call can still be blocked or denied after tool_call. Only the top-level
   // Pi publishes: a nested Pi is a subagent.
   const intentEchoes = new Map<string, string>();
+  // Intent hooks still running. session_shutdown waits for them, for up to
+  // INTENT_HOOK_WAIT_MS, so the intent is recorded before the end that closes it.
+  const intentHooks = new Set<Promise<string>>();
+  const INTENT_HOOK_WAIT_MS = 3000;
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
     const input = event.input as { command?: string };
@@ -196,17 +206,31 @@ export default function (pi: ExtensionAPI) {
   // top-level Pi may do.
   if (nested) return;
 
+  // Session file -> when a tool result last called the session_intent hook,
+  // or the turn started, since the CLI checks there. A session with no turn
+  // start in this process, such as a resumed one, checks at its first result.
+  // Times are performance.now(), elapsed time, so a system clock change cannot
+  // hold checks off.
+  const stillHereChecks = new Map<string, number>();
   pi.on("tool_result", async (event, ctx) => {
+    const sessionFile = ctx?.sessionManager?.getSessionFile?.();
     const command = intentEchoes.get(event.toolCallId);
-    if (command === undefined) return;
     intentEchoes.delete(event.toolCallId);
-    if (event.isError) return;
-    // Not awaited: the hook records the intent and starts a detached sender.
-    void fireHook("session_intent", {
-      type: "session_intent",
-      session_file: ctx?.sessionManager?.getSessionFile?.(),
-      command,
-    });
+    const now = performance.now();
+    if (command !== undefined && !event.isError) {
+      // The hook checks for a due still-here too.
+      if (typeof sessionFile === "string") stillHereChecks.set(sessionFile, now);
+      // Not awaited: the hook records the intent and starts a detached sender.
+      const hook = fireHook("session_intent", { type: "session_intent", session_file: sessionFile, command });
+      intentHooks.add(hook);
+      void hook.finally(() => intentHooks.delete(hook));
+      return;
+    }
+    if (typeof sessionFile !== "string") return;
+    const last = stillHereChecks.get(sessionFile);
+    if (last !== undefined && now - last < STILL_HERE_CHECK_INTERVAL_MS) return;
+    stillHereChecks.set(sessionFile, now);
+    void fireHook("session_intent", { type: "session_intent", session_file: sessionFile });
   });
 
   pi.on("input", async (event) => {
@@ -226,6 +250,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    const turnSessionFile = ctx?.sessionManager?.getSessionFile?.();
+    if (typeof turnSessionFile === "string") stillHereChecks.set(turnSessionFile, performance.now());
     const skillEvents = pendingSkillEvents;
     pendingSkillEvents = [];
     const stdout = await fireHook("before_agent_start", {
@@ -259,7 +285,22 @@ export default function (pi: ExtensionAPI) {
     });
   });
 
-  pi.on("session_shutdown", async () => {
-    await fireHook("session_shutdown", { type: "session_shutdown" });
+  // Pi waits for this handler before it disposes the session, so the session
+  // manager still names the session being closed.
+  pi.on("session_shutdown", async (event, ctx) => {
+    // Not for long: a stuck intent hook must not hold Pi's quit. An intent it
+    // records after the end stays listed until the session is a day idle.
+    let capTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(intentHooks),
+      new Promise((resolve) => { capTimer = setTimeout(resolve, INTENT_HOOK_WAIT_MS); }),
+    ]);
+    clearTimeout(capTimer);
+    await fireHook("session_shutdown", {
+      type: "session_shutdown",
+      session_file: ctx?.sessionManager?.getSessionFile?.(),
+      reason: event?.reason,
+      target_session_file: event?.targetSessionFile,
+    });
   });
 }

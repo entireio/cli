@@ -188,6 +188,18 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("round trip: %w", err)
 	}
+	// net/http quotes malformed Location headers in errors before it runs
+	// CheckRedirect. Reject them here so signed URLs stay out of diagnostics.
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if location := resp.Header.Get("Location"); location != "" {
+			if _, err := r.URL.Parse(location); err != nil {
+				_ = resp.Body.Close()
+				return nil, errors.New("invalid redirect location")
+			}
+		}
+	}
 	if t.source != nil && token != "" && resp.StatusCode == http.StatusUnauthorized {
 		t.source.Unauthorized(token)
 	}
@@ -317,6 +329,12 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, he
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		// A refused redirect can include a signed storage URL in the error.
+		if e, ok := errors.AsType[*url.Error](err); ok && e.URL != endpoint {
+			redacted := *e
+			redacted.URL = "[redacted]"
+			err = &redacted
+		}
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	return resp, nil

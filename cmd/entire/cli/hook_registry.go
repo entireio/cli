@@ -12,6 +12,8 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/opencode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -266,12 +268,25 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			}
 			// SetContext hands the session-stamped context straight to this
 			// command's RunE via cmd.Context().
+			if isSessionIntentHookVerb(hookName) {
+				// It runs on every tool call and writes no checkpoint, so it
+				// skips the redaction setup and its log line; recording an
+				// intent sets redaction up itself.
+				cmd.SetContext(withHookSessionID(cmd.Context()))
+				return
+			}
 			cmd.SetContext(withHookSession(cmd.Context()))
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return executeAgentHook(cmd, agentName, hookName, false)
 		},
 	}
+}
+
+// isSessionIntentHookVerb reports whether hookName is an agent's
+// session-intent verb.
+func isSessionIntentHookVerb(hookName string) bool {
+	return hookName == claudecode.HookNameSessionIntent || hookName == opencode.HookNameSessionIntent || hookName == pi.HookNameSessionIntent
 }
 
 // hooksScopeFlag is the hidden --scope flag on `entire hooks`. A user-level

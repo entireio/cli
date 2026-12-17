@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
@@ -56,14 +57,51 @@ func projectTrailUpdatePath(cmd *cobra.Command, selector string, target *project
 	return path + "?" + query.Encode(), nil
 }
 
-// trailBranchRefusal shows the server's branch-check refusal on its own,
+var errLinkedTrailStatus = errors.New("this trail has changes; its phase updates automatically. Omit --status when editing other fields")
+
+func checkTrailStatusUpdate(current api.ProjectTrail, target *projectTrailTarget, status *string) error {
+	if status == nil || *status == current.Status {
+		return nil
+	}
+	// Only the server can account for changes outside the caller's visible scope.
+	if caps := current.Capabilities; caps != nil && caps.CanChangeStatus != nil {
+		if *caps.CanChangeStatus {
+			return nil
+		}
+		if !caps.CanEdit {
+			return errors.New("you do not have permission to change this trail's status")
+		}
+		return errLinkedTrailStatus
+	}
+	if hasLinkedChanges(current, target) {
+		return errLinkedTrailStatus
+	}
+	return nil
+}
+
+// Older servers may omit both the capability and some linked changes.
+func hasLinkedChanges(current api.ProjectTrail, target *projectTrailTarget) bool {
+	if target.Change != nil || len(current.Changes) > 0 {
+		return true
+	}
+	return current.Phase == projectTrailPhaseBuilding || current.Phase == projectTrailPhaseComplete ||
+		(current.Phase == projectTrailPhaseClosed && current.Status == string(trail.StatusOpen))
+}
+
+// projectTrailUpdateRefusal explains a status conflict or shows a branch-check refusal
 // sanitized to one line (it echoes the branch, and the server's text is not
 // trusted for the terminal), then the CLI's reruns. Every rerun changes only
 // the selector, so the user's other flags carry over. Other errors pass
 // through unchanged.
-func trailBranchRefusal(err error, selector string, target *projectTrailTarget, current api.ProjectTrail) error {
+func projectTrailUpdateRefusal(err error, selector string, target *projectTrailTarget, current api.ProjectTrail) error {
 	var httpErr *api.HTTPError
-	if !errors.As(err, &httpErr) || !strings.HasPrefix(httpErr.Code, "trail_branch_") {
+	if !errors.As(err, &httpErr) {
+		return err
+	}
+	if httpErr.Code == "trail_has_changes" {
+		return errLinkedTrailStatus
+	}
+	if !strings.HasPrefix(httpErr.Code, "trail_branch_") {
 		return err
 	}
 	return fmt.Errorf("%s\nTo update this branch's trail, rerun without %s. To update #%d anyway, rerun with %s --project %s/%s in place of %s",

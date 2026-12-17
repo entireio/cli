@@ -224,13 +224,13 @@ var orgInviteScope = inviteScope[coreapi.Invitation]{
 	list: func(ctx context.Context, c *coreapi.Client, id, status, cursor string) ([]coreapi.Invitation, string, error) {
 		params := coreapi.ListOrgInvitationsParams{OrgId: id, Status: coreapi.NewOptListOrgInvitationsStatus(coreapi.ListOrgInvitationsStatus(status))}
 		if cursor != "" {
-			params.PageToken = coreapi.NewOptString(cursor)
+			params.Cursor = coreapi.NewOptString(cursor)
 		}
 		out, err := c.ListOrgInvitations(ctx, params)
 		if err != nil {
 			return nil, "", err
 		}
-		return out.Invitations, out.NextPageToken.Or(""), nil
+		return out.Invitations, out.NextCursor.Or(""), nil
 	},
 	revoke: func(ctx context.Context, c *coreapi.Client, id, invitationID string) error {
 		return c.RevokeOrgInvitation(ctx, coreapi.RevokeOrgInvitationParams{OrgId: id, ID: invitationID})
@@ -251,13 +251,13 @@ var projectInviteScope = inviteScope[coreapi.ResourceInvitation]{
 	list: func(ctx context.Context, c *coreapi.Client, id, status, cursor string) ([]coreapi.ResourceInvitation, string, error) {
 		params := coreapi.ListProjectInvitationsParams{ProjectId: id, Status: coreapi.NewOptListProjectInvitationsStatus(coreapi.ListProjectInvitationsStatus(status))}
 		if cursor != "" {
-			params.PageToken = coreapi.NewOptString(cursor)
+			params.Cursor = coreapi.NewOptString(cursor)
 		}
 		out, err := c.ListProjectInvitations(ctx, params)
 		if err != nil {
 			return nil, "", err
 		}
-		return out.Invitations, out.NextPageToken.Or(""), nil
+		return out.Invitations, out.NextCursor.Or(""), nil
 	},
 	revoke: func(ctx context.Context, c *coreapi.Client, id, invitationID string) error {
 		return c.RevokeProjectInvitation(ctx, coreapi.RevokeProjectInvitationParams{ProjectId: id, ID: invitationID})
@@ -279,13 +279,13 @@ var repoInviteScope = inviteScope[coreapi.ResourceInvitation]{
 	list: func(ctx context.Context, c *coreapi.Client, id, status, cursor string) ([]coreapi.ResourceInvitation, string, error) {
 		params := coreapi.ListRepoInvitationsParams{RepoId: id, Status: coreapi.NewOptListRepoInvitationsStatus(coreapi.ListRepoInvitationsStatus(status))}
 		if cursor != "" {
-			params.PageToken = coreapi.NewOptString(cursor)
+			params.Cursor = coreapi.NewOptString(cursor)
 		}
 		out, err := c.ListRepoInvitations(ctx, params)
 		if err != nil {
 			return nil, "", err
 		}
-		return out.Invitations, out.NextPageToken.Or(""), nil
+		return out.Invitations, out.NextCursor.Or(""), nil
 	},
 	revoke: func(ctx context.Context, c *coreapi.Client, id, invitationID string) error {
 		return c.RevokeRepoInvitation(ctx, coreapi.RevokeRepoInvitationParams{RepoId: id, ID: invitationID})
