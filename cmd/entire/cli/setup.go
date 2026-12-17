@@ -1806,8 +1806,11 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	}
 
 	// An answer in this file or any other layer stays where it was given
-	// rather than being copied into the file written here.
-	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, !opts.Yes), opts.Yes); err != nil {
+	// rather than being copied into the file written here. A person is asked
+	// only when neither --yes nor the environment opt-out settles the
+	// question first.
+	willAsk := !opts.Yes && os.Getenv("ENTIRE_TELEMETRY_OPTOUT") == ""
+	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, willAsk), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
 	// Only the telemetry key is written here, on a fresh read of the target:

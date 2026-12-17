@@ -6250,6 +6250,36 @@ func TestAgentAdd_LeavesAnOpenTelemetryQuestionOpen(t *testing.T) {
 	}
 }
 
+// ENTIRE_TELEMETRY_OPTOUT settles the question before anyone is asked, so on
+// the interactive path it is held to the same rule as --yes: with the other
+// layers unreadable it writes nothing, rather than a lasting opt-out over an
+// answer nobody could check.
+func TestRunEnableInteractive_EnvOptOutWritesNothingWhenOtherLayersAreUnreadable(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "1")
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	writeLocalSettings(t, `{"log_level": `)
+	writeClaudeHooksFixture(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	if err := runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Telemetry: true}); err != nil {
+		t.Logf("runEnableInteractive() error = %v", err)
+	}
+
+	project := rawSettings(t, settings.LoadProjectRaw)
+	if got := string(project["enabled"]); got != "true" {
+		t.Fatalf("project enabled = %q, want true: the enable did not reach the telemetry decision\n%s", got, buf.String())
+	}
+	if got, has := project["telemetry"]; has {
+		t.Errorf("project telemetry = %s, want none written", got)
+	}
+}
+
 // When the other layers cannot be read, nobody knows whether telemetry is
 // already answered, so --yes must not record consent: here it would land in
 // the local file and override the opt-out in the user settings file once the
