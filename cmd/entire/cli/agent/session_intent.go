@@ -9,6 +9,22 @@ import (
 	transcriptlib "github.com/entireio/cli/transcript"
 )
 
+// TurnSessionIntentReader is implemented by agents whose transcript shows
+// exactly what their tool hook records as a session intent, so turn end can
+// record an intent whose echo that hook did not catch (a missing or broken
+// hook). Implement it only where the reader is proven to match the hook: it
+// publishes text without the hook having seen it.
+type TurnSessionIntentReader interface {
+	Agent
+
+	// TurnSessionIntent returns the session intent the turn's tool hook would
+	// have recorded last, read from the raw transcript after fromOffset, the
+	// transcript position the turn started at. ok is false when the turn
+	// states none, or when the transcript does not show that the hook would
+	// have recorded it.
+	TurnSessionIntent(transcriptData []byte, fromOffset int) (intent string, ok bool)
+}
+
 // SessionIntentToolUse returns the ToolUse event for a shell command that
 // publishes a session intent, or nil when the command publishes none. Every
 // agent reads the command with the same parser the transcript converters use,
