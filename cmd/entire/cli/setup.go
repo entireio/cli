@@ -1807,7 +1807,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 	// An answer in this file or any other layer stays where it was given
 	// rather than being copied into the file written here.
-	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes); err != nil {
+	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, !opts.Yes), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
 	// Only the telemetry key is written here, on a fresh read of the target:
@@ -1850,15 +1850,18 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 
 // telemetryAnswered reports whether a telemetry answer is already stored: in
 // target, or in the merged view, which folds in the user settings file and
-// the local file. An unreadable merged view counts as unanswered.
-func telemetryAnswered(ctx context.Context, target *EntireSettings) bool {
+// the local file. When the merged view cannot be read, an answer may exist
+// that nobody could check, so the question counts as open only if the caller
+// will ask a person (willAsk); otherwise it counts as answered, so that
+// neither --yes nor ENTIRE_TELEMETRY_OPTOUT writes over it.
+func telemetryAnswered(ctx context.Context, target *EntireSettings, willAsk bool) bool {
 	if target.Telemetry != nil {
 		return true
 	}
 	merged, err := LoadEntireSettings(ctx)
 	if err != nil {
-		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer; asking", "error", err)
-		return false
+		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer", "error", err, "asking", willAsk)
+		return !willAsk
 	}
 	return merged.Telemetry != nil
 }
@@ -2611,7 +2614,7 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	// This path never asks. A question nothing settles stays open: the key
 	// is not written, which leaves telemetry off (see IsTelemetryEnabled).
-	settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings), opts.Yes)
+	settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, false), opts.Yes)
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
