@@ -159,7 +159,7 @@ func (e *projectAgentExecutor) ensureCommits(ctx context.Context, repo string, e
 	if len(missing) == 0 {
 		return nil
 	}
-	fetch := append(append(append([]string{}, gitArgs...), "fetch", "--no-tags", "origin"), missing...)
+	fetch := append(append(append([]string{}, gitArgs...), "fetch", "--no-tags", "--no-write-fetch-head", "origin"), missing...)
 	if _, err := e.run(ctx, e.git, repo, env, fetch, ""); err != nil {
 		return fmt.Errorf("fetch pinned commits: %w", err)
 	}
