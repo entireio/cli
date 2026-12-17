@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +29,7 @@ import (
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/spf13/cobra"
 )
 
 func TestTrailResumeCmdRejectsConflictingSelectors(t *testing.T) {
@@ -298,33 +302,68 @@ func TestResolveTrailCheckpointSessionsIncludesAllBranchCheckpoints(t *testing.T
 	}
 }
 
-// TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef covers
-// resuming a teammate's trail: the branch exists only as origin/<branch> and
-// its git-refs checkpoint was pushed from the teammate's machine, so there is
-// no local checkpoint ref. The preview must fetch it on demand, as the restore
-// does, rather than report "checkpoint not found".
-// Not parallel: uses t.Chdir.
-func TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef(t *testing.T) {
+var remoteOnlyTrailCheckpointRuns atomic.Int64
+
+// remoteOnlyTrailCheckpoint is a teammate's trail as seen from a fresh clone:
+// the trail branch exists only as origin/<branch>, and its git-refs checkpoint
+// was pushed from the teammate's machine, so there is no local checkpoint ref.
+type remoteOnlyTrailCheckpoint struct {
+	resumer   string
+	branch    string
+	cpID      id.CheckpointID
+	refName   string
+	sessionID string
+	prompt    string
+}
+
+// newRemoteOnlyTrailCheckpoint builds that state and leaves the process in the
+// resumer clone. Callers cannot use t.Parallel: it uses t.Chdir.
+//
+// Every repository it builds carries a per-run nonce. gitrepo shares one go-git
+// object cache across the process, and a cached object keeps reading from the
+// pack it was loaded from: two byte-identical fixtures would make one test read
+// another test's already-deleted pack ("packfile not found").
+func newRemoteOnlyTrailCheckpoint(t *testing.T) remoteOnlyTrailCheckpoint {
+	t.Helper()
+
+	// A plain counter: a high-entropy nonce would be redacted out of the prompt.
+	nonce := fmt.Sprintf("run %d", remoteOnlyTrailCheckpointRuns.Add(1))
+	fx := remoteOnlyTrailCheckpoint{
+		branch:    "feature/trail",
+		cpID:      id.MustCheckpointID("01KVBJCWYA4YW6J5M9GP655HZN"),
+		sessionID: "session-from-teammate",
+		prompt:    "update the pricing page " + nonce,
+	}
+	ref, err := checkpoint.RefName(fx.cpID)
+	if err != nil {
+		t.Fatalf("checkpoint ref name: %v", err)
+	}
+	fx.refName = ref.String()
+
 	bareDir := t.TempDir()
 	gitRun(t, bareDir, "init", "--bare", "-q", bareDir)
 	bareURL := "file://" + filepath.ToSlash(bareDir)
 	settingsBody := `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}}}`
+	writeSettings := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, ".entire"), 0o755); err != nil {
+			t.Fatalf("mkdir .entire: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".entire", "settings.json"), []byte(settingsBody), 0o644); err != nil {
+			t.Fatalf("write settings: %v", err)
+		}
+	}
 
 	author := t.TempDir()
 	testutil.InitRepo(t, author)
-	testutil.WriteFile(t, author, "f.txt", "init")
+	testutil.WriteFile(t, author, "f.txt", "init "+nonce)
 	testutil.GitAdd(t, author, "f.txt")
 	testutil.GitCommit(t, author, "init")
 	defaultBranch := gitDefaultBranch(t, author)
 	gitRun(t, author, "remote", "add", "origin", bareURL)
 	gitRun(t, author, "push", "-q", "-u", "origin", "HEAD:"+defaultBranch)
 	gitRun(t, bareDir, "symbolic-ref", "HEAD", "refs/heads/"+defaultBranch)
-	if err := os.MkdirAll(filepath.Join(author, ".entire"), 0o755); err != nil {
-		t.Fatalf("mkdir .entire: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(author, ".entire", "settings.json"), []byte(settingsBody), 0o644); err != nil {
-		t.Fatalf("write settings: %v", err)
-	}
+	writeSettings(author)
 	t.Chdir(author)
 
 	authorRepo, err := git.PlainOpen(author)
@@ -336,53 +375,48 @@ func TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef(t *testing
 	if err != nil {
 		t.Fatalf("open author checkpoint store: %v", err)
 	}
-	cpID := id.MustCheckpointID("01KVBJCWYA4YW6J5M9GP655HZN")
-	const sessionID = "session-from-teammate"
-	const prompt = "update the pricing page"
 	if err := stores.Persistent.Write(context.Background(), checkpoint.Session{
-		CheckpointID: cpID,
-		SessionID:    sessionID,
+		CheckpointID: fx.cpID,
+		SessionID:    fx.sessionID,
 		CreatedAt:    time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
 		Strategy:     resumeTestStrategy,
-		Branch:       "feature/trail",
-		Transcript:   redact.AlreadyRedacted([]byte(`{"type":"user","message":{"content":[{"type":"text","text":"` + prompt + `"}]}}` + "\n")),
-		Prompts:      []string{prompt},
+		Branch:       fx.branch,
+		Transcript:   redact.AlreadyRedacted([]byte(`{"type":"user","message":{"content":[{"type":"text","text":"` + fx.prompt + `"}]}}` + "\n")),
+		Prompts:      []string{fx.prompt},
 		Agent:        agent.AgentTypeClaudeCode,
 		AuthorName:   "Test",
 		AuthorEmail:  "test@example.com",
 	}); err != nil {
 		t.Fatalf("write checkpoint: %v", err)
 	}
-	refName, err := checkpoint.RefName(cpID)
-	if err != nil {
-		t.Fatalf("checkpoint ref name: %v", err)
-	}
-	gitRun(t, author, "push", "-q", "origin", refName.String()+":"+refName.String())
+	gitRun(t, author, "push", "-q", "origin", fx.refName+":"+fx.refName)
 
-	gitRun(t, author, "checkout", "-q", "-b", "feature/trail")
-	testutil.WriteFile(t, author, "pricing.txt", "free first")
+	gitRun(t, author, "checkout", "-q", "-b", fx.branch)
+	testutil.WriteFile(t, author, "pricing.txt", "free first "+nonce)
 	testutil.GitAdd(t, author, "pricing.txt")
 	msgPath := filepath.Join(author, ".git", "COMMIT_EDITMSG_TEST")
-	if err := os.WriteFile(msgPath, []byte(trailers.FormatCheckpoint("pricing page", cpID)), 0o644); err != nil {
+	if err := os.WriteFile(msgPath, []byte(trailers.FormatCheckpoint("pricing page", fx.cpID)), 0o644); err != nil {
 		t.Fatalf("write commit message: %v", err)
 	}
 	gitRun(t, author, "commit", "-q", "-F", msgPath)
-	gitRun(t, author, "push", "-q", "origin", "HEAD:feature/trail")
+	gitRun(t, author, "push", "-q", "origin", "HEAD:"+fx.branch)
 
-	resumer := filepath.Join(t.TempDir(), "resumer")
-	gitRun(t, t.TempDir(), "clone", "-q", "--branch", defaultBranch, bareURL, resumer)
-	if err := os.MkdirAll(filepath.Join(resumer, ".entire"), 0o755); err != nil {
-		t.Fatalf("mkdir .entire: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(resumer, ".entire", "settings.json"), []byte(settingsBody), 0o644); err != nil {
-		t.Fatalf("write settings: %v", err)
-	}
-	if refs := gitOutput(t, resumer, "for-each-ref", "--format=%(refname)", "refs/heads/feature/trail", refName.String()); strings.TrimSpace(refs) != "" {
+	fx.resumer = filepath.Join(t.TempDir(), "resumer")
+	gitRun(t, t.TempDir(), "clone", "-q", "--branch", defaultBranch, bareURL, fx.resumer)
+	writeSettings(fx.resumer)
+	if refs := gitOutput(t, fx.resumer, "for-each-ref", "--format=%(refname)", "refs/heads/"+fx.branch, fx.refName); strings.TrimSpace(refs) != "" {
 		t.Fatalf("resumer must start with neither the trail branch nor the checkpoint ref locally, has:\n%s", refs)
 	}
-	t.Chdir(resumer)
+	t.Chdir(fx.resumer)
+	return fx
+}
 
-	sessions, skipped, err := resolveTrailCheckpointSessions(context.Background(), "feature/trail")
+// The preview must fetch the checkpoint ref on demand, as the restore does,
+// rather than report "checkpoint not found".
+func TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef(t *testing.T) {
+	fx := newRemoteOnlyTrailCheckpoint(t)
+
+	sessions, skipped, err := resolveTrailCheckpointSessions(context.Background(), fx.branch)
 	if err != nil {
 		t.Fatalf("resolveTrailCheckpointSessions() error = %v", err)
 	}
@@ -392,8 +426,50 @@ func TestResolveTrailCheckpointSessionsFetchesRemoteOnlyCheckpointRef(t *testing
 	if len(sessions) != 1 {
 		t.Fatalf("sessions len = %d, want 1: %#v", len(sessions), sessions)
 	}
-	if sessions[0].SessionID != sessionID || sessions[0].CheckpointID != cpID.String() || sessions[0].LastPrompt != prompt {
-		t.Fatalf("session = %#v, want %s from checkpoint %s", sessions[0], sessionID, cpID)
+	if sessions[0].SessionID != fx.sessionID || sessions[0].CheckpointID != fx.cpID.String() || sessions[0].LastPrompt != fx.prompt {
+		t.Fatalf("session = %#v, want %s from checkpoint %s", sessions[0], fx.sessionID, fx.cpID)
+	}
+}
+
+// After the preview, trail resume fetches and checks out the branch, then
+// restores the checkpoint: the session transcript must land in the agent's
+// session directory even though the checkpoint ref was never local. The store's
+// on-demand ref fetch and the checkRemoteMetadata fallback can each supply the
+// checkpoint, so this pins the outcome rather than either path.
+func TestResumeTrailLatestRestoresRemoteOnlyCheckpointRef(t *testing.T) {
+	fx := newRemoteOnlyTrailCheckpoint(t)
+	claudeDir := filepath.Join(t.TempDir(), "claude-projects")
+	t.Setenv("ENTIRE_TEST_CLAUDE_PROJECT_DIR", claudeDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+
+	ctx := context.Background()
+	var stdout, stderr bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	if err := resumeTrailLatest(ctx, cmd, fx.branch, true, ""); err != nil {
+		t.Fatalf("resumeTrailLatest() error = %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+	}
+
+	if got := strings.TrimSpace(gitOutput(t, fx.resumer, "branch", "--show-current")); got != fx.branch {
+		t.Fatalf("current branch = %q, want %q", got, fx.branch)
+	}
+	// The shard directory's case depends on the clone that stored the ref
+	// first, so match the checkpoint ID, not the exact ref name.
+	refs := gitOutput(t, fx.resumer, "for-each-ref", "--format=%(refname)", "refs/entire/checkpoints/")
+	if !slices.ContainsFunc(strings.Split(refs, "\n"), func(ref string) bool { return strings.HasSuffix(ref, "/"+fx.cpID.String()) }) {
+		t.Fatalf("checkpoint ref for %s was not fetched, local checkpoint refs:\n%s", fx.cpID, refs)
+	}
+	transcript, err := os.ReadFile(filepath.Join(claudeDir, fx.sessionID+".jsonl"))
+	if err != nil {
+		t.Fatalf("restored transcript: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(string(transcript), fx.prompt) {
+		t.Fatalf("restored transcript does not carry the session prompt:\n%s", transcript)
+	}
+	if !strings.Contains(stdout.String(), "Restored checkpoint "+fx.cpID.String()) {
+		t.Fatalf("stdout does not report the restored checkpoint:\n%s", stdout.String())
 	}
 }
 
