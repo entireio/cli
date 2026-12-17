@@ -2028,7 +2028,7 @@ func TestRunStatusJSON_Enabled(t *testing.T) {
 	if result.Error != "" {
 		t.Errorf("Expected no error, got %q", result.Error)
 	}
-	// No-channel agents (Cursor/Copilot/Droid/MCP) parse --json, not the text
+	// No-channel agents (Cursor/Copilot/Droid) parse --json, not the text
 	// footer, so the agent-help pointer must be present once entire is set up.
 	if result.AgentHelp != agentHelpCommand {
 		t.Errorf("Expected agent_help='entire agent-help', got %q", result.AgentHelp)

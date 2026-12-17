@@ -44,7 +44,6 @@ var configCheckLedger = map[string]configCheckEntry{
 	"entire completion":                 {configCheckSkip, true, "users eval it from a shell rc; never touches the token store"},
 	"entire help":                       {configCheckSkip, false, "prints help; never touches the token store"},
 	"entire version":                    {configCheckSkip, false, "prints build information; never touches the token store"},
-	"entire mcp":                        {configCheckSkip, false, "agent hosts start it unattended and show only \"server failed\""},
 	"entire agent-help":                 {configCheckSkip, false, "agents read it unattended; never touches the token store"},
 	"entire doctor":                     {configCheckSkip, false, "diagnostic; reports config.json itself and exits non-zero"},
 	"entire doctor trace":               {configCheckSkip, false, "reads local hook traces only"},

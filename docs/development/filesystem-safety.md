@@ -31,7 +31,7 @@ not enabled yet, or `enable` is about to create it). A stat error other than
 is not evidence it holds either, and the caller's next move is to write there.
 Not memoized, deliberately: the `Lstat` and the one-level listing are free next
 to the `git rev-parse` that precedes them, and a cached "it was fine" is stale in
-a long-lived `entire mcp`.
+a long-lived process.
 
 **Four failure conditions, each identified positively.** `ErrEntireDirNotDirectory`
 (the path exists and is the wrong type), `ErrEntireDirUnsupportedEntry` (an entry
