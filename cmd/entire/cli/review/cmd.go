@@ -2005,7 +2005,8 @@ func (r *perAgentConfiguredReviewer) Start(ctx context.Context, _ reviewtypes.Ru
 // Compile-time interface check.
 var _ reviewtypes.AgentReviewer = (*perAgentConfiguredReviewer)(nil)
 
-// currentHeadSHA returns the current HEAD commit hash as a 40-char hex string.
+// currentHeadSHA returns the current HEAD commit hash in hex: 40 characters
+// in a SHA-1 repository, 64 in a SHA-256 one.
 func currentHeadSHA(ctx context.Context, repoRoot string) (string, error) {
 	return gitexec.HeadSHA(ctx, repoRoot) //nolint:wrapcheck // gitexec already wraps
 }

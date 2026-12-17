@@ -324,6 +324,8 @@ type chunkPushResult struct {
 	// reached at all; set only when no chunk had landed. See
 	// remote.UnreachableRemoteLine.
 	unreachable string
+	// formatMismatch is git refusing the destination for its object format.
+	formatMismatch bool
 }
 
 // pushRefChunks batch-pushes refs size at a time (see
@@ -368,6 +370,12 @@ func pushRefChunks(ctx context.Context, target string, refs []checkpointRefPush,
 			res.firstErr = err
 		}
 		res.failed = append(res.failed, chunk...)
+		if remote.IsObjectFormatMismatch(err) {
+			res.formatMismatch = true
+			res.stopReason = "the remote uses another object format"
+			res.untried = refs[start+len(chunk):]
+			return res
+		}
 		if nonInteractiveSSHAuthFailure(ctx, err) {
 			res.sshAuthFailed = true
 			res.untried = refs[start+len(chunk):]
@@ -743,9 +751,11 @@ var checkpointFlushBudget = 2 * time.Minute
 // checkpointRefPushChunkSize is the most queued refs one batch push carries.
 //
 // It must keep one push's command line under Windows' 32,767-character
-// CreateProcess limit: every ref is one "<40-hex>:refs/entire/checkpoints/..."
-// refspec of about 95 characters on argv, so a single push of ~340 or more refs
-// fails before git starts (#2986). 200 refs is about 19,000 characters.
+// CreateProcess limit: every ref is one "<id>:refs/entire/checkpoints/..."
+// refspec on argv. The id is 40 hex characters in a SHA-1 repository and 64 in
+// a SHA-256 one, so a refspec is about 95 or 119 characters. A single push of
+// ~340 SHA-1 refs fails before git starts (#2986). 200 refs is about 19,000
+// characters under SHA-1 and about 24,000 under SHA-256.
 //
 // Within that bound it is large on purpose: every push pays a fixed cost — the
 // connection and the remote advertising every ref it holds — so a healthy link
@@ -810,6 +820,12 @@ func doPushRef(ctx context.Context, target string, ref plumbing.ReferenceName) (
 	ctx, cancel := context.WithTimeout(ctx, checkpointPushBudget)
 	defer cancel()
 
+	if skipFormatMismatched(ctx, target) {
+		logging.Debug(ctx, "skipping checkpoint push: the destination uses another object format",
+			slog.String("ref", ref.String()))
+		return false, nil
+	}
+
 	displayTarget := displayPushTarget(target)
 	refLabel := refDisplayName(ref)
 
@@ -823,6 +839,12 @@ func doPushRef(ctx context.Context, target string, ref plumbing.ReferenceName) (
 		return true, nil
 	}
 	stop("")
+
+	// Neither can a destination in another object format.
+	if remote.IsObjectFormatMismatch(err) {
+		reportFormatMismatch(ctx, target)
+		return false, nil
+	}
 
 	// Protected refs cannot be fixed by syncing and retrying.
 	var protectedErr *protectedRefError
@@ -984,8 +1006,10 @@ func parsePushResult(output string) pushResult {
 
 // finishPush stops the progress dots and prints "already up-to-date" or "done"
 // depending on the push result. Only prints the settings commit hint when new
-// content was actually pushed.
+// content was actually pushed. The ref is on target, so any format mismatch
+// record for target is dropped.
 func finishPush(ctx context.Context, stop func(string), result pushResult, target string) {
+	clearFormatMismatchAfterPush(ctx, target)
 	if result.upToDate {
 		stop(" already up-to-date")
 	} else {

@@ -32,7 +32,8 @@ func Run(ctx context.Context, repoRoot string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// HeadSHA returns the current HEAD commit hash as a 40-char hex string.
+// HeadSHA returns the current HEAD commit hash in hex: 40 characters in a
+// SHA-1 repository, 64 in a SHA-256 one.
 func HeadSHA(ctx context.Context, repoRoot string) (string, error) {
 	out, err := Run(ctx, repoRoot, "rev-parse", "HEAD")
 	if err != nil {

@@ -220,6 +220,10 @@ func FetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName) error {
 // plumbing.ErrReferenceNotFound. A provably remoteless repository (below) also
 // wraps plumbing.ErrReferenceNotFound.
 //
+// A candidate in the other object format also advances the chain, because it
+// cannot hold this repository's checkpoints. When no candidate serves the ref,
+// that mismatch is returned, never absence.
+//
 // A configured checkpoint_remote keeps a single target either way; what the
 // lead candidate changes is how that target is RESOLVED. It joins FetchURL's
 // ownership vote, so the fork-shaped topology only its owner exposes is
@@ -293,13 +297,26 @@ func fetchCheckpointRefFrom(
 		return fmt.Errorf("checkpoint ref %s: no checkpoint read candidates available and the repository is not provably remoteless; refusing to treat this as absence", ref)
 	}
 
+	return fetchCheckpointRefFromCandidates(ctx, ref, readRemotes, fetchTimeout, chainBudget, electionErr)
+}
+
+// fetchCheckpointRefFromCandidates tries readRemotes in order. See
+// FetchCheckpointRefFrom for which outcomes move on to the next candidate.
+func fetchCheckpointRefFromCandidates(
+	ctx context.Context,
+	ref plumbing.ReferenceName,
+	readRemotes []string,
+	fetchTimeout time.Duration,
+	chainBudget time.Duration,
+	electionErr error,
+) error {
 	// Per-candidate budgets nested inside one chain ceiling: a hung candidate
 	// burns only its own window, and the total stall stays bounded (see
 	// ReadChainBudget).
 	chainCtx, cancelChain := context.WithTimeout(ctx, chainBudget)
 	defer cancelChain()
 
-	var firstErr error
+	var firstErr, mismatchErr error
 	for i, remoteName := range readRemotes {
 		candidateCtx, cancel := context.WithTimeout(chainCtx, fetchTimeout)
 		target, authoritative := checkpointFetchTargetFrom(candidateCtx, remoteName)
@@ -318,6 +335,19 @@ func fetchCheckpointRefFrom(
 			}
 			return nil
 		}
+		if IsObjectFormatMismatch(err) {
+			// A remote in the other object format cannot hold this
+			// repository's checkpoints, so it cannot have a newer tip than a
+			// later candidate. It does not stop the chain. It is not absence
+			// either, so it wins over a later candidate's miss.
+			if mismatchErr == nil {
+				mismatchErr = err
+			}
+			logging.Debug(ctx, "checkpoint ref fetch: candidate uses another object format; trying next candidate",
+				slog.String("ref", ref.String()),
+				slog.String("candidate", remoteName))
+			continue
+		}
 		if !errors.Is(err, plumbing.ErrReferenceNotFound) {
 			// Transport uncertainty: a later (legacy) candidate must not
 			// install a possibly-stale tip as the canonical local ref while
@@ -333,6 +363,9 @@ func fetchCheckpointRefFrom(
 				slog.String("candidate", remoteName),
 				slog.String("error", err.Error()))
 		}
+	}
+	if mismatchErr != nil {
+		return mismatchErr
 	}
 	if electionErr != nil && errors.Is(firstErr, plumbing.ErrReferenceNotFound) {
 		return fmt.Errorf("checkpoint ref %s: checkpoint remote election failed; origin fallback cannot certify absence: %w", ref, electionErr)
@@ -369,6 +402,10 @@ func probeAndFetchCheckpointRef(ctx context.Context, ref plumbing.ReferenceName,
 		RefSpecs: []string{refSpec},
 		NoTags:   true,
 	}); err != nil {
+		var mismatch *ObjectFormatMismatchError
+		if errors.As(err, &mismatch) {
+			return fmt.Errorf("fetch checkpoint ref %s: %w", ref, err)
+		}
 		// Fold git's own output into the error (redacted): a bare
 		// "exit status 128" is undebuggable in hook Warn logs.
 		msg := strings.TrimSpace(string(fetchOut))

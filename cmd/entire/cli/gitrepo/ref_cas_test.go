@@ -238,6 +238,29 @@ func TestCompareAndSwapRef_DeletedRefRemainsCASConflict(t *testing.T) {
 	}
 }
 
+// A zero id has the repository's width on the request git reads. A SHA-1
+// width zero in a SHA-256 repository is "invalid <new-oid>".
+func TestCompareAndSwapRef_CreatesAndDeletesInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			repoDir := t.TempDir()
+			gitenv.Run(t, repoDir, "init", "--object-format="+format)
+			gitenv.Run(t, repoDir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init")
+			head, ok := plumbing.FromHex(strings.TrimSpace(gitenv.Run(t, repoDir, "rev-parse", "HEAD")))
+			require.True(t, ok)
+			refName := plumbing.ReferenceName("refs/entire/format-cas")
+
+			require.NoError(t, CompareAndSwapRef(t.Context(), repoDir, refName, head, plumbing.ZeroHash))
+			require.Equal(t, head.String(), strings.TrimSpace(gitenv.Run(t, repoDir, "rev-parse", refName.String())))
+
+			require.NoError(t, CompareAndSwapRef(t.Context(), repoDir, refName, plumbing.ZeroHash, head))
+			require.Empty(t, strings.TrimSpace(gitenv.Run(t, repoDir, "for-each-ref", refName.String())))
+		})
+	}
+}
+
 func TestCompareAndSwapRef_DirectoryAtRefPath(t *testing.T) {
 	t.Parallel()
 	for _, layout := range []string{"worktree", "linked worktree", "bare"} {

@@ -13,6 +13,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -296,6 +297,7 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 						slog.String("error", freshErr.Error()))
 				}
 			} else {
+				warnObjectFormatMismatch(errW, fetchErr)
 				logging.Debug(ctx, "explain: on-demand checkpoint ref fetch failed; treating as no match",
 					slog.String("ref", refName.String()),
 					slog.String("error", fetchErr.Error()))
@@ -311,6 +313,7 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 	}
 	stop(false)
 	if v1Err != nil {
+		warnObjectFormatMismatch(errW, v1Err)
 		logging.Debug(ctx, "explain: metadata branch fetch failed; treating as no match",
 			slog.String("prefix", prefix),
 			slog.String("error", v1Err.Error()))
@@ -324,6 +327,16 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 		return nil, lookup
 	}
 	return matchCheckpointPrefix(fresh, prefix), fresh
+}
+
+// warnObjectFormatMismatch prints why a remote read failed when the remote
+// uses another object format. The caller still reports no match, and without
+// this line the user sees only "not found".
+func warnObjectFormatMismatch(errW io.Writer, err error) {
+	var mismatch *remote.ObjectFormatMismatchError
+	if errors.As(err, &mismatch) {
+		fmt.Fprintf(errW, "Warning: %v.\n", mismatch)
+	}
 }
 
 func matchCheckpointPrefix(lookup *explainCheckpointLookup, prefix string) []id.CheckpointID {

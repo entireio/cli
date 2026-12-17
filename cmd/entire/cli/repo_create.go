@@ -13,8 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/internal/coreapi"
 )
 
@@ -101,6 +103,40 @@ var repoCreateFlags = []string{projectFlagName, repoCreateFlagVisibility, repoCr
 // an empty value.
 func repoCreateFlagsGiven(cmd *cobra.Command) bool {
 	return slices.ContainsFunc(repoCreateFlags, cmd.Flags().Changed)
+}
+
+// localRepoObjectFormat reports the object format of the git repository the
+// command runs in, so a new repo can take the history pushed from it. It
+// returns "" only when git reports no repository here. A repository it cannot
+// read is an error: guessing sha1 for a sha256 repository creates a repo that
+// refuses its pushes.
+func localRepoObjectFormat(ctx context.Context) (coreapi.CreateRepoInputBodyObjectFormat, error) {
+	if _, err := paths.WorktreeRoot(ctx); errors.Is(err, paths.ErrNotARepository) {
+		return "", nil
+	}
+	local, err := remote.LocalObjectFormat(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the local repository's object format (pass --%s to choose one): %w", repoCreateFlagObjectFormat, err)
+	}
+	if local == string(coreapi.CreateRepoInputBodyObjectFormatSHA256) {
+		return coreapi.CreateRepoInputBodyObjectFormatSHA256, nil
+	}
+	return coreapi.CreateRepoInputBodyObjectFormatSHA1, nil
+}
+
+// defaultRepoObjectFormat is the object format a create without
+// --object-format sends: the local repository's, announced on stderr. It is
+// "" outside a git repository.
+func defaultRepoObjectFormat(cmd *cobra.Command) (coreapi.CreateRepoInputBodyObjectFormat, error) {
+	local, err := localRepoObjectFormat(cmd.Context())
+	if err != nil {
+		cmd.SilenceUsage = true
+		return "", err
+	}
+	if local != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Using object format %s from the local repository.\n", local)
+	}
+	return local, nil
 }
 
 // createRepo sends the create request and returns the created repo in the

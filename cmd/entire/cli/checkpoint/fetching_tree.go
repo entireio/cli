@@ -319,8 +319,8 @@ func (t *FetchingTree) readFileViaGit(path string, entry *object.TreeEntry) (*ob
 		return nil, fmt.Errorf("blob %s not readable after fetch: %w", entry.Hash.String()[:12], cmdErr)
 	}
 
-	// Create an in-memory encoded object to construct the File.
-	memObj := &plumbing.MemoryObject{}
+	// Hash the object in the entry's format so the blob keeps the entry's id.
+	memObj := plumbing.NewMemoryObject(plumbing.FromObjectFormat(entry.Hash.Format()))
 	memObj.SetType(plumbing.BlobObject)
 	memObj.SetSize(int64(len(content)))
 	w, wErr := memObj.Writer()

@@ -87,6 +87,10 @@ type EnableOptions struct {
 	CheckpointRemote       string
 	CheckpointPushRemote   string
 	checkpointRemoteChoice *enableCheckpointRemoteChoice
+	// checkpointRemoteFormatChecked is set when the enable command already
+	// compared CheckpointRemote's object format with this repository's. The
+	// settings write then skips a second network probe.
+	checkpointRemoteFormatChecked bool
 	// errOut is the command's error stream, where prompts at the end of setup
 	// render; see promptErrOut.
 	errOut io.Writer
@@ -204,9 +208,9 @@ func enableNeedsAgentManagement(cmd *cobra.Command) bool {
 // Loads and writes only the target file to avoid leaking settings between layers.
 func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions) error {
 	// Validate before doing any I/O so we don't report "Settings updated" on bad input.
-	if opts.CheckpointRemote != "" {
-		if _, _, err := parseCheckpointRemoteFlag(opts.CheckpointRemote); err != nil {
-			return fmt.Errorf("invalid --checkpoint-remote: %w", err)
+	if opts.CheckpointRemote != "" && !opts.checkpointRemoteFormatChecked {
+		if err := checkCheckpointRemoteFlagFormat(ctx, opts.CheckpointRemote); err != nil {
+			return err
 		}
 	}
 

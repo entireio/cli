@@ -451,6 +451,10 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 		)
 	}
 
+	// A fetch that git refused for the object format is the reason the
+	// branch is missing, so it is the error returned below.
+	var mismatchErr error
+
 	// When checkpoint_remote is configured, try it first — that's where
 	// checkpoint data lives. Avoids a wasted fetch from the read candidates
 	// (which may not have the metadata branch at all).
@@ -471,6 +475,7 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 			_ = freshRepo.Close()
 		}
 	} else {
+		mismatchErr = firstObjectFormatMismatch(mismatchErr, fetchErr)
 		logging.Debug(logCtx, "checkpoint remote fetch skipped or failed",
 			slog.String("error", fetchErr.Error()),
 		)
@@ -495,6 +500,7 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 			_ = freshRepo.Close()
 		}
 	} else {
+		mismatchErr = firstObjectFormatMismatch(mismatchErr, fetchErr)
 		logging.Debug(logCtx, "treeless fetch failed, trying local",
 			slog.String("error", fetchErr.Error()),
 		)
@@ -535,6 +541,7 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 			_ = freshRepo.Close()
 		}
 	} else {
+		mismatchErr = firstObjectFormatMismatch(mismatchErr, fetchErr)
 		logging.Debug(logCtx, "full fetch failed",
 			slog.String("error", fetchErr.Error()),
 		)
@@ -560,7 +567,19 @@ func getMetadataTree(ctx context.Context) (*object.Tree, *git.Repository, error)
 	)
 	_ = remoteRepo.Close()
 
+	if mismatchErr != nil {
+		return nil, nil, fmt.Errorf("metadata branch not available: %w", mismatchErr)
+	}
 	return nil, nil, fmt.Errorf("metadata branch not available: %w", remoteErr)
+}
+
+// firstObjectFormatMismatch is kept when it is set. Otherwise it is err when
+// git refused err's fetch for the object format.
+func firstObjectFormatMismatch(kept, err error) error {
+	if kept == nil && remote.IsObjectFormatMismatch(err) {
+		return err
+	}
+	return kept
 }
 
 // branchCheckpointsResult contains the result of searching for checkpoints on a branch.

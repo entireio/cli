@@ -82,7 +82,7 @@ func SetupRepo(t *testing.T, agent agents.Agent) *RepoState {
 		dir = resolved
 	}
 
-	Git(t, dir, "init")
+	Git(t, dir, InitArgs()...)
 	Git(t, dir, "config", "user.name", "E2E Test")
 	Git(t, dir, "config", "user.email", "e2e@test.local")
 	Git(t, dir, "config", "core.pager", "cat")
@@ -828,7 +828,7 @@ func SetupBareRemote(t *testing.T, s *RepoState) string {
 		bareDir = t.TempDir()
 	}
 
-	Git(t, bareDir, "init", "--bare")
+	Git(t, bareDir, InitArgs("--bare")...)
 	Git(t, s.Dir, "remote", "add", "origin", bareDir)
 	Git(t, s.Dir, "push", "-u", "origin", "HEAD")
 	return bareDir

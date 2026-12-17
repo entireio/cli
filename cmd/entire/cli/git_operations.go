@@ -815,7 +815,11 @@ func parseCheckpointRefNames(output []byte) []plumbing.ReferenceName {
 // land in the object store, never in local refs, so both tiers are legal).
 //
 // If fetching by hash fails on every target, falls back to a full metadata
-// branch fetch.
+// branch fetch. It does not when the targets are the checkpoint read
+// candidates and every one uses another object format than this repository,
+// because the fallback asks the same remotes. A mismatch on a configured
+// checkpoint_remote still falls back, since the fallback also asks the read
+// candidates.
 func FetchBlobsByHash(ctx context.Context, hashes []plumbing.Hash) error {
 	return fetchBlobsByHash(ctx, hashes, remote.ReadFetchTimeout, remote.ReadChainBudget, remote.FetchBlobs)
 }
@@ -846,7 +850,7 @@ func fetchBlobsByHash(
 	loopCtx, cancelLoop := context.WithTimeout(ctx, remote.ReadChainLoopBudget(chainBudget))
 	defer cancelLoop()
 
-	targets := checkpointBlobFetchTargets(ctx)
+	targets, readRemotes := checkpointBlobFetchTargets(ctx)
 
 	hashStrs := make([]string, len(hashes))
 	for i, h := range hashes {
@@ -854,6 +858,10 @@ func fetchBlobsByHash(
 	}
 
 	var firstErr error
+	// Only targets from the read-candidate chain may end the fetch on a
+	// mismatch. A dedicated checkpoint store says nothing about the read
+	// remotes the fallback asks.
+	allMismatched := len(targets) > 0 && readRemotes
 	for i, fetchTarget := range targets {
 		candidateCtx, cancel := context.WithTimeout(loopCtx, fetchTimeout)
 		fetchErr := fetchBlobs(candidateCtx, fetchTarget, hashStrs)
@@ -864,12 +872,18 @@ func fetchBlobsByHash(
 		if firstErr == nil {
 			firstErr = fetchErr
 		}
+		allMismatched = allMismatched && remote.IsObjectFormatMismatch(fetchErr)
 		logging.Debug(ctx, "fetch-by-hash failed on target",
 			slog.Int("blob_count", len(hashes)),
 			slog.String("fetch_target", remote.RedactURLOrPath(fetchTarget)),
 			slog.Int("target_index", i),
 			slog.String("error", fetchErr.Error()),
 		)
+	}
+
+	if allMismatched {
+		// The fallback asks the same remotes, which git refuses the same way.
+		return firstErr
 	}
 
 	logging.Debug(ctx, "fetch-by-hash failed, falling back to full metadata fetch",
@@ -894,18 +908,19 @@ func fetchBlobsByHash(
 // target (its URL when resolvable — reusing the checkpoint-token URL
 // derivation — else the bare remote name). An empty candidate chain keeps the
 // legacy single-target shape so error reporting matches today's remoteless
-// behavior.
-func checkpointBlobFetchTargets(ctx context.Context) []string {
+// behavior. readRemotes reports whether the targets are the read-candidate
+// chain, the remotes FetchMetadataBranch falls back to.
+func checkpointBlobFetchTargets(ctx context.Context) (targets []string, readRemotes bool) {
 	if remote.Configured(ctx) {
-		return []string{resolveCheckpointFetchTarget(ctx)}
+		return []string{resolveCheckpointFetchTarget(ctx)}, false
 	}
 	candidates := strategy.CheckpointReadRemotes(ctx)
 	if len(candidates) == 0 {
-		return []string{resolveCheckpointFetchTarget(ctx)}
+		return []string{resolveCheckpointFetchTarget(ctx)}, true
 	}
-	targets := make([]string, 0, len(candidates))
+	targets = make([]string, 0, len(candidates))
 	for _, name := range candidates {
 		targets = append(targets, remote.CheckpointFetchTargetFrom(ctx, name))
 	}
-	return targets
+	return targets, true
 }

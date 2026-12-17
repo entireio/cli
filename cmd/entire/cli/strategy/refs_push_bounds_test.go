@@ -526,23 +526,32 @@ func TestFlushCheckpointRefs_UnreachableRemoteStopsAtOnce(t *testing.T) {
 // TestCheckpointRefPushChunkSize_FitsWindowsCommandLine: a full chunk is one
 // `git push` argv, which Windows caps at 32,767 characters (CreateProcess).
 // Pushing the whole queue in one command failed there before git started once
-// the queue passed ~340 refs (#2986).
+// the queue passed ~340 refs (#2986). A SHA-256 id makes every refspec 24
+// characters longer.
 func TestCheckpointRefPushChunkSize_FitsWindowsCommandLine(t *testing.T) {
 	t.Parallel()
 	const windowsCommandLineLimit = 32767
-	// Generous for git's own path and a long remote URL.
-	length := len(`"C:\Program Files\Git\mingw64\libexec\git-core\git.exe" push --no-verify --porcelain `) +
-		len("https://github.com/some-organization-name/some-fairly-long-checkpoint-repository-name.git")
-	hash := plumbing.NewHash(strings.Repeat("ab", 20))
-	for range checkpointRefPushChunkSize {
-		cid, err := id.GenerateULID()
-		require.NoError(t, err)
-		name, err := checkpoint.RefName(cid)
-		require.NoError(t, err)
-		length += 1 + len(checkpointRefPush{name: name, hash: hash}.refSpec())
+	for _, hexLen := range []int{40, 64} {
+		t.Run(fmt.Sprintf("%d-hex", hexLen), func(t *testing.T) {
+			t.Parallel()
+			// Generous for git's own path and a long remote URL.
+			length := len(`"C:\Program Files\Git\mingw64\libexec\git-core\git.exe" push --no-verify --porcelain `) +
+				len("https://github.com/some-organization-name/some-fairly-long-checkpoint-repository-name.git")
+			hash, ok := plumbing.FromHex(strings.Repeat("a", hexLen))
+			require.True(t, ok)
+			for range checkpointRefPushChunkSize {
+				cid, err := id.GenerateULID()
+				require.NoError(t, err)
+				name, err := checkpoint.RefName(cid)
+				require.NoError(t, err)
+				spec := checkpointRefPush{name: name, hash: hash}.refSpec()
+				require.Len(t, spec, hexLen+1+len(name))
+				length += 1 + len(spec)
+			}
+			assert.Less(t, length, windowsCommandLineLimit,
+				"one chunk's git push command line must fit Windows' CreateProcess limit")
+		})
 	}
-	assert.Less(t, length, windowsCommandLineLimit,
-		"one chunk's git push command line must fit Windows' CreateProcess limit")
 }
 
 // TestFlushCheckpointRefs_PartialDeliveryStillCountsAsDelivered: a chunked

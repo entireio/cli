@@ -512,6 +512,10 @@ func TestResolveCheckpointFetchTarget_WithCheckpointRemote(t *testing.T) {
 
 	target := resolveCheckpointFetchTarget(context.Background())
 	assert.Equal(t, "git@github.com:org/checkpoints.git", target)
+
+	targets, readRemotes := checkpointBlobFetchTargets(context.Background())
+	assert.Equal(t, []string{target}, targets)
+	assert.False(t, readRemotes, "a dedicated store is not the read-candidate chain the fallback asks, so a mismatch on it must not skip the fallback")
 }
 
 // Not parallel: uses t.Chdir()
@@ -611,7 +615,9 @@ func TestFetchBlobsByHash_FetchesMissingBlob(t *testing.T) {
 	gitRun(t, fallbackDir, "remote", "add", "origin", originDir)
 	testutil.WriteCheckpointPushRemoteSetting(t, fallbackDir, "upstream")
 	t.Chdir(fallbackDir)
-	require.Equal(t, []string{upstreamDir, originDir}, checkpointBlobFetchTargets(ctx))
+	targets, readRemotes := checkpointBlobFetchTargets(ctx)
+	require.Equal(t, []string{upstreamDir, originDir}, targets)
+	require.True(t, readRemotes)
 
 	var attempted []string
 	fetch := func(candidateCtx context.Context, target string, _ []string) error {
@@ -654,6 +660,25 @@ func TestFetchBlobsByHash_FailsWhenBlobUnreachable(t *testing.T) {
 
 	err := FetchBlobsByHash(ctx, []plumbing.Hash{unreachable})
 	require.Error(t, err, "FetchBlobsByHash should fail when blob is unreachable and no fallback succeeds")
+}
+
+// Not parallel: uses t.Chdir()
+// The metadata-branch fallback asks the same remotes, which git refuses for
+// the same reason.
+func TestFetchBlobsByHash_ObjectFormatMismatchSkipsFallback(t *testing.T) {
+	originDir := t.TempDir()
+	gitRun(t, originDir, "init", "--bare", "--object-format=sha256")
+
+	localDir := t.TempDir()
+	testutil.InitRepo(t, localDir)
+	gitRun(t, localDir, "remote", "add", "origin", originDir)
+	t.Chdir(localDir)
+
+	err := FetchBlobsByHash(t.Context(), []plumbing.Hash{plumbing.NewHash("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")})
+	require.Error(t, err)
+	assert.True(t, remote.IsObjectFormatMismatch(err), "error %v", err)
+	assert.Contains(t, err.Error(), "uses sha256 and this repository uses sha1, so git cannot fetch between them")
+	assert.NotContains(t, err.Error(), "fallback")
 }
 
 // gitRun runs a git command in dir and fails the test on error.
@@ -1084,7 +1109,8 @@ func TestFetchBlobsByHash_ChainBudgetBoundsTheWholeOperation(t *testing.T) {
 	// The ceiling, not targets x perTarget, decides how long the user waits. The
 	// bound has to be below the loop's own worst case or it proves nothing;
 	// slack on top absorbs a loaded CI box.
-	targetCount := len(checkpointBlobFetchTargets(t.Context()))
+	targets, _ := checkpointBlobFetchTargets(t.Context())
+	targetCount := len(targets)
 	require.GreaterOrEqual(t, targetCount, 2,
 		"setup: the ceiling can only be shown to bind against a multi-candidate chain")
 	loopWorstCase := time.Duration(targetCount) * perTarget

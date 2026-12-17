@@ -435,27 +435,31 @@ func TestBuildTrailReviewCommentInputRejectsUnanchoredPatch(t *testing.T) {
 }
 
 func TestResolveTrailReviewPatchAnchor(t *testing.T) {
-	repo := newTrailReviewApplyRepo(t)
-	writeTrailReviewApplyFile(t, repo, "dir/file.txt")
+	for _, objectFormat := range []string{"sha1", "sha256"} {
+		t.Run(objectFormat, func(t *testing.T) {
+			repo := newTrailReviewApplyRepoInFormat(t, objectFormat)
+			writeTrailReviewApplyFile(t, repo, "dir/file.txt")
 
-	anchor, err := resolveTrailReviewPatchAnchor(context.Background(), trailReviewPatch("dir/file.txt", "old"))
-	if err != nil {
-		t.Fatalf("resolveTrailReviewPatchAnchor: %v", err)
-	}
-	if anchor.FilePath != "dir/file.txt" {
-		t.Fatalf("FilePath = %q", anchor.FilePath)
-	}
-	if anchor.StartLine != 1 || anchor.EndLine != 2 {
-		t.Fatalf("range = %d-%d, want 1-2", anchor.StartLine, anchor.EndLine)
-	}
-	// expected_lines is the exact pre-image slice, line endings included.
-	if anchor.Lines != trailReviewApplyOriginalContent {
-		t.Fatalf("Lines = %q, want %q", anchor.Lines, trailReviewApplyOriginalContent)
-	}
-	// The hash must be the blob OID git itself would print for the file.
-	want := trailReviewGitOutput(t, repo, "hash-object", "dir/file.txt")
-	if anchor.FileHash != want {
-		t.Fatalf("FileHash = %q, want %q", anchor.FileHash, want)
+			anchor, err := resolveTrailReviewPatchAnchor(context.Background(), trailReviewPatch("dir/file.txt", "old"))
+			if err != nil {
+				t.Fatalf("resolveTrailReviewPatchAnchor: %v", err)
+			}
+			if anchor.FilePath != "dir/file.txt" {
+				t.Fatalf("FilePath = %q", anchor.FilePath)
+			}
+			if anchor.StartLine != 1 || anchor.EndLine != 2 {
+				t.Fatalf("range = %d-%d, want 1-2", anchor.StartLine, anchor.EndLine)
+			}
+			// expected_lines is the exact pre-image slice, line endings included.
+			if anchor.Lines != trailReviewApplyOriginalContent {
+				t.Fatalf("Lines = %q, want %q", anchor.Lines, trailReviewApplyOriginalContent)
+			}
+			// The hash must be the blob OID git itself would print for the file.
+			want := trailReviewGitOutput(t, repo, "hash-object", "dir/file.txt")
+			if anchor.FileHash != want {
+				t.Fatalf("FileHash = %q, want %q", anchor.FileHash, want)
+			}
+		})
 	}
 }
 
@@ -1139,11 +1143,16 @@ func TestApplyTrailReviewSuggestions_RejectsGitMetadataPaths(t *testing.T) {
 
 func newTrailReviewApplyRepo(t *testing.T) string {
 	t.Helper()
+	return newTrailReviewApplyRepoInFormat(t, "sha1")
+}
+
+func newTrailReviewApplyRepoInFormat(t *testing.T, objectFormat string) string {
+	t.Helper()
 	dir := t.TempDir()
 	// Bare `git init` rather than testutil.InitRepo: these tests apply patches to
 	// the working tree without committing, so no user/GPG config is needed, and we
 	// must avoid testutil's core.autocrlf=true which rewrites patched LF to CRLF.
-	runTrailReviewApplyGit(t, dir, "init")
+	runTrailReviewApplyGit(t, dir, "init", "--object-format="+objectFormat)
 	paths.ClearWorktreeRootCache()
 	t.Chdir(dir)
 	t.Cleanup(paths.ClearWorktreeRootCache)

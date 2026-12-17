@@ -68,7 +68,7 @@ func UpdateSubtree(
 	// Read the current tree at this level
 	// Get all entries in the tree and add them to the currentEntries slice
 	var currentEntries []object.TreeEntry
-	if rootTreeHash != plumbing.ZeroHash {
+	if !rootTreeHash.IsZero() {
 		tree, err := repo.TreeObject(rootTreeHash)
 		if err != nil {
 			return plumbing.ZeroHash, fmt.Errorf("failed to read tree %s: %w", rootTreeHash, err)
@@ -130,7 +130,7 @@ func buildLeafTree(
 	newEntries []object.TreeEntry,
 	opts UpdateSubtreeOptions,
 ) (plumbing.Hash, error) {
-	if opts.MergeMode == ReplaceAll || existingTreeHash == plumbing.ZeroHash {
+	if opts.MergeMode == ReplaceAll || existingTreeHash.IsZero() {
 		sorted := make([]object.TreeEntry, len(newEntries))
 		copy(sorted, newEntries)
 		sortTreeEntries(sorted)
@@ -211,7 +211,7 @@ func ApplyTreeChanges(
 	}
 
 	var currentEntries []object.TreeEntry
-	if rootTreeHash != plumbing.ZeroHash {
+	if !rootTreeHash.IsZero() {
 		tree, err := repo.TreeObject(rootTreeHash)
 		if err != nil {
 			cliEntries, cliErr := readTreeEntriesViaCLI(ctx, rootTreeHash)
