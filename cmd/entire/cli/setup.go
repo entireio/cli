@@ -2619,11 +2619,14 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return err
 	}
 
-	// This path never asks, and --yes records no consent here: in the
-	// committed file it would opt in the whole team, and in the local file
-	// it would outrank every later opt-out written anywhere else. A question
-	// nothing settles stays open: the key is not written, which leaves
-	// telemetry off (see IsTelemetryEnabled).
+	// This path never asks, and --yes records no consent here, so assumeYes
+	// is always false. It often runs on a repository that is already
+	// enabled, where consent in the committed file would opt in teammates
+	// who have not answered, and in the local file it would outrank every
+	// later opt-out written anywhere else. The interactive enable differs:
+	// its --yes still records consent in the file a first enable creates. A
+	// question nothing settles stays open: the key is not written, which
+	// leaves telemetry off (see IsTelemetryEnabled).
 	telemetrySettled := settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, false), false)
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
@@ -2981,15 +2984,16 @@ func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYe
 	return nil
 }
 
-// settleTelemetryWithoutAsking applies, in one order for every enable path,
-// the telemetry rules that need no prompt, and reports whether they settled
-// the question. --telemetry=false always writes an opt-out. An answer
-// already given (answered) is kept, wherever it lives.
-// ENTIRE_TELEMETRY_OPTOUT answers only an open question, so it never
-// overrides an answer from another layer. assumeYes (--yes) records consent;
-// it changes nothing else. Otherwise the question is open and settings is
-// left as it was: decideTelemetry then asks, and the --agent path, which
-// cannot ask, writes nothing.
+// settleTelemetryWithoutAsking applies, in one order, the telemetry rules
+// that need no prompt, and reports whether they settled the question.
+// --telemetry=false always writes an opt-out. An answer already given
+// (answered) is kept, wherever it lives. ENTIRE_TELEMETRY_OPTOUT answers
+// only an open question, so it never overrides an answer from another layer.
+// assumeYes records consent; it changes nothing else. Only the interactive
+// enable passes its --yes as assumeYes; the --agent path always passes false.
+// Otherwise the question is open and settings is left as it was:
+// decideTelemetry then asks, and the --agent path, which cannot ask, writes
+// nothing.
 func settleTelemetryWithoutAsking(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) bool {
 	switch {
 	case !telemetryFlag:
