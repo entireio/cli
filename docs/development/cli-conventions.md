@@ -38,7 +38,7 @@ always runnable in every build.
   see [Resolving the calling session](caller-session-resolution.md#resolving-the-calling-session).
 - `checkpoint` (aliases: `cp`, `checkpoints`): `list`, `explain`, `tokens`, `search`, `delete`.
   `delete` is user-owned in `agent-help` (agents must not run it unprompted) and
-  confirms through `confirmDeletion`; see
+  confirms through `confirmControlPlaneDeletion`; see
   [Deleting a Checkpoint](../architecture/sessions-and-checkpoints.md#deleting-a-checkpoint).
   `explain` also takes a forge-qualified `--repo` (`gh/<owner>/<name>` or
   `et/<project>/<name>`), the drill-down for a cross-repo `search` hit: it
@@ -933,7 +933,7 @@ always runnable in every build.
   regardless of context state, and the far-side check must come before the form
   error is inspected, because `handleFormCancellation` treats `context.Canceled`
   as a clean abort. An abort from *inside* the form (`huh.ErrUserAborted`) is
-  the opposite case — that one IS an answer. `confirmDeletion` is
+  the opposite case — that one IS an answer. `confirmControlPlaneDeletion` is
   the outlier here and carries the same bug for `delete`.
 
   A caveat that belongs to a form goes IN the form — for the pool note, in the

@@ -76,7 +76,7 @@ func runRepoDelete(cmd *cobra.Command, rawRef string, opts repoDeleteOptions) er
 		if opts.cascade {
 			mirrors = mirrorsSuffix(ctx, c, resolved.ID)
 		}
-		proceed, err := confirmDeletion(ctx, out, label+mirrors, force, interactive.CanPromptInteractively())
+		proceed, err := confirmControlPlaneDeletion(ctx, out, label+mirrors, force, interactive.CanPromptInteractively())
 		if err != nil || !proceed {
 			return err
 		}

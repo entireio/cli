@@ -691,7 +691,7 @@ func newGrantRemoveCmd[Row any](t grantTarget[Row]) *cobra.Command {
 // removePicker's role for the picker: the form needs a terminal, which `go
 // test` does not have, so a test answers it here instead.
 //
-// It is the picker's own prompt rather than confirmDeletion's.
+// It is the picker's own prompt rather than confirmControlPlaneDeletion's.
 // That gate exists to refuse without a terminal and offers --force to get past
 // the refusal; this one has neither, because it only ever runs behind the
 // picker. And it must be read where the picker was shown: runPromptForm puts

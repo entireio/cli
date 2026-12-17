@@ -184,7 +184,7 @@ func fileExists(path string) bool {
 // wrapping ctx.Err(), which main matches to exit the way every other Ctrl+C
 // does (quietly, 130, breaking an enclosing shell loop) rather than exiting 0
 // having done nothing. plugin_confirm.go has the same shape;
-// confirmDeletion's nilerr skip is the outlier. That is checked on both sides of the form, because huh opens the TTY
+// confirmControlPlaneDeletion's nilerr skip is the outlier. That is checked on both sides of the form, because huh opens the TTY
 // regardless of context state, and before the form error is classified,
 // because handleFormCancellation would read context.Canceled as an abort.
 func confirmPrompt(cmd *cobra.Command, action, title, description string, preamble func(io.Writer) error) (bool, error) {
