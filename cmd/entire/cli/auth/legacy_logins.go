@@ -68,8 +68,8 @@ func migrateLegacyLogins(ctx context.Context) {
 }
 
 // copyLegacyLogin copies c's tokens from its handle to the account named by
-// the stored access token's sub claim, byte for byte, refresh slot first.
-// It must not use a tokenmanager for c's login server: MigrateLegacyHandles
+// the stored access token's sub claim, byte for byte, refresh slot first,
+// unless a token issued no earlier is already stored there. It must not use a tokenmanager for c's login server: MigrateLegacyHandles
 // holds that refresh lock while it runs.
 func copyLegacyLogin(c *contexts.Context) (string, error) {
 	access, err := tokenstore.Get(c.KeychainService, c.LegacyHandle)
@@ -91,6 +91,10 @@ func copyLegacyLogin(c *contexts.Context) (string, error) {
 	if sub == c.LegacyHandle {
 		return sub, nil
 	}
+	newer, err := newerThanStored(c.KeychainService, sub, claims)
+	if err != nil || !newer {
+		return sub, err
+	}
 
 	refreshSlot := tokenstore.RefreshService(c.KeychainService)
 	refresh, err := tokenstore.Get(refreshSlot, c.LegacyHandle)
@@ -107,4 +111,31 @@ func copyLegacyLogin(c *contexts.Context) (string, error) {
 		return "", fmt.Errorf("copy access token: %w", err)
 	}
 	return sub, nil
+}
+
+// newerThanStored reports whether a token with claims was issued after the
+// access token already stored under account. A login since the upgrade may
+// have stored one there, and so may an older entire-core under the handle,
+// so neither side can be assumed to be the current one.
+func newerThanStored(service, account string, claims *tokens.UnverifiedClaims) (bool, error) {
+	stored, err := tokenstore.Get(service, account)
+	if errors.Is(err, tokenstore.ErrNotFound) || (err == nil && stored == "") {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read access token under account: %w", err)
+	}
+	raw, _ := tokenstore.DecodeTokenWithExpiration(stored)
+	storedClaims, err := tokens.ParseClaims(raw)
+	if err != nil {
+		return true, nil //nolint:nilerr // an unreadable stored token loses to a readable one
+	}
+	return tokenTime(claims).After(tokenTime(storedClaims)), nil
+}
+
+func tokenTime(c *tokens.UnverifiedClaims) time.Time {
+	if !c.IssuedAt.IsZero() {
+		return c.IssuedAt
+	}
+	return c.ExpiresAt
 }

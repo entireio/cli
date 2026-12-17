@@ -127,6 +127,45 @@ func TestCopyLegacyLogin_KeyringReadFailureIsAnError(t *testing.T) {
 	}
 }
 
+// A login since the upgrade may already have stored the account's tokens, and
+// an older entire-core may have stored a newer login under the handle: the
+// most recently issued token wins either way.
+func TestCopyLegacyLogin_KeepsTheNewerLogin(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		legacyIssued, accountIssued time.Time
+		wantRefresh                 string
+	}{
+		"account login is newer": {now.Add(-time.Hour), now, "entr_account"},
+		"legacy login is newer":  {now, now.Add(-time.Hour), "entr_legacy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateLegacyLogins(t)
+			c := legacyContext("core.example.com", "alice")
+			seed := func(account, refresh string, issued time.Time) {
+				jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"alice","iat":%d,"exp":%d}`,
+					legacyCoreURL, legacySub, issued.Unix(), issued.Add(time.Hour).Unix()))
+				if err := tokenstore.Set(c.KeychainService, account, tokenstore.EncodeTokenWithExpiration(jwt, 3600)); err != nil {
+					t.Fatalf("seed access: %v", err)
+				}
+				if err := tokenstore.Set(tokenstore.RefreshService(c.KeychainService), account, refresh); err != nil {
+					t.Fatalf("seed refresh: %v", err)
+				}
+			}
+			seed("alice", "entr_legacy", tc.legacyIssued)
+			seed(legacySub, "entr_account", tc.accountIssued)
+
+			sub, err := copyLegacyLogin(c)
+			if err != nil || sub != legacySub {
+				t.Fatalf("copyLegacyLogin = (%q, %v), want (%q, nil)", sub, err, legacySub)
+			}
+			if got, _ := tokenstore.Get(tokenstore.RefreshService(c.KeychainService), legacySub); got != tc.wantRefresh { //nolint:errcheck // read-back
+				t.Fatalf("refresh under sub = %q, want %q", got, tc.wantRefresh)
+			}
+		})
+	}
+}
+
 func TestCopyLegacyLogin_TokenWithoutSubIsAnError(t *testing.T) {
 	isolateLegacyLogins(t)
 	c := legacyContext("core.example.com", "alice")
