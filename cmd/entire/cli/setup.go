@@ -1806,10 +1806,8 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	}
 
 	// An answer in this file or any other layer stays where it was given
-	// rather than being copied into the file written here. A person is asked
-	// only when neither --yes nor the environment opt-out settles the
-	// question first.
-	willAsk := !opts.Yes && os.Getenv("ENTIRE_TELEMETRY_OPTOUT") == ""
+	// rather than being copied into the file written here.
+	willAsk := telemetryWillAsk(opts.Telemetry, opts.Yes)
 	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, willAsk), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
@@ -3008,6 +3006,13 @@ func settleTelemetryWithoutAsking(settings *EntireSettings, telemetryFlag, answe
 		return false
 	}
 	return true
+}
+
+// telemetryWillAsk reports whether an open question reaches a person in
+// decideTelemetry: none of settleTelemetryWithoutAsking's rules for an open
+// question settles it first. The two must change together.
+func telemetryWillAsk(telemetryFlag, assumeYes bool) bool {
+	return telemetryFlag && !assumeYes && os.Getenv("ENTIRE_TELEMETRY_OPTOUT") == ""
 }
 
 // worktreeFileName reports the name to read a working-tree file by, following a
