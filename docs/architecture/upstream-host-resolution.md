@@ -228,7 +228,8 @@ precedence:
 repository's own config (`git config --local`) and `--this-repo --unset` removes
 it; the user can also set it in any other git config file, so an `includeIf`
 rule binds every repository under a path or with a matching remote. It is read
-with the git CLI (`repobinding.Lookup`: `git config --show-origin --get`),
+with the git CLI (`repobinding.Lookup`: `git config --show-origin --get`, plus
+`git rev-parse --git-dir` only when a value is found),
 inheriting the environment, so includes, `git -c entire.context=… push` (which
 reaches the remote helper through `GIT_CONFIG_PARAMETERS`) and the repository
 selectors git exports to hooks and remote helpers all apply. Outside a

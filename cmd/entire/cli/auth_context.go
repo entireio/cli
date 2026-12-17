@@ -127,7 +127,11 @@ func bindRepo(cmd *cobra.Command, name string) error {
 		return err //nolint:wrapcheck // names entire.context
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Now using context %q (this repo).\n", name)
-	if b, err := repobinding.Lookup(cmd.Context()); err == nil && b.Name != name {
+	b, err := repobinding.Lookup(cmd.Context())
+	switch {
+	case err != nil:
+		fmt.Fprintf(cmd.ErrOrStderr(), "Could not check whether other config overrides it: %v\n", err)
+	case b.Name != name:
 		fmt.Fprintf(cmd.OutOrStdout(), "But %s overrides it here with %q.\n", repobinding.Describe(b.Origin), b.Name)
 	}
 	return nil

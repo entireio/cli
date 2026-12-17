@@ -72,7 +72,7 @@ func Describe(origin string) string {
 }
 
 func lookup(ctx context.Context, dir string, env []string) (contexts.RepoBinding, error) {
-	out, err := gitexec.RunEnv(ctx, dir, env, "config", "--show-scope", "--show-origin", "-z", "--get", contexts.RepoBindingKey)
+	out, err := gitexec.RunEnv(ctx, dir, env, "config", "--show-origin", "-z", "--get", contexts.RepoBindingKey)
 	if exitCode(err) == 1 {
 		return contexts.RepoBinding{}, nil
 	}
@@ -80,20 +80,17 @@ func lookup(ctx context.Context, dir string, env []string) (contexts.RepoBinding
 		return contexts.RepoBinding{}, fmt.Errorf("read %s: %w", contexts.RepoBindingKey, err)
 	}
 	fields := strings.Split(out, "\x00")
-	if len(fields) < 3 {
+	if len(fields) < 2 {
 		return contexts.RepoBinding{}, fmt.Errorf("read %s: unexpected output %q", contexts.RepoBindingKey, out)
 	}
-	scope, origin, value := fields[0], fields[1], fields[2]
-	if scope != "local" && scope != "worktree" {
-		in, err := inRepo(ctx, dir, env)
-		if err != nil {
-			return contexts.RepoBinding{}, err
-		}
-		if !in {
-			return contexts.RepoBinding{}, nil
-		}
+	in, err := inRepo(ctx, dir, env)
+	if err != nil {
+		return contexts.RepoBinding{}, err
 	}
-	return contexts.RepoBinding{Name: value, Origin: origin}, nil
+	if !in {
+		return contexts.RepoBinding{}, nil
+	}
+	return contexts.RepoBinding{Name: fields[1], Origin: fields[0]}, nil
 }
 
 func inRepo(ctx context.Context, dir string, env []string) (bool, error) {
