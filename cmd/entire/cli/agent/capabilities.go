@@ -63,6 +63,7 @@ type CapabilityDeclarer interface {
 //   - TranscriptSanitizer
 //   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
+//   - TurnSessionIntentReader (refuses CapabilityDeclarer agents)
 //   - UsageCounterSource (refuses CapabilityDeclarer agents)
 //   - UserHookInstaller
 //
@@ -406,4 +407,12 @@ func AsSessionEndBudgeter(ag Agent) (SessionEndBudgeter, bool) {
 // process, and the external-agent protocol carries no host hook timeout.
 func AsTurnEndHookTimeouter(ag Agent) (TurnEndHookTimeouter, bool) {
 	return builtinCapability[TurnEndHookTimeouter](ag)
+}
+
+// AsTurnSessionIntentReader returns the agent as TurnSessionIntentReader if it
+// implements the interface. External agents are refused: Entire cannot check
+// that their transcript matches what their hook records, and the reader
+// publishes what it returns.
+func AsTurnSessionIntentReader(ag Agent) (TurnSessionIntentReader, bool) {
+	return nonDeclarerCapability[TurnSessionIntentReader](ag)
 }
