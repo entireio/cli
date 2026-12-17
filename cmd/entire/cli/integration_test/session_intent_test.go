@@ -1958,6 +1958,17 @@ type shellCall struct {
 	outcome shellOutcome
 }
 
+// echoOutput is what a shell prints for command: the argument of a leading
+// echo of a double-quoted string, else a placeholder.
+func echoOutput(command string) string {
+	if quoted, ok := strings.CutPrefix(command, `echo "`); ok {
+		if end := strings.IndexByte(quoted, '"'); end >= 0 {
+			return quoted[:end] + "\n"
+		}
+	}
+	return "done\n"
+}
+
 func ran(command string) shellCall { return shellCall{command: command, outcome: shellRan} }
 
 // writeClaudeTurn appends a turn to sess's transcript, the prompt and then
@@ -1966,12 +1977,13 @@ func ran(command string) shellCall { return shellCall{command: command, outcome:
 func writeClaudeTurn(t *testing.T, sess *Session, prompt string, calls ...shellCall) {
 	t.Helper()
 	b := sess.TranscriptBuilder
+	b.SessionID = sess.ID
 	b.AddUserMessage(prompt)
 	for _, c := range calls {
 		id := b.AddBashToolUse(c.command)
 		switch c.outcome {
 		case shellRan:
-			b.AddToolResultContent(id, "ok", false)
+			b.AddToolResultContent(id, echoOutput(c.command), false)
 		case shellFailed:
 			b.AddToolResultContent(id, "Exit code 1", true)
 		case shellDeclined:
@@ -2005,6 +2017,7 @@ func TestSessionIntent_TurnEndRecordsUncaughtIntent(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
 	sess := env.NewSession()
+	require.NoFileExists(t, sess.TranscriptPath, "a first turn starts before its transcript exists")
 	runUncaughtIntentTurn(t, env, sess, ran("ls"), ran(intentEchoCommand("make the button red")))
 
 	si := sessionIntentState(t, env, sess.ID)
@@ -2137,6 +2150,26 @@ func TestSessionIntent_TurnEndRecordsNothing(t *testing.T) {
 		require.Nil(t, sessionIntentState(t, env, sess.ID))
 	})
 
+	t.Run("history copied into a transcript that did not exist at turn start", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newSessionIntentEnv(t)
+		sess := env.NewSession()
+		startClaudeTurn(t, env, sess, "make the button red")
+		require.NoFileExists(t, sess.TranscriptPath, "the turn starts at offset 0 of a missing transcript")
+		b := sess.TranscriptBuilder
+		b.SessionID = sess.ID
+		b.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+		b.AddUserMessage("an earlier session's prompt")
+		id := b.AddBashToolUse(echo)
+		b.AddToolResultContent(id, echoOutput(echo), false)
+		b.Now = nil
+		b.AddUserMessage("make the button red")
+		b.AddAssistantMessage("Done!")
+		require.NoError(t, b.WriteToFile(sess.TranscriptPath))
+		require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+		require.Nil(t, sessionIntentState(t, env, sess.ID))
+	})
+
 	t.Run("turn start without a transcript path", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newSessionIntentEnv(t)
@@ -2197,9 +2230,10 @@ func TestSessionIntent_TurnEndRecordsNothing(t *testing.T) {
 		sess := env.NewSession()
 		startClaudeTurn(t, env, sess, "make the button red")
 		b := sess.TranscriptBuilder
+		b.SessionID = sess.ID
 		b.AddUserMessage("make the button red")
 		id := b.AddToolUseInput("mcp__shell__run", map[string]any{"command": echo}, false)
-		b.AddToolResultContent(id, "ok", false)
+		b.AddToolResultContent(id, echoOutput(echo), false)
 		require.NoError(t, b.WriteToFile(sess.TranscriptPath))
 		require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
 		require.Nil(t, sessionIntentState(t, env, sess.ID))
@@ -2211,9 +2245,10 @@ func TestSessionIntent_TurnEndRecordsNothing(t *testing.T) {
 		sess := env.NewSession()
 		startClaudeTurn(t, env, sess, "make the button red")
 		b := sess.TranscriptBuilder
+		b.SessionID = sess.ID
 		b.AddUserMessage("make the button red")
 		id := b.AddToolUseInput("Bash", map[string]any{"command": echo}, true)
-		b.AddToolResultContent(id, "ok", false)
+		b.AddToolResultContent(id, echoOutput(echo), false)
 		require.NoError(t, b.WriteToFile(sess.TranscriptPath))
 		require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
 		require.Nil(t, sessionIntentState(t, env, sess.ID))

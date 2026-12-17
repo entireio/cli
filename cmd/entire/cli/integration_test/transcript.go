@@ -15,6 +15,14 @@ import (
 type TranscriptBuilder struct {
 	messages       []map[string]interface{}
 	toolUseCounter int
+
+	// SessionID, when set, is written on the lines the Claude-shaped helpers
+	// add (AddToolUseInput, AddToolResultContent), as Claude Code does.
+	SessionID string
+	// Now, when set, dates the lines those helpers add instead of the clock.
+	Now func() time.Time
+
+	toolUseLines map[string]string // tool use ID -> uuid of its line
 }
 
 // NewTranscriptBuilder creates a new transcript builder.
@@ -100,49 +108,76 @@ func (b *TranscriptBuilder) AddBashToolUse(command string) string {
 	return b.AddToolUseInput("Bash", map[string]interface{}{"command": command}, false)
 }
 
+// claudeLineTimestamp is the millisecond timestamp Claude Code writes on each
+// line, from Now when it is set.
+func (b *TranscriptBuilder) claudeLineTimestamp() string {
+	now := time.Now()
+	if b.Now != nil {
+		now = b.Now()
+	}
+	return now.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+}
+
+// addClaudeLine appends a line of type typ with content, shaped as Claude
+// Code writes one: a uuid, a millisecond timestamp, and the session's id when
+// SessionID is set. Returns the line's uuid.
+func (b *TranscriptBuilder) addClaudeLine(typ string, content interface{}, extra map[string]interface{}) string {
+	prefix := "user"
+	if typ == roleAssistant {
+		prefix = "asst"
+	}
+	uuid := fmt.Sprintf("%s-%d", prefix, len(b.messages)+1)
+	line := map[string]interface{}{
+		"uuid":      uuid,
+		"type":      typ,
+		"message":   map[string]interface{}{"role": typ, "content": content},
+		"timestamp": b.claudeLineTimestamp(),
+	}
+	if b.SessionID != "" {
+		line["sessionId"] = b.SessionID
+	}
+	for k, v := range extra {
+		line[k] = v
+	}
+	b.messages = append(b.messages, line)
+	return uuid
+}
+
 // AddToolUseInput adds a toolName tool use with input, on a sidechain line
 // (a subagent's) when sidechain is set. Returns the tool use ID.
 func (b *TranscriptBuilder) AddToolUseInput(toolName string, input map[string]interface{}, sidechain bool) string {
 	b.toolUseCounter++
 	toolUseID := fmt.Sprintf("toolu_%d", b.toolUseCounter)
-	line := map[string]interface{}{
-		"uuid": fmt.Sprintf("asst-%d", len(b.messages)+1),
-		"type": roleAssistant,
-		"message": map[string]interface{}{
-			"content": []interface{}{map[string]interface{}{
-				"type":  blockTypeToolUse,
-				"id":    toolUseID,
-				"name":  toolName,
-				"input": input,
-			}},
-		},
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	extra := map[string]interface{}{"isSidechain": sidechain}
+	uuid := b.addClaudeLine(roleAssistant, []interface{}{map[string]interface{}{
+		"type":  blockTypeToolUse,
+		"id":    toolUseID,
+		"name":  toolName,
+		"input": input,
+	}}, extra)
+	if b.toolUseLines == nil {
+		b.toolUseLines = map[string]string{}
 	}
-	if sidechain {
-		line["isSidechain"] = true
-	}
-	b.messages = append(b.messages, line)
+	b.toolUseLines[toolUseID] = uuid
 	return toolUseID
 }
 
 // AddToolResultContent adds a tool result with the given content for a
-// previous tool use, marked as an error when isError is set.
+// previous tool use, marked as an error when isError is set, naming the
+// assistant line of the call as Claude Code does.
 func (b *TranscriptBuilder) AddToolResultContent(toolUseID, content string, isError bool) {
-	b.messages = append(b.messages, map[string]interface{}{
-		"uuid": fmt.Sprintf("user-%d", len(b.messages)+1),
-		"type": roleUser,
-		"message": map[string]interface{}{
-			"content": []map[string]interface{}{
-				{
-					"type":        blockTypeToolResult,
-					"tool_use_id": toolUseID,
-					"content":     content,
-					"is_error":    isError,
-				},
-			},
+	extra := map[string]interface{}{"isSidechain": false}
+	if uuid, ok := b.toolUseLines[toolUseID]; ok {
+		extra["sourceToolAssistantUUID"] = uuid
+	}
+	b.addClaudeLine(roleUser, []map[string]interface{}{
+		{
+			"type":        blockTypeToolResult,
+			"tool_use_id": toolUseID,
+			"content":     content,
+			"is_error":    isError,
 		},
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
-	})
+	}, extra)
 }
 
 // AddTaskToolUse adds a Task tool invocation (for subagent calls).
