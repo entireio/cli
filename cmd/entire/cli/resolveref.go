@@ -438,7 +438,7 @@ func resolveMirrorProject(ctx context.Context, c projectRefClient, p controlPlan
 	if err != nil {
 		return coreapi.Project{}, fmt.Errorf("resolve project %s: %w", p.raw, err)
 	}
-	if string(out.Reference.Host) != p.forge || !strings.EqualFold(out.Reference.Project, p.value) ||
+	if string(out.Reference.ForgePrefix) != p.forge || !strings.EqualFold(out.Reference.Project, p.value) ||
 		!looksLikeULID(out.Project.ID) || !isMirrorProjectName(out.Project.Name) {
 		return coreapi.Project{}, fmt.Errorf("core resolved %s to a project that is not that GitHub owner's", p.raw)
 	}

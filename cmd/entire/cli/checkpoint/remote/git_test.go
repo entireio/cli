@@ -327,6 +327,43 @@ func TestFetch_Shallow(t *testing.T) {
 		"Shallow=true should request --depth=1 and leave the repo shallow")
 }
 
+// git pull fetches, then reads FETCH_HEAD to find what to merge. Entire's
+// fetches run concurrently (hooks, background explain), so one that rewrites
+// FETCH_HEAD in that window makes the user's pull fail with "no such ref was
+// fetched" (#3399).
+func TestFetch_LeavesFetchHeadAlone(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	bareDir := filepath.Join(tmpDir, "checkpoints.git")
+	seedDir := filepath.Join(tmpDir, "seed")
+	workDir := filepath.Join(tmpDir, "work")
+	runIsolatedGit(t, "", "init", "--bare", bareDir)
+	testutil.InitRepo(t, seedDir)
+	testutil.WriteFile(t, seedDir, "f.txt", "cp")
+	testutil.GitAdd(t, seedDir, "f.txt")
+	testutil.GitCommit(t, seedDir, "cp")
+	runIsolatedGit(t, seedDir, "push", "--quiet", bareDir, "HEAD:refs/heads/entire/checkpoints/v1")
+	testutil.InitRepo(t, workDir)
+
+	fetchHead := filepath.Join(workDir, ".git", "FETCH_HEAD")
+	const pullInFlight = "1111111111111111111111111111111111111111\t\tbranch 'main' of https://example.invalid/repo\n"
+	require.NoError(t, os.WriteFile(fetchHead, []byte(pullInFlight), 0o600))
+
+	out, err := Fetch(t.Context(), FetchOptions{
+		Remote:   "file://" + bareDir,
+		RefSpecs: []string{"+refs/heads/entire/checkpoints/v1:refs/entire-fetch-tmp/entire/checkpoints/v1"},
+		NoTags:   true,
+		NoFilter: true,
+		Dir:      workDir,
+	})
+	require.NoError(t, err, "fetch output: %s", out)
+
+	got, err := os.ReadFile(fetchHead)
+	require.NoError(t, err)
+	assert.Equal(t, pullInFlight, string(got), "an internal fetch must not rewrite the user's FETCH_HEAD")
+}
+
 // TestFetch_Depth verifies that Depth is ref-scoped: it fully fetches (heals)
 // the named branch while leaving an independently-shallow branch shallow —
 // unlike Unshallow, which is repo-global.

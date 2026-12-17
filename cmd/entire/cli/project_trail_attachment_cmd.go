@@ -48,8 +48,8 @@ func trailAttachmentMarkdown(id string) string {
 func newProjectTrailAttachmentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attachment",
-		Short: "Upload, list, and remove images for a trail's intent",
-		Long: `Upload, list, and remove images embedded in a trail's intent.
+		Short: "Upload, list, download, and remove trail attachments",
+		Long: `Upload, list, download, and remove attachments on a trail.
 
 Reference an uploaded image in the intent on a line of its own:
 
@@ -65,7 +65,7 @@ accepted.`,
 	}
 	cmd.PersistentFlags().String("trail", "", "Project trail number, ID, or <repo>/<number> (defaults to the current branch's parent)")
 	cmd.PersistentFlags().String("branch", "", "Discover the trail through this repository branch")
-	cmd.AddCommand(newProjectTrailAttachmentAddCmd(), newProjectTrailAttachmentListCmd(), newProjectTrailAttachmentRemoveCmd())
+	cmd.AddCommand(newProjectTrailAttachmentAddCmd(), newProjectTrailAttachmentListCmd(), newProjectTrailAttachmentDownloadCmd(), newProjectTrailAttachmentRemoveCmd())
 	return cmd
 }
 
@@ -224,15 +224,26 @@ func trailAttachmentReady(ctx context.Context, target *projectTrailTarget, colle
 	return api.ProjectTrailAttachment{}, false, nil
 }
 
-// putTrailAttachmentBytes uploads to the presigned URL with the declared
-// Content-Type. The URL must be HTTPS, except on loopback for tests.
-func putTrailAttachmentBytes(ctx context.Context, rawURL string, file trailAttachmentFile) error {
+// parseSignedStorageURL checks a presigned storage URL the cell returned for
+// an upload or a download. It must be HTTPS, except on loopback for tests, and
+// carry no userinfo. The errors never repeat the URL, which holds a signature.
+func parseSignedStorageURL(rawURL, direction string) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return errors.New("upload attachment: the server returned no usable upload URL")
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return nil, fmt.Errorf("the server returned no usable %s URL", direction)
 	}
-	if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
-		return fmt.Errorf("upload attachment: refusing a non-HTTPS upload URL (%s)", u.Scheme)
+	if u.Scheme != schemeHTTPS && (u.Scheme != schemeHTTP || !isLoopbackHost(u.Hostname())) {
+		return nil, fmt.Errorf("refusing a non-HTTPS %s URL (%s)", direction, u.Scheme)
+	}
+	return u, nil
+}
+
+// putTrailAttachmentBytes uploads to the presigned URL with the declared
+// Content-Type.
+func putTrailAttachmentBytes(ctx context.Context, rawURL string, file trailAttachmentFile) error {
+	u, err := parseSignedStorageURL(rawURL, "upload")
+	if err != nil {
+		return fmt.Errorf("upload attachment: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(file.data))
 	if err != nil {

@@ -44,7 +44,7 @@ curl -fsSL https://entire.com/install.sh | bash -s -- --channel nightly
 iex "& {$(irm https://entire.com/install.ps1)} -Channel nightly"
 ```
 
-Requires Git on macOS, Linux, or Windows. Scoop, `go install`, and installing during a GitHub outage are covered in [Installation](https://docs.entire.com/installation).
+Requires Git 2.29 or later on macOS, Linux, or Windows. Scoop, `go install`, and installing during a GitHub outage are covered in [Installation](https://docs.entire.com/installation).
 
 ## Quick Start
 
@@ -107,7 +107,7 @@ A **Trail** follows a change from intent to merge. Instead of reviewing a diff, 
 
 ```bash
 entire trail create --title "Add rate limiting" --type feature   # publishes the current branch
-entire trail list --project et/acme --status open
+entire trail list --project et/acme --phase building
 entire trail show                       # the Trail for the current branch
 entire trail watch                      # stream reviews, findings, and agent run events live
 

@@ -49,7 +49,7 @@ func discoverNamedExternalAgent(ctx context.Context, name types.AgentName) {
 // Raw read-modify-write, not a struct save: the merged struct carries the
 // project file's fields as well, so writing it into the local file would copy
 // everyone's settings into this developer's overrides. Same rule as
-// setEnabledRaw.
+// setRawBool.
 //
 // The write is verified rather than assumed. A tracked settings.local.json makes
 // loadMergedSettings drop the whole local layer, so the key lands somewhere the

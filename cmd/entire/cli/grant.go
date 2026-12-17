@@ -1030,11 +1030,11 @@ var orgGrantTarget = grantTarget[coreapi.OrgMemberListItem]{
 		}
 	},
 	list: func(ctx context.Context, c *coreapi.Client, id string, pageToken coreapi.OptString) ([]coreapi.OrgMemberListItem, coreapi.OptString, error) {
-		out, err := c.ListOrgMembers(ctx, coreapi.ListOrgMembersParams{OrgId: id, PageToken: pageToken})
+		out, err := c.ListOrgMembers(ctx, coreapi.ListOrgMembersParams{OrgId: id, Cursor: pageToken})
 		if err != nil {
 			return nil, coreapi.OptString{}, err
 		}
-		return out.Members, out.NextPageToken, nil
+		return out.Members, out.NextCursor, nil
 	},
 	revokeByProvider: func(ctx context.Context, c *coreapi.Client, id, provider, providerUserID string) error {
 		return c.RemoveOrgMember(ctx, coreapi.RemoveOrgMemberParams{OrgId: id, Provider: provider, ProviderUserId: providerUserID})

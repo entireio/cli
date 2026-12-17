@@ -115,7 +115,7 @@ func TestRepoView_AuthoritativeSnapshot(t *testing.T) {
 // Not parallel: runCoreCmd replaces the shared client constructor.
 func TestRepoView_ReasonFollowsTheAuthoritativeState(t *testing.T) {
 	repoJSON := func(state, reason string) string {
-		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","state":%q,"provisionReason":%q}`,
+		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","state":%q,"provisionReason":%q}`,
 			testDeleteULID, testProjectULID, state, reason)
 	}
 	for _, tc := range []struct {
@@ -180,7 +180,7 @@ func TestRepoView_ReasonFollowsTheAuthoritativeState(t *testing.T) {
 func TestRepoView_BeforeThePrimaryIsPlaced(t *testing.T) {
 	// No clusterSlug, no path: only what the schema makes required, plus the
 	// state. Both fields are optional on the wire for exactly this reason.
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	t.Run("the resolution's full name stands in until the repo has a path", func(t *testing.T) {
@@ -223,7 +223,7 @@ func TestRepoView_BeforeThePrimaryIsPlaced(t *testing.T) {
 // Not parallel: runCoreCmd replaces the shared client constructor.
 func TestRepoView_UnplacedRepoStatesItsLifecycle(t *testing.T) {
 	body := func(state, extra string) string {
-		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":%q%s}`,
+		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":%q%s}`,
 			testDeleteULID, testProjectULID, state, extra)
 	}
 
@@ -281,7 +281,7 @@ func TestRepoView_UnplacedRepoStatesItsLifecycle(t *testing.T) {
 //
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoView_AnInterruptedReadinessReadIsNotSwallowed(t *testing.T) {
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -366,7 +366,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	// dropped rather than surfacing under the same name in a different shape.
 	t.Run("the record's own placements never surface in the server's shape", func(t *testing.T) {
 		serverList := `,"placements":[{"id":"01PLACEMENT","cell":"cell-a","clusterSlug":"us","jurisdiction":"us","mirror":false,"status":"ready"}]`
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"%s}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"%s}`,
 			testDeleteULID, testProjectULID, serverList)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -388,7 +388,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	t.Run("the record's placements are dropped when the view has none", func(t *testing.T) {
 		// No clusterSlug, so the view builds no rows — but the record still
 		// carries a list, which must not be what a consumer reads.
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning","placements":[{"id":"01PLACEMENT","cell":"cell-a","clusterSlug":"us","jurisdiction":"us","mirror":false,"status":"ready"}]}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning","placements":[{"id":"01PLACEMENT","cell":"cell-a","clusterSlug":"us","jurisdiction":"us","mirror":false,"status":"ready"}]}`,
 			testDeleteULID, testProjectULID)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -401,7 +401,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	})
 
 	t.Run("placements is omitted when nothing holds the repo", func(t *testing.T) {
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning"}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning"}`,
 			testDeleteULID, testProjectULID)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -455,7 +455,7 @@ func TestRepoView_AuthoritativeRefusesAStatelessAnswer(t *testing.T) {
 //
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoView_ACancelledCommandDoesNotPrintAWonRace(t *testing.T) {
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -515,8 +515,8 @@ func TestRepoView_GitHubIgnoredFlagNote(t *testing.T) {
 				assert.NoError(t, printJSON(w, &coreapi.ListReposOutputBody{
 					Repos: []coreapi.RepoIndexEntry{{
 						ID: "01R", Name: "hello", FullName: "octocat/hello",
-						Org:      coreapi.NewOptString("octocat"),
-						Provider: coreapi.NewOptString(repoProviderGitHub), Visibility: "public",
+						Org:      "octocat",
+						Provider: repoProviderGitHub, Visibility: "public",
 						Jurisdiction: "us", Cell: "c", ClusterSlug: "us",
 					}},
 				}))
@@ -566,7 +566,7 @@ func TestRepoCreateReadinessFlags(t *testing.T) {
 				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+testProjectULID {
 					// The one lookup made when nothing else names the new repo.
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"id":%q,"name":"acme","ownerType":"org","ownerId":"o","region":"us","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":false,"canManageAccess":false,"canManageTrails":false}}`, testProjectULID)
+					fmt.Fprintf(w, `{"id":%q,"name":"acme","ownerType":"org","provider":"entire","ownerId":"o","region":"us","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":false,"canManageAccess":false,"canManageTrails":false,"canManagePlugins":false}}`, testProjectULID)
 					return
 				}
 				if r.Method != http.MethodPost {

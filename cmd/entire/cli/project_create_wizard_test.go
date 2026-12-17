@@ -38,7 +38,7 @@ const (
 func wizardTestOrg(id, name, region string, canCreate bool) coreapi.Org {
 	return coreapi.Org{
 		ID: id, Name: name, Region: region,
-		Capabilities: coreapi.NewOptOrgCapabilities(coreapi.OrgCapabilities{CanCreateProject: canCreate}),
+		Capabilities: coreapi.OrgCapabilities{CanCreateProject: canCreate},
 	}
 }
 
@@ -86,15 +86,13 @@ func wizardState(t *testing.T, d projectCreateData, name, ref string) *projectCr
 func TestProjectOwners_PersonalFirstThenCreatableOrgs(t *testing.T) {
 	t.Parallel()
 	d := wizardTestData()
-	// An org whose capabilities are absent is offered; the server decides.
-	d.orgs = append(d.orgs, coreapi.Org{ID: "01HZX7QN0CAPS0000000000000", Name: "nocaps"})
 
 	owners, hidden := projectOwners(d.me, d.orgs)
 	refs := make([]string, len(owners))
 	for i, o := range owners {
 		refs[i] = o.ref
 	}
-	assert.Equal(t, []string{"github:alice", "Acme", "beta", "nocaps"}, refs)
+	assert.Equal(t, []string{"github:alice", "Acme", "beta"}, refs)
 	assert.Equal(t, 1, hidden, "only the org without create permission is hidden")
 	assert.True(t, owners[0].personal)
 	assert.Equal(t, "us", owners[0].region, "the personal default is the home jurisdiction")
@@ -231,11 +229,11 @@ func (f *fakeProjectCore) handler(t *testing.T) http.HandlerFunc {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/me":
 			reply(`{"auth":{"provider":"github","providerUserId":"1"},
-				"global":{"accountId":"` + testWizardAccountULID + `","createdAt":"2026-01-01T00:00:00Z",
-				"handle":"alice","handles":[],"homeJurisdiction":"us"}}`)
+				"global":{"kind":"user","accountId":"` + testWizardAccountULID + `","createdAt":"2026-01-01T00:00:00Z",
+				"handle":"alice","handles":[],"homeJurisdiction":"us","sso_managed":false}}`)
 		case "GET /api/v1/orgs":
-			reply(`{"orgs":[{"id":"` + testWizardAcmeULID + `","name":"acme","region":"eu","createdAt":"2026-01-01T00:00:00Z",
-				"capabilities":{"canCreateProject":true,"canManageMembers":true,"canDelete":true,"canChangeOwners":true}}]}`)
+			reply(`{"orgs":[{"id":"` + testWizardAcmeULID + `","name":"acme","region":"eu","createdAt":"2026-01-01T00:00:00Z","allow_external_invitations":false,
+				"capabilities":{"canCreateProject":true,"canManageMembers":true,"canDelete":true,"canChangeOwners":true,"canListProjects":true,"canManageBilling":true,"canView":true}}]}`)
 		case "GET /api/v1/topology":
 			reply(`{"jurisdictions":[{"id":"us","label":"United States","regions":[]},{"id":"eu","label":"Europe","regions":[]}]}`)
 		case "GET /api/v1/projects":
@@ -258,9 +256,9 @@ func (f *fakeProjectCore) handler(t *testing.T) http.HandlerFunc {
 				ownerField = ""
 			}
 			reply(`{"id":"01HZX7QPR0JECT000000000000","name":"` + body.Name + `","ownerId":"` + body.OwnerId + `",` +
-				ownerField + `"ownerType":"` + string(body.OwnerType) + `","region":"` + body.Region.Or("us") +
+				ownerField + `"provider":"entire","ownerType":"` + string(body.OwnerType) + `","region":"` + body.Region.Or("us") +
 				`","primaryProcessingCell":"` + f.respondedCell(body) +
-				`","createdAt":"2026-01-01T00:00:00Z"}`)
+				`","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":true,"canManageAccess":true,"canManageTrails":true,"canManagePlugins":true}}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

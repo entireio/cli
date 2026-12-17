@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
-	_ "github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/agent/vogon"
@@ -26,8 +27,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/spf13/cobra"
 )
 
@@ -742,6 +745,29 @@ func TestSetupAgentHooksNonInteractive_RefusesToClobberUnparseableSettings(t *te
 	}
 	if strings.Contains(string(got), `"enabled": true`) || strings.Contains(string(got), `"enabled":true`) {
 		t.Errorf("enabled must not have been flipped/rewritten, got: %s", got)
+	}
+}
+
+// The target file is checked before any hook is installed, as on the
+// interactive path, so a refused `enable --agent` changes nothing.
+func TestSetupAgentHooksNonInteractive_RefusesUnparseableTargetBeforeInstallingHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeLocalSettings(t, `{"log_level": `)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	err = setupAgentHooksNonInteractive(context.Background(), &buf, ag, EnableOptions{Telemetry: true, UseLocalSettings: true})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("setupAgentHooksNonInteractive() error = %v, want a refusal naming the unparseable file", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(".claude", "settings.json")); !os.IsNotExist(statErr) {
+		t.Errorf("agent hooks were installed before the refusal: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(EntireSettingsLocalFile), ".gitignore")); !os.IsNotExist(statErr) {
+		t.Errorf(".entire was set up before the refusal: %v", statErr)
 	}
 }
 
@@ -2843,11 +2869,76 @@ func TestEnableCmd_ForceOnConfiguredRepo_UsesConfigureFlow(t *testing.T) {
 	}
 
 	output := stdout.String()
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected enable --force to route to configure flow, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents without a TTY, got: %s", output)
 	}
 	if strings.Contains(output, "Entire is already enabled.") {
 		t.Fatalf("expected enable --force to avoid the lightweight re-enable path, got: %s", output)
+	}
+}
+
+// TestEnableCmd_ForceWithoutTTY_RewritesOutdatedHooks pins the #2535 symptom,
+// not just the summary line: a Claude Code config under the stale Task/TodoWrite
+// matchers must be current after a non-interactive `entire enable --force`.
+func TestEnableCmd_ForceWithoutTTY_RewritesOutdatedHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	writeOutdatedClaudeHooks(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	hf, ok := agent.AsHookFreshness(ag)
+	if !ok {
+		t.Fatal("claude-code does not implement HookFreshness")
+	}
+	if got := hf.CheckHookConfig(context.Background()); got != agent.HooksOutdated {
+		t.Fatalf("fixture CheckHookConfig() = %v, want HooksOutdated", got)
+	}
+
+	cmd := newEnableCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--force"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("enable --force error = %v", err)
+	}
+
+	if got := hf.CheckHookConfig(context.Background()); got != agent.HooksCurrent {
+		t.Fatalf("CheckHookConfig() after enable --force = %v, want HooksCurrent; output: %s", got, stdout.String())
+	}
+	data, err := os.ReadFile(filepath.Join(".claude", "settings.json"))
+	if err != nil {
+		t.Fatalf("read .claude/settings.json: %v", err)
+	}
+	if strings.Contains(string(data), `"TodoWrite"`) {
+		t.Fatalf("expected the stale TodoWrite matcher to be stripped, got: %s", data)
+	}
+}
+
+func TestEnableCmd_ForceWithoutInstalledAgents_ShowsSelectionGuidance(t *testing.T) {
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+
+	cmd := newEnableCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--force"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("enable --force error = %v", err)
+	}
+
+	output := stdout.String()
+	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
+		t.Fatalf("expected selection guidance when no agents are installed, got: %s", output)
+	}
+	if strings.Contains(output, "Reinstalled agents") {
+		t.Fatalf("expected nothing to be reinstalled, got: %s", output)
 	}
 }
 
@@ -2868,8 +2959,8 @@ func TestEnableCmd_ForceOnConfiguredDisabledRepo_Reenables(t *testing.T) {
 	}
 
 	output := stdout.String()
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected enable --force to route through manage agents before enabling, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents before enabling, got: %s", output)
 	}
 	if !strings.Contains(output, "Entire is now enabled.") {
 		t.Fatalf("expected enable --force to still enable the repo, got: %s", output)
@@ -2904,8 +2995,8 @@ func TestEnableCmd_ForceAndStrategyFlagsOnConfiguredDisabledRepo_ReenablesAndUpd
 	if !strings.Contains(output, "Settings updated") {
 		t.Fatalf("expected strategy flags to be applied, got: %s", output)
 	}
-	if !strings.Contains(output, "Cannot show agent selection in non-interactive mode.") {
-		t.Fatalf("expected force handling to still reach manage agents, got: %s", output)
+	if !strings.Contains(output, "Reinstalled agents: Claude Code") {
+		t.Fatalf("expected enable --force to reinstall the installed agents, got: %s", output)
 	}
 	if !strings.Contains(output, "Entire is now enabled.") {
 		t.Fatalf("expected repo to be enabled after updating settings, got: %s", output)
@@ -5054,75 +5145,51 @@ func TestManageAgents_YesWorksNonInteractive(t *testing.T) {
 	}
 }
 
-func TestEnableYes_TelemetryRespectsOptOut(t *testing.T) {
-	// Cannot use t.Parallel() because subtests use t.Setenv
-
-	t.Run("yes with telemetry=false", func(t *testing.T) {
-		s := &EntireSettings{}
-		opts := EnableOptions{Telemetry: false}
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if s.Telemetry == nil || *s.Telemetry != false {
-			t.Errorf("expected telemetry=false when --yes --telemetry=false, got %v", s.Telemetry)
-		}
-	})
-
-	t.Run("yes with ENTIRE_TELEMETRY_OPTOUT", func(t *testing.T) {
-		t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "1")
-		s := &EntireSettings{}
-		opts := EnableOptions{Telemetry: true}
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if s.Telemetry == nil || *s.Telemetry != false {
-			t.Errorf("expected telemetry=false with ENTIRE_TELEMETRY_OPTOUT, got %v", s.Telemetry)
-		}
-	})
-
-	t.Run("yes defaults to telemetry enabled", func(t *testing.T) {
-		s := &EntireSettings{}
-		opts := EnableOptions{Telemetry: true}
-		if !opts.Telemetry {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if s.Telemetry == nil || *s.Telemetry != true {
-			t.Errorf("expected telemetry=true with --yes (default), got %v", s.Telemetry)
-		}
-	})
-
-	t.Run("yes preserves existing telemetry setting", func(t *testing.T) {
-		existing := false
-		s := &EntireSettings{Telemetry: &existing}
-		opts := EnableOptions{Telemetry: true}
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			s.Telemetry = &f
-		} else if s.Telemetry == nil {
-			tr := true
-			s.Telemetry = &tr
-		}
-		if *s.Telemetry != false {
-			t.Errorf("expected existing telemetry=false to be preserved, got %v", *s.Telemetry)
-		}
-	})
+// decideTelemetry settles the answer in one order for the paths that ask:
+// --telemetry=false always opts out, an answer already given is kept,
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, and --yes records
+// consent instead of asking.
+func TestDecideTelemetry(t *testing.T) {
+	// No t.Parallel(): subtests set ENTIRE_TELEMETRY_OPTOUT.
+	ptr := func(b bool) *bool { return &b }
+	tests := []struct {
+		name      string
+		existing  *bool
+		flag      bool
+		answered  bool
+		assumeYes bool
+		envOptOut string
+		want      *bool
+	}{
+		{name: "flag false opts out", flag: false, assumeYes: true, want: ptr(false)},
+		{name: "flag false opts out over an answer", existing: ptr(true), flag: false, answered: true, want: ptr(false)},
+		{name: "answer in the target is kept", existing: ptr(false), flag: true, answered: true, assumeYes: true, want: ptr(false)},
+		{name: "answer elsewhere is kept and not written", flag: true, answered: true, assumeYes: true, want: nil},
+		{name: "answer elsewhere beats the environment opt-out", flag: true, answered: true, assumeYes: true, envOptOut: "1", want: nil},
+		{name: "environment opt-out answers an open question", flag: true, assumeYes: true, envOptOut: "1", want: ptr(false)},
+		{name: "yes records consent", flag: true, assumeYes: true, want: ptr(true)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ENTIRE_TELEMETRY_OPTOUT", tt.envOptOut)
+			s := &EntireSettings{Telemetry: tt.existing}
+			if err := decideTelemetry(s, tt.flag, tt.answered, tt.assumeYes); err != nil {
+				t.Fatalf("decideTelemetry() error = %v", err)
+			}
+			switch {
+			case tt.want == nil && s.Telemetry != nil:
+				t.Errorf("telemetry = %v, want unset", *s.Telemetry)
+			case tt.want != nil && (s.Telemetry == nil || *s.Telemetry != *tt.want):
+				t.Errorf("telemetry = %v, want %v", s.Telemetry, *tt.want)
+			}
+		})
+	}
 }
 
 func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir and t.Setenv
 	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
 	testutil.WriteFile(t, ".", "f.txt", "init")
 	testutil.GitAdd(t, ".", "f.txt")
 	testutil.GitCommit(t, ".", "init")
@@ -5145,13 +5212,20 @@ func TestEnableCmd_YesFreshRepo_SkipsPromptsAndEnables(t *testing.T) {
 		t.Errorf("expected 'Ready.' in output, got: %s", output)
 	}
 
-	// Verify settings were saved with telemetry enabled (--yes default)
+	// --yes with --agent asks nothing about telemetry and records nothing;
+	// it says where to set it instead.
 	s, err := LoadEntireSettings(context.Background())
 	if err != nil {
 		t.Fatalf("failed to load settings: %v", err)
 	}
 	if !s.Enabled {
 		t.Error("expected enabled=true")
+	}
+	if s.Telemetry != nil {
+		t.Errorf("telemetry = %v, want unset: --yes with --agent records no consent", *s.Telemetry)
+	}
+	if !strings.Contains(output, "Telemetry was not asked about") {
+		t.Errorf("expected a note that telemetry was not asked about, got: %s", output)
 	}
 }
 
@@ -5713,5 +5787,609 @@ func TestConfirmUninstall_NamesUserTierExclusionScope(t *testing.T) {
 		if got := strings.Contains(out, "user settings") && strings.Contains(out, "every clone and worktree of this repository"); got != exclusion {
 			t.Errorf("exclusion=%v: summary names the cross-clone scope=%v, got:\n%s", exclusion, got, out)
 		}
+	}
+}
+
+// firstRunRepoWithLowerLayers is a repository no tier has set up, with every
+// layer a merged Load folds on top of the project file populated: the user
+// settings file's preferences and this repository's repos entry, clone
+// preferences, and, with local, a local file without an enabled key, which
+// does not claim the repository. Every one of them must stay out of the file
+// a first-time enable creates.
+func firstRunRepoWithLowerLayers(t *testing.T, local bool) {
+	t.Helper()
+	dir := setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	testutil.WriteFile(t, dir, "README.md", "x")
+	testutil.GitAdd(t, dir, "README.md")
+	testutil.GitCommit(t, dir, "init")
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	settings.ClearOriginKeyCache()
+	t.Cleanup(settings.ClearOriginKeyCache)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	if err := os.WriteFile(userFile, []byte(`{
+		"preferences": {
+			"log_level": "debug",
+			"summary_timeout_seconds": 42,
+			"review_default_profile": "mine",
+			"review_profiles": {"mine": {"task": "look hard"}}
+		},
+		"repos": {
+			"gh/acme/widgets": {"checkpoint_remote": {"provider": "github", "repo": "me/private-transcripts"}}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prefsPath, err := settings.ClonePreferencesPath(context.Background())
+	if err != nil {
+		t.Fatalf("ClonePreferencesPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(prefsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prefsPath, []byte(`{"review_profiles": {"clone": {"task": "clone task"}}, "review_fix_agent": "codex"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if local {
+		writeLocalSettings(t, `{"log_level": "warn", "absolute_git_hook_path": true, "vercel": true, "sign_checkpoint_commits": false, "commit_linking": "always"}`)
+	}
+	writeClaudeHooksFixture(t)
+}
+
+// clearEnableEnvOverrides keeps a developer's own environment out of what a
+// first-time enable writes: the checkpoint backend override suppresses the
+// default backend, and the telemetry opt-out writes false.
+func clearEnableEnvOverrides(t *testing.T) {
+	t.Helper()
+	t.Setenv(settings.EnvCheckpointsPrimary, "")
+	t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "")
+}
+
+// rawKeys returns a settings file's top-level keys, sorted.
+func rawKeys(t *testing.T, load rawSettingsLoader) []string {
+	t.Helper()
+	return slices.Sorted(maps.Keys(rawSettings(t, load)))
+}
+
+func enableInteractively(t *testing.T, opts EnableOptions) {
+	t.Helper()
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	if err := runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, opts); err != nil {
+		t.Fatalf("runEnableInteractive() error = %v\n%s", err, buf.String())
+	}
+}
+
+// A first-time enable creates the committed settings.json from nothing but
+// what it decides itself: a person's preferences, their private checkpoint
+// destination, the clone's review profiles and the local file's keys are
+// not team settings and stay in their own files.
+func TestRunEnableInteractive_FirstRun_DoesNotCopyLowerLayersIntoProject(t *testing.T) {
+	firstRunRepoWithLowerLayers(t, true)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true})
+
+	if got, want := rawKeys(t, settings.LoadProjectRaw), []string{"checkpoints", "enabled", "telemetry"}; !slices.Equal(got, want) {
+		t.Errorf("project settings keys = %v, want %v", got, want)
+	}
+	if got, want := rawSettings(t, settings.LoadLocalRaw)["log_level"], `"warn"`; string(got) != want {
+		t.Errorf("local log_level = %s, want %s: the local file was rewritten", got, want)
+	}
+	merged, err := LoadEntireSettings(context.Background())
+	if err != nil {
+		t.Fatalf("LoadEntireSettings: %v", err)
+	}
+	if merged.LogLevel != "warn" || merged.ReviewProfiles["mine"].Task == "" || merged.ReviewProfiles["clone"].Task == "" {
+		t.Errorf("the lower layers no longer apply after enable: log_level %q, profiles %v", merged.LogLevel, merged.ReviewProfiles)
+	}
+}
+
+// --local on a first run creates settings.local.json; the user and clone
+// preferences stay in their own files rather than being copied into it, where
+// a stale copy would shadow every later change to them.
+func TestRunEnableInteractive_LocalTarget_DoesNotCopyLowerLayersIntoLocal(t *testing.T) {
+	firstRunRepoWithLowerLayers(t, false)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true})
+
+	if got, want := rawKeys(t, settings.LoadLocalRaw), []string{"checkpoints", "enabled", "telemetry"}; !slices.Equal(got, want) {
+		t.Errorf("local settings keys = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(EntireSettingsFile); !os.IsNotExist(err) {
+		t.Errorf("project settings file written on a --local enable: %v", err)
+	}
+}
+
+// The git hook still honors absolute_git_hook_path from the local file when
+// the enable writes the project file: the merged view decides the hook, only
+// the write stays scoped to the target.
+func TestRunEnableInteractive_UsesMergedAbsoluteHookPathForHookInstall(t *testing.T) {
+	firstRunRepoWithLowerLayers(t, true)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true})
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() error = %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatalf("EvalSymlinks() error = %v", err)
+	}
+	hookContent := readPostCommitHook(t)
+	if !strings.Contains(hookContent, resolved) {
+		t.Errorf("expected hook to embed absolute binary path %q from the merged view, got: %s", resolved, hookContent)
+	}
+	if _, has := rawSettings(t, settings.LoadProjectRaw)["absolute_git_hook_path"]; has {
+		t.Error("local-only absolute_git_hook_path override leaked into project settings")
+	}
+}
+
+func readPostCommitHook(t *testing.T) string {
+	t.Helper()
+	hooksDir, err := strategy.GetHooksDir(context.Background())
+	if err != nil {
+		t.Fatalf("GetHooksDir() error = %v", err)
+	}
+	hookContent, err := os.ReadFile(filepath.Join(hooksDir, "post-commit"))
+	if err != nil {
+		t.Fatalf("failed to read post-commit hook: %v", err)
+	}
+	return string(hookContent)
+}
+
+// A settings.local.json tracked in git is repository content, not the
+// developer's own file, and the loader ignores it. The git hook follows the
+// same rule: a committed absolute_git_hook_path must not make the hook embed
+// the path of whatever binary ran the enable.
+func TestRunEnableInteractive_TrackedLocalFileDoesNotReachGitHook(t *testing.T) {
+	dir := setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	writeLocalSettings(t, `{"absolute_git_hook_path": true}`)
+	testutil.RunGit(t, dir, "add", "-f", EntireSettingsLocalFile)
+	writeClaudeHooksFixture(t)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true})
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() error = %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatalf("EvalSymlinks() error = %v", err)
+	}
+	if hookContent := readPostCommitHook(t); strings.Contains(hookContent, resolved) {
+		t.Errorf("a tracked settings.local.json made the hook embed the binary path %q: %s", resolved, hookContent)
+	}
+}
+
+// The Vercel prompt saves its answer to the target file itself. The save
+// that follows the telemetry question must not write the older in-memory
+// settings over it.
+func TestRunEnableInteractive_KeepsVercelAnswerThroughFinalSave(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	if err := os.MkdirAll(".vercel", 0o755); err != nil {
+		t.Fatalf("mkdir .vercel: %v", err)
+	}
+	writeClaudeHooksFixture(t)
+
+	enableInteractively(t, EnableOptions{Yes: true, Telemetry: true})
+
+	if got := string(rawSettings(t, settings.LoadProjectRaw)["vercel"]); got != "true" {
+		t.Errorf("project vercel = %q after enable answered yes, want \"true\"", got)
+	}
+}
+
+// Selecting an external agent writes the external_agents grant into the
+// local file between the two saves of a first enable. With --local that file
+// is the target, and the save after the telemetry question must not write
+// the older in-memory settings over the grant.
+func TestRunEnableInteractive_LocalTarget_KeepsExternalAgentsGrantThroughFinalSave(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	const name = "ext-grant-survives"
+	externalDir := t.TempDir()
+	writeExternalAgentBinary(t, externalDir, name)
+	t.Setenv("ENTIRE_TEST_EXTERNAL_PRESENT", "1")
+	t.Setenv("PATH", externalDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	external.DiscoverAndRegisterAlways(context.Background())
+	ag, err := agent.Get(types.AgentName(name))
+	if err != nil {
+		t.Fatalf("agent.Get(%s) error = %v", name, err)
+	}
+
+	var buf bytes.Buffer
+	if err := runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true}); err != nil {
+		t.Fatalf("runEnableInteractive() error = %v\n%s", err, buf.String())
+	}
+
+	if got := string(rawSettings(t, settings.LoadLocalRaw)["external_agents"]); got != "true" {
+		t.Errorf("local external_agents = %q after selecting an external agent, want \"true\"", got)
+	}
+}
+
+// Bare `entire` in a repository that is not set up yet runs the first-time
+// enable with no flags, so telemetry is an open question there, as it is for
+// `entire enable` and `entire agent`: an answer already given in the user
+// settings file stays in effect and nothing is written to the project file.
+func TestRootCmd_FirstRunLeavesTelemetryToTheUserSettingsAnswer(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeHooksFixture(t)
+
+	cmd := NewRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("entire (first run) error = %v\n%s", err, out.String())
+	}
+
+	if got, has := rawSettings(t, settings.LoadProjectRaw)["telemetry"]; has {
+		t.Errorf("project telemetry = %s, want none written: the user settings file already answers", got)
+	}
+}
+
+// A target file that does not parse is refused, as the --agent path refuses
+// it, instead of being replaced by defaults.
+func TestRunEnableInteractive_RefusesUnparseableTarget(t *testing.T) {
+	setupTestRepo(t)
+	const broken = `{"enabled": true, "log_level": `
+	writeSettings(t, broken)
+	writeClaudeHooksFixture(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	err = runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Yes: true, Telemetry: true, UseProjectSettings: true})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("runEnableInteractive() error = %v, want a refusal naming the unparseable file", err)
+	}
+	got, readErr := os.ReadFile(EntireSettingsFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(got) != broken {
+		t.Errorf("the unparseable file was rewritten: %s", got)
+	}
+}
+
+// Telemetry is asked once. An answer in the user settings file counts, and it
+// stays there: the first-time enable neither asks again nor copies the
+// person's consent into the committed file, where it would bind the team.
+// --telemetry=false still writes an opt-out to the file being created;
+// ENTIRE_TELEMETRY_OPTOUT only answers a question nobody has answered yet.
+func TestRunEnableInteractive_TelemetryAnsweredInUserSettingsIsNotCopied(t *testing.T) {
+	tests := []struct {
+		name        string
+		opts        EnableOptions
+		envOptOut   string
+		wantProject string // the project file's raw telemetry value, "" for absent
+	}{
+		{name: "answered elsewhere is left there", opts: EnableOptions{Yes: true, Telemetry: true}, wantProject: ""},
+		{name: "explicit opt-out is still written", opts: EnableOptions{Yes: true, Telemetry: false}, wantProject: "false"},
+		{name: "environment opt-out does not override an answer", opts: EnableOptions{Yes: true, Telemetry: true}, envOptOut: "1", wantProject: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupTestRepo(t)
+			clearEnableEnvOverrides(t)
+			t.Setenv("ENTIRE_TELEMETRY_OPTOUT", tt.envOptOut)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": true}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeClaudeHooksFixture(t)
+
+			enableInteractively(t, tt.opts)
+
+			if got := string(rawSettings(t, settings.LoadProjectRaw)["telemetry"]); got != tt.wantProject {
+				t.Errorf("project telemetry = %q, want %q", got, tt.wantProject)
+			}
+			// The user tier applies above the project file, so the person's
+			// answer stays in effect either way.
+			merged, err := LoadEntireSettings(context.Background())
+			if err != nil {
+				t.Fatalf("LoadEntireSettings: %v", err)
+			}
+			if merged.Telemetry == nil || !*merged.Telemetry {
+				t.Errorf("effective telemetry = %v, want the user settings file's true", merged.Telemetry)
+			}
+		})
+	}
+}
+
+// `enable --agent` settles telemetry by the same rule as the interactive
+// enable, except that it never asks: an answer in the user settings file
+// stays there, --telemetry=false still writes an opt-out,
+// ENTIRE_TELEMETRY_OPTOUT answers only an open question, and otherwise the
+// question stays open. --yes does not record consent here: in the committed
+// file it would opt in the whole team, and in the local file it would outrank
+// every later opt-out written anywhere else.
+func TestSetupAgentHooksNonInteractive_Telemetry(t *testing.T) {
+	const answeredInUserFile = `{"preferences": {"telemetry": true}}`
+	tests := []struct {
+		name          string
+		userFile      string // the user settings file's content, "" for none
+		projectFile   string // the project file's content, "" for none
+		opts          EnableOptions
+		envOptOut     string
+		wantProject   string // the project file's raw telemetry value, "" for absent
+		wantLocal     string // the local file's raw telemetry value, "" for absent
+		wantEffective bool
+	}{
+		{name: "an answer in the target survives the environment opt-out", projectFile: `{"enabled": true, "telemetry": true}`, opts: EnableOptions{Telemetry: true}, envOptOut: "1", wantProject: "true", wantEffective: true},
+		{name: "yes leaves an open question open in the local target", opts: EnableOptions{Telemetry: true, Yes: true, UseLocalSettings: true}},
+		{name: "answered elsewhere is left there", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true}, wantProject: "", wantEffective: true},
+		{name: "answered elsewhere is left there with yes", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true, Yes: true}, wantProject: "", wantEffective: true},
+		{name: "explicit opt-out is still written", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: false}, wantProject: "false", wantEffective: true},
+		{name: "environment opt-out does not override an answer", userFile: answeredInUserFile, opts: EnableOptions{Telemetry: true}, envOptOut: "1", wantProject: "", wantEffective: true},
+		{name: "environment opt-out answers an open question", opts: EnableOptions{Telemetry: true, Yes: true}, envOptOut: "1", wantProject: "false"},
+		{name: "yes leaves an open question open", opts: EnableOptions{Telemetry: true, Yes: true}},
+		{name: "an open question stays open without yes", opts: EnableOptions{Telemetry: true}, wantProject: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupTestRepo(t)
+			clearEnableEnvOverrides(t)
+			t.Setenv("ENTIRE_TELEMETRY_OPTOUT", tt.envOptOut)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			if tt.userFile != "" {
+				userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+				if err := os.WriteFile(userFile, []byte(tt.userFile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.projectFile != "" {
+				writeSettings(t, tt.projectFile)
+			}
+			writeClaudeHooksFixture(t)
+
+			ag, err := agent.Get(agent.AgentNameClaudeCode)
+			if err != nil {
+				t.Fatalf("agent.Get(claude-code) error = %v", err)
+			}
+			var buf bytes.Buffer
+			if err := setupAgentHooksNonInteractive(context.Background(), &buf, ag, tt.opts); err != nil {
+				t.Fatalf("setupAgentHooksNonInteractive() error = %v\n%s", err, buf.String())
+			}
+
+			if got := string(rawSettings(t, settings.LoadProjectRaw)["telemetry"]); got != tt.wantProject {
+				t.Errorf("project telemetry = %q, want %q", got, tt.wantProject)
+			}
+			if got := string(rawSettings(t, settings.LoadLocalRaw)["telemetry"]); got != tt.wantLocal {
+				t.Errorf("local telemetry = %q, want %q", got, tt.wantLocal)
+			}
+			merged, err := LoadEntireSettings(context.Background())
+			if err != nil {
+				t.Fatalf("LoadEntireSettings: %v", err)
+			}
+			if got := merged.IsTelemetryEnabled(); got != tt.wantEffective {
+				t.Errorf("effective telemetry = %v, want %v", got, tt.wantEffective)
+			}
+		})
+	}
+}
+
+// hookInstallEditsTarget is Claude Code with a hook install during which
+// something else rewrites the settings file the enable is about to save.
+type hookInstallEditsTarget struct {
+	*claudecode.ClaudeCodeAgent
+
+	edit func()
+}
+
+func (a hookInstallEditsTarget) InstallHooks(ctx context.Context, force bool) (int, error) {
+	n, err := a.ClaudeCodeAgent.InstallHooks(ctx, force)
+	a.edit()
+	return n, err
+}
+
+// The target is checked before the hook install but read for the save only
+// after it, so an edit made while an agent's installer runs is kept.
+func TestSetupAgentHooksNonInteractive_KeepsAnEditMadeDuringHookInstall(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	writeSettings(t, `{"enabled": true, "telemetry": true}`)
+
+	claude, ok := claudecode.NewClaudeCodeAgent().(*claudecode.ClaudeCodeAgent)
+	if !ok {
+		t.Fatal("NewClaudeCodeAgent() is not a *ClaudeCodeAgent")
+	}
+	ag := hookInstallEditsTarget{ClaudeCodeAgent: claude, edit: func() {
+		writeSettings(t, `{"enabled": true, "telemetry": false}`)
+	}}
+	var buf bytes.Buffer
+	if err := setupAgentHooksNonInteractive(context.Background(), &buf, ag, EnableOptions{Telemetry: true}); err != nil {
+		t.Fatalf("setupAgentHooksNonInteractive() error = %v\n%s", err, buf.String())
+	}
+
+	if got, want := string(rawSettings(t, settings.LoadProjectRaw)["telemetry"]), "false"; got != want {
+		t.Errorf("project telemetry = %q, want %q: the edit made during the hook install was overwritten", got, want)
+	}
+}
+
+// `entire agent add` never passes --yes, so it leaves an open telemetry
+// question open.
+func TestAgentAdd_LeavesAnOpenTelemetryQuestionOpen(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	writeClaudeHooksFixture(t)
+
+	cmd := newAgentAddCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{string(agent.AgentNameClaudeCode)})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("agent add claude-code error = %v\n%s", err, out.String())
+	}
+
+	project := rawSettings(t, settings.LoadProjectRaw)
+	if got := string(project["enabled"]); got != "true" {
+		t.Fatalf("project enabled = %q, want true: agent add saved no settings\n%s", got, out.String())
+	}
+	if got, has := project["telemetry"]; has {
+		t.Errorf("project telemetry = %s, want none written", got)
+	}
+	if got, has := rawSettings(t, settings.LoadLocalRaw)["telemetry"]; has {
+		t.Errorf("local telemetry = %s, want none written", got)
+	}
+}
+
+// ENTIRE_TELEMETRY_OPTOUT settles the question before anyone is asked, so on
+// the interactive path it is held to the same rule as --yes: with the other
+// layers unreadable it writes nothing, rather than a lasting opt-out over an
+// answer nobody could check.
+func TestRunEnableInteractive_EnvOptOutWritesNothingWhenOtherLayersAreUnreadable(t *testing.T) {
+	setupTestRepo(t)
+	clearEnableEnvOverrides(t)
+	t.Setenv("ENTIRE_TELEMETRY_OPTOUT", "1")
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	writeLocalSettings(t, `{"log_level": `)
+	writeClaudeHooksFixture(t)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	if err := runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Telemetry: true}); err != nil {
+		t.Logf("runEnableInteractive() error = %v", err)
+	}
+
+	project := rawSettings(t, settings.LoadProjectRaw)
+	if got := string(project["enabled"]); got != "true" {
+		t.Fatalf("project enabled = %q, want true: the enable did not reach the telemetry decision\n%s", got, buf.String())
+	}
+	if got, has := project["telemetry"]; has {
+		t.Errorf("project telemetry = %s, want none written", got)
+	}
+}
+
+// When the other layers cannot be read, nobody knows whether telemetry is
+// already answered, so --yes must not record consent: here it would land in
+// the local file and override the opt-out in the user settings file once the
+// project file is repaired.
+func TestEnable_YesDoesNotRecordConsentWhenOtherLayersAreUnreadable(t *testing.T) {
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	opts := EnableOptions{Telemetry: true, Yes: true, UseLocalSettings: true}
+	tests := []struct {
+		name   string
+		enable func(w io.Writer) error
+	}{
+		{name: "agent flag", enable: func(w io.Writer) error {
+			return setupAgentHooksNonInteractive(context.Background(), w, ag, opts)
+		}},
+		{name: "interactive", enable: func(w io.Writer) error {
+			return runEnableInteractive(context.Background(), w, []agent.Agent{ag}, opts)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupTestRepo(t)
+			clearEnableEnvOverrides(t)
+			t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+			userFile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			if err := os.WriteFile(userFile, []byte(`{"preferences": {"telemetry": false}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeSettings(t, `{"enabled": `)
+			writeLocalSettings(t, `{}`)
+			writeClaudeHooksFixture(t)
+
+			// The enable may fail later on the unreadable project file; what
+			// matters is what it wrote before that.
+			var buf bytes.Buffer
+			if err := tt.enable(&buf); err != nil {
+				t.Logf("enable error = %v", err)
+			}
+
+			local := rawSettings(t, settings.LoadLocalRaw)
+			if got := string(local["enabled"]); got != "true" {
+				t.Fatalf("local enabled = %q, want true: the enable did not reach the telemetry decision\n%s", got, buf.String())
+			}
+			if got, has := local["telemetry"]; has {
+				t.Errorf("local telemetry = %s, want none written", got)
+			}
+			writeSettings(t, `{}`)
+			merged, err := LoadEntireSettings(context.Background())
+			if err != nil {
+				t.Fatalf("LoadEntireSettings: %v", err)
+			}
+			if merged.IsTelemetryEnabled() {
+				t.Error("telemetry is on after the project file was repaired, over the user settings file's opt-out")
+			}
+		})
+	}
+}
+
+// The target file is checked before any hook is installed, so a refused
+// enable changes nothing: a repository whose local file does not parse is
+// left without agent hooks it was not asked to keep.
+func TestRunEnableInteractive_RefusesUnparseableTargetBeforeInstallingHooks(t *testing.T) {
+	setupTestRepo(t)
+	writeLocalSettings(t, `{"log_level": `)
+
+	ag, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatalf("agent.Get(claude-code) error = %v", err)
+	}
+	var buf bytes.Buffer
+	err = runEnableInteractive(context.Background(), &buf, []agent.Agent{ag}, EnableOptions{Yes: true, Telemetry: true, UseLocalSettings: true})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("runEnableInteractive() error = %v, want a refusal naming the unparseable file", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(".claude", "settings.json")); !os.IsNotExist(statErr) {
+		t.Errorf("agent hooks were installed before the refusal: %v", statErr)
+	}
+}
+
+// A vercel answer already in effect from the local file is not asked again:
+// the enable writes the project file, which does not hold it, and the prompt
+// would otherwise write the local file's choice into the committed file.
+func TestMaybePromptVercelDeploymentDisable_SkipsPromptWhenLocalFileAlreadyAnswers(t *testing.T) {
+	setupTestRepo(t)
+	if err := os.MkdirAll(".vercel", 0o755); err != nil {
+		t.Fatalf("mkdir .vercel: %v", err)
+	}
+	writeLocalSettings(t, `{"vercel": true}`)
+
+	var buf bytes.Buffer
+	changed, err := maybePromptVercelDeploymentDisable(context.Background(), &buf, settings.EntireSettingsFile, func() (bool, error) {
+		t.Fatal("prompted although the local file already answers")
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("maybePromptVercelDeploymentDisable() error = %v", err)
+	}
+	if changed {
+		t.Error("reported a change without one")
+	}
+	if _, has := rawSettings(t, settings.LoadProjectRaw)["vercel"]; has {
+		t.Error("the local file's vercel choice was written into the project file")
 	}
 }

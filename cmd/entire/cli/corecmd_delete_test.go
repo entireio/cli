@@ -86,7 +86,7 @@ func TestControlPlaneDelete_Wiring(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/"+testDeleteULID {
 			return false
 		}
-		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{ID: testDeleteULID, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg})
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: testDeleteULID, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg})
 		return true
 	}
 

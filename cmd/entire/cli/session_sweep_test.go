@@ -104,9 +104,8 @@ func TestIsSweepableZombie(t *testing.T) {
 			want: false,
 		},
 		{
-			// Condensing it again would reset Phase to IDLE while FullyCondensed
-			// and EndedAt stay set, so PostCommit's FullyCondensed+ENDED skip
-			// would stop matching and re-evaluate the dead session every commit.
+			// FullyCondensed excludes a session even when a task record still
+			// counts as pending work.
 			name: "ended and fully condensed with a completed-unmaterialized task record is not a zombie",
 			state: session.State{
 				Phase:          session.PhaseEnded,
@@ -262,14 +261,12 @@ func TestRunSessionSweep_CondensesOldEndedZombie_LeavesFreshAlone(t *testing.T) 
 		assert.False(t, strategy.IsCondensableEndedSession(zombieAfter),
 			"old zombie must not remain condensable after the sweep")
 		// ...and its state must show CondenseSessionByID actually ran, not
-		// that the predicate merely stopped matching: the skip path (no
-		// transcript/files — this fixture) sets FullyCondensed=true and keeps
-		// PhaseEnded; the full condense path resets Phase to IDLE (and
-		// StepCount to 0). Either way the ENDED+uncondensed combination is
-		// gone.
-		assert.True(t, zombieAfter.FullyCondensed || zombieAfter.Phase != session.PhaseEnded,
-			"swept zombie must be marked fully condensed or moved out of ENDED, got phase=%s fullyCondensed=%v",
-			zombieAfter.Phase, zombieAfter.FullyCondensed)
+		// that the predicate merely stopped matching. This fixture has no
+		// transcript or files, so it reaches the skip path only, which sets
+		// FullyCondensed=true and keeps PhaseEnded. The full condense path
+		// is covered by TestFullyCondensed_SweptSessionStaysEnded.
+		assert.True(t, zombieAfter.FullyCondensed, "swept zombie must be marked fully condensed")
+		assert.Equal(t, session.PhaseEnded, zombieAfter.Phase, "swept zombie must stay ENDED")
 	}
 	// (absence from the list is also success: fully cleaned up)
 }
@@ -291,6 +288,13 @@ func TestSessionSweepNeeded(t *testing.T) {
 	zombie := &session.State{Phase: session.PhaseEnded, StepCount: 1, EndedAt: &old}
 	assert.Equal(t, 1, countSweepableZombies([]*session.State{healthy, zombie}, now),
 		"one zombie among healthy sessions → sweep")
+}
+
+func listSessionStates(t *testing.T) []*strategy.SessionState {
+	t.Helper()
+	states, err := strategy.ListSessionStates(context.Background())
+	require.NoError(t, err)
+	return states
 }
 
 // TestMaybeSpawnSessionSweep_SeamAndThrottle pins the spawn decision end to
@@ -320,7 +324,7 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 
 	// No zombies: no spawn (and no throttle marker written — the throttle is
 	// only consulted once a zombie nominates).
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	assert.Equal(t, int32(0), spawns.Load(), "no zombies must not spawn a sweep")
 
 	old := time.Now().Add(-48 * time.Hour)
@@ -339,12 +343,12 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 	sweepGitCommonDir = func(context.Context) (string, error) {
 		return "", errors.New("common dir unavailable")
 	}
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	assert.Equal(t, int32(0), spawns.Load(), "common-dir failure must not spawn a sweep")
 	sweepGitCommonDir = prevGitCommonDir
 
 	// Zombie present: exactly one spawn, with the worktree root.
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	require.Equal(t, int32(1), spawns.Load(), "a zombie must spawn exactly one sweep")
 	got, okRoot := gotRoot.Load().(string)
 	require.True(t, okRoot, "seam must have been handed a worktree root")
@@ -357,7 +361,7 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 
 	// Throttle marker is now fresh: the zombie still nominates, but no second
 	// child is forked within the window.
-	maybeSpawnSessionSweep(ctx)
+	maybeSpawnSessionSweep(ctx, listSessionStates(t))
 	assert.Equal(t, int32(1), spawns.Load(),
 		"a second session start within the throttle window must not spawn another sweep")
 }

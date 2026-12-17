@@ -157,9 +157,11 @@ func NewRootCmd() *cobra.Command {
 		PersistentPostRun: rootPostRun,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			// If we're in a git repo but Entire isn't set up yet, start the setup flow
+			// If we're in a git repo but Entire isn't set up yet, start the setup
+			// flow with the defaults of `entire enable`: telemetry stays an open
+			// question rather than a silent opt-out written to the project file.
 			if _, err := paths.WorktreeRoot(ctx); err == nil && !settings.IsSetUpAny(ctx) {
-				return runSetupFlow(ctx, cmd.OutOrStdout(), EnableOptions{errOut: cmd.ErrOrStderr()})
+				return runSetupFlow(ctx, cmd.OutOrStdout(), EnableOptions{Telemetry: true, errOut: cmd.ErrOrStderr()})
 			}
 			return cmd.Help()
 		},
@@ -214,7 +216,6 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(inGroup(newSearchCmd(), groupSessions))                            // 'search' — canonical top-level spelling; 'checkpoint search' stays a working alias
 
 	// Hidden infrastructure.
-	cmd.AddCommand(exemptFromConfigCheck(newMCPCmd(cmd))) // MCP stdio server for MCP-host agents
 	cmd.AddCommand(exemptFromConfigCheck(newHooksCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendAnalyticsCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newCurlBashPostInstallCmd()))

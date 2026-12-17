@@ -276,11 +276,11 @@ const orgMembershipActive = "active"
 // offers members for adding and the pool that offers them for removing.
 func listOrgMembers(c *coreapi.Client, orgID string) func(context.Context, coreapi.OptString) ([]coreapi.OrgMemberListItem, coreapi.OptString, error) {
 	return func(ctx context.Context, pageToken coreapi.OptString) ([]coreapi.OrgMemberListItem, coreapi.OptString, error) {
-		out, err := c.ListOrgMembers(ctx, coreapi.ListOrgMembersParams{OrgId: orgID, PageToken: pageToken})
+		out, err := c.ListOrgMembers(ctx, coreapi.ListOrgMembersParams{OrgId: orgID, Cursor: pageToken})
 		if err != nil {
 			return nil, coreapi.OptString{}, err
 		}
-		return out.Members, out.NextPageToken, nil
+		return out.Members, out.NextCursor, nil
 	}
 }
 

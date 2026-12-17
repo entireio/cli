@@ -540,7 +540,7 @@ func TestClient_RefusesCrossHostRedirect(t *testing.T) {
 	defer other.Close()
 
 	base := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, other.URL+"/leak", http.StatusFound)
+		http.Redirect(w, r, other.URL+"/leak?signature=private", http.StatusFound)
 	}))
 	defer base.Close()
 
@@ -551,6 +551,9 @@ func TestClient_RefusesCrossHostRedirect(t *testing.T) {
 			_ = resp.Body.Close()
 		}
 		t.Fatal("expected cross-host redirect to be refused")
+	}
+	if strings.Contains(err.Error(), "signature=private") {
+		t.Fatal("redirect error exposed signed URL")
 	}
 	if reached {
 		t.Fatalf("request reached the other host (Authorization=%q); bearer must not follow a cross-host redirect", leakedAuth)
