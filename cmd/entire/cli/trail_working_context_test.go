@@ -108,9 +108,16 @@ func TestSummarizeTrailApprovals(t *testing.T) {
 			{Author: "alice", Event: "approve", CreatedAt: at(11)},
 		}, "approved by alice"},
 		{"a withdrawn approval no longer counts", []api.TrailApproval{
-			{Author: "alice", Event: "approve", CreatedAt: at(10)},
+			{Author: "alice", Event: "approved", CreatedAt: at(10)},
+			{Author: "bob", Event: "approved", CreatedAt: at(10)},
 			{Author: "alice", Event: "withdrawn", CreatedAt: at(11)},
-		}, "no reviews yet"},
+		}, "approved by bob"},
+		{"an approval after a withdrawal counts", []api.TrailApproval{
+			{Author: "alice", Event: "approved", CreatedAt: at(10)},
+			{Author: "alice", Event: "withdrawn", CreatedAt: at(11)},
+			{Author: "alice", Event: "approved", CreatedAt: at(12)},
+			{Author: "bob", Event: "changes_requested", CreatedAt: at(12)},
+		}, "approved by alice; changes requested by bob"},
 		{"anonymous records are ignored", []api.TrailApproval{{Event: "approve", CreatedAt: at(10)}}, "no reviews yet"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
