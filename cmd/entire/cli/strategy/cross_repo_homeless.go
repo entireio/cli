@@ -68,17 +68,18 @@ type HomelessEvent struct {
 // started outside any repository, with ev. Only with global enable on.
 // Session start and end also collect old pointers. Best effort: failures are
 // logged. It returns the session's start time, saved on its first event, or
-// zero when nothing is recorded.
-func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) time.Time {
+// zero when nothing is recorded, and whether the session has ended: the
+// pointer's sticky flag, not this event's kind.
+func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) (started time.Time, ended bool) {
 	if !crossRepoRecording(ctx, sessionID) {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	logCtx := logging.WithComponent(ctx, "cross-repo")
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
 	if err != nil {
 		logging.Debug(logCtx, "could not open the homeless session pointers",
 			slog.String("error", err.Error()))
-		return time.Time{}
+		return time.Time{}, false
 	}
 	defer root.Close()
 	now := ev.Now
@@ -111,7 +112,7 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p.Ended = false
 	case HomelessTurnStart, HomelessTurnEnd:
 	}
-	started := p.StartedAt
+	started = p.StartedAt
 	if err := writeCrossRepoPointerIn(root, p); err != nil {
 		logging.Debug(logCtx, "could not record a session started outside a repository",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -121,7 +122,7 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 	if ev.Kind == HomelessSessionStart || ev.Kind == HomelessSessionEnd {
 		gcHomelessPointers(ctx, root, p, now, proclive.NewChecker())
 	}
-	return started
+	return started, p.Ended
 }
 
 // lockHomeless takes the homeless pointers' lock, waiting at most

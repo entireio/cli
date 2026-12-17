@@ -51,6 +51,22 @@ func TestHomelessGate_TurnEndStartsSessionRefWrite(t *testing.T) {
 	}
 }
 
+// A turn end that lands after the session end (hooks run in separate
+// processes) keeps the session ended in its write.
+func TestHomelessGate_TurnEndAfterSessionEndStaysEnded(t *testing.T) {
+	_, _, start := homelessDirs(t, `{"global_enable": true}`)
+	env, spawned := spyEnv(t, start)
+	for _, hook := range []string{claudecode.HookNameSessionStart, claudecode.HookNameSessionEnd, claudecode.HookNameStop} {
+		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, hook, env)
+	}
+	if len(*spawned) != 2 {
+		t.Fatalf("writes = %+v, want session end and turn end", *spawned)
+	}
+	if late := (*spawned)[1]; !late.Ended {
+		t.Errorf("late turn end request = %+v, want ended", late)
+	}
+}
+
 // A session that is not recorded starts no write: global enable off, or a
 // folder rule turning its start directory off.
 func TestHomelessGate_UnrecordedSessionStartsNoSessionRefWrite(t *testing.T) {

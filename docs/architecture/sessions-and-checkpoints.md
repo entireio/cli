@@ -605,9 +605,12 @@ store; nothing links its commits yet.
   same rule set, a write appends the new lines as one chunk; a changed prefix
   (a regenerated transcript), a new rule set or 256 chunks rewrites them all.
   An unchanged tree commits nothing; each commit's parent is the previous tip,
-  so the ref only fast-forwards. Runs for one session are serialized, and a run
-  that finds another already waiting leaves the write to it, so the latest turn
-  wins. The child then runs `git gc --auto` on the store. No repository-scoped
+  so the ref only fast-forwards, under the checkpoint refs' writer lock and
+  compare-and-swap retry. Runs for one session are serialized, and a run that
+  finds another already waiting leaves the write to it, so the latest turn
+  wins; an `ended` run queues behind the waiter instead. `ended` is the
+  pointer's sticky flag, so a turn end landing after the session end keeps it.
+  The child then runs `git gc --auto` on the store. No repository-scoped
   command touches the store (`clean --all` included); `entire doctor` reports
   it and `entire personal-repo reset` removes it. Nothing pushes it yet.
 

@@ -200,6 +200,27 @@ func TestWriteSessionRefFor_WaiterAlreadyQueuedSkips(t *testing.T) {
 	}
 }
 
+// An ended run queues behind a waiting one rather than leaving the write to
+// it: the waiter may predate the session end and would leave it open.
+func TestWriteSessionRefFor_EndedRunQueuesBehindWaiter(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	req.Ended = true
+	root, err := openPersonalLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	release, err := flock.AcquireIn(root, sessionLockName(req.SessionID, "pending"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, release)
+	wrote, err := WriteSessionRefFor(context.Background(), req)
+	if err != nil || !wrote {
+		t.Fatalf("ended run behind a waiter: wrote=%v err=%v", wrote, err)
+	}
+}
+
 // A session that already has a ref keeps it, whatever start time a later
 // write carries (a resume whose pointer was collected).
 func TestWriteSessionRefFor_ReusesExistingRef(t *testing.T) {

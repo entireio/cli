@@ -94,7 +94,7 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 		return
 	}
 	ctx := hookCtx()
-	started := strategy.RecordHomelessOwner(ctx, event.SessionID, strategy.HomelessEvent{
+	started, ended := strategy.RecordHomelessOwner(ctx, event.SessionID, strategy.HomelessEvent{
 		Kind: kind, AgentType: ag.Type(), Owner: owner,
 	})
 	logging.Debug(ctx, "recorded a session event outside any repository",
@@ -104,7 +104,7 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	}
 	env.spawnSessionRef(strategy.SessionRefRequest{
 		SessionID: event.SessionID, Agent: ag.Type(), TranscriptPath: event.SessionRef,
-		StartDir: cwd, StartedAt: started, Ended: kind == strategy.HomelessSessionEnd,
+		StartDir: cwd, StartedAt: started, Ended: ended,
 	})
 }
 

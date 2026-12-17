@@ -111,12 +111,12 @@ func readStored(t *testing.T, repo *git.Repository, ref plumbing.ReferenceName) 
 
 func TestWriteSessionRef_AppendsChunksWithFastForwardParents(t *testing.T) {
 	t.Parallel()
-	repo, dir := newBareStore(t)
+	repo, _ := newBareStore(t)
 	ctx := context.Background()
 	ref, err := SessionRefName("sess-1", content("").StartedAt)
 	require.NoError(t, err)
 
-	wrote, err := WriteSessionRef(ctx, repo, dir, ref, content(lines(3, 0)))
+	wrote, err := WriteSessionRef(ctx, repo, ref, content(lines(3, 0)))
 	require.NoError(t, err)
 	require.True(t, wrote)
 	first := readStored(t, repo, ref)
@@ -127,7 +127,7 @@ func TestWriteSessionRef_AppendsChunksWithFastForwardParents(t *testing.T) {
 
 	later := content(lines(5, 0))
 	later.StartedAt = later.StartedAt.Add(48 * time.Hour)
-	wrote, err = WriteSessionRef(ctx, repo, dir, ref, later)
+	wrote, err = WriteSessionRef(ctx, repo, ref, later)
 	require.NoError(t, err)
 	require.True(t, wrote)
 	second := readStored(t, repo, ref)
@@ -141,40 +141,40 @@ func TestWriteSessionRef_AppendsChunksWithFastForwardParents(t *testing.T) {
 
 func TestWriteSessionRef_SkipsUnchangedTree(t *testing.T) {
 	t.Parallel()
-	repo, dir := newBareStore(t)
+	repo, _ := newBareStore(t)
 	ctx := context.Background()
 	ref, err := SessionRefName("sess-1", content("").StartedAt)
 	require.NoError(t, err)
 	c := content(lines(2, 0))
-	_, err = WriteSessionRef(ctx, repo, dir, ref, c)
+	_, err = WriteSessionRef(ctx, repo, ref, c)
 	require.NoError(t, err)
 	before := readStored(t, repo, ref)
 
 	c.Now = time.Now().Add(time.Hour)
-	wrote, err := WriteSessionRef(ctx, repo, dir, ref, c)
+	wrote, err := WriteSessionRef(ctx, repo, ref, c)
 	require.NoError(t, err)
 	assert.False(t, wrote, "nothing changed: no commit")
 	assert.Equal(t, before.commit.Hash, readStored(t, repo, ref).commit.Hash)
 
 	c.Ended = true
-	wrote, err = WriteSessionRef(ctx, repo, dir, ref, c)
+	wrote, err = WriteSessionRef(ctx, repo, ref, c)
 	require.NoError(t, err)
 	assert.True(t, wrote, "a metadata change is a change")
 }
 
 func TestWriteSessionRef_RewritesWhenPrefixChanges(t *testing.T) {
 	t.Parallel()
-	repo, dir := newBareStore(t)
+	repo, _ := newBareStore(t)
 	ctx := context.Background()
 	ref, err := SessionRefName("sess-1", content("").StartedAt)
 	require.NoError(t, err)
-	_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(3, 0)))
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(3, 0)))
 	require.NoError(t, err)
-	_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(3, 0)+lines(1, 3)))
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(3, 0)+lines(1, 3)))
 	require.NoError(t, err)
 
 	regenerated := lines(2, 100)
-	wrote, err := WriteSessionRef(ctx, repo, dir, ref, content(regenerated))
+	wrote, err := WriteSessionRef(ctx, repo, ref, content(regenerated))
 	require.NoError(t, err)
 	require.True(t, wrote)
 	got := readStored(t, repo, ref)
@@ -184,19 +184,19 @@ func TestWriteSessionRef_RewritesWhenPrefixChanges(t *testing.T) {
 
 func TestWriteSessionRef_RewritesWhenRulesetChanges(t *testing.T) {
 	t.Parallel()
-	repo, dir := newBareStore(t)
+	repo, _ := newBareStore(t)
 	ctx := context.Background()
 	ref, err := SessionRefName("sess-1", content("").StartedAt)
 	require.NoError(t, err)
-	_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(1, 0)))
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(1, 0)))
 	require.NoError(t, err)
-	_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(2, 0)))
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(2, 0)))
 	require.NoError(t, err)
 	require.Len(t, readStored(t, repo, ref).chunks, 2)
 
 	c := content(lines(3, 0))
 	c.Ruleset = "a different ruleset"
-	_, err = WriteSessionRef(ctx, repo, dir, ref, c)
+	_, err = WriteSessionRef(ctx, repo, ref, c)
 	require.NoError(t, err)
 	got := readStored(t, repo, ref)
 	assert.Equal(t, []string{lines(3, 0)}, got.chunks, "a new ruleset rewrites every chunk once")
@@ -209,17 +209,17 @@ func TestWriteSessionRef_MergesChunksPastTheCap(t *testing.T) {
 	saved := maxSessionChunks
 	maxSessionChunks = 4
 	t.Cleanup(func() { maxSessionChunks = saved })
-	repo, dir := newBareStore(t)
+	repo, _ := newBareStore(t)
 	ctx := context.Background()
 	ref, err := SessionRefName("sess-1", content("").StartedAt)
 	require.NoError(t, err)
 	for n := 1; n <= maxSessionChunks; n++ {
-		_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(n, 0)))
+		_, err = WriteSessionRef(ctx, repo, ref, content(lines(n, 0)))
 		require.NoError(t, err)
 	}
 	require.Len(t, readStored(t, repo, ref).chunks, maxSessionChunks)
 
-	_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(maxSessionChunks+1, 0)))
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(maxSessionChunks+1, 0)))
 	require.NoError(t, err)
 	got := readStored(t, repo, ref)
 	assert.Equal(t, []string{lines(maxSessionChunks+1, 0)}, got.chunks, "past the cap the chunks merge into fewer, larger ones")
@@ -253,7 +253,7 @@ func TestFindSessionRef_ReusesAnExistingMonth(t *testing.T) {
 	november := time.Date(2026, time.November, 30, 23, 0, 0, 0, time.UTC)
 	ref, err := SessionRefName("sess-1", november)
 	require.NoError(t, err)
-	_, err = WriteSessionRef(ctx, repo, dir, ref, content(lines(1, 0)))
+	_, err = WriteSessionRef(ctx, repo, ref, content(lines(1, 0)))
 	require.NoError(t, err)
 
 	got, err := ResolveSessionRef(ctx, dir, "sess-1", time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC))
@@ -275,4 +275,44 @@ func TestRedactTranscriptCached_BareRepository(t *testing.T) {
 	require.NotNil(t, cache)
 	assert.Equal(t, filepath.Join(dir, RedactCacheDirName), cache.dir)
 	_ = cache.root.Close()
+}
+
+// Concurrent writers to one session ref all land: each serializes on the
+// ref's writer lock and rebuilds from the tip it finds, so none fails on a
+// moved ref.
+func TestWriteSessionRef_ConcurrentWritersAllLand(t *testing.T) {
+	t.Parallel()
+	_, dir := newBareStore(t)
+	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	require.NoError(t, err)
+	const writers = 8
+	errs := make(chan error, writers)
+	for i := range writers {
+		go func() {
+			repo, err := gitrepo.OpenPath(dir)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer repo.Close()
+			_, err = WriteSessionRef(context.Background(), repo, ref, content(lines(i+1, 0)))
+			errs <- err
+		}()
+	}
+	for range writers {
+		require.NoError(t, <-errs)
+	}
+	repo, err := gitrepo.OpenPath(dir)
+	require.NoError(t, err)
+	defer repo.Close()
+	commits := 0
+	for c := readStored(t, repo, ref).commit; ; commits++ {
+		if len(c.ParentHashes) == 0 {
+			break
+		}
+		require.Len(t, c.ParentHashes, 1)
+		c, err = repo.CommitObject(c.ParentHashes[0])
+		require.NoError(t, err)
+	}
+	assert.Equal(t, writers-1, commits, "every write is one commit on a linear history")
 }

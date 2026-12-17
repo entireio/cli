@@ -141,7 +141,8 @@ func personalStorePath() (string, error) {
 // rule unloaded or a scanner failing, it writes nothing. Runs for one session
 // are serialized, and a run that finds another already waiting returns
 // without writing: the waiter reads the transcript later, so the latest turn
-// wins.
+// wins. An ended run waits its turn instead: the waiter may predate the
+// session end and would leave the session open.
 func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err := validation.ValidateSessionID(req.SessionID); err != nil {
 		return false, err //nolint:wrapcheck // names the session ID
@@ -158,7 +159,7 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 	if err := RedactionRulesUnloaded(); err != nil {
 		return false, fmt.Errorf("redaction rules not applied: %w", err)
 	}
-	release, ok, err := lockSessionRef(ctx, req.SessionID)
+	release, ok, err := lockSessionRef(ctx, req.SessionID, req.Ended)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -168,14 +169,23 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 
 // lockSessionRef takes sessionID's run lock, first holding its pending lock
 // while it waits. ok is false when another run already holds the pending
-// lock: that one will run after the current one.
-func lockSessionRef(ctx context.Context, sessionID string) (release func(), ok bool, err error) {
+// lock: that one will run after the current one. With queue set it waits for
+// the pending lock instead, and so runs after that one.
+func lockSessionRef(ctx context.Context, sessionID string, queue bool) (release func(), ok bool, err error) {
 	root, err := openPersonalLocks()
 	if err != nil {
 		return nil, false, err
 	}
 	defer root.Close()
-	releasePending, err := flock.TryAcquireIn(root, sessionLockName(sessionID, "pending"))
+	waitCtx, cancel := context.WithTimeout(ctx, sessionRefLockTimeout)
+	defer cancel()
+	pending := sessionLockName(sessionID, "pending")
+	var releasePending func()
+	if queue {
+		releasePending, err = flock.AcquireContextIn(waitCtx, root, pending)
+	} else {
+		releasePending, err = flock.TryAcquireIn(root, pending)
+	}
 	if errors.Is(err, flock.ErrLocked) {
 		return nil, false, nil
 	}
@@ -183,8 +193,6 @@ func lockSessionRef(ctx context.Context, sessionID string) (release func(), ok b
 		return nil, false, fmt.Errorf("lock the session ref: %w", err)
 	}
 	defer releasePending()
-	waitCtx, cancel := context.WithTimeout(ctx, sessionRefLockTimeout)
-	defer cancel()
 	releaseRun, err := flock.AcquireContextIn(waitCtx, root, sessionLockName(sessionID, "run"))
 	if err != nil {
 		return nil, false, fmt.Errorf("lock the session ref: %w", err)
@@ -237,7 +245,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err != nil {
 		return false, err //nolint:wrapcheck // checkpoint names the step
 	}
-	wrote, err := cpkg.WriteSessionRef(ctx, repo, dir, ref, cpkg.SessionRefContent{
+	wrote, err := cpkg.WriteSessionRef(ctx, repo, ref, cpkg.SessionRefContent{
 		SessionID: req.SessionID, Agent: req.Agent, StartedAt: req.StartedAt, Ended: req.Ended,
 		Turns: len(prompts), TokenUsage: agent.CalculateTokenUsage(ctx, ag, content, 0, ""),
 		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,

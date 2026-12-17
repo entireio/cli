@@ -129,27 +129,44 @@ func ResolveSessionRef(ctx context.Context, repoPath, sessionID string, startedA
 	return want, nil
 }
 
-// WriteSessionRef writes c to ref in repo, whose directory is repoPath, and
-// reports whether it committed: an unchanged tree commits nothing.
-func WriteSessionRef(ctx context.Context, repo *git.Repository, repoPath string, ref plumbing.ReferenceName, c SessionRefContent) (bool, error) {
+// WriteSessionRef writes c to ref in repo and reports whether it committed:
+// an unchanged tree commits nothing. It updates the ref as checkpoint refs
+// are updated (updatePersistentRef): under the ref's writer lock, rebuilding
+// from the tip it finds after a lost compare-and-swap.
+func WriteSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, c SessionRefContent) (bool, error) {
 	if err := validation.ValidateSessionID(c.SessionID); err != nil {
 		return false, err //nolint:wrapcheck // names the session ID
 	}
-	data := c.Transcript.Bytes()
-	if len(data) == 0 {
+	if len(c.Transcript.Bytes()) == 0 {
 		return false, errors.New("empty transcript")
 	}
+	var wrote bool
+	err := updatePersistentRef(ctx, repo, ref, func() (plumbing.Hash, plumbing.Hash, error) {
+		commit, tip, err := buildSessionCommit(ctx, repo, ref, c)
+		wrote = commit != tip
+		return commit, tip, err
+	})
+	if err != nil {
+		return false, err
+	}
+	return wrote, nil
+}
+
+// buildSessionCommit builds c's commit on ref's current tip and returns it
+// with that tip; the tip itself when the tree would not change.
+func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, c SessionRefContent) (commit, parent plumbing.Hash, err error) {
+	data := c.Transcript.Bytes()
 	ruleset := c.Ruleset
 	if ruleset == "" {
 		ruleset = redactionFingerprint()
 	}
 	tip, err := readSessionTip(repo, ref)
 	if err != nil {
-		return false, err
+		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
 	chunks, err := sessionChunks(repo, tip, data, ruleset)
 	if err != nil {
-		return false, err
+		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
 	// The first write's start time stays: a resume recorded after its
 	// pointer was collected starts again.
@@ -164,10 +181,10 @@ func WriteSessionRef(ctx context.Context, repo *git.Repository, repoPath string,
 	}
 	tree, err := buildSessionTree(ctx, repo, meta, c.Prompt, chunks)
 	if err != nil {
-		return false, err
+		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
 	if !tip.commit.IsZero() && tree == tip.tree {
-		return false, nil
+		return tip.commit, tip.commit, nil
 	}
 	meta.UpdatedAt = c.Now
 	if meta.UpdatedAt.IsZero() {
@@ -175,17 +192,11 @@ func WriteSessionRef(ctx context.Context, repo *git.Repository, repoPath string,
 	}
 	meta.UpdatedAt = meta.UpdatedAt.UTC()
 	if tree, err = buildSessionTree(ctx, repo, meta, c.Prompt, chunks); err != nil {
-		return false, err
+		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
 	name, email := GetGitAuthorFromRepo(repo)
-	commit, err := CreateCommit(ctx, repo, tree, tip.commit, "Session "+c.SessionID+"\n", name, email)
-	if err != nil {
-		return false, err
-	}
-	if err := gitrepo.CompareAndSwapRef(ctx, repoPath, ref, commit, tip.commit); err != nil {
-		return false, fmt.Errorf("update %s: %w", ref, err)
-	}
-	return true, nil
+	commit, err = CreateCommit(ctx, repo, tree, tip.commit, "Session "+c.SessionID+"\n", name, email)
+	return commit, tip.commit, err
 }
 
 // sessionTip is a session ref's current state; zero when it has none.
