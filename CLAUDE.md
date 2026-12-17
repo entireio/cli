@@ -140,6 +140,8 @@ I/O beneath it.** Read the filesystem reference before adding or changing I/O.
 - Every `git status` subprocess passes **`--no-optional-locks`**. This does not
   protect worktree-comparing `git diff` from refreshing the index; use the
   hook-safe alternatives in the git reference.
+- Every `git fetch` passes **`--no-write-fetch-head`** (`remote.Fetch` does);
+  a concurrent `git pull` reads FETCH_HEAD after its own fetch.
 - Use the git CLI, not go-git v5, for checkout and hard reset; go-git can delete
   ignored/untracked directories. This is an implementation rule, not permission
   to run destructive git commands.

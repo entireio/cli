@@ -207,7 +207,7 @@ func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
 // agentHelpCommand is the invocation a coding agent runs to get machine-readable
 // usage. It is surfaced both in the human status footer (writeAgentHelpHint) and
 // in `entire status --json` (statusJSON.AgentHelp), so no-channel agents (Cursor,
-// Copilot CLI, Factory Droid, MCP hosts) can discover entire's surface by reading
+// Copilot CLI, Factory Droid) can discover entire's surface by reading
 // either output.
 const agentHelpCommand = "entire agent-help"
 
@@ -362,9 +362,9 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 
 		// Warn when installed hooks are out of date. Status stays read-only and
-		// points to doctor rather than `entire enable --force`: doctor repairs
-		// missing hook timeouts in place, while --force rebuilds every Entire hook
-		// and drops the timeouts and fields the user set on them.
+		// points to doctor rather than `entire enable --force`: doctor offers to
+		// add missing hooks and timeouts in place, while --force rebuilds every
+		// Entire hook and drops the timeouts and fields the user set on them.
 		for _, name := range OutdatedHookAgents(ctx) {
 			ag, err := agent.Get(name)
 			if err != nil {
@@ -595,6 +595,11 @@ type checkpointSyncInfo struct {
 	// one. Carried rather than rebuilt at render time so the text and the
 	// JSON cannot offer different fixes.
 	IgnoredRemedy string
+	// Malformed describes a checkpoint_remote entry that is present but
+	// unusable (settings.MalformedCheckpointRemote), so checkpoints use the
+	// elected remote as if none were configured. Empty when the entry is
+	// absent or usable. Unsanitized: it quotes a repository-controlled value.
+	Malformed string
 }
 
 // dedicatedCheckpointStoreInUse reports whether the status line should name
@@ -680,6 +685,19 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		} else {
 			info.PushPolicy = policy
 		}
+	}
+
+	// Malformed means "falling back to the git remote", which only a
+	// committed entry does. One the developer wrote is withheld instead, on
+	// every path below (pushing off, no remotes, a failed election), so it is
+	// decided by provenance here rather than by a later push probe. Err names
+	// it; with pushing off the text words it as a configuration problem.
+	if err := checkpointremote.WithheldMalformedCheckpointRemote(ctx, s); err != nil {
+		info.Err = err.Error()
+		return info
+	}
+	if checkpointremote.MalformedCommittedCheckpointRemote(ctx, s) {
+		info.Malformed = s.MalformedCheckpointRemote()
 	}
 
 	elected, err := strategy.ResolveCheckpointSyncRemote(ctx)
@@ -769,6 +787,14 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		info.IgnoredRemedy = r.Remedy
 	}
 	return info
+}
+
+// malformedCheckpointRemoteLine is the status warning for a checkpoint_remote
+// entry settings rejects. The reason quotes the committed value, so it is
+// stripped of escape sequences before it reaches the terminal.
+func malformedCheckpointRemoteLine(reason string) string {
+	return "Ignoring checkpoint_remote: " + tuiutil.SanitizeDisplayText(reason) +
+		". Checkpoints use the git remote instead; fix or remove strategy_options.checkpoint_remote"
 }
 
 // IgnoredVerdict names the ownership verdict behind IgnoredRemote for --json;
@@ -873,6 +899,13 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		} else {
 			b.WriteString(sty.render(sty.yellow, "  ! "+line))
 		}
+	}
+	// Set only for an entry that falls back (a withheld one is reported
+	// through info.Err instead), so it prints whenever --json emits
+	// checkpoint_remote_malformed, an election failure included.
+	if info.Malformed != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}
 	if info.Unpushed > 0 {
 		line := formatUnpushedCheckpointsLine(info)
@@ -1426,6 +1459,13 @@ type statusJSON struct {
 	// read (only the user can settle it). Absent when the refusal was not an
 	// ownership verdict.
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
+	// CheckpointRemoteMalformed says why a configured checkpoint_remote is
+	// unusable (no provider or repo, or a repo that is not a valid owner/name
+	// path). Checkpoints then use the elected remote as if none were set.
+	// Set only for a committed entry. One in an untracked settings.local.json
+	// or the user settings file is withheld instead, and checkpoint_sync_error
+	// carries that with the same reason, whether or not pushing is enabled.
+	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
 	// Redaction lists the redaction rule sets in effect with their sources,
@@ -1567,6 +1607,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredReason = syncInfo.IgnoredReason
 		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
+		result.CheckpointRemoteMalformed = syncInfo.Malformed
 
 		result.ActiveSessions = statusActiveSessionsJSON(ctx)
 	}

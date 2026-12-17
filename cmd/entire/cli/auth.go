@@ -468,7 +468,7 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 		Provider:       me.Auth.Provider,
 		ProviderUserID: me.Auth.ProviderUserId,
 	}
-	p.Kind, _ = me.Global.Kind.Get()
+	p.Kind = me.Global.Kind
 	if sa, ok := me.Global.ServiceAccount.Get(); ok {
 		p.ServiceAccountName = sa.Name
 	}
@@ -495,8 +495,8 @@ func profileFromMe(me *coreapi.GetMeOutputBody) *authProfile {
 	}
 	if reg, ok := me.Regional.Get(); ok {
 		p.DisplayName, _ = reg.DisplayName.Get()
-		p.Email, _ = reg.Email.Get()
 	}
+	p.Email, _ = me.Global.Email.Get()
 	return p
 }
 

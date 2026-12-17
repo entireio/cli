@@ -203,6 +203,18 @@ type postToolHookInputRaw struct {
 	} `json:"tool_response"`
 }
 
+// sessionIntentHookInputRaw is the part of a PostToolUse payload the
+// session-intent hook reads. That hook runs for every tool, so it leaves out
+// tool_response, whose shape differs by tool (a list of content blocks for an
+// MCP tool, a string for others).
+type sessionIntentHookInputRaw struct {
+	SessionID      string          `json:"session_id"`
+	TranscriptPath string          `json:"transcript_path"`
+	AgentID        string          `json:"agent_id"`
+	ToolName       string          `json:"tool_name"`
+	ToolInput      json.RawMessage `json:"tool_input"`
+}
+
 // bashToolName is Claude Code's shell tool.
 const bashToolName = "Bash"
 

@@ -3805,9 +3805,9 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 	reconcileWorktreePathForResumedTurn(ctx, state)
 
 	// A turn resumed in another worktree leaves the session's branch and
-	// base where its home has them (see hookInSessionHome).
+	// base where its home has them (see HookInSessionHome).
 	// An unresolvable worktree counts as home, as before this check.
-	if worktreeRoot, wtErr := paths.WorktreeRoot(ctx); wtErr != nil || hookInSessionHome(worktreeRoot, state) {
+	if worktreeRoot, wtErr := paths.WorktreeRoot(ctx); wtErr != nil || HookInSessionHome(worktreeRoot, state) {
 		captureSessionBranch(repo, state)
 		if err := syncBaseCommitToHead(ctx, repo, state); err != nil {
 			return out, err

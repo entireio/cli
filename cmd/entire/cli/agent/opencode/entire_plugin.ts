@@ -37,6 +37,26 @@ function publishesSessionIntent(tool: unknown, command: unknown): command is str
   return tool === "bash" && typeof command === "string" && command.includes(SESSION_INTENT_MARKER)
 }
 
+// Any tool call shows its session is still running. The session-intent hook,
+// called without a command, sends entire-api a "still here" when one is due
+// (every 15 minutes); tool calls call it at most this often per session, so
+// not every call starts a process, but a due one goes out within minutes.
+const STILL_HERE_CHECK_INTERVAL_MS = 5 * 60_000
+
+// stillHereCheckDue reports whether a tool call in sessionID should call the
+// session-intent hook, and if so restarts the session's clock.
+// The clocks are performance.now(), elapsed time, so a system clock change
+// cannot hold checks off. A turn start
+// sets the clock, since the CLI checks there; a session with no turn start in
+// this process, such as a resumed one, checks at its first call.
+function stillHereCheckDue(lastChecked: Map<string, number>, sessionID: string): boolean {
+  const now = performance.now()
+  const last = lastChecked.get(sessionID)
+  if (last !== undefined && now - last < STILL_HERE_CHECK_INTERVAL_MS) return false
+  lastChecked.set(sessionID, now)
+  return true
+}
+
 // hookShell returns the program the hooks start as `sh`: the bare name off
 // Windows, where lookup already uses PATH only; on Windows the full path of
 // the first sh on PATH, or null when there is none, in which case the hook is
@@ -217,6 +237,8 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // them mid-run. Cancelling a job does not cancel a joined run already
   // executing, so the child's own idle, not the abort, is when it ends.
   const drainAtIdle = new Set<string>()
+  // Top-level session -> when a tool call last called the session-intent hook.
+  const stillHereChecks = new Map<string, number>()
 
   /**
    * Pipe JSON payload to an entire hooks command (async).
@@ -236,6 +258,10 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         })
         proc.on("error", () => resolve())
         proc.on("close", () => resolve())
+        // A hook that exits without reading its payload fails this write
+        // with EPIPE, emitted asynchronously; unhandled, it would crash
+        // OpenCode.
+        proc.stdin?.on("error", () => {})
         proc.stdin?.end(json + "\n")
       })
     } catch {
@@ -271,6 +297,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // for experimental.chat.system.transform to apply. Entire emits the injection
   // at most once per session, so pendingInjection is set on the first turn only.
   function fireTurnStart(payload: Record<string, unknown>) {
+    if (typeof payload.session_id === "string") stillHereChecks.set(payload.session_id, performance.now())
     try {
       const json = JSON.stringify(payload)
       const hook = hookCmd("turn-start")
@@ -482,9 +509,17 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         // subagent's. Not awaited; the hook records the intent and starts a
         // detached sender.
         const command = (input as any).args?.command
-        if (publishesSessionIntent(input.tool, command)) {
-          if (!childSessions.has(input.sessionID)) void callHook("session-intent", { session_id: input.sessionID, command })
+        if (publishesSessionIntent(input.tool, command) && !childSessions.has(input.sessionID)) {
+          // The hook checks for a due still-here too.
+          stillHereChecks.set(input.sessionID, performance.now())
+          void callHook("session-intent", { session_id: input.sessionID, command })
           return
+        }
+        // A subagent's calls, an echo of the marker included, are its user's
+        // session's activity.
+        const root = topLevelSession(input.sessionID)
+        if (!childSessions.has(root) && stillHereCheckDue(stillHereChecks, root)) {
+          void callHook("session-intent", { session_id: root })
         }
         if (input.tool !== "task") return
         const key = callKey(input.sessionID, input.callID)
@@ -658,6 +693,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
           case "session.deleted": {
             const session = info
             if (!session?.id) break
+            stillHereChecks.delete(session.id)
             seenUserMessages.clear()
             messageStore.clear()
             currentSessionID = null
@@ -798,6 +834,8 @@ async function entireSetup(ctx: any) {
   const busySessions = new Set<string>()
   const drainAtEnd = new Set<string>()
   const endedUnheld = new Set<string>()
+  // Top-level session -> when a tool call last called the session-intent hook.
+  const stillHereChecks = new Map<string, number>()
   // Top-level session -> its pending event handling (see enqueueEvent).
   const eventQueues = new Map<string, Promise<void>>()
 
@@ -927,6 +965,7 @@ async function entireSetup(ctx: any) {
 
   async function startTurn(sessionID: string, prompt: string) {
     activeTurns.add(sessionID)
+    stillHereChecks.set(sessionID, performance.now())
     await settled(sessionID)
     if (!startedSessions.has(sessionID)) {
       startedSessions.add(sessionID)
@@ -1034,6 +1073,7 @@ async function entireSetup(ctx: any) {
     const ownedKey = (key: string) => owners.has(key.slice(0, key.indexOf("\0")))
     for (const id of owners) {
       sessions.delete(id)
+      stillHereChecks.delete(id)
       models.delete(id)
       pendingInjection.delete(id)
       rootOf.delete(id)
@@ -1118,9 +1158,17 @@ async function entireSetup(ctx: any) {
       // Session intent: only a top-level session this instance owns, never a
       // child's, and only an echo that ran (a denied or failed call has status
       // "error"). Not awaited, so the shared service never waits on it.
-      if (publishesSessionIntent(e?.tool, e?.input?.command)) {
-        if (e.status !== "error" && sessions.has(e.sessionID)) void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
+      if (publishesSessionIntent(e?.tool, e?.input?.command) && e.status !== "error" && sessions.has(e.sessionID)) {
+        // The hook checks for a due still-here too.
+        stillHereChecks.set(e.sessionID, performance.now())
+        void runHook("session-intent", { session_id: e.sessionID, command: e.input.command })
         return
+      }
+      // Any other call, a child's or a failed one included, is its top-level
+      // session's activity.
+      if (tracked(e?.sessionID)) {
+        const root = topLevelSession(e.sessionID)
+        if (sessions.has(root) && stillHereCheckDue(stillHereChecks, root)) void runHook("session-intent", { session_id: root })
       }
       if (e?.tool !== "subagent" && e?.tool !== "task") return
       if (!tracked(e.sessionID) || !e.id) return

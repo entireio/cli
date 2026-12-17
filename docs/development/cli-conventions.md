@@ -323,7 +323,7 @@ always runnable in every build.
   take `--repo` or `--project`. A bare repo name resolves inside the account's
   own project, because core refuses a grant outside it with 422. Like `repo
   grant`, a bare value is always a name, never a ULID; a slash path goes
-  through the shared resolver, which suggests `/et/` for a forgeless one.
+  through the shared resolver, which takes `/et/` and `/gh/` paths and suggests both for a forgeless one.
   Nothing here is provider-specific: `providers` and `bind --provider <name>`
   render core's provider descriptors from `GET /oidc-providers`. A provider is
   matched by `name`, then by the deprecated `displayName` an older core sends.
@@ -518,6 +518,13 @@ always runnable in every build.
   selection and catalog joins, with no additional requests. Both are omitted
   when coordinates cannot resolve, so an unready repo remains inspectable.
   Consumers must require both fields before making a repo-scoped API call.
+  `repo view --web` opens `<web-origin>/<forge>/<owner>/<repo>` (`repoWebURL`)
+  without a control-plane read, and `--authoritative` is noted as ignored. An
+  `entire://` URL whose cluster is on a known Entire site opens on that site's
+  web app (`auth.WebOrigin`, checked through `openInWebOn`), so a clone URL from
+  another federation does not land on a same-named repo of the active login's
+  site; `ENTIRE_WEB_BASE_URL` still wins. Every other ref, and a cluster on a
+  custom host, uses the active login's origin (`auth.WebBaseURL`).
   `remote add` and `clone` choose a placement through the shared
   `selectPlacement` picker, each passing its own `placementPicker` wording. The
   picker matches on the cluster host, which is what `--cluster` takes, and both
@@ -670,8 +677,8 @@ always runnable in every build.
   `resolveRepoPath`, which parses
   with `parseNativeCloneRef` and resolves both segments by name only (a project
   or repo can be *named* like a ULID, so path segments never touch the
-  `looksLikeULID` passthrough); `repo delete` and `service-account grant`
-  refuse a `/gh/` ref. An `entire://` URL is not parsed by the resolver.
+  `looksLikeULID` passthrough); `repo delete` refuses a
+  `/gh/` ref. An `entire://` URL is not parsed by the resolver.
   `repo view` serves it, and `/gh/` refs, by routing on the ref before the
   resolver is reached: a `/gh/` ref
   goes to the mirror directory, and an `entire://` URL to the core fronting the
@@ -1083,14 +1090,12 @@ Hidden commands opt into being advertised here by setting
 renders live and lists non-hidden commands, the experimental commands appear in
 `agent-help` in developer/nightly builds and are absent in stable releases — the
 advertised surface is build-dependent, matching what `entire help` shows.
-No-channel agents (Cursor, Copilot CLI, Factory Droid, MCP hosts — no
+No-channel agents (Cursor, Copilot CLI, Factory Droid — no
 context-injection channel and no agent-help skill template) reach it without an
 active push. All of them can discover it passively: it is visible in `entire
 help`, the `entire status` footer points at it, and `entire status --json`
 exposes it as the `agent_help` field. On top of that, Factory AI Droid (which is
-banner-only) gets the pointer appended to its SessionStart hook banner, and
-MCP-host agents can launch the hidden `entire mcp` stdio server, which exposes
-`agent_help` and `entire_status` as MCP tools using the same live rendering.
+banner-only) gets the pointer appended to its SessionStart hook banner.
 Enabling a no-channel agent with `--agent-help-skill` reports the skill
 unsupported and points the agent at this passive path instead.
 
@@ -1098,12 +1103,55 @@ Cobra-native aliases (no hint): `sessions` → `session`, `cp`/`checkpoints` →
 `checkpoint`.
 
 Hidden infrastructure commands: `hooks`,
-`curl-bash-post-install`, `__send_analytics`, `__sweep_sessions`, `mcp` (MCP
-stdio server for MCP-host agents).
+`curl-bash-post-install`, `__send_analytics`, `__sweep_sessions`.
 
 Diagnostic subcommands live alongside `doctor.go` as `doctor_logs.go` and
 `doctor_bundle.go`. Group roots and noun-group children live in files
 named `<noun>_group.go` and `<noun>_<verb>.go` respectively.
+
+### `--web` on view and show commands
+
+A `view` / `show` command that has a page in the Entire web app takes
+`--web` / `-w`, as `gh repo view --web` does. The helper lives in
+`cmd/entire/cli/web_open.go`:
+
+- `addWebFlag(cmd)` registers the flag. Call it after `addJSONFlag`: when the
+  command has `--json`, the two are marked mutually exclusive.
+- `webRequested(cmd)` reads it, mirroring `jsonRequested`.
+- `openInWeb(cmd, url)` prints the URL on its own line to stdout, then opens
+  the browser. A browser that cannot be launched is a stderr note and exit 0,
+  since the URL was delivered; an empty URL is an error. When an agent runs
+  the command (`review.DetectAgentSession`), only the URL is printed, with a
+  stderr note saying the browser was skipped for the agent session: the
+  browser is opened only for a person. Tests that expect an open use
+  `stubWebOpenURL`, which clears the agent-caller environment.
+  Before printing or opening anything it requires valid UTF-8 with only
+  printable runes (no control or bidi-control runes) and an http(s) URL on the
+  `auth.WebBaseURL()` origin, both sides compared through
+  `api.NormalizeOriginURL`, so a server-supplied link cannot reach the terminal
+  or the browser unchecked. The base is validated as an http(s) origin first;
+  `ENTIRE_WEB_BASE_URL` is the way to point the CLI at another web origin.
+  One exception covers local dev, where the API and the web app run on
+  different ports: when the origin is a loopback data host used as-is (no
+  `ENTIRE_WEB_BASE_URL`), a loopback URL of the same scheme on any port is
+  accepted. A self-hosted setup with separate API and web hosts still needs
+  `ENTIRE_WEB_BASE_URL`. The query is kept as the server wrote it, so the page
+  opened is the page linked; only a raw space is percent-encoded. An opener
+  failure is logged at debug level without the URL.
+
+Build the URL from `auth.WebBaseURL()` with path-escaped segments, and prefer
+resolving it without an API call when the reference already names the page.
+When the server supplies a URL, open that and fall back to the built one only
+for servers that omit it, as `trailDisplayURL` does for `trail show`. Extend a
+server URL by parsing it (`url.JoinPath`), never by string concatenation, as
+`projectTrailChangeURL` does.
+
+Only add `--web` where the resource itself has a page, or a query parameter
+that selects it. A command whose resource lives inside another page does not
+take the flag: `trail finding show` and `trail comment show` have none, since
+it could only open the trail's page.
+Tests stub the package-level `webOpenURL` seam and so must not be parallel.
+`--web` is for people: do not add it to `agentHelpGuidance`.
 
 ### Error Handling
 

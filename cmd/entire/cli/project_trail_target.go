@@ -326,14 +326,14 @@ func resolveProjectTrailRoute(ctx context.Context, core projectTrailCoreClient, 
 	if err != nil {
 		return nil, nil, describeProjectResolveError(ctx, host, project, err)
 	}
-	if string(resolved.Reference.Host) != host || !strings.EqualFold(resolved.Reference.Project, project) {
+	if string(resolved.Reference.ForgePrefix) != host || !strings.EqualFold(resolved.Reference.Project, project) {
 		return nil, nil, errors.New("core returned a different project reference")
 	}
 	if err := checkTrailProjectPin(ctx, resolved.Project.ID); err != nil {
 		return nil, nil, err
 	}
 	target, err := projectTrailTargetForReference(api.TrailParentReference{
-		ProjectID: resolved.Project.ID, Host: string(resolved.Reference.Host), Project: resolved.Reference.Project,
+		ProjectID: resolved.Project.ID, Host: string(resolved.Reference.ForgePrefix), Project: resolved.Reference.Project,
 	})
 	if err != nil {
 		return nil, nil, err
