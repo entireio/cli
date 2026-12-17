@@ -17,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/internal/coreapi"
 )
@@ -97,10 +98,23 @@ func runPersonalRepoPush(ctx context.Context, w io.Writer, newClient func(contex
 		return fmt.Errorf("sessions stay queued: %w", err)
 	}
 	holdPersonalRepoUploads(ctx, "")
-	// The first pass pushes right after the check above; later passes check
-	// again.
+	res, err := lock.Push(ctx, url, personalRepoRecheck(c, ps))
+	logging.Info(ctx, "personal store upload",
+		slog.Int("pushed", res.Pushed), slog.Int("recovered", res.Recovered), slog.Int("failed", res.Failed))
+	if err != nil {
+		return fmt.Errorf("upload sessions (%d uploaded, %d stay queued): %w", res.Pushed, res.Failed, err)
+	}
+	fmt.Fprintf(w, "Uploaded %d %s to et/%s\n", res.Pushed, pluralize("session", res.Pushed), ps.Repo)
+	return nil
+}
+
+// personalRepoRecheck is the check the upload runs before each push pass:
+// the first pass pushes right after runPersonalRepoPush's own check, so it
+// passes once; every later pass runs personalRepoTarget again and, when the
+// repository can no longer be used, records why and stops the drain.
+func personalRepoRecheck(c *coreapi.Client, ps *settings.PersonalStore) func(context.Context) error {
 	checked := true
-	verify := func(ctx context.Context) error {
+	return func(ctx context.Context) error {
 		if checked {
 			checked = false
 			return nil
@@ -111,14 +125,6 @@ func runPersonalRepoPush(ctx context.Context, w io.Writer, newClient func(contex
 		}
 		return nil
 	}
-	res, err := lock.Push(ctx, url, verify)
-	logging.Info(ctx, "personal store upload",
-		slog.Int("pushed", res.Pushed), slog.Int("recovered", res.Recovered), slog.Int("failed", res.Failed))
-	if err != nil {
-		return fmt.Errorf("upload sessions (%d uploaded, %d stay queued): %w", res.Pushed, res.Failed, err)
-	}
-	fmt.Fprintf(w, "Uploaded %d %s to et/%s\n", res.Pushed, pluralize("session", res.Pushed), ps.Repo)
-	return nil
 }
 
 // personalRepoCoreClient is activeCoreClient for a personal-repo command that

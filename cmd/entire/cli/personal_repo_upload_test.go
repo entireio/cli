@@ -705,3 +705,18 @@ func TestPersonalRepoCommands_IgnoreEnvToken(t *testing.T) {
 		assert.Equal(t, []string{""}, tokenAtClient, args)
 	}
 }
+
+// The upload's per-pass check skips only the first pass, which runs right
+// after runPersonalRepoPush's own check; a repository that turns shared
+// before a later pass stops the drain and records why.
+func TestPersonalRepoRecheck_LaterPassesCheckAgain(t *testing.T) {
+	personalRepoTestEnv(t)
+	f := defaultFakePersonalCore()
+	f.visibility = "public"
+	recheck := personalRepoRecheck(f.client(t), testPersonalStoreSetting())
+	require.NoError(t, recheck(t.Context()), "the first pass was just checked")
+	require.ErrorIs(t, recheck(t.Context()), errPersonalRepoShared)
+	held, err := strategy.PersonalStoreUploadBlocked()
+	require.NoError(t, err)
+	assert.Contains(t, held, "can now be read by others")
+}
