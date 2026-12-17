@@ -381,9 +381,11 @@ func TestRecordLoginContext_SameCoreDifferentAccountsCoexist(t *testing.T) {
 	}
 }
 
-// A login matching a context saved by an earlier release takes over its name,
-// is stored under its sub, and deletes the slots under the old handle.
+// A login matching a context saved by an earlier release that the migration
+// couldn't move (its stored token is unreadable) takes over its name, is
+// stored under its sub, and deletes the slots under the old handle.
 func TestRecordLoginContext_ReplacesLegacyContext(t *testing.T) {
+	freshLegacyLoginMigration(t)
 	cfgDir := t.TempDir()
 	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
@@ -437,6 +439,7 @@ func TestRecordLoginContext_ReplacesLegacyContext(t *testing.T) {
 // A login whose superseded legacy tokens can't be deleted still succeeds, and
 // tells the user which keychain entry was left behind.
 func TestRecordLoginContext_LegacyDeleteFailureWarns(t *testing.T) {
+	freshLegacyLoginMigration(t)
 	cfgDir := t.TempDir()
 	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
 	path := filepath.Join(t.TempDir(), "tokens.json")
@@ -459,6 +462,9 @@ func TestRecordLoginContext_LegacyDeleteFailureWarns(t *testing.T) {
 		return service == tokenstore.RefreshService(svc) && user == "alice"
 	}
 	t.Cleanup(tokenstore.UseFailingDeleteBackendForTesting(path, failRefreshDelete))
+	if err := tokenstore.Set(svc, "alice", "old-access"); err != nil {
+		t.Fatalf("seed access: %v", err)
+	}
 	if err := tokenstore.Set(tokenstore.RefreshService(svc), "alice", "old-refresh"); err != nil {
 		t.Fatalf("seed refresh: %v", err)
 	}

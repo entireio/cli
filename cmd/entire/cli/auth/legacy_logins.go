@@ -32,7 +32,7 @@ func keychainAccountFor(c *contexts.Context) string {
 	if c.Sub != "" || c.LegacyHandle == "" {
 		return c.KeychainAccount()
 	}
-	legacyLoginMigration.Do(func() { migrateLegacyLogins(context.Background()) })
+	migrateLegacyLoginsOnce()
 	f, err := contexts.Load(userdirs.Config())
 	if err != nil {
 		logging.Warn(context.Background(), "reload contexts after login migration failed",
@@ -43,6 +43,13 @@ func keychainAccountFor(c *contexts.Context) string {
 		return migrated.Sub
 	}
 	return c.KeychainAccount()
+}
+
+// migrateLegacyLoginsOnce moves every login saved by an earlier release to its
+// account ID, once per process. It takes each login server's refresh lock, so
+// callers must not hold one.
+func migrateLegacyLoginsOnce() {
+	legacyLoginMigration.Do(func() { migrateLegacyLogins(context.Background()) })
 }
 
 func migrateLegacyLogins(ctx context.Context) {

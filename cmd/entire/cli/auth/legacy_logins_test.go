@@ -31,12 +31,17 @@ func isolateLegacyLogins(t *testing.T) (cfgDir, tokensPath string, notices *byte
 	notices = &bytes.Buffer{}
 	prevW := legacyLoginNoticeW
 	legacyLoginNoticeW = notices
-	legacyLoginMigration = sync.Once{}
-	t.Cleanup(func() {
-		legacyLoginNoticeW = prevW
-		legacyLoginMigration = sync.Once{}
-	})
+	t.Cleanup(func() { legacyLoginNoticeW = prevW })
+	freshLegacyLoginMigration(t)
 	return cfgDir, tokensPath, notices
+}
+
+// freshLegacyLoginMigration lets the once-per-process login migration run
+// again in this test.
+func freshLegacyLoginMigration(t *testing.T) {
+	t.Helper()
+	legacyLoginMigration = sync.Once{}
+	t.Cleanup(func() { legacyLoginMigration = sync.Once{} })
 }
 
 func legacyContext(name, handle string) *contexts.Context {
@@ -163,6 +168,42 @@ func TestCopyLegacyLogin_KeepsTheNewerLogin(t *testing.T) {
 				t.Fatalf("refresh under sub = %q, want %q", got, tc.wantRefresh)
 			}
 		})
+	}
+}
+
+// Logging in migrates first, so a login saved by an earlier release keeps its
+// name when the same account signs in through another provider.
+func TestRecordLoginContext_MigratesLegacyLoginFirst(t *testing.T) {
+	cfgDir, _, _ := isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: c.Name, Contexts: []*contexts.Context{c}}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	seedLegacyTokens(t, c, "entr_old")
+
+	exp := time.Now().Add(2 * time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"google-123","provider":"google","exp":%d}`, legacyCoreURL, legacySub, exp))
+	name, err := RecordLoginContext(token, "entr_new", "google:alice@example.com", true)
+	if err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	if name != c.Name {
+		t.Fatalf("name = %q, want the legacy login's name %q", name, c.Name)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(f.Contexts) != 1 || f.Contexts[0].Sub != legacySub {
+		t.Fatalf("contexts = %+v, want one login with sub %s", f.Contexts, legacySub)
+	}
+	if got, _ := tokenstore.Get(tokenstore.RefreshService(c.KeychainService), legacySub); got != "entr_new" { //nolint:errcheck // read-back
+		t.Fatalf("refresh under sub = %q, want entr_new", got)
+	}
+	for _, slot := range []string{c.KeychainService, tokenstore.RefreshService(c.KeychainService)} {
+		if v, err := tokenstore.Get(slot, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+			t.Fatalf("legacy slot %s survived: value=%q err=%v", slot, v, err)
+		}
 	}
 }
 

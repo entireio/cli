@@ -76,6 +76,11 @@ func RecordLoginContext(rawToken, refreshToken, label string, activate bool) (st
 
 	keychainService := tokenstore.CoreKeyringService(coreURL)
 
+	// Migrated first, a login saved by an earlier release matches this one by
+	// account rather than by handle, so signing in through another provider
+	// or after a rename keeps its name instead of adding a second login.
+	migrateLegacyLoginsOnce()
+
 	release, err := lockLoginServer(context.Background(), coreURL)
 	if err != nil {
 		return "", err
