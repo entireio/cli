@@ -339,3 +339,29 @@ func splitSessionChunks(data []byte, maxBytes int) [][]byte {
 	}
 	return chunks
 }
+
+// RebaseSessionRef writes ref's current tree as one commit whose parent is
+// onto, the remote's tip, and returns it: how an upload recovers when the
+// local store lost the history the remote already has. The local tree is
+// complete, so nothing of the remote's is replayed; the remote's commits stay
+// as ancestors and the next push fast-forwards. It runs under the ref's writer
+// lock, rebuilding from the tip it finds after a lost compare-and-swap.
+func RebaseSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, onto plumbing.Hash) (plumbing.Hash, error) {
+	var commit plumbing.Hash
+	err := updatePersistentRef(ctx, repo, ref, func() (plumbing.Hash, plumbing.Hash, error) {
+		tip, err := readSessionTip(repo, ref)
+		if err != nil {
+			return plumbing.ZeroHash, plumbing.ZeroHash, err
+		}
+		if tip.commit.IsZero() {
+			return plumbing.ZeroHash, plumbing.ZeroHash, fmt.Errorf("no local %s to recover", ref)
+		}
+		name, email := GetGitAuthorFromRepo(repo)
+		commit, err = CreateCommit(ctx, repo, tip.tree, onto, "Session "+tip.meta.SessionID+" (recovered onto the remote tip)\n", name, email)
+		return commit, tip.commit, err
+	})
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return commit, nil
+}

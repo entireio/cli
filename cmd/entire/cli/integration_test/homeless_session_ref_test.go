@@ -17,7 +17,8 @@ import (
 // A session started outside any repository (global enable) is stored as a
 // session ref in the personal store: its turn end starts the detached child,
 // which writes refs/entire/sessions/<YYYYMM>/<hash> with the redacted
-// transcript; a later turn appends a chunk on top of the previous tip.
+// transcript; a later turn appends a chunk on top of the previous tip. Each
+// write queues the ref for upload.
 func TestHomelessSessionRef_TurnEndWritesRef(t *testing.T) {
 	if _, ok := proclive.IdentityOf(os.Getpid()); !ok {
 		t.Skip("process ancestry is not supported on this platform")
@@ -93,5 +94,21 @@ func TestHomelessSessionRef_TurnEndWritesRef(t *testing.T) {
 	parent, err := exec.CommandContext(t.Context(), "git", "-C", store, "rev-parse", second+"^").Output()
 	if err != nil || strings.TrimSpace(string(parent)) != first {
 		t.Fatalf("second commit's parent = %s (%v), want %s", parent, err, first)
+	}
+
+	// Each write queues the ref for upload; with no personal repository set
+	// it waits locally, and status says so without reaching the network.
+	var st struct {
+		Repo     string `json:"repo"`
+		Sessions int    `json:"sessions"`
+		Unpushed int    `json:"unpushed"`
+	}
+	// RunCLI combines stderr, where global enable may report hooks it added.
+	out := env.RunCLI("personal-repo", "status", "--json")
+	if err := json.Unmarshal([]byte(out[max(strings.Index(out, "{"), 0):]), &st); err != nil {
+		t.Fatalf("status output %q: %v", out, err)
+	}
+	if st.Repo != "" || st.Sessions != 1 || st.Unpushed != 1 {
+		t.Fatalf("status = %+v, want one session waiting and no repository", st)
 	}
 }
