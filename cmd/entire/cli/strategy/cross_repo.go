@@ -46,6 +46,10 @@ import (
 // (OpenCode) may host several sessions.
 const crossRepoPointersDir = "session-owners"
 
+// crossRepoGCMaxFiles bounds the pointers one GC pass examines, homed or
+// homeless, so a hook never pays for an arbitrarily large directory.
+const crossRepoGCMaxFiles = 256
+
 // crossRepoPointer is what a commit hook in another repository needs to find
 // the session its committing agent belongs to.
 //
