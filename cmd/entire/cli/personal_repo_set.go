@@ -35,6 +35,7 @@ func newPersonalRepoSetCmd() *cobra.Command {
 				cmd.SilenceUsage = true
 				return err
 			}
+			clearPersonalRepoEnv()
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
 				return runPersonalRepoSet(ctx, cmd.OutOrStdout(), c, project, repoName, noBackfill, spawnPersonalRepoDrain)
 			})
@@ -75,9 +76,6 @@ func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, pro
 	if queued > 0 {
 		fmt.Fprintf(w, "Queued %d existing %s for upload.\n", queued, pluralize("session", queued))
 	}
-	if err := strategy.SetPersonalStoreUploadBlocked(""); err != nil {
-		logging.Warn(ctx, "clear personal store upload hold", slog.String("error", err.Error()))
-	}
 	if err := startDrain(ctx); err != nil {
 		fmt.Fprintf(w, "Could not start the upload (%v); sessions stay queued. Run `%s` to upload them.\n", err, personalRepoPushRemedy)
 	}
@@ -103,16 +101,27 @@ func savePersonalRepoSetting(ctx context.Context, w io.Writer, ps settings.Perso
 	}
 	if noBackfill {
 		if dropped, err = lock.DropQueued(ctx); err == nil {
+			clearPersonalRepoHold(ctx)
 			return dropped, 0, nil
 		}
 		err = fmt.Errorf("leave existing sessions local: %w", err)
 	} else {
 		if queued, err = lock.QueueAll(ctx); err == nil {
+			clearPersonalRepoHold(ctx)
 			return 0, queued, nil
 		}
 		err = fmt.Errorf("queue existing sessions: %w", err)
 	}
 	return 0, 0, errors.Join(err, rollbackPersonalRepoSetting(ctx, previous, prevErr))
+}
+
+// clearPersonalRepoHold drops the previous repository's hold-back reason. It
+// runs under the lock that saved the new setting, so a reason an upload
+// records afterwards, about the new repository, is kept.
+func clearPersonalRepoHold(ctx context.Context) {
+	if err := strategy.SetPersonalStoreUploadBlocked(""); err != nil {
+		logging.Warn(ctx, "clear personal store upload hold", slog.String("error", err.Error()))
+	}
 }
 
 // rollbackPersonalRepoSetting undoes a saved setting whose queue change

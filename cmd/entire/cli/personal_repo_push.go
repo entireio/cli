@@ -47,7 +47,7 @@ func newPersonalRepoPushCmd() *cobra.Command {
 			if background {
 				installLogger(cmd, newHomelessLogger)
 			}
-			clearPersonalRepoPushEnv()
+			clearPersonalRepoEnv()
 			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "personal-repo"), personalRepoPushTimeout)
 			defer cancel()
 			err := runPersonalRepoPush(ctx, cmd.OutOrStdout(), personalRepoCoreClient(cmd))
@@ -147,23 +147,25 @@ func holdPersonalRepoUploads(ctx context.Context, reason string) {
 	}
 }
 
-// personalRepoPushClearedEnv are the variables the upload removes from its
-// own environment: every git repository or object-store selector, so no git
-// command it runs can be redirected away from the store's own directory, and
-// the environment tokens, so the upload is made as the user's `entire login`
-// and never as a CI or checkpoint-remote identity inherited from a hook.
-func personalRepoPushClearedEnv() []string {
+// personalRepoClearedEnv are the variables every personal-repo command that
+// reaches Core or the repository removes from its own environment: every git
+// repository or object-store selector, so no git command it runs can be
+// redirected away from the store's own directory, and the environment tokens,
+// so set, status and the upload all act as the user's `entire login`, never
+// as a CI or checkpoint-remote identity inherited from a shell or hook. One
+// identity checks the repository and uploads to it.
+func personalRepoClearedEnv() []string {
 	vars := gitrepo.NativeReadSelectorEnvVars()
 	vars = append(vars, "GIT_INDEX_FILE", auth.EnvTokenVar, remote.CheckpointTokenEnvVar)
 	return vars
 }
 
-// clearPersonalRepoPushEnv removes personalRepoPushClearedEnv from this
+// clearPersonalRepoEnv removes personalRepoClearedEnv from this
 // process's environment. Only for a dedicated process: it changes the
 // environment every later subprocess inherits. Names compare
 // case-insensitively, as Windows does.
-func clearPersonalRepoPushEnv() {
-	cleared := personalRepoPushClearedEnv()
+func clearPersonalRepoEnv() {
+	cleared := personalRepoClearedEnv()
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if slices.ContainsFunc(cleared, func(v string) bool { return strings.EqualFold(v, name) }) {

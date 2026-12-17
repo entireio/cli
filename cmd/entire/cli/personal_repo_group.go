@@ -16,7 +16,8 @@ func newPersonalRepoGroupCmd() *cobra.Command {
 		Long: "Sessions started outside any repository (with global enable) are kept, redacted with the " +
 			"built-in rules and your user_redaction rules, in a local personal store under the Entire " +
 			"data directory. `entire doctor` reports where it is. Set a private Entire repository that " +
-			"only you can read and they are uploaded there.\n\n" +
+			"only you can read and they are uploaded there. These commands act as your `entire login`; " +
+			"ENTIRE_TOKEN and ENTIRE_CHECKPOINT_TOKEN are ignored.\n\n" +
 			"Create the repository first, for example:\n" +
 			"  entire repo create sessions --project <your-project>\n" +
 			"  entire personal-repo set et/<your-project>/sessions",

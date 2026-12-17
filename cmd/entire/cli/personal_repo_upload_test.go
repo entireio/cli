@@ -350,6 +350,7 @@ func TestRunPersonalRepoSet(t *testing.T) {
 	}
 	assert.Zero(t, drains)
 
+	require.NoError(t, strategy.SetPersonalStoreUploadBlocked("the previous repository was shared"))
 	var out bytes.Buffer
 	private := defaultFakePersonalCore()
 	require.NoError(t, runPersonalRepoSet(t.Context(), &out, private.client(t), "my-sessions", "checkpoints", false, startDrain))
@@ -360,6 +361,9 @@ func TestRunPersonalRepoSet(t *testing.T) {
 	assert.Equal(t, *testPersonalStoreSetting(), *ps)
 	assert.Equal(t, 1, drains)
 	assert.Equal(t, 1, unpushedSessions(t))
+	held, err := strategy.PersonalStoreUploadBlocked()
+	require.NoError(t, err)
+	assert.Empty(t, held, "a new setting drops the previous repository's hold")
 
 	out.Reset()
 	require.NoError(t, runPersonalRepoSet(t.Context(), &out, private.client(t), "my-sessions", "checkpoints", true, startDrain))
@@ -602,7 +606,7 @@ func TestClearPersonalRepoPushEnv(t *testing.T) {
 		t.Setenv(name, "x")
 	}
 	t.Setenv("ENTIRE_PERSONAL_REPO_TEST_KEEP", "kept")
-	clearPersonalRepoPushEnv()
+	clearPersonalRepoEnv()
 	for _, name := range cleared {
 		_, ok := os.LookupEnv(name)
 		assert.False(t, ok, name)
@@ -676,4 +680,28 @@ func TestRunPersonalRepoSet_QueueFailureRollsBack(t *testing.T) {
 	ps, err = settings.LoadPersonalStore(t.Context())
 	require.NoError(t, err)
 	assert.Nil(t, ps, "the setting is removed")
+}
+
+// set and status check the repository as the same identity the upload pushes
+// with, the `entire login`: an exported ENTIRE_TOKEN is dropped before the
+// Core client is built. Not parallel: sets the environment and swaps a seam.
+func TestPersonalRepoCommands_IgnoreEnvToken(t *testing.T) {
+	personalRepoTestEnv(t)
+	savePersonalStoreForTest(t)
+	prevClient := activeCoreClient
+	t.Cleanup(func() { activeCoreClient = prevClient })
+	for _, args := range [][]string{{"status", "--json"}, {"set", "et/my-sessions/checkpoints"}} {
+		t.Setenv(auth.EnvTokenVar, "ci-token")
+		var tokenAtClient []string
+		activeCoreClient = func(context.Context) (*coreapi.Client, error) {
+			tokenAtClient = append(tokenAtClient, os.Getenv(auth.EnvTokenVar))
+			return nil, errors.New("no core in this test")
+		}
+		group := newPersonalRepoGroupCmd()
+		group.SetArgs(args)
+		group.SetOut(io.Discard)
+		group.SetErr(io.Discard)
+		_ = group.ExecuteContext(t.Context()) //nolint:errcheck // set fails without Core; the client call is what is checked
+		assert.Equal(t, []string{""}, tokenAtClient, args)
+	}
 }

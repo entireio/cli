@@ -40,6 +40,7 @@ func newPersonalRepoStatusCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
+			clearPersonalRepoEnv()
 			return runPersonalRepoStatus(cmd.Context(), cmd.OutOrStdout(), jsonRequested(cmd), personalRepoCoreClient(cmd))
 		},
 	}
