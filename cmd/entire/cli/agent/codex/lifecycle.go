@@ -239,16 +239,23 @@ const (
 )
 
 // parsePostToolUse turns a Codex PostToolUse hook into a ToolUse lifecycle event.
-// Non-mutating tools (shell, MCP) produce a nil event so the dispatcher skips
-// them — extracting files from arbitrary shell commands would be unreliable.
+// Every call shows the session is running, so each yields one. Only an
+// apply_patch call carries files: extracting files from arbitrary shell
+// commands would be unreliable. A shell call may carry the session intent.
 func (c *CodexAgent) parsePostToolUse(stdin io.Reader) (*agent.Event, error) {
 	raw, err := agent.ReadAndParseHookInput[postToolUseRaw](stdin)
 	if err != nil {
 		return nil, err
 	}
 
+	if raw.ToolName == toolNameShell {
+		if event := sessionIntentEvent(raw); event != nil {
+			return event, nil
+		}
+		return agent.ToolActivity(raw.SessionID), nil
+	}
 	if !isApplyPatchTool(raw.ToolName) {
-		return nil, nil //nolint:nilnil // non-mutating tools have no lifecycle action
+		return agent.ToolActivity(raw.SessionID), nil
 	}
 
 	var input applyPatchToolInput
@@ -258,7 +265,7 @@ func (c *CodexAgent) parsePostToolUse(stdin io.Reader) (*agent.Event, error) {
 
 	added, modified, deleted := classifyApplyPatchPaths(input.Command)
 	if len(added) == 0 && len(modified) == 0 && len(deleted) == 0 {
-		return nil, nil //nolint:nilnil // empty or unparseable envelope
+		return agent.ToolActivity(raw.SessionID), nil
 	}
 
 	return &agent.Event{
@@ -273,6 +280,32 @@ func (c *CodexAgent) parsePostToolUse(stdin io.Reader) (*agent.Event, error) {
 		DeletedFiles:  deleted,
 		Timestamp:     time.Now(),
 	}, nil
+}
+
+// toolNameShell is the tool_name Codex reports for every shell call
+// (codex-rs HookToolName::bash), including one made inside code mode. Its
+// tool_input is {"command": "<string>"}.
+const toolNameShell = "Bash"
+
+// sessionIntentEvent returns the event for a shell call that publishes the
+// session intent, or nil. A subagent's call is ignored: its echo states the
+// subagent's goal, not the session's.
+func sessionIntentEvent(raw *postToolUseRaw) *agent.Event {
+	if raw.AgentID != "" {
+		return nil
+	}
+	command, ok := agent.ShellCommandWithSessionIntent(raw.ToolInput)
+	if !ok {
+		return nil
+	}
+	event := agent.SessionIntentToolUse(raw.SessionID, command)
+	if event != nil {
+		event.SessionRef = derefString(raw.TranscriptPath)
+		event.Model = raw.Model
+		event.ToolUseID = raw.ToolUseID
+		event.CWD = raw.CWD
+	}
+	return event
 }
 
 func isApplyPatchTool(name string) bool {

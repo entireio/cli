@@ -35,13 +35,6 @@
 // Only response read models are loosened; request-body enums stay strict so
 // we still reject a bad value we are about to send.
 //
-// Transform 2b (forward- and backward-compat, non-load-bearing read-model
-// fields): drop selected fields from a read model's "required" list (see
-// readModelOptionalFields). The client does not depend on their presence —
-// it either ignores them or reads them through an Opt accessor with a safe
-// default — so a server that does not send them yet must not fail the whole
-// request.
-//
 // Transform 2c (read-model fields sent as null): wrap selected $ref fields in
 // anyOf [$ref, null] (see readModelNullableFields). The server sends JSON null
 // for an absent object the spec types as the object alone, and ogen's
@@ -54,10 +47,19 @@
 // operation's security list is refused rather than performed — see
 // dropInteractiveSecurity.
 //
+// Transform 3b (legacy total count): drop the deprecated totalCount alias that
+// sits beside total_count, because ogen maps both to one Go field and aborts.
+//
+// Transform 3c (deprecated fields): drop fields in deprecatedFields, so the
+// generated types do not offer a deprecated name beside its successor.
+//
+// Transform 4 (plugin-only operations): drop operations that only plugin
+// tokens can call, and the plugin schemes, which the CLI never holds.
+//
 // Run via `go generate ./internal/coreapi/...` (the first generate step in
 // gen.go), or by hand after refreshing the spec:
 //
-//	curl -fsSL https://us.console.entire.io/api/v1/openapi.json \
+//	curl -fsSL https://us.auth.entire.io/api/v1/openapi.json \
 //	    | jq . > internal/coreapi/spec/core.openapi.json
 //	go run spec/normalize.go
 package main
@@ -99,10 +101,11 @@ func run() error {
 		return fmt.Errorf("parse spec: %w", err)
 	}
 
+	pluginOps := dropPluginOperations(doc)
 	ops := foldErrorResponses(doc)
 	loosened := loosenReadModelEnums(doc)
-	optional := loosenReadModelRequired(doc)
 	nullable := allowReadModelNulls(doc)
+	legacyCounts := dropLegacyTotalCount(doc) + dropDeprecatedFields(doc)
 	schemes, err := dropInteractiveSecurity(doc)
 	if err != nil {
 		return err
@@ -119,7 +122,7 @@ func run() error {
 		return fmt.Errorf("write spec: %w", err)
 	}
 
-	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) optional, made %d read-model field(s) nullable, dropped %d interactive security scheme(s) → %s\n", ops, loosened, optional, nullable, schemes, outPath)
+	fmt.Printf("normalize: folded error responses on %d operation(s), loosened %d read-model enum field(s), made %d read-model field(s) nullable, dropped %d deprecated field(s), dropped %d plugin-only operation(s), dropped %d interactive security scheme(s) → %s\n", ops, loosened, nullable, legacyCounts, pluginOps, schemes, outPath)
 	return nil
 }
 
@@ -128,6 +131,81 @@ func run() error {
 // the generated client: it mints a bearer itself and hands it over as
 // bearerAuth. ogen also has no generator for openIdConnect and stops on it.
 var interactiveSecuritySchemes = map[string]bool{"oauth2": true, "oidc": true}
+
+// pluginSecuritySchemes are the tokens core issues to plugin installations.
+// The CLI never holds one, so an operation that offers only these is a plugin
+// endpoint the CLI cannot call.
+var pluginSecuritySchemes = map[string]bool{"automationToken": true, "pluginToken": true, "pluginUserToken": true}
+
+// dropPluginOperations removes every operation whose security alternatives all
+// name a plugin scheme, prunes path items left with no operation, and removes
+// pluginSecuritySchemes from components.securitySchemes. An operation that
+// also offers another alternative keeps it. Returns the number of operations
+// removed.
+func dropPluginOperations(doc map[string]any) int {
+	removed := 0
+	paths, _ := doc["paths"].(map[string]any)
+	for path, item := range paths {
+		pathItem, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for method, op := range pathItem {
+			if httpMethods[method] && dropPluginAlternatives(op) {
+				delete(pathItem, method)
+				removed++
+			}
+		}
+		if !hasOperation(pathItem) {
+			delete(paths, path)
+		}
+	}
+	components, _ := doc["components"].(map[string]any)
+	schemes, _ := components["securitySchemes"].(map[string]any)
+	for name := range pluginSecuritySchemes {
+		delete(schemes, name)
+	}
+	return removed
+}
+
+// dropPluginAlternatives removes the plugin alternatives from op's security
+// list. It reports true when that leaves the list empty, so the caller removes
+// the operation.
+func dropPluginAlternatives(op any) bool {
+	operation, ok := op.(map[string]any)
+	if !ok {
+		return false
+	}
+	sec, ok := operation["security"].([]any)
+	if !ok {
+		return false
+	}
+	kept := slices.DeleteFunc(slices.Clone(sec), namesPluginScheme)
+	if len(kept) == len(sec) {
+		return false
+	}
+	operation["security"] = kept
+	return len(kept) == 0
+}
+
+func namesPluginScheme(req any) bool {
+	reqMap, _ := req.(map[string]any)
+	for name := range reqMap {
+		if pluginSecuritySchemes[name] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOperation(pathItem map[string]any) bool {
+	for key := range pathItem {
+		if httpMethods[key] {
+			return true
+		}
+	}
+	return false
+}
 
 // dropInteractiveSecurity removes interactiveSecuritySchemes from
 // components.securitySchemes, from the document-level security list, and
@@ -244,18 +322,19 @@ func filterSecurityRequirements(reqs []any) ([]any, error) {
 // value before sending it.
 var readModelEnumFields = map[string][]string{
 	"CreatedRepo":        {"objectFormat", "provider", "state", "visibility"},
-	"DetachAccessEntry":  {"source", "subjectType"},
 	"DetachPrecondition": {"precondition"},
 	"DetachRepoResult":   {"status"},
 	"Invitation":         {"role", "status"},
-	"Membership":         {"role", "status"},
-	"OrgMemberListItem":  {"role", "status"},
-	"Repo":               {"objectFormat", "provider", "state", "visibility"},
-	"RepoDetachState":    {"status"},
-	"RepoIDResolution":   {"provider"},
-	"RepoIndexEntry":     {"permission", "provider"},
-	"RepoReference":      {"provider"},
-	"RepoResolution":     {"provider"},
+	// `auth status` reports the kind verbatim as account_type.
+	"MeGlobal":          {"kind"},
+	"Membership":        {"role", "status"},
+	"OrgMemberListItem": {"role", "status"},
+	"Repo":              {"objectFormat", "provider", "state", "visibility"},
+	"RepoDetachState":   {"status"},
+	"RepoIDResolution":  {"provider"},
+	"RepoIndexEntry":    {"permission", "provider"},
+	"RepoReference":     {"provider"},
+	"RepoResolution":    {"provider"},
 	// `project invite list` and `repo invite list` display these, as `org
 	// invite list` displays Invitation's.
 	"ResourceInvitation": {"role", "scope", "status"},
@@ -264,30 +343,6 @@ var readModelEnumFields = map[string][]string{
 	"ResyncMirrorOutputBody": {"status"},
 	// `org team member list` prints the status.
 	"TeamMember": {"status"},
-}
-
-// readModelOptionalFields lists response read-model fields the spec marks
-// required but the client does not depend on, keyed by component schema name.
-// loosenReadModelRequired drops them from "required" so a server that
-// predates the field, a server that has dropped it, or a test fake that
-// omits it, still decodes.
-//
-// "Does not depend on" is the bar, not "never reads": a field may be read
-// through its Opt accessor with a safe default, where absence degrades one
-// branch rather than failing the response — Repo.provider is read exactly
-// that way by `repo protection list`, which falls back to the generic empty
-// message when the server omits it. A field must leave this list when the
-// CLI needs it to be *present* to be correct.
-var readModelOptionalFields = map[string][]string{
-	"CreatedOrg":          {"capabilities"},
-	"CreatedProject":      {"capabilities"},
-	"CreatedRepo":         {"capabilities", "provider"},
-	"DetachRepoResult":    {"access"},
-	"ListReposOutputBody": {"candidatesIncomplete"},
-	"Org":                 {"capabilities"},
-	"Project":             {"capabilities"},
-	"Repo":                {"capabilities", "provider"},
-	"RepoIndexEntry":      {"org", "provider"},
 }
 
 // readModelNullableFields lists response read-model $ref fields the server
@@ -322,30 +377,62 @@ func allowReadModelNulls(doc map[string]any) int {
 	})
 }
 
-// loosenReadModelRequired removes each field named in readModelOptionalFields
-// from its schema's "required" list. Returns the number of fields removed.
-func loosenReadModelRequired(doc map[string]any) int {
-	schemas := componentSchemas(doc)
+// dropLegacyTotalCount removes the deprecated totalCount alias from every
+// schema that also has total_count. ogen maps both names to the Go field
+// TotalCount and aborts on the conflict. Core keeps the alias until its June
+// 2027 sunset. Returns the number of fields removed.
+func dropLegacyTotalCount(doc map[string]any) int {
 	count := 0
-	for schemaName, fields := range readModelOptionalFields {
+	for _, raw := range componentSchemas(doc) {
+		schema, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		props, ok := schema["properties"].(map[string]any)
+		if !ok {
+			continue
+		}
+		_, hasLegacy := props["totalCount"]
+		_, hasCurrent := props["total_count"]
+		if !hasLegacy || !hasCurrent {
+			continue
+		}
+		delete(props, "totalCount")
+		if required, ok := schema["required"].([]any); ok {
+			schema["required"] = slices.DeleteFunc(required, func(v any) bool { return v == "totalCount" })
+		}
+		count++
+	}
+	return count
+}
+
+// deprecatedFields lists deprecated response fields the CLI replaced with a
+// successor core serves beside them, keyed by component schema name.
+// ProjectReference.host is the old name of forge_prefix.
+var deprecatedFields = map[string][]string{
+	"ProjectReference": {"host"},
+}
+
+// dropDeprecatedFields removes each field named in deprecatedFields from its
+// schema's properties and "required" list. Returns the number removed.
+func dropDeprecatedFields(doc map[string]any) int {
+	schemas := componentSchemas(doc)
+	count := forEachListedProperty(doc, deprecatedFields, func(props map[string]any, field string) bool {
+		_, present := props[field]
+		delete(props, field)
+		return present
+	})
+	for schemaName, fields := range deprecatedFields {
 		schema, ok := schemas[schemaName].(map[string]any)
 		if !ok {
 			continue
 		}
-		required, ok := schema["required"].([]any)
-		if !ok {
-			continue
+		if required, ok := schema["required"].([]any); ok {
+			schema["required"] = slices.DeleteFunc(required, func(v any) bool {
+				name, _ := v.(string)
+				return slices.Contains(fields, name)
+			})
 		}
-		kept := make([]any, 0, len(required))
-		for _, r := range required {
-			name, _ := r.(string)
-			if slices.Contains(fields, name) {
-				count++
-				continue
-			}
-			kept = append(kept, r)
-		}
-		schema["required"] = kept
 	}
 	return count
 }

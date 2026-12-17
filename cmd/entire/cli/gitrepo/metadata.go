@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 )
 
 // maxMetadataPointerSize matches git's own refusal threshold for .git pointer
@@ -37,6 +39,17 @@ type WorktreeMetadata struct {
 	CommonDir    string
 	WorktreeID   string
 	Unregistered bool
+}
+
+// SameRepositoryAs reports whether the worktree at candidate belongs to the
+// repository current describes: their validated common directories match. An
+// error means candidate's metadata could not be resolved.
+func SameRepositoryAs(current WorktreeMetadata, candidate string) (bool, error) {
+	got, err := ResolveWorktreeMetadata(candidate)
+	if err != nil {
+		return false, err
+	}
+	return paths.SameDir(current.CommonDir, got.CommonDir), nil
 }
 
 // ResolveWorktreeMetadata resolves filesystem metadata for an explicit

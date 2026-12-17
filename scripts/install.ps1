@@ -490,7 +490,7 @@ function Get-WriteFailureMessage {
             return "Access denied writing to $Directory. Run PowerShell as Administrator, or pass -InstallDir with a directory you can write to. ($($Exception.Message))"
         }
         'held' {
-            return "Cannot replace $Path because another program holds it open. Close entire (including any running 'entire mcp') and any tool that has the file open, then rerun the installer. ($($Exception.Message))"
+            return "Cannot replace $Path because another program holds it open. Close entire and any tool that has the file open, then rerun the installer. ($($Exception.Message))"
         }
         default {
             return "Could not $Action $Path. ($($Exception.Message))"

@@ -4,7 +4,9 @@ package jsonutil
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 )
 
 // MarshalIndentWithNewline is like json.MarshalIndent but adds a trailing newline.
@@ -33,4 +35,21 @@ func MarshalWithNoHTMLEscape(v any) ([]byte, error) {
 		out = out[:len(out)-1]
 	}
 	return out, nil
+}
+
+// RequireEOF reports an error unless dec has nothing left but whitespace. Call
+// it after decoding a document that must be exactly one JSON value: a second
+// value (concatenated writes, an editor that appended) or stray characters
+// would otherwise be ignored, and the document honored only in part.
+func RequireEOF(dec *json.Decoder) error {
+	var trailing json.RawMessage
+	err := dec.Decode(&trailing)
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err == nil:
+		return errors.New("multiple JSON values")
+	default:
+		return fmt.Errorf("trailing data: %w", err)
+	}
 }

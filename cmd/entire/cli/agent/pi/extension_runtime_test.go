@@ -20,6 +20,16 @@ import (
 const extensionDriver = `
 import { pathToFileURL } from "node:url"
 import { spawnSync } from "node:child_process"
+import { appendFileSync } from "node:fs"
+
+// advanceMs entries move this clock forward.
+// wallMs steps move only the wall clock, as a system clock correction does.
+const realNow = Date.now.bind(Date)
+const realPerfNow = performance.now.bind(performance)
+let skew = 0
+let wallSkew = 0
+Date.now = () => realNow() + skew + wallSkew
+performance.now = () => realPerfNow() + skew
 
 const { default: register } = await import(pathToFileURL(process.argv[2]).href)
 const cfg = JSON.parse(process.argv[3])
@@ -38,8 +48,11 @@ for (let i = 0; i < cfg.instances; i++) {
 }
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => "/tmp/pi-session.jsonl" } }
 for (const f of cfg.fire ?? []) {
-  const event = { prompt: "x".repeat(f.promptBytes ?? 1) }
+  if (f.advanceMs) { skew += f.advanceMs; continue }
+  if (f.wallMs) { wallSkew += f.wallMs; continue }
+  const event = f.data ?? { prompt: "x".repeat(f.promptBytes ?? 1) }
   for (const h of last[f.event] ?? []) await h(event, ctx)
+  if (f.logReturn) appendFileSync(process.env.ENTIRE_TEST_HOOK_LOG, f.event + " returned\n")
 }
 if (cfg.spawnChild) {
   const r = spawnSync(process.execPath, [...process.execArgv, process.argv[1], process.argv[2], JSON.stringify({ instances: 2 })], { encoding: "utf8" })
@@ -55,11 +68,28 @@ type driverConfig struct {
 	Instances  int         `json:"instances"`
 	Fire       []fireEvent `json:"fire,omitempty"`
 	SpawnChild bool        `json:"spawnChild,omitempty"`
+
+	// userLevel loads the user-level render instead of the project one.
+	userLevel bool
+	// projectExtension, when set, is written to .pi/extensions/entire/index.ts
+	// in the directory Pi runs in.
+	projectExtension string
 }
 
 type fireEvent struct {
 	Event       string `json:"event"`
 	PromptBytes int    `json:"promptBytes,omitempty"`
+	// Data, when set, is the event object handed to the handlers.
+	Data map[string]any `json:"data,omitempty"`
+	// AdvanceMs, when set, moves the extension's clock forward instead of
+	// firing an event.
+	AdvanceMs int `json:"advanceMs,omitempty"`
+	// WallMs, when set, moves only the wall clock, as a system clock
+	// correction does, instead of firing an event.
+	WallMs int `json:"wallMs,omitempty"`
+	// LogReturn appends "<event> returned" to the hook log once every
+	// handler for the event has returned.
+	LogReturn bool `json:"logReturn,omitempty"`
 }
 
 type driverResult struct {
@@ -87,10 +117,18 @@ func runExtension(t *testing.T, cfg driverConfig, entireScript string, env ...st
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "hooks.log")
-	for path, content := range map[string]string{
-		filepath.Join(dir, "index.ts"):   renderExtension(),
+	files := map[string]string{
+		filepath.Join(dir, "index.ts"):   renderExtensionFor(cfg.userLevel),
 		filepath.Join(dir, "driver.mjs"): extensionDriver,
-	} {
+	}
+	if cfg.projectExtension != "" {
+		projectDir := filepath.Join(dir, ".pi", "extensions", "entire")
+		if err := os.MkdirAll(projectDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files[filepath.Join(projectDir, "index.ts")] = cfg.projectExtension
+	}
+	for path, content := range files {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -200,5 +238,31 @@ func TestExtension_HookStdinErrorDoesNotCrash(t *testing.T) {
 	}, "#!/bin/sh\nexit 0\n")
 	if len(res.Instances) != 1 {
 		t.Fatalf("instances = %v, want 1", res.Instances)
+	}
+}
+
+// The user-level extension registers nothing where Pi also loads this
+// project's own Entire extension, of any CLI version, and handles the
+// session where there is none or only someone else's file.
+func TestExtension_UserLevelStepsAsideForTheProjectExtension(t *testing.T) {
+	t.Parallel()
+	stale := strings.Replace(renderExtension(), "fireHook", "fireHookOld", 1)
+	for name, tc := range map[string]struct {
+		project  string
+		stepAway bool
+	}{
+		"no project extension":    {},
+		"project extension":       {project: renderExtension(), stepAway: true},
+		"CRLF project extension":  {project: strings.ReplaceAll(renderExtension(), "\n", "\r\n"), stepAway: true},
+		"older project extension": {project: stale, stepAway: true},
+		"someone else's index.ts": {project: "export default function () {}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			res := runExtension(t, driverConfig{Instances: 1, userLevel: true, projectExtension: tc.project}, recordingEntire)
+			if registered := len(res.Instances[0]) > 0; registered == tc.stepAway {
+				t.Errorf("user-level extension registered handlers = %v (%v), want %v", registered, res.Instances[0], !tc.stepAway)
+			}
+		})
 	}
 }

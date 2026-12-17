@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// InitializeSession reports the turn ID it saved for the turn that is
+// InitializeSessionForPrompt reports the turn ID it saved for the turn that is
 // starting, on both the new-session and the existing-session path, so the
 // turn anchor never carries the previous turn's ID.
 func TestInitializeSession_ReportsSavedTurn(t *testing.T) {
@@ -19,7 +19,7 @@ func TestInitializeSession_ReportsSavedTurn(t *testing.T) {
 	s := &ManualCommitStrategy{}
 	const sessionID = "test-session-started-turn"
 
-	first, err := s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	first, err := s.InitializeSessionForPrompt(ctx, sessionID, "Claude Code", "", "", "", "", false)
 	require.NoError(t, err)
 	state, err := s.loadSessionState(ctx, sessionID)
 	require.NoError(t, err)
@@ -27,7 +27,7 @@ func TestInitializeSession_ReportsSavedTurn(t *testing.T) {
 	require.Equal(t, state.TurnID, first.TurnID, "new session: the reported turn is the saved one")
 	require.Equal(t, state.AgentType, first.AgentType)
 
-	second, err := s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	second, err := s.InitializeSessionForPrompt(ctx, sessionID, "Claude Code", "", "", "", "", false)
 	require.NoError(t, err)
 	state, err = s.loadSessionState(ctx, sessionID)
 	require.NoError(t, err)
@@ -45,7 +45,7 @@ func TestInitializeSession_AdoptedAwaySourceReportsNoTurn(t *testing.T) {
 	s := &ManualCommitStrategy{}
 	const sessionID = "test-session-adopted-away"
 
-	_, err := s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	_, err := s.InitializeSessionForPrompt(ctx, sessionID, "Claude Code", "", "", "", "", false)
 	require.NoError(t, err)
 	state, err := s.loadSessionState(ctx, sessionID)
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestInitializeSession_AdoptedAwaySourceReportsNoTurn(t *testing.T) {
 	state.AdoptedIntoWorktreePath = t.TempDir()
 	require.NoError(t, s.saveSessionState(ctx, state))
 
-	started, err := s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	started, err := s.InitializeSessionForPrompt(ctx, sessionID, "Claude Code", "", "", "", "", false)
 	require.NoError(t, err)
 	require.Empty(t, started.TurnID)
 	state, err = s.loadSessionState(ctx, sessionID)
@@ -73,24 +73,24 @@ func TestInitializeSession_FailedSaveReportsNoTurn(t *testing.T) {
 	// New session: initializeSession writes the state, then the turn-start
 	// mutation's save fails.
 	restore := FailSessionStateSavesForTest(errSave)
-	started, err := s.InitializeSession(ctx, "test-session-new-save-fails", "Claude Code", "", "", "")
+	started, err := s.InitializeSessionForPrompt(ctx, "test-session-new-save-fails", "Claude Code", "", "", "", "", false)
 	restore()
 	require.ErrorIs(t, err, errSave)
 	require.Empty(t, started.TurnID, "new session: a failed save reports no turn")
 
 	// Existing session: the turn-start mutation's save fails.
 	const sessionID = "test-session-existing-save-fails"
-	_, err = s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	_, err = s.InitializeSessionForPrompt(ctx, sessionID, "Claude Code", "", "", "", "", false)
 	require.NoError(t, err)
 	restore = FailSessionStateSavesForTest(errSave)
-	started, err = s.InitializeSession(ctx, sessionID, "Claude Code", "", "", "")
+	started, err = s.InitializeSessionForPrompt(ctx, sessionID, "Claude Code", "", "", "", "", false)
 	restore()
 	require.ErrorIs(t, err, errSave)
 	require.Empty(t, started.TurnID, "existing session: a failed save reports no turn")
 }
 
-// startTurn runs InitializeSession for tests that only need the turn started.
+// startTurn runs InitializeSessionForPrompt for tests that only need the turn started.
 func (s *ManualCommitStrategy) startTurn(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model string) error {
-	_, err := s.InitializeSession(ctx, sessionID, agentType, transcriptPath, userPrompt, model)
+	_, err := s.InitializeSessionForPrompt(ctx, sessionID, agentType, transcriptPath, userPrompt, model, "", false)
 	return err
 }

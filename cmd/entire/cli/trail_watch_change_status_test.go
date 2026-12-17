@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -198,7 +199,7 @@ func TestWatchStopsForChangeThatFinishedBeforeStatusEvents(t *testing.T) {
 		gateFrame(1),
 		gateFrame(2),
 		reconnectFrame,
-	}, &changeStatusTracker{status: changeStatusMerged})
+	}, &changeStatusTracker{status: trail.StatusMerged})
 	require.Equal(t, streamCloseFinished, reason)
 	require.Equal(t, 2, strings.Count(out, "gate.updated"), "the replay prints before watch stops")
 }
@@ -209,7 +210,7 @@ func TestWatchKnownCloseIsOverriddenByReplayedReopen(t *testing.T) {
 		readyFrame(1),
 		statusFrame(1, "closed", "open"),
 		reconnectFrame,
-	}, &changeStatusTracker{status: changeStatusClosed})
+	}, &changeStatusTracker{status: trail.StatusClosed})
 	require.Equal(t, streamCloseReconnect, reason)
 }
 
@@ -221,7 +222,7 @@ func TestTrailWatchSubjectFor(t *testing.T) {
 		Trail: api.TrailResource{ID: "trl_c", Number: 1909, Branch: "b", MergedAt: &merged, Parent: &api.TrailParentReference{ID: "trl_p", Number: 3034}},
 	})
 	require.Equal(t, "cli/1909", change.StopLabel)
-	require.Equal(t, changeStatusMerged, change.KnownStatus)
+	require.Equal(t, trail.StatusMerged, change.KnownStatus)
 
 	plain := trailWatchSubjectFor(trailReviewTarget{
 		Host: "gh", Owner: "entireio", Repo: "cli",

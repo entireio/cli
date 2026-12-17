@@ -113,6 +113,7 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"session":         {agentHelpAudienceTaskDriven, true},
 	"session current": {agentHelpAudienceReadOnly, false},
 	"session info":    {agentHelpAudienceReadOnly, false},
+	"session intents": {agentHelpAudienceReadOnly, false},
 	"session list":    {agentHelpAudienceReadOnly, false},
 	"session tokens":  {agentHelpAudienceReadOnly, false},
 	"session adopt":   {agentHelpAudienceTaskDriven, false},
@@ -143,6 +144,8 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail unlink":    {agentHelpAudienceUserOwned, false},
 	"trail ready":     {agentHelpAudienceUserOwned, false},
 	"trail retarget":  {agentHelpAudienceUserOwned, false},
+	// Entire then merges the change as the user, without them looking again.
+	"trail auto-merge": {agentHelpAudienceUserOwned, false},
 	// Each acts on shared state or spends the repository's agent budget.
 	"trail update-branch": {agentHelpAudienceUserOwned, false},
 	"trail ci-pr":         {agentHelpAudienceUserOwned, false},
@@ -152,18 +155,21 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail finding edit-reply":   {agentHelpAudienceTaskDriven, false},
 	"trail finding delete-reply": {agentHelpAudienceTaskDriven, false},
 	// Attachments are images for the intent, which trail update edits.
-	"trail attachment":        {agentHelpAudienceTaskDriven, false},
-	"trail attachment list":   {agentHelpAudienceReadOnly, false},
-	"trail attachment add":    {agentHelpAudienceTaskDriven, false},
-	"trail attachment remove": {agentHelpAudienceTaskDriven, false},
+	"trail attachment":          {agentHelpAudienceTaskDriven, false},
+	"trail attachment list":     {agentHelpAudienceReadOnly, false},
+	"trail attachment download": {agentHelpAudienceTaskDriven, false},
+	"trail attachment add":      {agentHelpAudienceTaskDriven, false},
+	"trail attachment remove":   {agentHelpAudienceTaskDriven, false},
 
 	// ---- Unlisted: real commands, just not the default view. ---------------
-	"activity": {agentHelpAudienceReadOnly, false},
-	"blame":    {agentHelpAudienceReadOnly, false},
-	"labs":     {agentHelpAudienceReadOnly, false},
-	"recap":    {agentHelpAudienceReadOnly, false},
-	"version":  {agentHelpAudienceReadOnly, false},
-	"tokens":   {agentHelpAudienceReadOnly, false},
+	"changelog":        {agentHelpAudienceReadOnly, false},
+	"changelog search": {agentHelpAudienceReadOnly, false},
+	"activity":         {agentHelpAudienceReadOnly, false},
+	"blame":            {agentHelpAudienceReadOnly, false},
+	"labs":             {agentHelpAudienceReadOnly, false},
+	"recap":            {agentHelpAudienceReadOnly, false},
+	"version":          {agentHelpAudienceReadOnly, false},
+	"tokens":           {agentHelpAudienceReadOnly, false},
 	// tokens is read-only, which is a claim about its children too — classified
 	// rather than assumed, so a future mutating child cannot inherit the claim.
 	"tokens profile": {agentHelpAudienceReadOnly, false},
@@ -230,6 +236,28 @@ var agentHelpGuidance = map[string]string{
 		"`entire agent-help` first; there is probably a command for it. When you do\n" +
 		"need it, use this rather than hand-rolling curl — it attaches the right\n" +
 		"bearer and dials the right host for you.",
+
+	// Global enable records sessions and pushes checkpoints in every repository
+	// the user works in, so agreeing to it belongs to the user.
+	"enable": "Global enable (--global) is the user's decision. Never run `entire enable\n" +
+		"--global` on their behalf: it turns Entire on in every repository they work\n" +
+		"in, and their checkpoints push with git push. It refuses agent sessions; ask\n" +
+		"the user to run it. Running `entire enable` in a repository on only through\n" +
+		"global enable does not enable it for the user either; they have to run it\n" +
+		"themselves.",
+
+	// Global enable adds status --json fields an agent cannot infer.
+	"status": "With --json: enabled_by is \"global\" when the repository is on only\n" +
+		"through global enable (the user never ran `entire enable` here); user_hooks\n" +
+		"lists agents whose Entire hooks are in their user-level config;\n" +
+		"user_hooks_shadowed lists those whose project hooks here take over from\n" +
+		"the user-level ones; uncovered_agents lists (sorted, by agent name) agents\n" +
+		"detected in a repository on only through global enable that it does not\n" +
+		"record; `entire enable --agent <name>` records one in this repository;\n" +
+		"checkpoint_backend is where new checkpoints go and checkpoint_backend_source\n" +
+		"why (env, local, project, user, auto, auto-v1-branch, auto-undecided,\n" +
+		"auto-unresolved, default); user_settings_error says why the user settings file\n" +
+		"is ignored, and user_settings_ignored names parts of it that were dropped.",
 
 	// Reviewing someone else's branch loads its hooks, MCP servers, and
 	// settings, so approval belongs to the user. The refusal text says the same;
@@ -313,7 +341,19 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"  <forge>/<project>/<repo>/trails/<n>                change <repo>/<n>\n" +
 		"  <forge>/<project>/-/trails/<P>                     project trail <P>\n" +
 		"Add --project <forge>/<project> unless <project> is origin's owner.\n" +
-		"To link a trail or change, use the url `entire trail show` prints.",
+		"To link a trail or change, use the url `entire trail show` prints.\n" +
+		"Read phase, not status, for the trail lifecycle. `trail update --status`\n" +
+		"only closes or reopens trails without changes. Linked changes set\n" +
+		"the phase automatically. Do not close the trail after a merge.\n" +
+		"Auto-merge has Entire merge a change as the user once its blocking\n" +
+		"gates pass. Pass --auto-merge to create or link, or run trail\n" +
+		"auto-merge, only when the user asked. When create or link prints that\n" +
+		"auto-merge is on, tell the user; switching it off is always fine.",
+	"trail auto-merge": "Switch auto-merge on only when the user asked for it; switching it\n" +
+		"off (--off) is always fine. --head takes the full commit id of the head\n" +
+		"the user saw. A refusal names Entire's auto_merge_* reason: tell the\n" +
+		"user. auto_merge_head_moved means the change has new commits: show them\n" +
+		"to the user before switching on again.",
 	// Inherits the group's URL mapping above, so an agent that goes straight
 	// to `agent-help trail show` still gets it.
 	"trail show": "To list a project trail's changes, run `entire trail show <P>\n" +
@@ -332,7 +372,9 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"is null for merged or closed changes other than the current one, when\n" +
 		"the server has no snapshot yet, and when it could not be read; only a\n" +
 		"failed read prints a warning on stderr. Null is unknown, never\n" +
-		"mergeable.",
+		"mergeable. changes[].autoMerge.enabled true means the change merges by\n" +
+		"itself once its blocking gates pass; autoMerge.available says whether\n" +
+		"it can be switched on.",
 }
 
 // agentHelpTrailSandboxGuidance is shared by both trail models. Agent sandboxes
@@ -602,8 +644,7 @@ func agentHelpRepoContextWithRefresh(
 // (bin entries and install manifests, os.Stat) to name the plugins with agent
 // guidance, and resolves each as delegation would: exec.LookPath with the
 // managed bin dir briefly prepended to the process PATH, after priming
-// Cobra's help and completion commands on rootCmd. The MCP tool always takes
-// the JSON path, so it never reaches the listing or its PATH change.
+// Cobra's help and completion commands on rootCmd.
 func runAgentHelp(rootCmd *cobra.Command, args []string, repoLine string, asJSON, trailsEnabled bool) (string, error) {
 	target := rootCmd
 	for _, name := range args {
@@ -648,10 +689,6 @@ func runAgentHelp(rootCmd *cobra.Command, args []string, repoLine string, asJSON
 // telemetry fires, since nobody ran the plugin as a command. agent-help's own
 // post-run (command telemetry, version notice on stderr) still runs, exactly as
 // for a built-in lookup; it records no positional args, so no plugin name.
-//
-// Only the CLI command delegates. The MCP agent_help tool calls runAgentHelp
-// directly, and runPlugin writes to the process's stdout — which, under
-// `entire mcp`, is the JSON-RPC stream.
 func maybeDelegateAgentHelpToPlugin(ctx context.Context, rootCmd *cobra.Command, args []string, asJSON bool) (handled bool, err error) {
 	if len(args) == 0 || agentHelpFindChild(rootCmd, args[0]) != nil {
 		return false, nil

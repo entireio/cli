@@ -80,7 +80,7 @@ for wrapper in e2e-artifacts-*/; do
   # Move contents up: e2e-artifacts-claude-code/* -> claude-code/
   if [ -d "$agent" ]; then
     # Agent dir already exists (shouldn't happen, but be safe)
-    cp -r "$wrapper"/* "$agent"/ 2>/dev/null || true
+    cp -R "$wrapper"/* "$agent"/ 2>/dev/null || true
   else
     mv "$wrapper" "$agent"
   fi
