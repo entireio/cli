@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+
+	"github.com/spf13/cobra"
+)
+
+// personalStoreWithSession isolates the data directory, writes one session
+// ref there from outside any repository, and returns the data directory.
+func personalStoreWithSession(t *testing.T) string {
+	t.Helper()
+	data := filepath.Join(t.TempDir(), "data")
+	t.Setenv(userdirs.EnvDataDir, data)
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	sessions := t.TempDir()
+	t.Setenv("ENTIRE_TEST_CLAUDE_PROJECT_DIR", sessions)
+	t.Chdir(t.TempDir())
+	paths.ClearWorktreeRootCache()
+	t.Cleanup(paths.ClearWorktreeRootCache)
+	transcript := filepath.Join(sessions, "s1.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrote, err := strategy.WriteSessionRefFor(context.Background(), strategy.SessionRefRequest{
+		SessionID: "s1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: transcript,
+		StartDir: t.TempDir(), StartedAt: time.Now(),
+	})
+	if err != nil || !wrote {
+		t.Fatalf("write: wrote=%v err=%v", wrote, err)
+	}
+	return data
+}
+
+// Doctor reports the personal store's sessions, size and path, and nothing
+// when there is none.
+func TestDoctor_ReportsPersonalStore(t *testing.T) {
+	t.Setenv(userdirs.EnvDataDir, filepath.Join(t.TempDir(), "none"))
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	reportPersonalStore(cmd)
+	if out.Len() != 0 {
+		t.Fatalf("reported a store when there is none: %q", out.String())
+	}
+
+	data := personalStoreWithSession(t)
+	reportPersonalStore(cmd)
+	got := out.String()
+	wantPath := filepath.Join(data, "personal", "sessions.git")
+	if !strings.Contains(got, "1 session started outside a repository") || !strings.Contains(got, wantPath) ||
+		!strings.Contains(got, "entire personal-repo reset") {
+		t.Fatalf("doctor output = %q", got)
+	}
+}
+
+// Without a terminal, reset refuses unless --force is passed, and removes
+// nothing.
+func TestPersonalRepoReset_RequiresForceWithoutTerminal(t *testing.T) {
+	data := personalStoreWithSession(t)
+	cmd := newPersonalRepoResetCmd()
+	cmd.SetContext(context.Background())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("err = %v, want a refusal naming --force", err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "personal", "sessions.git")); err != nil {
+		t.Fatalf("store removed without confirmation: %v", err)
+	}
+}
+
+// With --force, reset says what it removes and removes it.
+func TestPersonalRepoReset_Force(t *testing.T) {
+	data := personalStoreWithSession(t)
+	cmd := newPersonalRepoResetCmd()
+	cmd.SetContext(context.Background())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--force"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(data, "personal")
+	if !strings.Contains(out.String(), dir) || !strings.Contains(out.String(), "1 session") {
+		t.Fatalf("output = %q, want the directory and what it held", out.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("store still there: %v", err)
+	}
+
+	out.Reset()
+	cmd = newPersonalRepoResetCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--force"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "No personal store") {
+		t.Fatalf("second reset output = %q", out.String())
+	}
+}
+
+// clean --all is repository-scoped and leaves the per-user personal store
+// alone.
+func TestCleanCmd_All_KeepsPersonalStore(t *testing.T) {
+	data := personalStoreWithSession(t)
+	setupCleanTestRepo(t)
+	cmd := newCleanCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--all", "--force"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("clean --all --force: %v", err)
+	}
+	if _, sessions, _, err := strategy.PersonalStoreUsage(context.Background()); err != nil || sessions != 1 {
+		t.Fatalf("after clean --all: sessions=%d err=%v", sessions, err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "personal", "sessions.git")); err != nil {
+		t.Fatalf("store removed by clean --all: %v", err)
+	}
+}

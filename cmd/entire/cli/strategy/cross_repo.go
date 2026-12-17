@@ -58,8 +58,11 @@ type crossRepoPointer struct {
 	Owner     proclive.Identity `json:"owner"`
 	Worktree  string            `json:"worktree"`
 
-	// UpdatedAt and Ended are set on homeless pointers only.
+	// UpdatedAt, StartedAt and Ended are set on homeless pointers only.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	// StartedAt is the session's first recorded event, kept by every later
+	// one: its session ref's month.
+	StartedAt time.Time `json:"started_at,omitzero"`
 	Ended     bool      `json:"ended,omitempty"`
 }
 

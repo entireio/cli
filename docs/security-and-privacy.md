@@ -230,6 +230,8 @@ Two local copies of transcript content are never redacted and never reach the re
 
 `.entire/metadata/<session>/full.jsonl` is Entire's own local working copy of the transcript, written mode `0600`. It is *sanitized* (agent state that cannot be replayed out of a checkpoint is stripped, and [the text the agent attaches to its requests](#what-entire-leaves-out-text-the-agent-attaches-to-its-requests) is blanked) but **not redacted** — redaction happens on the way into a git object, not on this file. It is the input condensation reads from when the live agent transcript is no longer available.
 
+Sessions started outside any repository (with global enable) are stored locally, after redaction with the built-in rules and your `user_redaction` rules, in a private bare repository under the Entire data directory (`$ENTIRE_DATA_DIR`, else `$XDG_DATA_HOME/entire`, else `~/.local/share/entire`; `%LOCALAPPDATA%\entire` on Windows): `personal/sessions.git`. If a scanner fails or a rule cannot be loaded, nothing is written. Nothing uploads it yet. `entire doctor` shows where it is and how large; `entire personal-repo reset` removes it, and no repository-scoped command (`entire clean --all` included) touches it.
+
 The agent's own transcript is never modified at all. Entire reads from it and leaves it alone, because the agent is writing to it continuously and editing under the agent's feet would corrupt the session.
 
 ### Recommendations

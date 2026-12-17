@@ -43,6 +43,7 @@ func TestMain(m *testing.M) {
 	// fallback cannot protect it).
 	os.Setenv("ENTIRE_CONFIG_DIR", filepath.Join(runDir, "entire-config"))
 	os.Setenv("XDG_CACHE_HOME", filepath.Join(runDir, "entire-cache"))
+	os.Setenv("ENTIRE_DATA_DIR", filepath.Join(runDir, "entire-data"))
 
 	// And clear the agents' caller-session variables. E2E is usually run from
 	// inside an agent, which publishes its session ID into this process's
