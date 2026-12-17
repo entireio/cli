@@ -185,7 +185,7 @@ func runCheckpointDelete(cmd *cobra.Command, rawID string, flags checkpointDelet
 			return err //nolint:wrapcheck // names the checkpoint and the remedy already
 		}
 	}
-	confirmed, err := confirmControlPlaneDeletion(ctx, out, "checkpoint "+cid.String(), flags.force, canPrompt)
+	confirmed, err := confirmDeletion(ctx, out, "checkpoint "+cid.String(), flags.force, canPrompt)
 	if err != nil || !confirmed {
 		return err
 	}

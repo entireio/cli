@@ -107,7 +107,7 @@ func runControlPlaneDelete(
 			return err
 		}
 		label := noun + " " + resolvedRefLabel(ref, resolved)
-		proceed, err := confirmControlPlaneDeletion(ctx, cmd.OutOrStdout(), label, force, interactive.CanPromptInteractively())
+		proceed, err := confirmDeletion(ctx, cmd.OutOrStdout(), label, force, interactive.CanPromptInteractively())
 		if err != nil {
 			return err
 		}
@@ -132,13 +132,13 @@ func runControlPlaneDelete(
 	})
 }
 
-// confirmControlPlaneDeletion gates a destructive control-plane delete. With
+// confirmDeletion gates a destructive delete, remote or local. With
 // force it proceeds silently. Otherwise it requires an interactive terminal:
 // with none it refuses (returns an error) rather than deleting unprompted; with
 // one it shows a confirmation form. canPrompt is passed in (not queried) so the
 // decision is unit-testable without a TTY. label is the human description of
 // the target, e.g. `org acme (01J…)`.
-func confirmControlPlaneDeletion(ctx context.Context, w io.Writer, label string, force, canPrompt bool) (bool, error) {
+func confirmDeletion(ctx context.Context, w io.Writer, label string, force, canPrompt bool) (bool, error) {
 	if force {
 		return true, nil
 	}

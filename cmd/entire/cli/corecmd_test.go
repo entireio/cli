@@ -20,14 +20,14 @@ func TestConfirmControlPlaneDeletion(t *testing.T) {
 
 	// --force proceeds without prompting (no TTY needed).
 	var buf bytes.Buffer
-	proceed, err := confirmControlPlaneDeletion(t.Context(), &buf, "org acme (01J)", true, false)
+	proceed, err := confirmDeletion(t.Context(), &buf, "org acme (01J)", true, false)
 	if err != nil || !proceed {
 		t.Fatalf("force: got (proceed=%v, err=%v), want (true, nil)", proceed, err)
 	}
 
 	// Non-interactive without --force must refuse, not delete unprompted.
 	buf.Reset()
-	proceed, err = confirmControlPlaneDeletion(t.Context(), &buf, "org acme (01J)", false, false)
+	proceed, err = confirmDeletion(t.Context(), &buf, "org acme (01J)", false, false)
 	if err == nil {
 		t.Fatalf("non-interactive without --force: expected error, got nil (proceed=%v)", proceed)
 	}
@@ -45,7 +45,7 @@ func TestConfirmControlPlaneDeletion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	buf.Reset()
-	proceed, err = confirmControlPlaneDeletion(ctx, &buf, "org acme (01J)", false, true)
+	proceed, err = confirmDeletion(ctx, &buf, "org acme (01J)", false, true)
 	if err != nil || proceed {
 		t.Fatalf("cancelled ctx: got (proceed=%v, err=%v), want (false, nil)", proceed, err)
 	}

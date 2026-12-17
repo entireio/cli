@@ -37,7 +37,7 @@ func newPersonalRepoResetCmd() *cobra.Command {
 			}
 			label := fmt.Sprintf("the personal store %s (%d %s, %s)", dir, sessions, pluralize("session", sessions), humanizeBytes(int(size)))
 			fmt.Fprintf(w, "This removes %s.\n", label)
-			proceed, err := confirmControlPlaneDeletion(ctx, w, label, forceRequested(cmd), interactive.CanPromptInteractively())
+			proceed, err := confirmDeletion(ctx, w, label, forceRequested(cmd), interactive.CanPromptInteractively())
 			if err != nil || !proceed {
 				return err
 			}

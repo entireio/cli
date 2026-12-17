@@ -9,8 +9,8 @@
 //     api_discovery.json). $XDG_CACHE_HOME/entire if set, else
 //     ~/.cache/entire.
 //   - Data: the personal session store, data that is neither
-//     configuration nor evictable. Managed plugins keep their own resolver
-//     (pluginParentDir in the cli package). $ENTIRE_DATA_DIR if set, else
+//     configuration nor evictable. Managed plugins share its parent
+//     (DataHome) under their own override. $ENTIRE_DATA_DIR if set, else
 //     $XDG_DATA_HOME/entire (LOCALAPPDATA\entire on Windows), else
 //     ~/.local/share/entire.
 //
@@ -200,20 +200,14 @@ func DataDirChecked() (string, error) {
 	return dataDir()
 }
 
-// dataDir resolves the data directory: ENTIRE_DATA_DIR, then the platform's
-// own variable (LOCALAPPDATA on Windows, XDG_DATA_HOME elsewhere; XDG is
-// ignored on Windows, whose users expect Windows conventions), then the
-// go-test fallback, then the home-relative default.
+// dataDir resolves the data directory: ENTIRE_DATA_DIR, then DataHome, then
+// the go-test fallback, then DataHomeUnder the home directory.
 func dataDir() (string, error) {
 	if dir := os.Getenv(EnvDataDir); dir != "" {
 		return dir, RequireAbsoluteOverride(EnvDataDir, dir)
 	}
-	parentVar, homeParts := envDataHome, []string{".local", "share", "entire"}
-	if runtime.GOOS == goosWindows {
-		parentVar, homeParts = envLocalAppData, []string{"AppData", "Local", "entire"}
-	}
-	if parent := os.Getenv(parentVar); parent != "" {
-		return filepath.Join(parent, "entire"), RequireAbsoluteOverride(parentVar, parent)
+	if parent, set, err := DataHome(); set {
+		return filepath.Join(parent, "entire"), err
 	}
 	if dir, ok := testdirs.Dir("data"); ok {
 		return filepath.Join(dir, "entire"), nil
@@ -221,9 +215,34 @@ func dataDir() (string, error) {
 	home, err := Home()
 	if err != nil {
 		// See configDir: the fallback is usable, so there is nothing to report.
-		return ownFallbackDir(homeParts...), nil //nolint:nilerr // see ownFallbackDir
+		return ownFallbackDir(DataHomeUnder(""), "entire"), nil //nolint:nilerr // see ownFallbackDir
 	}
-	return filepath.Join(append([]string{home}, homeParts...)...), nil
+	return filepath.Join(DataHomeUnder(home), "entire"), nil
+}
+
+// DataHome returns the platform's per-user data parent, which the data
+// directory and managed plugins sit under: $LOCALAPPDATA on Windows,
+// $XDG_DATA_HOME elsewhere (XDG is ignored on Windows, whose users expect
+// Windows conventions). set is false when that variable is unset; a set
+// value that is not absolute is reported.
+func DataHome() (dir string, set bool, err error) {
+	name := envDataHome
+	if runtime.GOOS == goosWindows {
+		name = envLocalAppData
+	}
+	if dir = os.Getenv(name); dir == "" {
+		return "", false, nil
+	}
+	return dir, true, RequireAbsoluteOverride(name, dir)
+}
+
+// DataHomeUnder is DataHome's default under home: home\AppData\Local on
+// Windows, home/.local/share elsewhere.
+func DataHomeUnder(home string) string {
+	if runtime.GOOS == goosWindows {
+		return filepath.Join(home, "AppData", "Local")
+	}
+	return filepath.Join(home, ".local", "share")
 }
 
 // ownFallbackDir builds the home-relative default for a machine where

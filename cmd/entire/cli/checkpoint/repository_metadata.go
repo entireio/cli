@@ -13,7 +13,7 @@ import (
 
 // repositoryRoot is the directory git commands for repo run in: the worktree
 // root, or the git directory itself for a bare repository (the personal
-// checkpoint store, see OpenRefsStoreAt).
+// session store, opened by strategy.openPersonalStore).
 func repositoryRoot(repo *git.Repository) (string, error) {
 	root, _, err := repositoryRootAndBare(repo)
 	return root, err
