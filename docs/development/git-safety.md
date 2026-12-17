@@ -171,7 +171,8 @@ replaces the file, so the user's pull fails with "no such ref was fetched",
 histories" (it tried to merge the checkpoint branch). Issue #3399 measured 143
 of 200 pulls failing against a loop of checkpoint fetches, and none with the
 flag. Entire reads fetched objects through the refspec's destination ref, never
-through FETCH_HEAD.
+through FETCH_HEAD. The flag needs Git 2.29, the minimum the README and
+installation docs state; don't add a version fallback.
 
 The one exception fetches into Entire's own plugin index clone, where the
 following `reset --hard FETCH_HEAD` needs the file.
