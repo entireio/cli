@@ -302,6 +302,31 @@ func TestResolveTrailCheckpointSessionsIncludesAllBranchCheckpoints(t *testing.T
 	}
 }
 
+// A trail branch with neither a local nor a remote-tracking ref has simply not
+// been fetched; the preview must not claim origin lacks it, since resume goes
+// on to offer fetching it from origin.
+func TestResolveTrailResumeSessionContextsReportsUnfetchedBranch(t *testing.T) {
+	newTrailResumeCheckpointTestRepo(t)
+
+	sessions, skipped, err := resolveTrailResumeSessionContexts(context.Background(), "feature/never-fetched")
+	if err == nil {
+		t.Fatalf("resolveTrailResumeSessionContexts() error = nil, sessions = %#v", sessions)
+	}
+	_, _, unavailable := knownTrailResumeSessionsForContext(sessions, skipped, err)
+	if want := "branch 'feature/never-fetched' has not been fetched yet"; unavailable != want {
+		t.Fatalf("unavailable = %q, want %q", unavailable, want)
+	}
+
+	var out strings.Builder
+	printTrailResumeSessions(&out, nil, unavailable, 0)
+	if !strings.Contains(out.String(), "unavailable before restore: branch 'feature/never-fetched' has not been fetched yet") {
+		t.Fatalf("sessions section = %q", out.String())
+	}
+	if strings.Contains(out.String(), "on origin") {
+		t.Fatalf("sessions section claims the branch is missing on origin:\n%s", out.String())
+	}
+}
+
 var remoteOnlyTrailCheckpointRuns atomic.Int64
 
 // remoteOnlyTrailCheckpoint is a teammate's trail as seen from a fresh clone:

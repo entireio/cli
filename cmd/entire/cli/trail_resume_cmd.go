@@ -224,8 +224,7 @@ func runTrailResume(cmd *cobra.Command, mode *trailMode, opts trailResumeOptions
 	}
 
 	sessions, sessionsSkipped, sessionErr := resolveTrailResumeSessionContexts(ctx, branch)
-	// An unavailable section is reported once, inside the context below (text
-	// and JSON alike), not again as a stderr warning.
+	// Unavailable sections are reported in the resume context (text and JSON).
 	sessions, sessionsSkipped, sessionsUnavailable := knownTrailResumeSessionsForContext(sessions, sessionsSkipped, sessionErr)
 
 	findings, findingsErr := loadTrailResumeFindingsContext(ctx, client, found.ID)
