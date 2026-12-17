@@ -2113,6 +2113,83 @@ func TestSessionIntent_TurnEndKeepsIntentHookRecordedThisTurn(t *testing.T) {
 	require.Equal(t, "restyle every button", sessionIntentState(t, env, sess.ID).Text)
 }
 
+// An intent the tool hook recorded is never replaced from the transcript, in
+// a later turn either: the hook saw that echo, the transcript read did not.
+func TestSessionIntent_TurnEndNeverReplacesHookIntent(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sess := env.NewSession()
+	startClaudeTurn(t, env, sess, "make the button red")
+	echo := intentEchoCommand("restyle every button")
+	writeClaudeTurn(t, sess, "make the button red", ran(echo))
+	runClaudeSessionIntentHook(t, env, sess.ID, echo)
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+
+	runUncaughtIntentTurn(t, env, sess, ran(intentEchoCommand("make the button red")))
+	require.Equal(t, "restyle every button", sessionIntentState(t, env, sess.ID).Text)
+}
+
+// An intent the turn end read is replaced by a newer echo the hook also
+// missed, in a later turn.
+func TestSessionIntent_TurnEndReplacesItsOwnIntent(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sess := env.NewSession()
+	runUncaughtIntentTurn(t, env, sess, ran(intentEchoCommand("make the button red")))
+	si := sessionIntentState(t, env, sess.ID)
+	require.Equal(t, "make the button red", si.Text)
+	require.True(t, si.ReadAtTurnEnd)
+
+	runUncaughtIntentTurn(t, env, sess, ran(intentEchoCommand("restyle every button")))
+	require.Equal(t, "restyle every button", sessionIntentState(t, env, sess.ID).Text)
+}
+
+// A second Stop for the same turn, reading an older snapshot of the
+// transcript (here the leftover turn start state of a turn that ended), does
+// not put back an echo older than the intent the first one recorded.
+func TestSessionIntent_StaleTurnEndKeepsNewerIntent(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sess := env.NewSession()
+	startClaudeTurn(t, env, sess, "make the button red")
+	prePrompt := filepath.Join(env.RepoDir, ".entire", "tmp", "pre-prompt-"+sess.ID+".json")
+	turnStart, err := os.ReadFile(prePrompt)
+	require.NoError(t, err)
+
+	writeClaudeTurn(t, sess, "make the button red", ran(intentEchoCommand("make the button red")))
+	olderSnapshot, err := os.ReadFile(sess.TranscriptPath)
+	require.NoError(t, err)
+	b := sess.TranscriptBuilder
+	id := b.AddBashToolUse(intentEchoCommand("restyle every button"))
+	b.AddToolResultContent(id, "Entire-Session-Intent: restyle every button\n", false)
+	require.NoError(t, b.WriteToFile(sess.TranscriptPath))
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	require.Equal(t, "restyle every button", sessionIntentState(t, env, sess.ID).Text)
+
+	require.NoError(t, os.WriteFile(prePrompt, turnStart, 0o600))
+	require.NoError(t, os.WriteFile(sess.TranscriptPath, olderSnapshot, 0o600))
+	require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+	require.Equal(t, "restyle every button", sessionIntentState(t, env, sess.ID).Text)
+}
+
+// The hook's write takes the intent over from the turn end: a later echo the
+// hook missed no longer replaces it.
+func TestSessionIntent_HookTakesOverTurnEndIntent(t *testing.T) {
+	t.Parallel()
+	env, _ := newSessionIntentEnv(t)
+	sess := env.NewSession()
+	runUncaughtIntentTurn(t, env, sess, ran(intentEchoCommand("make the button red")))
+	require.True(t, sessionIntentState(t, env, sess.ID).ReadAtTurnEnd)
+
+	runClaudeSessionIntentHook(t, env, sess.ID, intentEchoCommand("restyle every button"))
+	si := sessionIntentState(t, env, sess.ID)
+	require.Equal(t, "restyle every button", si.Text)
+	require.False(t, si.ReadAtTurnEnd, "the hook's write clears the flag")
+
+	runUncaughtIntentTurn(t, env, sess, ran(intentEchoCommand("ship the footer")))
+	require.Equal(t, "restyle every button", sessionIntentState(t, env, sess.ID).Text)
+}
+
 // The turn end records nothing unless the transcript shows the tool hook would
 // have recorded the intent, the turn start knew where the turn's lines begin,
 // and sharing was on at both ends of the turn and the session may share.
@@ -2180,26 +2257,29 @@ func TestSessionIntent_TurnEndRecordsNothing(t *testing.T) {
 		require.Nil(t, sessionIntentState(t, env, sess.ID))
 	})
 
-	t.Run("turn start state from an older version", func(t *testing.T) {
-		t.Parallel()
-		env, _ := newSessionIntentEnv(t)
-		sess := env.NewSession()
-		startClaudeTurn(t, env, sess, "make the button red")
-		prePrompt := filepath.Join(env.RepoDir, ".entire", "tmp", "pre-prompt-"+sess.ID+".json")
-		var state map[string]any
-		raw, err := os.ReadFile(prePrompt)
-		require.NoError(t, err)
-		require.NoError(t, json.Unmarshal(raw, &state))
-		require.Equal(t, true, state["transcript_position_known"])
-		delete(state, "transcript_position_known")
-		delete(state, "session_intent_on")
-		raw, err = json.Marshal(state)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(prePrompt, raw, 0o600))
-		writeClaudeTurn(t, sess, "make the button red", ran(echo))
-		require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
-		require.Nil(t, sessionIntentState(t, env, sess.ID))
-	})
+	// State written before a flag existed lacks it; either flag missing alone
+	// is enough to record nothing.
+	for _, flag := range []string{"transcript_position_known", "session_intent_on"} {
+		t.Run("turn start state without "+flag, func(t *testing.T) {
+			t.Parallel()
+			env, _ := newSessionIntentEnv(t)
+			sess := env.NewSession()
+			startClaudeTurn(t, env, sess, "make the button red")
+			prePrompt := filepath.Join(env.RepoDir, ".entire", "tmp", "pre-prompt-"+sess.ID+".json")
+			var state map[string]any
+			raw, err := os.ReadFile(prePrompt)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &state))
+			require.Equal(t, true, state[flag])
+			delete(state, flag)
+			raw, err = json.Marshal(state)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(prePrompt, raw, 0o600))
+			writeClaudeTurn(t, sess, "make the button red", ran(echo))
+			require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+			require.Nil(t, sessionIntentState(t, env, sess.ID))
+		})
+	}
 
 	t.Run("sharing turned on during the turn", func(t *testing.T) {
 		t.Parallel()
@@ -2268,7 +2348,34 @@ func TestSessionIntent_TurnEndRecordsNothing(t *testing.T) {
 		require.Nil(t, sessionIntentState(t, env, sess.ID))
 	})
 
-	t.Run("ended session", func(t *testing.T) {
+	// A session ended mid-turn (its end hook may land before the async tool
+	// hook) records nothing, whichever end marker its state carries.
+	for _, tc := range []struct {
+		name string
+		end  func(state *strategy.SessionState)
+	}{
+		{"session in the ended phase", func(state *strategy.SessionState) { state.Phase = session.PhaseEnded }},
+		{"session with an end time", func(state *strategy.SessionState) {
+			ended := time.Now()
+			state.EndedAt = &ended
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, _ := newSessionIntentEnv(t)
+			sess := env.NewSession()
+			startClaudeTurn(t, env, sess, "make the button red")
+			writeClaudeTurn(t, sess, "make the button red", ran(echo))
+			state, err := env.GetSessionState(sess.ID)
+			require.NoError(t, err)
+			tc.end(state)
+			require.NoError(t, env.WriteSessionState(sess.ID, state))
+			require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
+			require.Nil(t, sessionIntentState(t, env, sess.ID))
+		})
+	}
+
+	t.Run("intent already ended", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newSessionIntentEnv(t)
 		sess := env.NewSession()
@@ -2277,11 +2384,11 @@ func TestSessionIntent_TurnEndRecordsNothing(t *testing.T) {
 		state, err := env.GetSessionState(sess.ID)
 		require.NoError(t, err)
 		ended := time.Now()
-		state.Phase = session.PhaseEnded
-		state.EndedAt = &ended
+		// Read at turn end and older than the echo, so only its end keeps it.
+		state.SessionIntent = &session.IntentState{Text: "an earlier goal", SetAt: ended.Add(-time.Hour), ReadAtTurnEnd: true, EndedAt: &ended}
 		require.NoError(t, env.WriteSessionState(sess.ID, state))
 		require.NoError(t, env.SimulateStop(sess.ID, sess.TranscriptPath))
-		require.Nil(t, sessionIntentState(t, env, sess.ID))
+		require.Equal(t, "an earlier goal", sessionIntentState(t, env, sess.ID).Text)
 	})
 
 	t.Run("turn in another worktree", func(t *testing.T) {

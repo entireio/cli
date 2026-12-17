@@ -16,8 +16,8 @@ import (
 // only when the turn start read where those lines begin and sharing was on
 // then, so an echo from an earlier turn, or from before sharing was turned on,
 // is never sent. It then goes through recordSessionIntent's opt-out,
-// redaction and session checks, and leaves alone an intent recorded since the
-// turn started: the hook caught that one, and a transcript read is no newer.
+// redaction and session checks, and never replaces an intent a tool hook
+// recorded (see storeSessionIntent).
 func recordTurnSessionIntent(ctx context.Context, ag agent.Agent, sessionID string, preState *PrePromptState, transcriptData []byte) {
 	reader, ok := agent.AsTurnSessionIntentReader(ag)
 	if !ok || sessionID == "" || sessionID == unknownSessionID || preState == nil ||
@@ -33,8 +33,9 @@ func recordTurnSessionIntent(ctx context.Context, ag agent.Agent, sessionID stri
 	stated, ok := reader.TurnSessionIntent(transcriptData, agent.TranscriptTurn{
 		SessionID: sessionID, FromOffset: preState.TranscriptOffset, StartedAt: turnStart,
 	})
-	if !ok {
+	// A zero StatedAt would read as the hook's path to storeSessionIntent.
+	if !ok || stated.StatedAt.IsZero() {
 		return
 	}
-	storeSessionIntent(ctx, sessionID, stated.Text, turnStart)
+	storeSessionIntent(ctx, sessionID, stated.Text, stated.StatedAt)
 }

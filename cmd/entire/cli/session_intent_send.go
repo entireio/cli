@@ -86,13 +86,12 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 	storeSessionIntent(ctx, sessionID, intent, time.Time{})
 }
 
-// storeSessionIntent is recordSessionIntent for an intent read at turn end
-// when turnStart is set: it then also leaves alone an intent recorded at or
-// after turnStart, which a tool hook caught during the turn and which is at
-// least as new as anything read from the transcript. turnStart has whole
-// seconds, so an intent recorded earlier in the second the turn started is
-// kept as well.
-func storeSessionIntent(ctx context.Context, sessionID, intent string, turnStart time.Time) {
+// storeSessionIntent is recordSessionIntent for an intent read from the
+// turn's transcript at turn end when statedAt, the time of the line that
+// states it, is set. Such an intent never replaces one a tool hook recorded:
+// it is stored only over no intent, or over one also read at turn end that
+// was set before statedAt, so a stale read cannot put an older echo back.
+func storeSessionIntent(ctx context.Context, sessionID, intent string, statedAt time.Time) {
 	logCtx := logging.WithComponent(ctx, "session-intent")
 	if !sessionIntentSendingOn(ctx) {
 		return
@@ -134,11 +133,13 @@ func storeSessionIntent(ctx context.Context, sessionID, intent string, turnStart
 		if si.Text == text || si.EndedAt != nil {
 			return strategy.ErrMutationSkip
 		}
-		if !turnStart.IsZero() && si.Text != "" && !si.SetAt.Before(turnStart) {
+		readAtTurnEnd := !statedAt.IsZero()
+		if readAtTurnEnd && si.Text != "" && (!si.ReadAtTurnEnd || !statedAt.After(si.SetAt)) {
 			return strategy.ErrMutationSkip
 		}
 		si.Text = text
 		si.SetAt = now
+		si.ReadAtTurnEnd = readAtTurnEnd
 		if !si.Blocked(now) {
 			si.SpawnedAt = &now
 			spawn = true
