@@ -305,7 +305,7 @@ this one is decided.
 
 The same rule reaches the agents' own relocation variables through
 `agent.ResolveHome` (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`,
-`FACTORY_HOME_OVERRIDE`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`),
+`FACTORY_HOME_OVERRIDE`, `GEMINI_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`),
 for a different reason: nothing of Entire's is protected there, but Entire has
 to agree with where the agent wrote, and a relative value resolves against the
 repo root inside a hook and against the user's cwd in `session resume`. The

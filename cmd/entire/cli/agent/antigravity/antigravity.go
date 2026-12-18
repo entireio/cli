@@ -77,22 +77,26 @@ func (a *AntigravityAgent) GetSessionDir(_ string) (string, error) {
 	return a.HomeLayout().StoresUnder(home)[0], nil
 }
 
-// SessionHome returns ~/.gemini, the directory every Antigravity surface keeps
-// its data in. agy has no variable that relocates it.
+// SessionHome returns the directory every Antigravity surface keeps its data
+// in: $GEMINI_HOME when set, else ~/.gemini. agy reads GEMINI_HOME, and hosts
+// such as T3 Code set it to a private profile; hooks inherit it from agy.
 func (a *AntigravityAgent) SessionHome() (string, error) {
-	homeDir, err := os.UserHomeDir()
+	home, err := agent.ResolveHome("GEMINI_HOME", ".gemini")
 	if err != nil {
-		return "", fmt.Errorf("antigravity: failed to get home directory: %w", err)
+		return "", fmt.Errorf("antigravity: %w", err)
 	}
-	return filepath.Join(homeDir, ".gemini"), nil
+	return home, nil
 }
 
 // HomeLayout reports one brain per Antigravity surface sharing agy's
 // hooks.json: the CLI's first, then the IDE's through 2.5.x, then the 2.0
-// app's (which the IDE also uses from 2.6.0). Hook payloads carry
+// app's (which the IDE also uses from 2.6.0), then the Agent Client Protocol
+// server's, which clients such as T3 Code run. Hook payloads carry
 // transcriptPath values inside the surface's own brain.
 func (a *AntigravityAgent) HomeLayout() agent.HomeLayout {
-	return agent.HomeLayout{Stores: []string{"antigravity-cli/brain", "antigravity-ide/brain", "antigravity/brain"}}
+	return agent.HomeLayout{Stores: []string{
+		"antigravity-cli/brain", "antigravity-ide/brain", "antigravity/brain", "antigravity-acp/brain",
+	}}
 }
 
 var _ agent.HomeLayoutProvider = (*AntigravityAgent)(nil)
