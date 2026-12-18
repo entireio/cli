@@ -86,12 +86,14 @@ func overlapField(s string, maxRunes int) string {
 	// separate lines stay apart. Then every rune that is not graphic goes:
 	// controls, format characters (bidi controls, zero-width characters
 	// including the joiner, BOM, soft hyphen, tag characters), private use and
-	// unassigned code points. Invalid UTF-8 was already read as U+FFFD.
+	// unassigned code points. So do the runes Go counts as graphic that render
+	// as nothing (see overlapInvisible). Invalid UTF-8 was already read as
+	// U+FFFD.
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
-		case !unicode.IsGraphic(r):
+		case !unicode.IsGraphic(r), overlapInvisible(r):
 			return -1
 		}
 		return r
@@ -101,6 +103,21 @@ func overlapField(s string, maxRunes int) string {
 		s = string(runes[:maxRunes])
 	}
 	return strings.TrimSpace(s)
+}
+
+// overlapBrailleBlank is U+2800, a braille cell with no dots: a symbol to
+// Unicode, a blank to the eye.
+const overlapBrailleBlank = '\u2800'
+
+// overlapInvisible reports whether r is graphic to unicode.IsGraphic yet
+// shows nothing: a variation selector (including Mongolian's), or another
+// default-ignorable code point such as the combining grapheme joiner and the
+// Hangul fillers, or the braille blank. The rest of Default_Ignorable_Code_Point
+// is format or unassigned, which IsGraphic already rejects.
+func overlapInvisible(r rune) bool {
+	return r == overlapBrailleBlank ||
+		unicode.Is(unicode.Variation_Selector, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
 }
 
 // overlapOnlyASCIIWordOr reports whether s holds only ASCII letters, digits

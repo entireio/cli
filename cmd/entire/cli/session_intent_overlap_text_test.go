@@ -207,6 +207,66 @@ func TestOverlapField(t *testing.T) {
 	}
 }
 
+// overlapInvisibleGraphicRunes render as nothing, most of them while being
+// graphic to Go, so a field made of them would look empty and one sprinkled
+// with them could hide text. Listed by code point rather than by Unicode property so the test does
+// not share the predicate it checks.
+var overlapInvisibleGraphicRunes = []rune{
+	0x034F,                         // combining grapheme joiner
+	0x115F, 0x1160, 0x3164, 0xFFA0, // Hangul fillers
+	0x17B4, 0x17B5, // Khmer inherent vowels
+	0x180B, 0x180C, 0x180D, 0x180E, 0x180F, // Mongolian variation selectors and vowel separator
+	0x2800,                                 // braille pattern blank
+	0xFE00, 0xFE01, 0xFE07, 0xFE0E, 0xFE0F, // variation selectors
+	0xE0100, 0xE0101, 0xE0150, 0xE01EF, // variation selectors supplement
+	0xE0000, 0xE0002, 0xE001F, 0xE0080, 0xE00FF, // default ignorable, tag block remainder
+	0xE01F0, 0xE0500, 0xE0FFF, // default ignorable, reserved
+	0xFFF0, 0xFFF8, // default ignorable, specials
+	0x2065, // default ignorable, reserved
+}
+
+// requireNoInvisibleRunes fails if s carries any overlapInvisibleGraphicRunes.
+func requireNoInvisibleRunes(t *testing.T, s string) {
+	t.Helper()
+	for _, r := range overlapInvisibleGraphicRunes {
+		require.NotContains(t, s, string(r), "carries invisible rune %U: %q", r, s)
+	}
+}
+
+func TestOverlapField_DropsInvisibleGraphicRunes(t *testing.T) {
+	t.Parallel()
+	for _, r := range overlapInvisibleGraphicRunes {
+		t.Run(fmt.Sprintf("%U", r), func(t *testing.T) {
+			t.Parallel()
+			got := overlapField("a"+string(r)+"b", 100)
+			require.Equal(t, "ab", got)
+			require.Empty(t, overlapField(strings.Repeat(string(r), 5), 100), "a field of only %U is empty", r)
+		})
+	}
+}
+
+// An owner or intent made only of invisible runes is left out, and none of
+// them reaches the rendered text.
+func TestOverlapCheckInjectionText_InvisibleGraphicRunes(t *testing.T) {
+	t.Parallel()
+	var invisible strings.Builder
+	for _, r := range overlapInvisibleGraphicRunes {
+		invisible.WriteRune(r)
+	}
+	hidden := invisible.String()
+	require.Empty(t, overlapCheckInjectionText([]overlapCheckRow{
+		overlapTextRow("o", "codex", "", hidden, time.Minute),
+	}, overlapNow), "an intent of only invisible runes is no intent")
+
+	rows := []overlapCheckRow{
+		overlapTextRow(hidden, "codex", "", "work", time.Minute),
+		overlapTextRow("mo"+hidden+"na", "codex", "", "fix"+hidden+" it", time.Minute),
+	}
+	text := overlapCheckInjectionText(rows, overlapNow)
+	requireNoInvisibleRunes(t, text)
+	require.Equal(t, []string{"- codex, seen 1m ago: work", "- mona, codex, seen 1m ago: fix it"}, overlapTextLines(t, text))
+}
+
 func TestOverlapField_RuneCap(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -360,6 +420,9 @@ func TestOverlapCheckInjectionText_RandomInputsKeepStructure(t *testing.T) {
 		"\U000E0041", "\ue000", "\xff", "\xc3",
 		overlapTestHeader, overlapTestFooter, overlapCheckMarker,
 	}
+	for _, r := range overlapInvisibleGraphicRunes {
+		pieces = append(pieces, string(r))
+	}
 	rng := rand.New(rand.NewPCG(1, 2))
 	randomText := func() string {
 		var b strings.Builder
@@ -382,6 +445,7 @@ func TestOverlapCheckInjectionText_RandomInputsKeepStructure(t *testing.T) {
 			continue
 		}
 		rendered++
+		requireNoInvisibleRunes(t, text)
 		lines := overlapTextLines(t, text)
 		require.LessOrEqual(t, len(lines), min(len(rows), overlapCheckMaxRows))
 	}
