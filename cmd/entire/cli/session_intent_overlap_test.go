@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +20,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
+	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -90,6 +95,25 @@ func TestOverlapRows_KeepsTheTenNewest(t *testing.T) {
 	require.Len(t, got, overlapCheckMaxRows)
 	require.Equal(t, "intent 13", got[0].Intent)
 	require.Equal(t, "intent 4", got[9].Intent)
+}
+
+// An intent that cleans to nothing takes no slot: newer rows of only
+// invisible runes must not crowd a real one out of the ten, then vanish when
+// the text is rendered.
+func TestOverlapRows_InvisibleIntentsTakeNoSlot(t *testing.T) {
+	t.Parallel()
+	invisible := []string{"\u200b\u200d", "\u2060\ufeff", "\u00ad", "\u202e\u2066", "\U000E0041", "\u034f", "\u3164", "\ufe0f", "\u2800", "\U000E0100"}
+	var rows []sessionIntentRow
+	for i := range overlapCheckMaxRows {
+		rows = append(rows, overlapRow(fmt.Sprintf("hidden-%d", i), invisible[i%len(invisible)], time.Duration(i)*time.Second))
+	}
+	rows = append(rows, overlapRow("real", "rotate the deploy key", 30*time.Minute))
+
+	got := overlapRows(rows, "me", overlapNow)
+
+	require.Equal(t, []string{"rotate the deploy key"}, overlapIntents(got))
+	text := overlapCheckInjectionText(got, overlapNow)
+	require.Contains(t, text, ": rotate the deploy key\n")
 }
 
 // A row keeps what the check shows and nothing else: no session ID, and one
@@ -480,17 +504,157 @@ func TestRunFetchSessionIntentOverlap_TurnedOffSinceSpawn(t *testing.T) {
 }
 
 // Without --insecure-http-auth a plain-HTTP API override is refused before
-// any request, and nothing is written: a refusal is not a failed fetch.
+// any request, and the cache records a failed fetch, so the first prompt
+// decides the session rather than leaving it waiting for a cache forever.
 func TestRunFetchSessionIntentOverlap_InsecureOverrideRefused(t *testing.T) {
 	// Cannot use t.Parallel(): t.Chdir, t.Setenv and the client seam.
 	overlapFetchRepo(t)
+	require.NoError(t, strategy.SaveSessionState(context.Background(), makeSessionState(overlapFetchSession, session.PhaseActive)))
 	t.Setenv(api.BaseURLEnvVar, "http://127.0.0.1:1")
 	opened := stubOverlapClient(t, clientFor(overlapListServer(t, http.StatusOK, nil)))
 
 	require.NoError(t, runFetchSessionIntentOverlap(context.Background(), overlapFetchSession, false))
 
-	require.False(t, overlapCacheExists(t, overlapFetchSession))
+	cache := readOverlapCache(t)
+	require.True(t, cache.Failed)
+	require.Empty(t, cache.Rows)
+	require.False(t, cache.FetchedAt.IsZero())
 	require.Zero(t, opened.Load())
+
+	require.Empty(t, overlapCheckInjection(context.Background(), claudeOverlapAgent(), overlapFetchSession))
+	require.True(t, overlapCheckDone(t, overlapFetchSession), "a refused fetch is a decided failure")
+	require.False(t, overlapCacheExists(t, overlapFetchSession))
+}
+
+// A session already decided, as by an earlier start before a resume, gets no
+// cache: it would leave other people's text on disk that nothing removes. A
+// session with no state yet, or one still undecided, gets its cache.
+func TestRunFetchSessionIntentOverlap_DecidedSessionGetsNoCache(t *testing.T) {
+	tests := []struct {
+		name      string
+		state     bool
+		done      bool
+		wantCache bool
+	}{
+		{name: "no state yet", wantCache: true},
+		{name: "undecided", state: true, wantCache: true},
+		{name: "decided", state: true, done: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir, t.Setenv and the client seam.
+			overlapFetchRepo(t)
+			if tt.state {
+				state := makeSessionState(overlapFetchSession, session.PhaseActive)
+				state.OverlapCheckDone = tt.done
+				require.NoError(t, strategy.SaveSessionState(context.Background(), state))
+			}
+			stubOverlapClient(t, clientFor(overlapListServer(t, http.StatusOK, []map[string]any{
+				{"agent": "codex", "session_id": "other-1", "intent": "rotate the deploy key", "last_seen_at": time.Now().UTC().Format(time.RFC3339)},
+			})))
+
+			require.NoError(t, runFetchSessionIntentOverlap(context.Background(), overlapFetchSession, true))
+
+			require.Equal(t, tt.wantCache, overlapCacheExists(t, overlapFetchSession))
+		})
+	}
+}
+
+// overlapTestLogger returns a context logging at debug level to a file, and a
+// function that closes the logger and returns everything it wrote.
+func overlapTestLogger(t *testing.T) (context.Context, func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	logger, err := logging.New(logging.Config{Root: entiredir.OpenerAt(dir), Dir: logging.LogsName, Level: slog.LevelDebug})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logger.Close() })
+	return logging.WithLogger(context.Background(), logger), func() string {
+		require.NoError(t, logger.Close())
+		data, err := os.ReadFile(filepath.Join(dir, logging.LogsDir, logging.LogFileName))
+		require.NoError(t, err)
+		return string(data)
+	}
+}
+
+// A failed fetch logs only what kind of failure it was: an error's text can
+// carry the server's response, which may echo another session's row, or a
+// value from the list quoted back.
+func TestRunFetchSessionIntentOverlap_FailureLogCarriesNoServerText(t *testing.T) {
+	const sentinel = "SENTINEL-other-persons-intent"
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		want    []string
+	}{
+		{name: "server error echoes a row", handler: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, `{"error":{"code":"boom","message":"%s"},"detail":"%s","request_id":"%s"}`, sentinel, sentinel, sentinel)
+		}, want: []string{`"failure":"http_status"`, `"status":500`}},
+		{name: "malformed last seen", handler: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"session_intents":[{"agent":"codex","session_id":"x","intent":"%s","last_seen_at":"%s"}]}`, sentinel, sentinel)
+		}, want: []string{`"failure":"decode"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir, t.Setenv and the client seam.
+			overlapFetchRepo(t)
+			server := httptest.NewServer(tt.handler)
+			t.Cleanup(server.Close)
+			stubOverlapClient(t, clientFor(server))
+			ctx, logs := overlapTestLogger(t)
+
+			require.NoError(t, runFetchSessionIntentOverlap(ctx, overlapFetchSession, true))
+
+			require.True(t, readOverlapCache(t).Failed)
+			out := logs()
+			require.Contains(t, out, "session intent overlap fetch failed")
+			for _, want := range tt.want {
+				require.Contains(t, out, want)
+			}
+			require.NotContains(t, out, sentinel)
+		})
+	}
+}
+
+func TestOverlapFetchFailure(t *testing.T) {
+	t.Parallel()
+	deadline, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	t.Cleanup(cancel)
+	var v map[string]any
+	syntaxErr := json.Unmarshal([]byte(`{"a":`), &v)
+	var s string
+	typeErr := json.Unmarshal([]byte(`1`), &s)
+	_, parseErr := time.Parse(time.RFC3339, "not a time")
+	tests := []struct {
+		name       string
+		err        error
+		want       string
+		wantStatus int
+	}{
+		{name: "not logged in", err: fmt.Errorf("open repo client: %w", auth.ErrNotLoggedIn), want: "not_logged_in"},
+		{name: "not onboarded", err: fmt.Errorf("open repo client: %w", errRepoNotOnboarded), want: "not_onboarded"},
+		{name: "no repository on Entire", err: fmt.Errorf("open repo client: %w: no origin remote", errSessionIntentNoRepo), want: "no_repo"},
+		{name: "server without session intents", err: errSessionIntentsUnsupported, want: "unsupported_server"},
+		{name: "insecure override", err: fmt.Errorf("base URL check: %w", api.ErrInsecureHTTP), want: "refused_insecure"},
+		{name: "http status", err: fmt.Errorf("list session intents: %w", &api.HTTPError{StatusCode: 502, Message: "secret"}), want: "http_status", wantStatus: 502},
+		{name: "timeout", err: fmt.Errorf("list: %w", deadline.Err()), want: "timeout"},
+		{name: "canceled", err: fmt.Errorf("list: %w", context.Canceled), want: "canceled"},
+		{name: "network", err: &url.Error{Op: "Get", URL: "https://x", Err: errors.New("connection refused")}, want: "network"},
+		{name: "decode syntax", err: fmt.Errorf("decode JSON response: %w", syntaxErr), want: "decode"},
+		{name: "decode type", err: fmt.Errorf("decode JSON response: %w", typeErr), want: "decode"},
+		{name: "decode parse time", err: fmt.Errorf("decode JSON response: %w", parseErr), want: "decode"},
+		{name: "other", err: errors.New("anything else"), want: "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			kind, status := overlapFetchFailure(tt.err)
+			require.Equal(t, tt.want, kind)
+			require.Equal(t, tt.wantStatus, status)
+		})
+	}
 }
 
 func TestRunFetchSessionIntentOverlap_InvalidSessionID(t *testing.T) {

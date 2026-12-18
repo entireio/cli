@@ -203,9 +203,22 @@ func TestOverlapCheck_RepoSettingsCannotTurnItOn(t *testing.T) {
 	require.NoFileExists(t, overlapCachePath(env, sessionID))
 }
 
-// A Claude Code session start with the check on starts the fetch. Hooks never
-// pass --insecure-http-auth, so against the fake's plain-HTTP API the fetch is
-// refused before any request and writes nothing.
+// waitHookFetchRefused waits for the fetch a session start hook spawned to
+// finish. Hooks never pass --insecure-http-auth, so against the fake's
+// plain-HTTP API that fetch is refused and records a failure; waiting for the
+// record keeps it from landing on top of a cache a test writes afterwards.
+func waitHookFetchRefused(t *testing.T, env *TestEnv, sessionID string) {
+	t.Helper()
+	waitUntil(t, "the session start's fetch recorded no failure", func() bool {
+		data, err := os.ReadFile(overlapCachePath(env, sessionID))
+		var cache overlapCache
+		return err == nil && json.Unmarshal(data, &cache) == nil && cache.Failed
+	})
+}
+
+// A Claude Code session start with the check on starts the fetch. Against the
+// fake's plain-HTTP API it is refused before any request and records a failed
+// fetch, so the session is decided rather than left waiting.
 func TestOverlapCheck_SessionStartSpawnsFetch(t *testing.T) {
 	t.Parallel()
 	env, server := newOverlapCheckEnv(t)
@@ -214,13 +227,11 @@ func TestOverlapCheck_SessionStartSpawnsFetch(t *testing.T) {
 	out := env.SimulateSessionStartWithOutput(sess.ID)
 	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
 
-	logPath := filepath.Join(env.RepoDir, ".entire", "logs", "entire.log")
-	waitUntil(t, "the session start started no fetch", func() bool {
-		data, err := os.ReadFile(logPath)
-		return err == nil && strings.Contains(string(data), "session intent overlap fetch refused")
-	})
+	waitHookFetchRefused(t, env, sess.ID)
 	require.Empty(t, server.listCursorsSeen(), "a hook-started fetch must not ask without --insecure-http-auth")
-	require.NoFileExists(t, overlapCachePath(env, sess.ID))
+	logged, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "logs", "entire.log"))
+	require.NoError(t, err)
+	require.Contains(t, string(logged), "refused_insecure")
 }
 
 const (
@@ -301,6 +312,7 @@ func TestOverlapCheck_FirstPromptHandsOver(t *testing.T) {
 	start := env.SimulateSessionStartWithOutput(sess.ID)
 	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
 	require.Contains(t, sessionStartBannerText(t, start.Stdout), overlapBannerLine, "the banner says the check is on")
+	waitHookFetchRefused(t, env, sess.ID)
 	runOverlapFetch(t, env, sess.ID)
 
 	first := claudePrompt(t, env, sess.ID, "make the button red")
@@ -322,6 +334,10 @@ func TestOverlapCheck_PromptBeforeFetch(t *testing.T) {
 	listOtherAndOwn(server, sess.ID)
 	start := env.SimulateSessionStartWithOutput(sess.ID)
 	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	// Stand in for a fetch still running: the hook's own has finished, and
+	// what it wrote is gone.
+	waitHookFetchRefused(t, env, sess.ID)
+	require.NoError(t, os.Remove(overlapCachePath(env, sess.ID)))
 
 	first := claudePrompt(t, env, sess.ID, "make the button red")
 	require.NotContains(t, first, overlapTextHeader)
@@ -366,6 +382,7 @@ func TestOverlapCheck_CodexFirstPromptHandsOver(t *testing.T) {
 	start := env.newHookRunner().runAgentHookWithOutput("codex", "session-start", startJSON,
 		"ENTIRE_TEST_CODEX_SESSION_DIR="+filepath.Join(env.RepoDir, ".entire", "tmp"))
 	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	waitHookFetchRefused(t, env, sessionID)
 	runOverlapFetch(t, env, sessionID)
 
 	prompt := func(turnID, text string) string {

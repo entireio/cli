@@ -449,6 +449,10 @@ func writeSettingsFileKey(ctx context.Context, w io.Writer, opts EnableOptions, 
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
+	if raw == nil {
+		// A file holding only JSON null decodes to a nil map.
+		raw = map[string]json.RawMessage{}
+	}
 	settings.DeleteKeyInAnyCase(raw, key)
 	set(targetFile, raw)
 	if err := save(ctx, path, raw); err != nil {
@@ -507,7 +511,7 @@ func reportOverlapCheck(w io.Writer, s *settings.EntireSettings, on bool) {
 		}
 	case on && !s.IsSessionIntentEnabled():
 		fmt.Fprintf(w, "Overlap check needs session intent, which is off here (turned off by %s).\n", s.SessionIntentOffBy())
-	case !on && s.OverlapCheckChosen():
+	case !on && s.IsOverlapCheckEnabled():
 		fmt.Fprintf(w, "Overlap check stays on here (turned on by %s).\n", s.OverlapCheckBy())
 	}
 }

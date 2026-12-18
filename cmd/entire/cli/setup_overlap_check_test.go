@@ -164,6 +164,47 @@ func TestConfigureCmd_OverlapCheckOffReportsWhatKeepsItOn(t *testing.T) {
 	assert.Contains(t, out, `Overlap check stays on here (turned on by repos["gh/acme/widgets"]`)
 }
 
+// Turning it off for everyone says nothing about it staying on when session
+// intent keeps it from running anyway.
+func TestConfigureCmd_OverlapCheckOffWithSessionIntentOff(t *testing.T) {
+	sessionIntentUserRepo(t)
+	runConfigure(t, "--overlap-check")
+	writeSettings(t, `{"enabled": true, "disable_session_intent": true}`)
+
+	out := runConfigure(t, "--global", "--overlap-check=false")
+
+	assert.False(t, overlapCheckOn(t))
+	assert.NotContains(t, out, "stays on")
+}
+
+// A repository settings file holding only JSON null reads as an empty object,
+// so a write to it stores its one key rather than failing.
+func TestConfigureCmd_PersonalSettingOffInNullRepoFile(t *testing.T) {
+	for _, scope := range []string{"--local", "--project"} {
+		for flag, key := range map[string]string{
+			"--overlap-check=false":  settings.UserPreferenceOverlapCheck,
+			"--session-intent=false": settings.UserPreferenceDisableSessionIntent,
+		} {
+			t.Run(scope+" "+flag, func(t *testing.T) {
+				sessionIntentUserRepo(t)
+				load := settings.LoadProjectRaw
+				if scope == "--local" {
+					load = settings.LoadLocalRaw
+					writeLocalSettings(t, "null")
+				} else {
+					writeSettings(t, "null")
+				}
+
+				_, err := runConfigureErr(t, scope, flag)
+
+				require.NoError(t, err)
+				assert.Len(t, rawSettings(t, load), 1)
+				assert.NotEmpty(t, string(rawSettings(t, load)[key]))
+			})
+		}
+	}
+}
+
 // Both personal flags apply in one run, in either scope.
 func TestConfigureCmd_SessionIntentAndOverlapCheckTogether(t *testing.T) {
 	t.Run("repository", func(t *testing.T) {
