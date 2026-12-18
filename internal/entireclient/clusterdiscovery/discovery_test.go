@@ -2,13 +2,19 @@ package clusterdiscovery
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -191,6 +197,11 @@ func TestTrustedLoginServers(t *testing.T) {
 	assert.Equal(t, []string{"https://us.entire.io", "https://eu.entire.io"}, got)
 }
 
+func TestMain(m *testing.M) {
+	retryPause = 0
+	os.Exit(m.Run())
+}
+
 func setRetryPause(t *testing.T, d time.Duration) {
 	t.Helper()
 	prev := retryPause
@@ -230,9 +241,8 @@ func answeringServer(t *testing.T, statuses ...int) (*httptest.Server, *atomic.I
 	return srv, &hits
 }
 
-// Sets the package's retry pause, so no t.Parallel.
 func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
-	setRetryPause(t, 0)
+	t.Parallel()
 
 	for _, tc := range []struct {
 		name  string
@@ -243,6 +253,7 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 		{"dropped connection", 0},
 	} {
 		t.Run(tc.name+" then 200 succeeds", func(t *testing.T) {
+			t.Parallel()
 			srv, hits := answeringServer(t, tc.first, http.StatusOK)
 
 			body, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
@@ -253,6 +264,7 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 	}
 
 	t.Run("504 twice returns the second 504", func(t *testing.T) {
+		t.Parallel()
 		srv, hits := answeringServer(t, http.StatusGatewayTimeout, http.StatusGatewayTimeout)
 
 		_, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
@@ -263,6 +275,7 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 	})
 
 	t.Run("503 is not retried", func(t *testing.T) {
+		t.Parallel()
 		srv, hits := answeringServer(t, http.StatusServiceUnavailable, http.StatusOK)
 
 		_, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
@@ -271,6 +284,7 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 	})
 
 	t.Run("404 is not retried", func(t *testing.T) {
+		t.Parallel()
 		srv, hits := answeringServer(t, http.StatusNotFound, http.StatusOK)
 
 		_, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
@@ -281,6 +295,7 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 	})
 
 	t.Run("client timeout is not retried", func(t *testing.T) {
+		t.Parallel()
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
@@ -296,6 +311,7 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 	})
 
 	t.Run("refused redirect is not retried", func(t *testing.T) {
+		t.Parallel()
 		var hits atomic.Int32
 		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
@@ -331,4 +347,34 @@ func TestDiscover_CancelDuringRetryPause(t *testing.T) {
 	require.ErrorAs(t, err, &se)
 	assert.Equal(t, http.StatusGatewayTimeout, se.Code)
 	assert.EqualValues(t, 1, hits.Load())
+}
+
+func TestIsTransient(t *testing.T) {
+	t.Parallel()
+	unreachable := func(err error) error {
+		return fmt.Errorf("%w: %w", ErrUnreachable, &url.Error{Op: "Get", URL: "https://x", Err: err})
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"502", &statusError{Code: http.StatusBadGateway}, true},
+		{"504", &statusError{Code: http.StatusGatewayTimeout}, true},
+		{"503", &statusError{Code: http.StatusServiceUnavailable}, false},
+		{"404", &statusError{Code: http.StatusNotFound}, false},
+		{"dropped connection", unreachable(io.EOF), true},
+		{"truncated response", unreachable(io.ErrUnexpectedEOF), true},
+		{"connection reset", unreachable(&net.OpError{Op: "read", Err: syscall.ECONNRESET}), true},
+		{"connection refused", unreachable(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), false},
+		{"unknown host", unreachable(&net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}}), false},
+		{"bad certificate", unreachable(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), false},
+		{"refused redirect", unreachable(errRedirectRefused), false},
+		{"decode", errors.New("decode: unexpected token"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, isTransient(tc.err))
+		})
+	}
 }

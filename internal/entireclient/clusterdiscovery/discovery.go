@@ -11,9 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
@@ -146,18 +147,14 @@ func fetchOnce(ctx context.Context, c *http.Client, url string, out any, debugf 
 	return nil
 }
 
-// isTransient excludes 503, which callers read as a deliberate answer, and
-// timeouts, whose retry would double an already long wait.
+// isTransient retries a 502, 504 or dropped connection. A 503 is excluded
+// because callers read it as a deliberate answer.
 func isTransient(err error) bool {
 	var se *statusError
 	if errors.As(err, &se) {
 		return se.Code == http.StatusBadGateway || se.Code == http.StatusGatewayTimeout
 	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return false
-	}
-	return errors.Is(err, ErrUnreachable) && !errors.Is(err, errRedirectRefused)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // Discover fetches and parses the cluster's
