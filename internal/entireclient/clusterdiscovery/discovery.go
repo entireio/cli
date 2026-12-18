@@ -93,7 +93,7 @@ var errRedirectRefused = errors.New("discovery does not follow redirects (trust 
 // so it must be TLS-authenticated — a plaintext fetch would let a
 // network attacker advertise an attacker-controlled issuer.
 //
-// A transport failure, 502 or 504 is retried once after retryPause; the
+// A 502, 504 or dropped connection is retried once after retryPause; the
 // error returned is the last attempt's.
 func fetchWellKnownJSON(ctx context.Context, host, path string, c *http.Client, out any, debugf DebugFunc) error {
 	url := "https://" + host + path
