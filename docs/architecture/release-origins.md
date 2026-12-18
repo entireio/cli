@@ -366,10 +366,10 @@ WHERE kind = 'release' AND status = '200' AND file LIKE 'entire_%'
 GROUP BY day ORDER BY day
 ```
 
-**GitHub.** Release assets carry only a running `download_count`. The `release-download-stats` workflow runs `scripts/publish-release-downloads.sh` daily, which sends one `github_release_asset_snapshot` event per asset of every stable release (`tag`, `version`, `asset`, `artifact`, `os`, `arch`, `download_count`) with the same `POSTHOG_API_KEY` the release build stamps into the binary. Downloads per day are each snapshot minus the previous one for the same tag and asset; the first snapshot of an asset has nothing to subtract and is left out:
+**GitHub.** Release assets carry only a running `download_count`. The `release-download-stats` workflow runs `scripts/publish-release-downloads.sh` daily, which sends one `github_release_asset_snapshot` event per asset of every stable release (`tag`, `version`, `asset`, `artifact`, `os`, `arch`, `download_count`) with the same `POSTHOG_API_KEY` the release build stamps into the binary. Downloads per day are each snapshot minus the previous one for the same tag and asset; the first snapshot of an asset has nothing to subtract and is left out. Re-uploading an asset under the same name resets its counter, so a snapshot below the previous one counts its whole total. The inner query reads one day more than the outer one reports, so the oldest reported day still has a previous snapshot. A day the workflow missed shows up in the next day's count.
 
 ```sql
-SELECT day, sum(total - previous) AS downloads
+SELECT day, sum(if(total >= previous, total - previous, total)) AS downloads
 FROM (
   SELECT toStartOfDay(timestamp) AS day, properties.tag AS tag, properties.asset AS asset,
     max(toInt(properties.download_count)) AS total,
@@ -377,11 +377,12 @@ FROM (
       PARTITION BY properties.tag, properties.asset ORDER BY toStartOfDay(timestamp)
       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS previous
   FROM events
-  WHERE event = 'github_release_asset_snapshot' AND timestamp >= now() - INTERVAL 90 DAY
+  WHERE event = 'github_release_asset_snapshot'
+    AND timestamp >= toStartOfDay(now()) - INTERVAL 91 DAY
     AND properties.artifact = 'cli'
   GROUP BY day, tag, asset
 )
-WHERE previous >= 0
+WHERE previous >= 0 AND day >= toStartOfDay(now()) - INTERVAL 90 DAY
 GROUP BY day ORDER BY day
 ```
 
