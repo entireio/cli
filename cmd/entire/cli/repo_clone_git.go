@@ -1,0 +1,415 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/telemetry"
+)
+
+// cloneRemoteName is the remote a clone sets up, as `git clone` names it by
+// default.
+const cloneRemoteName = "origin"
+
+// gitRemoteAddVerb is the subcommand of `git remote add`. It is a constant
+// because goconst counts the "add" literal across the package.
+const gitRemoteAddVerb = "add"
+
+// cloneExcludedRefspec keeps the checkpoints branch out of a clone and out of
+// every later `git fetch origin`. Entire fetches checkpoint history itself, with
+// explicit refspecs that a configured negative refspec does not block, so the
+// working clone never needs it.
+const cloneExcludedRefspec = "^refs/heads/" + paths.MetadataBranchName
+
+// cloneMinGitMajor and cloneMinGitMinor are the oldest git a clone supports.
+// Negative refspecs need 2.29. The floor is 2.39 so that the oldest git still
+// shipped by supported distributions, such as Debian bookworm, is the one tested.
+const (
+	cloneMinGitMajor = 2
+	cloneMinGitMinor = 39
+)
+
+// runGitClone clones cloneURL into targetDir without the checkpoints branch.
+//
+// `git clone` cannot do this: it ignores negative refspecs during its initial
+// fetch, so the branch and its objects would be downloaded anyway. Instead it
+// initialises the repository, configures the remote with the exclusion, fetches
+// once and checks out the remote's default branch.
+//
+// The children's stdio is wired through so git-remote-entire's auth prompts and
+// fetch progress reach the user. Failures of git itself are wrapped as a
+// SilentError: git already printed its own diagnostics.
+func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir string) error {
+	if err := checkCloneGitVersion(telemetry.GitVersion(ctx)); err != nil {
+		return err
+	}
+	if targetDir == "" {
+		dir, err := cloneTargetDir(cloneURL)
+		if err != nil {
+			return err
+		}
+		targetDir = dir
+	}
+	created, err := checkCloneTarget(targetDir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Cloning %s into %s\n", gitremote.RedactCredentialsInText(cloneURL), targetDir)
+
+	g := cloneGit{ctx: ctx, cmd: cmd, dir: targetDir}
+	if err := g.initAndFetch(cloneURL, ""); err != nil {
+		// A remote whose object format differs from the local default fails
+		// the fetch, because `git init` cannot know it. Ask the remote only
+		// now, so the usual clone pays no extra round trip.
+		format, ok := g.remoteObjectFormat()
+		if !ok || format == g.localObjectFormat() {
+			discardFailedClone(cmd, targetDir, created)
+			return NewSilentError(fmt.Errorf("git clone failed: %w", err))
+		}
+		discardFailedClone(cmd, targetDir, false)
+		if err := g.initAndFetch(cloneURL, format); err != nil {
+			discardFailedClone(cmd, targetDir, created)
+			return NewSilentError(fmt.Errorf("git clone failed: %w", err))
+		}
+	}
+	if !g.fetchedAnyBranch() {
+		// An empty remote has nothing to leave out, and only `git clone`
+		// learns its unborn default branch, so let it set the repository up.
+		discardFailedClone(cmd, targetDir, false)
+		return g.cloneEmpty(cloneURL, created)
+	}
+	return g.checkoutDefaultBranch()
+}
+
+// checkCloneGitVersion refuses git older than the supported floor, before
+// anything is created. An unknown version is let through: git itself then
+// reports whatever it cannot do.
+func checkCloneGitVersion(version string) error {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err != nil {
+		return nil //nolint:nilerr // an unparseable version is not a reason to refuse
+	}
+	if major > cloneMinGitMajor || (major == cloneMinGitMajor && minor >= cloneMinGitMinor) {
+		return nil
+	}
+	return fmt.Errorf("entire repo clone needs git %d.%d or newer, found %s", cloneMinGitMajor, cloneMinGitMinor, version)
+}
+
+// cloneTargetDir names the directory a clone lands in when none is given: the
+// last path segment of the URL without a ".git" suffix, as `git clone` picks it.
+// Errors name the URL without credentials, and never wrap url.Parse's error,
+// which quotes the URL verbatim.
+func cloneTargetDir(cloneURL string) (string, error) {
+	errNoName := fmt.Errorf("cannot derive a directory name from %q; pass [target-dir]", gitremote.RedactCredentialsInText(cloneURL))
+	u, err := url.Parse(cloneURL)
+	if err != nil {
+		return "", errNoName
+	}
+	p := strings.TrimRight(u.Path, "/")
+	p = strings.TrimSuffix(p, "/.git")
+	p = strings.TrimSuffix(p, gitDirSuffix)
+	name := path.Base(p)
+	if p == "" || name == "." || name == ".." || name == "/" || filepath.Base(name) != name {
+		return "", errNoName
+	}
+	return name, nil
+}
+
+// checkCloneTarget refuses a target that exists and is not an empty directory,
+// as `git clone` does. It reports whether the directory still has to be
+// created, which decides how much a failed clone removes.
+func checkCloneTarget(dir string) (bool, error) {
+	f, err := os.Open(dir) //nolint:gosec // G304: the clone target the user named, which git clone would also take
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot use %s as the clone target: %w", dir, err)
+	}
+	defer f.Close()
+	if _, err := f.Readdirnames(1); !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("destination path %q already exists and is not an empty directory", dir)
+	}
+	return false, nil
+}
+
+// discardFailedClone removes what a failed clone left behind: the whole
+// directory when the clone created it, only its .git when the user supplied
+// an empty directory.
+func discardFailedClone(cmd *cobra.Command, dir string, created bool) {
+	target := dir
+	if !created {
+		target = filepath.Join(dir, ".git")
+	}
+	if err := os.RemoveAll(target); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not remove %s: %v\n", target, err)
+	}
+}
+
+// cloneGit runs git for one clone. Every command targets the new repository
+// explicitly, so inherited repository selectors such as GIT_DIR are stripped:
+// left in place they would point `git init` and the rest at another repository.
+type cloneGit struct {
+	ctx context.Context
+	cmd *cobra.Command
+	dir string
+}
+
+// run executes a git command whose output belongs to the user.
+func (g cloneGit) run(args ...string) error {
+	return g.runWithStderr(g.cmd.ErrOrStderr(), args...)
+}
+
+// runWithStderr executes a git command with its stderr sent to stderr. Stdin
+// and stdout stay the user's, because git-remote-entire may prompt.
+func (g cloneGit) runWithStderr(stderr io.Writer, args ...string) error {
+	c := exec.CommandContext(g.ctx, "git", args...)
+	c.Env = gitrepo.EnvWithoutRepoOverrides()
+	c.Stdin = g.cmd.InOrStdin()
+	c.Stdout = g.cmd.OutOrStdout()
+	c.Stderr = stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("git %s: %w", gitSubcommand(args), err)
+	}
+	return nil
+}
+
+// query executes a read-only git command inside the new repository and returns
+// its trimmed stdout. Its stderr is discarded: callers decide what a failure
+// means.
+func (g cloneGit) query(args ...string) (string, error) {
+	c := exec.CommandContext(g.ctx, "git", append([]string{"-C", g.dir}, args...)...)
+	c.Env = gitrepo.EnvWithoutRepoOverrides()
+	out, err := c.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", gitSubcommand(args), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// gitSubcommand names a git invocation for an error message without its
+// arguments, which may include the clone URL.
+func gitSubcommand(args []string) string {
+	for len(args) > 1 && (args[0] == "-C" || args[0] == "-c") {
+		args = args[2:]
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ""
+}
+
+// initAndFetch creates the repository, configures its remote with the
+// checkpoints exclusion and fetches it. An empty format keeps git's default.
+// --tags matches `git clone`, which fetches every tag.
+//
+// A fetch lists every branch and tag it creates, which a clone never does.
+// -q would hide that list but also turns git's local progress meter off, so
+// the list is filtered out of stderr instead. With stderr no longer a
+// terminal from git's side, --progress asks for the meter where `git clone`
+// would show it. fetch.unpackLimit=1 keeps every fetched pack whole, as a clone
+// does. A small pack is otherwise unpacked by a command that only shows
+// progress on a real terminal.
+func (g cloneGit) initAndFetch(cloneURL, format string) error {
+	initArgs := []string{"init", "-q"}
+	if format != "" {
+		initArgs = append(initArgs, "--object-format="+format)
+	}
+	setup := [][]string{
+		append(initArgs, "--", g.dir),
+		{"-C", g.dir, "remote", gitRemoteAddVerb, cloneRemoteName, cloneURL},
+		{"-C", g.dir, "config", "--add", "remote." + cloneRemoteName + ".fetch", cloneExcludedRefspec},
+	}
+	for _, args := range setup {
+		if err := g.run(args...); err != nil {
+			return err
+		}
+	}
+	fetch := []string{"-C", g.dir, "-c", "fetch.unpackLimit=1", "fetch", "--tags", "--no-write-fetch-head"}
+	if interactive.IsTerminalWriter(g.cmd.ErrOrStderr()) {
+		fetch = append(fetch, "--progress")
+	}
+	filter := &refUpdateFilter{dst: g.cmd.ErrOrStderr()}
+	err := g.runWithStderr(filter, append(fetch, cloneRemoteName)...)
+	if flushErr := filter.Flush(); err == nil && flushErr != nil {
+		return flushErr
+	}
+	return err
+}
+
+// remoteObjectFormat asks the remote for its object format, read from the
+// length of the object names it lists. It reports false when the remote
+// cannot be listed or lists nothing.
+func (g cloneGit) remoteObjectFormat() (string, bool) {
+	out, err := g.query("ls-remote", cloneRemoteName)
+	if err != nil {
+		return "", false
+	}
+	oid, _, _ := strings.Cut(out, "\t")
+	switch len(oid) {
+	case 40:
+		return "sha1", true
+	case 64:
+		return "sha256", true
+	default:
+		return "", false
+	}
+}
+
+func (g cloneGit) localObjectFormat() string {
+	format, err := g.query("rev-parse", "--show-object-format")
+	if err != nil {
+		return ""
+	}
+	return format
+}
+
+func (g cloneGit) fetchedAnyBranch() bool {
+	refs, err := g.query("for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/"+cloneRemoteName+"/")
+	return err != nil || refs != ""
+}
+
+// cloneEmpty clones an empty remote with `git clone`, which records its
+// unborn default branch and object format and warns that the repository is
+// empty. The exclusion is added afterwards so later fetches honour it.
+func (g cloneGit) cloneEmpty(cloneURL string, created bool) error {
+	if err := g.run("clone", "-q", "--origin", cloneRemoteName, "--", cloneURL, g.dir); err != nil {
+		discardFailedClone(g.cmd, g.dir, created)
+		return NewSilentError(fmt.Errorf("git clone failed: %w", err))
+	}
+	return g.run("-C", g.dir, "config", "--add", "remote."+cloneRemoteName+".fetch", cloneExcludedRefspec)
+}
+
+// checkoutDefaultBranch checks out a local branch tracking the remote's default
+// branch. Git 2.48 and newer record that branch as origin/HEAD during the fetch.
+// Older git does not, so only then is it asked for, at the cost of one more
+// round trip.
+func (g cloneGit) checkoutDefaultBranch() error {
+	head, err := g.remoteHead()
+	if err != nil {
+		if err := g.run("-C", g.dir, "remote", "set-head", cloneRemoteName, "--auto"); err != nil {
+			return NewSilentError(fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err))
+		}
+		if head, err = g.remoteHead(); err != nil {
+			return fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err)
+		}
+	}
+	if err := g.run("-C", g.dir, "switch", "-q", "--track", head); err != nil {
+		return NewSilentError(fmt.Errorf("cloned into %s, but checking out %s failed: %w", g.dir, head, err))
+	}
+	return nil
+}
+
+func (g cloneGit) remoteHead() (string, error) {
+	head, err := g.query("symbolic-ref", "--quiet", "--short", "refs/remotes/"+cloneRemoteName+"/HEAD")
+	if err == nil && head == "" {
+		err = errors.New("refs/remotes/" + cloneRemoteName + "/HEAD is empty")
+	}
+	return head, err
+}
+
+// refUpdatePrefixes open the lines of a fetch's ref-update summary: the
+// "From <url>" header and one " * [new branch] ..." line per created ref.
+var refUpdatePrefixes = [][]byte{[]byte("From "), []byte(" * ")}
+
+type filterState int
+
+const (
+	lineUndecided filterState = iota
+	linePassing
+	lineDropping
+)
+
+// refUpdateFilter forwards git's stderr without the ref-update summary. Each
+// line is judged on its first bytes, and forwarded as soon as it cannot be a
+// summary line, so progress redraws and unterminated prompts are not held
+// back. A localised git translates the header but not the " * " lines, so at
+// worst the header shows.
+type refUpdateFilter struct {
+	dst     io.Writer
+	pending []byte
+	state   filterState
+}
+
+func (f *refUpdateFilter) Write(p []byte) (int, error) {
+	out := make([]byte, 0, len(p))
+	for _, b := range p {
+		endOfLine := b == '\n' || b == '\r'
+		switch f.state {
+		case lineDropping:
+			if b == '\n' {
+				f.state = lineUndecided
+			}
+		case linePassing:
+			out = append(out, b)
+			if endOfLine {
+				f.state = lineUndecided
+			}
+		case lineUndecided:
+			f.pending = append(f.pending, b)
+			switch {
+			case matchesRefUpdatePrefix(f.pending):
+				f.pending = f.pending[:0]
+				f.state = lineDropping
+			case !endOfLine && couldBeRefUpdate(f.pending):
+			default:
+				out = append(out, f.pending...)
+				f.pending = f.pending[:0]
+				if !endOfLine {
+					f.state = linePassing
+				}
+			}
+		}
+	}
+	if _, err := f.dst.Write(out); err != nil {
+		return 0, fmt.Errorf("write git output: %w", err)
+	}
+	return len(p), nil
+}
+
+// Flush forwards a line start still held back when git exits.
+func (f *refUpdateFilter) Flush() error {
+	if len(f.pending) == 0 {
+		return nil
+	}
+	_, err := f.dst.Write(f.pending)
+	f.pending = f.pending[:0]
+	if err != nil {
+		return fmt.Errorf("write git output: %w", err)
+	}
+	return nil
+}
+
+func matchesRefUpdatePrefix(line []byte) bool {
+	for _, prefix := range refUpdatePrefixes {
+		if bytes.Equal(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func couldBeRefUpdate(line []byte) bool {
+	for _, prefix := range refUpdatePrefixes {
+		if bytes.HasPrefix(prefix, line) {
+			return true
+		}
+	}
+	return false
+}
