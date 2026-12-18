@@ -80,12 +80,8 @@ func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir st
 		// A remote whose object format differs from the local default fails
 		// the fetch, because `git init` cannot know it. Ask the remote only
 		// now, so the usual clone pays no extra round trip. An empty remote
-		// lists no object names to tell its format by, and git clone learns
-		// it from the remote.
+		// does not fail the fetch, and is left to finishWithoutBranches.
 		listing, listErr := g.query("ls-remote", cloneRemoteName)
-		if listErr == nil && listing == "" {
-			return g.cloneEmpty(cloneURL, created)
-		}
 		format := objectFormatOf(listing)
 		if listErr != nil || format == "" || format == g.localObjectFormat() {
 			discardFailedClone(cmd, targetDir, created)
@@ -383,9 +379,10 @@ func (g cloneGit) finishWithoutBranches(cloneURL string, created bool) error {
 	return nil
 }
 
-// cloneEmpty clones an empty remote with `git clone`, which records its
-// unborn default branch and object format and warns that the repository is
-// empty. git clone wants a target with no .git, so it clones into a directory
+// cloneEmpty clones an empty remote with `git clone`, so the result is
+// whatever the installed git makes of it. Git records the unborn default
+// branch, and warns that the repository is empty. Only newer git also takes
+// the remote's object format; older git keeps its own default. git clone wants a target with no .git, so it clones into a directory
 // inside the claimed .git, whose contents then move up into it. The claim is
 // never given up. The exclusion is added afterwards so later fetches honour it.
 func (g cloneGit) cloneEmpty(cloneURL string, created bool) error {

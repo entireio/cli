@@ -166,7 +166,7 @@ func TestRunGitClone_SHA256Remote(t *testing.T) {
 	assert.ElementsMatch(t, []string{"refs/heads/main", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}, strings.Split(refs, "\n"))
 }
 
-func TestRunGitClone_EmptySHA256Remote(t *testing.T) {
+func TestRunGitClone_EmptySHA256RemoteMatchesGitClone(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
 	testutil.RunGit(t, src, "init", "--quiet", "--bare", "--object-format=sha256", "--initial-branch=trunk")
@@ -175,12 +175,18 @@ func TestRunGitClone_EmptySHA256Remote(t *testing.T) {
 
 	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
 
-	format, err := gitQuery(t, dst, "rev-parse", "--show-object-format")
-	require.NoError(t, err)
-	assert.Equal(t, "sha256", format)
-	head, err := gitQuery(t, dst, "symbolic-ref", "--short", "HEAD")
-	require.NoError(t, err)
-	assert.Equal(t, "trunk", head)
+	native := filepath.Join(t.TempDir(), "native")
+	testutil.RunGit(t, t.TempDir(), "clone", "--quiet", "--", src, native)
+	for _, args := range [][]string{
+		{"rev-parse", "--show-object-format"},
+		{"symbolic-ref", "--short", "HEAD"},
+	} {
+		want, err := gitQuery(t, native, args...)
+		require.NoError(t, err)
+		got, err := gitQuery(t, dst, args...)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, "git %s differs from a native git clone", strings.Join(args, " "))
+	}
 }
 
 func TestRunGitClone_RemoteDefaultIsCheckpointsBranch(t *testing.T) {
