@@ -201,19 +201,22 @@ func printTrailTimeline(w io.Writer, selected *trailWorkingContext, out trailTim
 }
 
 func trailTimelineActor(actor *trailTimelineActorRef) string {
-	if actor == nil {
-		return "-"
-	}
-	if login := stringPtrValue(actor.Login); login != "" {
-		return login
-	}
-	if label := stringPtrValue(actor.Label); label != "" {
-		return label
-	}
-	if id := stringPtrValue(actor.ActorID); id != "" {
-		return id
+	if name := trailTimelineActorName(actor); name != "" {
+		return name
 	}
 	return "-"
+}
+
+func trailTimelineActorName(actor *trailTimelineActorRef) string {
+	if actor == nil {
+		return ""
+	}
+	for _, name := range []*string{actor.Login, actor.Label, actor.ActorID} {
+		if v := stringPtrValue(name); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func trailTimelineSummary(item trailTimelineItem) string {
@@ -221,7 +224,7 @@ func trailTimelineSummary(item trailTimelineItem) string {
 		return line
 	}
 	if item.Kind == "trail_approval_dismissed" {
-		if approver := trailTimelineActor(item.Approver); approver != "-" {
+		if approver := trailTimelineActorName(item.Approver); approver != "" {
 			return "approval by " + tuiutil.SanitizeTerminalLabel(approver) + " dismissed as stale"
 		}
 		return "approval dismissed as stale"
