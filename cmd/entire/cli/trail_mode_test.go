@@ -42,7 +42,7 @@ func TestTrailModeCommandSurface(t *testing.T) {
 			cmd := newTrailCmdForMode(project)
 			root.AddCommand(cmd)
 			names := commandNames(cmd.Commands())
-			for _, name := range []string{"list", "show", "comment", "finding", "approve", "approvals", "watch", "checkout", "resume"} {
+			for _, name := range []string{"list", "show", "comment", "finding", "approve", "unapprove", "approvals", "watch", "checkout", "resume"} {
 				require.Contains(t, names, name)
 			}
 			for _, name := range []string{"create", "update", "link", "unlink"} {

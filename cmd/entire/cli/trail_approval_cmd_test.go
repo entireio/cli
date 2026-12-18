@@ -48,6 +48,9 @@ func TestTrailApprovalCmdsHaveExpectedFlags(t *testing.T) {
 	if newTrailApproveCmd(legacyTrailMode).Flags().Lookup("message") == nil {
 		t.Error("approve missing --message")
 	}
+	if newTrailUnapproveCmd(legacyTrailMode).Flags().Lookup("message") == nil {
+		t.Error("unapprove missing --message")
+	}
 	if newTrailApprovalsCmd(legacyTrailMode).Flags().Lookup("json") == nil {
 		t.Error("approvals missing --json")
 	}
@@ -80,13 +83,14 @@ func TestRenderTrailApprovalsShowsAuthorLogin(t *testing.T) {
 			CommitSHA: "d55dfa6",
 			CreatedAt: created,
 		},
+		{ID: "0c1d2e3f", Author: "reviewer3", Event: "withdrawn", CreatedAt: created},
 	}
 
 	var buf bytes.Buffer
 	renderTrailApprovals(&buf, approvals)
 	out := buf.String()
 
-	for _, want := range []string{"approved", "nodo", "e9a9dcb", "changes_requested", "reviewer2", "needs a test"} {
+	for _, want := range []string{"approved", "nodo", "e9a9dcb", "changes_requested", "reviewer2", "needs a test", "withdrawn  reviewer3"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
