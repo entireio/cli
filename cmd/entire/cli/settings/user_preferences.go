@@ -96,7 +96,8 @@ type UserPreferences struct {
 	OverlapCheck *bool `json:"overlap_check,omitempty"`
 
 	// OverlapCheckMaxSessions is how many other sessions one overlap check
-	// shows at most; see EntireSettings.OverlapCheckMaxSessions.
+	// shows at most. Only this tier may raise it above the default; see
+	// resolveOverlapCheckMaxSessions.
 	OverlapCheckMaxSessions int `json:"overlap_check_max_sessions,omitempty"`
 }
 
@@ -663,9 +664,6 @@ func applyUserPreferences(settings *EntireSettings, prefs *UserPreferences) {
 	}
 	if prefs.SummaryTimeoutSeconds > 0 {
 		settings.SummaryTimeoutSeconds = prefs.SummaryTimeoutSeconds
-	}
-	if prefs.OverlapCheckMaxSessions > 0 {
-		settings.OverlapCheckMaxSessions = prefs.OverlapCheckMaxSessions
 	}
 	if prefs.Enabled != nil {
 		settings.Enabled = *prefs.Enabled

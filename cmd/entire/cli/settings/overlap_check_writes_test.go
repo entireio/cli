@@ -86,8 +86,9 @@ func TestUserSettingsWrite_RefusesRepeatedBlocks(t *testing.T) {
 	}
 }
 
-// overlap_check_max_sessions comes from any layer like other preferences, and
-// an unset, zero, negative or too large value is clamped rather than refused.
+// overlap_check_max_sessions is raised only by the person's own user
+// settings; the repository's files may only lower it. An unset, zero,
+// negative or too large value is clamped rather than refused.
 func TestLoad_OverlapCheckMaxSessions(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -97,10 +98,15 @@ func TestLoad_OverlapCheckMaxSessions(t *testing.T) {
 		want    int
 	}{
 		{name: "unset", want: DefaultOverlapCheckMaxSessions},
-		{name: "project", project: `{"enabled":true,"overlap_check_max_sessions":5}`, want: 5},
-		{name: "local over project", project: `{"enabled":true,"overlap_check_max_sessions":5}`, local: `{"overlap_check_max_sessions":7}`, want: 7},
+		{name: "project lowers the default", project: `{"enabled":true,"overlap_check_max_sessions":5}`, want: 5},
+		{name: "project cannot raise it", project: `{"enabled":true,"overlap_check_max_sessions":30}`, want: DefaultOverlapCheckMaxSessions},
+		{name: "local lowers the default", local: `{"overlap_check_max_sessions":7}`, want: 7},
+		{name: "local cannot raise it", local: `{"overlap_check_max_sessions":30}`, want: DefaultOverlapCheckMaxSessions},
+		{name: "lowest repository file wins", project: `{"enabled":true,"overlap_check_max_sessions":5}`, local: `{"overlap_check_max_sessions":7}`, want: 5},
 		{name: "preferences", user: `{"preferences":{"overlap_check_max_sessions":20}}`, want: 20},
 		{name: "repos entry over preferences", user: `{"preferences":{"overlap_check_max_sessions":20},"repos":{"gh/acme/widgets":{"overlap_check_max_sessions":3}}}`, want: 3},
+		{name: "project lowers the user's count", user: `{"preferences":{"overlap_check_max_sessions":20}}`, project: `{"enabled":true,"overlap_check_max_sessions":5}`, want: 5},
+		{name: "project cannot raise the user's count", user: `{"preferences":{"overlap_check_max_sessions":4}}`, project: `{"enabled":true,"overlap_check_max_sessions":30}`, want: 4},
 		{name: "zero", project: `{"enabled":true,"overlap_check_max_sessions":0}`, want: DefaultOverlapCheckMaxSessions},
 		{name: "negative", project: `{"enabled":true,"overlap_check_max_sessions":-4}`, want: DefaultOverlapCheckMaxSessions},
 		{name: "too large", user: `{"preferences":{"overlap_check":true,"overlap_check_max_sessions":500}}`, want: MaxOverlapCheckMaxSessions},

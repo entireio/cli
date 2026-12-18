@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
@@ -93,4 +95,41 @@ func RemoveOverlapCheckCache(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("remove overlap check cache: %w", err)
 	}
 	return nil
+}
+
+// SweepOrphanOverlapCheckCaches removes the overlap check caches of sessions
+// that have no state and whose cache was written more than olderThan before
+// now, and returns how many it removed. Session cleanup removes a cache with
+// its session's state, so a session that ended before its first prompt, which
+// never had state, would otherwise leave other people's text on disk for good.
+// Every listed name is validated as a session ID before it is touched.
+func SweepOrphanOverlapCheckCaches(ctx context.Context, olderThan time.Duration, now time.Time) (int, error) {
+	root, err := openSessionStateRootForRead(ctx)
+	if err != nil || root == nil {
+		return 0, err
+	}
+	defer root.Close()
+	entries, err := osroot.ReadDir(root, ".")
+	if err != nil {
+		return 0, fmt.Errorf("list session state directory: %w", err)
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		sessionID, ok := strings.CutSuffix(name, overlapCheckCacheSuffix)
+		if !ok || entry.IsDir() || validation.ValidateSessionID(sessionID) != nil {
+			continue
+		}
+		if _, err := osroot.LstatNoSymlinks(root, sessionID+".json"); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		info, err := osroot.LstatNoSymlinks(root, name)
+		if err != nil || now.Sub(info.ModTime()) < olderThan {
+			continue
+		}
+		if osroot.RemoveNoSymlinks(root, name) == nil {
+			removed++
+		}
+	}
+	return removed, nil
 }

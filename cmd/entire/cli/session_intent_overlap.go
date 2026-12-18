@@ -146,6 +146,14 @@ func runFetchSessionIntentOverlap(ctx context.Context, sessionID string, insecur
 		return nil
 	}
 
+	// Rows older than overlapCheckWindow are never shown, so an orphaned
+	// cache that old has no use left.
+	if n, err := strategy.SweepOrphanOverlapCheckCaches(ctx, overlapCheckWindow, time.Now()); err != nil {
+		logging.Debug(ctx, "orphaned overlap check caches not swept", slog.String("error", err.Error()))
+	} else if n > 0 {
+		logging.Debug(ctx, "orphaned overlap check caches swept", slog.Int("removed", n))
+	}
+
 	cache := overlapCheckCache{Rows: []overlapCheckRow{}}
 	rows, err := listOverlapSessionIntents(ctx, insecureHTTP)
 	cache.FetchedAt = time.Now().UTC()

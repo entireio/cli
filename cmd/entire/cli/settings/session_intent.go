@@ -37,13 +37,9 @@ func resolveSessionIntent(settings *EntireSettings, projectOff bool, overlay use
 			off, by = *m.prefs.DisableSessionIntent, fmt.Sprintf("%s[%q] in %s", userReposBlock, m.key, userSettingsDisplay())
 		}
 	}
-	localKeys, err := localSettingsKeys(localData)
+	local, set, err := localSessionIntentOptOut(localData)
 	if err != nil {
 		return err
-	}
-	local, set, err := sessionIntentOptOut(localKeys)
-	if err != nil {
-		return fmt.Errorf("merging local settings: %w", err)
 	}
 	if set {
 		off, by = local, EntireSettingsLocalFile
@@ -59,47 +55,38 @@ func resolveSessionIntent(settings *EntireSettings, projectOff bool, overlay use
 	return nil
 }
 
-// localSettingsKeys decodes the local file's top-level keys, nil when there
-// is no honored local file.
-func localSettingsKeys(localData []byte) (map[string]json.RawMessage, error) {
+// localSessionIntentOptOut returns the local file's disable_session_intent,
+// with set false when the file does not set it or sets it to null.
+func localSessionIntentOptOut(localData []byte) (disabled, set bool, err error) {
 	if localData == nil {
-		return nil, nil //nolint:nilnil // no local file has no keys
+		return false, false, nil
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(localData, &raw); err != nil {
-		return nil, fmt.Errorf("merging local settings: %w", err)
+		return false, false, fmt.Errorf("merging local settings: %w", err)
 	}
-	return raw, nil
+	return sessionIntentOptOut(raw)
 }
 
 // sessionIntentOptOut reads disable_session_intent from one settings block,
-// with set false when no spelling of it holds a value. Any spelling holding
-// true turns intent off (see boolKeySpellings).
+// with set false when no spelling of it holds a value. The settings decoder
+// accepts the key in any case and keeps the last one, so key order would
+// decide between spellings that disagree, and a save reorders keys. Every
+// layer reads it here instead: any spelling holding true turns intent off.
 func sessionIntentOptOut(raw map[string]json.RawMessage) (disabled, set bool, err error) {
-	anyTrue, anyFalse, err := boolKeySpellings(raw, UserPreferenceDisableSessionIntent)
-	return anyTrue, anyTrue || anyFalse, err
-}
-
-// boolKeySpellings reports which values the spellings of a boolean key in one
-// settings block hold, null counting as neither. The settings decoder accepts
-// the key in any case and keeps the last one, so key order would decide
-// between spellings that disagree, and a save reorders keys. Every layer reads
-// these keys here instead, and each key's caller decides which value a
-// disagreement resolves to.
-func boolKeySpellings(raw map[string]json.RawMessage, key string) (anyTrue, anyFalse bool, err error) {
-	for k, value := range raw {
-		if !strings.EqualFold(k, key) {
+	for key, value := range raw {
+		if !strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
 			continue
 		}
 		var v *bool
-		if err := unmarshalField(key, value, &v); err != nil {
+		if err := unmarshalField(UserPreferenceDisableSessionIntent, value, &v); err != nil {
 			return false, false, err
 		}
 		if v != nil {
-			anyTrue, anyFalse = anyTrue || *v, anyFalse || !*v
+			disabled, set = disabled || *v, true
 		}
 	}
-	return anyTrue, anyFalse, nil
+	return disabled, set, nil
 }
 
 // mayDisableSessionIntent reports whether a user-tier block that failed to

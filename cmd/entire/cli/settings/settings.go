@@ -145,6 +145,9 @@ type EntireSettings struct {
 	// layer that decided it. See resolveOverlapCheck.
 	overlapCheckOn bool
 	overlapCheckBy string
+	// overlapCheckMaxSessions is the resolved overlap_check_max_sessions;
+	// see resolveOverlapCheckMaxSessions. Zero outside a merged load.
+	overlapCheckMaxSessions int
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -289,8 +292,9 @@ type EntireSettings struct {
 	// this field (see fileOwnedEntries).
 	OverlapCheck *bool `json:"overlap_check,omitempty"`
 
-	// OverlapCheckMaxSessions is how many other sessions one overlap check
-	// shows at most. Zero means the default; see OverlapCheckMaxSessionsValue.
+	// OverlapCheckMaxSessions holds only what this settings file says about
+	// overlap_check_max_sessions. A repository's files may lower the count,
+	// never raise it; the answer is OverlapCheckMaxSessionsValue.
 	OverlapCheckMaxSessions int `json:"overlap_check_max_sessions,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
@@ -864,6 +868,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	}
 	projectDisablesSessionIntent := settings.DisableSessionIntent
 	projectOverlapCheck := settings.OverlapCheck
+	projectOverlapCheckMax := settings.OverlapCheckMaxSessions
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -956,6 +961,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		return nil, err
 	}
 	if err := resolveOverlapCheck(ctx, settings, projectOverlapCheck, overlay, repoMatches, localData, repoRoot); err != nil {
+		return nil, err
+	}
+	if err := resolveOverlapCheckMaxSessions(settings, projectOverlapCheckMax, overlay, repoPrefs, localData); err != nil {
 		return nil, err
 	}
 	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
@@ -1708,9 +1716,6 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 		return err
 	}
 	if err := mergeRawInt(raw, "summary_timeout_seconds", &settings.SummaryTimeoutSeconds); err != nil {
-		return err
-	}
-	if err := mergeRawInt(raw, UserPreferenceOverlapCheckMaxSessions, &settings.OverlapCheckMaxSessions); err != nil {
 		return err
 	}
 	if err := mergeRawStringSlice(raw, "allow_symlinked_agent_dirs", &settings.AllowSymlinkedAgentDirs); err != nil {
@@ -2891,11 +2896,11 @@ func storedFileOwnedEntries(path string) (map[string]json.RawMessage, error) {
 		return nil, nil //nolint:nilnil // an absent file stores no keys
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading settings file before saving: %w", err)
+		return nil, fmt.Errorf("reading settings file %s before saving (fix or remove it, then try again): %w", path, err)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("parsing settings file %s before saving: %w", path, err)
+		return nil, fmt.Errorf("parsing settings file %s before saving (fix or remove it, then try again): %w", path, err)
 	}
 	found := fileOwnedEntries(raw)
 	on, set, err := overlapCheckChoice(data)

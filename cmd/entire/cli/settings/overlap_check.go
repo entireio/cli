@@ -153,17 +153,48 @@ func keepOverlapCheckOff(raw json.RawMessage, block map[string]json.RawMessage) 
 	return nil
 }
 
-// OverlapCheckMaxSessionsValue returns how many other sessions one overlap
-// check shows at most: overlap_check_max_sessions when set, capped at
-// MaxOverlapCheckMaxSessions, else DefaultOverlapCheckMaxSessions. A value
-// out of range is clamped rather than refused: refusing would fail the whole
-// settings load, or drop the user settings block holding it, which turns the
+// resolveOverlapCheckMaxSessions decides overlap_check_max_sessions. The
+// count is how much of other people's text reaches the agent, so, as with
+// overlap_check itself, only the person's own user settings may raise it:
+// `preferences`, then this repository's `repos` entries, else the default.
+// .entire/settings.json and .entire/settings.local.json may only lower it. A
+// value out of range is clamped rather than refused: refusing would fail the
+// whole load, or drop the user settings block holding it, which turns the
 // check itself off.
+func resolveOverlapCheckMaxSessions(settings *EntireSettings, project int, overlay userOverlay, repoPrefs []*UserPreferences, localData []byte) error {
+	limit := DefaultOverlapCheckMaxSessions
+	for _, prefs := range append([]*UserPreferences{overlay.preferences}, repoPrefs...) {
+		if prefs != nil && prefs.OverlapCheckMaxSessions > 0 {
+			limit = prefs.OverlapCheckMaxSessions
+		}
+	}
+	var local int
+	if localData != nil {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(localData, &raw); err != nil {
+			return fmt.Errorf("merging local settings: %w", err)
+		}
+		if err := mergeRawInt(raw, UserPreferenceOverlapCheckMaxSessions, &local); err != nil {
+			return fmt.Errorf("merging local settings: %w", err)
+		}
+	}
+	for _, lower := range []int{project, local} {
+		if lower > 0 {
+			limit = min(limit, lower)
+		}
+	}
+	settings.overlapCheckMaxSessions = min(limit, MaxOverlapCheckMaxSessions)
+	return nil
+}
+
+// OverlapCheckMaxSessionsValue returns how many other sessions one overlap
+// check shows at most (see resolveOverlapCheckMaxSessions), or
+// DefaultOverlapCheckMaxSessions for settings not from a merged load.
 func (s *EntireSettings) OverlapCheckMaxSessionsValue() int {
-	if s == nil || s.OverlapCheckMaxSessions <= 0 {
+	if s == nil || s.overlapCheckMaxSessions <= 0 {
 		return DefaultOverlapCheckMaxSessions
 	}
-	return min(s.OverlapCheckMaxSessions, MaxOverlapCheckMaxSessions)
+	return s.overlapCheckMaxSessions
 }
 
 // OverlapCheckChosen reports whether the person's settings turn the overlap

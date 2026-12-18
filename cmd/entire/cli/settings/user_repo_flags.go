@@ -84,7 +84,7 @@ func SetRepoOverlapCheck(ctx context.Context, worktreeRoot string, on bool) ([]s
 			case strings.ToLower(strings.TrimSpace(name)) == primary:
 				keys = append(keys, name)
 			case !usersettings.IsFolderKey(name) && repoKeyMatches(ctx, name, originKeys, worktreeRoot):
-				if err := clearRepoEntryOff(repos, name, UserPreferenceOverlapCheck); err != nil {
+				if err := clearRepoOverlapCheckOff(repos, name); err != nil {
 					return nil, err
 				}
 			}
@@ -96,9 +96,10 @@ func SetRepoOverlapCheck(ctx context.Context, worktreeRoot string, on bool) ([]s
 	})
 }
 
-// clearRepoEntryOff removes field from repos[name] when any spelling of it
-// holds false there, and removes the entry when nothing else is left in it.
-func clearRepoEntryOff(repos map[string]json.RawMessage, name, field string) error {
+// clearRepoOverlapCheckOff removes overlap_check from repos[name] when any
+// spelling of it holds false there, and removes the entry when nothing else is
+// left in it.
+func clearRepoOverlapCheckOff(repos map[string]json.RawMessage, name string) error {
 	raw := repos[name]
 	if raw == nil || usersettings.IsJSONNull(raw) {
 		return nil
@@ -111,7 +112,7 @@ func clearRepoEntryOff(repos map[string]json.RawMessage, name, field string) err
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return nil //nolint:nilerr // as above
 	}
-	DeleteKeyInAnyCase(entry, field)
+	DeleteKeyInAnyCase(entry, UserPreferenceOverlapCheck)
 	if len(entry) == 0 {
 		delete(repos, name)
 		return nil

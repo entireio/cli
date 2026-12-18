@@ -153,3 +153,49 @@ func TestOverlapCheckCache_BelongsToItsSession(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found, "clearing the session removes its cache")
 }
+
+// A cache with no session state and older than the cut-off is removed; one
+// whose session has state, or that is still recent, is kept.
+func TestSweepOrphanOverlapCheckCaches(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir is process-global.
+	stateDir := overlapCacheRepo(t)
+	require.NoError(t, os.MkdirAll(stateDir, 0o750))
+	ctx := context.Background()
+	now := time.Now()
+	old := now.Add(-2 * time.Hour)
+	write := func(name string, mtime time.Time) {
+		t.Helper()
+		path := filepath.Join(stateDir, name)
+		require.NoError(t, os.WriteFile(path, []byte(`{}`), 0o600))
+		require.NoError(t, os.Chtimes(path, mtime, mtime))
+	}
+	write("2026-12-18-orphan-old.overlap", old)
+	write("2026-12-18-orphan-new.overlap", now)
+	write("2026-12-18-has-state.overlap", old)
+	write("2026-12-18-has-state.json", old)
+	write("notes.txt", old)
+
+	n, err := SweepOrphanOverlapCheckCaches(ctx, time.Hour, now)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	exists := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(stateDir, name))
+		return err == nil
+	}
+	require.False(t, exists("2026-12-18-orphan-old.overlap"), "an old cache with no state is removed")
+	require.True(t, exists("2026-12-18-orphan-new.overlap"), "a recent cache is kept: its fetch may still be ahead of the first prompt")
+	require.True(t, exists("2026-12-18-has-state.overlap"), "a cache whose session has state is left to session cleanup")
+	require.True(t, exists("notes.txt"))
+}
+
+// With no state directory there is nothing to sweep.
+func TestSweepOrphanOverlapCheckCaches_NoStateDir(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir is process-global.
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	n, err := SweepOrphanOverlapCheckCaches(context.Background(), time.Hour, time.Now())
+	require.NoError(t, err)
+	require.Zero(t, n)
+}
