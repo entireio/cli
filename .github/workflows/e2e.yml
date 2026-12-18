@@ -236,7 +236,9 @@ jobs:
           GEMINI_API_KEY: ${{ matrix.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
           # Only the copilot-cli leg gets the token; other agents must not receive it.
           COPILOT_GITHUB_TOKEN: ${{ matrix.agent == 'copilot-cli' && github.token || '' }}
-        run: go run ./e2e/bootstrap
+        # Bootstrap only this leg's agent: with no argument it bootstraps every
+        # agent, and some refuse to without their own key on CI.
+        run: go run ./e2e/bootstrap ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }}
 
       - name: Run E2E Tests
         env:
