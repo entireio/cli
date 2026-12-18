@@ -280,6 +280,21 @@ func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
 		assert.EqualValues(t, 1, hits.Load())
 	})
 
+	t.Run("client timeout is not retried", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			<-r.Context().Done()
+		}))
+		t.Cleanup(srv.Close)
+		client := hostPinningClient(t, srv)
+		client.Timeout = 50 * time.Millisecond
+
+		_, err := Discover(t.Context(), "rc.partial.to", client, t.Logf)
+		require.ErrorIs(t, err, ErrUnreachable)
+		assert.EqualValues(t, 1, hits.Load())
+	})
+
 	t.Run("refused redirect is not retried", func(t *testing.T) {
 		var hits atomic.Int32
 		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -145,11 +146,16 @@ func fetchOnce(ctx context.Context, c *http.Client, url string, out any, debugf 
 	return nil
 }
 
-// isTransient excludes 503: callers read it as a deliberate answer, not a blip.
+// isTransient excludes 503, which callers read as a deliberate answer, and
+// timeouts, whose retry would double an already long wait.
 func isTransient(err error) bool {
 	var se *statusError
 	if errors.As(err, &se) {
 		return se.Code == http.StatusBadGateway || se.Code == http.StatusGatewayTimeout
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
 	}
 	return errors.Is(err, ErrUnreachable) && !errors.Is(err, errRedirectRefused)
 }
