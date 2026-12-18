@@ -371,6 +371,7 @@ func TestIsTransient(t *testing.T) {
 		{"bad certificate", unreachable(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), false},
 		{"refused redirect", unreachable(errRedirectRefused), false},
 		{"decode", errors.New("decode: unexpected token"), false},
+		{"empty 200 body", fmt.Errorf("decode https://x: %w", io.EOF), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

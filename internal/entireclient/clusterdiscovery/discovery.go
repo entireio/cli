@@ -154,6 +154,9 @@ func isTransient(err error) bool {
 	if errors.As(err, &se) {
 		return se.Code == http.StatusBadGateway || se.Code == http.StatusGatewayTimeout
 	}
+	if !errors.Is(err, ErrUnreachable) {
+		return false
+	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
