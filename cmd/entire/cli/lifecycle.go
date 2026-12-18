@@ -325,6 +325,8 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	}
 	hookResponseSpan.End()
 
+	startOverlapCheckFetch(ctx, ag, event.SessionID)
+
 	// Store model hint if the agent provided model info on SessionStart
 	if event.Model != "" {
 		if err := strategy.StoreModelHint(ctx, event.SessionID, event.Model); err != nil {

@@ -1,0 +1,224 @@
+//go:build integration
+
+package integration
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/stretchr/testify/require"
+)
+
+const overlapFetchCmd = "__fetch_session_intent_overlap"
+
+// overlapCache is the cache file as the fetch writes it.
+type overlapCache struct {
+	FetchedAt time.Time `json:"fetched_at"`
+	Failed    bool      `json:"failed"`
+	Rows      []struct {
+		Agent      string    `json:"agent"`
+		Owner      string    `json:"owner"`
+		Branch     string    `json:"branch"`
+		Intent     string    `json:"intent"`
+		LastSeenAt time.Time `json:"last_seen_at"`
+	} `json:"rows"`
+}
+
+// turnOnOverlapCheck turns the check on in the user settings file of
+// configDir, the only place it can be turned on.
+func turnOnOverlapCheck(t *testing.T, configDir string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(`{"preferences":{"overlap_check":true}}`), 0o600))
+}
+
+// newOverlapCheckEnv is newSessionIntentEnv with the overlap check on and
+// debug logging, so the log test sees every line the fetch can write.
+func newOverlapCheckEnv(t *testing.T) (*TestEnv, *sessionIntentServer) {
+	t.Helper()
+	env, server := newSessionIntentEnv(t)
+	turnOnOverlapCheck(t, filepath.Join(env.RepoDir, ".entire-test-config"))
+	env.ExtraEnv = append(env.ExtraEnv, logging.LogLevelEnvVar+"=debug")
+	return env, server
+}
+
+func overlapCachePath(env *TestEnv, sessionID string) string {
+	return filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".overlap")
+}
+
+func readOverlapCacheFile(t *testing.T, env *TestEnv, sessionID string) overlapCache {
+	t.Helper()
+	data, err := os.ReadFile(overlapCachePath(env, sessionID))
+	require.NoError(t, err, "the fetch writes a cache")
+	var cache overlapCache
+	require.NoError(t, json.Unmarshal(data, &cache))
+	return cache
+}
+
+func runOverlapFetch(t *testing.T, env *TestEnv, sessionID string) {
+	t.Helper()
+	out, err := env.RunCLIWithError(overlapFetchCmd, sessionID, "--insecure-http-auth")
+	require.NoError(t, err, "a detached fetch exits 0 whatever happened: %s", out)
+}
+
+func overlapListRow(sessionID, intent string, seen time.Time) map[string]any {
+	return map[string]any{
+		"agent": "claude-code", "session_id": sessionID, "intent": intent,
+		"intent_at": seen.Format(time.RFC3339), "last_seen_at": seen.Format(time.RFC3339),
+		"branch": "feat/" + sessionID,
+	}
+}
+
+// The fetch keeps other sessions seen in the last hour, newest first, ten at
+// most, never the session's own row, with one owner name and no session IDs
+// or handles. Nothing it fetched reaches the log.
+func TestOverlapCheck_FetchWritesCache(t *testing.T) {
+	t.Parallel()
+	env, server := newOverlapCheckEnv(t)
+	const sessionID = "2026-12-18-overlap-own"
+	now := time.Now().UTC()
+	rows := []map[string]any{
+		overlapListRow(sessionID, "overlap-secret my own intent", now),
+		overlapListRow("stale-1", "overlap-secret stale intent", now.Add(-2*time.Hour)),
+	}
+	fresh := overlapListRow("fresh-0", "overlap-secret freshest intent", now.Add(-time.Second))
+	fresh["owner"] = map[string]any{"username": "octodev", "display_name": "Octo Dev", "handles": []any{
+		map[string]any{"provider": "workos", "handle": "octo@corp.example", "is_primary": true},
+		map[string]any{"provider": "github", "handle": "octo-dev", "is_primary": false},
+	}}
+	rows = append(rows, fresh)
+	for i := 1; i <= 11; i++ {
+		rows = append(rows, overlapListRow(fmt.Sprintf("fresh-%d", i), fmt.Sprintf("overlap-secret intent %d", i), now.Add(-time.Duration(i)*time.Minute)))
+	}
+	server.set(func(s *sessionIntentServer) {
+		s.rows = rows
+		s.pageSize = 5
+	})
+
+	runOverlapFetch(t, env, sessionID)
+
+	cache := readOverlapCacheFile(t, env, sessionID)
+	require.False(t, cache.Failed)
+	require.WithinDuration(t, time.Now(), cache.FetchedAt, time.Minute)
+	require.Len(t, cache.Rows, 10)
+	require.Equal(t, "overlap-secret freshest intent", cache.Rows[0].Intent)
+	require.Equal(t, "octo-dev", cache.Rows[0].Owner, "the GitHub login, never the SSO email")
+	require.Equal(t, "claude-code", cache.Rows[0].Agent)
+	require.Equal(t, "feat/fresh-0", cache.Rows[0].Branch)
+	for i, row := range cache.Rows[1:] {
+		require.Equal(t, fmt.Sprintf("overlap-secret intent %d", i+1), row.Intent)
+	}
+	raw, err := os.ReadFile(overlapCachePath(env, sessionID))
+	require.NoError(t, err)
+	for _, absent := range []string{"my own intent", "stale intent", "intent 10", "intent 11", "session_id", "corp.example"} {
+		require.NotContains(t, string(raw), absent)
+	}
+	info, err := os.Stat(overlapCachePath(env, sessionID))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	logs, err := os.ReadDir(filepath.Join(env.RepoDir, ".entire", "logs"))
+	require.NoError(t, err)
+	logged := false
+	for _, entry := range logs {
+		data, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "logs", entry.Name()))
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "overlap-secret", "no intent text is logged")
+		require.NotContains(t, string(data), "octo", "no owner is logged")
+		require.NotContains(t, string(data), "feat/fresh", "no branch is logged")
+		logged = logged || strings.Contains(string(data), "session intent overlap fetched")
+	}
+	require.True(t, logged, "the fetch logged its counts")
+}
+
+// Whatever keeps the list from arriving, the cache says the fetch failed and
+// holds no rows, and the command still exits 0.
+func TestOverlapCheck_FetchFailureWritesFailed(t *testing.T) {
+	t.Parallel()
+	for name, setup := range map[string]func(t *testing.T, env *TestEnv, server *sessionIntentServer){
+		"server without session intents": func(_ *testing.T, _ *TestEnv, server *sessionIntentServer) {
+			server.set(func(s *sessionIntentServer) { s.listCode = http.StatusNotFound })
+		},
+		"server error": func(_ *testing.T, _ *TestEnv, server *sessionIntentServer) {
+			server.set(func(s *sessionIntentServer) { s.listCode = http.StatusInternalServerError })
+		},
+		"not logged in": func(t *testing.T, env *TestEnv, _ *sessionIntentServer) {
+			dir := t.TempDir()
+			configDir := filepath.Join(dir, "config")
+			turnOnOverlapCheck(t, configDir)
+			env.ExtraEnv = append(env.ExtraEnv,
+				"ENTIRE_CONFIG_DIR="+configDir,
+				"XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
+				"ENTIRE_TOKEN_STORE=file",
+				"ENTIRE_TOKEN_STORE_PATH="+filepath.Join(dir, "tokens.json"),
+			)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, server := newOverlapCheckEnv(t)
+			setup(t, env, server)
+			const sessionID = "2026-12-18-overlap-failed"
+
+			runOverlapFetch(t, env, sessionID)
+
+			cache := readOverlapCacheFile(t, env, sessionID)
+			require.True(t, cache.Failed)
+			require.Empty(t, cache.Rows)
+			require.False(t, cache.FetchedAt.IsZero())
+		})
+	}
+}
+
+// With the check off the fetch neither asks nor writes.
+func TestOverlapCheck_OffFetchesNothing(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	const sessionID = "2026-12-18-overlap-off"
+
+	runOverlapFetch(t, env, sessionID)
+
+	require.Empty(t, server.listCursorsSeen(), "no list request")
+	require.NoFileExists(t, overlapCachePath(env, sessionID))
+}
+
+// The check can only be turned on in the person's own settings: the
+// repository's files cannot turn it on.
+func TestOverlapCheck_RepoSettingsCannotTurnItOn(t *testing.T) {
+	t.Parallel()
+	env, server := newSessionIntentEnv(t)
+	env.PatchSettings(map[string]any{"overlap_check": true})
+	const sessionID = "2026-12-18-overlap-repo-on"
+
+	runOverlapFetch(t, env, sessionID)
+
+	require.Empty(t, server.listCursorsSeen(), "no list request")
+	require.NoFileExists(t, overlapCachePath(env, sessionID))
+}
+
+// A Claude Code session start with the check on starts the fetch. Hooks never
+// pass --insecure-http-auth, so against the fake's plain-HTTP API the fetch is
+// refused before any request and writes nothing.
+func TestOverlapCheck_SessionStartSpawnsFetch(t *testing.T) {
+	t.Parallel()
+	env, server := newOverlapCheckEnv(t)
+	sess := env.NewSession()
+
+	out := env.SimulateSessionStartWithOutput(sess.ID)
+	require.NoError(t, out.Err, "stdout: %s\nstderr: %s", out.Stdout, out.Stderr)
+
+	logPath := filepath.Join(env.RepoDir, ".entire", "logs", "entire.log")
+	waitUntil(t, "the session start started no fetch", func() bool {
+		data, err := os.ReadFile(logPath)
+		return err == nil && strings.Contains(string(data), "session intent overlap fetch refused")
+	})
+	require.Empty(t, server.listCursorsSeen(), "a hook-started fetch must not ask without --insecure-http-auth")
+	require.NoFileExists(t, overlapCachePath(env, sess.ID))
+}
