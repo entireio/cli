@@ -407,10 +407,27 @@ func onOff(on bool) string {
 // updateSessionIntentFile writes disable_session_intent: true to the file
 // --local or --project selects to turn session intent off. To turn it on,
 // --local stores false, so this worktree wins over an opt-out in the user
-// settings file, and --project removes the key. It touches only that key: a typed save would also write "enabled", which turns
-// Entire on in a disabled repository and claims a globally enabled one for
-// this person.
+// settings file, and --project removes the key.
 func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
+	key := settings.UserPreferenceDisableSessionIntent
+	return writeSettingsFileKey(ctx, w, opts, "session intent", func(targetFile string, raw map[string]json.RawMessage) {
+		switch {
+		case !enabled:
+			raw[key] = json.RawMessage("true")
+		case targetFile == settings.EntireSettingsLocalFile:
+			// An explicit false is the most specific personal choice, so it wins
+			// over an opt-out in the user settings file. A project true still wins.
+			raw[key] = json.RawMessage("false")
+		}
+	}, key)
+}
+
+// writeSettingsFileKey rewrites key in the file --local or --project selects,
+// after removing every spelling of it (the settings decoder reads the key in
+// any case), and set stores the new value, if any. It touches only that key: a
+// typed save would also write "enabled", which turns Entire on in a disabled
+// repository and claims a globally enabled one for this person.
+func writeSettingsFileKey(ctx context.Context, w io.Writer, opts EnableOptions, setting string, set func(targetFile string, raw map[string]json.RawMessage), key string) error {
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
 	if targetFile == settings.EntireSettingsLocalFile {
@@ -418,7 +435,7 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 		// nothing. Unreadable settings already mean off; let the write go ahead.
 		if s, err := settings.Load(ctx); err == nil {
 			if reason := s.LocalLayerRejection(); reason != "" {
-				return fmt.Errorf("cannot save session intent: %s is ignored: %s", settings.EntireSettingsLocalFile, reason)
+				return fmt.Errorf("cannot save %s: %s is ignored: %s", setting, settings.EntireSettingsLocalFile, reason)
 			}
 		}
 		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
@@ -427,18 +444,8 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
-	// The settings decoder reads the key in any case, so every spelling goes.
-	settings.DeleteSessionIntentKeys(raw)
-	switch {
-	case !enabled:
-		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("true")
-	case targetFile == settings.EntireSettingsLocalFile:
-		// An explicit false is the most specific personal choice, so it wins
-		// over an opt-out in the user settings file. A project true still wins.
-		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("false")
-	default:
-		delete(raw, settings.UserPreferenceDisableSessionIntent)
-	}
+	settings.DeleteKeyInAnyCase(raw, key)
+	set(targetFile, raw)
 	if err := save(ctx, path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}

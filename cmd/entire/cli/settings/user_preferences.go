@@ -928,11 +928,7 @@ func UserPreferenceSet(ctx context.Context, key string) bool {
 // spelling of it: the settings decoder matches field names in any case, so a
 // spelling left behind could still decide the value.
 func replaceKey(block map[string]json.RawMessage, key string, value json.RawMessage) {
-	for k := range block {
-		if strings.EqualFold(k, key) {
-			delete(block, k)
-		}
-	}
+	DeleteKeyInAnyCase(block, key)
 	block[key] = value
 }
 

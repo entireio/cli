@@ -2829,7 +2829,7 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("marshaling settings: %w", err)
 		}
-		DeleteSessionIntentKeys(raw)
+		DeleteKeyInAnyCase(raw, UserPreferenceDisableSessionIntent)
 		maps.Copy(raw, stored)
 		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
 	}
@@ -2869,11 +2869,13 @@ func sessionIntentEntries(raw map[string]json.RawMessage) map[string]json.RawMes
 	return found
 }
 
-// DeleteSessionIntentKeys removes disable_session_intent from raw in every
-// case the settings decoder would read.
-func DeleteSessionIntentKeys(raw map[string]json.RawMessage) {
-	for key := range sessionIntentEntries(raw) {
-		delete(raw, key)
+// DeleteKeyInAnyCase removes key from raw in every case the settings decoder
+// would read.
+func DeleteKeyInAnyCase(raw map[string]json.RawMessage, key string) {
+	for k := range raw {
+		if strings.EqualFold(k, key) {
+			delete(raw, k)
+		}
 	}
 }
 
@@ -2912,7 +2914,7 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	// omitempty would drop it. No typed writer changes this key, so the file
 	// keeps every spelling of it as written.
 	if stored := sessionIntentEntries(existing); len(stored) > 0 {
-		DeleteSessionIntentKeys(raw)
+		DeleteKeyInAnyCase(raw, UserPreferenceDisableSessionIntent)
 		maps.Copy(raw, stored)
 	}
 	var order []string
