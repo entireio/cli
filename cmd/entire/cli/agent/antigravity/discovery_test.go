@@ -133,6 +133,7 @@ func TestDiscoverReviewSkills_DedupesAcrossScopes(t *testing.T) {
 
 func TestDiscoverReviewSkills_NoSkillsReturnsNil(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GEMINI_HOME", "")
 	t.Chdir(t.TempDir())
 
 	got, err := (&AntigravityAgent{}).DiscoverReviewSkills(context.Background())
