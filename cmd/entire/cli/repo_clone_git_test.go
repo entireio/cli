@@ -166,6 +166,71 @@ func TestRunGitClone_SHA256Remote(t *testing.T) {
 	assert.ElementsMatch(t, []string{"refs/heads/main", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}, strings.Split(refs, "\n"))
 }
 
+func TestRunGitClone_EmptySHA256Remote(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	testutil.RunGit(t, src, "init", "--quiet", "--bare", "--object-format=sha256", "--initial-branch=trunk")
+	dst := filepath.Join(t.TempDir(), "dst")
+	cmd, _ := newGitCloneIOCmd()
+
+	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
+
+	format, err := gitQuery(t, dst, "rev-parse", "--show-object-format")
+	require.NoError(t, err)
+	assert.Equal(t, "sha256", format)
+	head, err := gitQuery(t, dst, "symbolic-ref", "--short", "HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, "trunk", head)
+}
+
+func TestRunGitClone_RemoteDefaultIsCheckpointsBranch(t *testing.T) {
+	t.Parallel()
+	src, _ := newCloneSource(t)
+	testutil.RunGit(t, src, "symbolic-ref", "HEAD", "refs/heads/"+paths.MetadataBranchName)
+	dst := filepath.Join(t.TempDir(), "dst")
+	cmd, stderr := newGitCloneIOCmd()
+
+	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
+
+	assert.Contains(t, stderr.String(), "default branch is "+paths.MetadataBranchName)
+	refs, err := gitQuery(t, dst, "for-each-ref", "--format=%(refname)")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"refs/remotes/origin/main", "refs/remotes/origin/feature", "refs/tags/v1"}, strings.Split(refs, "\n"))
+	_, err = gitQuery(t, dst, "rev-parse", "--verify", "-q", "HEAD")
+	require.Error(t, err, "nothing is checked out")
+}
+
+func TestDefaultBranchOf(t *testing.T) {
+	t.Parallel()
+	oid := strings.Repeat("a", 40)
+	tests := map[string]struct {
+		listing string
+		want    string
+	}{
+		"symref":        {"ref: refs/heads/trunk\tHEAD\n" + oid + "\tHEAD", "trunk"},
+		"nested branch": {"ref: refs/heads/" + paths.MetadataBranchName + "\tHEAD", paths.MetadataBranchName},
+		"no symref":     {oid + "\tHEAD", ""},
+		"detached":      {"ref: " + oid + "\tHEAD", ""},
+		"other symref":  {"ref: refs/heads/main\trefs/remotes/x/HEAD", ""},
+		"empty listing": {"", ""},
+		"not a symref":  {"refs/heads/main\tHEAD", ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, defaultBranchOf(tt.listing))
+		})
+	}
+}
+
+func TestCloneGit_CheckoutLateCommitReportsGitFailures(t *testing.T) {
+	t.Parallel()
+	cmd, _ := newGitCloneIOCmd()
+	g := cloneGit{ctx: t.Context(), cmd: cmd, dir: filepath.Join(t.TempDir(), "missing")}
+
+	require.ErrorContains(t, g.checkoutLateCommit(), "could not read its HEAD")
+}
+
 // Git before 2.48 does not record origin/HEAD during a fetch, so the clone
 // asks the remote for it. Removing the ref forces that path on any git.
 func TestCloneGit_CheckoutWithoutRecordedRemoteHead(t *testing.T) {

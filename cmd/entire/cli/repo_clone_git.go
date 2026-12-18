@@ -79,9 +79,15 @@ func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir st
 	if err := g.initAndFetch(cloneURL, ""); err != nil {
 		// A remote whose object format differs from the local default fails
 		// the fetch, because `git init` cannot know it. Ask the remote only
-		// now, so the usual clone pays no extra round trip.
-		format, ok := g.remoteObjectFormat()
-		if !ok || format == g.localObjectFormat() {
+		// now, so the usual clone pays no extra round trip. An empty remote
+		// lists no object names to tell its format by, and git clone learns
+		// it from the remote.
+		listing, listErr := g.query("ls-remote", cloneRemoteName)
+		if listErr == nil && listing == "" {
+			return g.cloneEmpty(cloneURL, created)
+		}
+		format := objectFormatOf(listing)
+		if listErr != nil || format == "" || format == g.localObjectFormat() {
 			discardFailedClone(cmd, targetDir, created)
 			return NewSilentError(fmt.Errorf("git clone failed: %w", err))
 		}
@@ -331,22 +337,17 @@ func (g cloneGit) initAndFetch(cloneURL, format string) error {
 	return err
 }
 
-// remoteObjectFormat asks the remote for its object format, read from the
-// length of the object names it lists. It reports false when the remote
-// cannot be listed or lists nothing.
-func (g cloneGit) remoteObjectFormat() (string, bool) {
-	out, err := g.query("ls-remote", cloneRemoteName)
-	if err != nil {
-		return "", false
-	}
-	oid, _, _ := strings.Cut(out, "\t")
+// objectFormatOf reads a remote's object format from the length of the first
+// object name an ls-remote listed. It is empty when the listing names none.
+func objectFormatOf(listing string) string {
+	oid, _, _ := strings.Cut(listing, "\t")
 	switch len(oid) {
 	case 40:
-		return "sha1", true
+		return "sha1"
 	case 64:
-		return "sha256", true
+		return "sha256"
 	default:
-		return "", false
+		return ""
 	}
 }
 
@@ -429,8 +430,13 @@ func (g cloneGit) adoptEmptyClone(cloneURL string) error {
 // between the branch listing and the clone. A remote that is still empty has
 // an unborn HEAD and nothing to check out.
 func (g cloneGit) checkoutLateCommit() error {
-	if head, err := g.query("rev-parse", "-q", "--verify", "HEAD"); err != nil || head == "" {
-		return nil //nolint:nilerr // an unborn HEAD fails to verify, which means there is nothing to check out
+	_, err := g.query("rev-parse", "-q", "--verify", "HEAD")
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cloned into %s, but could not read its HEAD: %w", g.dir, err)
 	}
 	if err := g.run("-C", g.dir, "checkout", "-q", "-f"); err != nil {
 		return NewSilentError(fmt.Errorf("cloned into %s, but checking out its files failed: %w", g.dir, err))
@@ -438,24 +444,80 @@ func (g cloneGit) checkoutLateCommit() error {
 	return nil
 }
 
+// errDefaultIsExcluded reports a remote whose default branch is the excluded
+// checkpoints branch, which the clone never fetches.
+var errDefaultIsExcluded = errors.New("the remote's default branch is excluded")
+
 // checkoutDefaultBranch checks out a local branch tracking the remote's default
 // branch. Git 2.48 and newer record that branch as origin/HEAD during the fetch.
 // Older git does not, so only then is it asked for, at the cost of one more
-// round trip.
+// round trip. Git also leaves origin/HEAD out when the default branch is the
+// excluded checkpoints branch. Such a clone keeps its other branches with
+// nothing checked out.
 func (g cloneGit) checkoutDefaultBranch() error {
 	head, err := g.remoteHead()
 	if err != nil {
-		if err := g.run("-C", g.dir, "remote", "set-head", cloneRemoteName, "--auto"); err != nil {
-			return NewSilentError(fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err))
-		}
-		if head, err = g.remoteHead(); err != nil {
-			return fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err)
-		}
+		head, err = g.askRemoteHead()
+	}
+	if errors.Is(err, errDefaultIsExcluded) {
+		fmt.Fprintf(g.cmd.ErrOrStderr(), "warning: the remote's default branch is %s, which is not cloned, so nothing was checked out. Use git switch to check out another branch.\n", paths.MetadataBranchName)
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if err := g.run("-C", g.dir, "switch", "-q", "--track", head); err != nil {
 		return NewSilentError(fmt.Errorf("cloned into %s, but checking out %s failed: %w", g.dir, head, err))
 	}
 	return nil
+}
+
+// askRemoteHead asks the remote for its default branch and records it as
+// origin/HEAD. A remote that does not name it is left to `git remote set-head
+// --auto`, whose diagnostics then reach the user.
+func (g cloneGit) askRemoteHead() (string, error) {
+	errUnknown := func(err error) error {
+		return fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err)
+	}
+	listing, err := g.query("ls-remote", "--symref", cloneRemoteName, "HEAD")
+	if err != nil {
+		return "", errUnknown(err)
+	}
+	target := defaultBranchOf(listing)
+	switch target {
+	case paths.MetadataBranchName:
+		return "", errDefaultIsExcluded
+	case "":
+		target = "--auto"
+	}
+	if err := g.run("-C", g.dir, "remote", "set-head", cloneRemoteName, target); err != nil {
+		return "", NewSilentError(errUnknown(err))
+	}
+	head, err := g.remoteHead()
+	if err != nil {
+		return "", errUnknown(err)
+	}
+	return head, nil
+}
+
+// defaultBranchOf reads the branch HEAD points at from `ls-remote --symref`
+// output, whose symref line reads "ref: refs/heads/<branch>\tHEAD". It is
+// empty when the remote names no such branch.
+func defaultBranchOf(listing string) string {
+	for _, line := range strings.Split(listing, "\n") {
+		symref, isSymref := strings.CutPrefix(line, "ref: ")
+		if !isSymref {
+			continue
+		}
+		target, name, _ := strings.Cut(symref, "\t")
+		if name != "HEAD" {
+			continue
+		}
+		if branch, isBranch := strings.CutPrefix(target, "refs/heads/"); isBranch {
+			return branch
+		}
+	}
+	return ""
 }
 
 func (g cloneGit) remoteHead() (string, error) {
