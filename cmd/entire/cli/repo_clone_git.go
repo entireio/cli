@@ -89,10 +89,7 @@ func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir st
 		}
 	}
 	if !g.fetchedAnyBranch() {
-		// An empty remote has nothing to leave out, and only `git clone`
-		// learns its unborn default branch, so let it set the repository up.
-		discardFailedClone(cmd, targetDir, false)
-		return g.cloneEmpty(cloneURL, created)
+		return g.finishWithoutBranches(cloneURL, created)
 	}
 	return g.checkoutDefaultBranch()
 }
@@ -283,6 +280,26 @@ func (g cloneGit) localObjectFormat() string {
 func (g cloneGit) fetchedAnyBranch() bool {
 	refs, err := g.query("for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/"+cloneRemoteName+"/")
 	return err != nil || refs != ""
+}
+
+// finishWithoutBranches handles a fetch that brought no branches. Only a
+// remote with no branches at all is empty: it has nothing to leave out, and
+// only `git clone` learns its unborn default branch, so git clone sets the
+// repository up. A remote whose only branch is the excluded checkpoints branch
+// must not reach git clone, which would download it. Its repository is kept
+// with nothing checked out. This costs a round trip, but only on this rare path.
+func (g cloneGit) finishWithoutBranches(cloneURL string, created bool) error {
+	heads, err := g.query("ls-remote", "--heads", cloneRemoteName)
+	if err != nil {
+		discardFailedClone(g.cmd, g.dir, created)
+		return fmt.Errorf("could not list the remote's branches: %w", err)
+	}
+	if heads == "" {
+		discardFailedClone(g.cmd, g.dir, false)
+		return g.cloneEmpty(cloneURL, created)
+	}
+	fmt.Fprintf(g.cmd.ErrOrStderr(), "warning: the remote has no branches besides %s, so nothing was checked out.\n", paths.MetadataBranchName)
+	return nil
 }
 
 // cloneEmpty clones an empty remote with `git clone`, which records its

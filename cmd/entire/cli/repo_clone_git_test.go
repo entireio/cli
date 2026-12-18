@@ -117,6 +117,32 @@ func TestRunGitClone_EmptyRemoteAdoptsUnbornBranch(t *testing.T) {
 	assert.Contains(t, strings.Split(fetchSpecs, "\n"), cloneExcludedRefspec)
 }
 
+func TestRunGitClone_RemoteWithOnlyCheckpointsBranch(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		return testutil.RunGit(t, src, append([]string{"-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	}
+	git("init", "--quiet", "--initial-branch="+paths.MetadataBranchName)
+	git("commit", "--quiet", "--allow-empty", "-m", "checkpoint")
+	checkpointTip := strings.TrimSpace(git("rev-parse", "HEAD"))
+	dst := filepath.Join(t.TempDir(), "dst")
+	cmd, stderr := newGitCloneIOCmd()
+
+	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
+	assert.Contains(t, stderr.String(), "nothing was checked out")
+
+	_, err := gitQuery(t, dst, "cat-file", "-e", checkpointTip)
+	require.Error(t, err, "the checkpoints branch must not be fetched")
+	refs, err := gitQuery(t, dst, "for-each-ref", "--format=%(refname)")
+	require.NoError(t, err)
+	assert.Empty(t, refs)
+	fetchSpecs, err := gitQuery(t, dst, "config", "--get-all", "remote.origin.fetch")
+	require.NoError(t, err)
+	assert.Contains(t, strings.Split(fetchSpecs, "\n"), cloneExcludedRefspec)
+}
+
 func TestRunGitClone_SHA256Remote(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()

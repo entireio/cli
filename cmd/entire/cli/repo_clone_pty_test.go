@@ -48,5 +48,5 @@ func TestRunGitClone_ShowsProgressOnTerminal(t *testing.T) {
 	out := terminal.String()
 	assert.Regexp(t, localProgressRe, out, "a clone on a terminal shows the transfer meter")
 	assert.NotContains(t, out, "[new branch]")
-	assert.NotContains(t, out, "refs/remotes/origin/", "porcelain ref updates belong on discarded stdout")
+	assert.NotContains(t, out, "refs/remotes/origin/", "refUpdateFilter drops the ref-update summary")
 }
