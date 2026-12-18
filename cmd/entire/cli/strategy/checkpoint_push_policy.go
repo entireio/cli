@@ -78,24 +78,48 @@ func CheckpointsHeldForManualPush(ctx context.Context) (bool, error) {
 // content itself while the clone's policy holds checkpoints back.
 var ErrOuterPushCarriesHeldCheckpoints = errors.New("refusing to push checkpoint content")
 
-// ErrOuterPushUncheckable aborts a user push that cannot be checked for held
-// checkpoints because the hook could not save git's ref list.
+// ErrOuterPushCarriesLegacyShadowBranch aborts a user push that sends a legacy
+// shadow branch, whatever the clone's checkpoint push policy.
+var ErrOuterPushCarriesLegacyShadowBranch = errors.New("refusing to push legacy shadow branches")
+
+// ErrOuterPushUncheckable aborts a user push that cannot be checked for
+// legacy shadow branches or held checkpoints because the ref list is unavailable:
+// the hook could not save it, or is an old line that never passes it.
 var ErrOuterPushUncheckable = errors.New("refusing a push that could not be checked")
 
-// CheckOuterPushHeldCheckpoints refuses the user's own push when it sends
-// checkpoint content that this clone's policy holds back: `--mirror`, a
-// refs/entire refspec, the v1 branch, or a waiting checkpoint's commit under
-// another name. Git has already chosen what to send when the hook runs, so the
-// whole push is refused. A deletion sends nothing and passes.
+// CheckOuterPush refuses the user's own push when it sends a
+// legacy shadow branch under any policy, or checkpoint content that this
+// clone's policy holds back: `--mirror`, a refs/entire refspec, the v1 branch,
+// or a waiting checkpoint's commit under another name. Git has already chosen
+// what to send when the hook runs, so the whole push is refused. A deletion
+// sends nothing and passes.
 //
 // The policy, the queue and the checkpoint refs belong to the whole clone, so
 // this decides from the policy file and the ref list git passed, never from the
 // checked-out branch's settings, and pre-push runs it whether or not Entire's
 // hooks are on for this branch. Checks run cheapest first: a push that sends
 // nothing, or a clone whose policy is automatic, costs no repository I/O.
-// An old hook line passes no ref list, so there is nothing to refuse, and it
-// warns instead.
-func CheckOuterPushHeldCheckpoints(ctx context.Context) error {
+// An old hook line passes no ref list, so for held checkpoints there is nothing
+// to refuse and it warns instead; with legacy shadow branches in the clone it
+// refuses, as a push whose list could not be saved does.
+func CheckOuterPush(ctx context.Context) error {
+	if !prePushRefsKnown(ctx) {
+		if err := refuseUncheckedPushWithLegacyShadowBranches(ctx); err != nil {
+			return err
+		}
+	}
+	// Legacy snapshots contain raw working-tree files. Even automatic
+	// checkpoint delivery never authorizes publishing them.
+	if err := checkOuterPushLegacyShadowBranches(outerPushSendingLines(ctx)); err != nil {
+		return err
+	}
+	return checkOuterPushHeldByPolicy(ctx)
+}
+
+// checkOuterPushHeldByPolicy is the part of CheckOuterPush that
+// depends on the clone's policy, which can change during a push (the first-push
+// question). The legacy shadow branch checks do not, and run once.
+func checkOuterPushHeldByPolicy(ctx context.Context) error {
 	if prePushRefsUnsaved(ctx) {
 		return checkOuterPushUnchecked(ctx)
 	}
@@ -237,6 +261,83 @@ func peelToCommit(repo *git.Repository, hash plumbing.Hash) plumbing.Hash {
 	}
 	return hash
 }
+
+// checkOuterPushLegacyShadowBranches refuses lines that send a legacy shadow
+// branch, naming every one so the user sees how many there are.
+func checkOuterPushLegacyShadowBranches(lines []PrePushRef) error {
+	var branches []string
+	for _, line := range lines {
+		if branch := line.legacyShadowBranch(); branch != "" && !slices.Contains(branches, branch) {
+			branches = append(branches, branch)
+		}
+	}
+	if len(branches) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: this push includes %s, which may contain unredacted working-tree files. "+
+		"Push only the branches you intend, or run 'entire doctor' to review and delete legacy shadow branches",
+		ErrOuterPushCarriesLegacyShadowBranch, describeLegacyShadowBranches(branches))
+}
+
+// maxLegacyShadowBranchesNamed bounds how many branch names one message lists.
+const maxLegacyShadowBranchesNamed = 3
+
+func describeLegacyShadowBranches(branches []string) string {
+	if len(branches) == 1 {
+		return "legacy shadow branch " + branches[0]
+	}
+	named := branches
+	more := ""
+	if len(named) > maxLegacyShadowBranchesNamed {
+		named = named[:maxLegacyShadowBranchesNamed]
+		more = fmt.Sprintf(" and %d more", len(branches)-len(named))
+	}
+	return fmt.Sprintf("%d legacy shadow branches (%s%s)", len(branches), strings.Join(named, ", "), more)
+}
+
+// refuseUncheckedPushWithLegacyShadowBranches refuses a user push made
+// without git's ref list while the clone has legacy shadow branches: without
+// the list a bulk push cannot be told from a normal one, so every push stops
+// until the branches are gone or the hook can pass the list. That holds for an
+// old hook line and an unreadable list too, unlike held checkpoints, which
+// those only warn about: these snapshots must never leave the clone. A direct
+// caller (a checkpoint-only upload) is not a user push and is never refused.
+// Only the paths without a ref list enumerate local branches.
+func refuseUncheckedPushWithLegacyShadowBranches(ctx context.Context) error {
+	var cause, howTo string
+	switch {
+	case prePushRefsUnsaved(ctx):
+		cause, howTo = "the hook could not save the list of refs this push sends", outerPushUncheckedHowTo
+	case prePushRefsMissingBecause(ctx) == prePushRefsNotPassed:
+		cause, howTo = "this pre-push hook does not pass the list of refs a push sends", outerPushOldHookHowTo
+	case prePushRefsMissingBecause(ctx) == prePushRefsUnreadable:
+		cause, howTo = "the hook could not read the list of refs this push sends", outerPushUnreadableHowTo
+	default:
+		return nil
+	}
+	branches, err := ListRemovableLegacyShadowBranches(ctx)
+	if err != nil {
+		// A hook line that reported a failed save runs inside a push, so the
+		// listing must work. A line without the marker is also how the command
+		// runs by hand or outside a repository, where there is nothing to hold.
+		if !prePushRefsUnsaved(ctx) {
+			logging.Warn(ctx, "pre-push: cannot list legacy shadow branches", slog.String("error", err.Error()))
+			return nil
+		}
+		return fmt.Errorf("%w: cannot check for legacy shadow branches: %w", ErrOuterPushUncheckable, err)
+	}
+	if len(branches) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s, so it cannot tell whether the push includes this clone's %s, which may contain "+
+		"unredacted working-tree files. Run 'entire doctor' to review and delete them, or: %s",
+		ErrOuterPushUncheckable, cause, describeLegacyShadowBranches(branches), howTo)
+}
+
+const outerPushOldHookHowTo = "Run 'entire enable' to update the hook (with a hook manager such as Husky, replace its Entire " +
+	"pre-push line with the one 'entire enable' prints), then push again. To push without the check, run git push with --no-verify"
+
+const outerPushUnreadableHowTo = "Push again. To push without the check, run git push with --no-verify"
 
 // checkOuterPushUnchecked refuses a push whose ref list the hook could not
 // save, while checkpoints are held and waiting: it might be a `--mirror`, and
