@@ -140,9 +140,10 @@ jobs:
 
           case "${{ matrix.agent }}" in
             claude-code) retry 'curl -fsSL --compressed https://claude.ai/install.sh | bash' ;;
-            opencode)    retry 'curl -fsSL --compressed https://opencode.ai/install | bash' ;;
-            # OpenCode 2 ships only as @opencode/cli; pinned so a 2.x release
-            # cannot change this leg under unrelated PRs.
+            # opencode.ai/install now installs OpenCode 2; OpenCode 1 lives on
+            # as opencode-ai. Both legs are pinned so an upstream release
+            # cannot change them under unrelated PRs.
+            opencode)    retry 'npm install -g opencode-ai@1.19.6' ;;
             opencode-2)  retry 'npm install -g @opencode/cli@2.1.1' ;;
             antigravity)
               # Deliberately NOT pinned, because pinning agy does not work.
@@ -203,8 +204,8 @@ jobs:
           printf '%s' "$ANTIGRAVITY_GOOGLE_APPLICATION_CREDENTIALS_JSON" > "$creds"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$creds" >> "$GITHUB_ENV"
 
-      # The opencode leg's installer floats; if upstream ever points it at
-      # OpenCode 2, that leg would silently stop covering OpenCode 1.
+      # Both OpenCode packages install an `opencode`; a leg that resolves the
+      # other major would silently stop covering its own.
       - name: Check OpenCode major version
         if: matrix.agent == 'opencode' || matrix.agent == 'opencode-2'
         env:
