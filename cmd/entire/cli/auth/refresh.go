@@ -148,8 +148,12 @@ func newContextTokenManager(c *contexts.Context, transport http.RoundTripper, al
 // lockLoginServer takes the refresh lock that a tokenmanager for coreURL holds
 // while it refreshes, so a login or logout rewriting that server's
 // credentials can't interleave with a refresh, login or logout in another
-// process. Don't use a tokenmanager for coreURL while holding it.
+// process. Don't use a tokenmanager for coreURL while holding it. A login
+// server no tokenmanager accepts has no refresh to race, and no lock.
 func lockLoginServer(ctx context.Context, coreURL string) (release func(), err error) {
+	if validateIssuer(coreURL, true) != nil {
+		return func() {}, nil //nolint:nilerr // nothing to lock against, not a failure
+	}
 	lockDir, err := tokenManagerLockDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve auth lock directory: %w", err)

@@ -486,6 +486,28 @@ func TestRecordLoginContext_LegacyDeleteFailureWarns(t *testing.T) {
 	}
 }
 
+// --insecure-http-auth can log in to a login server the refresh lock refuses.
+func TestRecordLoginContext_InsecureHTTPLoginServer(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+	t.Cleanup(tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json")))
+
+	const coreURL = "http://devbox.example.com:8080"
+	exp := time.Now().Add(time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp))
+	name, err := RecordLoginContext(token, testRefreshToken, "", true)
+	if err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c := f.Find(name); c == nil || c.CoreURL != coreURL || c.Sub != "acct-alice" {
+		t.Fatalf("context = %+v, want the login saved", c)
+	}
+}
+
 func TestRecordLoginContext_RejectsTokenWithoutSub(t *testing.T) {
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))

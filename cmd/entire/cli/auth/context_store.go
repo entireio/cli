@@ -16,8 +16,7 @@ import (
 // current_context when name was the active one.
 //
 // It holds the login server's refresh lock throughout, so a refresh, login or
-// migration of that server can't rewrite the tokens mid-logout. A login server
-// no tokenmanager accepts has no such lock and nothing to race. The keyring
+// migration of that server can't rewrite the tokens mid-logout. The keyring
 // deletes run outside the contexts.json lock: a keychain prompt can outlast
 // the few seconds other processes wait for that lock.
 //
@@ -40,11 +39,9 @@ func removeContext(name string) error {
 	if err != nil || c == nil {
 		return err
 	}
-	release := func() {}
-	if validateIssuer(c.CoreURL, true) == nil {
-		if release, err = lockLoginServer(context.Background(), c.CoreURL); err != nil {
-			return err
-		}
+	release, err := lockLoginServer(context.Background(), c.CoreURL)
+	if err != nil {
+		return err
 	}
 	defer release()
 	if c, err = findContext(name); err != nil || c == nil {
