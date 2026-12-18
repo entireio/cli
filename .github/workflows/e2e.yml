@@ -100,6 +100,9 @@ jobs:
       - name: Install agent CLI
         env:
           CODEX_NON_INTERACTIVE: "1"
+          # The agent reaches scripts through env, never interpolated: a REST
+          # dispatch can put any text in it (see matrix-setup).
+          AGENT: ${{ matrix.agent }}
         run: |
           set -euo pipefail
 
@@ -138,7 +141,9 @@ jobs:
             done
           }
 
-          case "${{ matrix.agent }}" in
+          # Every agent installs its latest release; never pin one, not even to
+          # get a red run green. See "Agent versions" in e2e/README.md.
+          case "$AGENT" in
             claude-code) retry 'curl -fsSL --compressed https://claude.ai/install.sh | bash' ;;
             # opencode.ai/install now installs OpenCode 2; OpenCode 1 lives on
             # as opencode-ai. Both legs track latest on purpose, so an upstream
@@ -236,13 +241,19 @@ jobs:
           GEMINI_API_KEY: ${{ matrix.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
           # Only the copilot-cli leg gets the token; other agents must not receive it.
           COPILOT_GITHUB_TOKEN: ${{ matrix.agent == 'copilot-cli' && github.token || '' }}
+          # The agent the runner drives; opencode-2 is the opencode runner on
+          # OpenCode 2.
+          RUNNER_AGENT: ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }}
         # Bootstrap only this leg's agent: with no argument it bootstraps every
         # agent, and some refuse to without their own key on CI.
-        run: go run ./e2e/bootstrap ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }}
+        run: go run ./e2e/bootstrap "$RUNNER_AGENT"
 
       - name: Run E2E Tests
         env:
           TEST_FILTER: ${{ inputs.test }}
+          # Through env, as in the Install agent CLI and Bootstrap agent steps.
+          AGENT: ${{ matrix.agent }}
+          RUNNER_AGENT: ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }}
           # Scoped per leg; see the Bootstrap agent step.
           ANTHROPIC_API_KEY: ${{ contains(fromJSON('["claude-code","opencode","opencode-2","factoryai-droid"]'), matrix.agent) && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
@@ -257,11 +268,10 @@ jobs:
         # which does NOT enable --rerun-fails. Routing it through the default
         # task (`test:e2e`) would retry a real regression and mask it.
         run: |
-          if [ "${{ matrix.agent }}" = "roger-roger" ]; then
+          if [ "$AGENT" = "roger-roger" ]; then
             mise run test:e2e:roger-roger "${TEST_FILTER:-TestExternalAgent}"
           else
-            # opencode-2 is the opencode runner driving OpenCode 2.
-            mise run test:e2e --agent ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }} "$TEST_FILTER"
+            mise run test:e2e --agent "$RUNNER_AGENT" "$TEST_FILTER"
           fi
 
       # opencode writes nothing to stdout or stderr while it stalls during
