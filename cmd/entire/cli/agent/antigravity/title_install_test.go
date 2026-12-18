@@ -628,3 +628,18 @@ func TestInstallTitle_SerialisesOnTheSettingsLock(t *testing.T) {
 		t.Fatalf("title.command = %q, want %q", got, want)
 	}
 }
+
+// TestAgyConfigDir_FollowsGeminiHome: agy's settings.json lives under
+// GEMINI_HOME when a host relocates it.
+func TestAgyConfigDir_FollowsGeminiHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(configDirEnv, "")
+	t.Setenv("GEMINI_HOME", home)
+	got, err := agyConfigDir()
+	if err != nil {
+		t.Fatalf("agyConfigDir: %v", err)
+	}
+	if want := filepath.Join(home, "antigravity-cli"); got != want {
+		t.Fatalf("agyConfigDir() = %q, want %q", got, want)
+	}
+}

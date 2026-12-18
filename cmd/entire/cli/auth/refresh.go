@@ -14,7 +14,7 @@ import (
 	"github.com/entireio/auth-go/tokens"
 	authtokenstore "github.com/entireio/auth-go/tokenstore"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/netcause"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -27,21 +27,21 @@ const defaultSavedTokenTTL = time.Hour
 
 // contextTokenStore adapts one login context's keyring slots to auth-go's
 // tokenstore.Store, so tokenmanager can load, refresh, and persist that
-// context's credentials. It is bound to a specific (service, handle) at
+// context's credentials. It is bound to a specific (service, account) at
 // construction and ignores the profile argument: the cluster resolver has
 // already chosen exactly one context, so there is no per-issuer account
 // ambiguity to resolve here.
 //
-// Access token lives at `service`/`handle` (with the "|<expiry>" encoding
+// Access token lives at `service`/`account` (with the "|<expiry>" encoding
 // the rest of the CLI reads); the refresh token lives raw at
-// `service:refresh`/`handle`.
+// `service:refresh`/`account`.
 type contextTokenStore struct {
 	service string
-	handle  string
+	account string
 }
 
 func (s contextTokenStore) LoadTokens(string) (tokens.TokenSet, error) {
-	enc, err := tokenstore.Get(s.service, s.handle)
+	enc, err := tokenstore.Get(s.service, s.account)
 	// Map "no credential stored" to auth-go's sentinel so tokenmanager
 	// reports "not logged in" rather than a hard store failure.
 	if errors.Is(err, tokenstore.ErrNotFound) || (err == nil && enc == "") {
@@ -55,7 +55,7 @@ func (s contextTokenStore) LoadTokens(string) (tokens.TokenSet, error) {
 	// it as no-refresh. Any other store error must surface, not be swallowed:
 	// dropping it would silently discard a valid refresh token and force a
 	// re-login on what was really a transient keyring/file-store failure.
-	refresh, err := tokenstore.Get(tokenstore.RefreshService(s.service), s.handle)
+	refresh, err := tokenstore.Get(tokenstore.RefreshService(s.service), s.account)
 	if err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 		return tokens.TokenSet{}, fmt.Errorf("read refresh token: %w", err)
 	}
@@ -90,19 +90,19 @@ func (s contextTokenStore) SaveTokens(_ string, t tokens.TokenSet) error {
 	// server doesn't rotate, so an empty value here means "leave as-is",
 	// never "clear".
 	if t.RefreshToken != "" {
-		if err := tokenstore.Set(tokenstore.RefreshService(s.service), s.handle, t.RefreshToken); err != nil {
+		if err := tokenstore.Set(tokenstore.RefreshService(s.service), s.account, t.RefreshToken); err != nil {
 			return fmt.Errorf("store refresh token: %w", err)
 		}
 	}
-	if err := tokenstore.Set(s.service, s.handle, tokenstore.EncodeTokenWithExpiration(t.AccessToken, expiresIn)); err != nil {
+	if err := tokenstore.Set(s.service, s.account, tokenstore.EncodeTokenWithExpiration(t.AccessToken, expiresIn)); err != nil {
 		return fmt.Errorf("store access token: %w", err)
 	}
 	return nil
 }
 
 func (s contextTokenStore) DeleteTokens(string) error {
-	_ = tokenstore.Delete(tokenstore.RefreshService(s.service), s.handle) //nolint:errcheck // best-effort; the access-token delete below is what matters
-	if err := tokenstore.Delete(s.service, s.handle); err != nil {
+	_ = tokenstore.Delete(tokenstore.RefreshService(s.service), s.account) //nolint:errcheck // best-effort; the access-token delete below is what matters
+	if err := tokenstore.Delete(s.service, s.account); err != nil {
 		return fmt.Errorf("delete access token: %w", err)
 	}
 	return nil
@@ -121,7 +121,8 @@ func newContextTokenManager(c *contexts.Context, transport http.RoundTripper, al
 	if c == nil {
 		return nil, errors.New("nil context")
 	}
-	if c.KeychainService == "" || c.Handle == "" {
+	account := keychainAccountFor(c)
+	if c.KeychainService == "" || account == "" {
 		return nil, fmt.Errorf("context %q has no keychain slot", c.Name)
 	}
 	lockDir, err := tokenManagerLockDir()
@@ -132,7 +133,7 @@ func newContextTokenManager(c *contexts.Context, transport http.RoundTripper, al
 		Issuer:            strings.TrimRight(c.CoreURL, "/"),
 		ClientID:          oauthClientID,
 		RefreshPath:       oauthTokenPath,
-		Store:             contextTokenStore{service: c.KeychainService, handle: c.Handle},
+		Store:             contextTokenStore{service: c.KeychainService, account: account},
 		Transport:         transport,
 		AllowInsecureHTTP: allowInsecureHTTP,
 		UserAgent:         oauthClientID,
@@ -142,6 +143,26 @@ func newContextTokenManager(c *contexts.Context, transport http.RoundTripper, al
 		return nil, fmt.Errorf("init token manager for context %q: %w", c.Name, err)
 	}
 	return mgr, nil
+}
+
+// lockLoginServer takes the refresh lock that a tokenmanager for coreURL holds
+// while it refreshes, so a login or logout rewriting that server's
+// credentials can't interleave with a refresh, login or logout in another
+// process. Don't use a tokenmanager for coreURL while holding it. A login
+// server no tokenmanager accepts has no refresh to race, and no lock.
+func lockLoginServer(ctx context.Context, coreURL string) (release func(), err error) {
+	lockDir, err := tokenManagerLockDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve auth lock directory: %w", err)
+	}
+	release, err = tokenmanager.AcquireRefreshLock(ctx, lockDir, oauthClientID, strings.TrimRight(coreURL, "/"))
+	if errors.Is(err, tokenmanager.ErrInvalidIssuer) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock login server %s: %w", coreURL, err)
+	}
+	return release, nil
 }
 
 // tokenManagerLockDir puts auth-go's cross-process refresh lock in Entire's

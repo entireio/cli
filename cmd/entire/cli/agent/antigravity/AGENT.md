@@ -112,11 +112,13 @@ the CLI:
 
 - The brain directory is per surface: `~/.gemini/antigravity/brain` (2.0 app,
   and the IDE from 2.6.0) and `~/.gemini/antigravity-ide/brain` (IDE through
-  2.5.x), beside the CLI's `~/.gemini/antigravity-cli/brain`. `transcriptPath`
-  points into the surface's brain; the transcript store accepts all three
-  (`brainDirs`), so the late-write placeholder works for every surface.
-  `HomeLayout` (home `~/.gemini`, stores `antigravity-cli/brain`,
-  `antigravity-ide/brain`, `antigravity/brain`) is the one list of them, and
+  2.5.x), beside the CLI's `~/.gemini/antigravity-cli/brain`; the ACP server
+  that clients such as T3 Code run keeps `antigravity-acp/brain`.
+  `transcriptPath` points into the surface's brain; the transcript store
+  accepts all four (`brainDirs`), so the late-write placeholder works for
+  every surface. `HomeLayout` (home `$GEMINI_HOME`, else `~/.gemini`; stores
+  `antigravity-cli/brain`, `antigravity-ide/brain`, `antigravity/brain`,
+  `antigravity-acp/brain`) is the one list of them, and
   `ResolveSessionFileCandidates` lets `entire attach` find IDE and app
   conversations by ID.
 - The IDE writes the transcript incrementally (it already exists at `Stop`).
