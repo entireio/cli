@@ -4,8 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
+	"net/url"
+	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -14,8 +20,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/movedrepo"
 )
@@ -465,9 +473,13 @@ func newRepoCloneCmd() *cobra.Command {
 			"The timing is local and the control plane is never told where you " +
 			"are. Each candidate cluster does see a connection from you, where " +
 			"without the flag only the one you clone from would.\n\n" +
-			"A full `entire://` URL already names the cluster, so it's passed straight " +
-			"through to `git clone` with no lookup (and --cluster is ignored). The " +
-			"optional [target-dir] is passed through to `git clone` either way.",
+			"A full `entire://` URL already names the cluster, so it's cloned " +
+			"as given with no lookup (and --cluster is ignored). [target-dir] " +
+			"defaults to the repo name, as with `git clone`.\n\n" +
+			"The clone leaves out the `" + paths.MetadataBranchName + "` branch, " +
+			"and a negative refspec on origin keeps later fetches from pulling it. " +
+			"Entire fetches checkpoint history itself when a command needs it. " +
+			"Requires git 2.41 or newer.",
 		Example: "  entire repo clone et/project/example\n" +
 			"  entire repo clone https://entire.com/et/project/example\n" +
 			"  entire repo clone gh/entirehq/entire-api\n" +
@@ -1076,22 +1088,189 @@ func mirrorCellLabel(p coreapi.ResolvedPlacement, rtt string) string {
 	return label
 }
 
-// runGitClone shells out to `git clone <cloneURL> [target-dir]`, wiring the
-// child's stdio through so git-remote-entire's auth prompts and clone progress
-// reach the user. A clone failure is wrapped as a SilentError: git already
-// printed its own diagnostics, so main.go shouldn't reprint the wrapper.
+// cloneRemoteName is the remote a clone sets up, as `git clone` names it by
+// default.
+const cloneRemoteName = "origin"
+
+// gitRemoteAddVerb is `git remote add`'s subcommand.
+const gitRemoteAddVerb = "add"
+
+// cloneExcludedRefspec keeps the checkpoints branch out of a clone and out of
+// every later `git fetch origin`. Entire fetches checkpoint history itself, with
+// explicit refspecs that a configured negative refspec does not block, so the
+// working clone never needs it. Negative refspecs need git 2.29 or newer, and
+// the clone as a whole needs 2.41 (see fetchInto).
+const cloneExcludedRefspec = "^refs/heads/" + paths.MetadataBranchName
+
+// runGitClone clones cloneURL into targetDir without the checkpoints branch.
+//
+// `git clone` cannot do this: it ignores negative refspecs during its initial
+// fetch, so the branch and its objects would be downloaded anyway. Instead it
+// initialises the repository, configures the remote with the exclusion, fetches
+// once and checks out the remote's default branch.
+//
+// The children's stdio is wired through so git-remote-entire's auth prompts and
+// fetch progress reach the user. Failures of git itself are wrapped as a
+// SilentError: git already printed its own diagnostics.
 func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir string) error {
-	args := []string{"clone", cloneURL}
-	if targetDir != "" {
-		args = append(args, targetDir)
+	if targetDir == "" {
+		dir, err := cloneTargetDir(cloneURL)
+		if err != nil {
+			return err
+		}
+		targetDir = dir
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Cloning %s\n", cloneURL)
-	gitCmd := exec.CommandContext(ctx, "git", args...)
-	gitCmd.Stdin = cmd.InOrStdin()
-	gitCmd.Stdout = cmd.OutOrStdout()
-	gitCmd.Stderr = cmd.ErrOrStderr()
-	if err := gitCmd.Run(); err != nil {
+	created, err := checkCloneTarget(targetDir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Cloning %s into %s\n", cloneURL, targetDir)
+
+	g := cloneGit{ctx: ctx, cmd: cmd, dir: targetDir}
+	if err := g.fetchInto(cloneURL); err != nil {
+		discardFailedClone(cmd, targetDir, created)
 		return NewSilentError(fmt.Errorf("git clone failed: %w", err))
 	}
+	return g.checkoutDefaultBranch()
+}
+
+// cloneTargetDir names the directory a clone lands in when none is given: the
+// last path segment of the URL without a ".git" suffix, as `git clone` picks it.
+func cloneTargetDir(cloneURL string) (string, error) {
+	u, err := url.Parse(cloneURL)
+	if err != nil {
+		return "", fmt.Errorf("cannot derive a directory name from %q: %w", cloneURL, err)
+	}
+	p := strings.TrimRight(u.Path, "/")
+	p = strings.TrimSuffix(p, "/.git")
+	p = strings.TrimSuffix(p, gitDirSuffix)
+	name := path.Base(p)
+	if p == "" || name == "." || name == ".." || name == "/" || filepath.Base(name) != name {
+		return "", fmt.Errorf("cannot derive a directory name from %q; pass [target-dir]", cloneURL)
+	}
+	return name, nil
+}
+
+// checkCloneTarget refuses a target that exists and is not an empty directory,
+// as `git clone` does. It reports whether the directory still has to be
+// created, which decides how much a failed clone removes.
+func checkCloneTarget(dir string) (bool, error) {
+	f, err := os.Open(dir) //nolint:gosec // G304: the clone target the user named, which git clone would also take
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot use %s as the clone target: %w", dir, err)
+	}
+	defer f.Close()
+	if _, err := f.Readdirnames(1); !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("destination path %q already exists and is not an empty directory", dir)
+	}
+	return false, nil
+}
+
+// discardFailedClone removes what a failed clone left behind: the whole
+// directory when the clone created it, only its .git when the user supplied
+// an empty directory.
+func discardFailedClone(cmd *cobra.Command, dir string, created bool) {
+	target := dir
+	if !created {
+		target = filepath.Join(dir, ".git")
+	}
+	if err := os.RemoveAll(target); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not remove %s: %v\n", target, err)
+	}
+}
+
+// cloneGit runs git for one clone. Every command targets the new repository
+// explicitly, so inherited repository selectors such as GIT_DIR are stripped:
+// left in place they would point `git init` and the rest at another repository.
+type cloneGit struct {
+	ctx context.Context
+	cmd *cobra.Command
+	dir string
+}
+
+// run executes a git command whose output belongs to the user.
+func (g cloneGit) run(args ...string) error {
+	return g.runTo(g.cmd.OutOrStdout(), args...)
+}
+
+// runTo executes a git command with its stdout sent to stdout. Stdin and stderr
+// stay the user's: git-remote-entire prompts there, and git draws progress on
+// stderr when it is a terminal.
+func (g cloneGit) runTo(stdout io.Writer, args ...string) error {
+	c := exec.CommandContext(g.ctx, "git", args...)
+	c.Env = gitrepo.EnvWithoutRepoOverrides()
+	c.Stdin = g.cmd.InOrStdin()
+	c.Stdout = stdout
+	c.Stderr = g.cmd.ErrOrStderr()
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("git: %w", err)
+	}
 	return nil
+}
+
+// query executes a read-only git command inside the new repository and returns
+// its trimmed stdout.
+func (g cloneGit) query(args ...string) (string, error) {
+	c := exec.CommandContext(g.ctx, "git", append([]string{"-C", g.dir}, args...)...)
+	c.Env = gitrepo.EnvWithoutRepoOverrides()
+	out, err := c.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// fetchInto creates the repository, configures its remote with the checkpoints
+// exclusion and fetches it. --tags matches `git clone`, which fetches every tag.
+//
+// The fetch's output is shaped like a clone's. A plain fetch lists every new
+// branch and tag on stderr, which a clone never does. --porcelain moves that
+// list to stdout, where it is discarded, and leaves the transfer progress on
+// stderr. -q would drop the list too, but it also turns the local progress
+// meter off, even with --progress. --porcelain needs git 2.41 or newer.
+func (g cloneGit) fetchInto(cloneURL string) error {
+	setup := [][]string{
+		{"init", "-q", "--", g.dir},
+		{"-C", g.dir, "remote", gitRemoteAddVerb, cloneRemoteName, cloneURL},
+		{"-C", g.dir, "config", "--add", "remote." + cloneRemoteName + ".fetch", cloneExcludedRefspec},
+	}
+	for _, args := range setup {
+		if err := g.run(args...); err != nil {
+			return err
+		}
+	}
+	return g.runTo(io.Discard, "-C", g.dir, "fetch", "--porcelain", "--tags", "--no-write-fetch-head", cloneRemoteName)
+}
+
+// checkoutDefaultBranch checks out a local branch tracking the remote's default
+// branch. Git 2.48 and newer record that branch as origin/HEAD during the fetch.
+// Older git does not, so only then is it asked for, at the cost of one more
+// round trip. A remote with no branches at all is an empty repository, which
+// `git clone` reports with a warning rather than an error.
+func (g cloneGit) checkoutDefaultBranch() error {
+	head, err := g.remoteHead()
+	if err != nil {
+		if refs, qerr := g.query("for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/"+cloneRemoteName+"/"); qerr == nil && refs == "" {
+			fmt.Fprintln(g.cmd.ErrOrStderr(), "warning: You appear to have cloned an empty repository.")
+			return nil
+		}
+		if err := g.run("-C", g.dir, "remote", "set-head", cloneRemoteName, "--auto"); err != nil {
+			return NewSilentError(fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err))
+		}
+		if head, err = g.remoteHead(); err != nil {
+			return fmt.Errorf("cloned into %s, but could not determine the remote's default branch: %w", g.dir, err)
+		}
+	}
+	if err := g.run("-C", g.dir, "switch", "-q", "--track", head); err != nil {
+		return NewSilentError(fmt.Errorf("cloned into %s, but checking out %s failed: %w", g.dir, head, err))
+	}
+	return nil
+}
+
+func (g cloneGit) remoteHead() (string, error) {
+	head, err := g.query("symbolic-ref", "--quiet", "--short", "refs/remotes/"+cloneRemoteName+"/HEAD")
+	if err == nil && head == "" {
+		err = errors.New("refs/remotes/" + cloneRemoteName + "/HEAD is empty")
+	}
+	return head, err
 }

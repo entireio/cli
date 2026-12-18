@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
 )
@@ -1677,7 +1680,7 @@ func TestRepoClone_TargetDirIsNotCanonicalized(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	argsFile := filepath.Join(binDir, "args")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n"
+	script := "#!/bin/sh\nprintf '%s ' \"$@\" >> '" + argsFile + "'\necho >> '" + argsFile + "'\n"
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir)
 
@@ -1700,5 +1703,170 @@ func TestRepoClone_TargetDirIsNotCanonicalized(t *testing.T) {
 
 	data, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
-	require.Equal(t, "clone\nentire://aws-ap-southeast-2.entire.io/et/paul/dogbark\nentire.com/et/paul/dogbark\n", string(data))
+	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.GreaterOrEqual(t, len(calls), 2)
+	require.Equal(t, "init -q -- entire.com/et/paul/dogbark ", calls[0])
+	require.Equal(t, "-C entire.com/et/paul/dogbark remote add origin entire://aws-ap-southeast-2.entire.io/et/paul/dogbark ", calls[1])
+}
+
+// newCloneSource builds a repository with a default branch, a second branch, a
+// tag and an orphan checkpoints branch, and returns its path and the
+// checkpoints tip.
+func newCloneSource(t *testing.T) (string, string) {
+	t.Helper()
+	src := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		return testutil.RunGit(t, src, append([]string{"-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	}
+	git("init", "--quiet", "--initial-branch=main")
+	git("commit", "--quiet", "--allow-empty", "-m", "first")
+	git("branch", "feature")
+	git("tag", "v1")
+	git("checkout", "--quiet", "--orphan", paths.MetadataBranchName)
+	testutil.WriteFile(t, src, "checkpoint.json", "{}")
+	git("add", "checkpoint.json")
+	git("commit", "--quiet", "-m", "checkpoint")
+	tip := strings.TrimSpace(git("rev-parse", "HEAD"))
+	git("checkout", "--quiet", "main")
+	return src, tip
+}
+
+func newGitCloneIOCmd() (*cobra.Command, *bytes.Buffer) {
+	cmd := &cobra.Command{}
+	var stderr bytes.Buffer
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&stderr)
+	return cmd, &stderr
+}
+
+func gitQuery(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	c := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	out, err := c.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+func TestRunGitClone_LeavesOutCheckpointsBranch(t *testing.T) {
+	t.Parallel()
+	src, checkpointTip := newCloneSource(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	cmd, stderr := newGitCloneIOCmd()
+
+	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
+	assert.NotContains(t, stderr.String(), "[new branch]", "a clone does not list each fetched ref")
+
+	refs, err := gitQuery(t, dst, "for-each-ref", "--format=%(refname)")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"refs/heads/main",
+		"refs/remotes/origin/HEAD",
+		"refs/remotes/origin/main",
+		"refs/remotes/origin/feature",
+		"refs/tags/v1",
+	}, strings.Split(refs, "\n"))
+
+	_, err = gitQuery(t, dst, "cat-file", "-e", checkpointTip)
+	require.Error(t, err, "the checkpoints branch's objects must not be fetched")
+
+	head, err := gitQuery(t, dst, "symbolic-ref", "--short", "HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, "main", head)
+	merge, err := gitQuery(t, dst, "config", "branch.main.merge")
+	require.NoError(t, err)
+	assert.Equal(t, "refs/heads/main", merge)
+
+	fetchSpecs, err := gitQuery(t, dst, "config", "--get-all", "remote.origin.fetch")
+	require.NoError(t, err)
+	assert.Contains(t, strings.Split(fetchSpecs, "\n"), "^refs/heads/"+paths.MetadataBranchName)
+
+	// Entire's own checkpoint fetch names the branch explicitly, which the
+	// negative refspec must not block.
+	testutil.RunGit(t, dst, "fetch", "--quiet", "--no-write-fetch-head", "origin",
+		"+refs/heads/"+paths.MetadataBranchName+":refs/remotes/origin/"+paths.MetadataBranchName)
+	_, err = gitQuery(t, dst, "cat-file", "-e", checkpointTip)
+	require.NoError(t, err)
+}
+
+func TestRunGitClone_EmptyRemoteWarns(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	testutil.RunGit(t, src, "init", "--quiet")
+	dst := filepath.Join(t.TempDir(), "dst")
+	cmd, stderr := newGitCloneIOCmd()
+
+	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
+	assert.Contains(t, stderr.String(), "You appear to have cloned an empty repository")
+	_, err := os.Stat(filepath.Join(dst, ".git"))
+	require.NoError(t, err)
+}
+
+func TestRunGitClone_RefusesNonEmptyTarget(t *testing.T) {
+	t.Parallel()
+	dst := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "keep"), []byte("x"), 0o600))
+	cmd, stderr := newGitCloneIOCmd()
+
+	err := runGitClone(t.Context(), cmd, filepath.Join(t.TempDir(), "missing"), dst)
+	require.ErrorContains(t, err, "already exists and is not an empty directory")
+	assert.NotContains(t, stderr.String(), "Cloning")
+	entries, err := os.ReadDir(dst)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+}
+
+func TestRunGitClone_FailedFetchCleansUp(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	t.Run("created directory is removed", func(t *testing.T) {
+		t.Parallel()
+		dst := filepath.Join(t.TempDir(), "dst")
+		cmd, _ := newGitCloneIOCmd()
+		require.Error(t, runGitClone(t.Context(), cmd, missing, dst))
+		_, err := os.Stat(dst)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("existing empty directory is kept empty", func(t *testing.T) {
+		t.Parallel()
+		dst := t.TempDir()
+		cmd, _ := newGitCloneIOCmd()
+		require.Error(t, runGitClone(t.Context(), cmd, missing, dst))
+		entries, err := os.ReadDir(dst)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	})
+}
+
+func TestCloneTargetDir(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		url     string
+		want    string
+		wantErr bool
+	}{
+		{url: "entire://aws-us-east-2.entire.io/et/acme/web", want: "web"},
+		{url: "entire://aws-us-east-2.entire.io/gh/entirehq/entire-api.git", want: "entire-api"},
+		{url: "entire://aws-us-east-2.entire.io/gh/entirehq/entire-api/", want: "entire-api"},
+		{url: "entire://aws-us-east-2.entire.io/gh/entirehq/entire-api/.git", want: "entire-api"},
+		{url: "entire://aws-us-east-2.entire.io/et/acme/trails.el", want: "trails.el"},
+		{url: "entire://aws-us-east-2.entire.io", wantErr: true},
+		{url: "entire://aws-us-east-2.entire.io/", wantErr: true},
+		{url: "entire://aws-us-east-2.entire.io/et/acme/..", wantErr: true},
+		{url: "entire://aws-us-east-2.entire.io/et/acme/.git", want: "acme"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			t.Parallel()
+			got, err := cloneTargetDir(tt.url)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
