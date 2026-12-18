@@ -141,10 +141,11 @@ jobs:
           case "${{ matrix.agent }}" in
             claude-code) retry 'curl -fsSL --compressed https://claude.ai/install.sh | bash' ;;
             # opencode.ai/install now installs OpenCode 2; OpenCode 1 lives on
-            # as opencode-ai. Both legs are pinned so an upstream release
-            # cannot change them under unrelated PRs.
-            opencode)    retry 'npm install -g opencode-ai@1.19.6' ;;
-            opencode-2)  retry 'npm install -g @opencode/cli@2.6.3' ;;
+            # as opencode-ai. Both legs track latest on purpose, so an upstream
+            # release that breaks the integration turns this job red. The major
+            # version check below keeps each leg on its own major.
+            opencode)    retry 'npm install -g opencode-ai' ;;
+            opencode-2)  retry 'npm install -g @opencode/cli' ;;
             antigravity)
               # Deliberately NOT pinned, because pinning agy does not work.
               # agy self-updates IN PLACE — the updater replaces the executable

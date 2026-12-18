@@ -274,7 +274,7 @@ jobs:
           retry 'npm install -g opencode-ai'
           # OpenCode 2 ships as @opencode/cli and installs an `opencode` too, so
           # it goes into its own prefix; its smoke step puts that first on PATH.
-          # Unpinned on purpose, unlike e2e.yml's PR leg: the plugin relies on
+          # Unpinned on purpose, like e2e.yml's legs: the plugin relies on
           # OpenCode 2's young plugin API, so the nightly should catch an
           # upstream release that breaks it.
           retry 'npm install -g --prefix "$HOME/opencode-2" @opencode/cli'
