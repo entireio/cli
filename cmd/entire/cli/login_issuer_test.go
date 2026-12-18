@@ -378,6 +378,35 @@ func TestPersistLogin_DispatchedLoginNamesTheRegion(t *testing.T) {
 	}
 }
 
+func TestPersistLogin_NamesTheLoginFromTheIssuersMe(t *testing.T) {
+	// Not parallel: swaps the tokenstore backend and loginLabel.
+	t.Cleanup(tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json")))
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	var askedURL, askedToken string
+	prev := loginLabel
+	loginLabel = func(_ context.Context, coreURL, token string) string {
+		askedURL, askedToken = coreURL, token
+		return "octocat"
+	}
+	t.Cleanup(func() { loginLabel = prev })
+
+	var out bytes.Buffer
+	token := loginTestJWT(t, testRegionalIssuer)
+	if err := persistLogin(t.Context(), &out, "https://auth.entire.io", testRegionalIssuer, token, "refresh-token"); err != nil {
+		t.Fatalf("persistLogin() = %v, want nil", err)
+	}
+	if askedURL != testRegionalIssuer || askedToken != token {
+		t.Fatalf("/me asked at %q, want the issuing region %q with the new token", askedURL, testRegionalIssuer)
+	}
+	_, active, err := auth.Contexts()
+	if err != nil {
+		t.Fatalf("auth.Contexts() = %v, want nil", err)
+	}
+	if active != "octocat@us.auth.entire.io" {
+		t.Fatalf("active login = %q, want it named from /me", active)
+	}
+}
+
 // iss names the signer, and a verifier resolves JWKS from it — so only the
 // region that answered the handoff can legitimately claim it. A token arriving
 // from us.auth.entire.io but claiming a sibling region is misconfiguration, and

@@ -104,6 +104,32 @@ func TestCopyLegacyLogin_WithoutRefreshToken(t *testing.T) {
 	}
 }
 
+func TestCopyLegacyLogin_FailedRefreshCopyIsRetried(t *testing.T) {
+	_, tokensPath, _ := isolateLegacyLogins(t)
+	c := legacyContext("core.example.com", "alice")
+	seedLegacyTokens(t, c, "entr_refresh")
+	refreshSlot := tokenstore.RefreshService(c.KeychainService)
+
+	restore := tokenstore.UseFailingBackendForTesting(tokensPath, func(service, user string) bool {
+		return service == refreshSlot && user == legacySub
+	})
+	_, err := copyLegacyLogin(c)
+	restore()
+	if err == nil {
+		t.Fatal("copyLegacyLogin = nil, want the refresh copy failure")
+	}
+	if _, err := tokenstore.Get(c.KeychainService, legacySub); !errors.Is(err, tokenstore.ErrNotFound) {
+		t.Fatalf("access under sub: err = %v, want ErrNotFound so the next run copies again", err)
+	}
+
+	if _, err := copyLegacyLogin(c); err != nil {
+		t.Fatalf("retry copyLegacyLogin: %v", err)
+	}
+	if got, _ := tokenstore.Get(refreshSlot, legacySub); got != "entr_refresh" { //nolint:errcheck // read-back
+		t.Fatalf("refresh under sub = %q, want entr_refresh after the retry", got)
+	}
+}
+
 func TestCopyLegacyLogin_NoStoredTokenIsAbsent(t *testing.T) {
 	isolateLegacyLogins(t)
 
