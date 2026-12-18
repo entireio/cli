@@ -305,7 +305,7 @@ func TestRunGitClone_RefusesNonEmptyTarget(t *testing.T) {
 	assert.Len(t, entries, 1)
 }
 
-func TestClaimCloneTarget_SecondClaimLoses(t *testing.T) {
+func TestClaimCloneTarget_RacingClaimsOnlyOneWins(t *testing.T) {
 	t.Parallel()
 	for name, existing := range map[string]bool{"missing target": false, "empty target": true} {
 		t.Run(name, func(t *testing.T) {
@@ -315,31 +315,43 @@ func TestClaimCloneTarget_SecondClaimLoses(t *testing.T) {
 				require.NoError(t, os.MkdirAll(dst, 0o750))
 			}
 
-			created, err := claimCloneTarget(dst)
+			created, err := prepareCloneTarget(dst)
 			require.NoError(t, err)
 			assert.Equal(t, !existing, created)
+			created, err = prepareCloneTarget(dst)
+			require.NoError(t, err, "both clones see the target free before either claims it")
+			assert.False(t, created)
 
-			_, err = claimCloneTarget(dst)
+			require.NoError(t, claimGitDir(dst))
+			err = claimGitDir(dst)
+			require.ErrorIs(t, err, errCloneTargetTaken)
 			require.ErrorContains(t, err, "already exists and is not an empty directory")
 			assert.DirExists(t, filepath.Join(dst, gitDirName))
 		})
 	}
 }
 
-func TestRunGitClone_LosingCloneKeepsTheWinner(t *testing.T) {
+func TestCloneGit_EmptyRemoteThatGainedACommitIsCheckedOut(t *testing.T) {
 	t.Parallel()
-	src, _ := newCloneSource(t)
+	src := t.TempDir()
+	testutil.InitRepo(t, src)
+	testutil.WriteFile(t, src, "tracked.txt", "content")
+	testutil.GitAdd(t, src, "tracked.txt")
+	testutil.GitCommit(t, src, "first")
 	dst := filepath.Join(t.TempDir(), "dst")
+	created, err := claimCloneTarget(dst)
+	require.NoError(t, err)
 	cmd, _ := newGitCloneIOCmd()
-	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
-	want, err := gitQuery(t, dst, "rev-parse", "HEAD")
-	require.NoError(t, err)
 
-	cmd, _ = newGitCloneIOCmd()
-	require.ErrorContains(t, runGitClone(t.Context(), cmd, src, dst), "already exists and is not an empty directory")
-	got, err := gitQuery(t, dst, "rev-parse", "HEAD")
+	require.NoError(t, cloneGit{ctx: t.Context(), cmd: cmd, dir: dst}.cloneEmpty(src, created))
+
+	data, err := os.ReadFile(filepath.Join(dst, "tracked.txt"))
 	require.NoError(t, err)
-	assert.Equal(t, want, got)
+	assert.Equal(t, "content", string(data))
+	status, err := gitQuery(t, dst, "--no-optional-locks", "status", "--porcelain")
+	require.NoError(t, err)
+	assert.Empty(t, status)
+	assert.NoDirExists(t, filepath.Join(dst, gitDirName, "entire-clone"))
 }
 
 func TestRunGitClone_FailedFetchCleansUp(t *testing.T) {

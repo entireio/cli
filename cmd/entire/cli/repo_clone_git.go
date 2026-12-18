@@ -135,40 +135,67 @@ func cloneTargetDir(cloneURL string) (string, error) {
 }
 
 // claimCloneTarget takes the clone target for this clone alone, refusing one
-// that exists and is not an empty directory, as `git clone` does. Creating its
-// .git is the claim: only one process can create it, so two clones racing for
-// the same path cannot both pass, and the loser removes nothing. It reports
+// that exists and is not an empty directory, as `git clone` does. It reports
 // whether it created the target directory itself, which decides how much a
 // failed clone removes.
 func claimCloneTarget(dir string) (bool, error) {
-	errNotEmpty := fmt.Errorf("destination path %q already exists and is not an empty directory", dir)
+	created, err := prepareCloneTarget(dir)
+	if err != nil {
+		return false, err
+	}
+	if err := claimGitDir(dir); err != nil {
+		if created && !errors.Is(err, errCloneTargetTaken) {
+			_ = os.Remove(dir) // best effort: the directory is still empty
+		}
+		return false, err
+	}
+	return created, nil
+}
+
+// prepareCloneTarget creates the target, or checks that an existing one is an
+// empty directory. Two clones can both pass this check, which is why
+// claimGitDir decides which of them owns the target.
+func prepareCloneTarget(dir string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
 		return false, fmt.Errorf("cannot create the parent of %s: %w", dir, err)
 	}
-	created := true
-	if err := os.Mkdir(dir, 0o750); err != nil {
-		if !errors.Is(err, fs.ErrExist) {
-			return false, fmt.Errorf("cannot create %s: %w", dir, err)
-		}
-		created = false
-		empty, err := isEmptyDir(dir)
-		if err != nil {
-			return false, fmt.Errorf("cannot use %s as the clone target: %w", dir, err)
-		}
-		if !empty {
-			return false, errNotEmpty
-		}
+	err := os.Mkdir(dir, 0o750)
+	if err == nil {
+		return true, nil
 	}
-	if err := os.Mkdir(filepath.Join(dir, gitDirName), 0o750); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return false, errNotEmpty
-		}
-		if created {
-			_ = os.Remove(dir) // best effort: the directory is still empty
-		}
-		return false, fmt.Errorf("cannot create %s: %w", filepath.Join(dir, gitDirName), err)
+	if !errors.Is(err, fs.ErrExist) {
+		return false, fmt.Errorf("cannot create %s: %w", dir, err)
 	}
-	return created, nil
+	empty, err := isEmptyDir(dir)
+	if err != nil {
+		return false, fmt.Errorf("cannot use %s as the clone target: %w", dir, err)
+	}
+	if !empty {
+		return false, cloneTargetTakenError(dir)
+	}
+	return false, nil
+}
+
+// errCloneTargetTaken marks a target that is no longer free for this clone.
+var errCloneTargetTaken = errors.New("not an empty directory")
+
+func cloneTargetTakenError(dir string) error {
+	return fmt.Errorf("destination path %q already exists and is %w", dir, errCloneTargetTaken)
+}
+
+// claimGitDir creates the target's .git. That is the claim: only one process
+// can create it, so of two clones racing for the same path only one goes on,
+// and the loser removes nothing.
+func claimGitDir(dir string) error {
+	gitDir := filepath.Join(dir, gitDirName)
+	err := os.Mkdir(gitDir, 0o750)
+	if errors.Is(err, fs.ErrExist) {
+		return cloneTargetTakenError(dir)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot create %s: %w", gitDir, err)
+	}
+	return nil
 }
 
 func isEmptyDir(dir string) (bool, error) {
@@ -365,16 +392,21 @@ func (g cloneGit) cloneEmpty(cloneURL string, created bool) error {
 		discardFailedClone(g.cmd, g.dir, created)
 		return err
 	}
-	return g.run("-C", g.dir, "config", "--add", "remote."+cloneRemoteName+".fetch", cloneExcludedRefspec)
+	if err := g.run("-C", g.dir, "config", "--add", "remote."+cloneRemoteName+".fetch", cloneExcludedRefspec); err != nil {
+		return NewSilentError(fmt.Errorf("cloned into %s, but excluding %s failed: %w", g.dir, paths.MetadataBranchName, err))
+	}
+	return g.checkoutLateCommit()
 }
 
+// adoptEmptyClone clones without a checkout, because the staged working tree
+// is thrown away. Only the repository moves into the target.
 func (g cloneGit) adoptEmptyClone(cloneURL string) error {
 	if err := emptyGitDir(g.dir); err != nil {
 		return err
 	}
 	gitDir := filepath.Join(g.dir, gitDirName)
 	staging := filepath.Join(gitDir, "entire-clone")
-	if err := g.run("clone", "-q", "--origin", cloneRemoteName, "--", cloneURL, staging); err != nil {
+	if err := g.run("clone", "-q", "--no-checkout", "--origin", cloneRemoteName, "--", cloneURL, staging); err != nil {
 		return NewSilentError(fmt.Errorf("git clone failed: %w", err))
 	}
 	stagedGitDir := filepath.Join(staging, gitDirName)
@@ -389,6 +421,19 @@ func (g cloneGit) adoptEmptyClone(cloneURL string) error {
 	}
 	if err := os.RemoveAll(staging); err != nil {
 		return fmt.Errorf("cannot remove %s: %w", staging, err)
+	}
+	return nil
+}
+
+// checkoutLateCommit fills the working tree when the remote gained a commit
+// between the branch listing and the clone. A remote that is still empty has
+// an unborn HEAD and nothing to check out.
+func (g cloneGit) checkoutLateCommit() error {
+	if head, err := g.query("rev-parse", "-q", "--verify", "HEAD"); err != nil || head == "" {
+		return nil //nolint:nilerr // an unborn HEAD fails to verify, which means there is nothing to check out
+	}
+	if err := g.run("-C", g.dir, "checkout", "-q", "-f"); err != nil {
+		return NewSilentError(fmt.Errorf("cloned into %s, but checking out its files failed: %w", g.dir, err))
 	}
 	return nil
 }
