@@ -21,6 +21,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -391,7 +392,7 @@ func newRemoteOnlyTrailCheckpoint(t *testing.T) remoteOnlyTrailCheckpoint {
 	writeSettings(author)
 	t.Chdir(author)
 
-	authorRepo, err := git.PlainOpen(author)
+	authorRepo, err := gitrepo.OpenPath(author)
 	if err != nil {
 		t.Fatalf("open author repo: %v", err)
 	}
