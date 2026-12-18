@@ -610,7 +610,7 @@ func secretCreds(raw string, onUnauthorized func()) (credentialProvider, func(),
 
 // coreTrusted reports whether coreURL is in the cluster's advertised core
 // set, comparing on trailing-slash-insensitive equality to match how core
-// URLs are compared elsewhere (contexts.ContextsForIssuer, auth.sameIssuer).
+// URLs are compared elsewhere (contexts.ContextsForIssuer).
 func coreTrusted(coreURL string, trusted []string) bool {
 	want := strings.TrimRight(coreURL, "/")
 	for _, t := range trusted {

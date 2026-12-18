@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 )
 
@@ -47,8 +47,8 @@ func TestResolve_ActiveContextWinsWhenEligible(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "bob@eu",
 		Contexts: []*contexts.Context{
-			{Name: "alice@eu", CoreURL: "https://eu.auth.entire.io", Handle: "alice", KeychainService: "kc:alice"},
-			{Name: "bob@eu", CoreURL: "https://eu.auth.entire.io", Handle: "bob", KeychainService: "kc:bob"},
+			{Name: "alice@eu", CoreURL: "https://eu.auth.entire.io", Sub: "alice", KeychainService: "kc:alice"},
+			{Name: "bob@eu", CoreURL: "https://eu.auth.entire.io", Sub: "bob", KeychainService: "kc:bob"},
 		},
 	}))
 
@@ -70,8 +70,8 @@ func TestResolve_UnrelatedActiveContextUsesSoleEligibleLogin(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "paul@unrelated",
 		Contexts: []*contexts.Context{
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 
@@ -92,9 +92,9 @@ func TestResolve_SeveralEligibleLoginsAreAmbiguous(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "paul@unrelated",
 		Contexts: []*contexts.Context{
-			{Name: "alice@core-us", CoreURL: "https://core-us.entire.io", Handle: "alice", KeychainService: "kc:alice"},
-			{Name: "admin@core-us", CoreURL: "https://core-us.entire.io", Handle: "admin", KeychainService: "kc:admin"},
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
+			{Name: "alice@core-us", CoreURL: "https://core-us.entire.io", Sub: "alice", KeychainService: "kc:alice"},
+			{Name: "admin@core-us", CoreURL: "https://core-us.entire.io", Sub: "admin", KeychainService: "kc:admin"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
 		},
 	}))
 
@@ -124,7 +124,7 @@ func TestResolve_ActiveContextIneligibleAndNothingElseFits(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "staging",
 		Contexts: []*contexts.Context{
-			{Name: "staging", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:staging"},
+			{Name: "staging", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:staging"},
 		},
 	}))
 
@@ -253,7 +253,7 @@ func TestResolve_DanglingCurrentContextFallsBackToSoleEligibleLogin(t *testing.T
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "deleted-long-ago",
 		Contexts: []*contexts.Context{
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 
@@ -276,7 +276,7 @@ func TestResolve_ContextWithoutCoreURLIsNeverEligible(t *testing.T) {
 	t.Parallel()
 	f := &contexts.File{
 		CurrentContext: "blank",
-		Contexts:       []*contexts.Context{{Name: "blank", Handle: "paul", KeychainService: "kc:blank"}},
+		Contexts:       []*contexts.Context{{Name: "blank", Sub: "paul", KeychainService: "kc:blank"}},
 	}
 	_, err := selectLoginContext(f, "cluster c.entire.io", "c.entire.io", loginTargets{coreURLs: []string{""}}, t.Logf)
 	require.Error(t, err)
@@ -292,7 +292,7 @@ func TestResolve_EligibilityIgnoresWhitespaceAndTrailingSlash(t *testing.T) {
 	t.Parallel()
 	f := &contexts.File{
 		CurrentContext: "eu",
-		Contexts:       []*contexts.Context{{Name: "eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:eu"}},
+		Contexts:       []*contexts.Context{{Name: "eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:eu"}},
 	}
 	c, err := selectLoginContext(f, "cluster c.entire.io", "c.entire.io", loginTargets{coreURLs: []string{" https://eu.auth.entire.io/ "}}, t.Logf)
 	require.NoError(t, err)
@@ -313,7 +313,7 @@ func TestResolve_CoresCachedAcrossCalls(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod-eu",
 		Contexts: []*contexts.Context{
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 
@@ -350,7 +350,7 @@ func TestResolve_ClusterHostCaseInsensitive(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod-eu",
 		Contexts: []*contexts.Context{
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 
@@ -383,7 +383,7 @@ func TestResolve_StaleCacheFallbackOnDiscoveryFailure(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod-eu",
 		Contexts: []*contexts.Context{
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 	// Seed an EXPIRED cores entry.
@@ -458,7 +458,7 @@ func TestResolve_Unreachable(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "current",
 		Contexts: []*contexts.Context{
-			{Name: "current", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:current"},
+			{Name: "current", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:current"},
 		},
 	}))
 
@@ -478,7 +478,7 @@ func TestResolve_503(t *testing.T) {
 
 	configDir := t.TempDir()
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
-		Contexts: []*contexts.Context{{Name: "x", CoreURL: "https://x.example", Handle: "x", KeychainService: "kc:x"}},
+		Contexts: []*contexts.Context{{Name: "x", CoreURL: "https://x.example", Sub: "x", KeychainService: "kc:x"}},
 	}))
 
 	_, err := ResolveContextForCluster(t.Context(), configDir, t.TempDir(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
@@ -502,8 +502,8 @@ func TestResolve_ContextOverrideSelectsWithoutMutatingState(t *testing.T) {
 	stored := &contexts.File{
 		CurrentContext: "paul@unrelated",
 		Contexts: []*contexts.Context{
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}
 	require.NoError(t, contexts.Save(configDir, stored))
@@ -536,8 +536,8 @@ func TestResolve_IneligibleOverrideBlamesTheFlagNotTheStoredDefault(t *testing.T
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod-eu",
 		Contexts: []*contexts.Context{
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
-			{Name: "staging", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:staging"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
+			{Name: "staging", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:staging"},
 		},
 	}))
 
@@ -562,7 +562,7 @@ func TestResolve_UnknownOverrideFailsBeforeEligibility(t *testing.T) {
 	configDir := t.TempDir()
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod-eu",
-		Contexts:       []*contexts.Context{{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"}},
+		Contexts:       []*contexts.Context{{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"}},
 	}))
 
 	contexts.SetFlagOverrideForTest(t, "prod-eü")
@@ -588,7 +588,7 @@ func TestResolve_NilStoredContextDoesNotPanic(t *testing.T) {
 		CurrentContext: "gone",
 		Contexts: []*contexts.Context{
 			nil,
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}
 
@@ -611,7 +611,7 @@ func TestResolve_NilStoredContextIsSelectable(t *testing.T) {
 		CurrentContext: "prod-eu",
 		Contexts: []*contexts.Context{
 			nil,
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}
 	c, err := selectLoginContext(f, "cluster c.entire.io", "c.entire.io", loginTargets{coreURLs: []string{"https://eu.auth.entire.io"}, autoSelect: true}, t.Logf)
@@ -644,8 +644,8 @@ func TestResolve_AutoSelectionIsAnnounced(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "paul@unrelated",
 		Contexts: []*contexts.Context{
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 
@@ -659,8 +659,8 @@ func TestResolve_AutoSelectionIsAnnounced(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod-eu",
 		Contexts: []*contexts.Context{
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 	buf.Reset()
@@ -682,8 +682,8 @@ func TestResolve_ExplicitSelectionIsNotAnnounced(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "paul@unrelated",
 		Contexts: []*contexts.Context{
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
-			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
 		},
 	}))
 
@@ -707,9 +707,9 @@ func TestResolve_NoNoticeOnFailure(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "paul@unrelated",
 		Contexts: []*contexts.Context{
-			{Name: "alice@core-us", CoreURL: "https://core-us.entire.io", Handle: "alice", KeychainService: "kc:alice"},
-			{Name: "admin@core-us", CoreURL: "https://core-us.entire.io", Handle: "admin", KeychainService: "kc:admin"},
-			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:unrelated"},
+			{Name: "alice@core-us", CoreURL: "https://core-us.entire.io", Sub: "alice", KeychainService: "kc:alice"},
+			{Name: "admin@core-us", CoreURL: "https://core-us.entire.io", Sub: "admin", KeychainService: "kc:admin"},
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
 		},
 	}))
 
@@ -753,8 +753,8 @@ func TestResolve_AutoSelectionOnlyForEntireSites(t *testing.T) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod",
 		Contexts: []*contexts.Context{
-			{Name: "prod", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"},
-			{Name: "acme", CoreURL: "https://auth.acme.com", Handle: "paul", KeychainService: "kc:acme"},
+			{Name: "prod", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
+			{Name: "acme", CoreURL: "https://auth.acme.com", Sub: "paul", KeychainService: "kc:acme"},
 		},
 	}))
 
@@ -797,10 +797,10 @@ func TestResolve_AutoSelectionFiresForEachEntireSite(t *testing.T) {
 			require.NoError(t, contexts.Save(configDir, &contexts.File{
 				CurrentContext: "au",
 				Contexts: []*contexts.Context{
-					{Name: "au", CoreURL: "https://au.auth.entire.io", Handle: "paul", KeychainService: "kc:au"},
-					{Name: "eu-staging", CoreURL: "https://eu.auth.partial.to", Handle: "paul", KeychainService: "kc:eu-staging"},
-					{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Handle: "paul", KeychainService: "kc:prod-eu"},
-					{Name: "dev", CoreURL: "http://localhost:9000", Handle: "paul", KeychainService: "kc:dev"},
+					{Name: "au", CoreURL: "https://au.auth.entire.io", Sub: "paul", KeychainService: "kc:au"},
+					{Name: "eu-staging", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:eu-staging"},
+					{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod-eu"},
+					{Name: "dev", CoreURL: "http://localhost:9000", Sub: "paul", KeychainService: "kc:dev"},
 				},
 			}))
 
