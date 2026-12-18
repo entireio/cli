@@ -81,5 +81,57 @@ else
     pass=$((pass + 1))
 fi
 
+# A local listener stands in for PostHog and records the one request it gets.
+cat >"$WORK/listener.py" <<'EOF'
+import http.server, json, pathlib, sys
+
+out = pathlib.Path(sys.argv[1])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        (out / "request.json").write_text(json.dumps({
+            "path": self.path,
+            "content_type": self.headers["Content-Type"],
+            "body": json.loads(body),
+        }))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status": 1}')
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+(out / "port").write_text(str(server.server_address[1]))
+server.handle_request()
+EOF
+python3 -I "$WORK/listener.py" "$WORK" &
+listener=$!
+for _ in $(seq 50); do [[ -s "$WORK/port" ]] && break; sleep 0.1; done
+
+if POSTHOG_API_KEY=phc_test POSTHOG_ENDPOINT="http://127.0.0.1:$(cat "$WORK/port")/" \
+    RELEASES_JSON="$WORK/releases.json" SNAPSHOT_TIME=2026-12-18T00:41:00Z \
+    "$SCRIPT" >/dev/null; then
+    printf '  PASS sending to a listener succeeds\n'
+    pass=$((pass + 1))
+else
+    printf '  FAIL sending to a listener exited non-zero\n'
+    fail=$((fail + 1))
+fi
+wait "$listener" 2>/dev/null
+
+if [[ -s "$WORK/request.json" ]]; then
+    mv "$WORK/request.json" "$WORK/events.json"
+    check "request goes to /batch/ as JSON" \
+        '.path == "/batch/" and .content_type == "application/json"'
+    check "body carries the key and the same events as --dry-run" \
+        '.body.api_key == "phc_test" and (.body.batch | length == 6 and all(.[]; .event == "github_release_asset_snapshot"))'
+else
+    printf '  FAIL the listener received no request\n'
+    fail=$((fail + 1))
+fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
