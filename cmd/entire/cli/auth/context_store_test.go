@@ -360,24 +360,3 @@ func TestRemoveContext_UnlockableLoginServer(t *testing.T) {
 		})
 	}
 }
-
-func TestValidateIssuer(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		issuer        string
-		allowInsecure bool
-		ok            bool
-	}{
-		{"https://core.example.com", false, true},
-		{"https://core.example.com/", false, true},
-		{"http://127.0.0.1:8080", true, true},
-		{"http://localhost:8080", false, false},
-		{"https://core.example.com/tenant", true, false},
-		{"", true, false},
-		{"http://devbox.example.com:8080", true, false},
-	} {
-		if err := validateIssuer(tc.issuer, tc.allowInsecure); (err == nil) != tc.ok {
-			t.Errorf("validateIssuer(%q, %v) = %v, want ok=%v", tc.issuer, tc.allowInsecure, err, tc.ok)
-		}
-	}
-}

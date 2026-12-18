@@ -151,14 +151,14 @@ func newContextTokenManager(c *contexts.Context, transport http.RoundTripper, al
 // process. Don't use a tokenmanager for coreURL while holding it. A login
 // server no tokenmanager accepts has no refresh to race, and no lock.
 func lockLoginServer(ctx context.Context, coreURL string) (release func(), err error) {
-	if validateIssuer(coreURL, true) != nil {
-		return func() {}, nil //nolint:nilerr // nothing to lock against, not a failure
-	}
 	lockDir, err := tokenManagerLockDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve auth lock directory: %w", err)
 	}
 	release, err = tokenmanager.AcquireRefreshLock(ctx, lockDir, oauthClientID, strings.TrimRight(coreURL, "/"))
+	if errors.Is(err, tokenmanager.ErrInvalidIssuer) {
+		return func() {}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("lock login server %s: %w", coreURL, err)
 	}
