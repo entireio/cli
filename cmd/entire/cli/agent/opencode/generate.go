@@ -45,8 +45,15 @@ func (a *OpenCodeAgent) GenerateText(ctx context.Context, prompt, model string) 
 	if err != nil {
 		return "", err
 	}
+	// The version probe and the run must reach the same OpenCode, and the
+	// one IsSummaryCLIAvailable found (agent.SummaryCLIPath). An injected
+	// runner gets the plain name.
+	bin := openCodeBinary
+	if a.CommandRunner == nil {
+		bin = openCodeExecutable()
+	}
 	args := []string{"run"}
-	standalone, err := a.openCodeNeedsStandalone(ctx, dir)
+	standalone, err := a.openCodeNeedsStandalone(ctx, dir, bin)
 	if err != nil {
 		return "", fmt.Errorf("opencode text generation failed: %w", err)
 	}
@@ -57,7 +64,7 @@ func (a *OpenCodeAgent) GenerateText(ctx context.Context, prompt, model string) 
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	raw, stderr, stdoutBytes, err := agent.RunIsolatedTextGeneratorCLIIn(ctx, a.CommandRunner, dir, openCodeBinary, openCodeBinary, args, prompt,
+	raw, stderr, stdoutBytes, err := agent.RunIsolatedTextGeneratorCLIIn(ctx, a.CommandRunner, dir, bin, openCodeBinary, args, prompt,
 		"OPENCODE_CONFIG_CONTENT="+config, "OPENCODE_AUTO_SHARE=false")
 	if err == nil {
 		raw, err = parseOpenCodeGeneration(raw)
@@ -73,14 +80,14 @@ func (a *OpenCodeAgent) GenerateText(ctx context.Context, prompt, model string) 
 // OPENCODE_CONFIG_CONTENT (so the generation agent is missing) and, when none
 // is running, is started from this call and outlives it. OpenCode 1 rejects the
 // flag, so only a parsed 1.x version omits it.
-func (a *OpenCodeAgent) openCodeNeedsStandalone(ctx context.Context, dir string) (bool, error) {
+func (a *OpenCodeAgent) openCodeNeedsStandalone(ctx context.Context, dir, bin string) (bool, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, openCodeVersionTimeout)
 	defer cancel()
 	runner := a.CommandRunner
 	if runner == nil {
 		runner = exec.CommandContext
 	}
-	cmd := runner(probeCtx, openCodeBinary, "--version")
+	cmd := runner(probeCtx, bin, "--version")
 	cmd.Dir = dir
 	// --version reads no config; keep inline config (which may hold credentials) out of the probe.
 	cmd.Env = slices.DeleteFunc(agent.TextGenerationEnv(dir, os.Environ()), func(kv string) bool {

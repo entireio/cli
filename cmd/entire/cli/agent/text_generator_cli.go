@@ -162,18 +162,26 @@ func SummaryCLIBinaryName(name types.AgentName) string {
 	return summaryProviderBinaries[name]
 }
 
-// IsSummaryCLIAvailable reports whether the CLI binary for a summary-capable
-// agent is on PATH. This is distinct from DetectPresence, which checks
-// repo-level agent configuration — a repo configured with Claude Code for
-// development can still use Codex or Pi for summary generation as long
-// as the binary is installed.
-func IsSummaryCLIAvailable(name types.AgentName) bool {
+// SummaryCLIPath returns the executable for a summary-capable agent's CLI:
+// the binary on PATH, else its first off-PATH install (CLIPath). The agent's
+// text generator must run the same binary, or availability and generation
+// disagree.
+func SummaryCLIPath(name types.AgentName) (string, bool) {
 	binary := SummaryCLIBinaryName(name)
 	if binary == "" {
-		return false
+		return "", false
 	}
-	_, err := exec.LookPath(binary)
-	return err == nil
+	return CLIPath(binary)
+}
+
+// IsSummaryCLIAvailable reports whether the CLI binary for a summary-capable
+// agent is installed, on PATH or off it (SummaryCLIPath). This is distinct
+// from DetectPresence, which checks repo-level agent configuration — a repo
+// configured with Claude Code for development can still use Codex or Pi for
+// summary generation as long as the binary is installed.
+func IsSummaryCLIAvailable(name types.AgentName) bool {
+	_, ok := SummaryCLIPath(name)
+	return ok
 }
 
 // StripGitEnv removes every GIT_* variable. The match ignores case because
