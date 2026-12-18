@@ -48,17 +48,18 @@ func isPiFormat(content []byte) bool {
 		if len(line) == 0 {
 			continue
 		}
-		var probe struct {
-			Type    string `json:"type"`
-			Version int    `json:"version"`
-		}
-		if json.Unmarshal(line, &probe) != nil {
-			return false
-		}
-		// Pi auto-migrates v1/v2 to v3 on load; accept any positive version.
-		return probe.Type == "session" && probe.Version > 0
+		return piValidSessionHeader(line)
 	}
 	return false
+}
+
+func piValidSessionHeader(line []byte) bool {
+	var probe struct {
+		Type    string `json:"type"`
+		Version int    `json:"version"`
+	}
+	// Pi auto-migrates v1/v2 to v3 on load; accept any positive version.
+	return json.Unmarshal(line, &probe) == nil && probe.Type == "session" && probe.Version > 0
 }
 
 // --- output structures (compact format) ---
@@ -187,14 +188,21 @@ func piEmitUserContent(raw json.RawMessage) []any {
 		if err := json.Unmarshal(rawItem, &item); err != nil {
 			continue
 		}
-		switch {
-		case item.Type == pijsonl.ContentTypeText && item.Text != "":
+		if !piUserItemVisible(item) {
+			continue
+		}
+		switch item.Type {
+		case pijsonl.ContentTypeText:
 			blocks = append(blocks, piCompactUserBlock{Text: item.Text})
-		case item.Type == BlockImage:
+		case BlockImage:
 			blocks = append(blocks, rawItem)
 		}
 	}
 	return blocks
+}
+
+func piUserItemVisible(item pijsonl.ContentItem) bool {
+	return (item.Type == pijsonl.ContentTypeText && item.Text != "") || item.Type == BlockImage
 }
 
 // piEmitAssistantContent decodes a Pi assistant message's content into

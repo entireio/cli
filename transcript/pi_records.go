@@ -457,16 +457,20 @@ func piResultsKey(calls []string, supplier map[string]string) string {
 // activeBranch is pijsonl.ResolveActiveBranch's set: the entries from the
 // tip to the root, or nil (every message is active) while there is no tree.
 func (a *PiAdapter) activeBranch() map[string]bool {
-	if !a.hasTree || a.tip == "" {
+	return piActiveBranch(a.parent, a.hasTree, a.tip)
+}
+
+func piActiveBranch(parent map[string]string, hasTree bool, tip string) map[string]bool {
+	if !hasTree || tip == "" {
 		return nil
 	}
 	active := map[string]bool{}
-	for cur := a.tip; cur != ""; {
+	for cur := tip; cur != ""; {
 		if active[cur] {
 			break // a cycle
 		}
 		active[cur] = true
-		p, ok := a.parent[cur]
+		p, ok := parent[cur]
 		if !ok {
 			break
 		}
