@@ -53,6 +53,25 @@ func TestDiscoverAPI(t *testing.T) {
 		assert.Equal(t, []string{"https://us.auth.partial.to", "https://eu.auth.partial.to"}, doc.TrustedIssuers)
 	})
 
+	t.Run("retries one 504", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hits.Add(1) == 1 {
+				http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(apiDiscoveryBody)) //nolint:errcheck // test handler
+		}))
+		defer srv.Close()
+
+		doc, err := DiscoverAPI(t.Context(), "partial.to", hostPinningClient(t, srv), t.Logf)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"https://us.auth.partial.to", "https://eu.auth.partial.to"}, doc.TrustedIssuers)
+		assert.EqualValues(t, 2, hits.Load())
+	})
+
 	// 404 (deployment predating the well-known), 503 (unconfigured), transport
 	// failure, malformed body, and an incomplete document all fold into
 	// ErrDiscoveryUnavailable so the caller has a single fallback signal.
