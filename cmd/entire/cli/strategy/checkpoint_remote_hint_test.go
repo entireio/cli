@@ -245,7 +245,7 @@ func TestPrePushSaysNothingWhenThePushCarriesNoCheckpoints(t *testing.T) {
 // transport to derive a store URL from either.
 func withheldStoreRepo(t *testing.T) (dir, bare string, refs []plumbing.ReferenceName) {
 	t.Helper()
-	return withheldStoreRepoWith(t, `{"strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "acme/checkpoints"}}}`)
+	return withheldStoreRepoWith(t, `{"strategy_options": {"checkpoint_remote": {"provider": "bitbucket", "repo": "acme/checkpoints"}}}`)
 }
 
 // withheldStoreRepoWith is withheldStoreRepo with the settings.local.json
@@ -286,7 +286,7 @@ func TestPrePushWithholdsCheckpointsWhenTheCheckpointRemoteHasNoURL(t *testing.T
 	require.NoError(t, NewManualCommitStrategy().PrePush(ctx, "origin"))
 	assertRefsAbsentFromRemote(t, bare, refs, "a withheld store's checkpoints must not reach the push remote")
 	assert.Contains(t, out.String(), "Checkpoints were not pushed and stay local")
-	assert.Contains(t, out.String(), `provider "entire"`)
+	assert.Contains(t, out.String(), `provider "bitbucket"`)
 
 	ps := resolvePushSettings(ctx, "origin")
 	require.ErrorIs(t, ps.withheld, remote.ErrCheckpointRemoteUnroutable)

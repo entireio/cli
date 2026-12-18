@@ -25,7 +25,10 @@ var claimRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 //
 // The providers are exactly the ones parseCheckpointRemoteFlag accepts (github
 // and gitlab); GetCheckpointRemote validates no provider at all, so anything
-// else would print a command that fails when pasted. Keep the two in step:
+// else would print a command that fails when pasted. The flag also accepts
+// entire, which is never offered: configure refuses it for any origin that is
+// not Entire-native, the only kind of origin whose vote is not decisive.
+// Keep the two in step:
 // TestClaimCommandParsesAsACheckpointRemoteFlag runs every offered value
 // through the real parser.
 func ClaimCheckpointRemoteFlagValue(config *settings.CheckpointRemoteConfig) string {

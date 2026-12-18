@@ -200,7 +200,7 @@ func TestInspectRemoteTopology_UnroutableStorePins(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
 	setupTestRepo(t)
 	writeSettings(t, `{"enabled": true}`)
-	writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "org/checkpoints"}}}`)
+	writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "bitbucket", "repo": "org/checkpoints"}}}`)
 	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/org/repo.git")
 
 	topology := inspectRemoteTopology(t.Context())
