@@ -144,7 +144,7 @@ jobs:
             # as opencode-ai. Both legs are pinned so an upstream release
             # cannot change them under unrelated PRs.
             opencode)    retry 'npm install -g opencode-ai@1.19.6' ;;
-            opencode-2)  retry 'npm install -g @opencode/cli@2.1.1' ;;
+            opencode-2)  retry 'npm install -g @opencode/cli@2.6.3' ;;
             antigravity)
               # Deliberately NOT pinned, because pinning agy does not work.
               # agy self-updates IN PLACE — the updater replaces the executable
