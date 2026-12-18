@@ -22,9 +22,29 @@ func writeAgySkill(t *testing.T, scopeDir, name, description string) {
 	}
 }
 
+// TestDiscoverReviewSkills_FollowsGeminiHome: agy keeps its skills under
+// GEMINI_HOME when a host relocates it, not under ~/.gemini.
+func TestDiscoverReviewSkills_FollowsGeminiHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GEMINI_HOME", home)
+	t.Chdir(t.TempDir())
+
+	writeAgySkill(t, filepath.Join(home, "antigravity-cli", "skills"), "code-review", "Review PRs.")
+
+	got, err := (&AntigravityAgent{}).DiscoverReviewSkills(context.Background())
+	if err != nil {
+		t.Fatalf("DiscoverReviewSkills: %v", err)
+	}
+	if len(got) != 1 || got[0].Name != "/code-review" {
+		t.Fatalf("skills = %+v, want /code-review from GEMINI_HOME", got)
+	}
+}
+
 func TestDiscoverReviewSkills_ScansGlobalAndSharedScopes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
 	t.Chdir(t.TempDir()) // non-repo cwd → project scope skipped deterministically
 
 	writeAgySkill(t, filepath.Join(home, ".gemini", "antigravity-cli", "skills"), "code-review", "Review PRs.")
@@ -53,6 +73,7 @@ func TestDiscoverReviewSkills_ScansGlobalAndSharedScopes(t *testing.T) {
 func TestDiscoverReviewSkills_ScansAgy11DefaultRoots(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
 	repo := t.TempDir()
 	// Bare git init is enough — DiscoverReviewSkills only needs WorktreeRoot
 	// to resolve; no commits or repo-local config are involved. (testutil is
@@ -89,6 +110,7 @@ func TestDiscoverReviewSkills_ScansAgy11DefaultRoots(t *testing.T) {
 func TestDiscoverReviewSkills_DedupesAcrossScopes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
 	t.Chdir(t.TempDir())
 
 	writeAgySkill(t, filepath.Join(home, ".gemini", "antigravity-cli", "skills"), "code-review", "Global.")

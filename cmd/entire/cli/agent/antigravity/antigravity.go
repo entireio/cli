@@ -81,6 +81,12 @@ func (a *AntigravityAgent) GetSessionDir(_ string) (string, error) {
 // in: $GEMINI_HOME when set, else ~/.gemini. agy reads GEMINI_HOME, and hosts
 // such as T3 Code set it to a private profile; hooks inherit it from agy.
 func (a *AntigravityAgent) SessionHome() (string, error) {
+	return geminiHome()
+}
+
+// geminiHome is agy's home, $GEMINI_HOME or ~/.gemini: its brains, config,
+// skills and settings all live under it.
+func geminiHome() (string, error) {
 	home, err := agent.ResolveHome("GEMINI_HOME", ".gemini")
 	if err != nil {
 		return "", fmt.Errorf("antigravity: %w", err)
