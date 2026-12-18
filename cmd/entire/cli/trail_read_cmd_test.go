@@ -75,10 +75,12 @@ func TestTrailTimeline_NamesTheApproverOfADismissedApproval(t *testing.T) {
 	// Serial: replaces global clients.
 	_, out, err := readTrailChange(t, "timeline", json.RawMessage(`{"items":[
 		{"id":"trail-event-2","kind":"trail_approval_dismissed","actor":{"login":"alice"},"occurredAt":"2026-10-29T16:00:00Z","approver":{"login":"bob"},"headSha":"4a028793e32beed4"},
+		{"id":"trail-event-3","kind":"trail_approval_dismissed","actor":{"label":"deploy-bot"},"occurredAt":"2026-10-29T15:30:00Z","approver":{"label":"review-bot","actorId":"sa-1"}},
 		{"id":"trail-event-1","kind":"trail_approval_dismissed","occurredAt":"2026-10-29T15:00:00Z"}
 	]}`))
 	require.NoError(t, err)
 	assert.Contains(t, out, "2026-10-29T16:00:00Z  trail_approval_dismissed  alice             approval by bob dismissed as stale\n")
+	assert.Contains(t, out, "2026-10-29T15:30:00Z  trail_approval_dismissed  deploy-bot        approval by review-bot dismissed as stale\n")
 	assert.Contains(t, out, "2026-10-29T15:00:00Z  trail_approval_dismissed  -                 approval dismissed as stale\n")
 }
 

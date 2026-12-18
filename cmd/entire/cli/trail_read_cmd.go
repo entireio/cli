@@ -78,6 +78,7 @@ type trailTimelineResponse struct {
 
 type trailTimelineActorRef struct {
 	Login   *string `json:"login"`
+	Label   *string `json:"label"`
 	ActorID *string `json:"actorId"`
 }
 
@@ -205,6 +206,9 @@ func trailTimelineActor(actor *trailTimelineActorRef) string {
 	}
 	if login := stringPtrValue(actor.Login); login != "" {
 		return login
+	}
+	if label := stringPtrValue(actor.Label); label != "" {
+		return label
 	}
 	if id := stringPtrValue(actor.ActorID); id != "" {
 		return id
