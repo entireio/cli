@@ -76,25 +76,29 @@ type trailTimelineResponse struct {
 	NextPageToken *string           `json:"nextPageToken,omitempty"`
 }
 
+type trailTimelineActorRef struct {
+	Login   *string `json:"login"`
+	ActorID *string `json:"actorId"`
+}
+
 type trailTimelineItem struct {
-	Kind  string `json:"kind"`
-	Actor *struct {
-		Login   *string `json:"login"`
-		ActorID *string `json:"actorId"`
-	} `json:"actor"`
-	OccurredAt     string   `json:"occurredAt"`
-	Title          string   `json:"title"`
-	CommitSHA      string   `json:"commitSha"`
-	Additions      *int     `json:"additions"`
-	Deletions      *int     `json:"deletions"`
-	FindingCount   *int     `json:"findingCount"`
-	CommentID      string   `json:"commentId"`
-	ApprovalStatus string   `json:"approvalStatus"`
-	Agents         []string `json:"agents"`
+	Kind           string                 `json:"kind"`
+	Actor          *trailTimelineActorRef `json:"actor"`
+	OccurredAt     string                 `json:"occurredAt"`
+	Title          string                 `json:"title"`
+	CommitSHA      string                 `json:"commitSha"`
+	Additions      *int                   `json:"additions"`
+	Deletions      *int                   `json:"deletions"`
+	FindingCount   *int                   `json:"findingCount"`
+	CommentID      string                 `json:"commentId"`
+	ApprovalStatus string                 `json:"approvalStatus"`
+	Agents         []string               `json:"agents"`
 	// auto_merge_enabled names its source, auto_merge_disabled its reason.
 	Source string `json:"source"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail"`
+	// trail_approval_dismissed names the reviewer whose approval it dismissed.
+	Approver *trailTimelineActorRef `json:"approver"`
 }
 
 func newTrailTimelineCmd(mode *trailMode) *cobra.Command {
@@ -183,7 +187,7 @@ func printTrailTimeline(w io.Writer, selected *trailWorkingContext, out trailTim
 			continue
 		}
 		line := fmt.Sprintf("%s  %-18s  %-16s  %s", tuiutil.SanitizeTerminalLabel(item.OccurredAt), tuiutil.SanitizeTerminalLabel(item.Kind),
-			tuiutil.SanitizeTerminalLabel(trailTimelineActor(item)), trailTimelineSummary(item))
+			tuiutil.SanitizeTerminalLabel(trailTimelineActor(item.Actor)), trailTimelineSummary(item))
 		fmt.Fprintln(w, strings.TrimRight(line, " "))
 	}
 	if out.Incomplete {
@@ -195,14 +199,14 @@ func printTrailTimeline(w io.Writer, selected *trailWorkingContext, out trailTim
 	return nil
 }
 
-func trailTimelineActor(item trailTimelineItem) string {
-	if item.Actor == nil {
+func trailTimelineActor(actor *trailTimelineActorRef) string {
+	if actor == nil {
 		return "-"
 	}
-	if login := stringPtrValue(item.Actor.Login); login != "" {
+	if login := stringPtrValue(actor.Login); login != "" {
 		return login
 	}
-	if id := stringPtrValue(item.Actor.ActorID); id != "" {
+	if id := stringPtrValue(actor.ActorID); id != "" {
 		return id
 	}
 	return "-"
@@ -211,6 +215,12 @@ func trailTimelineActor(item trailTimelineItem) string {
 func trailTimelineSummary(item trailTimelineItem) string {
 	if line := autoMergeTimelineSummary(item); line != "" {
 		return line
+	}
+	if item.Kind == "trail_approval_dismissed" {
+		if approver := trailTimelineActor(item.Approver); approver != "-" {
+			return "approval by " + tuiutil.SanitizeTerminalLabel(approver) + " dismissed as stale"
+		}
+		return "approval dismissed as stale"
 	}
 	var parts []string
 	if item.CommitSHA != "" {
