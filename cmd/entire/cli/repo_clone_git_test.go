@@ -305,6 +305,43 @@ func TestRunGitClone_RefusesNonEmptyTarget(t *testing.T) {
 	assert.Len(t, entries, 1)
 }
 
+func TestClaimCloneTarget_SecondClaimLoses(t *testing.T) {
+	t.Parallel()
+	for name, existing := range map[string]bool{"missing target": false, "empty target": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dst := filepath.Join(t.TempDir(), "nested", "dst")
+			if existing {
+				require.NoError(t, os.MkdirAll(dst, 0o750))
+			}
+
+			created, err := claimCloneTarget(dst)
+			require.NoError(t, err)
+			assert.Equal(t, !existing, created)
+
+			_, err = claimCloneTarget(dst)
+			require.ErrorContains(t, err, "already exists and is not an empty directory")
+			assert.DirExists(t, filepath.Join(dst, gitDirName))
+		})
+	}
+}
+
+func TestRunGitClone_LosingCloneKeepsTheWinner(t *testing.T) {
+	t.Parallel()
+	src, _ := newCloneSource(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	cmd, _ := newGitCloneIOCmd()
+	require.NoError(t, runGitClone(t.Context(), cmd, src, dst))
+	want, err := gitQuery(t, dst, "rev-parse", "HEAD")
+	require.NoError(t, err)
+
+	cmd, _ = newGitCloneIOCmd()
+	require.ErrorContains(t, runGitClone(t.Context(), cmd, src, dst), "already exists and is not an empty directory")
+	got, err := gitQuery(t, dst, "rev-parse", "HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
 func TestRunGitClone_FailedFetchCleansUp(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing")

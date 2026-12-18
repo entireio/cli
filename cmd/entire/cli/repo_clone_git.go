@@ -31,6 +31,9 @@ const cloneRemoteName = "origin"
 // because goconst counts the "add" literal across the package.
 const gitRemoteAddVerb = "add"
 
+// gitDirName is the repository directory inside a clone's working tree.
+const gitDirName = ".git"
+
 // cloneExcludedRefspec keeps the checkpoints branch out of a clone and out of
 // every later `git fetch origin`. Entire fetches checkpoint history itself, with
 // explicit refspecs that a configured negative refspec does not block, so the
@@ -66,7 +69,7 @@ func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir st
 		}
 		targetDir = dir
 	}
-	created, err := checkCloneTarget(targetDir)
+	created, err := claimCloneTarget(targetDir)
 	if err != nil {
 		return err
 	}
@@ -82,7 +85,10 @@ func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir st
 			discardFailedClone(cmd, targetDir, created)
 			return NewSilentError(fmt.Errorf("git clone failed: %w", err))
 		}
-		discardFailedClone(cmd, targetDir, false)
+		if err := emptyGitDir(targetDir); err != nil {
+			discardFailedClone(cmd, targetDir, created)
+			return err
+		}
 		if err := g.initAndFetch(cloneURL, format); err != nil {
 			discardFailedClone(cmd, targetDir, created)
 			return NewSilentError(fmt.Errorf("git clone failed: %w", err))
@@ -128,22 +134,70 @@ func cloneTargetDir(cloneURL string) (string, error) {
 	return name, nil
 }
 
-// checkCloneTarget refuses a target that exists and is not an empty directory,
-// as `git clone` does. It reports whether the directory still has to be
-// created, which decides how much a failed clone removes.
-func checkCloneTarget(dir string) (bool, error) {
-	f, err := os.Open(dir) //nolint:gosec // G304: the clone target the user named, which git clone would also take
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
+// claimCloneTarget takes the clone target for this clone alone, refusing one
+// that exists and is not an empty directory, as `git clone` does. Creating its
+// .git is the claim: only one process can create it, so two clones racing for
+// the same path cannot both pass, and the loser removes nothing. It reports
+// whether it created the target directory itself, which decides how much a
+// failed clone removes.
+func claimCloneTarget(dir string) (bool, error) {
+	errNotEmpty := fmt.Errorf("destination path %q already exists and is not an empty directory", dir)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		return false, fmt.Errorf("cannot create the parent of %s: %w", dir, err)
 	}
+	created := true
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			return false, fmt.Errorf("cannot create %s: %w", dir, err)
+		}
+		created = false
+		empty, err := isEmptyDir(dir)
+		if err != nil {
+			return false, fmt.Errorf("cannot use %s as the clone target: %w", dir, err)
+		}
+		if !empty {
+			return false, errNotEmpty
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, gitDirName), 0o750); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, errNotEmpty
+		}
+		if created {
+			_ = os.Remove(dir) // best effort: the directory is still empty
+		}
+		return false, fmt.Errorf("cannot create %s: %w", filepath.Join(dir, gitDirName), err)
+	}
+	return created, nil
+}
+
+func isEmptyDir(dir string) (bool, error) {
+	f, err := os.Open(dir) //nolint:gosec // G304: the clone target the user named, which git clone would also take
 	if err != nil {
-		return false, fmt.Errorf("cannot use %s as the clone target: %w", dir, err)
+		return false, err //nolint:wrapcheck // the caller adds the context
 	}
 	defer f.Close()
-	if _, err := f.Readdirnames(1); !errors.Is(err, io.EOF) {
-		return false, fmt.Errorf("destination path %q already exists and is not an empty directory", dir)
+	_, err = f.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		return true, nil
 	}
-	return false, nil
+	return false, err //nolint:wrapcheck // the caller adds the context
+}
+
+// emptyGitDir removes everything inside the claimed .git, but not .git
+// itself, so the clone keeps its claim on the target.
+func emptyGitDir(dir string) error {
+	gitDir := filepath.Join(dir, gitDirName)
+	entries, err := os.ReadDir(gitDir)
+	if err != nil {
+		return fmt.Errorf("cannot reset %s: %w", gitDir, err)
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(gitDir, e.Name())); err != nil {
+			return fmt.Errorf("cannot reset %s: %w", gitDir, err)
+		}
+	}
+	return nil
 }
 
 // discardFailedClone removes what a failed clone left behind: the whole
@@ -152,7 +206,7 @@ func checkCloneTarget(dir string) (bool, error) {
 func discardFailedClone(cmd *cobra.Command, dir string, created bool) {
 	target := dir
 	if !created {
-		target = filepath.Join(dir, ".git")
+		target = filepath.Join(dir, gitDirName)
 	}
 	if err := os.RemoveAll(target); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not remove %s: %v\n", target, err)
@@ -295,7 +349,6 @@ func (g cloneGit) finishWithoutBranches(cloneURL string, created bool) error {
 		return fmt.Errorf("could not list the remote's branches: %w", err)
 	}
 	if heads == "" {
-		discardFailedClone(g.cmd, g.dir, false)
 		return g.cloneEmpty(cloneURL, created)
 	}
 	fmt.Fprintf(g.cmd.ErrOrStderr(), "warning: the remote has no branches besides %s, so nothing was checked out.\n", paths.MetadataBranchName)
@@ -304,13 +357,40 @@ func (g cloneGit) finishWithoutBranches(cloneURL string, created bool) error {
 
 // cloneEmpty clones an empty remote with `git clone`, which records its
 // unborn default branch and object format and warns that the repository is
-// empty. The exclusion is added afterwards so later fetches honour it.
+// empty. git clone wants a target with no .git, so it clones into a directory
+// inside the claimed .git, whose contents then move up into it. The claim is
+// never given up. The exclusion is added afterwards so later fetches honour it.
 func (g cloneGit) cloneEmpty(cloneURL string, created bool) error {
-	if err := g.run("clone", "-q", "--origin", cloneRemoteName, "--", cloneURL, g.dir); err != nil {
+	if err := g.adoptEmptyClone(cloneURL); err != nil {
 		discardFailedClone(g.cmd, g.dir, created)
-		return NewSilentError(fmt.Errorf("git clone failed: %w", err))
+		return err
 	}
 	return g.run("-C", g.dir, "config", "--add", "remote."+cloneRemoteName+".fetch", cloneExcludedRefspec)
+}
+
+func (g cloneGit) adoptEmptyClone(cloneURL string) error {
+	if err := emptyGitDir(g.dir); err != nil {
+		return err
+	}
+	gitDir := filepath.Join(g.dir, gitDirName)
+	staging := filepath.Join(gitDir, "entire-clone")
+	if err := g.run("clone", "-q", "--origin", cloneRemoteName, "--", cloneURL, staging); err != nil {
+		return NewSilentError(fmt.Errorf("git clone failed: %w", err))
+	}
+	stagedGitDir := filepath.Join(staging, gitDirName)
+	entries, err := os.ReadDir(stagedGitDir)
+	if err != nil {
+		return fmt.Errorf("cannot read the cloned repository: %w", err)
+	}
+	for _, e := range entries {
+		if err := os.Rename(filepath.Join(stagedGitDir, e.Name()), filepath.Join(gitDir, e.Name())); err != nil {
+			return fmt.Errorf("cannot move the cloned repository into place: %w", err)
+		}
+	}
+	if err := os.RemoveAll(staging); err != nil {
+		return fmt.Errorf("cannot remove %s: %w", staging, err)
+	}
+	return nil
 }
 
 // checkoutDefaultBranch checks out a local branch tracking the remote's default

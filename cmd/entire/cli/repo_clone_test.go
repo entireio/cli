@@ -1677,9 +1677,10 @@ func TestRepoClone_TargetDirIsNotCanonicalized(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	argsFile := filepath.Join(binDir, "args")
-	script := "#!/bin/sh\nprintf '%s ' \"$@\" >> '" + argsFile + "'\necho >> '" + argsFile + "'\n"
+	script := "#!/bin/sh\nprintf '%s ' \"$@\" >> '" + argsFile + "'\necho >> '" + argsFile + "'\necho origin/main\n"
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir)
+	t.Chdir(t.TempDir())
 
 	c := serveNativeRepo(t, coreapi.Repo{
 		ID:              testNativeRepoULID,
