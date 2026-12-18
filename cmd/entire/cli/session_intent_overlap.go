@@ -74,10 +74,15 @@ func overlapCheckAgent(ag agent.Agent) bool {
 }
 
 // startOverlapCheckFetch starts the background fetch of the other sessions'
-// intents for a session that gets the overlap check. It makes no network call
-// and never fails the hook.
+// intents for a session that gets the overlap check and has not had it yet: a
+// resumed, compacted or cleared session that already had its check is left
+// alone. It makes no network call and never fails the hook.
 func startOverlapCheckFetch(ctx context.Context, ag agent.Agent, sessionID string) {
-	if !overlapCheckAgent(ag) || !settings.IsOverlapCheckEnabled(ctx) || !isNormalSessionAtStart(ctx, ag, sessionID) {
+	if !overlapCheckAgent(ag) || !settings.IsOverlapCheckEnabled(ctx) {
+		return
+	}
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	if err != nil || (state != nil && state.OverlapCheckDone) || !isNormalSessionStateAtStart(ctx, ag, state) {
 		return
 	}
 	logCtx := logging.WithComponent(ctx, "session-intent-overlap")
@@ -165,6 +170,26 @@ func listOverlapSessionIntents(ctx context.Context, insecureHTTP bool) ([]sessio
 		return nil, fmt.Errorf("open repo client: %w", err)
 	}
 	return listSessionIntents(ctx, client, repoID)
+}
+
+// readOverlapCheckCache reads and decodes the session's cache. found is false
+// when there is none, and also when it cannot be read (a symlink, too large,
+// not valid JSON): a later turn may still find a good one.
+func readOverlapCheckCache(ctx context.Context, sessionID string) (cache overlapCheckCache, found bool) {
+	data, found, err := strategy.LoadOverlapCheckCache(ctx, sessionID)
+	if err != nil {
+		logging.Debug(ctx, "overlap check cache unreadable", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return overlapCheckCache{}, false
+	}
+	if !found {
+		return overlapCheckCache{}, false
+	}
+	if err := json.Unmarshal(data, &cache); err != nil {
+		// Not err itself: a JSON syntax error quotes the file's text.
+		logging.Debug(ctx, "overlap check cache unreadable", slog.String("session_id", sessionID), slog.String("error", "invalid JSON"))
+		return overlapCheckCache{}, false
+	}
+	return cache, true
 }
 
 func writeOverlapCheckCache(ctx context.Context, sessionID string, cache overlapCheckCache) {
