@@ -104,6 +104,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+server.timeout = 15
 (out / "port").write_text(str(server.server_address[1]))
 server.handle_request()
 EOF
@@ -119,6 +120,7 @@ if POSTHOG_API_KEY=phc_test POSTHOG_ENDPOINT="http://127.0.0.1:$(cat "$WORK/port
 else
     printf '  FAIL sending to a listener exited non-zero\n'
     fail=$((fail + 1))
+    kill "$listener" 2>/dev/null
 fi
 wait "$listener" 2>/dev/null
 
