@@ -182,15 +182,9 @@ func writeOverlapCheckCache(ctx context.Context, sessionID string, cache overlap
 // overlapCheckMaxClockSkew ahead of it), newest first, overlapCheckMaxRows at
 // most.
 func overlapRows(rows []sessionIntentRow, startingSessionID string, now time.Time) []overlapCheckRow {
-	oldest, newest := now.Add(-overlapCheckWindow), now.Add(overlapCheckMaxClockSkew)
 	kept := make([]sessionIntentRow, 0, len(rows))
 	for _, row := range rows {
-		switch {
-		case row.SessionID == startingSessionID,
-			strings.TrimSpace(row.Intent) == "",
-			row.LastSeenAt.IsZero(),
-			row.LastSeenAt.Before(oldest),
-			row.LastSeenAt.After(newest):
+		if row.SessionID == startingSessionID || strings.TrimSpace(row.Intent) == "" || !overlapSeenRecently(row.LastSeenAt, now) {
 			continue
 		}
 		kept = append(kept, row)
