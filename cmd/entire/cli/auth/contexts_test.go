@@ -157,7 +157,7 @@ func refreshLockHeld(t *testing.T, coreURL string) bool {
 }
 
 func TestLockLoginServer_LocksLoopbackHTTP(t *testing.T) {
-	t.Parallel()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	const coreURL = "http://127.0.0.1:18081"
 	release, err := lockLoginServer(t.Context(), coreURL)
 	if err != nil {
