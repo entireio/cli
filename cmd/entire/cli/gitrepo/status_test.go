@@ -6,11 +6,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
 )
@@ -161,6 +164,151 @@ func TestStatus_SkipsNestedCheckouts(t *testing.T) {
 	// Tracked entries survive the filter even inside a nested checkout.
 	require.Contains(t, status, "vendor/lib/kept.txt")
 	require.Equal(t, git.Modified, status["vendor/lib/kept.txt"].Worktree)
+}
+
+// TestStatus_HonorsInfoExclude pins that paths ignored only through
+// $GIT_COMMON_DIR/info/exclude are not reported as untracked. go-git's walk
+// cannot read that file itself, so without Status supplying the patterns a
+// directory hidden there is walked in full and every file in it is recorded as
+// a new file. Tracked entries are reported wherever they sit, matching git.
+func TestStatus_HonorsInfoExclude(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	initRepoWithFile(t, dir, "tracked.txt", "initial")
+	writeStatusFile(t, dir, "scratch/kept.txt", "v1")
+	commitAll(t, dir, "add scratch/kept.txt")
+
+	writeStatusFile(t, dir, ".git/info/exclude", "# local excludes\n\nscratch/\n*.log\n")
+	writeStatusFile(t, dir, "scratch/a.txt", "x")
+	writeStatusFile(t, dir, "scratch/deep/b.txt", "x")
+	writeStatusFile(t, dir, "debug.log", "x")
+	writeStatusFile(t, dir, "visible.txt", "x")
+	writeStatusFile(t, dir, "scratch/kept.txt", "v2")
+
+	status := statusOf(t, dir)
+
+	require.Contains(t, status, "visible.txt")
+	require.NotContains(t, status, "scratch/a.txt")
+	require.NotContains(t, status, "scratch/deep/b.txt")
+	require.NotContains(t, status, "debug.log")
+	require.Contains(t, status, "scratch/kept.txt")
+	require.Equal(t, git.Modified, status["scratch/kept.txt"].Worktree)
+	require.Equal(t, gitUntracked(t, dir), untrackedPaths(status))
+}
+
+// TestStatus_RootGitignoreOutranksInfoExclude pins git's precedence between
+// the two files: a rule in the root .gitignore decides over one in
+// info/exclude, in both directions.
+func TestStatus_RootGitignoreOutranksInfoExclude(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	initRepoWithFile(t, dir, "tracked.txt", "initial")
+	writeStatusFile(t, dir, ".git/info/exclude", "*.log\n!keep.tmp\n")
+	writeStatusFile(t, dir, ".gitignore", "!keep.log\n*.tmp\n")
+	for _, name := range []string{"keep.log", "other.log", "keep.tmp", "other.tmp"} {
+		writeStatusFile(t, dir, name, "x")
+	}
+
+	status := statusOf(t, dir)
+
+	require.Contains(t, status, "keep.log", ".gitignore re-includes what info/exclude excludes")
+	require.NotContains(t, status, "other.log")
+	require.NotContains(t, status, "keep.tmp", "info/exclude cannot re-include what .gitignore excludes")
+	require.NotContains(t, status, "other.tmp")
+	require.Equal(t, gitUntracked(t, dir), untrackedPaths(status))
+}
+
+// TestStatus_HonorsInfoExcludeInLinkedWorktree pins where the file is read
+// from: a linked worktree has no info/exclude of its own and uses the one in
+// the common git directory.
+func TestStatus_HonorsInfoExcludeInLinkedWorktree(t *testing.T) {
+	t.Parallel()
+
+	mainDir := t.TempDir()
+	initRepoWithFile(t, mainDir, "tracked.txt", "initial")
+	writeStatusFile(t, mainDir, ".git/info/exclude", "scratch/\n")
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitenv.Run(t, mainDir, "worktree", "add", "-b", "linked", linked)
+
+	writeStatusFile(t, linked, "scratch/a.txt", "x")
+	writeStatusFile(t, linked, "visible.txt", "x")
+
+	status := statusOf(t, linked)
+
+	require.Contains(t, status, "visible.txt")
+	require.NotContains(t, status, "scratch/a.txt")
+	require.Equal(t, gitUntracked(t, linked), untrackedPaths(status))
+}
+
+// TestStatus_UnreadableInfoExcludeStillReports pins the failure direction: when
+// info/exclude cannot be read, Status reports what it would without the rules
+// instead of failing or hiding files.
+func TestStatus_UnreadableInfoExcludeStillReports(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	initRepoWithFile(t, dir, "tracked.txt", "initial")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git", "info", "exclude"), 0o755))
+	writeStatusFile(t, dir, "visible.txt", "x")
+
+	require.Equal(t, []string{"visible.txt"}, untrackedPaths(statusOf(t, dir)))
+}
+
+// writeStatusFile writes content to the slash-separated path under dir,
+// creating parent directories.
+func writeStatusFile(t *testing.T, dir, path, content string) {
+	t.Helper()
+	full := filepath.Join(dir, filepath.FromSlash(path))
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+	require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+}
+
+// statusOf returns Status for the worktree at dir.
+func statusOf(t *testing.T, dir string) git.Status {
+	t.Helper()
+	repo, err := OpenPath(dir)
+	require.NoError(t, err)
+	defer repo.Close()
+	status, err := Status(context.Background(), repo)
+	require.NoError(t, err)
+	return status
+}
+
+// untrackedPaths returns the sorted untracked paths in status.
+func untrackedPaths(status git.Status) []string {
+	var paths []string
+	for path, fileStatus := range status {
+		if fileStatus.Worktree == git.Untracked {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// gitUntracked returns the sorted untracked paths git itself reports for the
+// worktree at dir, the reference Status is held to.
+//
+// core.excludesFile is pointed at an empty file: gitenv isolates the config
+// files but not git's default excludes file under the developer's home, which
+// Status does not apply and which would otherwise make this depend on the
+// machine it runs on.
+func gitUntracked(t *testing.T, dir string) []string {
+	t.Helper()
+	noExcludes := filepath.Join(t.TempDir(), "excludes")
+	require.NoError(t, os.WriteFile(noExcludes, nil, 0o600))
+	out := gitenv.Run(t, dir, "-c", "core.excludesFile="+noExcludes,
+		"--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all")
+	var paths []string
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if path, ok := strings.CutPrefix(entry, "?? "); ok {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
 }
 
 // commitAll stages and commits every pending change in dir.
