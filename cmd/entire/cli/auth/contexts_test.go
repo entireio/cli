@@ -156,6 +156,20 @@ func refreshLockHeld(t *testing.T, coreURL string) bool {
 	return true
 }
 
+func TestLockLoginServer_LocksLoopbackHTTP(t *testing.T) {
+	t.Parallel()
+	const coreURL = "http://127.0.0.1:18081"
+	release, err := lockLoginServer(t.Context(), coreURL)
+	if err != nil {
+		t.Fatalf("lockLoginServer: %v", err)
+	}
+	held := refreshLockHeld(t, coreURL)
+	release()
+	if !held {
+		t.Fatal("a loopback http login server got no refresh lock")
+	}
+}
+
 func TestRecordLoginContext_WritesContextAndToken(t *testing.T) {
 	// Sets ENTIRE_CONFIG_DIR and swaps the keyring backend — process-global
 	// state, so this test cannot run in parallel.
