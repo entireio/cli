@@ -574,6 +574,81 @@ func TestResolve_UnknownOverrideFailsBeforeEligibility(t *testing.T) {
 	assert.NotContains(t, err.Error(), "does not accept")
 }
 
+func bindRepo(t *testing.T, name string) {
+	t.Helper()
+	contexts.SetRepoBindingLookupForTest(t, func() (contexts.RepoBinding, error) {
+		return contexts.RepoBinding{Name: name, Origin: "file:.git/config"}, nil
+	})
+}
+
+// A repo's entire.context outranks the stored default and yields to --context.
+func TestResolve_RepoBindingPrecedence(t *testing.T) {
+	srv := httptest.NewServer(coresHandler(t, nil, "https://eu.auth.entire.io"))
+	defer srv.Close()
+
+	configDir := t.TempDir()
+	require.NoError(t, contexts.Save(configDir, &contexts.File{
+		CurrentContext: "prod-eu",
+		Contexts: []*contexts.Context{
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
+			{Name: "work-eu", CoreURL: "https://eu.auth.entire.io", Sub: "work", KeychainService: "kc:work"},
+		},
+	}))
+	bindRepo(t, "work-eu")
+
+	c, err := ResolveContextForCluster(t.Context(), configDir, t.TempDir(), "aws-eu-central-1.entire.io", hostPinningClient(t, srv), t.Logf)
+	require.NoError(t, err)
+	assert.Equal(t, "work-eu", c.Name)
+
+	contexts.SetFlagOverrideForTest(t, "prod-eu")
+	c, err = ResolveContextForCluster(t.Context(), configDir, t.TempDir(), "aws-eu-central-1.entire.io", hostPinningClient(t, srv), t.Logf)
+	require.NoError(t, err)
+	assert.Equal(t, "prod-eu", c.Name)
+}
+
+// A binding is explicit: one the cluster rejects fails and names where it came
+// from, rather than falling back to the stored default or the sole eligible login.
+func TestResolve_IneligibleRepoBindingNamesItsOrigin(t *testing.T) {
+	srv := httptest.NewServer(coresHandler(t, nil, "https://eu.auth.entire.io"))
+	defer srv.Close()
+
+	configDir := t.TempDir()
+	require.NoError(t, contexts.Save(configDir, &contexts.File{
+		CurrentContext: "prod-eu",
+		Contexts: []*contexts.Context{
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
+			{Name: "staging", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:staging"},
+		},
+	}))
+	bindRepo(t, "staging")
+
+	_, err := ResolveContextForCluster(t.Context(), configDir, t.TempDir(), "aws-eu-central-1.entire.io", hostPinningClient(t, srv), t.Logf)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `the login selected by entire.context in .git/config "staging"`)
+	assert.Contains(t, err.Error(), "prod-eu", "offer the login that would work")
+	assert.Contains(t, err.Error(), "entire auth switch <context> --this-repo")
+	assert.Contains(t, err.Error(), "entire auth switch --this-repo --unset")
+}
+
+// A binding naming no saved login fails like an unknown --context does.
+func TestResolve_UnknownRepoBindingFails(t *testing.T) {
+	srv := httptest.NewServer(coresHandler(t, nil, "https://eu.auth.entire.io"))
+	defer srv.Close()
+
+	configDir := t.TempDir()
+	require.NoError(t, contexts.Save(configDir, &contexts.File{
+		CurrentContext: "prod-eu",
+		Contexts:       []*contexts.Context{{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"}},
+	}))
+	bindRepo(t, "gone")
+
+	_, err := ResolveContextForCluster(t.Context(), configDir, t.TempDir(), "aws-eu-central-1.entire.io", hostPinningClient(t, srv), t.Logf)
+	var unknown *contexts.UnknownContextError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, contexts.RepoBindingKey, unknown.Source)
+	assert.Contains(t, err.Error(), "file:.git/config")
+}
+
 // TestResolve_NilStoredContextDoesNotPanic: a hand-edited or truncated
 // contexts.json can contain `{"contexts":[null]}`. Every reader of f.Contexts
 // must skip it rather than dereference it — this path runs inside

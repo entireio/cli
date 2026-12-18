@@ -35,6 +35,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
+	"github.com/entireio/cli/cmd/entire/cli/repobinding"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
@@ -110,6 +111,8 @@ func run(args []string) int {
 
 	ctx, stop := installSignals()
 	defer stop()
+
+	repobinding.Install()
 
 	skipTLS := os.Getenv("ENTIRE_TLS_SKIP_VERIFY") == "true"
 

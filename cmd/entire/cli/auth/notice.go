@@ -42,23 +42,29 @@ func announceContext(saved int, c *contexts.Context) {
 // AnnounceContext is announceContext for a caller that resolved the login
 // itself (`auth token`, `api --to core`): name is the acting context, saved the
 // number stored.
-//
-// Nothing is said when the user named the identity for this invocation with
-// `--context`/$ENTIRE_CONTEXT — echoing back what they just typed is noise, and
-// clusterdiscovery.selectLoginContext draws the same line: it announces only a
-// login the user did NOT select. An explicit selection is also the only one the
-// resolvers may act as, so silence here can never hide a different identity.
 func AnnounceContext(saved int, name string) {
-	if name == "" || saved < 2 {
+	if contextSilenced.Load() {
 		return
 	}
-	if contextSilenced.Load() || contexts.Requested() {
+	line := ContextNotice(saved, name)
+	if line == "" || contextAnnounced.Swap(true) {
 		return
 	}
-	if contextAnnounced.Swap(true) {
-		return
+	fmt.Fprintln(contextNoticeW, line)
+}
+
+// ContextNotice is the line naming the acting login, or "" when none is due:
+// fewer than two logins are saved, or the user named this one with
+// `--context`/$ENTIRE_CONTEXT, so echoing it back is noise. A login chosen by
+// the repository's entire.context is still named, marked "(this repo)".
+func ContextNotice(saved int, name string) string {
+	if name == "" || saved < 2 || contexts.Requested() {
+		return ""
 	}
-	fmt.Fprintf(contextNoticeW, "Using context '%s'.\n", name)
+	if boundHere(name) {
+		return fmt.Sprintf("Using context '%s' (this repo).", name)
+	}
+	return fmt.Sprintf("Using context '%s'.", name)
 }
 
 // announceLogin is announceContext for a login picked by host discovery.

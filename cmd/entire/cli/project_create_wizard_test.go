@@ -743,6 +743,11 @@ func TestWizardLoginNote_SilentUnderEntireToken(t *testing.T) {
 	}))
 	require.Equal(t, "Using context 'work'.", wizardLoginNote(), "two logins saved: the active one is named")
 
+	contexts.SetRepoBindingLookupForTest(t, func() (contexts.RepoBinding, error) {
+		return contexts.RepoBinding{Name: "home", Origin: "file:.git/config"}, nil
+	})
+	require.Equal(t, "Using context 'home' (this repo).", wizardLoginNote(), "a repo binding is named, unlike --context")
+
 	t.Setenv(auth.EnvTokenVar, "tok")
 	assert.Empty(t, wizardLoginNote(), "the token, not 'work', is what the wizard acts as")
 }

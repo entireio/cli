@@ -193,8 +193,9 @@ instead, and a host that rejects it names the login that would work.
 
 Whenever several logins are saved, every CLI command that acts as one says
 which on stderr, once per process: `Using context 'x'.` (`auth.AnnounceContext`,
-reached through `auth.ActingContext`). Nothing is printed when only one login is
-saved, nor when the user named the identity for this invocation with
+reached through `auth.ActingContext`), or `Using context 'x' (this repo).` when
+the repository's `entire.context` chose it. Nothing is printed when only one
+login is saved, nor when the user named the identity for this invocation with
 `--context`/`$ENTIRE_CONTEXT` — echoing back what they just typed is noise, and
 an explicit selection is the only identity the resolvers may act as, so the
 silence cannot hide a different one. `auth.ActiveContext` is the same resolution
@@ -220,7 +221,22 @@ precedence:
 | --- | --- | --- |
 | `--context <name>` | one command | a single cross-federation command |
 | `$ENTIRE_CONTEXT` | one process/shell | git operations, hooks, a whole shell session |
+| `entire.context` in git config (`entire auth switch <name> --this-repo`) | one repository, every worktree | a work repo that always uses the work login |
 | `current_context` (`entire auth switch`) | persistent, machine-wide | your normal default |
+
+`entire.context` holds a context name. `auth switch --this-repo` writes it to the
+repository's own config (`git config --local`) and `--this-repo --unset` removes
+it; the user can also set it in any other git config file, so an `includeIf`
+rule binds every repository under a path or with a matching remote. It is read
+with the git CLI (`repobinding.Lookup`: `git config --show-origin --get`, plus
+`git rev-parse --git-dir` only when a value is found),
+inheriting the environment, so includes, `git -c entire.context=… push` (which
+reaches the remote helper through `GIT_CONFIG_PARAMETERS`) and the repository
+selectors git exports to hooks and remote helpers all apply. Outside a
+repository only a `git -c` value counts, not one from global config. Both binaries install
+the lookup at startup (`repobinding.Install`); `contexts.Active` calls it at
+most once per process, and only when neither override is set. A failed read
+fails closed rather than falling back to the default.
 
 The two overrides exist because `auth switch` is the wrong tool for a one-off: it
 mutates state shared by every shell, worktree, and background git hook on the
@@ -229,14 +245,18 @@ a flag reaches only what `entire` itself spawns (it exports the flag as
 `ENTIRE_CONTEXT`, below) — a `git push` you run yourself parses no `entire`
 flag, so `ENTIRE_CONTEXT=staging git push` is how that one is scoped.
 
-An override naming no saved context is a hard error
-(`contexts.UnknownContextError`), never a fall-through to `current_context`:
+An override or binding naming no saved context is a hard error
+(`contexts.UnknownContextError`, which names the binding's config file), never a
+fall-through to `current_context`:
 running as an identity other than the one asked for would succeed silently as the
 wrong account. It is reported before any trust check, because "that context
 doesn't exist" and "that context isn't trusted here" are different mistakes.
 
 Every consumer resolves through `Active`, so the selection is coherent: `auth
-status` reports it and `auth contexts` marks it. `logout` is the one exception:
+status` reports it and `auth contexts` marks it, each also naming the default
+it overrides and what chose it (`context_source`/`context_origin`/
+`default_context` in `auth status --json`). Plain `auth switch` inside a bound
+repository says the repository stays on its binding. `logout` is the one exception:
 it sweeps every stored login (`auth.StoredContexts`), revoking each on its own
 login server with its own bearer, so an inherited `$ENTIRE_CONTEXT` neither
 narrows it nor fails it by naming a context that is gone. An explicit
@@ -245,7 +265,8 @@ command that ends all of them, and honouring the ambient variable the same way
 would make `logout` unrunnable in a shell that exports it.
 
 Two tiers sit underneath, in `clusterdiscovery.selectLoginContext`, and they
-apply only when the identity came from `current_context` (or there is none):
+apply only when the identity came from `current_context` (or there is none) —
+never from a flag, variable or binding:
 
 - exactly one saved login is eligible, **the resource is a cluster** — a git
   remote or a cluster-addressed control-plane command such as `repo mirror`
@@ -291,9 +312,10 @@ user never set. External plugins (`entire <plugin>`) are dispatched before
 cobra parses flags and never see `--context`; scope one with
 `ENTIRE_CONTEXT=… entire <plugin>`.
 
-An **explicit** `--context`/`$ENTIRE_CONTEXT` never falls through to either: the
-user asked for that identity by name, so acting as another behind their back is
-the failure the override exists to prevent.
+An **explicit** `--context`/`$ENTIRE_CONTEXT`/`entire.context` never falls
+through to either: the user asked for that identity by name, so acting as
+another behind their back is the failure the override exists to prevent. A
+rejected binding's error names its config file and the `--this-repo` remedies.
 
 Multiple saved logins are fully supported — `auth contexts` and `auth switch`
 switch between them, and `logout` removes them all.

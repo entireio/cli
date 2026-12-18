@@ -17,8 +17,15 @@ import (
 // advisories, etc.) and merging them would corrupt parsed output (e.g.,
 // strconv.Atoi on the result of `rev-list --count` would fail).
 func Run(ctx context.Context, repoRoot string, args ...string) (string, error) {
+	return RunEnv(ctx, repoRoot, nil, args...)
+}
+
+// RunEnv is Run with the child's environment; a nil env inherits this
+// process's.
+func RunEnv(ctx context.Context, repoRoot string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoRoot
+	cmd.Env = env
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

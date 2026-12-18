@@ -14,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/repobinding"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/procsignal"
@@ -95,6 +96,8 @@ func main() {
 		cancel()
 		os.Exit(1)
 	}
+
+	repobinding.Install()
 
 	executed, err := rootCmd.ExecuteContextC(ctx)
 	// The only place the logger is closed, and it must be here: cobra returns out

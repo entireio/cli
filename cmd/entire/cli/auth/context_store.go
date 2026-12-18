@@ -143,7 +143,7 @@ func SetCurrentContext(name string) error {
 // on-disk order.
 //
 // The second return is the EFFECTIVE active name, so a `--context`/
-// $ENTIRE_CONTEXT selection is what `auth status` reports, what `auth contexts`
+// $ENTIRE_CONTEXT/entire.context selection is what `auth status` reports, what `auth contexts`
 // marks, and what `logout` revokes — the alternative is status describing one
 // identity while every other command uses another.
 func Contexts() ([]*contexts.Context, string, error) {
@@ -159,6 +159,43 @@ func Contexts() ([]*contexts.Context, string, error) {
 		return f.Contexts, "", nil
 	}
 	return f.Contexts, sel.Context.Name, nil
+}
+
+// ContextChoice is every saved login, the stored default (current_context),
+// and the login acting for this invocation with what chose it.
+type ContextChoice struct {
+	All       []*contexts.Context
+	Default   string
+	Selection contexts.Selection
+}
+
+// ChooseContext resolves the ContextChoice. When the selection names no saved
+// login it returns the *contexts.UnknownContextError alongside All and Default,
+// so a listing can still show what is saved.
+func ChooseContext() (ContextChoice, error) {
+	f, err := contexts.Load(userdirs.Config())
+	if err != nil {
+		return ContextChoice{}, fmt.Errorf("load contexts: %w", err)
+	}
+	choice := ContextChoice{All: f.Contexts, Default: f.CurrentContext}
+	sel, err := f.Active()
+	if err != nil {
+		return choice, err //nolint:wrapcheck // UnknownContextError is already a complete operator message
+	}
+	choice.Selection = sel
+	return choice, nil
+}
+
+// boundHere reports whether name is acting because the repository's
+// entire.context chose it. contexts.Active memoizes the binding lookup, so this
+// costs a contexts.json read, not another git call.
+func boundHere(name string) bool {
+	f, err := contexts.Load(userdirs.Config())
+	if err != nil {
+		return false
+	}
+	sel, err := f.Active()
+	return err == nil && sel.FromRepo() && sel.Context.Name == name
 }
 
 // ActiveContext returns the selected login, or ok=false when there is none. It
