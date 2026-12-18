@@ -463,8 +463,9 @@ func writeSettingsFileKey(ctx context.Context, w io.Writer, opts EnableOptions, 
 }
 
 // updateOverlapCheckSetting records this person's overlap check choice, in
-// the same scopes as updateSessionIntentSetting. --local and --project may
-// only store false; checkPersonalSettingsScope refuses true there.
+// the same scopes as updateSessionIntentSetting. --local and --project only
+// ever store false: turning the check on there removes the key, which lifts
+// that file's off without granting anything.
 func updateOverlapCheckSetting(ctx context.Context, w io.Writer, on bool, opts EnableOptions, global bool) error {
 	switch {
 	case global:
@@ -476,7 +477,9 @@ func updateOverlapCheckSetting(ctx context.Context, w io.Writer, on bool, opts E
 	case opts.UseLocalSettings || opts.UseProjectSettings:
 		key := settings.UserPreferenceOverlapCheck
 		if err := writeSettingsFileKey(ctx, w, opts, "overlap check", func(_ string, raw map[string]json.RawMessage) {
-			raw[key] = json.RawMessage("false")
+			if !on {
+				raw[key] = json.RawMessage("false")
+			}
 		}, key); err != nil {
 			return err
 		}
@@ -484,6 +487,11 @@ func updateOverlapCheckSetting(ctx context.Context, w io.Writer, on bool, opts E
 		root, err := paths.WorktreeRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve repository: %w", err)
+		}
+		if on {
+			if err := requireOverlapCheckRepo(ctx); err != nil {
+				return err
+			}
 		}
 		keys, err := settings.SetRepoOverlapCheck(ctx, root, on)
 		if err != nil {
@@ -496,6 +504,23 @@ func updateOverlapCheckSetting(ctx context.Context, w io.Writer, on bool, opts E
 		return nil //nolint:nilerr // the write succeeded; the effective state is only reported
 	}
 	reportOverlapCheck(w, s, on)
+	return nil
+}
+
+// requireOverlapCheckRepo refuses to turn the check on for a repository whose
+// session intents Entire cannot list: an origin on a forge Entire does not
+// host would show the check as on in the banner and status while every fetch
+// fails.
+func requireOverlapCheckRepo(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	defer cancel()
+	_, err := sessionIntentRepo(ctx)
+	switch {
+	case errors.Is(err, errSessionIntentNoRepo):
+		return fmt.Errorf("--overlap-check needs an origin on GitHub or Entire (%w); use --global to turn it on in every repository", err)
+	case err != nil:
+		return fmt.Errorf("cannot tell which repository this is: %w", err)
+	}
 	return nil
 }
 
@@ -517,9 +542,8 @@ func reportOverlapCheck(w io.Writer, s *settings.EntireSettings, on bool) {
 }
 
 // checkPersonalSettingsScope refuses, before any flag has changed anything:
-// --global outside --session-intent and --overlap-check, either of them with
-// both --local and --project, and --overlap-check turned on in a repository
-// file, which can only turn it off.
+// --global outside --session-intent and --overlap-check, and either of them
+// with both --local and --project.
 func checkPersonalSettingsScope(cmd *cobra.Command, values configureValues, opts EnableOptions) error {
 	if hasSessionIntentFlag(cmd) || hasOverlapCheckFlag(cmd) {
 		if err := validateSetupFlags(opts.UseLocalSettings, opts.UseProjectSettings); err != nil {
@@ -527,9 +551,6 @@ func checkPersonalSettingsScope(cmd *cobra.Command, values configureValues, opts
 		}
 	}
 	if !values.global {
-		if hasOverlapCheckFlag(cmd) && values.overlapCheck && (opts.UseLocalSettings || opts.UseProjectSettings) {
-			return errors.New("--overlap-check can only be turned on in your own user settings; run it without --local or --project")
-		}
 		return nil
 	}
 	if opts.UseLocalSettings || opts.UseProjectSettings {
@@ -1145,7 +1166,8 @@ provider configuration, session intent, and the overlap check. Agent installatio
 
 --overlap-check hands your agent the other sessions' intents in this repository
 before it plans. It is off by default and needs session intent; only your own
-user settings can turn it on, and --local or --project can only turn it off.
+user settings can turn it on. With --local or --project, --overlap-check=false
+turns it off in that file and --overlap-check removes that off again.
 
 Examples:
   entire configure                                # Show this help

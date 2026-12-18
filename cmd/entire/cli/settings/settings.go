@@ -289,6 +289,10 @@ type EntireSettings struct {
 	// this field (see fileOwnedEntries).
 	OverlapCheck *bool `json:"overlap_check,omitempty"`
 
+	// OverlapCheckMaxSessions is how many other sessions one overlap check
+	// shows at most. Zero means the default; see OverlapCheckMaxSessionsValue.
+	OverlapCheckMaxSessions int `json:"overlap_check_max_sessions,omitempty"`
+
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
 	// "unset" -- falls back to the per-run --summary-timeout-seconds flag
@@ -1704,6 +1708,9 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 		return err
 	}
 	if err := mergeRawInt(raw, "summary_timeout_seconds", &settings.SummaryTimeoutSeconds); err != nil {
+		return err
+	}
+	if err := mergeRawInt(raw, UserPreferenceOverlapCheckMaxSessions, &settings.OverlapCheckMaxSessions); err != nil {
 		return err
 	}
 	if err := mergeRawStringSlice(raw, "allow_symlinked_agent_dirs", &settings.AllowSymlinkedAgentDirs); err != nil {

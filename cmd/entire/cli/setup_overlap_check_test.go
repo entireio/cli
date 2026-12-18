@@ -73,21 +73,41 @@ func TestConfigureCmd_OverlapCheckGlobalOutsideGit(t *testing.T) {
 }
 
 // The repository's files can only turn the check off, so turning it on there
-// is refused before anything is written.
-func TestConfigureCmd_OverlapCheckOnRefusedInRepoFiles(t *testing.T) {
+// removes that file's off rather than writing true: it lifts the off it wrote
+// earlier and grants nothing.
+func TestConfigureCmd_OverlapCheckOnInRepoFilesRemovesTheOff(t *testing.T) {
+	for _, scope := range []string{"--local", "--project"} {
+		t.Run(scope, func(t *testing.T) {
+			sessionIntentUserRepo(t)
+			runConfigure(t, "--overlap-check")
+			require.True(t, overlapCheckOn(t))
+
+			runConfigure(t, scope, "--overlap-check=false")
+			require.False(t, overlapCheckOn(t))
+
+			out := runConfigure(t, scope, "--overlap-check")
+
+			assert.Empty(t, rawOverlap(t, settings.LoadLocalRaw), "no overlap_check left in the local file")
+			assert.Empty(t, rawOverlap(t, settings.LoadProjectRaw), "no overlap_check left in the project file")
+			assert.NotContains(t, out, "stays off")
+			assert.True(t, overlapCheckOn(t), "the user settings' on applies again")
+		})
+	}
+}
+
+// Turning it on in a repository file never turns the check on by itself:
+// only the person's own user settings can.
+func TestConfigureCmd_OverlapCheckOnInRepoFilesGrantsNothing(t *testing.T) {
 	for _, scope := range []string{"--local", "--project"} {
 		t.Run(scope, func(t *testing.T) {
 			sessionIntentUserRepo(t)
 
-			_, err := runConfigureErr(t, scope, "--overlap-check", "--telemetry=false")
+			out := runConfigure(t, scope, "--overlap-check")
 
-			require.ErrorContains(t, err, "can only be turned on in your own user settings")
-			require.ErrorContains(t, err, "without --local or --project")
-			assert.Empty(t, userSettingsJSON(t), "user settings written")
-			assert.Empty(t, rawOverlap(t, settings.LoadLocalRaw), "local file written")
-			assert.Empty(t, rawOverlap(t, settings.LoadProjectRaw), "project file written")
-			assert.NotContains(t, rawSettings(t, settings.LoadProjectRaw), "telemetry", "project settings written")
-			assert.NotContains(t, rawSettings(t, settings.LoadLocalRaw), "telemetry", "local settings written")
+			assert.Empty(t, rawOverlap(t, settings.LoadLocalRaw), "local file holds no overlap_check")
+			assert.Empty(t, rawOverlap(t, settings.LoadProjectRaw), "project file holds no overlap_check")
+			assert.Contains(t, out, "Overlap check stays off here")
+			assert.False(t, overlapCheckOn(t))
 		})
 	}
 }

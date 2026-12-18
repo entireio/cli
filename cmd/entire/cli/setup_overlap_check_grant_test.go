@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,7 +15,7 @@ import (
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
-const overlapCheckNeedsOrigin = "--overlap-check needs an origin remote Entire recognises; use --global to turn it on in every repository"
+const overlapCheckNeedsOrigin = "--overlap-check needs an origin on GitHub or Entire ("
 
 // forkCheckout makes origin fetch from one repository and push to another,
 // with the user settings file holding user.
@@ -27,19 +28,45 @@ func forkCheckout(t *testing.T, user string) {
 	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName), []byte(user), 0o600))
 }
 
-// Turning the check on writes only the key the session intent list is
-// fetched for, keeps an off stored under the push URL's key, and says that
-// off keeps the check off here.
+// Turning the check on writes true only under the key the session intent list
+// is fetched for, and removes an off stored under another key that names this
+// repository (here the push URL's), which could never be overwritten with
+// true. A true under that other key is never written.
 func TestConfigureCmd_OverlapCheckOnWritesOnlyThePrimaryKey(t *testing.T) {
-	forkCheckout(t, `{"repos":{"gh/acme/trusted":{"overlap_check":false}}}`)
+	forkCheckout(t, `{"repos":{"gh/acme/trusted":{"overlap_check":false,"log_level":"debug"}}}`)
 
 	out := runConfigure(t, "--overlap-check")
 
 	assert.Equal(t, map[string]any{"overlap_check": true}, userReposEntry(t, "gh/other/project"))
-	assert.Equal(t, map[string]any{"overlap_check": false}, userReposEntry(t, "gh/acme/trusted"))
+	assert.Equal(t, map[string]any{"log_level": "debug"}, userReposEntry(t, "gh/acme/trusted"), "the off is removed, the rest of the entry kept")
 	assert.Contains(t, out, "✓ Overlap check on for you in every clone and worktree of github.com/other/project (")
-	assert.Contains(t, out, `Overlap check stays off here (turned off by repos["gh/acme/trusted"]`)
-	assert.False(t, overlapCheckOn(t))
+	assert.NotContains(t, out, "stays off")
+	assert.True(t, overlapCheckOn(t))
+}
+
+// Off, then on, then off again, then on again ends on: the offs written into
+// every matching entry (a path entry too) do not outlive a later on.
+func TestConfigureCmd_OverlapCheckOffThenOnRoundTrip(t *testing.T) {
+	dir := sessionIntentUserRepo(t)
+	pathKey, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName),
+		[]byte(`{"repos":{`+strconv.Quote(pathKey)+`:{"enabled":true}}}`), 0o600))
+	settings.ClearOriginKeyCache()
+
+	runConfigure(t, "--overlap-check=false")
+	require.Equal(t, false, userReposEntry(t, pathKey)["overlap_check"], "off is written into the path entry too")
+	require.False(t, overlapCheckOn(t))
+
+	out := runConfigure(t, "--overlap-check")
+	assert.NotContains(t, out, "stays off")
+	assert.True(t, overlapCheckOn(t))
+	assert.Equal(t, map[string]any{"enabled": true}, userReposEntry(t, pathKey))
+
+	runConfigure(t, "--overlap-check=false")
+	require.False(t, overlapCheckOn(t))
+	runConfigure(t, "--overlap-check")
+	assert.True(t, overlapCheckOn(t))
 }
 
 // Turning it off still writes every key that names this repository.
@@ -64,6 +91,12 @@ func TestConfigureCmd_OverlapCheckOnNeedsARecognisedOrigin(t *testing.T) {
 		"origin not recognised": func(t *testing.T, dir string) {
 			t.Helper()
 			testutil.RunGit(t, dir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "mirror.git"))
+		},
+		// A forge Entire does not host has a repos key, but the check could
+		// never list its session intents.
+		"origin on another forge": func(t *testing.T, dir string) {
+			t.Helper()
+			testutil.RunGit(t, dir, "remote", "set-url", "origin", "https://gitlab.com/acme/widgets.git")
 		},
 	}
 	for name, setup := range tests {

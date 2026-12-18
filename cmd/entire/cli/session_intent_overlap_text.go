@@ -21,14 +21,14 @@ const (
 	overlapUnknownAgent   = "unknown agent"
 )
 
-// overlapCheckInjectionText renders the other sessions' rows as the text
-// injected into the agent's model context, or "" when no row is fresh and
-// has an intent. Every row field is untrusted: anyone who can write a session
-// intent in the repository chooses it.
-func overlapCheckInjectionText(rows []overlapCheckRow, now time.Time) string {
+// overlapCheckInjectionText renders at most maxRows of the other sessions'
+// rows as the text injected into the agent's model context, or "" when no row
+// is fresh and has an intent. Every row field is untrusted: anyone who can
+// write a session intent in the repository chooses it.
+func overlapCheckInjectionText(rows []overlapCheckRow, now time.Time, maxRows int) string {
 	lines := []string{overlapCheckTextHeader}
 	for _, row := range rows {
-		if len(lines)-1 == overlapCheckMaxRows {
+		if len(lines)-1 >= maxRows {
 			break
 		}
 		if line, ok := overlapCheckRowLine(row, now); ok {
@@ -58,7 +58,7 @@ func overlapCheckRowLine(row overlapCheckRow, now time.Time) (string, bool) {
 	}
 
 	parts := make([]string, 0, 4)
-	if owner := overlapField(row.Owner, overlapOwnerMaxRunes); owner != "" {
+	if owner := overlapOwnerField(row.Owner); owner != "" {
 		parts = append(parts, owner)
 	}
 	parts = append(parts, agentName, "seen "+formatRelativeDuration(max(now.Sub(row.LastSeenAt), 0)))
@@ -80,20 +80,22 @@ func overlapSeenRecently(seen, now time.Time) bool {
 // overlapField cleans one untrusted field to a single line of at most
 // maxRunes visible runes. The result never contains a line break of any kind,
 // which is what stops one row from posing as another row or as the closing
-// instruction.
+// instruction, nor an angle bracket, which is what stops it from closing the
+// markup an agent wraps injected context in (Claude Code's system reminder)
+// and continuing outside it.
 func overlapField(s string, maxRunes int) string {
 	// Whitespace becomes a space before anything is dropped, so words on
 	// separate lines stay apart. Then every rune that is not graphic goes:
 	// controls, format characters (bidi controls, zero-width characters
 	// including the joiner, BOM, soft hyphen, tag characters), private use and
 	// unassigned code points. So do the runes Go counts as graphic that render
-	// as nothing (see overlapInvisible). Invalid UTF-8 was already read as
-	// U+FFFD.
+	// as nothing (see overlapInvisible), and angle brackets. Invalid UTF-8 was
+	// already read as U+FFFD.
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
-		case !unicode.IsGraphic(r), overlapInvisible(r):
+		case !unicode.IsGraphic(r), overlapInvisible(r), r == '<', r == '>':
 			return -1
 		}
 		return r
@@ -103,6 +105,21 @@ func overlapField(s string, maxRunes int) string {
 		s = string(runes[:maxRunes])
 	}
 	return strings.TrimSpace(s)
+}
+
+// overlapOwnerField cleans an owner name, or returns "" when it holds
+// anything but letters, marks, digits, spaces and the punctuation names use
+// ('.', '_', '-' and the apostrophe). The owner can be a display name, which is free text:
+// a comma or colon in it could pose as the agent, seen and branch columns that
+// follow it.
+func overlapOwnerField(s string) string {
+	owner := overlapField(s, overlapOwnerMaxRunes)
+	if strings.IndexFunc(owner, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" ._-'", r)
+	}) >= 0 {
+		return ""
+	}
+	return owner
 }
 
 // overlapBrailleBlank is U+2800, a braille cell with no dots: a symbol to

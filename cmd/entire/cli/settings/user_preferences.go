@@ -94,6 +94,10 @@ type UserPreferences struct {
 	// repository's own files may turn it off but never on. See
 	// resolveOverlapCheck.
 	OverlapCheck *bool `json:"overlap_check,omitempty"`
+
+	// OverlapCheckMaxSessions is how many other sessions one overlap check
+	// shows at most; see EntireSettings.OverlapCheckMaxSessions.
+	OverlapCheckMaxSessions int `json:"overlap_check_max_sessions,omitempty"`
 }
 
 // userOverlay is everything the user tier contributes to one settings load.
@@ -660,6 +664,9 @@ func applyUserPreferences(settings *EntireSettings, prefs *UserPreferences) {
 	if prefs.SummaryTimeoutSeconds > 0 {
 		settings.SummaryTimeoutSeconds = prefs.SummaryTimeoutSeconds
 	}
+	if prefs.OverlapCheckMaxSessions > 0 {
+		settings.OverlapCheckMaxSessions = prefs.OverlapCheckMaxSessions
+	}
 	if prefs.Enabled != nil {
 		settings.Enabled = *prefs.Enabled
 	}
@@ -1028,6 +1035,9 @@ func SetUserPreference(ctx context.Context, key string, value any, overwrite boo
 		prefs := map[string]json.RawMessage{}
 		if raw, ok := blocks[userPreferencesBlock]; ok && !usersettings.IsJSONNull(raw) {
 			if err := json.Unmarshal(raw, &prefs); err != nil {
+				return fmt.Errorf("%s: %w", userPreferencesBlock, err)
+			}
+			if err := keepOverlapCheckOff(raw, prefs); err != nil {
 				return fmt.Errorf("%s: %w", userPreferencesBlock, err)
 			}
 		}

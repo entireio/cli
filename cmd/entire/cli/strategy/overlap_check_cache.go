@@ -13,8 +13,10 @@ import (
 )
 
 // OverlapCheckCacheMaxBytes caps the overlap check cache. It holds other
-// people's text, so a tampered file must not feed unbounded text onward.
-const OverlapCheckCacheMaxBytes = 64 << 10
+// people's text, so a tampered file must not feed unbounded text onward. The
+// most rows a cache holds (settings.MaxOverlapCheckMaxSessions), each field at
+// its rendered length and every rune JSON-escaped, stay well under it.
+const OverlapCheckCacheMaxBytes = 256 << 10
 
 // overlapCheckCacheSuffix names the cache beside the session's state. It must
 // not end in ".json": the state store reads every "<name>.json" in the

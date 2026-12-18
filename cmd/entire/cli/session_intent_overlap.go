@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/api"
@@ -26,8 +27,9 @@ import (
 const (
 	fetchSessionIntentOverlapCmdName = "__fetch_session_intent_overlap"
 
-	// overlapCheckMaxRows bounds how many other sessions one check shows.
-	overlapCheckMaxRows = 10
+	// overlapCheckMaxRows is how many other sessions one check shows when
+	// overlap_check_max_sessions is unset.
+	overlapCheckMaxRows = settings.DefaultOverlapCheckMaxSessions
 	// overlapCheckWindow is how recently a session must have been seen to
 	// count as working now.
 	overlapCheckWindow = time.Hour
@@ -138,7 +140,8 @@ func runFetchSessionIntentOverlap(ctx context.Context, sessionID string, insecur
 		return fmt.Errorf("invalid session id: %w", err)
 	}
 	// Read again here: the setting may have changed since session start.
-	if !settings.IsSetUpAndEnabled(ctx) || !settings.IsOverlapCheckEnabled(ctx) {
+	s, loadErr := settings.Load(ctx)
+	if on := loadErr == nil && s.IsOverlapCheckEnabled(); !on || !settings.IsSetUpAndEnabled(ctx) {
 		logging.Debug(ctx, "session intent overlap fetch skipped", slog.String("session_id", sessionID), slog.String("reason", "overlap check off"))
 		return nil
 	}
@@ -155,7 +158,7 @@ func runFetchSessionIntentOverlap(ctx context.Context, sessionID string, insecur
 		}
 		logging.Info(ctx, "session intent overlap fetch failed", attrs...)
 	} else {
-		cache.Rows = overlapRows(rows, sessionID, cache.FetchedAt)
+		cache.Rows = overlapRows(rows, sessionID, cache.FetchedAt, s.OverlapCheckMaxSessionsValue())
 		logging.Debug(ctx, "session intent overlap fetched", slog.String("session_id", sessionID),
 			slog.Int("listed", len(rows)), slog.Int("kept", len(cache.Rows)))
 	}
@@ -164,7 +167,17 @@ func runFetchSessionIntentOverlap(ctx context.Context, sessionID string, insecur
 	if overlapCheckDecided(ctx, sessionID) {
 		return nil
 	}
-	writeOverlapCheckCache(ctx, sessionID, cache)
+	overlapCheckWriteCache(ctx, sessionID, cache)
+	// Checked again after the write: another fetch for the same session (a
+	// compact or resume start while this one ran) may have had its cache
+	// handed over between the check above and the write. The prompt records
+	// the decision before it removes the cache, so whichever of the two runs
+	// last removes this one.
+	if overlapCheckDecided(ctx, sessionID) {
+		if err := strategy.RemoveOverlapCheckCache(ctx, sessionID); err != nil {
+			logging.Debug(ctx, "overlap check cache not removed after a late write", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+	}
 	return nil
 }
 
@@ -257,6 +270,9 @@ func readOverlapCheckCache(ctx context.Context, sessionID string) (cache overlap
 	return cache, true
 }
 
+// overlapCheckWriteCache writes the fetch's cache; a seam for tests.
+var overlapCheckWriteCache = writeOverlapCheckCache
+
 func writeOverlapCheckCache(ctx context.Context, sessionID string, cache overlapCheckCache) {
 	data, err := json.Marshal(cache)
 	if err == nil {
@@ -270,8 +286,8 @@ func writeOverlapCheckCache(ctx context.Context, sessionID string, cache overlap
 // overlapRows keeps the other sessions working now: not startingSessionID,
 // with an intent that still shows once cleaned as it will be rendered, seen
 // within overlapCheckWindow of now (up to overlapCheckMaxClockSkew ahead of
-// it), newest first, overlapCheckMaxRows at most.
-func overlapRows(rows []sessionIntentRow, startingSessionID string, now time.Time) []overlapCheckRow {
+// it), newest first, maxRows at most.
+func overlapRows(rows []sessionIntentRow, startingSessionID string, now time.Time, maxRows int) []overlapCheckRow {
 	kept := make([]sessionIntentRow, 0, len(rows))
 	for _, row := range rows {
 		if row.SessionID == startingSessionID || overlapField(row.Intent, sessionIntentMaxRunes) == "" || !overlapSeenRecently(row.LastSeenAt, now) {
@@ -282,20 +298,30 @@ func overlapRows(rows []sessionIntentRow, startingSessionID string, now time.Tim
 	slices.SortStableFunc(kept, func(a, b sessionIntentRow) int {
 		return cmp.Compare(b.LastSeenAt.UnixNano(), a.LastSeenAt.UnixNano())
 	})
-	// Each field is trimmed to an intent's limit: the rows are other people's
-	// data, and the trim keeps a full cache well under
+	// Each field is trimmed to the length it is rendered at: the rows are
+	// other people's data, and the trim keeps a cache of
+	// settings.MaxOverlapCheckMaxSessions rows well under
 	// strategy.OverlapCheckCacheMaxBytes.
-	out := make([]overlapCheckRow, 0, min(len(kept), overlapCheckMaxRows))
-	for _, row := range kept[:min(len(kept), overlapCheckMaxRows)] {
+	n := min(len(kept), maxRows)
+	out := make([]overlapCheckRow, 0, n)
+	for _, row := range kept[:n] {
 		out = append(out, overlapCheckRow{
-			Agent:      trimSessionIntent(row.Agent),
-			Owner:      trimSessionIntent(overlapOwner(row.Owner)),
-			Branch:     trimSessionIntent(row.Branch),
-			Intent:     trimSessionIntent(row.Intent),
+			Agent:      trimRunes(row.Agent, overlapAgentMaxRunes),
+			Owner:      trimRunes(overlapOwner(row.Owner), overlapOwnerMaxRunes),
+			Branch:     trimRunes(row.Branch, overlapBranchMaxRunes),
+			Intent:     trimRunes(row.Intent, sessionIntentMaxRunes),
 			LastSeenAt: row.LastSeenAt.UTC(),
 		})
 	}
 	return out
+}
+
+// trimRunes cuts s to at most n runes.
+func trimRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
 }
 
 // overlapOwner names a row's owner: the GitHub login, else the Entire

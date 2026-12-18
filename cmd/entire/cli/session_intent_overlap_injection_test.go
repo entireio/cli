@@ -186,13 +186,16 @@ func TestOverlapCheckInjection_NotForThisSession(t *testing.T) {
 		local    string
 		kind     session.Kind
 		noBanner bool
+		// removed: the check is off for an agent that gets it, so the cache
+		// is removed unread rather than kept for a later re-enable.
+		removed bool
 	}{
-		{name: "setting off", user: `{"preferences":{"overlap_check":false}}`},
-		{name: "user settings silent", user: `{}`},
-		{name: "session intent off in project", user: overlapCheckOnPrefs, project: `{"enabled":true,"disable_session_intent":true}`},
-		{name: "session intent off for the user", user: `{"preferences":{"overlap_check":true,"disable_session_intent":true}}`},
-		{name: "project file on", user: `{}`, project: `{"enabled":true,"overlap_check":true}`},
-		{name: "local file on", user: `{}`, local: `{"overlap_check":true}`},
+		{name: "setting off", user: `{"preferences":{"overlap_check":false}}`, removed: true},
+		{name: "user settings silent", user: `{}`, removed: true},
+		{name: "session intent off in project", user: overlapCheckOnPrefs, project: `{"enabled":true,"disable_session_intent":true}`, removed: true},
+		{name: "session intent off for the user", user: `{"preferences":{"overlap_check":true,"disable_session_intent":true}}`, removed: true},
+		{name: "project file on", user: `{}`, project: `{"enabled":true,"overlap_check":true}`, removed: true},
+		{name: "local file on", user: `{}`, local: `{"overlap_check":true}`, removed: true},
 		{name: "review session", user: overlapCheckOnPrefs, kind: session.KindAgentReview},
 		{name: "investigate session", user: overlapCheckOnPrefs, kind: session.KindAgentInvestigate},
 		{name: "cursor cannot inject", agent: cursor, user: overlapCheckOnPrefs},
@@ -225,9 +228,29 @@ func TestOverlapCheckInjection_NotForThisSession(t *testing.T) {
 
 			require.Empty(t, overlapCheckInjection(context.Background(), ag, sessionID))
 			require.False(t, overlapCheckDone(t, sessionID))
-			require.True(t, overlapCacheExists(t, sessionID), "the cache is left alone")
+			if tt.removed {
+				require.False(t, overlapCacheExists(t, sessionID), "with the check off the cache is removed unread")
+			} else {
+				require.True(t, overlapCacheExists(t, sessionID), "the cache is left alone")
+			}
 		})
 	}
+}
+
+// A list fetched before the check was turned off is never handed over when it
+// is turned back on: the turn with the check off removed it.
+func TestOverlapCheckInjection_OffThenOnHandsOverNothing(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+	const sessionID = "test-overlap-inject-off-then-on"
+	setupOverlapInjection(t, sessionID, `{"preferences":{"overlap_check":false}}`)
+	storeOverlapCache(t, sessionID, overlapCheckCache{FetchedAt: time.Now(), Rows: []overlapCheckRow{freshOverlapRow("ship it")}})
+	ag := claudeOverlapAgent()
+
+	require.Empty(t, overlapCheckInjection(context.Background(), ag, sessionID))
+
+	writeOverlapUserSettings(t, overlapCheckOnPrefs)
+	require.Empty(t, overlapCheckInjection(context.Background(), ag, sessionID), "no stale list after turning it back on")
+	require.False(t, overlapCheckDone(t, sessionID), "a later fetch can still hand over a fresh list")
 }
 
 // A cache that cannot be read counts as missing: nothing is decided, so a

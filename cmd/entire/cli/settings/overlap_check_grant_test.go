@@ -183,8 +183,9 @@ func staleSiblingWorktree(t *testing.T, base, root string) string {
 	return wt + "/"
 }
 
-// SetRepoOverlapCheck turns the check on only under the primary origin key,
-// and leaves a false stored under any other key that names this repository.
+// SetRepoOverlapCheck writes true only under the primary origin key, and
+// removes a false stored under any other key that names this repository,
+// which could never be overwritten with true and would keep the check off.
 func TestSetRepoOverlapCheck_OnWritesOnlyThePrimaryKey(t *testing.T) {
 	_, root := newFolderRepo(t)
 	forkOrigin(t, "", root)
@@ -203,14 +204,17 @@ func TestSetRepoOverlapCheck_OnWritesOnlyThePrimaryKey(t *testing.T) {
 	if got := repos["gh/other/project"]["overlap_check"]; got != true {
 		t.Errorf("primary overlap_check = %v, want true", got)
 	}
-	if got := repos["gh/acme/trusted"]["overlap_check"]; got != false {
-		t.Errorf("push key overlap_check = %v, want false kept", got)
+	if entry, ok := repos["gh/acme/trusted"]; ok {
+		t.Errorf("push key entry = %v, want its only key, the off, removed with it", entry)
 	}
 	if _, ok := repos[root]["overlap_check"]; ok {
 		t.Errorf("path entry written: %v", repos[root])
 	}
-	if loadAt(t, root).OverlapCheckChosen() {
-		t.Error("overlap check on although another key keeps it off")
+	if got := repos[root]["log_level"]; got != "debug" {
+		t.Errorf("path entry log_level = %v, want it kept", got)
+	}
+	if !loadAt(t, root).OverlapCheckChosen() {
+		t.Error("overlap check off after turning it on")
 	}
 }
 

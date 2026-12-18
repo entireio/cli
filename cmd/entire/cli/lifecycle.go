@@ -1058,14 +1058,24 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 // detached, so that may be a later turn than the first. The decision is
 // persisted before the text is returned, so a failed save leaves a later turn
 // free to retry rather than injecting twice. Once decided, the cache is
-// removed: it holds other people's text and has no further use.
+// removed: it holds other people's text and has no further use. With the
+// check turned off since the fetch, the cache is removed unread, so turning it
+// back on later never hands over a stale list.
 //
 // Never log the cache's content.
 func overlapCheckInjection(ctx context.Context, ag agent.Agent, sessionID string) string {
-	if !overlapCheckAgent(ag) || !settings.IsOverlapCheckEnabled(ctx) {
+	if !overlapCheckAgent(ag) {
 		return ""
 	}
 	logCtx := logging.WithAgent(logging.WithComponent(ctx, "session-intent-overlap"), ag.Name())
+	s, err := settings.Load(ctx)
+	if err != nil || !s.IsOverlapCheckEnabled() {
+		if err := strategy.RemoveOverlapCheckCache(ctx, sessionID); err != nil {
+			logging.Debug(logCtx, "overlap check cache not removed with the check off",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return ""
+	}
 	var cache overlapCheckCache
 	// A nil error does not prove a save (ErrMutationSkip), so only the
 	// on-saved effect may say the decision was persisted.
@@ -1096,7 +1106,7 @@ func overlapCheckInjection(ctx context.Context, ag agent.Agent, sessionID string
 	if cache.Failed {
 		return ""
 	}
-	return overlapCheckInjectionText(cache.Rows, time.Now())
+	return overlapCheckInjectionText(cache.Rows, time.Now(), s.OverlapCheckMaxSessionsValue())
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the

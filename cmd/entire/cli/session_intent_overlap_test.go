@@ -80,7 +80,7 @@ func TestOverlapRows_Filter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, overlapIntents(overlapRows(tt.rows, "me", overlapNow)))
+			require.Equal(t, tt.want, overlapIntents(overlapRows(tt.rows, "me", overlapNow, overlapCheckMaxRows)))
 		})
 	}
 }
@@ -91,10 +91,35 @@ func TestOverlapRows_KeepsTheTenNewest(t *testing.T) {
 	for i := range 14 {
 		rows = append(rows, overlapRow(fmt.Sprintf("s%d", i), fmt.Sprintf("intent %d", i), time.Duration(14-i)*time.Minute))
 	}
-	got := overlapRows(rows, "me", overlapNow)
+	got := overlapRows(rows, "me", overlapNow, overlapCheckMaxRows)
 	require.Len(t, got, overlapCheckMaxRows)
 	require.Equal(t, "intent 13", got[0].Intent)
 	require.Equal(t, "intent 4", got[9].Intent)
+}
+
+// The number of rows kept follows the configured count, and the largest
+// count's worth of rows, every field at its limit, fits in the cache.
+func TestOverlapRows_ConfiguredCount(t *testing.T) {
+	t.Parallel()
+	var rows []sessionIntentRow
+	for i := range 60 {
+		rows = append(rows, overlapRow(fmt.Sprintf("s%d", i), fmt.Sprintf("intent %d", i), time.Duration(i)*time.Second))
+	}
+	require.Len(t, overlapRows(rows, "me", overlapNow, 3), 3)
+	require.Len(t, overlapRows(rows, "me", overlapNow, settings.MaxOverlapCheckMaxSessions), settings.MaxOverlapCheckMaxSessions)
+
+	// Every field long and made of a rune JSON escapes as \u0001.
+	worst := strings.Repeat("\u0001", 1000)
+	for i := range rows {
+		rows[i].Agent, rows[i].Branch = worst, worst
+		rows[i].Intent = "i" + worst
+		rows[i].Owner = &sessionIntentOwner{DisplayName: worst}
+	}
+	kept := overlapRows(rows, "me", overlapNow, settings.MaxOverlapCheckMaxSessions)
+	require.Len(t, kept, settings.MaxOverlapCheckMaxSessions)
+	data, err := json.Marshal(overlapCheckCache{FetchedAt: overlapNow, Rows: kept})
+	require.NoError(t, err)
+	require.Less(t, len(data), strategy.OverlapCheckCacheMaxBytes/2, "the largest cache stays well under the cap")
 }
 
 // An intent that cleans to nothing takes no slot: newer rows of only
@@ -109,10 +134,10 @@ func TestOverlapRows_InvisibleIntentsTakeNoSlot(t *testing.T) {
 	}
 	rows = append(rows, overlapRow("real", "rotate the deploy key", 30*time.Minute))
 
-	got := overlapRows(rows, "me", overlapNow)
+	got := overlapRows(rows, "me", overlapNow, overlapCheckMaxRows)
 
 	require.Equal(t, []string{"rotate the deploy key"}, overlapIntents(got))
-	text := overlapCheckInjectionText(got, overlapNow)
+	text := overlapCheckInjectionText(got, overlapNow, overlapCheckMaxRows)
 	require.Contains(t, text, ": rotate the deploy key\n")
 }
 
@@ -123,7 +148,7 @@ func TestOverlapRows_RowContents(t *testing.T) {
 	row := overlapRow("other", "ship it", time.Minute)
 	row.IntentAt = overlapNow.Add(-time.Hour)
 	row.Owner = &sessionIntentOwner{Username: "octodev"}
-	got := overlapRows([]sessionIntentRow{row}, "me", overlapNow)
+	got := overlapRows([]sessionIntentRow{row}, "me", overlapNow, overlapCheckMaxRows)
 	require.Equal(t, []overlapCheckRow{{
 		Agent: "claude-code", Owner: "octodev", Branch: "feat/other", Intent: "ship it", LastSeenAt: row.LastSeenAt,
 	}}, got)
@@ -558,6 +583,32 @@ func TestRunFetchSessionIntentOverlap_DecidedSessionGetsNoCache(t *testing.T) {
 			require.Equal(t, tt.wantCache, overlapCacheExists(t, overlapFetchSession))
 		})
 	}
+}
+
+// A prompt that hands over another fetch's cache between this fetch's
+// "already decided" check and its write leaves nothing behind: the fetch
+// checks again after writing and removes its own cache.
+func TestRunFetchSessionIntentOverlap_DecidedDuringWriteLeavesNoCache(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir, t.Setenv and the client and write seams.
+	overlapFetchRepo(t)
+	require.NoError(t, strategy.SaveSessionState(context.Background(), makeSessionState(overlapFetchSession, session.PhaseActive)))
+	stubOverlapClient(t, clientFor(overlapListServer(t, http.StatusOK, []map[string]any{
+		{"agent": "codex", "session_id": "other-1", "intent": "rotate the deploy key", "last_seen_at": time.Now().UTC().Format(time.RFC3339)},
+	})))
+	write := overlapCheckWriteCache
+	t.Cleanup(func() { overlapCheckWriteCache = write })
+	overlapCheckWriteCache = func(ctx context.Context, sessionID string, cache overlapCheckCache) {
+		// Another fetch's cache is handed over just before this write.
+		require.NoError(t, strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
+			state.OverlapCheckDone = true
+			return nil
+		}))
+		write(ctx, sessionID, cache)
+	}
+
+	require.NoError(t, runFetchSessionIntentOverlap(context.Background(), overlapFetchSession, true))
+
+	require.False(t, overlapCacheExists(t, overlapFetchSession), "a cache written after the decision is removed")
 }
 
 // overlapTestLogger returns a context logging at debug level to a file, and a

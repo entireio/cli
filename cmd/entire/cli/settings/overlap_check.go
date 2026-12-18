@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,6 +15,21 @@ import (
 // writes, in the user settings file's preferences or this repository's
 // `repos` entries.
 const UserPreferenceOverlapCheck = "overlap_check"
+
+// UserPreferenceOverlapCheckMaxSessions is the key for how many other
+// sessions one overlap check shows at most.
+const UserPreferenceOverlapCheckMaxSessions = "overlap_check_max_sessions"
+
+const (
+	// DefaultOverlapCheckMaxSessions is how many other sessions one overlap
+	// check shows when overlap_check_max_sessions is unset.
+	DefaultOverlapCheckMaxSessions = 10
+	// MaxOverlapCheckMaxSessions is the most overlap_check_max_sessions may
+	// ask for. Each session costs the agent's context a line of up to a few
+	// hundred characters, and strategy.OverlapCheckCacheMaxBytes must hold
+	// this many rows.
+	MaxOverlapCheckMaxSessions = 50
+)
 
 // resolveOverlapCheck decides overlap_check across every layer.
 //
@@ -120,6 +136,34 @@ func overlapCheckChoice(data []byte) (on, set bool, err error) {
 		}
 	}
 	return anyTrue && !anyFalse, anyTrue || anyFalse, nil
+}
+
+// keepOverlapCheckOff keeps an off through a rewrite of the settings object
+// raw, decoded as block: decoding keeps only the last of a repeated key, so a
+// later true would otherwise survive alone where the reader saw a false and
+// kept the check off. Writers call it before setting their own key.
+func keepOverlapCheckOff(raw json.RawMessage, block map[string]json.RawMessage) error {
+	on, set, err := overlapCheckChoice(raw)
+	if err != nil {
+		return err
+	}
+	if set && !on {
+		replaceKey(block, UserPreferenceOverlapCheck, json.RawMessage("false"))
+	}
+	return nil
+}
+
+// OverlapCheckMaxSessionsValue returns how many other sessions one overlap
+// check shows at most: overlap_check_max_sessions when set, capped at
+// MaxOverlapCheckMaxSessions, else DefaultOverlapCheckMaxSessions. A value
+// out of range is clamped rather than refused: refusing would fail the whole
+// settings load, or drop the user settings block holding it, which turns the
+// check itself off.
+func (s *EntireSettings) OverlapCheckMaxSessionsValue() int {
+	if s == nil || s.OverlapCheckMaxSessions <= 0 {
+		return DefaultOverlapCheckMaxSessions
+	}
+	return min(s.OverlapCheckMaxSessions, MaxOverlapCheckMaxSessions)
 }
 
 // OverlapCheckChosen reports whether the person's settings turn the overlap

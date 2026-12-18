@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -267,6 +268,11 @@ func Modify(_ context.Context, fn func(blocks map[string]json.RawMessage) error)
 		return path, err
 	}
 
+	// Decoding keeps only the last of a repeated block, so writing the file
+	// back would drop the others, and with them an off the reader honors.
+	if repeated := slices.Sorted(maps.Keys(settings.repeated)); len(repeated) > 0 {
+		return path, fmt.Errorf("%s: %q appears more than once; remove the duplicate before Entire changes this file", path, repeated[0])
+	}
 	blocks := settings.extra
 	if blocks == nil {
 		blocks = map[string]json.RawMessage{}
