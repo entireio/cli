@@ -32,7 +32,9 @@ import (
 //	repos[<sibling worktree path>] → repos[<this worktree path>] → .entire/settings.local.json
 //
 // disable_session_intent is the exception: a true in .entire/settings.json
-// wins over every later layer. See resolveSessionIntent.
+// wins over every later layer. See resolveSessionIntent. overlap_check is
+// another: only this tier turns it on, and a false in either .entire file
+// wins. See resolveOverlapCheck.
 //
 // A failure in one of these blocks drops just that block, with the reason
 // recorded for the consumer to report — a review preference must never be able
@@ -84,6 +86,13 @@ type UserPreferences struct {
 	// repository's false can turn intent back on over a machine-wide true.
 	// See resolveSessionIntent.
 	DisableSessionIntent *bool `json:"disable_session_intent,omitempty"`
+
+	// OverlapCheck turns on the overlap check, which puts other people's
+	// session intents into this developer's agent context. That is why it is
+	// read only from this tier, which a repository cannot write: the
+	// repository's own files may turn it off but never on. See
+	// resolveOverlapCheck.
+	OverlapCheck *bool `json:"overlap_check,omitempty"`
 }
 
 // userOverlay is everything the user tier contributes to one settings load.
@@ -101,6 +110,11 @@ type userOverlay struct {
 	// opt-out could not be read, so the opt-out has to be assumed; "" when
 	// nothing was lost.
 	sessionIntentUnknown string
+	// overlapCheckUnknown says why part of the user tier that may hold this
+	// person's overlap_check: false here could not be read, so the check has
+	// to stay off; "" when nothing was lost. Unlike sessionIntentUnknown it
+	// does not look inside a rejected block.
+	overlapCheckUnknown string
 }
 
 // loadUserOverlay reads the user settings file. An unreadable or invalid file
@@ -115,6 +129,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 		logging.Debug(ctx, "user settings unreadable; skipping user tier",
 			slog.String("error", err.Error()))
 		overlay.sessionIntentUnknown = "it could not be read"
+		overlay.overlapCheckUnknown = overlay.sessionIntentUnknown
 		return overlay
 	}
 	if enabled, err := decodeGlobalEnable(us); err != nil {
@@ -204,6 +219,13 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 	}
 	if set {
 		prefs.DisableSessionIntent = &disabled
+	}
+	overlapOn, set, err := overlapCheckChoice(obj)
+	if err != nil {
+		return nil, err
+	}
+	if set {
+		prefs.OverlapCheck = &overlapOn
 	}
 	return &prefs, nil
 }
@@ -341,39 +363,58 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 // siblingFolderPrefs is what a folder rule covering only another worktree of
 // this clone applies here: it turns things off, never on, because the worktree
 // list comes from the repository's own git directory (see
-// rankSiblingFolders). A rule with enabled:false applies whole; one that only
-// turns session intent off carries just that. Nil means the rule is skipped.
+// rankSiblingFolders). A rule with enabled:false applies whole (the resolvers
+// still skip what it would turn on); otherwise it carries only a session
+// intent opt-out and an overlap check off. Nil means the rule is skipped.
 func siblingFolderPrefs(prefs *UserPreferences) *UserPreferences {
 	switch {
 	case prefs == nil:
 		return nil
 	case prefs.Enabled != nil && !*prefs.Enabled:
 		return prefs
-	case prefs.DisableSessionIntent != nil && *prefs.DisableSessionIntent:
-		return &UserPreferences{DisableSessionIntent: prefs.DisableSessionIntent}
-	default:
+	}
+	var off UserPreferences
+	if d := prefs.DisableSessionIntent; d != nil && *d {
+		off.DisableSessionIntent = d
+	}
+	if o := prefs.OverlapCheck; o != nil && !*o {
+		off.OverlapCheck = o
+	}
+	if off.DisableSessionIntent == nil && off.OverlapCheck == nil {
 		return nil
 	}
+	return &off
 }
 
 // noteRejectedOptOut records a block Entire rejected that may carry the
-// session intent opt-out. A nil raw is a block that is not an object at all.
+// session intent opt-out or an overlap_check false. A nil raw is a block that
+// is not an object at all.
 func (o *userOverlay) noteRejectedOptOut(block string, raw json.RawMessage) {
-	if o.sessionIntentUnknown != "" || (raw != nil && !mayDisableSessionIntent(raw)) {
-		return
-	}
-	o.sessionIntentUnknown = "Entire rejects " + block + ", which may turn it off"
+	o.noteUnknown("Entire rejects "+block+", which may turn it off", raw == nil || mayDisableSessionIntent(raw))
 }
 
 // noteUnmatchedOriginOptOuts handles an origin that could not be read: an
 // origin-keyed entry may name this repository and carry its session intent
-// opt-out, and skipping it would send intents the developer turned off.
+// opt-out or an overlap_check false, and skipping it would send intents the
+// developer turned off, or fetch other people's they turned off.
 func (o *userOverlay) noteUnmatchedOriginOptOuts() {
 	for _, name := range slices.Sorted(maps.Keys(o.repos)) {
-		if raw := o.repos[name]; !IsPathKey(name) && mayDisableSessionIntent(raw) {
-			o.sessionIntentUnknown = fmt.Sprintf("this repository's origin could not be read to match %s[%q]", userReposBlock, name)
-			return
+		if !IsPathKey(name) {
+			reason := fmt.Sprintf("this repository's origin could not be read to match %s[%q]", userReposBlock, name)
+			o.noteUnknown(reason, mayDisableSessionIntent(o.repos[name]))
 		}
+	}
+}
+
+// noteUnknown records the first reason each setting has to assume its off
+// value: always for the overlap check, and for session intent only when
+// mayDisableIntent.
+func (o *userOverlay) noteUnknown(reason string, mayDisableIntent bool) {
+	if o.overlapCheckUnknown == "" {
+		o.overlapCheckUnknown = reason
+	}
+	if o.sessionIntentUnknown == "" && mayDisableIntent {
+		o.sessionIntentUnknown = reason
 	}
 }
 

@@ -37,6 +37,15 @@ func SetRepoSessionIntentDisabled(ctx context.Context, worktreeRoot string, disa
 	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceDisableSessionIntent, disabled, true)
 }
 
+// SetRepoOverlapCheck writes overlap_check into this repository's `repos`
+// entries, which is how `entire configure --overlap-check` turns the check on
+// or off for this developer in every clone and worktree of the repository,
+// with the same rules as SetRepoSessionIntentDisabled. It returns every key it
+// wrote, sorted.
+func SetRepoOverlapCheck(ctx context.Context, worktreeRoot string, on bool) ([]string, error) {
+	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceOverlapCheck, on, true)
+}
+
 // setRepoFlag sets field on EVERY `repos` entry that names this repository —
 // several can (an origin with two URLs, an origin and a path), and leaving one
 // at the old value could keep it in force: repoMatches applies the most

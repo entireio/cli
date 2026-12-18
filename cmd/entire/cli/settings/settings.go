@@ -141,6 +141,10 @@ type EntireSettings struct {
 	// resolveSessionIntent.
 	sessionIntentOff bool
 	sessionIntentBy  string
+	// overlapCheckOn and overlapCheckBy are the overlap check answer and the
+	// layer that decided it. See resolveOverlapCheck.
+	overlapCheckOn bool
+	overlapCheckBy string
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -277,6 +281,13 @@ type EntireSettings struct {
 	// the strict loader (DisallowUnknownFields) still accepts a
 	// "session_intent" key in settings files, as LocalDev and Investigate are.
 	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
+
+	// OverlapCheck holds only what this settings file says about
+	// overlap_check, so that a file carrying the key still loads. A
+	// repository's files may turn the check off, never on; the answer is
+	// IsOverlapCheckEnabled. Saves write each file's own stored value, never
+	// this field (see fileOwnedEntries).
+	OverlapCheck *bool `json:"overlap_check,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
@@ -848,6 +859,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		return nil, fmt.Errorf("reading settings file: %w", err)
 	}
 	projectDisablesSessionIntent := settings.DisableSessionIntent
+	projectOverlapCheck := settings.OverlapCheck
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -937,6 +949,9 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		}
 	}
 	if err := resolveSessionIntent(settings, projectDisablesSessionIntent, overlay, repoMatches, localData); err != nil {
+		return nil, err
+	}
+	if err := resolveOverlapCheck(settings, projectOverlapCheck, overlay, repoMatches, localData); err != nil {
 		return nil, err
 	}
 	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
@@ -1317,6 +1332,13 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	}
 	if settings.DisableSessionIntent, _, err = sessionIntentOptOut(raw); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	overlapOn, overlapSet, err := overlapCheckChoice(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	if overlapSet {
+		settings.OverlapCheck = &overlapOn
 	}
 
 	// Validate commit_linking if set
@@ -2818,18 +2840,20 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
-	stored := storedSessionIntent(filePathAbs)
-	if len(stored) > 0 || settings.DisableSessionIntent {
-		// Write the file's own value, never the struct's: after a merged
-		// Load the struct holds the local file's value over the project's,
-		// so a local false would delete the team's opt-out and a local true
-		// would be copied into the committed file. A stored false also turns
-		// intent on over a user-wide opt-out, and omitempty would drop it.
+	stored := storedFileOwnedEntries(filePathAbs)
+	if len(stored) > 0 || settings.DisableSessionIntent || settings.OverlapCheck != nil {
+		// Write the file's own values, never the struct's: after a merged
+		// Load the struct holds the local file's disable_session_intent over
+		// the project's, so a local false would delete the team's opt-out
+		// and a local true would be copied into the committed file, and
+		// OverlapCheck holds the project file's value. A stored false also
+		// turns intent on over a user-wide opt-out, and omitempty would drop
+		// it.
 		raw := map[string]json.RawMessage{}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("marshaling settings: %w", err)
 		}
-		DeleteKeyInAnyCase(raw, UserPreferenceDisableSessionIntent)
+		deleteFileOwnedKeys(raw)
 		maps.Copy(raw, stored)
 		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
 	}
@@ -2841,10 +2865,15 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	return nil
 }
 
-// storedSessionIntent returns every disable_session_intent key the settings
-// file at path stores, in any case, with its value as written. An unreadable
-// or absent file stores none.
-func storedSessionIntent(path string) map[string]json.RawMessage {
+// fileOwnedKeys are the settings whose value in a repository file only that
+// file decides: no typed writer changes them, and the struct's value may come
+// from another layer.
+var fileOwnedKeys = []string{UserPreferenceDisableSessionIntent, UserPreferenceOverlapCheck}
+
+// storedFileOwnedEntries returns every file-owned key the settings file at
+// path stores, in any case, with its value as written. An unreadable or
+// absent file stores none.
+func storedFileOwnedEntries(path string) map[string]json.RawMessage {
 	data, err := readConfined(path)
 	if err != nil {
 		return nil
@@ -2853,20 +2882,28 @@ func storedSessionIntent(path string) map[string]json.RawMessage {
 	if json.Unmarshal(data, &raw) != nil {
 		return nil
 	}
-	return sessionIntentEntries(raw)
+	return fileOwnedEntries(raw)
 }
 
-// sessionIntentEntries returns raw's disable_session_intent keys in any case:
-// the settings decoder matches field names case-insensitively, so each of
-// them is read as the setting.
-func sessionIntentEntries(raw map[string]json.RawMessage) map[string]json.RawMessage {
+// fileOwnedEntries returns raw's file-owned keys in any case: the settings
+// decoder matches field names case-insensitively, so each of them is read as
+// the setting.
+func fileOwnedEntries(raw map[string]json.RawMessage) map[string]json.RawMessage {
 	found := map[string]json.RawMessage{}
 	for key, value := range raw {
-		if strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
-			found[key] = value
+		for _, owned := range fileOwnedKeys {
+			if strings.EqualFold(key, owned) {
+				found[key] = value
+			}
 		}
 	}
 	return found
+}
+
+func deleteFileOwnedKeys(raw map[string]json.RawMessage) {
+	for _, key := range fileOwnedKeys {
+		DeleteKeyInAnyCase(raw, key)
+	}
 }
 
 // DeleteKeyInAnyCase removes key from raw in every case the settings decoder
@@ -2910,13 +2947,11 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	if _, had := existing["enabled"]; !had {
 		delete(raw, "enabled")
 	}
-	// A stored false turns session intent on over a user-wide opt-out, and
-	// omitempty would drop it. No typed writer changes this key, so the file
-	// keeps every spelling of it as written.
-	if stored := sessionIntentEntries(existing); len(stored) > 0 {
-		DeleteKeyInAnyCase(raw, UserPreferenceDisableSessionIntent)
-		maps.Copy(raw, stored)
-	}
+	// A stored false turns session intent on over a user-wide opt-out, or
+	// the overlap check off, and omitempty would drop it. No typed writer
+	// changes these keys, so the file keeps every spelling as written.
+	deleteFileOwnedKeys(raw)
+	maps.Copy(raw, fileOwnedEntries(existing))
 	var order []string
 	if exists {
 		if prev, readErr := readConfined(path); readErr == nil {
