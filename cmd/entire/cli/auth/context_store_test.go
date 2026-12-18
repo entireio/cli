@@ -312,3 +312,72 @@ func rememberJurisdictionAudience(name, audience string) error {
 	}
 	return nil
 }
+
+// The refresh lock refuses these core URLs; logout must still remove the login.
+func TestRemoveContext_UnlockableLoginServer(t *testing.T) {
+	for _, coreURL := range []string{
+		"https://core.example.com/tenant",
+		"",
+		"http://devbox.example.com:8080",
+	} {
+		t.Run(coreURL, func(t *testing.T) {
+			cfgDir := t.TempDir()
+			t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+			t.Cleanup(tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json")))
+
+			const name, sub = "odd-login", "user-123"
+			service := tokenstore.CoreKeyringService(coreURL)
+			if err := tokenstore.Set(tokenstore.RefreshService(service), sub, testRefreshToken); err != nil {
+				t.Fatalf("seed refresh token: %v", err)
+			}
+			if err := tokenstore.Set(service, sub, "access-jwt"); err != nil {
+				t.Fatalf("seed access token: %v", err)
+			}
+			if err := contexts.Modify(cfgDir, func(f *contexts.File) (bool, error) {
+				f.Upsert(&contexts.Context{Name: name, CoreURL: coreURL, Sub: sub, KeychainService: service})
+				f.CurrentContext = name
+				return true, nil
+			}); err != nil {
+				t.Fatalf("seed context: %v", err)
+			}
+
+			if err := RemoveContext(name); err != nil {
+				t.Fatalf("RemoveContext: %v", err)
+			}
+
+			for _, svc := range []string{service, tokenstore.RefreshService(service)} {
+				if v, err := tokenstore.Get(svc, sub); !errors.Is(err, tokenstore.ErrNotFound) {
+					t.Errorf("%s survived logout: value=%q err=%v", svc, v, err)
+				}
+			}
+			f, err := contexts.Load(cfgDir)
+			if err != nil {
+				t.Fatalf("load contexts: %v", err)
+			}
+			if f.Find(name) != nil {
+				t.Fatalf("context %q should have been removed", name)
+			}
+		})
+	}
+}
+
+func TestValidateIssuer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		issuer        string
+		allowInsecure bool
+		ok            bool
+	}{
+		{"https://core.example.com", false, true},
+		{"https://core.example.com/", false, true},
+		{"http://127.0.0.1:8080", true, true},
+		{"http://localhost:8080", false, false},
+		{"https://core.example.com/tenant", true, false},
+		{"", true, false},
+		{"http://devbox.example.com:8080", true, false},
+	} {
+		if err := validateIssuer(tc.issuer, tc.allowInsecure); (err == nil) != tc.ok {
+			t.Errorf("validateIssuer(%q, %v) = %v, want ok=%v", tc.issuer, tc.allowInsecure, err, tc.ok)
+		}
+	}
+}
