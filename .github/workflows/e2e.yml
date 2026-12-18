@@ -100,6 +100,9 @@ jobs:
       - name: Install agent CLI
         env:
           CODEX_NON_INTERACTIVE: "1"
+          # The agent reaches scripts through env, never interpolated: a REST
+          # dispatch can put any text in it (see matrix-setup).
+          AGENT: ${{ matrix.agent }}
         run: |
           set -euo pipefail
 
@@ -138,13 +141,16 @@ jobs:
             done
           }
 
-          case "${{ matrix.agent }}" in
+          # Every agent installs its latest release; never pin one, not even to
+          # get a red run green. See "Agent versions" in e2e/README.md.
+          case "$AGENT" in
             claude-code) retry 'curl -fsSL --compressed https://claude.ai/install.sh | bash' ;;
             # opencode.ai/install now installs OpenCode 2; OpenCode 1 lives on
-            # as opencode-ai. Both legs are pinned so an upstream release
-            # cannot change them under unrelated PRs.
-            opencode)    retry 'npm install -g opencode-ai@1.19.6' ;;
-            opencode-2)  retry 'npm install -g @opencode/cli@2.6.3' ;;
+            # as opencode-ai. Both legs track latest on purpose, so an upstream
+            # release that breaks the integration turns this job red. The major
+            # version check below keeps each leg on its own major.
+            opencode)    retry 'npm install -g opencode-ai' ;;
+            opencode-2)  retry 'npm install -g @opencode/cli' ;;
             antigravity)
               # Deliberately NOT pinned, because pinning agy does not work.
               # agy self-updates IN PLACE — the updater replaces the executable
@@ -221,27 +227,40 @@ jobs:
       - name: Bootstrap agent
         if: matrix.agent != 'roger-roger'
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
-          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
-          # agy's API-key mode. Scoped to its own leg for the same reason the
-          # token below is: an agent that does not need a credential does not
-          # get one. nightly-e2e.yml and e2e-windows.yml wire it too.
+          # Every leg installs its agent's latest release, so each leg gets
+          # only the credentials its own agent uses: a compromised release of
+          # one agent must not be able to read another provider's key. The
+          # opencode runners and droid's BYOK settings both use the Anthropic
+          # key; FACTORY_API_KEY is droid's own auth. Keep this list and the
+          # one in the next step identical.
+          ANTHROPIC_API_KEY: ${{ contains(fromJSON('["claude-code","opencode","opencode-2","factoryai-droid"]'), matrix.agent) && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
+          CURSOR_API_KEY: ${{ matrix.agent == 'cursor-cli' && secrets.CURSOR_API_KEY || '' }}
+          FACTORY_API_KEY: ${{ matrix.agent == 'factoryai-droid' && secrets.FACTORY_API_KEY || '' }}
+          # agy's API-key mode. nightly-e2e.yml and e2e-windows.yml wire it too.
           GEMINI_API_KEY: ${{ matrix.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
           # Only the copilot-cli leg gets the token; other agents must not receive it.
           COPILOT_GITHUB_TOKEN: ${{ matrix.agent == 'copilot-cli' && github.token || '' }}
-        run: go run ./e2e/bootstrap
+          # The agent the runner drives; opencode-2 is the opencode runner on
+          # OpenCode 2.
+          RUNNER_AGENT: ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }}
+        # Bootstrap only this leg's agent: with no argument it bootstraps every
+        # agent, and some refuse to without their own key on CI.
+        run: go run ./e2e/bootstrap "$RUNNER_AGENT"
 
       - name: Run E2E Tests
         env:
           TEST_FILTER: ${{ inputs.test }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Through env, as in the Install agent CLI and Bootstrap agent steps.
+          AGENT: ${{ matrix.agent }}
+          RUNNER_AGENT: ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }}
+          # Scoped per leg; see the Bootstrap agent step.
+          ANTHROPIC_API_KEY: ${{ contains(fromJSON('["claude-code","opencode","opencode-2","factoryai-droid"]'), matrix.agent) && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
+          CURSOR_API_KEY: ${{ matrix.agent == 'cursor-cli' && secrets.CURSOR_API_KEY || '' }}
+          FACTORY_API_KEY: ${{ matrix.agent == 'factoryai-droid' && secrets.FACTORY_API_KEY || '' }}
           GEMINI_API_KEY: ${{ matrix.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
           E2E_CODEX_MODEL: ${{ matrix.agent == 'codex' && 'gpt-6-luna' || '' }}
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
-          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
           # Only the copilot-cli leg gets the token; other agents must not receive it.
           COPILOT_GITHUB_TOKEN: ${{ matrix.agent == 'copilot-cli' && github.token || '' }}
           E2E_CONCURRENT_TEST_LIMIT: ${{ matrix.agent == 'factoryai-droid' && '1' || matrix.agent == 'cursor-cli' && '2' || '' }}
@@ -249,11 +268,10 @@ jobs:
         # which does NOT enable --rerun-fails. Routing it through the default
         # task (`test:e2e`) would retry a real regression and mask it.
         run: |
-          if [ "${{ matrix.agent }}" = "roger-roger" ]; then
+          if [ "$AGENT" = "roger-roger" ]; then
             mise run test:e2e:roger-roger "${TEST_FILTER:-TestExternalAgent}"
           else
-            # opencode-2 is the opencode runner driving OpenCode 2.
-            mise run test:e2e --agent ${{ matrix.agent == 'opencode-2' && 'opencode' || matrix.agent }} "$TEST_FILTER"
+            mise run test:e2e --agent "$RUNNER_AGENT" "$TEST_FILTER"
           fi
 
       # opencode writes nothing to stdout or stderr while it stalls during
