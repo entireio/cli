@@ -56,6 +56,7 @@ const (
 	flagSummarizeAgent       = "summarize-provider"
 	flagSummarizeTimeout     = "summarize-timeout-seconds"
 	flagSessionIntent        = "session-intent"
+	flagOverlapCheck         = "overlap-check"
 	flagTelemetry            = "telemetry"
 	flagAbsoluteGitHookPath  = "absolute-git-hook-path"
 	flagForce                = "force"
@@ -171,6 +172,10 @@ func hasSessionIntentFlag(cmd *cobra.Command) bool {
 	return cmd.Flags().Changed(flagSessionIntent)
 }
 
+func hasOverlapCheckFlag(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed(flagOverlapCheck)
+}
+
 // hasGlobalSettingsFlags reports whether any flag affects telemetry or
 // the entire-managed git hook (force / absolute path).
 func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
@@ -182,7 +187,7 @@ func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
 // hasConfigureSettingsFlags reports whether configure was invoked with any
 // flag that mutates settings or hooks. Bare invocation prints help instead.
 func hasConfigureSettingsFlags(cmd *cobra.Command) bool {
-	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasSessionIntentFlag(cmd) || hasGlobalSettingsFlags(cmd)
+	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasSessionIntentFlag(cmd) || hasOverlapCheckFlag(cmd) || hasGlobalSettingsFlags(cmd)
 }
 
 // enableUsesSetupFlow reports whether `entire enable` should delegate to the
@@ -453,25 +458,83 @@ func writeSettingsFileKey(ctx context.Context, w io.Writer, opts EnableOptions, 
 	return nil
 }
 
-// checkSessionIntentScope refuses --global outside its one use, and
-// --session-intent with both --local and --project, before any flag has
-// changed anything.
-func checkSessionIntentScope(cmd *cobra.Command, opts EnableOptions, global bool) error {
-	if hasSessionIntentFlag(cmd) {
+// updateOverlapCheckSetting records this person's overlap check choice, in
+// the same scopes as updateSessionIntentSetting. --local and --project may
+// only store false; checkPersonalSettingsScope refuses true there.
+func updateOverlapCheckSetting(ctx context.Context, w io.Writer, on bool, opts EnableOptions, global bool) error {
+	switch {
+	case global:
+		path, _, err := settings.SetUserPreference(ctx, settings.UserPreferenceOverlapCheck, on, true)
+		if err != nil {
+			return fmt.Errorf("failed to save overlap check: %w", err)
+		}
+		fmt.Fprintf(w, "✓ Overlap check %s for you in every repository (%s)\n", onOff(on), path)
+	case opts.UseLocalSettings || opts.UseProjectSettings:
+		key := settings.UserPreferenceOverlapCheck
+		if err := writeSettingsFileKey(ctx, w, opts, "overlap check", func(_ string, raw map[string]json.RawMessage) {
+			raw[key] = json.RawMessage("false")
+		}, key); err != nil {
+			return err
+		}
+	default:
+		root, err := paths.WorktreeRoot(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to resolve repository: %w", err)
+		}
+		keys, err := settings.SetRepoOverlapCheck(ctx, root, on)
+		if err != nil {
+			return fmt.Errorf("failed to save overlap check: %w", err)
+		}
+		fmt.Fprintf(w, "✓ Overlap check %s for you %s (%s)\n", onOff(on), repoScopeDisplay(keys), usersettings.Path())
+	}
+	s, err := settings.Load(ctx)
+	if err != nil {
+		return nil //nolint:nilerr // the write succeeded; the effective state is only reported
+	}
+	reportOverlapCheck(w, s, on)
+	return nil
+}
+
+// reportOverlapCheck says why the check is not in the state the person just
+// chose, when another layer or session intent decides it here.
+func reportOverlapCheck(w io.Writer, s *settings.EntireSettings, on bool) {
+	switch {
+	case on && !s.OverlapCheckChosen():
+		if by := s.OverlapCheckBy(); by != "" {
+			fmt.Fprintf(w, "Overlap check stays off here (turned off by %s).\n", by)
+		} else {
+			fmt.Fprintln(w, "Overlap check stays off here.")
+		}
+	case on && !s.IsSessionIntentEnabled():
+		fmt.Fprintf(w, "Overlap check needs session intent, which is off here (turned off by %s).\n", s.SessionIntentOffBy())
+	case !on && s.OverlapCheckChosen():
+		fmt.Fprintf(w, "Overlap check stays on here (turned on by %s).\n", s.OverlapCheckBy())
+	}
+}
+
+// checkPersonalSettingsScope refuses, before any flag has changed anything:
+// --global outside --session-intent and --overlap-check, either of them with
+// both --local and --project, and --overlap-check turned on in a repository
+// file, which can only turn it off.
+func checkPersonalSettingsScope(cmd *cobra.Command, values configureValues, opts EnableOptions) error {
+	if hasSessionIntentFlag(cmd) || hasOverlapCheckFlag(cmd) {
 		if err := validateSetupFlags(opts.UseLocalSettings, opts.UseProjectSettings); err != nil {
 			return err
 		}
 	}
-	if !global {
+	if !values.global {
+		if hasOverlapCheckFlag(cmd) && values.overlapCheck && (opts.UseLocalSettings || opts.UseProjectSettings) {
+			return errors.New("--overlap-check can only be turned on in your own user settings; run it without --local or --project")
+		}
 		return nil
 	}
 	if opts.UseLocalSettings || opts.UseProjectSettings {
 		return errors.New("--global cannot be combined with --local or --project")
 	}
-	if !hasSessionIntentFlag(cmd) {
-		return errors.New("--global applies only to --session-intent; run other settings without it")
+	if !hasSessionIntentFlag(cmd) && !hasOverlapCheckFlag(cmd) {
+		return errors.New("--global applies only to --session-intent and --overlap-check; run other settings without it")
 	}
-	return rejectFlagsWithGlobal(cmd, flagSessionIntent)
+	return rejectFlagsWithGlobal(cmd, flagSessionIntent, flagOverlapCheck)
 }
 
 // updateGlobalSettings persists telemetry / hook-mode flags and reinstalls the
@@ -1006,6 +1069,7 @@ type configureValues struct {
 	summarizeModel          string
 	summarizeTimeoutSeconds int
 	sessionIntent           bool
+	overlapCheck            bool
 	global                  bool
 }
 
@@ -1033,8 +1097,21 @@ func updateConfigureFileSettings(ctx context.Context, cmd *cobra.Command, values
 			return err
 		}
 	}
+	return updatePersonalSettings(ctx, cmd, values, opts)
+}
+
+// updatePersonalSettings applies --session-intent and --overlap-check, the
+// choices a person makes for themselves, in the scope values.global and opts
+// select.
+func updatePersonalSettings(ctx context.Context, cmd *cobra.Command, values configureValues, opts EnableOptions) error {
+	w := cmd.OutOrStdout()
 	if hasSessionIntentFlag(cmd) {
-		return updateSessionIntentSetting(ctx, w, values.sessionIntent, opts, values.global)
+		if err := updateSessionIntentSetting(ctx, w, values.sessionIntent, opts, values.global); err != nil {
+			return err
+		}
+	}
+	if hasOverlapCheckFlag(cmd) {
+		return updateOverlapCheckSetting(ctx, w, values.overlapCheck, opts, values.global)
 	}
 	return nil
 }
@@ -1046,7 +1123,7 @@ func newSetupCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "configure",
-		Short: "Update Entire settings for this repository, or your session intent default for every repository with --global",
+		Short: "Update Entire settings for this repository, or your session intent and overlap check defaults for every repository with --global",
 		// A stray argument usually means a boolean value written after a
 		// space, as in "--session-intent false", which sets the flag to true.
 		Args: func(_ *cobra.Command, args []string) error {
@@ -1056,11 +1133,15 @@ func newSetupCmd() *cobra.Command {
 			return nil
 		},
 		Long: `Update non-agent Entire settings for this repository. With --global,
---session-intent sets your default for every repository, which a repository's
-own choice still overrides, and runs outside a repository too.
+--session-intent and --overlap-check set your default for every repository,
+which a repository's own choice still overrides, and run outside a repository too.
 
 Manages telemetry, git-hook installation mode, strategy options, summary
-provider configuration, and session intent. Agent installation is handled by 'entire agent'.
+provider configuration, session intent, and the overlap check. Agent installation is handled by 'entire agent'.
+
+--overlap-check hands your agent the other sessions' intents in this repository
+before it plans. It is off by default and needs session intent; only your own
+user settings can turn it on, and --local or --project can only turn it off.
 
 Examples:
   entire configure                                # Show this help
@@ -1073,17 +1154,19 @@ Examples:
   entire configure --summarize-provider claude-code
   entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate
   entire configure --session-intent=false            # Stop sharing session intent in this repository
-  entire configure --global --session-intent=false   # Stop sharing it in every repository`,
+  entire configure --global --session-intent=false   # Stop sharing it in every repository
+  entire configure --overlap-check                   # Check for overlapping work before planning in this repository
+  entire configure --global --overlap-check          # Check for it in every repository`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
-			if err := checkSessionIntentScope(cmd, opts, values.global); err != nil {
+			if err := checkPersonalSettingsScope(cmd, values, opts); err != nil {
 				return err
 			}
 			// --global writes only the user settings file, and the scope check
 			// left no other flag beside it, so no repository is needed.
 			if values.global {
-				return updateSessionIntentSetting(ctx, cmd.OutOrStdout(), values.sessionIntent, opts, true)
+				return updatePersonalSettings(ctx, cmd, values, opts)
 			}
 
 			if _, err := paths.WorktreeRoot(ctx); err != nil {
@@ -1143,7 +1226,8 @@ Examples:
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
 	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). --session-intent=false turns it off for you in every clone and worktree of this repository; add --global for every repository, --local for this worktree only, or --project for everyone")
-	cmd.Flags().BoolVar(&values.global, flagGlobal, false, "With --session-intent: apply to every repository, in your user settings")
+	cmd.Flags().BoolVar(&values.overlapCheck, flagOverlapCheck, false, "Before planning, hand your agent the other sessions' intents in this repository so it can stop on overlapping work (off by default; needs session intent)")
+	cmd.Flags().BoolVar(&values.global, flagGlobal, false, "With --session-intent or --overlap-check: apply to every repository, in your user settings")
 
 	return cmd
 }
