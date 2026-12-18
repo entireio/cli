@@ -951,7 +951,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	if err := resolveSessionIntent(settings, projectDisablesSessionIntent, overlay, repoMatches, localData); err != nil {
 		return nil, err
 	}
-	if err := resolveOverlapCheck(settings, projectOverlapCheck, overlay, repoMatches, localData); err != nil {
+	if err := resolveOverlapCheck(ctx, settings, projectOverlapCheck, overlay, repoMatches, localData, repoRoot); err != nil {
 		return nil, err
 	}
 	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
@@ -1333,7 +1333,7 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	if settings.DisableSessionIntent, _, err = sessionIntentOptOut(raw); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
-	overlapOn, overlapSet, err := overlapCheckChoice(raw)
+	overlapOn, overlapSet, err := overlapCheckChoice(data)
 	if err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
 	}
@@ -2840,7 +2840,10 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
-	stored := storedFileOwnedEntries(filePathAbs)
+	stored, err := storedFileOwnedEntries(filePathAbs)
+	if err != nil {
+		return err
+	}
 	if len(stored) > 0 || settings.DisableSessionIntent || settings.OverlapCheck != nil {
 		// Write the file's own values, never the struct's: after a merged
 		// Load the struct holds the local file's disable_session_intent over
@@ -2871,18 +2874,35 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 var fileOwnedKeys = []string{UserPreferenceDisableSessionIntent, UserPreferenceOverlapCheck}
 
 // storedFileOwnedEntries returns every file-owned key the settings file at
-// path stores, in any case, with its value as written. An unreadable or
-// absent file stores none.
-func storedFileOwnedEntries(path string) map[string]json.RawMessage {
+// path stores, in any case, with its value as written, except that every
+// spelling of overlap_check is false when any occurrence of it is. An absent
+// file stores none. A file that exists but cannot be read or parsed is an
+// error: rewriting it would drop the keys it stores.
+func storedFileOwnedEntries(path string) (map[string]json.RawMessage, error) {
 	data, err := readConfined(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil //nolint:nilnil // an absent file stores no keys
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("reading settings file before saving: %w", err)
 	}
 	var raw map[string]json.RawMessage
-	if json.Unmarshal(data, &raw) != nil {
-		return nil
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing settings file %s before saving: %w", path, err)
 	}
-	return fileOwnedEntries(raw)
+	found := fileOwnedEntries(raw)
+	on, set, err := overlapCheckChoice(data)
+	if err != nil {
+		return nil, fmt.Errorf("parsing settings file %s before saving: %w", path, err)
+	}
+	if set && !on {
+		for key := range found {
+			if strings.EqualFold(key, UserPreferenceOverlapCheck) {
+				found[key] = json.RawMessage("false")
+			}
+		}
+	}
+	return found, nil
 }
 
 // fileOwnedEntries returns raw's file-owned keys in any case: the settings
@@ -2950,8 +2970,12 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	// A stored false turns session intent on over a user-wide opt-out, or
 	// the overlap check off, and omitempty would drop it. No typed writer
 	// changes these keys, so the file keeps every spelling as written.
+	stored, err := storedFileOwnedEntries(path)
+	if err != nil {
+		return err
+	}
 	deleteFileOwnedKeys(raw)
-	maps.Copy(raw, fileOwnedEntries(existing))
+	maps.Copy(raw, stored)
 	var order []string
 	if exists {
 		if prev, readErr := readConfined(path); readErr == nil {

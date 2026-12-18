@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 )
@@ -105,7 +106,10 @@ type userOverlay struct {
 	recordOrgsOK bool
 	preferences  *UserPreferences
 	repos        map[string]json.RawMessage
-	rejections   []string
+	// repeatedRepos holds the `repos` keys the file holds more than once, of
+	// which repos keeps only the last.
+	repeatedRepos map[string]bool
+	rejections    []string
 	// sessionIntentUnknown says why a block that may hold the session intent
 	// opt-out could not be read, so the opt-out has to be assumed; "" when
 	// nothing was lost.
@@ -154,6 +158,16 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 			overlay.noteRejectedOptOut(userReposBlock, nil)
 		} else {
 			overlay.repos = repos
+			if members, err := jsonutil.ObjectMembers(raw); err == nil {
+				overlay.repeatedRepos = usersettings.RepeatedKeys(members)
+			}
+		}
+	}
+	// The decoder keeps only the last of a repeated block, so a false in an
+	// earlier one would be lost.
+	for _, block := range []string{userPreferencesBlock, userReposBlock} {
+		if us.Repeats(block) {
+			overlay.noteUnknown(block+" appears more than once, which may turn it off", false)
 		}
 	}
 	return overlay
@@ -220,7 +234,7 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 	if set {
 		prefs.DisableSessionIntent = &disabled
 	}
-	overlapOn, set, err := overlapCheckChoice(obj)
+	overlapOn, set, err := overlapCheckChoice(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +346,9 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		}
 		if !ok {
 			continue
+		}
+		if o.repeatedRepos[name] {
+			o.noteUnknown(fmt.Sprintf("%s[%q] appears more than once, which may turn it off", userReposBlock, name), false)
 		}
 		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
@@ -519,6 +536,19 @@ func ClearOriginKeyCache() {
 	defer originKeysMu.Unlock()
 	clear(originKeysByRoot)
 	usersettings.ClearCommonDirCache()
+}
+
+// primaryOriginKeyCached is usersettings.PrimaryOriginKey, memoized like
+// originKeysCached.
+func primaryOriginKeyCached(ctx context.Context, worktreeRoot string) (string, error) {
+	keys, err := keysCached(filepath.Clean(worktreeRoot)+"\x00primary", func() ([]string, error) {
+		key, err := usersettings.PrimaryOriginKey(ctx, worktreeRoot)
+		return []string{key}, err //nolint:wrapcheck // the caller logs it and grants nothing
+	})
+	if err != nil || len(keys) == 0 {
+		return "", err
+	}
+	return keys[0], nil
 }
 
 func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {

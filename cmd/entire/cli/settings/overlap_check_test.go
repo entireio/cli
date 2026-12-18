@@ -37,7 +37,7 @@ func TestLoad_OverlapCheckPrecedence(t *testing.T) {
 		{name: "preferences on", user: `{"preferences":{"overlap_check":true}}`, want: true, by: "preferences in your user settings"},
 		{name: "this repo's entry on", user: `{"repos":{` + widgets + `:{"overlap_check":true}}}`, want: true, by: `repos["gh/acme/widgets"]`},
 		{name: "another repo's entry on", user: `{"repos":{"gh/other/thing":{"overlap_check":true}}}`},
-		{name: "folder rule covering this worktree on", user: `{"repos":{OUTER:{"overlap_check":true}}}`, want: true, by: "repos["},
+		{name: "folder rule covering this worktree on is ignored", user: `{"repos":{OUTER:{"overlap_check":true}}}`},
 		{name: "repo entry off beats preferences on", user: `{"preferences":{"overlap_check":true},"repos":{` + widgets + `:{"overlap_check":false}}}`, by: `repos["gh/acme/widgets"]`},
 		{name: "repo entry on beats preferences off", user: `{"preferences":{"overlap_check":false},"repos":{` + widgets + `:{"overlap_check":true}}}`, want: true, by: `repos["gh/acme/widgets"]`},
 		{name: "project on is ignored", project: `{"enabled":true,"overlap_check":true}`},

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
@@ -37,13 +38,47 @@ func SetRepoSessionIntentDisabled(ctx context.Context, worktreeRoot string, disa
 	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceDisableSessionIntent, disabled, true)
 }
 
+// errOverlapCheckNeedsOrigin is SetRepoOverlapCheck's refusal when no `repos`
+// key could turn the check on here.
+var errOverlapCheckNeedsOrigin = errors.New("--overlap-check needs an origin remote Entire recognises; use --global to turn it on in every repository")
+
 // SetRepoOverlapCheck writes overlap_check into this repository's `repos`
 // entries, which is how `entire configure --overlap-check` turns the check on
-// or off for this developer in every clone and worktree of the repository,
-// with the same rules as SetRepoSessionIntentDisabled. It returns every key it
-// wrote, sorted.
+// or off for this developer in every clone and worktree of the repository. It
+// returns every key it wrote, sorted.
+//
+// Off is written with the same rules as SetRepoSessionIntentDisabled. On is
+// written only under the primary origin key, the one key that may turn the
+// check on (see grantsOverlapCheck), leaving every other entry as it is: an
+// off stored under another key that names this repository keeps the check
+// off. With no primary origin key there is nothing to write, which is an
+// error.
 func SetRepoOverlapCheck(ctx context.Context, worktreeRoot string, on bool) ([]string, error) {
-	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceOverlapCheck, on, true)
+	if !on {
+		return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceOverlapCheck, on, true)
+	}
+	if worktreeRoot == "" {
+		return nil, errors.New("no repository to configure")
+	}
+	primary, err := usersettings.PrimaryOriginKey(ctx, worktreeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("cannot tell which repository this is: %w", err)
+	}
+	if primary == "" {
+		return nil, errOverlapCheckNeedsOrigin
+	}
+	return writeRepoFlag(ctx, UserPreferenceOverlapCheck, on, func(repos map[string]json.RawMessage) []string {
+		var keys []string
+		for name := range repos {
+			if strings.ToLower(strings.TrimSpace(name)) == primary {
+				keys = append(keys, name)
+			}
+		}
+		if len(keys) == 0 {
+			keys = append(keys, primary)
+		}
+		return keys
+	})
 }
 
 // setRepoFlag sets field on EVERY `repos` entry that names this repository —
@@ -75,17 +110,7 @@ func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, eve
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return nil, fmt.Errorf("encoding %s: %w", field, err)
-	}
-
-	var written []string
-	_, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
-		repos, err := decodeReposForWrite(blocks[userReposBlock])
-		if err != nil {
-			return err
-		}
+	return writeRepoFlag(ctx, field, value, func(repos map[string]json.RawMessage) []string {
 		var matched []string
 		for name := range repos {
 			if everyClone && usersettings.IsFolderKey(name) {
@@ -98,6 +123,25 @@ func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, eve
 		if len(matched) == 0 || (everyClone && !slices.Contains(matched, fallbackKey)) {
 			matched = append(matched, fallbackKey)
 		}
+		return matched
+	})
+}
+
+// writeRepoFlag sets field to value in the `repos` entries keysFor picks from
+// the current block, creating missing ones, and returns their keys, sorted.
+func writeRepoFlag(ctx context.Context, field string, value bool, keysFor func(repos map[string]json.RawMessage) []string) ([]string, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encoding %s: %w", field, err)
+	}
+
+	var written []string
+	_, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
+		repos, err := decodeReposForWrite(blocks[userReposBlock])
+		if err != nil {
+			return err
+		}
+		matched := keysFor(repos)
 		slices.Sort(matched)
 		for _, name := range matched {
 			if err := setRepoEntryField(repos, name, field, encoded); err != nil {

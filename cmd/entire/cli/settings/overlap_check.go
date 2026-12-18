@@ -2,8 +2,12 @@ package settings
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 )
 
 // UserPreferenceOverlapCheck is the key `entire configure --overlap-check`
@@ -14,35 +18,41 @@ const UserPreferenceOverlapCheck = "overlap_check"
 // resolveOverlapCheck decides overlap_check across every layer.
 //
 // The check puts other people's session intents into the agent's context, so
-// only the person's own user settings may turn it on: preferences, then this
-// repository's `repos` entries (as repoMatches orders them). A folder rule that
-// covers only a sibling worktree, the local file, and the project file may
-// only turn it off, and a project false wins over everything. When part of the
+// only two settings may turn it on, both in the person's own user settings:
+// preferences, and the `repos` entry keyed by this repository's primary origin
+// key (see grantsOverlapCheck). Every other `repos` entry that names this
+// checkout, the local file, and the project file may only turn it off. The
+// `repos` entries apply as repoMatches orders them, a false beating a true in
+// its own group, and a project false wins over everything. When part of the
 // user tier that may hold this person's false could not be read, the check is
 // off whatever the rest of that tier says.
 //
 // The answer goes to unexported fields, never to OverlapCheck, which a merged
 // Load followed by a save would write into a repository file.
-func resolveOverlapCheck(settings *EntireSettings, project *bool, overlay userOverlay, matches []repoMatch, localData []byte) error {
+func resolveOverlapCheck(ctx context.Context, settings *EntireSettings, project *bool, overlay userOverlay, matches []repoMatch, localData []byte, worktreeRoot string) error {
 	var on bool
 	var by string
 	if p := overlay.preferences; p != nil && p.OverlapCheck != nil {
 		on, by = *p.OverlapCheck, "preferences in "+userSettingsDisplay()
 	}
+	offGroups := map[repoKeyGroup]bool{}
 	for _, m := range matches {
-		if m.prefs.OverlapCheck == nil || (m.sibling && *m.prefs.OverlapCheck) {
+		if v := m.prefs.OverlapCheck; v != nil && !*v {
+			offGroups[m.group] = true
+		}
+	}
+	grants := grantsOverlapCheck(ctx, worktreeRoot)
+	for _, m := range matches {
+		v := m.prefs.OverlapCheck
+		if v == nil || (*v && (offGroups[m.group] || !grants(m))) {
 			continue
 		}
-		on, by = *m.prefs.OverlapCheck, fmt.Sprintf("%s[%q] in %s", userReposBlock, m.key, userSettingsDisplay())
+		on, by = *v, fmt.Sprintf("%s[%q] in %s", userReposBlock, m.key, userSettingsDisplay())
 	}
 	if reason := overlay.overlapCheckUnknown; reason != "" {
 		on, by = false, userSettingsDisplay()+": "+reason
 	}
-	local, err := localSettingsKeys(localData)
-	if err != nil {
-		return err
-	}
-	localOn, set, err := overlapCheckChoice(local)
+	localOn, set, err := overlapCheckChoice(localData)
 	if err != nil {
 		return fmt.Errorf("merging local settings: %w", err)
 	}
@@ -57,13 +67,59 @@ func resolveOverlapCheck(settings *EntireSettings, project *bool, overlay userOv
 	return nil
 }
 
-// overlapCheckChoice reads overlap_check from one settings block, with set
-// false when no spelling of it holds a value. Any spelling holding false
-// turns the check off for the block, whatever the key order (see
-// boolKeySpellings).
-func overlapCheckChoice(raw map[string]json.RawMessage) (on, set bool, err error) {
-	anyTrue, anyFalse, err := boolKeySpellings(raw, UserPreferenceOverlapCheck)
-	return anyTrue && !anyFalse, anyTrue || anyFalse, err
+// grantsOverlapCheck returns whether a `repos` entry may turn the check on:
+// only the one keyed by the primary origin key, the identity of origin's first
+// fetch URL, which is the repository the check fetches session intents for.
+// Any other key that names this checkout (a push URL or a second fetch URL of
+// origin, a path, a folder rule) could turn it on for a repository other than
+// the one the person chose. The key is read only when an entry needs it.
+func grantsOverlapCheck(ctx context.Context, worktreeRoot string) func(repoMatch) bool {
+	var primary string
+	var read bool
+	return func(m repoMatch) bool {
+		if m.group != repoKeyOrigin {
+			return false
+		}
+		if !read {
+			read = true
+			key, err := primaryOriginKeyCached(ctx, worktreeRoot)
+			if err != nil {
+				logging.Debug(ctx, "overlap check: origin unreadable; no repos entry turns it on",
+					slog.String("error", err.Error()))
+			}
+			primary = key
+		}
+		return primary != "" && strings.ToLower(strings.TrimSpace(m.key)) == primary
+	}
+}
+
+// overlapCheckChoice reads overlap_check from one settings object, with set
+// false when no occurrence of it holds a value. Any occurrence holding false
+// turns the check off for the object, whatever its spelling and wherever it
+// stands: the settings decoder keeps only the last of a repeated key, and a
+// save reorders keys.
+func overlapCheckChoice(data []byte) (on, set bool, err error) {
+	if data == nil {
+		return false, false, nil
+	}
+	members, err := jsonutil.ObjectMembers(data)
+	if err != nil {
+		return false, false, fmt.Errorf("parsing %s field: %w", UserPreferenceOverlapCheck, err)
+	}
+	var anyTrue, anyFalse bool
+	for _, m := range members {
+		if !strings.EqualFold(m.Key, UserPreferenceOverlapCheck) {
+			continue
+		}
+		var v *bool
+		if err := unmarshalField(UserPreferenceOverlapCheck, m.Value, &v); err != nil {
+			return false, false, err
+		}
+		if v != nil {
+			anyTrue, anyFalse = anyTrue || *v, anyFalse || !*v
+		}
+	}
+	return anyTrue && !anyFalse, anyTrue || anyFalse, nil
 }
 
 // OverlapCheckChosen reports whether the person's settings turn the overlap
