@@ -228,7 +228,20 @@ const (
 	overlapTextFooter = "If none does, do not mention this check."
 	overlapOtherRow   = "overlap-other rotate the deploy key"
 	overlapOwnRow     = "overlap-own my own intent"
+	overlapBannerLine = "Overlap check is on: before planning, your agent reads other sessions' intents in this repo and stops if one looks like the same work."
 )
+
+// sessionStartBannerText is the banner in a Claude Code SessionStart hook's
+// output.
+func sessionStartBannerText(t *testing.T, stdout []byte) string {
+	t.Helper()
+	var banner struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	require.NoError(t, json.Unmarshal(stdout, &banner), "stdout: %s", stdout)
+	require.NotEmpty(t, banner.SystemMessage, "stdout: %s", stdout)
+	return banner.SystemMessage
+}
 
 // listOtherAndOwn has the fake list hold another session's row and the
 // session's own.
@@ -287,6 +300,7 @@ func TestOverlapCheck_FirstPromptHandsOver(t *testing.T) {
 	listOtherAndOwn(server, sess.ID)
 	start := env.SimulateSessionStartWithOutput(sess.ID)
 	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	require.Contains(t, sessionStartBannerText(t, start.Stdout), overlapBannerLine, "the banner says the check is on")
 	runOverlapFetch(t, env, sess.ID)
 
 	first := claudePrompt(t, env, sess.ID, "make the button red")
@@ -327,6 +341,7 @@ func TestOverlapCheck_OffInjectsNothing(t *testing.T) {
 	listOtherAndOwn(server, sess.ID)
 	start := env.SimulateSessionStartWithOutput(sess.ID)
 	require.NoError(t, start.Err, "stderr: %s", start.Stderr)
+	require.NotContains(t, sessionStartBannerText(t, start.Stdout), overlapBannerLine, "no banner line for a check that does not run")
 	runOverlapFetch(t, env, sess.ID)
 
 	for _, prompt := range []string{"make the button red", "now make it blue"} {

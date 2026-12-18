@@ -316,6 +316,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += missingHooksBannerSuffix(ctx, ag)
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
 			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
+			message += overlapCheckBannerSuffix(ctx, ag, event.SessionID)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -491,6 +492,26 @@ func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID st
 			"Teammates won't see it live in 'entire session intents' until the missing hooks are added.")...)
 	}
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
+}
+
+// overlapCheckBannerLines tell people the overlap check is on and how to turn
+// it off for themselves.
+var overlapCheckBannerLines = []string{
+	"Overlap check is on: before planning, your agent reads other sessions' intents in this repo and stops if one looks like the same work.",
+	"To turn it off for yourself: entire configure --overlap-check=false",
+}
+
+// overlapCheckBannerSuffix says the overlap check is on, for the sessions
+// that get it. Its gate must stay the one startOverlapCheckFetch uses: the
+// check can stop a session, so it must never run without this notice.
+func overlapCheckBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
+	if !overlapCheckAgent(ag) || !settings.IsOverlapCheckEnabled(ctx) {
+		return ""
+	}
+	if !isNormalSessionAtStart(ctx, ag, sessionID) {
+		return ""
+	}
+	return bannerSuffix(ag.Name(), overlapCheckBannerLines...)
 }
 
 // isNormalSessionAtStart reports whether TurnStart will treat this session as
