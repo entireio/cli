@@ -26,7 +26,7 @@ by the first-turn injection, both through `projectTrailsEnabled`.
 - Commands whose meaning differs are separate trees: legacy `show`, `list`,
   `delete`, `comment` in `trail_*.go`; project `show`,
   `list`, `create`, `update`, `link`, `unlink`, `comment` in
-  `project_trail_*.go`.
+  `project_trail_*.go`, and `description` in `trail_description_cmd.go`.
 - Commands that act on one repository branch in both models (`checkout`,
   `resume`, `finding`, `watch`, `approve`, `approvals`, `merge`, `ready`,
   `retarget`, `update-branch`, `ci-pr`, `rerun-review`) are shared. Each receives a `trailMode` (`trail_mode.go`) that resolves the
@@ -62,7 +62,53 @@ status `open` even when its phase is `complete` or `closed`.
 Use `--intent` (or its hidden alias `--body`, not both). On update, omit the
 flag to keep the current intent or pass `--intent=` to clear it.
 
-Selectors are project-local numbers or trail ULIDs, or `<repo>/<number>` for one repository's branch work, the form a change's web URL ends in (`…/trails/2074/changes/cli/1503` → `cli/1503`). The repository is looked up in `--project`, or origin's owner without it; the work's parent names the trail, so no collection lookup is needed, and merged work whose branch is gone still resolves. Branch-level commands act on that work; `show`, `update`, and `comment` act on its trail. A `<repo>/<number>` selector cannot be combined with `--branch`, and an explicit `--repo` must name the same repository. Legacy mode does not accept it: there a slash-containing selector is a branch name and a bare number is already repository-local work. Without a selector, commands follow the current branch's parent. `update` with a bare project trail number (no `--branch`) from a clone of a repository in that project sends the checked-out branch and the repository's id with `branch_check=required`. The trail's cell refuses atomically (409, nothing written) when that branch's work, live or merged, belongs to a different project trail, since a change or pull request number typed bare would otherwise replace another trail's fields, or when it cannot compare. Its message says what happened and names the branch's change as `<repo>/<n>` when its number matches; the CLI shows it sanitized, then its reruns (without the number for this branch's trail; the trail's ULID with `--project` to update it anyway). `--repo` naming the clone's own repository keeps the branch; naming another repository skips it, as does running outside such a clone or a repository not onboarded to Entire. A detached HEAD has no branch to send, so the CLI refuses, suggesting `--branch` or the ULID with `--project`; a repository that does not resolve fails the update. A server without the check ignores the parameters, so this ships only after every cell has it. The branch sent is the local branch name. `--branch` selects branch work. When `update` reaches the trail through a change (no selector, `--branch`, or a `<repo>/<number>` selector), it first prints on stderr which trail it is updating and that its fields apply to the whole trail. Given a project trail, a command acts on its only open change, in any repository; with several, it lists them as `<repo>/<number> - <title>` with each reviewer's latest decision (`approved by …`, `changes requested by …`, or `no reviews yet`) and names the command to re-run with one; for `approve` that is the first change nobody has approved. Review state is read only when listing, from each change's repository approvals route, at most 20 lookups within 3 seconds; a change whose lookup fails is listed without state. `--repo` narrows the candidates to that repository. Read commands first prefer the change on the checked-out branch; `approve`, `unlink`, `merge`, `ready`, `retarget`, `update-branch`, `ci-pr`, and `rerun-review` never do, since they change the work they select or spend its agent budget. Checkout and resume consider only this clone's repository and list changes elsewhere as needing another clone. Findings, approvals, and watch apply to the selected branch; comments apply to the whole trail. Project mode has `link`/`unlink`, not `delete` or a `change` subgroup. `merge` merges one change through its repository's merge route; merging a project trail never merges its other changes. Messages name the change as `change <repo>/<number> of trail #N`, and every retry hint passes `<repo>/<number> --project <forge>/<project>`: a bare number there means a project trail, and a change selector without `--project` resolves in origin's owner, which a fork does not share. `--json` reports `change`, `project`, and `trail` alongside the change's repository-local `number`. In `show` and `update` `--json`, each `changes[]` entry gains its page as `url` (`<trail url>/changes/<repo>/<number>`) beside the trail's own `url`; when the trail was reached through a change, that entry has `current: true`. The text view, styled like the legacy `trail show` (yellow title and aligned labels, colored statuses, `Intent:` heading, `Priority: none` and empty assignees hidden), lists changes under `Changes:` in the metadata block as `<repo>/<number>` with branch, status, and URL, marking that one `(current)`.
+## Change descriptions
+
+A change's description is the Markdown on one repository branch's page in a
+trail. It is the Change's own editor document, separate from the parent
+trail's intent, which `trail update --intent` edits for every repository.
+
+```sh
+entire trail description show cli/1503 --project gh/entireio --json
+entire trail description set cli/1503 --project gh/entireio --body-file notes.md --if-match 'W/"…"'
+entire trail description set --branch feature/work -m '## Summary' --overwrite
+entire trail description set 42 --repo gh/entireio/cli --body= --overwrite   # clear it
+```
+
+Both select a change like the other branch-level commands (`<repo>/<number>`,
+a project trail number with `--repo`/`--branch`, or the current branch's
+change); `set` is in `trailChangeWriteCommands`, so a trail with several
+changes is never narrowed by the checked-out branch. Requests go to the
+repository's processing primary cell through `newTrailAPIClient`, which also
+returns the bare processing-placement ID. The two routes name the repository
+differently:
+
+- `show` reads `GET /api/v1/repos/{placement}/changes/{number}`, like every
+  other Change read, and prints `body_document.text_snapshot`; `--json` adds
+  `contentJson` (the editor document) and `etag`.
+- `set` sends `PUT /api/v1/repos/repo_<group ULID>/changes/{number}/body`. The
+  body route rejects a bare placement ID, and `repo_<placement ULID>` would
+  name a different repository, so `set` first reads the placement from Core
+  (`GET /api/v1/repos/{placement}`), requires the response to name that same
+  placement and carry a ULID `repoGroupId`, and addresses the write as
+  `repo_<repoGroupId>`. A failed or unverifiable lookup refuses the write;
+  nothing falls back to the placement. `api.ChangeBodyPath` also refuses any
+  ID that is not `repo_<ULID>` before sending. The request still goes to the
+  placement's cell (a `wrong_cell` refusal says to retry against the
+  processing primary). The body is
+  `{"markdown": …}`, always present so `--body=` clears. A description that is
+  empty is set directly. A non-empty one is replaced only with `--if-match
+  <etag>` (sent as `If-Match`; 412 when it changed since) or `--overwrite`
+  (`"overwrite": true`); without either the server answers 409 and the CLI
+  names the `show --json` command to read the etag. The two flags are mutually
+  exclusive. `--body-file -` reads stdin. Markdown over 100,000 bytes is
+  refused before anything is sent. `--json` reports the saved `etag` from the
+  response's `ETag` header.
+
+The command is project-tree only, and the parent trail's intent is never
+written. It is classified user-owned in agent-help (`show` read-only).
+
+Selectors are project-local numbers or trail ULIDs, or `<repo>/<number>` for one repository's branch work, the form a change's web URL ends in (`…/trails/2074/changes/cli/1503` → `cli/1503`). The repository is looked up in `--project`, or origin's owner without it; the work's parent names the trail, so no collection lookup is needed, and merged work whose branch is gone still resolves. Branch-level commands act on that work; `show`, `update`, and `comment` act on its trail. A `<repo>/<number>` selector cannot be combined with `--branch`, and an explicit `--repo` must name the same repository. Legacy mode does not accept it: there a slash-containing selector is a branch name and a bare number is already repository-local work. Without a selector, commands follow the current branch's parent. `update` with a bare project trail number (no `--branch`) from a clone of a repository in that project sends the checked-out branch and the repository's id with `branch_check=required`. The trail's cell refuses atomically (409, nothing written) when that branch's work, live or merged, belongs to a different project trail, since a change or pull request number typed bare would otherwise replace another trail's fields, or when it cannot compare. Its message says what happened and names the branch's change as `<repo>/<n>` when its number matches; the CLI shows it sanitized, then its reruns (without the number for this branch's trail; the trail's ULID with `--project` to update it anyway). `--repo` naming the clone's own repository keeps the branch; naming another repository skips it, as does running outside such a clone or a repository not onboarded to Entire. A detached HEAD has no branch to send, so the CLI refuses, suggesting `--branch` or the ULID with `--project`; a repository that does not resolve fails the update. A server without the check ignores the parameters, so this ships only after every cell has it. The branch sent is the local branch name. `--branch` selects branch work. When `update` reaches the trail through a change (no selector, `--branch`, or a `<repo>/<number>` selector), it first prints on stderr which trail it is updating and that its fields apply to the whole trail. Given a project trail, a command acts on its only open change, in any repository; with several, it lists them as `<repo>/<number> - <title>` with each reviewer's latest decision (`approved by …`, `changes requested by …`, or `no reviews yet`) and names the command to re-run with one; for `approve` that is the first change nobody has approved. Review state is read only when listing, from each change's repository approvals route, at most 20 lookups within 3 seconds; a change whose lookup fails is listed without state. `--repo` narrows the candidates to that repository. Read commands first prefer the change on the checked-out branch; `approve`, `unlink`, `merge`, `ready`, `retarget`, `update-branch`, `ci-pr`, `rerun-review`, and `description set` never do, since they change the work they select or spend its agent budget. Checkout and resume consider only this clone's repository and list changes elsewhere as needing another clone. Findings, approvals, and watch apply to the selected branch; comments apply to the whole trail. Project mode has `link`/`unlink`, not `delete` or a `change` subgroup. `merge` merges one change through its repository's merge route; merging a project trail never merges its other changes. Messages name the change as `change <repo>/<number> of trail #N`, and every retry hint passes `<repo>/<number> --project <forge>/<project>`: a bare number there means a project trail, and a change selector without `--project` resolves in origin's owner, which a fork does not share. `--json` reports `change`, `project`, and `trail` alongside the change's repository-local `number`. In `show` and `update` `--json`, each `changes[]` entry gains its page as `url` (`<trail url>/changes/<repo>/<number>`) beside the trail's own `url`; when the trail was reached through a change, that entry has `current: true`. The text view, styled like the legacy `trail show` (yellow title and aligned labels, colored statuses, `Intent:` heading, `Priority: none` and empty assignees hidden), lists changes under `Changes:` in the metadata block as `<repo>/<number>` with branch, status, and URL, marking that one `(current)`.
 
 ## API and safety
 
