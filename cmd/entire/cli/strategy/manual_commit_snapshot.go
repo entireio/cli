@@ -5,9 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
+	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
+
+	"github.com/go-git/go-git/v6/plumbing"
 )
 
 // ErrNothingToCheckpoint reports that a session has no transcript or files to
@@ -17,6 +22,17 @@ var ErrNothingToCheckpoint = errors.New("session has nothing to checkpoint")
 // ErrPendingFileChanges reports that a session has uncommitted file changes.
 // Its work is checkpointed by the next commit, so a snapshot is refused.
 var ErrPendingFileChanges = errors.New("session has uncommitted file changes")
+
+// SnapshotOptions configures CreateSnapshotCheckpoint.
+type SnapshotOptions struct {
+	// LinkedCommit is the full SHA of an existing commit this snapshot
+	// records. The checkpoint summary links it through LinkedCommits (the
+	// same trailer-less link `entire session attach --commit` writes), and
+	// the files that commit changed stop counting as pending, so a session
+	// whose work was committed without Entire's git hooks can still be
+	// checkpointed. Empty writes an unlinked snapshot, as before.
+	LinkedCommit string
+}
 
 // CreateSnapshotCheckpoint writes a checkpoint from a session's current
 // transcript and returns its ID. It exists for sessions that change no files —
@@ -31,8 +47,16 @@ var ErrPendingFileChanges = errors.New("session has uncommitted file changes")
 //
 // The checkpoint is written exactly as a condensation writes one — same
 // extraction, redaction, and store write, so it is enqueued for push like any
-// other — but it is not linked to a commit. A redaction failure is an error here
-// rather than a dropped transcript (see condenseOpts.failOnRedactionError).
+// other. A redaction failure is an error here rather than a dropped transcript
+// (see condenseOpts.failOnRedactionError).
+//
+// With SnapshotOptions.LinkedCommit it is also linked to that commit. This is
+// the hook-free capture path: where git hooks do not run (a Jujutsu
+// workspace), the commit happened without Entire seeing it, so the snapshot
+// takes its changed files as committed and records the link the post-commit
+// hook would otherwise have left in a trailer. Files touched by the session
+// but not by that commit are still pending and still refuse the snapshot.
+// Without it the checkpoint is not linked to any commit.
 //
 // It runs under the session's state lock, like every other condensation: an
 // unlocked writer racing a commit's condensation over the per-session redaction
@@ -45,7 +69,11 @@ var ErrPendingFileChanges = errors.New("session has uncommitted file changes")
 // interrupted write leaves at most an orphaned checkpoint, never a stuck session.
 //
 // Callers must configure redaction first (EnsureRedactionConfigured).
-func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, sessionID string) (id.CheckpointID, error) {
+func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, sessionID string, opts ...SnapshotOptions) (id.CheckpointID, error) {
+	var o SnapshotOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 
 	repo, err := OpenRepository(ctx)
@@ -53,6 +81,24 @@ func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, ses
 		return id.EmptyCheckpointID, fmt.Errorf("failed to open repository: %w", err)
 	}
 	defer repo.Close()
+
+	// Resolve the linked commit before taking the session lock: it is a pure
+	// repository read, and a bad SHA must fail without touching session state.
+	var committedFiles map[string]struct{}
+	var linkedCommits []cpkg.LinkedCommit
+	if o.LinkedCommit != "" {
+		commit, commitErr := repo.CommitObject(plumbing.NewHash(o.LinkedCommit))
+		if commitErr != nil {
+			return id.EmptyCheckpointID, fmt.Errorf("linked commit %s is not in this repository: %w", o.LinkedCommit, commitErr)
+		}
+		worktreePath, rootErr := paths.WorktreeRoot(ctx)
+		if rootErr != nil {
+			return id.EmptyCheckpointID, fmt.Errorf("resolve worktree root: %w", rootErr)
+		}
+		headTree, parentTree := commitAndParentTrees(commit)
+		committedFiles = filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)
+		linkedCommits = []cpkg.LinkedCommit{{SHA: commit.Hash.String()}}
+	}
 
 	checkpointID, err := GenerateCheckpointID(ctx)
 	if err != nil {
@@ -66,11 +112,24 @@ func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, ses
 		// turn end, and an edit earlier in the current turn is only visible in
 		// the live transcript. Paths outside the worktree (an agent's plan
 		// files, say) are dropped there, so planning sessions are not refused.
-		if len(s.resolveFilesTouched(ctx, state)) > 0 {
+		touched := s.resolveFilesTouched(ctx, state)
+		// A linked snapshot is taken after the commit already happened (no
+		// post-commit hook ran to clear these), so the commit's own files are
+		// not pending: they are what the snapshot records.
+		if len(committedFiles) > 0 {
+			touched = slices.DeleteFunc(touched, func(f string) bool {
+				_, committed := committedFiles[f]
+				return committed
+			})
+		}
+		if len(touched) > 0 {
 			return ErrPendingFileChanges
 		}
 		var condErr error
-		result, condErr = s.CondenseSession(ctx, repo, checkpointID, state, nil, condenseOpts{failOnRedactionError: true})
+		result, condErr = s.CondenseSession(ctx, repo, checkpointID, state, committedFiles, condenseOpts{
+			failOnRedactionError: true,
+			linkedCommits:        linkedCommits,
+		})
 		if condErr != nil {
 			return fmt.Errorf("failed to create checkpoint: %w", condErr)
 		}

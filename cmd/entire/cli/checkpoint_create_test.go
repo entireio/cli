@@ -261,3 +261,89 @@ func TestCheckpointCreate_DisabledRepoFailsWithEmptyStdout(t *testing.T) {
 		t.Errorf("stdout = %q, want empty: a caller would read the notice as an ID", stdout)
 	}
 }
+
+// --commit links the snapshot to an existing commit: the capture path for
+// commits Entire's git hooks never saw, such as a jj workspace's.
+func TestCheckpointCreate_CommitFlagLinksSnapshot(t *testing.T) {
+	// t.Chdir cannot coexist with t.Parallel; this test mutates process CWD.
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.WriteFile(t, dir, "test.txt", "initial")
+	testutil.GitAdd(t, dir, "test.txt")
+	testutil.GitCommit(t, dir, "initial")
+	t.Chdir(dir)
+	clearCallerSessionEnv(t)
+
+	sessionID := "2026-09-25-create-linked"
+	saveNoFileChangesSession(t, dir, sessionID,
+		`{"type":"human","message":{"content":"make a linked checkpoint"}}`+"\n")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", sessionID)
+	head := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
+
+	stdout, err := runCheckpointCreate(t, "--json", "--commit", "HEAD")
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	var got checkpointCreateJSON
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("unmarshal %q: %v", stdout, err)
+	}
+	if got.Commit != head {
+		t.Errorf("commit = %q, want resolved HEAD %q", got.Commit, head)
+	}
+
+	repo, err := gitrepo.OpenPath(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	defer repo.Close()
+	checkpointID, err := id.NewCheckpointID(got.CheckpointID)
+	if err != nil {
+		t.Fatalf("checkpoint_id %q: %v", got.CheckpointID, err)
+	}
+	summary, err := checkpoint.NewGitStore(repo, checkpoint.DefaultV1Refs()).Read(context.Background(), checkpointID)
+	if err != nil {
+		t.Fatalf("read checkpoint %s: %v", checkpointID, err)
+	}
+	if len(summary.LinkedCommits) != 1 || summary.LinkedCommits[0].SHA != head {
+		t.Errorf("linked_commits = %+v, want the single link to %s", summary.LinkedCommits, head)
+	}
+}
+
+// A --commit that names nothing is refused before a checkpoint is written, so
+// a typo cannot produce an unlinked snapshot that looks linked.
+func TestCheckpointCreate_CommitFlagUnknownRevision(t *testing.T) {
+	// t.Chdir cannot coexist with t.Parallel; this test mutates process CWD.
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.WriteFile(t, dir, "test.txt", "initial")
+	testutil.GitAdd(t, dir, "test.txt")
+	testutil.GitCommit(t, dir, "initial")
+	t.Chdir(dir)
+	clearCallerSessionEnv(t)
+
+	sessionID := "2026-09-25-create-bad-link"
+	saveNoFileChangesSession(t, dir, sessionID,
+		`{"type":"human","message":{"content":"checkpoint"}}`+"\n")
+
+	stdout, err := runCheckpointCreate(t, sessionID, "--commit", "no-such-rev")
+	if err == nil || !strings.Contains(err.Error(), "does not name a commit") {
+		t.Errorf("error = %v, want the unresolvable --commit refusal", err)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on failure", stdout)
+	}
+
+	repo, err := gitrepo.OpenPath(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	defer repo.Close()
+	checkpoints, err := checkpoint.NewGitStore(repo, checkpoint.DefaultV1Refs()).List(context.Background())
+	if err != nil {
+		t.Fatalf("list checkpoints: %v", err)
+	}
+	if len(checkpoints) != 0 {
+		t.Errorf("checkpoints = %+v, want none written", checkpoints)
+	}
+}

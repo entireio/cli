@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/redact"
 	"github.com/go-git/go-git/v6"
 	"github.com/stretchr/testify/assert"
@@ -226,4 +228,68 @@ func TestCreateSnapshotCheckpoint_RedactsUnderTheSessionLock(t *testing.T) {
 	require.True(t, probed, "redaction never ran, so the probe proves nothing")
 	assert.False(t, otherWriterGotLock, "another writer took the session lock while the snapshot was redacting")
 	assert.ErrorContains(t, probeErr, "acquire state lock")
+}
+
+// A snapshot linked to a commit records that commit on the checkpoint and
+// treats its files as committed: this is the hook-free capture path, where the
+// commit happened without Entire's post-commit hook clearing session state.
+func TestCreateSnapshotCheckpoint_LinksCommitAndAcceptsItsFiles(t *testing.T) {
+	// No t.Parallel: the setup helpers use t.Chdir.
+	sessionID := "2026-10-03-snapshot-linked"
+	repo, state := setupCondensableSessionWithTranscript(t, sessionID)
+
+	// The session's file is committed outside Entire (as jj would commit it).
+	testutil.RunGit(t, state.WorktreePath, "add", "test.txt")
+	testutil.RunGit(t, state.WorktreePath, "commit", "-m", "agent work")
+	linkedSHA := strings.TrimSpace(testutil.RunGit(t, state.WorktreePath, "rev-parse", "HEAD"))
+
+	checkpointID, err := (&ManualCommitStrategy{}).CreateSnapshotCheckpoint(
+		context.Background(), sessionID, SnapshotOptions{LinkedCommit: linkedSHA})
+	require.NoError(t, err, "the linked commit's files must not read as pending")
+
+	store := checkpoint.NewGitStore(repo, checkpoint.DefaultV1Refs())
+	summary, err := store.Read(context.Background(), checkpointID)
+	require.NoError(t, err)
+	require.Len(t, summary.LinkedCommits, 1)
+	assert.Equal(t, linkedSHA, summary.LinkedCommits[0].SHA)
+
+	// Readers find the checkpoint through the recorded link, the same way
+	// attach's trailer-less links are read back.
+	infos, err := store.List(context.Background())
+	require.NoError(t, err)
+	assert.Contains(t, checkpoint.CheckpointsLinkedTo(infos, linkedSHA), checkpointID)
+}
+
+// Linking a commit excuses only that commit's files. Work the session touched
+// but the commit did not carry is still pending, and still refuses.
+func TestCreateSnapshotCheckpoint_LinkedCommitDoesNotExcuseOtherPendingFiles(t *testing.T) {
+	// No t.Parallel: the setup helpers use t.Chdir.
+	sessionID := "2026-10-03-snapshot-linked-partial"
+	_, state := setupCondensableSessionWithTranscript(t, sessionID)
+
+	// Commit an unrelated file: test.txt stays modified in the worktree.
+	testutil.WriteFile(t, state.WorktreePath, "other.txt", "unrelated")
+	testutil.RunGit(t, state.WorktreePath, "add", "other.txt")
+	testutil.RunGit(t, state.WorktreePath, "commit", "-m", "unrelated work")
+	linkedSHA := strings.TrimSpace(testutil.RunGit(t, state.WorktreePath, "rev-parse", "HEAD"))
+
+	_, err := (&ManualCommitStrategy{}).CreateSnapshotCheckpoint(
+		context.Background(), sessionID, SnapshotOptions{LinkedCommit: linkedSHA})
+	require.ErrorIs(t, err, ErrPendingFileChanges)
+}
+
+// A linked commit that is not in this repository is refused before anything is
+// written, rather than silently producing an unlinked snapshot.
+func TestCreateSnapshotCheckpoint_UnknownLinkedCommit(t *testing.T) {
+	// No t.Parallel: the setup helpers use t.Chdir.
+	sessionID := "2026-10-03-snapshot-linked-unknown"
+	repo := setupNoFileChangesSession(t, sessionID)
+
+	_, err := (&ManualCommitStrategy{}).CreateSnapshotCheckpoint(
+		context.Background(), sessionID, SnapshotOptions{LinkedCommit: strings.Repeat("ab", 20)})
+	require.ErrorContains(t, err, "not in this repository")
+
+	checkpoints, err := checkpoint.NewGitStore(repo, checkpoint.DefaultV1Refs()).List(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, checkpoints, "no checkpoint may be written for an unresolvable link")
 }
