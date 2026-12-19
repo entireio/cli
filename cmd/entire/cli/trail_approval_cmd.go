@@ -63,6 +63,26 @@ not every repository on the trail. The branch work must be open.`),
 	return cmd
 }
 
+func newTrailUnapproveCmd(mode *trailMode) *cobra.Command {
+	var message, branch string
+	cmd := &cobra.Command{
+		Use:   "unapprove [<trail>]",
+		Short: "Withdraw your approval of a trail",
+		Long: "Withdraw your approval of a trail.\n\n" + mode.help(`If <trail> is omitted, uses the trail for the current branch (or --branch).
+Your latest decision on the trail must be an approval.`, `<trail> is a project trail number, ID, or <repo>/<number>. Without one, follow the current branch's
+parent. --repo and --branch select a working context. Only your approval of that branch is withdrawn,
+not of every repository on the trail. Your latest decision on that branch must be an approval.`) +
+			"\n\nOnly Entire-native repositories support withdrawing an approval.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return submitWorkingTrailApproval(cmd, mode, selectorFromArgs(args), branch, "withdraw", message, "Withdrew approval of")
+		},
+	}
+	cmd.Flags().StringVarP(&message, "message", "m", "", "Optional comment")
+	cmd.Flags().StringVar(&branch, "branch", "", mode.help("Branch of the trail (defaults to current); cannot be combined with a trail selector", "Select a repository branch within the trail"))
+	return cmd
+}
+
 // newTrailRequestChangesCmd keeps the removed command's name so scripts and
 // agents learn it was removed rather than seeing "unknown command".
 func newTrailRequestChangesCmd() *cobra.Command {

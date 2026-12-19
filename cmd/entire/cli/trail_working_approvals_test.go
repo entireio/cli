@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
@@ -15,7 +16,8 @@ import (
 func TestSubmitTrailApprovalUsesHTTPStatusNotResponseBody(t *testing.T) {
 	// Serial: replaces global clients.
 	for _, project := range []bool{false, true} {
-		for _, verb := range []string{"approve"} {
+		for _, verb := range []string{"approve", "unapprove"} {
+			event := map[string]string{"approve": "approve", "unapprove": "withdraw"}[verb]
 			for _, response := range []struct {
 				name   string
 				status int
@@ -25,6 +27,7 @@ func TestSubmitTrailApprovalUsesHTTPStatusNotResponseBody(t *testing.T) {
 				{"empty OK", http.StatusOK, ""},
 				{"non-JSON", http.StatusCreated, "accepted"},
 				{"rejected", http.StatusForbidden, "forbidden"},
+				{"conflict", http.StatusConflict, `{"error":"your latest decision on this trail is not an approval"}`},
 			} {
 				t.Run(fmt.Sprintf("project=%t/%s/%s", project, verb, response.name), func(t *testing.T) {
 					if project {
@@ -45,7 +48,7 @@ func TestSubmitTrailApprovalUsesHTTPStatusNotResponseBody(t *testing.T) {
 							posts++
 							var request api.TrailApprovalRequest
 							assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
-							assert.Equal(t, "approve", request.Event)
+							assert.Equal(t, event, request.Event)
 							w.WriteHeader(response.status)
 							_, err := fmt.Fprint(w, response.body)
 							assert.NoError(t, err)
@@ -66,12 +69,16 @@ func TestSubmitTrailApprovalUsesHTTPStatusNotResponseBody(t *testing.T) {
 					cmd.SetArgs([]string{verb, selector, "--repo", "gh/acme/widget", "-m", "Review decision"})
 					err := cmd.Execute()
 					require.Equal(t, 1, posts, "must not retry a successful mutation because of its body")
-					if response.status == http.StatusForbidden {
+					if response.status >= http.StatusBadRequest {
 						require.Error(t, err)
 						require.Empty(t, out.String())
+						if response.status == http.StatusConflict {
+							require.EqualError(t, err, "trail API: API error: your latest decision on this trail is not an approval (status 409)")
+						}
 					} else {
 						require.NoError(t, err)
 						require.Contains(t, out.String(), "trail #"+selector)
+						require.Equal(t, verb == "unapprove", strings.HasPrefix(out.String(), "Withdrew approval of "))
 					}
 				})
 			}

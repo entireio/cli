@@ -43,9 +43,9 @@ func summarizeTrailApprovals(approvals []api.TrailApproval) trailChangeReviews {
 	var out trailChangeReviews
 	for author, a := range latest {
 		switch a.Event {
-		case "approve":
+		case "approved", "approve":
 			out.Approved = append(out.Approved, tuiutil.SanitizeTerminalLabel(author))
-		case "request_changes":
+		case "changes_requested", "request_changes":
 			out.ChangesRequested = append(out.ChangesRequested, tuiutil.SanitizeTerminalLabel(author))
 		}
 	}
