@@ -366,12 +366,12 @@ WHERE kind = 'release' AND status = '200' AND file LIKE 'entire_%'
 GROUP BY day ORDER BY day
 ```
 
-**GitHub.** Release assets carry only a running `download_count`. The `release-download-stats` workflow runs `scripts/publish-release-downloads.sh` daily, which sends one `github_release_asset_snapshot` event per asset of every stable release (`tag`, `version`, `asset`, `artifact`, `os`, `arch`, `download_count`) with the same `POSTHOG_API_KEY` the release build stamps into the binary. Downloads per day are each snapshot minus the previous one for the same tag and asset; the first snapshot of an asset has nothing to subtract and is left out. Re-uploading an asset under the same name resets its counter, so a snapshot below the previous one counts its whole total. The inner query reads one day more than the outer one reports, so the oldest reported day still has a previous snapshot. A day the workflow missed shows up in the next day's count.
+**GitHub.** Release assets carry only a running `download_count`. The `release-download-stats` workflow runs `scripts/publish-release-downloads.sh` daily, which sends one `github_release_asset_snapshot` event per asset of every stable release (`tag`, `version`, `asset`, `artifact`, `os`, `arch`, `download_count`) with the same `POSTHOG_API_KEY` the release build stamps into the binary. Downloads per day are each snapshot minus the previous one for the same tag and asset; the first snapshot of an asset has nothing to subtract and is left out. Re-uploading an asset under the same name resets its counter, so a snapshot below the previous one counts its whole total. The workflow runs just after midnight UTC, so each difference covers the previous day and is dated there. The inner query starts a day earlier than the outer one reports, so the oldest reported day still has a previous snapshot. A day the workflow missed shows up in the next day's count.
 
 ```sql
-SELECT day, sum(if(total >= previous, total - previous, total)) AS downloads
+SELECT toDate(snap_day) - 1 AS day, sum(if(total >= previous, total - previous, total)) AS downloads
 FROM (
-  SELECT toStartOfDay(timestamp) AS day, properties.tag AS tag, properties.asset AS asset,
+  SELECT toStartOfDay(timestamp) AS snap_day, properties.tag AS tag, properties.asset AS asset,
     max(toInt(properties.download_count)) AS total,
     lagInFrame(max(toInt(properties.download_count)), 1, -1) OVER (
       PARTITION BY properties.tag, properties.asset ORDER BY toStartOfDay(timestamp)
@@ -380,9 +380,9 @@ FROM (
   WHERE event = 'github_release_asset_snapshot'
     AND timestamp >= toStartOfDay(now()) - INTERVAL 91 DAY
     AND properties.artifact = 'cli'
-  GROUP BY day, tag, asset
+  GROUP BY snap_day, tag, asset
 )
-WHERE previous >= 0 AND day >= toStartOfDay(now()) - INTERVAL 90 DAY
+WHERE previous >= 0 AND day >= today() - 90
 GROUP BY day ORDER BY day
 ```
 
