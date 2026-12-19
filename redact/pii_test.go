@@ -550,8 +550,14 @@ func TestDetectPII_AddressLocalityTail(t *testing.T) {
 		{"456 Oak Ave, Ste. 200, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
 		{"5 Main St, Suite 5, Meeting at noon", "[REDACTED_ADDRESS], Suite 5, Meeting at noon"},
 		{"Room 12, Building C", "Room 12, Building C"},
-		// A truncated ZIP+4 is refused rather than partially extended.
-		{"5 Main St, Springfield, IL 62701-12", "[REDACTED_ADDRESS], Springfield, IL 62701-12"},
+		// A truncated ZIP+4 is taken whole, whichever tail matched.
+		{"5 Main St, Springfield, IL 62701-12", "[REDACTED_ADDRESS]"},
+		{"5 Main St, OR 97477-12 today", "[REDACTED_ADDRESS] today"},
+		{"5 Main St, OR97477-12", "[REDACTED_ADDRESS]"},
+		// Unit designators match in any case inside a region-anchored span.
+		{"456 Oak Ave, APT #4, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
+		{"456 Oak Ave, apt 4, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
+		{"456 Oak Ave, SUITE 5", "[REDACTED_ADDRESS], SUITE 5"},
 		// A city word running into a token the region patterns did not
 		// take keeps the whole token, not just its letters.
 		{"221 Baker Street, London NW16XE", "[REDACTED_ADDRESS]"},

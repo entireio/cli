@@ -143,7 +143,9 @@ var (
 	// A secondary-unit designator plus its identifier and trailing comma,
 	// e.g. "Unit 12,", "Apt #4," or "Ste. 200," — only valid inside a
 	// region-anchored span.
-	addressUnitPrefix = `(?:` + addressUnitDesignators +
+	// The designator is matched in any case (APT #4, apt 4), as the
+	// city-only check below does.
+	addressUnitPrefix = `(?:(?i:` + addressUnitDesignators + `)` +
 		`\.?(?:[ \t]+#?|[ \t]*#)[ \t]*[A-Za-z0-9][A-Za-z0-9-]*[ \t]*,[ \t]*)?`
 
 	// City plus a required region: the postcode vouches for the whole span,
@@ -421,16 +423,20 @@ func extendAddressLocality(s string, end int) int {
 		}
 		m = strings.TrimSuffix(m, ".")
 		pos := end + len(m)
-		// A '-' + digit right after a ZIP means a truncated ZIP+4; refuse
-		// the partial region rather than leak the remainder.
-		if pos+1 < len(s) && s[pos] == '-' && isDigit(s[pos+1]) {
-			return end
-		}
 		// A city word that runs straight into a digit is the start of a
 		// token the region patterns did not take (London NW16XE): take the
 		// whole token rather than leave its tail in clear.
 		if re == addressTailCity && pos < len(s) && isDigit(s[pos]) {
 			for pos < len(s) && isASCIIAlnum(s[pos]) {
+				pos++
+			}
+		}
+		// A '-' + digits right after the span is a truncated or overlong
+		// ZIP+4 (62701-12, OR97477-12): take it too, so no part of the
+		// postcode is left in clear.
+		if pos+1 < len(s) && s[pos] == '-' && isDigit(s[pos+1]) {
+			pos++
+			for pos < len(s) && isDigit(s[pos]) {
 				pos++
 			}
 		}
