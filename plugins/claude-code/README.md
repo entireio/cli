@@ -1,0 +1,85 @@
+# Entire — Claude Code plugin
+
+The `entire` plugin connects Claude Code to the [Entire CLI](https://github.com/entireio/cli):
+
+- `/entire` shows Entire status; `/entire login`, `/entire logout` and the other subcommands below run the CLI without leaving the session.
+- `/entire stream` streams the current session live to Entire (this replaces the entireio/entire-stream plugin).
+- A skill (`entire:using-entire`) teaches Claude to read `entire agent-help` before running anything, to respect which commands are the user's to run, and that Entire hosts git repositories and can create them.
+- In Claude Code cloud sessions (claude.ai/code) it installs the CLI, including `git-remote-entire`, at session start.
+
+It does not capture sessions. Checkpoints come from `entire enable` in each repository (see [Why there are no capture hooks](#why-there-are-no-capture-hooks)).
+
+## Install
+
+From a shell:
+
+```sh
+claude plugin marketplace add entireio/cli
+claude plugin install entire@entire
+```
+
+Or inside Claude Code:
+
+```
+/plugin install entire --marketplace entireio/cli
+```
+
+For Claude Code cloud sessions, add the plugin at [claude.ai/customize/plugins](https://claude.ai/customize/plugins); cloud sessions only load plugins enabled on your account, not ones a repository lists.
+
+If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), set the plugin's **Entire binary** option in `/config` to the full path of `entire`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/entire` | Show Entire status for this repository and login |
+| `/entire status` | Same as bare `/entire` |
+| `/entire help` | List the `/entire` subcommands and the CLI's command map (`entire agent-help`) |
+| `/entire login` | Log in with a device code: open the URL shown and enter the code |
+| `/entire logout` | Log out of Entire |
+| `/entire stream` | Start streaming this session live to Entire (needs the CLI's stream plugin: `entire plugin install stream`) |
+| `/entire stream off` | Stop streaming (the session stays resumable) |
+| `/entire stream status` | Show whether this session is streaming |
+| `/entire <anything else>` | Hand the request to Claude, which works it out with `entire agent-help` |
+| `/entire:login` | Fallback login command for setups where plugin modules do not load (it runs the same device-code flow through Claude) |
+
+`login` is a Claude Code built-in, so `/login` is Claude's own login; use `/entire login`.
+
+The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first.
+
+## Claude Code cloud
+
+- **Install.** At session start the plugin downloads the latest CLI release archive, trying Entire's download host and then GitHub releases (only GitHub is reachable on the default cloud network), checks it against the release's `checksums.txt`, and installs `entire` and `git-remote-entire` into `/usr/local/bin` (or the plugin's data folder when that is not writable). A session that already has `entire` on `PATH` keeps it. Set `ENTIRE_PLUGIN_CLI_VERSION` in the environment to pin a version.
+- **Network.** The default "Limited" network blocks every Entire host. Add `entire.io`, `*.entire.io`, `entire.com` and `*.entire.com` to the environment's allowed domains, or login and every API command fail with `CONNECT tunnel failed, response 403`.
+- **Token store.** The cloud VM has no OS keyring, so the plugin selects Entire's file token store before you log in. Without it the login would fail after you approve the device code. Outside the cloud, on Linux with no D-Bus session (SSH boxes, containers), `/entire login` asks whether to keep the login in a file or try the keyring, and saves a file choice in Entire's `config.json`.
+- **One login per session.** Each cloud session is a fresh VM, so a login lasts only for that session; run `/entire login` again in the next one.
+- **Durable auth.** To skip the per-session login, set `ENTIRE_TOKEN` as an environment variable of the cloud environment. A personal login token placed there is never refreshed, so it stops working when it expires; a project service-account secret (see `entire service-account`) keeps working but acts as the service account, not as you. `ENTIRE_TOKEN`, when set, overrides any saved login.
+
+## Why there are no capture hooks
+
+Session capture stays with the hooks `entire enable` writes into the repository's `.claude/settings.json` (or the user settings, for `entire enable --global`). A plugin copy of those hooks would run in addition to them: Claude Code dedupes identical handlers across settings files, but never a plugin's handler against a settings one, and Entire has no turn-start/turn-end dedupe for a second copy. Every prompt and turn end would be recorded twice. Run `entire enable` in a repository to capture its sessions, in the terminal or in the cloud, since the settings file is committed with the repository.
+
+## Migrating from entire-stream
+
+1. Uninstall the old plugin: `claude plugin uninstall entire-stream@entire-stream` (or remove it at claude.ai/customize/plugins). Two plugins that both register `/entire` fight over the name.
+2. Install this one (see [Install](#install)).
+3. Note the changes:
+   - The tool is now `mcp__entire__stream` instead of `mcp__entire-stream__stream`. Update any permission rules or prompts that name it.
+   - Bare `/entire` now shows status; `/entire stream` starts streaming. `/entire stream off` and `/entire stream status` are unchanged, but the old shorthands changed: `/entire status` now shows Entire status rather than streaming status, and `/entire off` no longer stops streaming (it is handed to Claude as a request).
+   - The **Entire binary** (`entireBinary`) option is kept; set it again if you had set it on the old plugin.
+
+## Development
+
+The plugin lives in `plugins/claude-code/` of the CLI repository; the marketplace file is `.claude-plugin/marketplace.json` at the repository root.
+
+```sh
+claude plugin validate --strict plugins/claude-code   # manifest, hooks, module type check, skills and commands
+claude plugin validate --strict .                     # marketplace manifest
+claude plugin test plugins/claude-code                # module tests (hooks/*.test.ts)
+claude --plugin-dir plugins/claude-code               # load this checkout interactively
+go test ./scripts -run ClaudePlugin                   # installer script tests
+```
+
+An interactive `--plugin-dir` session writes Claude Code's module API types to `plugins/claude-code/.claude-plugin/types/` (git-ignored); `tsconfig.json` points editors at them.
+
+The design and the facts it rests on are in [docs/architecture/claude-code-plugin.md](../../docs/architecture/claude-code-plugin.md).
