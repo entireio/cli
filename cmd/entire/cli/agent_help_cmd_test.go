@@ -1090,3 +1090,222 @@ func TestAgentHelpStatus_DocumentsGlobalEnableFields(t *testing.T) {
 		}
 	}
 }
+
+// repo and project are unlisted, so the listed-group guard above never looks at
+// their children — yet they are classified per subcommand, and their groups
+// carry task-driven only because a create/clone child is. An unclassified
+// descendant would silently fall back to user-owned and drop out of the
+// drill-down note, so the whole subtree is required here.
+func TestAgentHelpClassification_RepoHostingSubtreeClassified(t *testing.T) {
+	t.Parallel()
+
+	root := NewRootCmd()
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, child := range agentHelpCommands(cmd, true) {
+			if _, ok := agentHelpClassified(agentHelpPath(child)); !ok {
+				t.Errorf("%q is unclassified; classify every repo and project subcommand", agentHelpPath(child))
+			}
+			walk(child)
+		}
+	}
+	for _, name := range []string{"repo", "project"} {
+		group := agentHelpFindChild(root, name)
+		if group == nil {
+			t.Fatalf("%s command not found", name)
+		}
+		walk(group)
+	}
+}
+
+// Repository hosting is a product surface agents should find and use: reading
+// is free, creating and cloning follow the task, and anything that changes
+// access, protection, placement, or existence stays the user's. want lists the
+// whole subtree on purpose: a sample let a write (`repo mirror resync`) be
+// promoted to read-only with every test still passing.
+func TestAgentHelpClassification_RepoHostingAudiences(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]agentHelpAudience{
+		"repo":                     agentHelpAudienceTaskDriven,
+		"repo list":                agentHelpAudienceReadOnly,
+		"repo view":                agentHelpAudienceReadOnly,
+		"repo visibility":          agentHelpAudienceReadOnly,
+		"repo visibility get":      agentHelpAudienceReadOnly,
+		"repo create":              agentHelpAudienceTaskDriven,
+		"repo clone":               agentHelpAudienceTaskDriven,
+		"repo remote":              agentHelpAudienceTaskDriven,
+		"repo remote add":          agentHelpAudienceTaskDriven,
+		"repo delete":              agentHelpAudienceUserOwned,
+		"repo edit":                agentHelpAudienceUserOwned,
+		"repo default-branch":      agentHelpAudienceUserOwned,
+		"repo grant":               agentHelpAudienceUserOwned,
+		"repo grant add":           agentHelpAudienceUserOwned,
+		"repo grant list":          agentHelpAudienceReadOnly,
+		"repo grant remove":        agentHelpAudienceUserOwned,
+		"repo invite":              agentHelpAudienceUserOwned,
+		"repo invite list":         agentHelpAudienceReadOnly,
+		"repo invite revoke":       agentHelpAudienceUserOwned,
+		"repo protection":          agentHelpAudienceUserOwned,
+		"repo protection add":      agentHelpAudienceUserOwned,
+		"repo protection list":     agentHelpAudienceReadOnly,
+		"repo protection remove":   agentHelpAudienceUserOwned,
+		"repo mirror":              agentHelpAudienceUserOwned,
+		"repo mirror list":         agentHelpAudienceReadOnly,
+		"repo mirror add":          agentHelpAudienceUserOwned,
+		"repo mirror detach":       agentHelpAudienceUserOwned,
+		"repo mirror remove":       agentHelpAudienceUserOwned,
+		"repo mirror resync":       agentHelpAudienceUserOwned,
+		"project":                  agentHelpAudienceTaskDriven,
+		"project list":             agentHelpAudienceReadOnly,
+		"project get":              agentHelpAudienceReadOnly,
+		"project create":           agentHelpAudienceTaskDriven,
+		"project delete":           agentHelpAudienceUserOwned,
+		"project grant":            agentHelpAudienceUserOwned,
+		"project grant add":        agentHelpAudienceUserOwned,
+		"project grant list":       agentHelpAudienceReadOnly,
+		"project grant remove":     agentHelpAudienceUserOwned,
+		"project invite":           agentHelpAudienceUserOwned,
+		"project invite list":      agentHelpAudienceReadOnly,
+		"project invite revoke":    agentHelpAudienceUserOwned,
+		"project agent":            agentHelpAudienceUserOwned,
+		"project agent list":       agentHelpAudienceReadOnly,
+		"project agent add":        agentHelpAudienceUserOwned,
+		"project agent setup":      agentHelpAudienceUserOwned,
+		"project agent serve":      agentHelpAudienceUserOwned,
+		"project agent run":        agentHelpAudienceUserOwned,
+		"project agent run list":   agentHelpAudienceReadOnly,
+		"project agent run show":   agentHelpAudienceReadOnly,
+		"project agent run cancel": agentHelpAudienceUserOwned,
+		"project agent run retry":  agentHelpAudienceUserOwned,
+	}
+	for path, audience := range want {
+		f, ok := agentHelpClassified(path)
+		if !ok {
+			t.Errorf("%q is unclassified", path)
+			continue
+		}
+		if f.audience != audience {
+			t.Errorf("%q audience = %s, want %s", path, agentHelpAudienceSlug(f.audience), agentHelpAudienceSlug(audience))
+		}
+		if f.listed {
+			t.Errorf("%q must stay unlisted; the curated listing has a line budget", path)
+		}
+	}
+
+	root := NewRootCmd()
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if _, ok := want[agentHelpPath(cmd)]; !ok {
+			t.Errorf("%q has no expected audience here; add it to want after deciding who may run it", agentHelpPath(cmd))
+		}
+		for _, child := range agentHelpCommands(cmd, true) {
+			walk(child)
+		}
+	}
+	for _, name := range []string{"repo", "project"} {
+		group := agentHelpFindChild(root, name)
+		if group == nil {
+			t.Fatalf("%s command not found", name)
+		}
+		walk(group)
+	}
+
+	out := renderAgentHelpTop(root, agentHelpTestRepo, true)
+	taskIdx := strings.Index(out, "when the task needs them:")
+	userIdx := strings.Index(out, "the user's — suggest, don't run:")
+	if taskIdx < 0 || userIdx < 0 || taskIdx > userIdx {
+		t.Fatalf("footer buckets missing or out of order:\n%s", out)
+	}
+	for _, name := range []string{"repo", "project"} {
+		idx := strings.Index(out[taskIdx:userIdx], " "+name+" ")
+		if idx < 0 && !strings.Contains(out[taskIdx:userIdx], " "+name+"\n") {
+			t.Errorf("%q should be named under \"when the task needs them\":\n%s", name, out)
+		}
+	}
+
+	repo := renderAgentHelpCommand(agentHelpFindChild(root, "repo"), agentHelpTestRepo, true)
+	if !strings.Contains(repo, "read-only: list, view, visibility — others write") {
+		t.Errorf("repo drill-down must name its read-only subcommands:\n%s", repo)
+	}
+}
+
+// `agent-help repo create` (text and JSON) tells an agent when to create, what
+// a create needs, and never to retry one whose readiness timed out; every repo
+// subcommand inherits the hosting overview and the git-remote-entire need.
+func TestAgentHelpRepoGuidance(t *testing.T) {
+	t.Parallel()
+
+	root := NewRootCmd()
+	repo := agentHelpFindChild(root, "repo")
+	if repo == nil {
+		t.Fatal("repo command not found")
+	}
+	create := agentHelpFindChild(repo, "create")
+	clone := agentHelpFindChild(repo, "clone")
+	if create == nil || clone == nil {
+		t.Fatal("repo create/clone not found")
+	}
+
+	overview := []string{"et/<project>/<repo>", "gh/<owner>/<repo>", "git-remote-entire"}
+	createOnly := []string{
+		"only when the user asks to create or publish one",
+		"`entire project list`",
+		"New repositories are private",
+		"never run create again to recover",
+	}
+	// Compare with whitespace collapsed, so rewrapping the prose fails nothing.
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+	text := renderAgentHelpCommand(create, agentHelpTestRepo, true)
+	js, err := renderAgentHelpJSON(root, create, agentHelpTestRepo, true)
+	if err != nil {
+		t.Fatalf("renderAgentHelpJSON: %v", err)
+	}
+	var doc agentHelpJSON
+	if err := json.Unmarshal([]byte(js), &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, want := range append(append([]string{}, overview...), createOnly...) {
+		if !strings.Contains(flat(text), want) {
+			t.Errorf("`agent-help repo create` missing %q:\n%s", want, text)
+		}
+		if !strings.Contains(flat(doc.Guidance), want) {
+			t.Errorf("`agent-help repo create --json` guidance missing %q:\n%s", want, doc.Guidance)
+		}
+	}
+
+	cloneGuidance := agentHelpGuidanceFor(clone)
+	for _, want := range overview {
+		if !strings.Contains(flat(cloneGuidance), want) {
+			t.Errorf("repo clone should inherit the repo overview (%q):\n%s", want, cloneGuidance)
+		}
+	}
+	for _, unwanted := range createOnly {
+		if strings.Contains(flat(cloneGuidance), unwanted) {
+			t.Errorf("create-only guidance %q leaked onto repo clone:\n%s", unwanted, cloneGuidance)
+		}
+	}
+
+	// The claims rest on the command's own help: keep them from drifting apart.
+	for _, fact := range []string{"New repositories are private", "Do not create again to recover"} {
+		if !strings.Contains(flat(create.Long), fact) {
+			t.Errorf("repo create help no longer says %q; re-check agentHelpGuidance[\"repo create\"]", fact)
+		}
+	}
+
+	// The text drill-down names only a group's read-only side, so the
+	// inherited guidance is the one place text says which writes are the
+	// user's. project lost its group-wide user-owned label to project create.
+	project := agentHelpFindChild(root, "project")
+	if project == nil {
+		t.Fatal("project command not found")
+	}
+	projectDelete := agentHelpFindChild(project, "delete")
+	if projectDelete == nil {
+		t.Fatal("project delete not found")
+	}
+	if text := flat(renderAgentHelpCommand(projectDelete, agentHelpTestRepo, true)); !strings.Contains(text, "Leave delete, grant, invite and agent changes to the user") {
+		t.Errorf("`agent-help project delete` must say project writes other than create are the user's:\n%s", text)
+	}
+}

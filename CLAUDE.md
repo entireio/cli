@@ -37,6 +37,7 @@ at session start. Follow its related links when the task crosses those boundarie
 | Checkpoint writes, lifecycle, sync, settings trust, redaction | [Implementation contracts](docs/development/checkpoint-implementation.md), [domain model](docs/architecture/sessions-and-checkpoints.md), [scenarios](docs/architecture/checkpoint-scenarios.md) |
 | Ref-based checkpoint backend | [Ref backend](docs/architecture/ref-checkpoint-backend.md) |
 | Agent integrations | [Agent guide](docs/architecture/agent-guide.md), [integration checklist](docs/architecture/agent-integration-checklist.md) |
+| Claude Code plugin (`plugins/claude-code/`, marketplace) | [Claude Code plugin](docs/architecture/claude-code-plugin.md) |
 | External commands or agents | [External commands](docs/architecture/external-commands.md), [agent protocol](docs/architecture/external-agent-protocol.md) |
 | Security, privacy, scanners | [Security and privacy](docs/security-and-privacy.md), [implementation contracts](docs/development/checkpoint-implementation.md) |
 | Review command | [Review architecture](docs/architecture/review-command.md) |

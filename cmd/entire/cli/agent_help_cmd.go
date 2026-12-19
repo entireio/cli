@@ -199,13 +199,78 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"logout":    {agentHelpAudienceUserOwned, false},
 	"org":       {agentHelpAudienceUserOwned, false},
 	"plugin":    {agentHelpAudienceUserOwned, false},
-	"project":   {agentHelpAudienceUserOwned, false},
-	"repo":      {agentHelpAudienceUserOwned, false},
 	"review":    {agentHelpAudienceUserOwned, false},
 	// Mints credentials and grants access.
-	"service-account":     {agentHelpAudienceUserOwned, false},
-	"project agent setup": {agentHelpAudienceUserOwned, false},
-	"project agent serve": {agentHelpAudienceUserOwned, false},
+	"service-account": {agentHelpAudienceUserOwned, false},
+
+	// ---- Repository hosting. -----------------------------------------------
+	// Entire hosts git repositories, and an agent asked to create, publish or
+	// clone one should find the commands for it rather than read the whole
+	// family as off-limits. So repo and project are classified per subcommand,
+	// and each group carries its most permissive WRITING child's audience
+	// (task-driven, as checkpoint and session do) — their drill-downs then
+	// render the read-only side by name. Everything that changes who can reach
+	// a repository, how it is protected, or whether it exists stays the user's.
+	// The whole subtree is classified, not just direct children:
+	// TestAgentHelpClassification_RepoHostingSubtreeClassified fails on a new
+	// unclassified descendant, because an unlisted group's children are not
+	// covered by the listed-group guard.
+	"repo":                 {agentHelpAudienceTaskDriven, false},
+	"repo list":            {agentHelpAudienceReadOnly, false},
+	"repo view":            {agentHelpAudienceReadOnly, false},
+	"repo visibility":      {agentHelpAudienceReadOnly, false},
+	"repo visibility get":  {agentHelpAudienceReadOnly, false},
+	"repo create":          {agentHelpAudienceTaskDriven, false},
+	"repo clone":           {agentHelpAudienceTaskDriven, false}, // local git clone only
+	"repo remote":          {agentHelpAudienceTaskDriven, false},
+	"repo remote add":      {agentHelpAudienceTaskDriven, false}, // local git config only
+	"repo delete":          {agentHelpAudienceUserOwned, false},
+	"repo edit":            {agentHelpAudienceUserOwned, false}, // visibility, i.e. who can read it
+	"repo default-branch":  {agentHelpAudienceUserOwned, false},
+	"repo grant":           {agentHelpAudienceUserOwned, false},
+	"repo grant add":       {agentHelpAudienceUserOwned, false},
+	"repo grant list":      {agentHelpAudienceReadOnly, false},
+	"repo grant remove":    {agentHelpAudienceUserOwned, false},
+	"repo invite":          {agentHelpAudienceUserOwned, false},
+	"repo invite list":     {agentHelpAudienceReadOnly, false},
+	"repo invite revoke":   {agentHelpAudienceUserOwned, false},
+	"repo protection":      {agentHelpAudienceUserOwned, false},
+	"repo protection add":  {agentHelpAudienceUserOwned, false},
+	"repo protection list": {agentHelpAudienceReadOnly, false},
+	// Removing a rule re-opens force pushes and deletion on that branch.
+	"repo protection remove": {agentHelpAudienceUserOwned, false},
+	// Mirror changes place copies on clusters, convert a mirror into a native
+	// repository, or re-sync from GitHub: each is shared state.
+	"repo mirror":        {agentHelpAudienceUserOwned, false},
+	"repo mirror list":   {agentHelpAudienceReadOnly, false},
+	"repo mirror add":    {agentHelpAudienceUserOwned, false},
+	"repo mirror detach": {agentHelpAudienceUserOwned, false},
+	"repo mirror remove": {agentHelpAudienceUserOwned, false},
+	"repo mirror resync": {agentHelpAudienceUserOwned, false},
+
+	"project":               {agentHelpAudienceTaskDriven, false},
+	"project list":          {agentHelpAudienceReadOnly, false},
+	"project get":           {agentHelpAudienceReadOnly, false},
+	"project create":        {agentHelpAudienceTaskDriven, false},
+	"project delete":        {agentHelpAudienceUserOwned, false},
+	"project grant":         {agentHelpAudienceUserOwned, false},
+	"project grant add":     {agentHelpAudienceUserOwned, false},
+	"project grant list":    {agentHelpAudienceReadOnly, false},
+	"project grant remove":  {agentHelpAudienceUserOwned, false},
+	"project invite":        {agentHelpAudienceUserOwned, false},
+	"project invite list":   {agentHelpAudienceReadOnly, false},
+	"project invite revoke": {agentHelpAudienceUserOwned, false},
+	// Review agents run on the project's pushes and can spend its credit.
+	"project agent":            {agentHelpAudienceUserOwned, false},
+	"project agent list":       {agentHelpAudienceReadOnly, false},
+	"project agent add":        {agentHelpAudienceUserOwned, false},
+	"project agent run":        {agentHelpAudienceUserOwned, false},
+	"project agent run list":   {agentHelpAudienceReadOnly, false},
+	"project agent run show":   {agentHelpAudienceReadOnly, false},
+	"project agent run cancel": {agentHelpAudienceUserOwned, false},
+	"project agent run retry":  {agentHelpAudienceUserOwned, false},
+	"project agent setup":      {agentHelpAudienceUserOwned, false}, // mints credentials
+	"project agent serve":      {agentHelpAudienceUserOwned, false},
 }
 
 // agentHelpGuidance is agent-only advice about WHEN to reach for a command,
@@ -317,6 +382,35 @@ var agentHelpGuidance = map[string]string{
 		"from `checkpoints[].commit` in `entire checkpoint list --outgoing --json`.\n" +
 		"A result with status `changed` means the checkpoint moved since that read:\n" +
 		"read the listing again and ask the user before uploading the new version.",
+
+	// Inherited by every repo subcommand, so it states the family's split
+	// rather than anything specific to one verb.
+	"repo": "Entire hosts git repositories: Entire-native ones as et/<project>/<repo>\n" +
+		"and GitHub mirrors as gh/<owner>/<repo>. Reading them (list, view,\n" +
+		"visibility get, mirror list) is safe whenever it helps. Create or clone\n" +
+		"one, or add an Entire remote, only when the task calls for it. Leave\n" +
+		"delete, edit, default-branch, grant, invite, protection and mirror changes\n" +
+		"to the user. `repo clone` and entire:// remotes need git-remote-entire on\n" +
+		"PATH: git runs it for entire:// URLs, and it ships beside entire. Pass\n" +
+		"--override to `repo remote add` only when the user asks: it repoints an\n" +
+		"existing remote, and the old URL it prints is the only record of it.",
+	"repo create": "Create a repository only when the user asks to create or publish one.\n" +
+		"It belongs to an existing project: find it with `entire project list`,\n" +
+		"and run `entire project create` only when the user asks for a new project.\n" +
+		"Pass both <name> and --project et/<project> (without a terminal it\n" +
+		"refuses otherwise). New repositories are private; pass --visibility public\n" +
+		"only when the user asks. A nonzero exit after creation (readiness not\n" +
+		"confirmed, or --visibility not applied) keeps the repository: never run\n" +
+		"create again to recover; show the user the printed recovery steps instead.",
+	// The text drill-down names only a group's read-only side ("others write"),
+	// so without this nothing in `agent-help project <verb>` text says which
+	// writes are the user's: inherited by every project subcommand.
+	"project": "A project owns repositories: et/<project> for Entire-native ones,\n" +
+		"gh/<owner> for a GitHub owner's mirrors. Reading projects (list, get, and\n" +
+		"the grant, invite and agent listings) is safe whenever it helps. Run\n" +
+		"`project create` only when the user asks for a new project. Leave delete,\n" +
+		"grant, invite and agent changes to the user: they decide who can reach the\n" +
+		"project's repositories and what runs on, and spends, its credit.",
 }
 
 // agentHelpProjectTrailGuidance replaces agentHelpGuidance for commands in the
