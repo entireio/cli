@@ -24,26 +24,50 @@ func TestAgentStamps_RecordAndTake(t *testing.T) {
 	ctx := context.Background()
 	first, second := id.MustCheckpointID("a1b2c3d4e5f6"), id.MustCheckpointID("b2c3d4e5f6a1")
 
+	// Prepare records the agent stamp after the stamp itself.
+	require.True(t, recordStampedTrailer(ctx, first))
 	recordAgentStamp(ctx, first, "sess-1")
+	require.True(t, recordStampedTrailer(ctx, second))
 	recordAgentStamp(ctx, second, "sess-2")
 
-	_, stamps := takeStampRecords(ctx)
+	commit := commitOn("", addCheckpointTrailer(addCheckpointTrailer("both\n", first), second))
+	stamps := takeStampRecords(ctx, commit).agentStamps
 	assert.Equal(t, map[id.CheckpointID]string{first: "sess-1", second: "sess-2"}, stamps)
-	_, stamps = takeStampRecords(ctx)
+	stamps = takeStampRecords(ctx, commit).agentStamps
 	assert.Empty(t, stamps, "taking consumes the record")
 }
 
 // The agent stamp joins the entry prepare wrote for the same trailer, keeping
 // the sessions it linked.
 func TestAgentStamps_KeepLinkedSessionsOfTheSameTrailer(t *testing.T) {
-	t.Chdir(setupGitRepo(t))
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+	head := testutil.GetHeadHash(t, dir)
 	cpID := id.MustCheckpointID("a1b2c3d4e5f6")
 	require.True(t, recordStampedTrailer(withLinkedSessions(context.Background(), []string{"sess-1", "sess-2"}), cpID))
 	recordAgentStamp(context.Background(), cpID, "sess-1")
 
-	linked, stamps := takeStampRecords(context.Background())
-	assert.Equal(t, map[id.CheckpointID][]string{cpID: {"sess-1", "sess-2"}}, linked)
-	assert.Equal(t, map[id.CheckpointID]string{cpID: "sess-1"}, stamps)
+	records := takeStampRecords(context.Background(), commitWith(t, dir, "agent", cpID))
+	assert.Equal(t, map[id.CheckpointID]stampedSessions{
+		cpID: {CheckpointID: cpID, SessionIDs: []string{"sess-1", "sess-2"}, AgentStamp: "sess-1", Head: head},
+	}, records.sessions)
+	assert.Equal(t, map[id.CheckpointID]string{cpID: "sess-1"}, records.agentStamps)
+}
+
+// A later prepare stamping the same reservation keeps the agent stamp an
+// earlier one recorded for it, as it did before the stamp records were
+// written together.
+func TestAgentStamps_KeptWhenTheTrailerIsStampedAgain(t *testing.T) {
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+	cpID := id.MustCheckpointID("a1b2c3d4e5f6")
+	require.True(t, recordStampedTrailer(context.Background(), cpID))
+	recordAgentStamp(context.Background(), cpID, "sess-1")
+	require.True(t, recordStampedTrailer(withLinkedSessions(context.Background(), []string{"sess-2"}), cpID))
+
+	records := takeStampRecords(context.Background(), commitWith(t, dir, "again", cpID))
+	assert.Equal(t, []string{"sess-2"}, records.sessions[cpID].SessionIDs)
+	assert.Equal(t, map[id.CheckpointID]string{cpID: "sess-1"}, records.agentStamps)
 }
 
 func TestAgentStamps_UnreadableRecordIsEmpty(t *testing.T) {
@@ -51,8 +75,7 @@ func TestAgentStamps_UnreadableRecordIsEmpty(t *testing.T) {
 	t.Chdir(dir)
 	testutil.WriteFile(t, filepath.Join(dir, ".git"), stampedSessionsFile, "not json")
 
-	_, stamps := takeStampRecords(context.Background())
-	assert.Empty(t, stamps)
+	assert.Empty(t, takeStampRecords(context.Background(), commitOn("", "")).agentStamps)
 }
 
 func TestAgentStampedFor(t *testing.T) {
