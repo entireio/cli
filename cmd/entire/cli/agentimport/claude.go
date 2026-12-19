@@ -1,9 +1,11 @@
 package agentimport
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/transcript"
+	transcriptlib "github.com/entireio/cli/transcript"
 )
 
 // claudeImporter imports Claude Code transcripts (~/.claude/projects/<slug>/*.jsonl).
@@ -59,12 +62,13 @@ func (claudeImporter) SplitTurns(sf SessionFile, full []byte) ([]Turn, error) {
 				return nil, nil
 			}
 			return &Turn{
-				UUID:       rec.UUID,
-				Prompt:     transcript.ExtractUserContent(rec.Message),
-				Model:      modelInRange(rawLines, start, end),
-				CreatedAt:  parseTimestamp(rec.Timestamp),
-				Tokens:     tokens,
-				CommitSHAs: commitSHAsInRange(rawLines, start, end),
+				UUID:          rec.UUID,
+				Prompt:        transcript.ExtractUserContent(rec.Message),
+				Model:         modelInRange(rawLines, start, end),
+				CreatedAt:     parseTimestamp(rec.Timestamp),
+				Tokens:        tokens,
+				CommitSHAs:    commitSHAsInRange(rawLines, start, end),
+				CommitWindows: commitWindowsInRange(rawLines, start, end),
 			}, nil
 		})
 }
@@ -128,6 +132,173 @@ func commitSHAsInRange(rawLines [][]byte, start, end int) []string {
 		}
 	}
 	return shas
+}
+
+var (
+	// commitCommandPattern matches a shell command that runs git, any global
+	// options (-C dir, -c key=val, --no-pager, ...), then a subcommand that
+	// writes commits onto the current branch. Merge, cherry-pick, revert,
+	// rebase and am count alongside commit because agents land commits through
+	// them too. The subcommand must end there, so commit-tree and merge-base
+	// don't match.
+	commitCommandPattern = regexp.MustCompile(`\bgit(?:\s+-[Cc]\s+\S+|\s+--?[A-Za-z][\w-]*(?:=\S+)?)*\s+(commit|cherry-pick|revert|merge|rebase|am)(?:\s|[;&|)]|$)`)
+	nonCommitFlagPattern = regexp.MustCompile(`(?:^|\s)(?:--dry-run|-h|--help)(?:\s|$)`)
+	abortOrQuitPattern   = regexp.MustCompile(`(?:^|\s)--(?:abort|quit)(?:\s|$)`)
+	loneGitCommitPrefix  = regexp.MustCompile(`^\s*git(?:\s+-[Cc]\s+\S+|\s+--?[A-Za-z][\w-]*(?:=\S+)?)*\s+commit(?:\s|$)`)
+	heredocStartPattern  = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_]\w*)['"]?`)
+)
+
+// matchesCommitCommand reports whether cmd contains a commit-writing git
+// invocation, excluding flags that never write a commit (--dry-run, -h/--help,
+// and --abort/--quit on multi-step operations).
+func matchesCommitCommand(cmd string) bool {
+	for _, loc := range commitCommandPattern.FindAllStringSubmatchIndex(cmd, -1) {
+		subcmd := cmd[loc[2]:loc[3]]
+		rest := cmd[loc[0]:]
+		if sep := strings.IndexAny(rest, ";&|)\n"); sep >= 0 {
+			rest = rest[:sep]
+		}
+		if nonCommitFlagPattern.MatchString(rest) {
+			continue
+		}
+		if subcmd != "commit" && abortOrQuitPattern.MatchString(rest) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isLoneGitCommit reports whether cmd is a single git commit invocation with no
+// chained commands. Failed (is_error) lone commits did not create a commit and
+// can be skipped without dropping a chained command like "git commit && npm
+// test" that failed after committing.
+func isLoneGitCommit(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if !loneGitCommitPrefix.MatchString(cmd) {
+		return false
+	}
+	firstLine, rest, hasNewline := strings.Cut(cmd, "\n")
+	if strings.ContainsAny(firstLine, ";&|") {
+		return false
+	}
+	if !hasNewline {
+		return true
+	}
+	m := heredocStartPattern.FindStringSubmatch(firstLine)
+	if m == nil {
+		return false
+	}
+	delim := m[1]
+	lines := strings.Split(rest, "\n")
+	for i, line := range lines {
+		if strings.TrimLeft(line, "\t") == delim {
+			tail := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+			return tail == "" || tail == `)"` || tail == `)'` || tail == `)`
+		}
+	}
+	return false
+}
+
+// The closing quote keeps toolUseToken from matching "tool_use_id", which
+// every tool_result line carries.
+var (
+	toolUseToken    = []byte(`"tool_use"`)
+	toolResultToken = []byte(`"tool_result"`)
+)
+
+type pendingCommitCall struct {
+	at         time.Time
+	loneCommit bool
+}
+
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
+}
+
+type claudeToolLine struct {
+	Type      string `json:"type"`
+	Timestamp string `json:"timestamp"`
+	Message   struct {
+		Content []claudeContentBlock `json:"content"`
+	} `json:"message"`
+}
+
+// commitWindowsInRange returns the spans of the Bash calls within [start, end)
+// whose command matches matchesCommitCommand, in result order. Each runs from
+// the line holding the tool_use to the line holding its tool_result, so a
+// commit made by the call has a committer time inside it. The start is
+// truncated to the second because git's committer time has second precision.
+// A call with no result in the turn has no end and is skipped, as is a lone
+// git commit whose tool_result reports is_error. A background call's result
+// arrives before its command finishes, so its commit lands after the span and
+// the turn falls back.
+func commitWindowsInRange(rawLines [][]byte, start, end int) []TimeWindow {
+	var windows []TimeWindow
+	calls := make(map[string]pendingCommitCall) // tool_use id -> pending Bash call
+	for i := start; i < end && i < len(rawLines); i++ {
+		raw := rawLines[i]
+		// Byte probes skip the JSON decode on the many lines that can't
+		// matter; tool results routinely run to megabytes.
+		mayCall := bytes.Contains(raw, toolUseToken)
+		mayResult := len(calls) > 0 && bytes.Contains(raw, toolResultToken)
+		if !mayCall && !mayResult {
+			continue
+		}
+		var rec claudeToolLine
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			continue
+		}
+		at := parseTimestamp(rec.Timestamp)
+		if at.IsZero() {
+			continue
+		}
+		switch rec.Type {
+		case transcriptlib.TypeAssistant:
+			recordPendingCommitCalls(rec.Message.Content, at, calls)
+		case transcriptlib.TypeUser:
+			windows = closePendingCommitCalls(rec.Message.Content, at, calls, windows)
+		}
+	}
+	return windows
+}
+
+func recordPendingCommitCalls(blocks []claudeContentBlock, at time.Time, calls map[string]pendingCommitCall) {
+	for _, block := range blocks {
+		if block.Type != transcriptlib.ContentTypeToolUse || block.Name != "Bash" || block.ID == "" {
+			continue
+		}
+		var input transcript.ToolInput
+		if json.Unmarshal(block.Input, &input) != nil || !matchesCommitCommand(input.Command) {
+			continue
+		}
+		calls[block.ID] = pendingCommitCall{
+			at:         at.Truncate(time.Second),
+			loneCommit: isLoneGitCommit(input.Command),
+		}
+	}
+}
+
+func closePendingCommitCalls(blocks []claudeContentBlock, at time.Time, calls map[string]pendingCommitCall, windows []TimeWindow) []TimeWindow {
+	for _, block := range blocks {
+		if block.Type != "tool_result" {
+			continue
+		}
+		call, ok := calls[block.ToolUseID]
+		if !ok {
+			continue
+		}
+		if !block.IsError || !call.loneCommit {
+			windows = append(windows, TimeWindow{Start: call.at, End: at})
+		}
+		delete(calls, block.ToolUseID)
+	}
+	return windows
 }
 
 // isUserPromptLine reports whether a raw JSONL line is a genuine user-prompt
