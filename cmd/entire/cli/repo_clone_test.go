@@ -1677,9 +1677,10 @@ func TestRepoClone_TargetDirIsNotCanonicalized(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	argsFile := filepath.Join(binDir, "args")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n"
+	script := "#!/bin/sh\nprintf '%s ' \"$@\" >> '" + argsFile + "'\necho >> '" + argsFile + "'\necho origin/main\n"
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir)
+	t.Chdir(t.TempDir())
 
 	c := serveNativeRepo(t, coreapi.Repo{
 		ID:              testNativeRepoULID,
@@ -1700,5 +1701,9 @@ func TestRepoClone_TargetDirIsNotCanonicalized(t *testing.T) {
 
 	data, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
-	require.Equal(t, "clone\nentire://aws-ap-southeast-2.entire.io/et/paul/dogbark\nentire.com/et/paul/dogbark\n", string(data))
+	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.GreaterOrEqual(t, len(calls), 3)
+	require.Equal(t, "--version ", calls[0])
+	require.Equal(t, "init -q -- entire.com/et/paul/dogbark ", calls[1])
+	require.Equal(t, "-C entire.com/et/paul/dogbark remote add origin entire://aws-ap-southeast-2.entire.io/et/paul/dogbark ", calls[2])
 }
