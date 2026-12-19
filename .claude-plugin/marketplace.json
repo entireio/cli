@@ -1,0 +1,14 @@
+{
+  "name": "entire",
+  "owner": {
+    "name": "Entire"
+  },
+  "description": "Claude Code plugins for the Entire CLI.",
+  "plugins": [
+    {
+      "name": "entire",
+      "source": "./plugins/claude-code",
+      "description": "Use the Entire CLI from Claude Code: /entire status, login and live streaming, guidance for entire agent-help and Entire-hosted repositories, and automatic CLI install in Claude Code cloud sessions."
+    }
+  ]
+}
