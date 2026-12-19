@@ -1709,6 +1709,39 @@ func TestPushWithOptions_ErrorCarriesRemoteRejectionReason(t *testing.T) {
 	assert.Contains(t, err.Error(), "remote rejected")
 }
 
+func TestPushWithOptions_DryRunIsolatesPorcelainAndSkipsNegotiation(t *testing.T) {
+	const ref = "refs/entire/checkpoints/W1/X"
+	tmpDir := t.TempDir()
+	bareDir := filepath.Join(tmpDir, "bare.git")
+	workDir := filepath.Join(tmpDir, "work")
+	refspec := "HEAD:" + ref
+	runIsolatedGit(t, "", "init", "--bare", bareDir)
+	testutil.InitRepo(t, workDir)
+	testutil.WriteFile(t, workDir, "f.txt", "seed")
+	testutil.GitAdd(t, workDir, "f.txt")
+	testutil.GitCommit(t, workDir, "seed")
+	runIsolatedGit(t, workDir, "push", bareDir, refspec)
+	runIsolatedGit(t, workDir, "config", "push.negotiate", "true")
+
+	tracePath := filepath.Join(tmpDir, "trace.json")
+	t.Setenv("GIT_TRACE", "1")
+	t.Setenv("GIT_TRACE2_EVENT", tracePath)
+	result, err := PushWithOptions(t.Context(), PushOptions{
+		Remote:   bareDir,
+		RefSpecs: []string{refspec},
+		Dir:      workDir,
+		DryRun:   true,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, result.Output, "=\t"+refspec+"\t")
+	assert.NotContains(t, result.Output, "trace:", "Git's stderr is not porcelain")
+
+	trace, err := os.ReadFile(tracePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(trace), "git-receive-pack")
+	assert.NotContains(t, string(trace), `"--negotiate-only"`)
+}
+
 // A failed fetch used to return a bare "git fetch: exit status N", so the
 // strategy layer grew its own copy of this folding — without the URL redaction
 // that makes it safe to log. Both now live here, for every Fetch caller.

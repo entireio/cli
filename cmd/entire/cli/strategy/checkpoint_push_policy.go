@@ -387,6 +387,7 @@ var ErrCheckpointPushDisabled = errors.New("checkpoint pushing is disabled in se
 type CheckpointPushRequest struct {
 	Ref    plumbing.ReferenceName
 	Commit plumbing.Hash
+	Verify bool
 }
 
 // CheckpointPushStatus is what happened to one CheckpointPushRequest.
@@ -405,10 +406,11 @@ const (
 // CheckpointPushOutcome reports one target. Commit is the version sent, or
 // for a changed target the version that is now waiting instead.
 type CheckpointPushOutcome struct {
-	Target CheckpointPushRequest
-	Commit plumbing.Hash
-	Status CheckpointPushStatus
-	Err    error
+	Target       CheckpointPushRequest
+	Commit       plumbing.Hash
+	Status       CheckpointPushStatus
+	Err          error
+	Verification *CheckpointPushVerification
 }
 
 // CheckpointPushReport is the result of PushCheckpoints, one outcome per
@@ -424,6 +426,11 @@ type CheckpointPushReport struct {
 // and the policy only governs what uploads without being named. It returns
 // ErrOutgoingNeedsGitRefs on the git-branch backend.
 func PushCheckpoints(ctx context.Context, targets []CheckpointPushRequest) (CheckpointPushReport, error) {
+	for _, target := range targets {
+		if target.Verify && target.Commit.IsZero() {
+			return CheckpointPushReport{}, errors.New("checkpoint push verification needs an exact commit")
+		}
+	}
 	isRefs, err := primaryBackendIsGitRefs(ctx)
 	if err != nil {
 		return CheckpointPushReport{}, err
@@ -467,15 +474,21 @@ func PushCheckpoints(ctx context.Context, targets []CheckpointPushRequest) (Chec
 
 	missing := missingCheckpointRefs(repo, targets, waiting)
 	report := CheckpointPushReport{Remote: syncRemote.Name}
-	if len(selection.refs) == 0 {
-		report.Outcomes = checkpointPushOutcomes(targets, waiting, missing, checkpointFlushResult{}, nil)
-		return report, nil
+	var result checkpointFlushResult
+	var flushErr error
+	if len(selection.refs) > 0 {
+		if opfErr := opfGateForCheckpointRefs(ctx, repo); opfErr != nil {
+			return report, fmt.Errorf("checkpoint refs stay queued: %w", opfErr)
+		}
+		result, flushErr = flushCheckpointRefs(ctx, repo, ps, selection)
 	}
-	if opfErr := opfGateForCheckpointRefs(ctx, repo); opfErr != nil {
-		return report, fmt.Errorf("checkpoint refs stay queued: %w", opfErr)
-	}
-	result, flushErr := flushCheckpointRefs(ctx, repo, ps, selection)
 	report.Outcomes = checkpointPushOutcomes(targets, waiting, missing, result, flushErr)
+	for i := range report.Outcomes {
+		outcome := &report.Outcomes[i]
+		if outcome.Target.Verify && (outcome.Status == CheckpointPushUploaded || outcome.Status == CheckpointPushNotWaiting) {
+			outcome.Verification = verifyCheckpointAtPushDestination(ctx, ps, outcome.Target)
+		}
+	}
 	if flushErr != nil {
 		logging.Warn(ctx, "checkpoint push: delivery failed",
 			slog.String("error", flushErr.Error()))

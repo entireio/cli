@@ -16,8 +16,9 @@ import (
 )
 
 type checkpointPushFlags struct {
-	all  bool
-	json bool
+	all    bool
+	json   bool
+	verify bool
 }
 
 // checkpointPushJSON is `entire checkpoint push --json`. Results is never null.
@@ -29,12 +30,13 @@ type checkpointPushJSON struct {
 }
 
 type checkpointPushResultJSON struct {
-	CheckpointID    string `json:"checkpoint_id,omitempty"`
-	Ref             string `json:"ref"`
-	Commit          string `json:"commit,omitempty"`
-	RequestedCommit string `json:"requested_commit,omitempty"`
-	Status          string `json:"status"`
-	Error           string `json:"error,omitempty"`
+	CheckpointID    string                               `json:"checkpoint_id,omitempty"`
+	Ref             string                               `json:"ref"`
+	Commit          string                               `json:"commit,omitempty"`
+	RequestedCommit string                               `json:"requested_commit,omitempty"`
+	Status          string                               `json:"status"`
+	Error           string                               `json:"error,omitempty"`
+	Verification    *strategy.CheckpointPushVerification `json:"verification,omitempty"`
 }
 
 func newCheckpointPushCmd() *cobra.Command {
@@ -62,10 +64,14 @@ is still its current version: if it changed since you looked, it is not sent.
 checkpoint as <checkpoint-id>@<commit>, using the commit --outgoing --json
 reports. With no arguments, it lists what is waiting and uploads nothing.
 
+--verify takes one <checkpoint-id>@<commit> and checks the exact ref tip
+at the current push destination, even if that checkpoint is no longer waiting.
+
 Examples:
   entire checkpoint push <id>
   entire checkpoint push --all
-  entire checkpoint push <id>@<commit> --json`,
+  entire checkpoint push <id>@<commit> --json
+  entire checkpoint push <id>@<commit> --verify --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			if !flags.json {
@@ -85,6 +91,7 @@ Examples:
 	}
 	cmd.Flags().BoolVar(&flags.all, "all", false, "Upload every waiting checkpoint (needs a terminal)")
 	cmd.Flags().BoolVar(&flags.json, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&flags.verify, "verify", false, "Check one exact checkpoint version on the push destination")
 	return cmd
 }
 
@@ -93,6 +100,9 @@ func runCheckpointPush(cmd *cobra.Command, args []string, flags checkpointPushFl
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if flags.all && len(args) > 0 {
 		return errors.New("--all cannot be combined with checkpoint IDs")
+	}
+	if flags.verify && (len(args) != 1 || !strings.Contains(args[0], "@")) {
+		return errors.New("--verify needs one checkpoint in <checkpoint-id>@<commit> form")
 	}
 	if checkDisabledGuard(ctx, errOut) {
 		return NewSilentError(errors.New("entire is disabled in this repository"))
@@ -121,6 +131,7 @@ func runCheckpointPush(cmd *cobra.Command, args []string, flags checkpointPushFl
 			return err
 		}
 		requests = parsed
+		requests[0].Verify = flags.verify
 	}
 	if len(requests) == 0 {
 		fmt.Fprintln(errOut, "No checkpoints are waiting to upload.")
@@ -146,10 +157,17 @@ func runCheckpointPush(cmd *cobra.Command, args []string, flags checkpointPushFl
 	} else {
 		writeCheckpointPushText(out, report)
 	}
-	for _, outcome := range report.Outcomes {
-		// Already uploaded is done, not a failure; everything else is.
+	return checkpointPushExitError(report.Outcomes)
+}
+
+func checkpointPushExitError(outcomes []strategy.CheckpointPushOutcome) error {
+	for _, outcome := range outcomes {
+		// Preserve the queue-based exit status unless verification was requested.
 		if outcome.Status != strategy.CheckpointPushUploaded && outcome.Status != strategy.CheckpointPushNotWaiting {
 			return NewSilentError(errors.New("some checkpoints were not uploaded"))
+		}
+		if outcome.Verification != nil && outcome.Verification.Status != strategy.CheckpointPushConfirmed {
+			return NewSilentError(errors.New("could not confirm the checkpoint on the push destination"))
 		}
 	}
 	return nil
@@ -225,8 +243,9 @@ func checkpointPushResults(report strategy.CheckpointPushReport) []checkpointPus
 	results := make([]checkpointPushResultJSON, 0, len(report.Outcomes))
 	for _, outcome := range report.Outcomes {
 		result := checkpointPushResultJSON{
-			Ref:    outcome.Target.Ref.String(),
-			Status: string(outcome.Status),
+			Ref:          outcome.Target.Ref.String(),
+			Status:       string(outcome.Status),
+			Verification: outcome.Verification,
 		}
 		if cid, ok := checkpoint.ParseRef(outcome.Target.Ref); ok {
 			result.CheckpointID = cid.String()
@@ -273,6 +292,22 @@ func writeCheckpointPushText(w io.Writer, report strategy.CheckpointPushReport) 
 		case strategy.CheckpointPushFailed:
 			fmt.Fprintf(w, "%s  failed: %v; it stays queued\n", label, outcome.Err)
 		}
+		if outcome.Verification != nil {
+			writeCheckpointPushVerification(w, label, outcome.Verification)
+		}
+	}
+}
+
+func writeCheckpointPushVerification(w io.Writer, label string, result *strategy.CheckpointPushVerification) {
+	switch result.Status {
+	case strategy.CheckpointPushConfirmed:
+		fmt.Fprintf(w, "%s  verified on the push destination at %s\n", label, result.RemoteCommit)
+	case strategy.CheckpointPushNotAdvertised:
+		fmt.Fprintf(w, "%s  the push destination did not advertise the checkpoint ref\n", label)
+	case strategy.CheckpointPushDifferentTip:
+		fmt.Fprintf(w, "%s  the push destination has a different checkpoint version\n", label)
+	case strategy.CheckpointPushVerificationUnknown:
+		fmt.Fprintf(w, "%s  could not verify the checkpoint on the push destination: %s\n", label, result.Error)
 	}
 }
 

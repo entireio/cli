@@ -30,6 +30,10 @@ type checkpointPushResultJSON struct {
 	RequestedCommit string `json:"requested_commit"`
 	Status          string `json:"status"`
 	Error           string `json:"error"`
+	Verification    *struct {
+		Status       string `json:"status"`
+		RemoteCommit string `json:"remote_commit"`
+	} `json:"verification"`
 }
 
 func (r checkpointPushJSON) status(t *testing.T, checkpointID string) string {
@@ -432,6 +436,73 @@ func TestCheckpointPush_AlreadyUploadedSucceeds(t *testing.T) {
 	result, err := runCheckpointPushJSON(t, env, false, pinned)
 	require.NoError(t, err, "a rerun after the upload is not a failure")
 	require.Equal(t, "not_waiting", result.status(t, work))
+	require.Nil(t, result.Results[0].Verification, "verification is opt-in")
+}
+
+func TestCheckpointPush_VerifyUsesPushDestination(t *testing.T) {
+	t.Parallel()
+	env := newOutgoingEnv(t)
+	fetchDir := env.SetupBareRemote()
+	pushDir := t.TempDir()
+	testutil.RunGit(t, pushDir, "init", "--bare")
+	// Git resolves this chain once. Passing the expanded push URL to a new
+	// ls-remote invocation would apply the second rule and check the fetch repo.
+	testutil.RunGit(t, env.RepoDir, "config", "url."+pushDir+".insteadOf", "checkpoint-write:")
+	testutil.RunGit(t, env.RepoDir, "config", "url."+fetchDir+".insteadOf", pushDir)
+	testutil.RunGit(t, env.RepoDir, "remote", "set-url", "--push", "origin", "checkpoint-write:")
+	env.setGitConfigBaseline()
+	setCheckpointPushPolicy(t, env, "manual")
+	work := createCheckpointedCommit(t, env, "Some work", "work.go", "package work", "Some work")
+	commit := outgoingCommit(t, env, work)
+	pin := work + "@" + commit
+
+	first, err := runCheckpointPushJSON(t, env, false, "--verify", pin)
+	require.NoError(t, err)
+	require.Equal(t, "uploaded", first.status(t, work))
+	require.NotNil(t, first.Results[0].Verification)
+	require.Equal(t, "confirmed", first.Results[0].Verification.Status)
+	require.Equal(t, commit, first.Results[0].Verification.RemoteCommit)
+
+	// A dry run should work without asking a signer or sending push options.
+	testutil.RunGit(t, env.RepoDir, "config", "push.gpgSign", "true")
+	testutil.RunGit(t, env.RepoDir, "config", "push.pushOption", "test-option")
+	retry, err := runCheckpointPushJSON(t, env, false, "--verify", pin)
+	testutil.RunGit(t, env.RepoDir, "config", "--unset", "push.gpgSign")
+	testutil.RunGit(t, env.RepoDir, "config", "--unset", "push.pushOption")
+	env.setGitConfigBaseline()
+	require.NoError(t, err)
+	require.Equal(t, "not_waiting", retry.status(t, work))
+	require.NotNil(t, retry.Results[0].Verification)
+	require.Equal(t, "confirmed", retry.Results[0].Verification.Status)
+
+	ref := first.Results[0].Ref
+	testutil.RunGit(t, env.RepoDir, "push", "--no-verify", fetchDir, ref+":"+ref)
+	testutil.RunGit(t, pushDir, "update-ref", "-d", ref)
+	absent, err := runCheckpointPushJSON(t, env, false, "--verify", pin)
+	require.Error(t, err)
+	require.Equal(t, "not_waiting", absent.status(t, work))
+	require.NotNil(t, absent.Results[0].Verification)
+	require.Equal(t, "not_advertised", absent.Results[0].Verification.Status,
+		"the fetch repository has the ref, but the push repository does not")
+
+	require.Empty(t, testutil.RunGit(t, pushDir, "for-each-ref", "--format=%(refname)", ref),
+		"verification must not recreate the ref")
+	testutil.RunGit(t, env.RepoDir, "push", "--no-verify", "origin", "HEAD:"+ref)
+	different, err := runCheckpointPushJSON(t, env, false, "--verify", pin)
+	require.Error(t, err)
+	require.NotNil(t, different.Results[0].Verification)
+	require.Equal(t, "different_tip", different.Results[0].Verification.Status)
+	require.Empty(t, different.Results[0].Verification.RemoteCommit)
+	require.Equal(t, strings.TrimSpace(testutil.RunGit(t, env.RepoDir, "rev-parse", "HEAD")),
+		strings.TrimSpace(testutil.RunGit(t, pushDir, "rev-parse", ref)),
+		"verification must not overwrite the different version")
+
+	testutil.RunGit(t, env.RepoDir, "remote", "set-url", "--push", "origin", filepath.Join(t.TempDir(), "missing.git"))
+	env.setGitConfigBaseline()
+	unreachable, err := runCheckpointPushJSON(t, env, false, "--verify", pin)
+	require.Error(t, err)
+	require.NotNil(t, unreachable.Results[0].Verification)
+	require.Equal(t, "unknown", unreachable.Results[0].Verification.Status)
 }
 
 // A bare push only lists, which is a text view. With --json it is refused,

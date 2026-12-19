@@ -488,7 +488,7 @@ func FetchBlobs(ctx context.Context, remote string, hashes []string) error {
 	return nil
 }
 
-// PushResult holds raw porcelain output from git push.
+// PushResult holds porcelain stdout for a dry run and combined Git output for a push.
 type PushResult struct {
 	Output string
 }
@@ -499,6 +499,7 @@ type PushOptions struct {
 	RefSpecs  []string
 	ExtraArgs []string // additional flags before remote
 	Dir       string
+	DryRun    bool // compare the requested refs without sending updates
 }
 
 // Push runs git push --no-verify --porcelain with token injection.
@@ -520,19 +521,42 @@ func PushWithOptions(ctx context.Context, opts PushOptions) (PushResult, error) 
 
 	args := []string{"push", "--no-verify", "--porcelain"}
 	args = append(args, opts.ExtraArgs...)
+	if opts.DryRun {
+		args = append(args, "--dry-run", "--no-signed", "--no-follow-tags", "--recurse-submodules=no")
+	}
 	args = append(args, pushTarget)
 	args = append(args, opts.RefSpecs...)
 
 	cmd := newCommand(ctx, args...)
+	if opts.DryRun {
+		// Reset configured push options. --no-push-option on its own
+		// leaves Git free to fall back to push.pushOption from config.
+		// Skip negotiation too, since the dry run never sends a pack.
+		cmd.Args = append([]string{
+			cmd.Args[0], "-c", "push.pushOption=", "-c", "push.negotiate=false",
+		}, cmd.Args[1:]...)
+	}
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
 	disableTerminalPrompt(cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return PushResult{Output: string(output)}, fmt.Errorf("git push: %w", formatGitPushError(ctx, err, output, pushTarget))
+	var output, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if opts.DryRun {
+		// Only Git's stdout carries porcelain status. Transport diagnostics
+		// on stderr can look like a ref status.
+		cmd.Stderr = &stderr
 	}
-	return PushResult{Output: string(output)}, nil
+	err = cmd.Run()
+	result := PushResult{Output: output.String()}
+	if err != nil {
+		diagnostics := output.Bytes()
+		if stderr.Len() > 0 {
+			diagnostics = append(stderr.Bytes(), diagnostics...)
+		}
+		return result, fmt.Errorf("git push: %w", formatGitPushError(ctx, err, diagnostics, pushTarget))
+	}
+	return result, nil
 }
 
 // PushError retains bounded Git diagnostics in two forms: a single-line Error
@@ -558,8 +582,8 @@ func (e *PushError) Output() string { return e.output }
 // formatGitPushError enriches a failed push with git's own output, so a caller
 // that logs only the error still learns why the remote said no.
 //
-// formatGitCommandError cannot do this job: it reads exitErr.Stderr, which the
-// os/exec contract populates only for Output(), and Push uses CombinedOutput().
+// formatGitCommandError reads exitErr.Stderr, which os/exec populates for
+// Output() with no explicit stderr writer. Push captures diagnostics itself.
 // The remote's reason — "push declined due to repository rule violations" from a
 // secret-scanning or ruleset block, "non-fast-forward", "repository not found",
 // an auth failure — therefore lives in the combined output, and dropping it
