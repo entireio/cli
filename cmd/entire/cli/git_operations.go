@@ -408,7 +408,8 @@ func FetchAndCheckoutRemoteBranch(ctx context.Context, branchName string) error 
 // fallback by resume/explain when the tree-only probe is insufficient (e.g.
 // the metadata.json blob is missing).
 func FetchMetadataBranch(ctx context.Context) error {
-	return fetchMetadataFromReadRemotes(ctx, true /* noFilter */)
+	_, err := fetchMetadataFromReadRemotes(ctx, true /* noFilter */) //nolint:errcheck // the first value is an unreadable candidate, which only readMetadataTree reports
+	return err
 }
 
 // FetchMetadataTreeOnly fetches the entire/checkpoints/v1 commit+tree graph
@@ -430,15 +431,22 @@ func FetchMetadataBranch(ctx context.Context) error {
 // fetch removes the boundary left by a prior --depth=1 fetch rather than letting
 // it linger forever, without deepening an independently-shallow source tree.
 func FetchMetadataTreeOnly(ctx context.Context) error {
-	return fetchMetadataFromReadRemotes(ctx, false /* noFilter */)
+	_, err := fetchMetadataFromReadRemotes(ctx, false /* noFilter */) //nolint:errcheck // the first value is an unreadable candidate, which only readMetadataTree reports
+	return err
 }
 
 // fetchMetadataFromReadRemotes fetches the metadata branch from every checkpoint
 // read candidate. A successful branch fetch does not prove that branch contains
 // the checkpoint a caller will request, so stopping at the first existing branch
 // would let partial elected-remote history hide legacy origin data. Candidate
-// failures are logged; the operation succeeds when any candidate was fetched,
-// and surfaces the first error only when every candidate fails.
+// failures are logged; the operation succeeds when any candidate was fetched.
+// When every candidate fails, the error wraps plumbing.ErrReferenceNotFound only
+// if every candidate answered without the branch (or the repository provably
+// has no remotes); a candidate that could not be read is returned instead.
+//
+// unreadable is the first candidate that could not be read, and it is set even
+// when another candidate fetched and err is nil: the branch that was fetched
+// does not say what the unreadable remote holds.
 //
 // Local-ref advancement is confined to the elected checkpoint sync remote: a
 // successful fetch from the legacy origin tier only updates origin's tracking
@@ -448,11 +456,14 @@ func FetchMetadataTreeOnly(ctx context.Context) error {
 // that produced the chain (never inferred from the chain's first entry, which
 // can be the fail-open origin), so chain and election cannot disagree
 // mid-operation.
-func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) error {
+func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) (unreadable, err error) {
 	resolution := strategy.CheckpointReadRemotesWithElection(ctx)
 	candidates := resolution.Candidates
 	if len(candidates) == 0 {
-		return errors.New("no git remotes configured to fetch checkpoint metadata from")
+		if resolution.ElectionErr == nil && remote.RepoHasNoRemotes(ctx) {
+			return nil, fmt.Errorf("no git remotes configured to fetch checkpoint metadata from: %w", plumbing.ErrReferenceNotFound)
+		}
+		return nil, errors.New("no checkpoint read remote to fetch checkpoint metadata from")
 	}
 
 	// Per-candidate budgets (inside fetchMetadataFromRemote) nested in one chain
@@ -461,7 +472,7 @@ func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) error {
 	chainCtx, cancelChain := remote.WithReadChainBudget(ctx)
 	defer cancelChain()
 
-	var firstErr error
+	var failure, absence error
 	fetched := false
 	for i, remoteName := range candidates {
 		// After one successful fetch, later (legacy) candidates are fetched
@@ -483,8 +494,13 @@ func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) error {
 			fetched = true
 			continue
 		}
-		if firstErr == nil {
-			firstErr = err
+		switch {
+		case errors.Is(err, plumbing.ErrReferenceNotFound):
+			if absence == nil {
+				absence = err
+			}
+		case failure == nil:
+			failure = err
 		}
 		logging.Debug(ctx, "metadata branch fetch: read candidate failed",
 			slog.String("candidate", remoteName),
@@ -492,9 +508,12 @@ func fetchMetadataFromReadRemotes(ctx context.Context, noFilter bool) error {
 			slog.String("error", err.Error()))
 	}
 	if fetched {
-		return nil
+		return failure, nil
 	}
-	return firstErr
+	if failure != nil {
+		return failure, failure
+	}
+	return nil, absence
 }
 
 // metadataTrackingRefExists reports whether remoteName's tracking ref for the
@@ -579,7 +598,8 @@ func fetchMetadataFromRemote(ctx context.Context, remoteName string, noFilter, a
 		if ctx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("fetch timed out after %s", budget.Round(time.Second))
 		}
-		return formatFilteredFetchError("failed to fetch "+branchName, fetchTarget, fetchErr)
+		return remote.ClassifyFailedRefFetch(ctx, fetchTarget, plumbing.NewBranchReferenceName(branchName), //nolint:wrapcheck // returns the fetch error below or one naming the absent branch
+			formatFilteredFetchError("failed to fetch "+branchName, fetchTarget, fetchErr))
 	}
 
 	repo, err := openRepository(ctx)
@@ -605,11 +625,13 @@ func fetchMetadataFromRemote(ctx context.Context, remoteName string, noFilter, a
 
 // FetchMetadataFromCheckpointRemote fetches the entire/checkpoints/v1 branch from the
 // configured checkpoint_remote URL and updates the local branch.
-// Returns an error if the fetch fails or no checkpoint_remote is configured.
+// Returns errNoCheckpointRemote when none is configured, an error wrapping
+// plumbing.ErrReferenceNotFound when the remote answered without the branch,
+// and the fetch error otherwise.
 func FetchMetadataFromCheckpointRemote(ctx context.Context) error {
 	configured := remote.Configured(ctx)
 	if !configured {
-		return errors.New("no checkpoint_remote configured")
+		return errNoCheckpointRemote
 	}
 	// The elected remote joins FetchURL's ownership vote (see
 	// strategy.LeadCheckpointReadRemote). Safe here because a checkpoint_remote
@@ -621,10 +643,16 @@ func FetchMetadataFromCheckpointRemote(ctx context.Context) error {
 	}
 
 	if err := strategy.FetchMetadataBranch(ctx, checkpointURL); err != nil {
+		// A remote that just ran past its fetch budget is not asked again.
+		if !strategy.FetchShowedSlowRemote(err) {
+			err = remote.ClassifyFailedRefFetch(ctx, checkpointURL, checkpoint.ResolveRefs(ctx).Primary, err)
+		}
 		return fmt.Errorf("failed to fetch from checkpoint remote: %w", err)
 	}
 	return nil
 }
+
+var errNoCheckpointRemote = errors.New("no checkpoint_remote configured")
 
 // resolveCheckpointFetchTarget returns the fetch target for checkpoint data.
 // Thin alias for remote.CheckpointFetchTarget (the single source of truth).

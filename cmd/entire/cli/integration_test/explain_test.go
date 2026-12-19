@@ -392,6 +392,9 @@ func TestExplain_GitRefsUnfetchableDataIsNotReportedAsNotFound(t *testing.T) {
 	require.Error(t, err, "explain must fail when the checkpoint data cannot be fetched:\n%s", out)
 	require.NotContains(t, string(out), checkpoint.ErrCheckpointNotFound.Error())
 	require.Contains(t, string(out), checkpoint.ErrCheckpointDataUnavailable.Error())
+
+	got := requireExplainJSONError(t, clone, "fetch_failed", checkpointID)
+	require.Contains(t, got.Error.Message, checkpoint.ErrCheckpointDataUnavailable.Error())
 }
 
 // requireRefMetadataBlobMissing asserts the checkpoint ref and its tree are

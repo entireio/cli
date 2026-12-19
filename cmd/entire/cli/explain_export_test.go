@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,13 +219,14 @@ func TestRunExplainExport_CommitWithoutTrailerSurfacesTrailerError(t *testing.T)
 		"a resolved commit must not be masked as an unknown checkpoint")
 }
 
-// TestRunExplainExport_TrailerCheckpointUnavailableFailsWithCause: when a
-// commit's Entire-Checkpoint trailer references a checkpoint that is neither
-// local nor fetchable, the export path must fail naming the commit, the
-// checkpoint, and availability as the cause — not succeed and let a
-// downstream read die with a bare "checkpoint not found" that misdirects the
-// user toward the checkpoint ID instead of connectivity.
-func TestRunExplainExport_TrailerCheckpointUnavailableFailsWithCause(t *testing.T) {
+// TestRunExplainExport_TrailerCheckpointMissingNamesCommit: when a commit's
+// Entire-Checkpoint trailer references a checkpoint that is neither local nor
+// on any remote (this repository has none), the export path must fail naming
+// the commit and the checkpoint, not succeed and let a downstream read die
+// with a bare "checkpoint not found" that points only at the checkpoint ID.
+// A remote that cannot be read is a fetch failure instead; the integration
+// suite covers that case.
+func TestRunExplainExport_TrailerCheckpointMissingNamesCommit(t *testing.T) {
 	repo := setupExportRepo(t)
 
 	cpID := id.MustCheckpointID("deadbeefcafe")
@@ -245,9 +249,7 @@ func TestRunExplainExport_TrailerCheckpointUnavailableFailsWithCause(t *testing.
 		sessionIndex: -1,
 	})
 
-	require.Error(t, err)
-	require.ErrorContains(t, err, "not available locally",
-		"the failure must name availability as the cause")
+	require.ErrorIs(t, err, checkpoint.ErrCheckpointNotFound)
 	require.ErrorContains(t, err, cpID.String())
 	require.ErrorContains(t, err, commitHash.String()[:7],
 		"the failure must name the commit the user typed")
@@ -1028,4 +1030,87 @@ func TestBuildCheckpointJSONEnvelope_PropagatesHasInvestigation(t *testing.T) {
 	require.Len(t, envelope.Sessions, 1)
 	require.Equal(t, "0123456789ab", envelope.Sessions[0].InvestigateRunID)
 	require.Equal(t, "summary-level topic", envelope.Sessions[0].InvestigateTopic)
+}
+
+func TestExplainJSONErrorCode(t *testing.T) {
+	t.Parallel()
+	denied := errors.New("git fetch: exit status 128 (git@example.invalid: Permission denied (publickey).)")
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"fetch failure", checkpointFetchFailed("a1b2c3d4e5f6", errors.New("git fetch: exit status 128 (fatal: 'origin' does not appear to be a git repository)")), explainErrFetchFailed},
+		{"ssh key refused", checkpointFetchFailed("a1b2c3d4e5f6", denied), explainErrAuthDenied},
+		{"files unavailable", fmt.Errorf("failed to read checkpoint: %w", checkpoint.ErrCheckpointDataUnavailable), explainErrFetchFailed},
+		{"files unavailable, ssh key refused", fmt.Errorf("%w: %w", checkpoint.ErrCheckpointDataUnavailable, denied), explainErrAuthDenied},
+		{"not found", fmt.Errorf("%w: a1b2c3d4e5f6", checkpoint.ErrCheckpointNotFound), explainErrCheckpointNotFound},
+		{"invalid metadata", fmt.Errorf("failed to read checkpoint: %w", checkpoint.ErrCheckpointMetadataInvalid), explainErrMetadataInvalid},
+		{"object store read fails", fmt.Errorf("failed to read metadata.json: %w", errors.New("packfile: unexpected EOF")), explainErrOther},
+		{"repository cannot be opened", fmt.Errorf("open repository: %w", os.ErrPermission), explainErrOther},
+		{"ambiguous prefix", fmt.Errorf("%w: a1 matches 2 checkpoints", errAmbiguousCommitPrefix), explainErrOther},
+		{"ssh text outside a fetch failure", denied, explainErrOther},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, explainJSONErrorCode(tt.err))
+		})
+	}
+}
+
+// A checkpoint whose metadata.json does not decode was found, so it must not
+// read as absent or as a fetch failure. That covers bytes that are not JSON and
+// JSON whose values the metadata types reject.
+func TestRunExplainExport_JSONUndecodableMetadataIsMetadataInvalid(t *testing.T) {
+	for name, content := range map[string]string{
+		"not json":              "{not json",
+		"truncated":             `{"checkpoint_id":"bbbb22223333",`,
+		"invalid checkpoint id": `{"checkpoint_id":"zzz"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := setupExportRepo(t)
+			cpID := id.MustCheckpointID("bbbb22223333")
+			writeCheckpointForExport(t, repo, cpID, checkpoint.WriteOptions{
+				SessionID:  "session-corrupt",
+				Transcript: redact.AlreadyRedacted([]byte(`{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}` + "\n")),
+			})
+			corruptCheckpointMetadata(t, cpID, content)
+
+			var stdout, stderr bytes.Buffer
+			err := runExplainExport(context.Background(), &stdout, &stderr, explainExportOptions{
+				target:       cpID.String(),
+				json:         true,
+				sessionIndex: -1,
+			})
+			require.Error(t, err)
+			var got explainJSONErrorEnvelope
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), "stdout: %s", stdout.String())
+			require.Equal(t, explainErrMetadataInvalid, got.Error.Code, "message: %s", got.Error.Message)
+		})
+	}
+}
+
+// corruptCheckpointMetadata replaces the checkpoint's root metadata.json on the
+// v1 metadata branch with content.
+func corruptCheckpointMetadata(t *testing.T, cpID id.CheckpointID, content string) {
+	t.Helper()
+	path := cpID.Path() + "/" + paths.MetadataFileName
+	env := append(testutil.GitIsolatedEnv(), "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"))
+	git := func(stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Env = env
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		require.NoError(t, err, "git %v", args)
+		return strings.TrimSpace(string(out))
+	}
+	branch := "refs/heads/" + paths.MetadataBranchName
+	git("", "read-tree", branch)
+	blob := git(content, "hash-object", "-w", "--stdin")
+	git("", "update-index", "--cacheinfo", "100644,"+blob+","+path)
+	tree := git("", "write-tree")
+	commit := git("corrupt metadata", "commit-tree", tree, "-p", branch)
+	git("", "update-ref", branch, commit)
 }
