@@ -123,14 +123,27 @@ func startTree(ctx context.Context, t *testing.T, roles string) (*exec.Cmd, *buf
 	}
 }
 
-// requireSequenceNumbers skips a test of the tree walk where Windows doesn't
-// report process sequence numbers, such as under Wine: there Cancel terminates
-// only the direct child, so the descendants the test expects to die survive.
+// requireSequenceNumbers skips a test of the tree walk under Wine, which
+// doesn't report process sequence numbers: there Cancel terminates only the
+// direct child, so the descendants the test expects to die survive. Every
+// Windows release Go supports reports them, so on Windows the test fails
+// instead, rather than hide a tree walk that no longer runs.
 func requireSequenceNumbers(t *testing.T) {
 	t.Helper()
-	if _, err := birthOf(windows.CurrentProcess()); err != nil {
-		t.Skipf("Cancel kills only the direct child here: %v", err)
+	_, err := birthOf(windows.CurrentProcess())
+	if err == nil {
+		return
 	}
+	if underWine() {
+		t.Skipf("Cancel kills only the direct child under Wine: %v", err)
+	}
+	t.Fatalf("Windows reports no sequence number for this process: %v", err)
+}
+
+// underWine reports whether the process runs under Wine, whose ntdll.dll
+// exports wine_get_version.
+func underWine() bool {
+	return windows.NewLazySystemDLL("ntdll.dll").NewProc("wine_get_version").Find() == nil
 }
 
 // waitExited reports whether handle's process exits within timeout.
