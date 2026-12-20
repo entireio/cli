@@ -27,9 +27,10 @@ import (
 const (
 	fetchSessionIntentOverlapCmdName = "__fetch_session_intent_overlap"
 
-	// overlapCheckWindow is how recently a session must have been seen to
-	// count as working now.
-	overlapCheckWindow = time.Hour
+	// overlapCheckWindow is how recently a session must have been seen to be
+	// listed. A day, not an hour: overlapping work is often a teammate's
+	// session from earlier today that has gone idle, not one running now.
+	overlapCheckWindow = 24 * time.Hour
 	// overlapCheckMaxClockSkew keeps a row stamped slightly ahead of this
 	// machine's clock; one further ahead is not trusted.
 	overlapCheckMaxClockSkew = 5 * time.Minute
@@ -152,7 +153,7 @@ func runFetchSessionIntentOverlap(ctx context.Context, sessionID string, insecur
 	}
 
 	cache := overlapCheckCache{Rows: []overlapCheckRow{}}
-	rows, err := listOverlapSessionIntents(ctx, insecureHTTP)
+	rows, self, err := listOverlapSessionIntents(ctx, insecureHTTP)
 	cache.FetchedAt = time.Now().UTC()
 	if err != nil {
 		cache.Failed = true
@@ -163,9 +164,9 @@ func runFetchSessionIntentOverlap(ctx context.Context, sessionID string, insecur
 		}
 		logging.Info(ctx, "session intent overlap fetch failed", attrs...)
 	} else {
-		cache.Rows = overlapRows(rows, sessionID, cache.FetchedAt, s.OverlapCheckMaxSessionsValue())
+		cache.Rows = overlapRows(rows, sessionID, self, cache.FetchedAt, s.OverlapCheckMaxSessionsValue())
 		logging.Debug(ctx, "session intent overlap fetched", slog.String("session_id", sessionID),
-			slog.Int("listed", len(rows)), slog.Int("kept", len(cache.Rows)))
+			slog.Int("listed", len(rows)), slog.Int("kept", len(cache.Rows)), slog.Bool("self_known", self != ""))
 	}
 	// The write must not be lost to the network deadline that just expired.
 	ctx = context.WithoutCancel(ctx)
@@ -240,19 +241,33 @@ func overlapFetchFailure(err error) (kind string, status int) {
 // listOverlapSessionIntents opens the repository's client and reads the list
 // under one deadline for both. Without insecureHTTP, a plain-HTTP API
 // override is refused before any credential is resolved against it.
-func listOverlapSessionIntents(ctx context.Context, insecureHTTP bool) ([]sessionIntentRow, error) {
+//
+// self is the account the list was read as: the sub claim of the bearer the
+// request sent, which is what entire-api stores as the owner of the sessions
+// that bearer writes. It is "" when the bearer's claims cannot be read.
+func listOverlapSessionIntents(ctx context.Context, insecureHTTP bool) (rows []sessionIntentRow, self string, err error) {
 	if !insecureHTTP {
 		if err := requireSecureDataOverride(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, overlapCheckFetchTimeout)
 	defer cancel()
 	client, repoID, err := openSessionIntentRepoClient(ctx, insecureHTTP)
 	if err != nil {
-		return nil, fmt.Errorf("open repo client: %w", err)
+		return nil, "", fmt.Errorf("open repo client: %w", err)
 	}
-	return listSessionIntents(ctx, client, repoID)
+	rows, err = listSessionIntents(ctx, client, repoID)
+	if err != nil {
+		return nil, "", err
+	}
+	// Read after the list, so a token source has already renewed the bearer
+	// the list was sent with. Not err itself: it can quote the token.
+	if self, err = client.BearerSubject(ctx); err != nil {
+		logging.Debug(ctx, "overlap check caller unknown, own sessions kept")
+		self = ""
+	}
+	return rows, self, nil
 }
 
 // readOverlapCheckCache reads and decodes the session's cache. found is false
@@ -288,14 +303,15 @@ func writeOverlapCheckCache(ctx context.Context, sessionID string, cache overlap
 	}
 }
 
-// overlapRows keeps the other sessions working now: not startingSessionID,
-// with an intent that still shows once cleaned as it will be rendered, seen
-// within overlapCheckWindow of now (up to overlapCheckMaxClockSkew ahead of
-// it), newest first, maxRows at most.
-func overlapRows(rows []sessionIntentRow, startingSessionID string, now time.Time, maxRows int) []overlapCheckRow {
+// overlapRows keeps the other recent sessions: not startingSessionID, not
+// owned by selfAccountID, with an intent that still shows once cleaned as it
+// will be rendered, seen within overlapCheckWindow of now (up to
+// overlapCheckMaxClockSkew ahead of it), newest first, maxRows at most.
+func overlapRows(rows []sessionIntentRow, startingSessionID, selfAccountID string, now time.Time, maxRows int) []overlapCheckRow {
 	kept := make([]sessionIntentRow, 0, len(rows))
 	for _, row := range rows {
-		if row.SessionID == startingSessionID || overlapField(row.Intent, sessionIntentMaxRunes) == "" || !overlapSeenRecently(row.LastSeenAt, now) {
+		if row.SessionID == startingSessionID || overlapOwnedBy(row.Owner, selfAccountID) ||
+			overlapField(row.Intent, sessionIntentMaxRunes) == "" || !overlapSeenRecently(row.LastSeenAt, now) {
 			continue
 		}
 		kept = append(kept, row)
@@ -319,6 +335,14 @@ func overlapRows(rows []sessionIntentRow, startingSessionID string, now time.Tim
 		})
 	}
 	return out
+}
+
+// overlapOwnedBy reports whether a row's owner is the caller's account. The
+// person already knows what their own sessions do, and listing them would
+// crowd teammates out of the rows. When either account is unknown the row is
+// kept: a guess could hide a teammate.
+func overlapOwnedBy(o *sessionIntentOwner, selfAccountID string) bool {
+	return selfAccountID != "" && o != nil && o.AccountID == selfAccountID
 }
 
 // trimRunes cuts s to at most n runes.

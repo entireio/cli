@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/entireio/auth-go/tokens"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/entireclient/netcause"
@@ -25,6 +26,8 @@ const (
 type Client struct {
 	httpClient *http.Client
 	baseURL    string
+	// bearer is httpClient's transport, kept for BearerSubject.
+	bearer *bearerTransport
 
 	trailRoutes map[string]string
 
@@ -108,7 +111,41 @@ func newClient(bearer *bearerTransport, baseURL string, transport http.RoundTrip
 			CheckRedirect: rejectCrossHostRedirect,
 		}),
 		baseURL: baseURL,
+		bearer:  bearer,
 	}
+}
+
+// errNoBearerSubject is BearerSubject's error for a client that sends no
+// bearer, or one whose claims carry no subject.
+var errNoBearerSubject = errors.New("bearer has no subject")
+
+// BearerSubject returns the sub claim of the bearer this client sends: the
+// principal the API takes the caller to be. It decodes the token without
+// verifying it and sends nothing; with a token source it asks the source for
+// the bearer, as a request would. An empty bearer, one that is not a JWT, or
+// one without a sub claim is an error.
+func (c *Client) BearerSubject(ctx context.Context) (string, error) {
+	if c.bearer == nil {
+		return "", errNoBearerSubject
+	}
+	token := c.bearer.token
+	if c.bearer.source != nil {
+		var err error
+		if token, err = c.bearer.source.Token(ctx); err != nil {
+			return "", fmt.Errorf("resolve bearer: %w", err)
+		}
+	}
+	if token == "" {
+		return "", errNoBearerSubject
+	}
+	claims, err := tokens.ParseClaims(token)
+	if err != nil {
+		return "", fmt.Errorf("parse bearer claims: %w", err)
+	}
+	if claims.Subject == "" {
+		return "", errNoBearerSubject
+	}
+	return claims.Subject, nil
 }
 
 // rejectCrossHostRedirect stops a redirect chain from leaving the origin the

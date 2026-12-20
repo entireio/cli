@@ -116,7 +116,7 @@ func TestOverlapCheckInjection_CacheArrivesLater(t *testing.T) {
 // A cache that says nothing to hand over still closes the decision.
 func TestOverlapCheckInjection_NothingToShowStillDecides(t *testing.T) {
 	stale := freshOverlapRow("long gone")
-	stale.LastSeenAt = time.Now().Add(-2 * time.Hour)
+	stale.LastSeenAt = time.Now().Add(-25 * time.Hour)
 	for name, cache := range map[string]overlapCheckCache{
 		"fetch failed": {Failed: true, Rows: []overlapCheckRow{freshOverlapRow("ignored on failure")}},
 		"zero rows":    {Rows: []overlapCheckRow{}},

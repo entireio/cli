@@ -63,9 +63,11 @@ type sessionIntentRow struct {
 }
 
 // sessionIntentOwner is the part of entire-api's contributor identity the
-// list shows. Username is the Entire username, set once the account claims
-// one.
+// list shows. AccountID is the sub claim of the token that first wrote the
+// session; --json leaves it out. Username is the Entire username, set once the
+// account claims one.
 type sessionIntentOwner struct {
+	AccountID   string                     `json:"account_id,omitempty"`
 	Username    string                     `json:"username,omitempty"`
 	DisplayName string                     `json:"display_name,omitempty"`
 	Handles     []sessionIntentOwnerHandle `json:"handles,omitempty"`
