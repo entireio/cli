@@ -97,8 +97,9 @@ type trailCloseResultJSON struct {
 	Trail   int    `json:"trail,omitempty"`
 	Branch  string `json:"branch"`
 	Base    string `json:"base"`
-	// Status is the change's status after the command; PreviousStatus is the
-	// one read before it.
+	// Status is the change's status after the command, empty when the server
+	// accepted the request without reporting it; PreviousStatus is the one
+	// read before it.
 	Status         string `json:"status"`
 	PreviousStatus string `json:"previousStatus"`
 	DryRun         bool   `json:"dryRun"`
@@ -180,12 +181,12 @@ func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Clie
 	previous := trailCloseStatus(current.Status)
 	var above trailCloseAbove
 	if !opts.Undo {
-		above = fetchTrailCloseAbove(ctx, client, path)
+		above = fetchTrailCloseAbove(ctx, client, path, ref)
 		// An interrupt during the read is not an unreadable stack.
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read trail stack: %w", err)
 		}
-		result.StackedAbove = above.labels(ref)
+		result.StackedAbove = above.names
 	}
 	printTrailClosePlan(w, current, ref, verb, previous, above)
 
@@ -239,6 +240,14 @@ func recordTrailCloseResult(w io.Writer, ref trailMergeRef, verb trailCloseVerb,
 	result.URL = page
 	got := trailCloseStatus(updated.Status)
 	if got == "" {
+		// The request may have been applied: the status is unknown, not the
+		// one read before it, and a reason says why closed stays false.
+		result.Status = ""
+		reason := fmt.Sprintf("the server accepted the request to %s %s but did not report its status", verb.present, ref.Label)
+		if page != "" {
+			reason += "; check it at " + page
+		}
+		result.Reasons = append(result.Reasons, reason)
 		fmt.Fprintf(w, "Requested %s of %s, but the server did not report its status", verb.present, ref.Label)
 		if page != "" {
 			fmt.Fprintf(w, "; check it at %s", tuiutil.SanitizeTerminalText(page))
@@ -269,11 +278,12 @@ func printTrailClosePlan(w io.Writer, t *api.TrailResource, ref trailMergeRef, v
 	if status == "" {
 		status = trailMergeUnknown
 	}
-	if previous != verb.target && previous != string(trail.StatusMerged) {
+	// The transition is shown only when the command will request it.
+	if previous != verb.target && trailCloseRefusal(ref, verb, previous) == nil {
 		status += " → " + verb.target
 	}
 	fmt.Fprintf(w, "  %s%s\n", label("Status:     "), status)
-	if plan := above.plan(ref); plan != "" {
+	if plan := above.plan(); plan != "" {
 		fmt.Fprintf(w, "  %s%s\n", label("Stacked:    "), plan)
 	}
 }
@@ -281,13 +291,16 @@ func printTrailClosePlan(w io.Writer, t *api.TrailResource, ref trailMergeRef, v
 // trailCloseAbove is the open changes stacked on top of the one being closed:
 // based on its branch, directly or through others.
 type trailCloseAbove struct {
-	numbers     []int
+	// names are the members above, bottom first: <repo>/<n> beside a project
+	// change, #<n> beside a repository trail, or PR #<n> for a pull request no
+	// change links (a GitHub stack can hold those).
+	names       []string
 	unavailable bool
 }
 
 // fetchTrailCloseAbove reads the open changes above the one at trailPath. Only
 // the members after the current one are read; those beneath are not touched.
-func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath string) trailCloseAbove {
+func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath string, ref trailMergeRef) trailCloseAbove {
 	stack, ok := readTrailStack(ctx, client, trailPath)
 	if !ok {
 		return trailCloseAbove{unavailable: true}
@@ -305,20 +318,36 @@ func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath str
 			}
 			continue
 		}
-		switch {
-		case member.Current:
+		if member.Current {
 			seen = true
-		case !seen || !trailStackMemberOpen(member):
-		case member.TrailNumber == nil:
-			return trailCloseAbove{unavailable: true}
-		default:
-			above.numbers = append(above.numbers, *member.TrailNumber)
+			continue
 		}
+		if !seen || !trailStackMemberOpen(member) {
+			continue
+		}
+		name := trailCloseMemberName(member, ref)
+		if name == "" {
+			return trailCloseAbove{unavailable: true}
+		}
+		above.names = append(above.names, name)
 	}
 	if !seen {
 		return trailCloseAbove{unavailable: true}
 	}
 	return above
+}
+
+// trailCloseMemberName names a stack member, or "" when it carries neither a
+// change number nor a pull request number. On GitHub trail_number is null for a
+// pull request no change links; its pr_number still names it.
+func trailCloseMemberName(member trailStackPullRequest, ref trailMergeRef) string {
+	switch {
+	case member.TrailNumber != nil:
+		return ref.members([]int{*member.TrailNumber})
+	case member.PRNumber != nil:
+		return fmt.Sprintf("PR #%d", *member.PRNumber)
+	}
+	return ""
 }
 
 // trailStackMemberOpen counts a member whose status is not reported as open:
@@ -334,26 +363,17 @@ func trailStackMemberOpen(member trailStackPullRequest) bool {
 	return true
 }
 
-// labels names the changes above in the ref's own terms, for --json.
-func (a trailCloseAbove) labels(ref trailMergeRef) []string {
-	out := make([]string, 0, len(a.numbers))
-	for _, n := range a.numbers {
-		out = append(out, ref.members([]int{n}))
-	}
-	return out
-}
-
-// plan is the line naming the changes above, or "" when there are none.
-func (a trailCloseAbove) plan(ref trailMergeRef) string {
-	switch n := len(a.numbers); {
+// plan is the line naming the members above, or "" when there are none.
+func (a trailCloseAbove) plan() string {
+	switch n := len(a.names); {
 	case a.unavailable:
 		return "the stack could not be read; any changes based on this one stay open"
 	case n == 0:
 		return ""
 	case n == 1:
-		return ref.members(a.numbers) + " is based on it and stays open"
+		return a.names[0] + " is based on it and stays open"
 	default:
-		return ref.members(a.numbers) + " are based on it and stay open"
+		return strings.Join(a.names, ", ") + " are based on it and stay open"
 	}
 }
 
@@ -384,7 +404,7 @@ func confirmTrailClose(ctx context.Context, w io.Writer, ref trailMergeRef, abov
 	// Everything goes in the title: accessible mode renders only a field's
 	// title and options.
 	lines := []string{fmt.Sprintf("Close %s without merging it?", ref.Label)}
-	if plan := above.plan(ref); plan != "" {
+	if plan := above.plan(); plan != "" {
 		lines = append(lines, "Stacked: "+plan)
 	}
 	lines = append(lines, fmt.Sprintf("Reopen it with 'entire trail close %s --undo'.", ref.Args))
