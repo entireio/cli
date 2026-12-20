@@ -72,7 +72,7 @@ func (f *repoDeleteFake) handler(t *testing.T) http.Handler {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"id":%q,"owningProjectId":"01HZX7QABCDEFGHJKMNPQRSTVX","name":"web","state":"deleting"}`, testDeleteULID)
+			fmt.Fprintf(w, `{"id":%q,"owningProjectId":"01HZX7QABCDEFGHJKMNPQRSTVX","name":"web","provider":"entire","capabilities":{"canManage":true,"canPush":true,"canPull":true},"state":"deleting"}`, testDeleteULID)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}

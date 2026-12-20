@@ -108,10 +108,10 @@ func TestTrailListMine_MergesRegionsByActivity(t *testing.T) {
 		myTrailTestItem("us-mid", 2, "2026-10-15T12:00:00Z"), myTrailTestItem("eu-new", 3, "2026-10-29T12:00:00Z"))
 	withMyTrailsClusters(t, myTrailsCluster("eu", "eu", eu, true), myTrailsCluster("us", "us", us, true))
 
-	out, errOut, err := runTrailListMine(t, "--status", "open", "--limit", "2", "--json")
+	out, errOut, err := runTrailListMine(t, "--phase", "building", "--limit", "2", "--json")
 	require.NoError(t, err)
 	assert.Empty(t, errOut)
-	assert.Equal(t, []string{"per_page=2&sort=updated&status=open"}, euQueries)
+	assert.Equal(t, []string{"per_page=2&phase=building&sort=updated"}, euQueries)
 	assert.Equal(t, euQueries, usQueries)
 	var got struct {
 		Items []struct {
@@ -135,7 +135,7 @@ func TestTrailListMine_ReportsAFailedRegion(t *testing.T) {
 
 	out, errOut, err := runTrailListMine(t)
 	require.NoError(t, err)
-	assert.Regexp(t, `gh/acme\s+3\s+open\s+building\s+2026-10-29T12:00:00Z\s+Trail eu-new`, out)
+	assert.Regexp(t, `gh/acme\s+3\s+building\s+2026-10-29T12:00:00Z\s+Trail eu-new`, out)
 	assert.Contains(t, errOut, "Warning: list may be incomplete: region us: status 502")
 
 	out, errOut, err = runTrailListMine(t, "--json")
@@ -381,4 +381,21 @@ func TestTrailListMine_JSONMatchesThePlainList(t *testing.T) {
 	require.Len(t, got.Items, 1)
 	assert.Equal(t, "2026-10-29T12:00:00Z", got.Items[0]["lastActivityAt"], "the plain list's activity field")
 	assert.NotContains(t, got.Items[0], "updatedAt", "the plain list has no updatedAt")
+}
+
+func TestTrailListMineLifecycleFilters(t *testing.T) {
+	var queries []string
+	item := myTrailTestItem("legacy", 3, "2026-10-29T12:00:00Z")
+	delete(item, "phase")
+	eu := serveMyTrailsRegion(t, http.StatusOK, &queries, item)
+	withMyTrailsClusters(t, myTrailsCluster("eu", "eu", eu, true))
+	out, _, err := runTrailListMine(t, "--status", "open")
+	require.NoError(t, err)
+	require.Regexp(t, `gh/acme\s+3\s+open\s+`, out)
+	require.Contains(t, queries[0], "status=open")
+	_, warnings, err := runTrailListMine(t, "--phase", "building")
+	require.NoError(t, err)
+	require.Contains(t, warnings, "did not match phase building")
+	_, _, err = runTrailListMine(t, "--status", "open", "--phase", "building")
+	require.ErrorContains(t, err, "none of the others can be")
 }

@@ -316,6 +316,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += missingHooksBannerSuffix(ctx, ag)
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
 			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
+			message += overlapCheckBannerSuffix(ctx, ag, event.SessionID)
 			if err := writer.WriteHookResponse(message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
@@ -324,6 +325,8 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 		}
 	}
 	hookResponseSpan.End()
+
+	startOverlapCheckFetch(ctx, ag, event.SessionID)
 
 	// Store model hint if the agent provided model info on SessionStart
 	if event.Model != "" {
@@ -358,13 +361,26 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			slog.String("error", mutErr.Error()))
 	}
 
+	checkOtherSessionsOnStart(ctx, event.SessionID)
+
+	return nil
+}
+
+// checkOtherSessionsOnStart lists the repository's session states once for the
+// session-start checks that read every session. Best effort: a failure never
+// fails the hook.
+func checkOtherSessionsOnStart(ctx context.Context, startingSessionID string) {
+	states, err := strategy.ListSessionStates(ctx)
+	if err != nil {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "skipping session checks on start", slog.String("error", err.Error()))
+		return
+	}
 	// Opportunistic self-heal: if any session in this repo is a zombie
 	// (agent died without a stop hook, or ended >24h ago without condensing),
 	// spawn one detached sweep to fix it. Detached, so the hook's timeout
 	// budget is untouched; see runSessionSweep for the safety contract.
-	maybeSpawnSessionSweep(ctx)
-
-	return nil
+	maybeSpawnSessionSweep(ctx, states)
+	resendOverdueSessionIntentEnds(ctx, states, startingSessionID)
 }
 
 // codexSessionStartNotice is the Codex SessionStart warning: a project hook
@@ -478,6 +494,26 @@ func sessionIntentBannerSuffix(ctx context.Context, ag agent.Agent, sessionID st
 	return bannerSuffix(ag.Name(), sessionIntentBannerLines...)
 }
 
+// overlapCheckBannerLines tell people the overlap check is on and how to turn
+// it off for themselves.
+var overlapCheckBannerLines = []string{
+	"Overlap check is on: before planning, your agent reads other sessions' intents in this repo and stops if one looks like the same work.",
+	"To turn it off for yourself: entire configure --overlap-check=false",
+}
+
+// overlapCheckBannerSuffix says the overlap check is on, for the sessions
+// that get it. Its gate must stay the one startOverlapCheckFetch uses: the
+// check can stop a session, so it must never run without this notice.
+func overlapCheckBannerSuffix(ctx context.Context, ag agent.Agent, sessionID string) string {
+	if !overlapCheckAgent(ag) || !settings.IsOverlapCheckEnabled(ctx) {
+		return ""
+	}
+	if !isNormalSessionAtStart(ctx, ag, sessionID) {
+		return ""
+	}
+	return bannerSuffix(ag.Name(), overlapCheckBannerLines...)
+}
+
 // isNormalSessionAtStart reports whether TurnStart will treat this session as
 // a normal one rather than a review or investigation. TurnStart records the
 // kind by adopting launch env vars (adoptReviewEnv, adoptInvestigateEnv), so
@@ -490,6 +526,12 @@ func isNormalSessionAtStart(ctx context.Context, ag agent.Agent, sessionID strin
 	if err != nil {
 		return false
 	}
+	return isNormalSessionStateAtStart(ctx, ag, state)
+}
+
+// isNormalSessionStateAtStart is isNormalSessionAtStart for a state already
+// loaded; nil is a session with no state yet.
+func isNormalSessionStateAtStart(ctx context.Context, ag agent.Agent, state *strategy.SessionState) bool {
 	probe := &session.State{}
 	if state != nil {
 		if state.Kind != "" {
@@ -694,7 +736,9 @@ func handleLifecycleModelUpdate(ctx context.Context, ag agent.Agent, event *agen
 // handleLifecycleToolUse merges files reported by a per-tool-use hook into
 // the session's FilesTouched. Lightweight by design: no SaveStep — just
 // enough so PostCommit's carry-forward decision sees an accurate file list
-// mid-turn.
+// mid-turn. It also records a session intent the call stated, and since any
+// tool call shows the session is still running, starts a session intent send
+// when one is due.
 func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Event) error {
 	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
 
@@ -704,9 +748,14 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 	if err := validation.ValidateSessionID(event.SessionID); err != nil {
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
 	}
+	if event.EndsSessionIntent {
+		markSessionIntentEnded(ctx, event.SessionID)
+		return nil
+	}
 	if event.SessionIntent != "" {
 		recordSessionIntent(ctx, event.SessionID, event.SessionIntent)
 	}
+	sendSessionIntentIfDue(ctx, event.SessionID)
 
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
@@ -869,6 +918,9 @@ func contextInjectionEnabledLine(scope trailEnablementScope) string {
 //   - Entire's pointer text goes out once per normal session, and with
 //     session_intent on the session intent request joins every turn of a
 //     normal session (see contextInjectionPointerText).
+//   - With the overlap check on, the other sessions' intents fetched at
+//     session start go out once per normal session, on the first turn that
+//     finds them (see overlapCheckInjection).
 //
 // Best-effort: an injection failure never fails the hook.
 func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Event, turn strategy.StartedTurn) {
@@ -881,6 +933,7 @@ func emitContextInjection(ctx context.Context, ag agent.Agent, event *agent.Even
 	text := joinContextInjection(
 		turnAnchorText(logCtx, ag, event.SessionID, turn),
 		contextInjectionPointerText(ctx, ag, event.SessionID),
+		overlapCheckInjection(ctx, ag, event.SessionID),
 	)
 	if text == "" {
 		return
@@ -905,17 +958,11 @@ func injectionLogCtx(ctx context.Context, ag agent.Agent) context.Context {
 	return logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
 }
 
-// joinContextInjection combines a turn's injected parts into one text, the
-// anchor on a line of its own, and returns "" when there is nothing to inject.
-func joinContextInjection(anchor, pointer string) string {
-	switch {
-	case anchor == "":
-		return pointer
-	case pointer == "":
-		return anchor
-	default:
-		return anchor + "\n\n" + pointer
-	}
+// joinContextInjection combines a turn's injected parts into one text, in
+// order and separated by a blank line, leaving out empty parts, and returns ""
+// when there is nothing to inject.
+func joinContextInjection(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(slices.Clone(parts), func(p string) bool { return p == "" }), "\n\n")
 }
 
 // turnAnchorText returns the anchor for the turn that is starting, or "" when
@@ -1003,6 +1050,63 @@ func contextInjectionPointerText(ctx context.Context, ag agent.Agent, sessionID 
 		return ""
 	}
 	return contextInjectionText(scope, injectBase, injectTrails, normalSession && settings.IsSessionIntentEnabled(ctx))
+}
+
+// overlapCheckInjection returns the overlap check text to inject on this turn,
+// or "" when none is due. The cache the session-start fetch wrote is handed
+// over once per normal session, on the first turn that finds it: the fetch is
+// detached, so that may be a later turn than the first. The decision is
+// persisted before the text is returned, so a failed save leaves a later turn
+// free to retry rather than injecting twice. Once decided, the cache is
+// removed: it holds other people's text and has no further use. With the
+// check turned off since the fetch, the cache is removed unread, so turning it
+// back on later never hands over a stale list.
+//
+// Never log the cache's content.
+func overlapCheckInjection(ctx context.Context, ag agent.Agent, sessionID string) string {
+	if !overlapCheckAgent(ag) {
+		return ""
+	}
+	logCtx := logging.WithAgent(logging.WithComponent(ctx, "session-intent-overlap"), ag.Name())
+	s, err := settings.Load(ctx)
+	if err != nil || !s.IsOverlapCheckEnabled() {
+		if err := strategy.RemoveOverlapCheckCache(ctx, sessionID); err != nil {
+			logging.Debug(logCtx, "overlap check cache not removed with the check off",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return ""
+	}
+	var cache overlapCheckCache
+	// A nil error does not prove a save (ErrMutationSkip), so only the
+	// on-saved effect may say the decision was persisted.
+	saved := false
+	mutErr := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(state *strategy.SessionState) error {
+		if state.Kind != "" || state.OverlapCheckDone {
+			return strategy.ErrMutationSkip
+		}
+		loaded, found := readOverlapCheckCache(logCtx, sessionID)
+		if !found {
+			return strategy.ErrMutationSkip
+		}
+		cache = loaded
+		state.OverlapCheckDone = true
+		return nil
+	}, func() { saved = true })
+	if mutErr != nil && !errors.Is(mutErr, strategy.ErrStateNotFound) {
+		logging.Warn(logCtx, "failed to record overlap check decision",
+			slog.String("session_id", sessionID), slog.String("error", mutErr.Error()))
+	}
+	if !saved {
+		return ""
+	}
+	if err := strategy.RemoveOverlapCheckCache(ctx, sessionID); err != nil {
+		logging.Debug(logCtx, "overlap check cache not removed after hand-over",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	if cache.Failed {
+		return ""
+	}
+	return overlapCheckInjectionText(cache.Rows, time.Now(), s.OverlapCheckMaxSessionsValue())
 }
 
 // turnStartSessionLockWait bounds how long the TurnStart hook waits for the
@@ -1190,7 +1294,8 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 
 	transcriptRef := event.SessionRef
 	if transcriptRef == "" {
-		return errors.New("transcript file not specified")
+		endTurnWithoutTranscript(ctx, ag, event, sessionID)
+		return nil
 	}
 
 	// If agent implements TranscriptPreparer, materialize the transcript file.
@@ -1489,6 +1594,8 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		})
 	}
 
+	recordTurnSessionIntent(ctx, ag, sessionID, preState, transcriptData)
+
 	// Check if there are any changes
 	totalChanges := len(relModifiedFiles) + len(relNewFiles) + len(relDeletedFiles)
 	if totalChanges == 0 && len(elsewhere) > 0 {
@@ -1712,6 +1819,29 @@ func resolveTurnTokenUsage(ctx context.Context, ag agent.Agent, event *agent.Eve
 	return usage
 }
 
+// endTurnWithoutTranscript ends a turn whose event carries no transcript path.
+// Runtimes that import Claude-format hooks but cannot supply one (e.g. agents
+// that only export their own format after the hook returns) have nothing to
+// condense, so this warns instead of failing the hook every turn end. A
+// specified-but-missing path is still an error in handleLifecycleTurnEnd.
+//
+// The turn still ends: without the transition the session stays ACTIVE for
+// good, and commit hooks treat an ACTIVE session's commits as its work.
+func endTurnWithoutTranscript(ctx context.Context, ag agent.Agent, event *agent.Event, sessionID string) {
+	logCtx := logging.WithAgent(logging.WithComponent(ctx, "lifecycle"), ag.Name())
+	logging.Warn(logCtx, "turn-end without transcript path: ending turn, nothing to condense",
+		slog.String("session_id", sessionID))
+	var turnUsage *checkpointlessTurnUsage
+	if event.TokenUsage != nil {
+		turnUsage = &checkpointlessTurnUsage{usage: event.TokenUsage}
+	}
+	transitionSessionTurnEnd(ctx, sessionID, ag.Type(), event, turnUsage)
+	if err := CleanupPrePromptState(ctx, sessionID); err != nil {
+		logging.Warn(logCtx, "failed to cleanup pre-prompt state",
+			slog.String("error", err.Error()))
+	}
+}
+
 // handleLifecycleCompaction handles context compaction: saves current progress
 // but stays in ACTIVE phase (unlike TurnEnd which transitions to IDLE).
 // Also resets the transcript offset since the transcript may be truncated.
@@ -1754,10 +1884,10 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 	if event.SessionID == "" {
 		return nil // No session to update
 	}
-	// A host that kills the session-end hook, as Codex does, may stop the work
-	// below, so the end is recorded ahead of it. Other hosts record it only at
-	// the end: Claude's echo hook runs asynchronously, and an intent stated
-	// meanwhile would be refused once the old one was marked ended.
+	// markSessionEnded records the intent's end in the save that ends the
+	// session. A host that kills this hook, as Codex does, may stop it before
+	// that save, so the end is recorded ahead too. The deferred call covers an
+	// end whose save failed.
 	if _, killsHook := agent.AsSessionEndBudgeter(ag); killsHook {
 		markSessionIntentEnded(ctx, event.SessionID)
 	}
@@ -3500,6 +3630,9 @@ const (
 // actually ended.
 func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string, guard func(*strategy.SessionState) bool, when endedAtPolicy) (ended bool, err error) {
 	var appendedSkillEvents []agent.SkillEvent
+	intentRoot, intentRootErr := paths.WorktreeRoot(ctx)
+	intentOn := intentRootErr == nil && sessionIntentSendingOn(ctx)
+	spawnIntentSender := false
 	mutErr := strategy.MutateSessionStateOnSaved(ctx, sessionID, func(state *strategy.SessionState) error {
 		if guard != nil && !guard(state) {
 			return strategy.ErrMutationSkip
@@ -3527,10 +3660,21 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 				slog.String("session_id", sessionID),
 				slog.String("error", prepareErr.Error()))
 		}
+		// Every end path (hook, session stop, sweep, doctor) records the
+		// intent's end in this save: saved apart, a listing in between could
+		// clear the ended state as an orphan and lose the end. Its time is
+		// when Entire learned of the end, even when the session end itself is
+		// backdated to when the session was last seen.
+		if intentRootErr == nil {
+			_, spawnIntentSender = endSessionIntentState(state, time.Now(), intentOn && sessionIntentHome(state, intentRoot))
+		}
 		ended = true
 		return nil
 	}, func() {
 		strategy.EmitSkillInvocationTelemetry(ctx, appendedSkillEvents)
+		if spawnIntentSender {
+			sessionIntentSpawn(intentRoot, sessionID)
+		}
 	})
 	if errors.Is(mutErr, strategy.ErrStateNotFound) || errors.Is(mutErr, strategy.ErrMutationSkip) {
 		return false, nil

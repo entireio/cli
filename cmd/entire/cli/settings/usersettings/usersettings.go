@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -96,6 +97,9 @@ type UserSettings struct {
 	// `global_enable` — read them with Block) and any block a newer binary
 	// wrote. Modify, the only writer, keeps all of them.
 	extra map[string]json.RawMessage
+	// repeated holds every top-level key the file holds more than once, of
+	// which extra keeps only the last.
+	repeated map[string]bool
 }
 
 // Block returns a top-level block this package does not decode, as raw JSON.
@@ -106,6 +110,12 @@ func (us *UserSettings) Block(key string) (json.RawMessage, bool) {
 	}
 	raw, ok := us.extra[key]
 	return raw, ok
+}
+
+// Repeats reports whether the file holds the top-level block key more than
+// once, so Block returns only its last occurrence.
+func (us *UserSettings) Repeats(key string) bool {
+	return us != nil && us.repeated[key]
 }
 
 // IsJSONNull reports whether raw is the JSON null literal. Exported because
@@ -136,7 +146,28 @@ func (us *UserSettings) UnmarshalJSON(data []byte) error {
 		}
 		us.extra[key] = value
 	}
+	members, err := jsonutil.ObjectMembers(data)
+	if err != nil {
+		return fmt.Errorf("user settings: %w", err)
+	}
+	us.repeated = RepeatedKeys(members)
 	return nil
+}
+
+// RepeatedKeys returns the keys that occur more than once among members.
+func RepeatedKeys(members []jsonutil.Member) map[string]bool {
+	var repeated map[string]bool
+	seen := make(map[string]bool, len(members))
+	for _, m := range members {
+		if seen[m.Key] {
+			if repeated == nil {
+				repeated = map[string]bool{}
+			}
+			repeated[m.Key] = true
+		}
+		seen[m.Key] = true
+	}
+	return repeated
 }
 
 // Load reads the user-global settings file. A missing file is an unconfigured
@@ -237,6 +268,11 @@ func Modify(_ context.Context, fn func(blocks map[string]json.RawMessage) error)
 		return path, err
 	}
 
+	// Decoding keeps only the last of a repeated block, so writing the file
+	// back would drop the others, and with them an off the reader honors.
+	if repeated := slices.Sorted(maps.Keys(settings.repeated)); len(repeated) > 0 {
+		return path, fmt.Errorf("%s: %q appears more than once; remove the duplicate before Entire changes this file", path, repeated[0])
+	}
 	blocks := settings.extra
 	if blocks == nil {
 		blocks = map[string]json.RawMessage{}
@@ -360,6 +396,22 @@ func OriginKeys(ctx context.Context, worktreeRoot string) (keys []string, presen
 		return nil, true, ErrOriginNotNormalizable
 	}
 	return keys, true, nil
+}
+
+// PrimaryOriginKey returns the normalized key of origin's first fetch URL:
+// the repository `git fetch` and Entire's repository requests name. It is ""
+// when origin has no fetch URL or its first one names no repository Entire
+// recognises; an error means origin could not be read.
+func PrimaryOriginKey(ctx context.Context, worktreeRoot string) (string, error) {
+	// The hook path; see OriginKeys.
+	urls, found, err := gitremote.GetRemoteURLsInDirIfSet(ctx, worktreeRoot, gitrepo.EnvWithoutRepoOverrides(), "origin")
+	if err != nil {
+		return "", fmt.Errorf("reading origin remote: %w", err)
+	}
+	if !found || len(urls) == 0 {
+		return "", nil
+	}
+	return NormalizeOrigin(urls[0]), nil
 }
 
 // RemoteKeys returns the normalized keys of every fetch and push URL of every

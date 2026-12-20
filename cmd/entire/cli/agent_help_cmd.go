@@ -155,10 +155,11 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail finding edit-reply":   {agentHelpAudienceTaskDriven, false},
 	"trail finding delete-reply": {agentHelpAudienceTaskDriven, false},
 	// Attachments are images for the intent, which trail update edits.
-	"trail attachment":        {agentHelpAudienceTaskDriven, false},
-	"trail attachment list":   {agentHelpAudienceReadOnly, false},
-	"trail attachment add":    {agentHelpAudienceTaskDriven, false},
-	"trail attachment remove": {agentHelpAudienceTaskDriven, false},
+	"trail attachment":          {agentHelpAudienceTaskDriven, false},
+	"trail attachment list":     {agentHelpAudienceReadOnly, false},
+	"trail attachment download": {agentHelpAudienceTaskDriven, false},
+	"trail attachment add":      {agentHelpAudienceTaskDriven, false},
+	"trail attachment remove":   {agentHelpAudienceTaskDriven, false},
 
 	// ---- Unlisted: real commands, just not the default view. ---------------
 	"changelog":        {agentHelpAudienceReadOnly, false},
@@ -341,6 +342,9 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"  <forge>/<project>/-/trails/<P>                     project trail <P>\n" +
 		"Add --project <forge>/<project> unless <project> is origin's owner.\n" +
 		"To link a trail or change, use the url `entire trail show` prints.\n" +
+		"Read phase, not status, for the trail lifecycle. `trail update --status`\n" +
+		"only closes or reopens trails without changes. Linked changes set\n" +
+		"the phase automatically. Do not close the trail after a merge.\n" +
 		"Auto-merge has Entire merge a change as the user once its blocking\n" +
 		"gates pass. Pass --auto-merge to create or link, or run trail\n" +
 		"auto-merge, only when the user asked. When create or link prints that\n" +
@@ -640,8 +644,7 @@ func agentHelpRepoContextWithRefresh(
 // (bin entries and install manifests, os.Stat) to name the plugins with agent
 // guidance, and resolves each as delegation would: exec.LookPath with the
 // managed bin dir briefly prepended to the process PATH, after priming
-// Cobra's help and completion commands on rootCmd. The MCP tool always takes
-// the JSON path, so it never reaches the listing or its PATH change.
+// Cobra's help and completion commands on rootCmd.
 func runAgentHelp(rootCmd *cobra.Command, args []string, repoLine string, asJSON, trailsEnabled bool) (string, error) {
 	target := rootCmd
 	for _, name := range args {
@@ -686,10 +689,6 @@ func runAgentHelp(rootCmd *cobra.Command, args []string, repoLine string, asJSON
 // telemetry fires, since nobody ran the plugin as a command. agent-help's own
 // post-run (command telemetry, version notice on stderr) still runs, exactly as
 // for a built-in lookup; it records no positional args, so no plugin name.
-//
-// Only the CLI command delegates. The MCP agent_help tool calls runAgentHelp
-// directly, and runPlugin writes to the process's stdout — which, under
-// `entire mcp`, is the JSON-RPC stream.
 func maybeDelegateAgentHelpToPlugin(ctx context.Context, rootCmd *cobra.Command, args []string, asJSON bool) (handled bool, err error) {
 	if len(args) == 0 || agentHelpFindChild(rootCmd, args[0]) != nil {
 		return false, nil

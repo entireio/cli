@@ -69,11 +69,7 @@ func (g *gitHookContext) logCompleted(err error) {
 // enabled Entire. The check is not repeated here: it costs an uncached
 // settings.Load, and this runs on the per-commit and per-turn paths.
 func withHookSession(ctx context.Context) context.Context {
-	// Resolve the caller rather than the most recent session: a git hook an
-	// agent triggered inherits that agent's session ID in its environment, so
-	// log lines get attributed to the session that actually ran the commit
-	// instead of whichever session in the shared store moved last.
-	ctx = logging.WithSessionID(ctx, strategy.ResolveCallerSession(ctx).SessionID)
+	ctx = withHookSessionID(ctx)
 
 	// Hooks are the checkpoint-writing path, so this cannot be left to the root
 	// pre-run: without it only always-on secret scanning would run.
@@ -92,6 +88,16 @@ func withHookSession(ctx context.Context) context.Context {
 	}
 
 	return ctx
+}
+
+// withHookSessionID is withHookSession without the redaction setup, for hooks
+// that never write a checkpoint.
+func withHookSessionID(ctx context.Context) context.Context {
+	// Resolve the caller rather than the most recent session: a git hook an
+	// agent triggered inherits that agent's session ID in its environment, so
+	// log lines get attributed to the session that actually ran the commit
+	// instead of whichever session in the shared store moved last.
+	return logging.WithSessionID(ctx, strategy.ResolveCallerSession(ctx).SessionID)
 }
 
 func newHooksGitCmd() *cobra.Command {

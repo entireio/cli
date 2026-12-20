@@ -32,6 +32,10 @@ mise run test:e2e:canary
 description = "Test the two-origin install path against local fake origins"
 run = "scripts/test-release-origins.sh"
 
+[tasks."test:release-downloads"]
+description = "Test the events built from GitHub release download counts"
+run = "scripts/test-publish-release-downloads.sh"
+
 [tasks.check]
 description = "Run formatting, linting, and CI tests"
 depends = ["fmt", "lint", "test:ci"]

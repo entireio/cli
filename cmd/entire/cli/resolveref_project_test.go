@@ -62,7 +62,7 @@ func projectByNameHandler(t *testing.T, gotName *string) http.HandlerFunc {
 			return
 		}
 		*gotName = r.URL.Query().Get("name")
-		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{ID: ulidProjectWidgets, Name: *gotName, OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})})
+		writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: ulidProjectWidgets, Name: *gotName, OwnerId: ulidOrgAcme, OwnerType: coreapi.ProjectOwnerTypeOrg})})
 	}
 }
 
@@ -97,7 +97,8 @@ func TestResolveProjectRefNamed_EtULIDShapedName(t *testing.T) {
 
 // mirrorProject is a GitHub owner's mirror project as Core reports it.
 var mirrorProject = coreapi.Project{
-	ID: ulidProjectWidgets, Name: mirrorProjectNamePrefix + ulidOrgAcme,
+	Provider: coreapi.ProjectProviderGithub,
+	ID:       ulidProjectWidgets, Name: mirrorProjectNamePrefix + ulidOrgAcme,
 	OwnerId: ulidOrgAcme, OwnerName: coreapi.NewOptString("acme"), OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
 }
 
@@ -116,7 +117,7 @@ func mirrorResolverHandler(t *testing.T, ref coreapi.ProjectReference) http.Hand
 // gh/<owner> resolves through Core's project resolver, as trail commands do.
 func TestResolveProjectRef_Mirror(t *testing.T) {
 	t.Parallel()
-	c, calls := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{Host: "gh", Project: "acme"}))
+	c, calls := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{ForgePrefix: "gh", Project: "acme"}))
 	r, err := resolveProjectRefResolved(context.Background(), c, "gh/acme")
 	require.NoError(t, err)
 	assert.Equal(t, resolvedRef{ID: ulidProjectWidgets, Name: mirrorProject.Name, Ref: "gh/acme", Mirror: true}, r)
@@ -146,7 +147,7 @@ func TestResolveProjectRef_MirrorErrors(t *testing.T) {
 	}
 	t.Run("a different reference", func(t *testing.T) {
 		t.Parallel()
-		c, _ := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{Host: "gh", Project: "other"}))
+		c, _ := resolveTestClient(t, mirrorResolverHandler(t, coreapi.ProjectReference{ForgePrefix: "gh", Project: "other"}))
 		_, err := resolveProjectRef(context.Background(), c, "gh/acme")
 		require.EqualError(t, err, "core resolved gh/acme to a project that is not that GitHub owner's")
 	})
@@ -259,7 +260,7 @@ func mirrorProjectServer(t *testing.T) *httptest.Server {
 		case strings.HasSuffix(r.URL.Path, "/projects") && r.URL.Query().Get("name") == mirrorProject.Name:
 			body = &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(mirrorProject)}
 		case strings.HasSuffix(r.URL.Path, "/project-resolver/gh/acme"):
-			body = &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: coreapi.ProjectReference{Host: "gh", Project: "acme"}}
+			body = &coreapi.ResolveProjectOutputBody{Project: mirrorProject, Reference: coreapi.ProjectReference{ForgePrefix: "gh", Project: "acme"}}
 		case strings.HasSuffix(r.URL.Path, "/projects/"+ulidProjectWidgets):
 			body = &mirrorProject
 		case strings.HasSuffix(r.URL.Path, "/projects/"+ulidProjectWidgets+"/repos"):
@@ -349,7 +350,7 @@ func TestProjectList_References(t *testing.T) {
 	ownerless := mirrorProject
 	ownerless.ID, ownerless.Name, ownerless.OwnerName = ulidResolvedAcct, mirrorProjectNamePrefix+"999", coreapi.OptString{}
 	projects := []coreapi.Project{
-		{ID: ulidResolvedAcct, Name: "Widgets", OwnerType: coreapi.ProjectOwnerTypeOrg, OwnerName: coreapi.NewOptString("acme"), Region: "us"},
+		{ID: ulidResolvedAcct, Name: "Widgets", Provider: coreapi.ProjectProviderEntire, OwnerType: coreapi.ProjectOwnerTypeOrg, OwnerName: coreapi.NewOptString("acme"), Region: "us"},
 		mirrorProject,
 		ownerless,
 	}

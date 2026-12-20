@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/go-git/go-git/v6/x/plugin"
 	"github.com/go-git/go-git/v6/x/plugin/config"
 	"github.com/stretchr/testify/require"
@@ -34,6 +34,11 @@ func TestMain(m *testing.M) {
 	// at made-up GitHub URLs, so the real lookup would reach the network; report
 	// "unknown" instead. Tests of remoteDefaultBranch call it directly.
 	trailRemoteDefaultBranch = func(context.Context, string) (string, bool) { return "", false }
+
+	// Naming a new login asks the login server's /me. Test tokens name real
+	// login servers, so leave every name to the token's claims instead. Tests
+	// of labelFromMe call it directly.
+	loginLabel = func(context.Context, string, string) string { return "" }
 
 	// keyring.MockInit only covers in-process credential access. Several tests
 	// in this package spawn the real entire binary (or a git hook that invokes

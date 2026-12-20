@@ -112,7 +112,7 @@ func TestRepoView_JSONCoordinates(t *testing.T) {
 					writeJSONResponse(t, w, http.StatusOK, nativeResolution("acme/web", testDeleteULID))
 				case "/api/v1/repos/" + testDeleteULID:
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterHost":"eu.entire.io","clusterSlug":%q,"state":"active"}`, testDeleteULID, testProjectULID, euClusterSlug)
+					fmt.Fprintf(w, `{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterHost":"eu.entire.io","clusterSlug":%q,"state":"active"}`, testDeleteULID, testProjectULID, euClusterSlug)
 				case "/api/v1/repos/" + testDeleteULID + "/native-mirrors":
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprint(w, `{"nativeMirrors":[]}`)

@@ -286,7 +286,7 @@ func serveRepoCreateWith(t *testing.T, created *coreapi.Repo) <-chan []byte {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/projects/"):
 			// The one lookup made when nothing else names the new repo.
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"id":%q,"name":"acme","ownerType":"org","ownerId":"o","region":"us","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":false,"canManageAccess":false,"canManageTrails":false}}`, strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"))
+			fmt.Fprintf(w, `{"id":%q,"name":"acme","ownerType":"org","provider":"entire","ownerId":"o","region":"us","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":false,"canManageAccess":false,"canManageTrails":false,"canManagePlugins":false}}`, strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"))
 			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/"+created.ID && r.URL.Query().Get("authoritative") == "true":
 			w.Header().Set("Content-Type", "application/json")
@@ -605,7 +605,8 @@ func serveProjectRepos(t *testing.T, pages []coreapi.ListProjectReposOutputBody)
 		// what the /et/<project>/<repo> column is built from.
 		if r.URL.Path == "/api/v1/projects/"+testProjectULID {
 			if err := printJSON(w, &coreapi.Project{
-				ID: testProjectULID, Name: "widgets", OwnerId: "01OWNER",
+				Provider: coreapi.ProjectProviderEntire,
+				ID:       testProjectULID, Name: "widgets", OwnerId: "01OWNER",
 				OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
 			}); err != nil {
 				t.Errorf("encode project: %v", err)
@@ -1099,7 +1100,7 @@ func TestRepoList_NoProjectListsEverything(t *testing.T) {
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoList_NoProjectKeepsUnplacedRepos(t *testing.T) {
 	clusters := []coreapi.Cluster{{Slug: "us", PublicUrl: "https://aws-us-east-2.entire.io"}}
-	unplaced := coreapi.RepoIndexEntry{FullName: "acme/pending", Visibility: "public", Provider: coreapi.NewOptString(repoProviderEntire)}
+	unplaced := coreapi.RepoIndexEntry{FullName: "acme/pending", Visibility: "public", Provider: repoProviderEntire}
 	entries := func() []coreapi.RepoIndexEntry {
 		return []coreapi.RepoIndexEntry{nativeEntry("acme/web", "private", "us"), unplaced}
 	}

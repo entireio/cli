@@ -365,6 +365,12 @@ var isOpenCode2 = sync.OnceValue(func() bool {
 	return strings.HasPrefix(version, "2.")
 })
 
+// RunsSubagentsInBackground: OpenCode 2's task tool reports each subagent's
+// result to the parent as a <background-result> in a turn of its own.
+func (a *openCodeAgent) RunsSubagentsInBackground() bool {
+	return isOpenCode2()
+}
+
 // SeedRepo prepares a directory opencode is about to run in: its config file,
 // plus the pre-built dependency tree so opencode's own blocking install never
 // runs there.

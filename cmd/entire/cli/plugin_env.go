@@ -76,7 +76,7 @@ var pluginEnvAllowed = map[string]struct{}{
 	// entire-stream plugin reads these to find the session it streams;
 	// filtered out, it would look in the agent's default folder.
 	"CLAUDE_CONFIG_DIR": {}, "CODEX_HOME": {}, "COPILOT_HOME": {}, "FACTORY_HOME_OVERRIDE": {},
-	"PI_CODING_AGENT_DIR": {}, "PI_CODING_AGENT_SESSION_DIR": {},
+	"GEMINI_HOME": {}, "PI_CODING_AGENT_DIR": {}, "PI_CODING_AGENT_SESSION_DIR": {},
 }
 
 // pluginEnvPrefixes are namespaces we either own (ENTIRE_*) or that are

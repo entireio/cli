@@ -207,7 +207,7 @@ func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
 // agentHelpCommand is the invocation a coding agent runs to get machine-readable
 // usage. It is surfaced both in the human status footer (writeAgentHelpHint) and
 // in `entire status --json` (statusJSON.AgentHelp), so no-channel agents (Cursor,
-// Copilot CLI, Factory Droid, MCP hosts) can discover entire's surface by reading
+// Copilot CLI, Factory Droid) can discover entire's surface by reading
 // either output.
 const agentHelpCommand = "entire agent-help"
 
@@ -362,9 +362,9 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 
 		// Warn when installed hooks are out of date. Status stays read-only and
-		// points to doctor rather than `entire enable --force`: doctor repairs
-		// missing hook timeouts in place, while --force rebuilds every Entire hook
-		// and drops the timeouts and fields the user set on them.
+		// points to doctor rather than `entire enable --force`: doctor offers to
+		// add missing hooks and timeouts in place, while --force rebuilds every
+		// Entire hook and drops the timeouts and fields the user set on them.
 		for _, name := range OutdatedHookAgents(ctx) {
 			ag, err := agent.Get(name)
 			if err != nil {
@@ -399,6 +399,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
 		writeSessionIntentLine(ctx, &b, s, sty)
+		writeOverlapCheckLine(&b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -487,6 +488,42 @@ func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSe
 	b.WriteString("on")
 	if unsent := sessionIntentUnsentAgents(ctx); len(unsent) > 0 {
 		b.WriteString(", not sent live from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
+	}
+}
+
+// overlapCheckIntentOff is why a chosen overlap check does not run.
+const overlapCheckIntentOff = "session intent is off"
+
+// writeOverlapCheckLine says whether the overlap check is on, and what turned
+// it off when something did. A check turned on that cannot run because session
+// intent is off says so rather than plain "off".
+func writeOverlapCheckLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  Overlap check · "))
+	switch {
+	case s.IsOverlapCheckEnabled():
+		b.WriteString("on")
+	case s.OverlapCheckChosen():
+		b.WriteString("on, but " + overlapCheckIntentOff)
+	default:
+		b.WriteString("off")
+		if by := s.OverlapCheckBy(); by != "" {
+			b.WriteString(sty.render(sty.dim, " (turned off by "+by+")"))
+		}
+	}
+}
+
+// overlapCheckOffBy is what keeps the overlap check from running: the setting
+// that turned it off, or session intent being off. "" when it runs, and when
+// it is off only by default.
+func overlapCheckOffBy(s *EntireSettings) string {
+	switch {
+	case s.IsOverlapCheckEnabled():
+		return ""
+	case s.OverlapCheckChosen():
+		return overlapCheckIntentOff
+	default:
+		return s.OverlapCheckBy()
 	}
 }
 
@@ -595,6 +632,11 @@ type checkpointSyncInfo struct {
 	// one. Carried rather than rebuilt at render time so the text and the
 	// JSON cannot offer different fixes.
 	IgnoredRemedy string
+	// Malformed describes a checkpoint_remote entry that is present but
+	// unusable (settings.MalformedCheckpointRemote), so checkpoints use the
+	// elected remote as if none were configured. Empty when the entry is
+	// absent or usable. Unsanitized: it quotes a repository-controlled value.
+	Malformed string
 }
 
 // dedicatedCheckpointStoreInUse reports whether the status line should name
@@ -680,6 +722,19 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		} else {
 			info.PushPolicy = policy
 		}
+	}
+
+	// Malformed means "falling back to the git remote", which only a
+	// committed entry does. One the developer wrote is withheld instead, on
+	// every path below (pushing off, no remotes, a failed election), so it is
+	// decided by provenance here rather than by a later push probe. Err names
+	// it; with pushing off the text words it as a configuration problem.
+	if err := checkpointremote.WithheldMalformedCheckpointRemote(ctx, s); err != nil {
+		info.Err = err.Error()
+		return info
+	}
+	if checkpointremote.MalformedCommittedCheckpointRemote(ctx, s) {
+		info.Malformed = s.MalformedCheckpointRemote()
 	}
 
 	elected, err := strategy.ResolveCheckpointSyncRemote(ctx)
@@ -769,6 +824,14 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		info.IgnoredRemedy = r.Remedy
 	}
 	return info
+}
+
+// malformedCheckpointRemoteLine is the status warning for a checkpoint_remote
+// entry settings rejects. The reason quotes the committed value, so it is
+// stripped of escape sequences before it reaches the terminal.
+func malformedCheckpointRemoteLine(reason string) string {
+	return "Ignoring checkpoint_remote: " + tuiutil.SanitizeDisplayText(reason) +
+		". Checkpoints use the git remote instead; fix or remove strategy_options.checkpoint_remote"
 }
 
 // IgnoredVerdict names the ownership verdict behind IgnoredRemote for --json;
@@ -873,6 +936,13 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		} else {
 			b.WriteString(sty.render(sty.yellow, "  ! "+line))
 		}
+	}
+	// Set only for an entry that falls back (a withheld one is reported
+	// through info.Err instead), so it prints whenever --json emits
+	// checkpoint_remote_malformed, an election failure included.
+	if info.Malformed != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}
 	if info.Unpushed > 0 {
 		line := formatUnpushedCheckpointsLine(info)
@@ -1426,6 +1496,13 @@ type statusJSON struct {
 	// read (only the user can settle it). Absent when the refusal was not an
 	// ownership verdict.
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
+	// CheckpointRemoteMalformed says why a configured checkpoint_remote is
+	// unusable (no provider or repo, or a repo that is not a valid owner/name
+	// path). Checkpoints then use the elected remote as if none were set.
+	// Set only for a committed entry. One in an untracked settings.local.json
+	// or the user settings file is withheld instead, and checkpoint_sync_error
+	// carries that with the same reason, whether or not pushing is enabled.
+	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
 	// Redaction lists the redaction rule sets in effect with their sources,
@@ -1440,7 +1517,14 @@ type statusJSON struct {
 	SessionIntentUnsentAgents []string `json:"session_intent_unsent_agents,omitempty"`
 	// SessionIntentOffBy names the setting that turned session intent off.
 	SessionIntentOffBy string `json:"session_intent_off_by,omitempty"`
-	Error              string `json:"error,omitempty"`
+	// OverlapCheck is whether agent sessions get the overlap check; set
+	// whenever Entire is enabled.
+	OverlapCheck *bool `json:"overlap_check,omitempty"`
+	// OverlapCheckOffBy names what keeps the overlap check from running: the
+	// setting that turned it off, or "session intent is off". Empty when it
+	// runs, and when it is off only by default.
+	OverlapCheckOffBy string `json:"overlap_check_off_by,omitempty"`
+	Error             string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1537,6 +1621,9 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 			}
 		}
 		result.SessionIntentOffBy = s.SessionIntentOffBy()
+		overlapCheck := s.IsOverlapCheckEnabled()
+		result.OverlapCheck = &overlapCheck
+		result.OverlapCheckOffBy = overlapCheckOffBy(s)
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
 			result.CheckpointBackend = backend
@@ -1567,6 +1654,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredReason = syncInfo.IgnoredReason
 		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
+		result.CheckpointRemoteMalformed = syncInfo.Malformed
 
 		result.ActiveSessions = statusActiveSessionsJSON(ctx)
 	}

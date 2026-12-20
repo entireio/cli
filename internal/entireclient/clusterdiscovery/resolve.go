@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 )
 
