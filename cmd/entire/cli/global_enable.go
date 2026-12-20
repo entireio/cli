@@ -627,7 +627,7 @@ func printAgentCannotEnable(w io.Writer, caller string, rule settings.RepoRule, 
 		fmt.Fprintf(w, "Entire is on here only through %s, not claimed by the user: `entire enable` ran inside %s, and a session cannot claim a repository for the user.\n", broadRule, caller)
 	}
 	fmt.Fprintln(w, "Ask the user to run `entire enable` here themselves; do not run it on their behalf.")
-	if review.IsClaudeCodeSession(caller) {
+	if review.DetectClaudeCodeSession() {
 		fmt.Fprintln(w, "If you are the user and typed this with `!`, Claude Code ran it in its session, so run `entire enable` again in your own terminal.")
 		return
 	}

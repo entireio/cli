@@ -275,29 +275,44 @@ func detectAgentCaller() string {
 // list omits it; AI_AGENT is the cross-tool convention, and external agents can
 // declare their own variables.
 func DetectAgentSession() string {
+	label, _ := detectAgentSessionVar()
+	return label
+}
+
+// DetectClaudeCodeSession reports whether the agent session DetectAgentSession
+// would name is Claude Code, decided from the built-in variable that matched
+// rather than from the display label, which an external agent could imitate.
+func DetectClaudeCodeSession() bool {
+	_, envVar := detectAgentSessionVar()
+	return agentCallerNames[envVar] == "Claude Code"
+}
+
+// detectAgentSessionVar is DetectAgentSession plus the built-in variable that
+// identified the session ("" for an external agent's or AI_AGENT).
+func detectAgentSessionVar() (string, string) {
 	for _, name := range agent.CallerSessionEnvVars() {
 		if os.Getenv(name) != "" {
-			return agentCallerLabel(name)
+			return agentCallerLabel(name), name
 		}
 	}
 	if name := interactive.AgentSubprocessEnvVar(); name != "" {
-		return agentCallerLabel(name)
+		return agentCallerLabel(name), name
 	}
 	for _, name := range []string{"CLAUDECODE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_TRAJECTORY_ID", "FACTORY_ENV"} {
 		if os.Getenv(name) != "" {
-			return agentCallerLabel(name)
+			return agentCallerLabel(name), name
 		}
 	}
 	declared := external.CallerEnvVars()
 	for _, name := range slices.Sorted(maps.Keys(declared)) {
 		if os.Getenv(name) != "" {
-			return withArticle(sanitizeDisplay(declared[name])) + " session"
+			return withArticle(sanitizeDisplay(declared[name])) + " session", ""
 		}
 	}
 	if v := strings.TrimSpace(os.Getenv("AI_AGENT")); v != "" {
-		return withArticle(truncateDisplay(sanitizeDisplay(v), 40)) + " session (AI_AGENT)"
+		return withArticle(truncateDisplay(sanitizeDisplay(v), 40)) + " session (AI_AGENT)", ""
 	}
-	return ""
+	return "", ""
 }
 
 // agentCallerNames maps the variables detectAgentCaller checks to agent names.
@@ -333,12 +348,6 @@ func withArticle(name string) string {
 		return "an " + name
 	}
 	return "a " + name
-}
-
-// IsClaudeCodeSession reports whether label, as DetectAgentSession returned
-// it, names a Claude Code session.
-func IsClaudeCodeSession(label string) bool {
-	return label == agentCallerLabel("CLAUDECODE")
 }
 
 func agentCallerLabel(envVar string) string {
