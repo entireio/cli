@@ -317,7 +317,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
 			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
 			message += overlapCheckBannerSuffix(ctx, ag, event.SessionID)
-			if err := writer.WriteHookResponse(message); err != nil {
+			if err := writeSessionStartResponse(ctx, ag, writer, message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
 				return fmt.Errorf("failed to write hook response: %w", err)

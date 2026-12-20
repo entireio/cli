@@ -128,6 +128,11 @@ func ensureGitHookGitignore(ctx context.Context) {
 // an inherited one: the shared per-agent command deliberately defines no hook, so
 // anything else attached to it (Antigravity's title-tee) is not stamped either.
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
+	// A plugin-scope hook the `.entire` check let through only because it
+	// leaves the event to another copy (pluginHookStaysOut).
+	if pluginHookInert(cmd.Context()) {
+		return nil
+	}
 	// Outside a git repository only global enable records anything (the
 	// session's homeless pointer); otherwise skip silently - hooks shouldn't
 	// prevent the agent from working. Only git's positive "not a repository"
@@ -160,22 +165,25 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	if !setUp {
 		return nil
 	}
+	// Before any write: a copy that steps aside leaves the repository as it
+	// found it. A plugin copy may decline with no other copy acting (Claude
+	// Code capture is not opted in here), and topping up a committed, older
+	// .entire/.gitignore would leave a modified tracked file behind.
+	if userScopeStepsAside(cmd, agentName, hookName) {
+		logUserScopeStepAside(cmd, agentName, hookName)
+		return nil
+	}
 	// A repository on only through global enable gets it from the lifecycle
 	// dispatcher instead, once the event shows the session is tracked there.
 	if !onOnlyByGlobal(cmd.Context()) {
 		ensureHookGitignore(cmd.Context())
 	}
 
-	if userScopeStepsAside(cmd, agentName, hookName) {
-		logging.Debug(cmd.Context(), "user-level hook stepping aside for the project install",
-			slog.String("agent", string(agentName)), slog.String("hook", hookName))
-		return nil
-	}
-
 	if stampSession {
 		cmd.SetContext(withHookSession(cmd.Context()))
 	}
 	cmd.SetContext(withUserScopeHook(cmd.Context(), hookScopeIsUser(cmd)))
+	cmd.SetContext(withPluginScopeHook(cmd.Context(), hookScopeIsPlugin(hookScopeValue(cmd))))
 
 	// Initialize logging context with agent name
 	ctx := logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
@@ -245,6 +253,18 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	return hookErr
 }
 
+// logUserScopeStepAside notes at debug level that a user-level hook stepped
+// aside. A plugin-scope copy logs nothing: the log sink is the repository's
+// .entire/logs, and a plugin copy may step aside because Claude Code capture
+// is not opted in here, where no copy acts and nothing else writes there.
+func logUserScopeStepAside(cmd *cobra.Command, agentName types.AgentName, hookName string) {
+	if hookScopeIsPlugin(hookScopeValue(cmd)) {
+		return
+	}
+	logging.Debug(cmd.Context(), "user-level hook stepping aside for the project install",
+		slog.String("agent", string(agentName)), slog.String("hook", hookName))
+}
+
 // newAgentHookVerbCmdWithLogging creates a command for a specific hook verb with structured logging.
 // It uses the lifecycle dispatcher (ParseHookEvent → DispatchLifecycleEvent) as the primary path.
 // PostTodo is handled directly as it's Claude-specific and not part of the lifecycle dispatcher.
@@ -255,6 +275,12 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 		Short:       "Called on " + hookName,
 		Annotations: map[string]string{agentHookAnnotation: agentHookEnabled},
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			// Ahead of the set-up gate: a plugin-scope hook notes that the
+			// plugin ran in every directory it fires in.
+			preparePluginScopeHook(cmd, agentName)
+			if pluginHookInert(cmd.Context()) {
+				return
+			}
 			// On the verb rather than the shared agent command, so only
 			// lifecycle verbs pay for it. withHookSession scans session state
 			// and loads redactors, so it must not run in a repo that never
@@ -312,15 +338,29 @@ func userScopeStepsAside(cmd *cobra.Command, agentName types.AgentName, hookName
 	stepAside := false
 	if hookScopeIsUser(cmd) {
 		if ag, err := agent.Get(agentName); err == nil {
-			if perEvent, ok := agent.AsEventHookSuperseder(ag); ok {
+			if superseded, ok := pluginScopeStepsAside(cmd, ag, hookName); ok {
+				stepAside = superseded
+			} else if perEvent, ok := agent.AsEventHookSuperseder(ag); ok {
 				stepAside = perEvent.ProjectHookSupersedesVerb(ctx, hookName)
 			} else if installer, ok := agent.AsUserHookInstaller(ag); ok {
 				stepAside = installer.ProjectHooksSupersede(ctx)
 			}
 		}
 	}
-	cmd.SetContext(context.WithValue(ctx, userScopeSteppedAsideKey{}, stepAside))
+	// cmd.Context(), not ctx: the plugin-scope decision may have cached the
+	// payload on it.
+	cmd.SetContext(context.WithValue(cmd.Context(), userScopeSteppedAsideKey{}, stepAside))
 	return stepAside
+}
+
+// pluginScopeStepsAside is userScopeStepsAside for a plugin-scope hook whose
+// agent decides for its plugin copy (agent.PluginCopySuperseder): ok is false
+// for any other hook, which then answers as user scope.
+func pluginScopeStepsAside(cmd *cobra.Command, ag agent.Agent, hookName string) (stepAside, ok bool) {
+	if !hookScopeIsPlugin(hookScopeValue(cmd)) {
+		return false, false
+	}
+	return pluginCopySupersededFor(cmd, ag, hookName)
 }
 
 // hookNameSessionStart is the session-start verb every agent integration
@@ -330,8 +370,7 @@ const hookNameSessionStart = "session-start"
 // hookScopeIsUser reports whether this hook command carries --scope=user...:
 // it comes from the agent's user-level config.
 func hookScopeIsUser(cmd *cobra.Command) bool {
-	flag := cmd.Flag(hooksScopeFlag)
-	return flag != nil && strings.HasPrefix(flag.Value.String(), "user")
+	return strings.HasPrefix(hookScopeValue(cmd), "user")
 }
 
 // userScopeHookKey marks a hook context whose command came from user-level

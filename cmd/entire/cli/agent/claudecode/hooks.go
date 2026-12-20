@@ -305,7 +305,7 @@ type entireSimpleHook struct {
 // builds each command (see installHooksIn).
 func entireSimpleHooks(cmds hookCommands) []entireSimpleHook {
 	return []entireSimpleHook{
-		{"SessionStart", "", cmds.warning(HookNameSessionStart), sessionStartHookTimeoutSec},
+		{sessionStartEvent, "", cmds.warning(HookNameSessionStart), sessionStartHookTimeoutSec},
 		// No timeout: Claude Code gives SessionEnd a short exit grace by default,
 		// and an explicit timeout would make it wait longer on exit.
 		{"SessionEnd", "", cmds.silent(HookNameSessionEnd), 0},
@@ -603,7 +603,7 @@ var requiredSimpleHookTypes = map[string]bool{
 // another Entire command under Bash does not count. A simple hook the check
 // does not require counts as present, so it is never added here.
 func hookPresentCovering(hookType string, matchers []ClaudeHookMatcher, matcher, command string) bool {
-	if hookType != "PreToolUse" && hookType != "PostToolUse" && !requiredSimpleHookTypes[hookType] {
+	if hookType != preToolUseEvent && hookType != postToolUseEvent && !requiredSimpleHookTypes[hookType] {
 		return true
 	}
 	if isSessionIntentCommand(command) {
@@ -851,7 +851,7 @@ func uninstallHooksIn(cfg claudeSettingsFile, scrubDenyRule bool) error {
 
 	// Parse only the hook types we need to modify
 	var sessionStart, sessionEnd, stop, stopFailure, subagentStart, subagentStop, userPromptSubmit, preToolUse, postToolUse []ClaudeHookMatcher
-	parseHookType(rawHooks, "SessionStart", &sessionStart)
+	parseHookType(rawHooks, sessionStartEvent, &sessionStart)
 	parseHookType(rawHooks, "SessionEnd", &sessionEnd)
 	parseHookType(rawHooks, "Stop", &stop)
 	parseHookType(rawHooks, "StopFailure", &stopFailure)
@@ -873,7 +873,7 @@ func uninstallHooksIn(cfg claudeSettingsFile, scrubDenyRule bool) error {
 	postToolUse = removeEntireHooksFromMatchers(postToolUse)
 
 	// Marshal modified hook types back to rawHooks
-	marshalHookType(rawHooks, "SessionStart", sessionStart)
+	marshalHookType(rawHooks, sessionStartEvent, sessionStart)
 	marshalHookType(rawHooks, "SessionEnd", sessionEnd)
 	marshalHookType(rawHooks, "Stop", stop)
 	marshalHookType(rawHooks, "StopFailure", stopFailure)

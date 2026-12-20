@@ -18,6 +18,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
@@ -204,6 +205,8 @@ func runGlobalCmdAs(t *testing.T, withClaude bool, userSettings, agentVar string
 		}
 	}
 	repo = t.TempDir()
+	forgetSharedRootsUnder(t, entireDir, filepath.Dir(claudeDir), claudeDir, repo,
+		filepath.Join(repo, ".entire"), filepath.Join(repo, ".git"))
 	testutil.InitRepo(t, repo)
 	t.Setenv(userdirs.EnvConfigDir, entireDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
@@ -229,6 +232,22 @@ func runGlobalCmdAs(t *testing.T, withClaude bool, userSettings, agentVar string
 	root.SetArgs(args)
 	err = root.Execute()
 	return entireDir, claudeDir, repo, buf.String(), err
+}
+
+// forgetSharedRootsUnder closes the osroot.Shared roots the command opened on
+// these test directories, under both their temp-dir and resolved spellings, so
+// Windows can remove the directories: a cached root is never closed otherwise
+// and holds its directory open. Registered after t.TempDir, it runs first.
+func forgetSharedRootsUnder(t *testing.T, dirs ...string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, dir := range dirs {
+			osroot.Forget(dir)
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				osroot.Forget(resolved)
+			}
+		}
+	})
 }
 
 func readUserSettingsFile(t *testing.T, entireDir string) string {

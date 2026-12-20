@@ -94,13 +94,29 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 	}, nil
 }
 
-// EnsureUserHooks implements agent.UserHookInstaller.
+// EnsureUserHooks implements agent.UserHookInstaller. A profile whose
+// capture moved to the Entire plugin (claude_capture in claude-plugin.json)
+// gets no user-level hooks: it returns agent.ErrUserHooksViaPlugin, or
+// agent.ErrUserHooksLeftBesidePlugin when Entire's hooks are still in the
+// file (a failed removal; they are left as they are, not upgraded), and the
+// record is checked again under the lock, so `entire enable --global
+// --claude-capture=plugin`, which writes the record before removing the
+// hooks, cannot be undone by a command that read the record just before.
 func (c *ClaudeCodeAgent) EnsureUserHooks(ctx context.Context, wanted func(context.Context) bool) (agent.UserHookInstall, error) {
 	file, err := userSettingsFile()
 	if err != nil {
 		return agent.UserHookInstall{}, err
 	}
-	return file.Ensure(ctx, wanted) //nolint:wrapcheck // names the file or its lock
+	if CapturesThroughPlugin() {
+		if state := file.Inspect().State; state == agent.UserHooksCurrent || state == agent.UserHooksOutdated {
+			return agent.UserHookInstall{Path: file.Path}, agent.ErrUserHooksLeftBesidePlugin
+		}
+		return agent.UserHookInstall{Path: file.Path}, agent.ErrUserHooksViaPlugin
+	}
+	wantedHere := func(ctx context.Context) bool {
+		return (wanted == nil || wanted(ctx)) && !CapturesThroughPlugin()
+	}
+	return file.Ensure(ctx, wantedHere) //nolint:wrapcheck // names the file or its lock
 }
 
 // RemoveUserHooks implements agent.UserHookInstaller, for `entire disable
@@ -114,19 +130,23 @@ func (c *ClaudeCodeAgent) RemoveUserHooks(ctx context.Context) (bool, string, er
 	return removed, file.Path, err //nolint:wrapcheck // names the file or its lock
 }
 
-const postToolUseEvent = "PostToolUse"
+const (
+	preToolUseEvent   = "PreToolUse"
+	postToolUseEvent  = "PostToolUse"
+	sessionStartEvent = "SessionStart"
+)
 
 // hookEventByVerb maps each `entire hooks claude-code` verb to the Claude Code
 // hook event Entire installs it under.
 var hookEventByVerb = map[string]string{
-	HookNameSessionStart:     "SessionStart",
+	HookNameSessionStart:     sessionStartEvent,
 	HookNameSessionEnd:       "SessionEnd",
 	HookNameStop:             "Stop",
 	HookNameStopFailure:      "StopFailure",
 	HookNameSubagentStart:    "SubagentStart",
 	HookNameSubagentStop:     "SubagentStop",
 	HookNameUserPromptSubmit: "UserPromptSubmit",
-	HookNamePreTask:          "PreToolUse",
+	HookNamePreTask:          preToolUseEvent,
 	HookNamePostTask:         postToolUseEvent,
 	HookNamePostTodo:         postToolUseEvent,
 	HookNameSessionIntent:    postToolUseEvent,
@@ -317,12 +337,33 @@ func userSettingsCatchSessionIntent() bool {
 // one that is the user-level file or cannot be read. ok is false only when
 // the repository root cannot be resolved.
 func loadedProjectSettings(ctx context.Context, cwdIsLaunchDir bool) ([][]byte, bool) {
+	located, ok := loadedProjectSettingsFiles(ctx, cwdIsLaunchDir)
+	if !ok {
+		return nil, false
+	}
+	files := make([][]byte, 0, len(located))
+	for _, f := range located {
+		files = append(files, f.data)
+	}
+	return files, true
+}
+
+// loadedProjectSettingsFile is one project settings file Claude Code loads,
+// with whether it is a personal settings.local.json, which takes precedence
+// over the shared file for a key both set.
+type loadedProjectSettingsFile struct {
+	data  []byte
+	local bool
+}
+
+// loadedProjectSettingsFiles is loadedProjectSettings with each file's kind.
+func loadedProjectSettingsFiles(ctx context.Context, cwdIsLaunchDir bool) ([]loadedProjectSettingsFile, bool) {
 	repoRoot, err := resolveInstallRepoRoot(ctx)
 	if err != nil {
 		return nil, false
 	}
 	userPath, userErr := userClaudeSettingsPath()
-	var files [][]byte
+	var files []loadedProjectSettingsFile
 	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
 		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
 		if err != nil {
@@ -332,7 +373,7 @@ func loadedProjectSettings(ctx context.Context, cwdIsLaunchDir bool) ([][]byte, 
 			continue
 		}
 		if data, err := cfg.Read(); err == nil {
-			files = append(files, data)
+			files = append(files, loadedProjectSettingsFile{data: data, local: path.Base(loc.rel) == path.Base(claudeLocalSettingsRel)})
 		}
 	}
 	return files, true
@@ -485,6 +526,10 @@ func (c *ClaudeCodeAgent) InspectUserHooks(context.Context) agent.UserHookReport
 	// already current are not reinstalled.
 	if report.State == agent.UserHooksCurrent && report.Version > 0 && report.Version < userHooksVersion {
 		report.State = agent.UserHooksOutdated
+	}
+	// Absent on purpose: the plugin captures this profile instead.
+	if report.State == agent.UserHooksAbsent && CapturesThroughPlugin() {
+		report.State = agent.UserHooksViaPlugin
 	}
 	return report
 }

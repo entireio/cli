@@ -1,7 +1,8 @@
 #!/bin/sh
-# Shell for the Entire Claude Code plugin's hook scripts: session-start.sh
-# (bash) sources this file from its own directory. It defines functions and
-# runs nothing, so sourcing it has no effect of its own.
+# Shell shared by the Entire Claude Code plugin's hook scripts: capture.sh
+# (POSIX sh) and session-start.sh (bash) both source this file from their
+# own directory. It defines functions and runs nothing, so sourcing it has
+# no effect of its own.
 #
 # POSIX sh, no jq or python. There is no `local` in POSIX sh, so every
 # variable these functions set starts with lib_: under bash's dynamic
@@ -69,13 +70,28 @@ entire_config_dir() {
 }
 
 # pinned_entire prints the binary `entire enable --global` pinned for its
-# user-level hooks when it is usable, from the compact JSON record the CLI
-# writes, {"path":"<absolute path>"} with no escapes. A record that is a
-# link is ignored, as the CLI ignores it.
+# user-level hooks when it is usable: the first line of
+# user-hooks-binary.path (the raw absolute path), else the compact JSON
+# record, {"path":"<absolute path>"} with no escapes. The line counts only
+# beside a JSON record that is not newer than it: the CLI writes the JSON
+# first and the line after it, while an older CLI rewrites or removes only
+# the JSON, which leaves the line stale. A record that is a link is
+# ignored, as the CLI ignores it.
 pinned_entire() {
 	lib_dir=$(entire_config_dir) || return 1
 	lib_record="$lib_dir/user-hooks-binary.json"
+	lib_line_file="$lib_dir/user-hooks-binary.path"
 	[ -f "$lib_record" ] && [ ! -L "$lib_record" ] || return 1
+	lib_line=""
+	if [ -f "$lib_line_file" ] && [ ! -L "$lib_line_file" ] &&
+		[ ! "$lib_record" -nt "$lib_line_file" ] &&
+		{ IFS= read -r lib_line <"$lib_line_file" || [ -n "$lib_line" ]; }; then
+		lib_line=${lib_line%"$(printf '\r')"}
+		if lib_pinned=$(posix_path "$lib_line") && usable_file "$lib_pinned"; then
+			printf '%s\n' "$lib_pinned"
+			return 0
+		fi
+	fi
 	lib_line=""
 	IFS= read -r lib_line <"$lib_record" || [ -n "$lib_line" ] || return 1
 	case $lib_line in

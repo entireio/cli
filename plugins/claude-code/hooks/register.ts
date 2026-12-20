@@ -10,9 +10,9 @@
 //
 // Tool: mcp__entire__stream (stream.ts).
 //
-// Session capture is not here: it stays with the settings hooks that
-// `entire enable` installs. A plugin copy would fire beside them, and
-// neither Claude Code nor Entire dedupes the two.
+// Session capture is not here either: hooks.json runs scripts/capture.sh,
+// and the CLI's plugin scope captures only where neither the repository's
+// committed hooks nor the user-level hooks of `entire enable --global` will.
 
 import type { Register } from "claude-code";
 import { configuredBinary, findBinary } from "./binary.ts";
