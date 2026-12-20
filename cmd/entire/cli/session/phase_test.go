@@ -658,15 +658,27 @@ func TestCheckpointScenariosDiagramMatchesCode(t *testing.T) {
 	content, err := os.ReadFile(docPath)
 	require.NoError(t, err)
 
-	block, ok := firstMermaidStateDiagram(string(content))
+	// A CRLF checkout (core.autocrlf) must not hide the diagram from the parser.
+	block, ok := firstMermaidStateDiagram(strings.ReplaceAll(string(content), "\r\n", "\n"))
 	require.True(t, ok, "checkpoint-scenarios.md has no state diagram")
 
-	docEdges := mermaidEdges(block)
-	codeEdges := mermaidEdges(MermaidDiagram())
+	docEdges, docDuplicates := mermaidEdges(block)
+	codeEdges, codeDuplicates := mermaidEdges(MermaidDiagram())
 	require.NotEmpty(t, codeEdges, "no transitions parsed from MermaidDiagram(); the parser no longer matches its format")
+	require.Empty(t, codeDuplicates, "MermaidDiagram() draws these transitions more than once")
+	// A second line for the same transition would overwrite the first in the
+	// map, so a stale duplicate with the wrong actions could hide behind it.
+	assert.Empty(t, docDuplicates, "transitions the doc draws more than once")
+
+	// An allowlisted no-op stays exempt only while it is one: once the machine
+	// gives it an action, or drops it, the allowlist entry is wrong.
 	omitted := make(map[string]bool, len(undocumentedNoOps))
 	for _, edge := range undocumentedNoOps {
 		omitted[edge] = true
+		actions, exists := codeEdges[edge]
+		if assert.True(t, exists, "undocumentedNoOps lists %q, which the state machine no longer has", edge) {
+			assert.Empty(t, actions, "undocumentedNoOps lists %q, which now runs %s: draw it in the doc and drop it from the list", edge, actions)
+		}
 	}
 
 	var missing, extra, wrongActions []string
@@ -717,11 +729,12 @@ func firstMermaidStateDiagram(doc string) (string, bool) {
 
 // mermaidEdges maps each "from --> to : event [condition]" edge of a state
 // diagram to its actions, sorted and comma-joined, without the ones in
-// undocumentedActions. State declarations, the start marker and parenthetical
-// annotations are dropped, so the doc can keep its hook names next to the
-// events.
-func mermaidEdges(diagram string) map[string]string {
+// undocumentedActions, and lists the edges drawn more than once. State
+// declarations, the start marker and parenthetical annotations are dropped, so
+// the doc can keep its hook names next to the events.
+func mermaidEdges(diagram string) (map[string]string, []string) {
 	edges := make(map[string]string)
+	var duplicates []string
 	for _, line := range strings.Split(diagram, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "stateDiagram") || strings.HasPrefix(line, "state ") {
@@ -748,7 +761,11 @@ func mermaidEdges(diagram string) map[string]string {
 			}
 		}
 		sort.Strings(actions)
-		edges[fmt.Sprintf("%s --> %s : %s", strings.ToLower(from), strings.ToLower(strings.TrimSpace(to)), label)] = strings.Join(actions, ", ")
+		key := fmt.Sprintf("%s --> %s : %s", strings.ToLower(from), strings.ToLower(strings.TrimSpace(to)), label)
+		if _, seen := edges[key]; seen {
+			duplicates = append(duplicates, key)
+		}
+		edges[key] = strings.Join(actions, ", ")
 	}
-	return edges
+	return edges, duplicates
 }

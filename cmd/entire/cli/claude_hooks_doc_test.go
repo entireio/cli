@@ -21,15 +21,31 @@ var claudeHooksDoc = filepath.Join("..", "..", "..", "docs", "architecture", "cl
 var claudeHookHandlerRef = regexp.MustCompile("\\*\\*Handler\\*\\*: `(\\w+)\\(\\)` in `([\\w./-]+\\.go)`")
 
 // documentedClaudeHookHandlers holds every function the doc may name as a
-// handler. Holding the function values, not their names, means renaming a
-// handler fails to compile here, and the doc's old name then fails the lookup
-// below instead of leaving a dead pointer behind.
-var documentedClaudeHookHandlers = map[string]any{
-	"handleLifecycleSessionStart":  handleLifecycleSessionStart,
-	"handleLifecycleTurnStart":     handleLifecycleTurnStart,
-	"handleLifecycleTurnEnd":       handleLifecycleTurnEnd,
-	"handleLifecycleSubagentStart": handleLifecycleSubagentStart,
-	"handleLifecycleSubagentEnd":   handleLifecycleSubagentEnd,
+// handler. Names and files are read from the function values themselves, so
+// renaming a handler breaks the doc's old name without a string to update here.
+var documentedClaudeHookHandlers = []any{
+	handleLifecycleSessionStart,
+	handleLifecycleTurnStart,
+	handleLifecycleTurnEnd,
+	handleLifecycleSubagentStart,
+	handleLifecycleSubagentEnd,
+}
+
+// claudeHookHandlerFiles maps each documented handler's name to the base name of
+// the file that declares it.
+func claudeHookHandlerFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := make(map[string]string, len(documentedClaudeHookHandlers))
+	for _, fn := range documentedClaudeHookHandlers {
+		pc := reflect.ValueOf(fn).Pointer()
+		f := runtime.FuncForPC(pc)
+		require.NotNil(t, f)
+		qualified := f.Name()
+		name := qualified[strings.LastIndex(qualified, ".")+1:]
+		file, _ := f.FileLine(pc)
+		files[name] = filepath.Base(file)
+	}
+	return files
 }
 
 // TestClaudeHooksDocHandlerRefs checks that each handler pointer in
@@ -47,14 +63,13 @@ func TestClaudeHooksDocHandlerRefs(t *testing.T) {
 	require.Len(t, refs, strings.Count(string(content), "**Handler**:"),
 		"every handler pointer in %s must read **Handler**: `name()` in `file.go`, with no line number", claudeHooksDoc)
 
+	handlers := claudeHookHandlerFiles(t)
 	for _, ref := range refs {
 		name, wantFile := ref[1], ref[2]
-		fn, ok := documentedClaudeHookHandlers[name]
+		file, ok := handlers[name]
 		if !assert.True(t, ok, "%s names %s(), which is not a known hook handler: fix the doc, or add the function to documentedClaudeHookHandlers", claudeHooksDoc, name) {
 			continue
 		}
-		pc := reflect.ValueOf(fn).Pointer()
-		file, _ := runtime.FuncForPC(pc).FileLine(pc)
-		assert.Equal(t, wantFile, filepath.Base(file), "%s says %s() is in %s", claudeHooksDoc, name, wantFile)
+		assert.Equal(t, wantFile, file, "%s says %s() is in %s", claudeHooksDoc, name, wantFile)
 	}
 }

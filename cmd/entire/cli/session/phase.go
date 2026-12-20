@@ -57,7 +57,7 @@ const (
 	EventGitCommit                 // A git commit was made (PostCommit hook)
 	EventSessionStart              // Session process started (SessionStart hook)
 	EventSessionStop               // Session process ended (SessionStop hook)
-	EventCompaction                // Agent compacted context mid-turn (pre-compaction hook: Cursor, Factory AI Droid, OpenCode)
+	EventCompaction                // Agent compacts its context (Cursor and Factory AI Droid report it before, OpenCode after)
 )
 
 // allEvents is the canonical list of events for enumeration.
