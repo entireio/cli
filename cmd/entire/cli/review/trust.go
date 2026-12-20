@@ -284,7 +284,7 @@ func DetectAgentSession() string {
 // rather than from the display label, which an external agent could imitate.
 func DetectClaudeCodeSession() bool {
 	_, envVar := detectAgentSessionVar()
-	return agentCallerNames[envVar] == "Claude Code"
+	return agentCallerNames[envVar] == claudeCodeName
 }
 
 // detectAgentSessionVar is DetectAgentSession plus the built-in variable that
@@ -315,10 +315,13 @@ func detectAgentSessionVar() (string, string) {
 	return "", ""
 }
 
+// claudeCodeName is the agent name both Claude Code variables map to.
+const claudeCodeName = "Claude Code"
+
 // agentCallerNames maps the variables detectAgentCaller checks to agent names.
 var agentCallerNames = map[string]string{
-	"CLAUDECODE":                "Claude Code",
-	"CLAUDE_CODE_SESSION_ID":    "Claude Code",
+	"CLAUDECODE":                claudeCodeName,
+	"CLAUDE_CODE_SESSION_ID":    claudeCodeName,
 	"CODEX_SESSION_ID":          "Codex",
 	"COPILOT_AGENT_SESSION_ID":  "Copilot",
 	"COPILOT_CLI":               "Copilot",
