@@ -24,6 +24,9 @@ type trailCloseOptions struct {
 	JSON     bool
 	// Undo reopens the change instead of closing it.
 	Undo bool
+	// PromptOut is the command's error stream: the confirmation renders there,
+	// or on the terminal when it is redirected, never on stdout.
+	PromptOut io.Writer
 }
 
 // trailCloseVerb is what the command does: close, or with --undo reopen.
@@ -55,11 +58,15 @@ current branch (or --branch).`, `Close one change of a project trail without mer
 the current branch's change. A project trail with one open change closes it, in
 any repository; with several, they are listed so you can pass one as
 <repo>/<number> or select it with --branch and --repo. Closing one change never
-closes the trail's other changes, nor the ones beneath it in its stack.`) + `
+closes the trail's other changes, nor the ones beneath it in its stack.`) + mode.help(`
+
+The trail is read first. A merged trail cannot be closed or reopened, and one
+already in the requested state is left as it is. Open trails stacked on top of
+it (based on its branch) are listed; they stay open.`, `
 
 The change is read first. A merged change cannot be closed or reopened, and one
 already in the requested state is left as it is. Open changes stacked on top of
-it (based on its branch) are listed; they stay open.
+it (based on its branch) are listed; they stay open.`) + `
 
 Closing asks for confirmation unless --yes is passed; without a terminal to
 prompt on (or with --json), it requires --yes. Reopening does not ask.
@@ -109,6 +116,9 @@ type trailCloseResultJSON struct {
 	URL      string `json:"url,omitempty"`
 	// StackedAbove names the open changes based on this one's branch.
 	StackedAbove []string `json:"stackedAbove,omitempty"`
+	// StackUnavailable is true when the stack could not be read, so changes
+	// based on this one may exist although StackedAbove names none.
+	StackUnavailable bool `json:"stackUnavailable,omitempty"`
 	// Reasons explains a refusal or a close that had nothing to do.
 	Reasons []string `json:"reasons"`
 }
@@ -141,6 +151,22 @@ func trailCloseStatus(status string) string {
 	return strings.ToLower(strings.TrimSpace(status))
 }
 
+// trailCloseHintArgs is ref.Args plus what else names the same change when the
+// hint is run from this clone: a legacy number is repository-local, so it keeps
+// --repo; both keep the --context the command ran as.
+func trailCloseHintArgs(cmd *cobra.Command, ref trailChangeRef, legacy bool) string {
+	args := ref.Args
+	if repo := trailRepoFlag(cmd); legacy && repo != "" {
+		args += " --repo " + shellArg(repo)
+	}
+	if f := cmd.Flags().Lookup("context"); f != nil && f.Changed {
+		if name := strings.TrimSpace(f.Value.String()); name != "" {
+			args += " --context " + shellArg(name)
+		}
+	}
+	return args
+}
+
 // runTrailClose closes (or reopens) the one change the selector resolves to,
 // through that change's repository, which need not be this clone's.
 func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) error {
@@ -149,6 +175,7 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 	if opts.JSON {
 		w = io.Discard
 	}
+	opts.PromptOut = cmd.ErrOrStderr()
 	selected, err := mode.workingContext(cmd, opts.Selector, opts.Branch, false)
 	if err != nil {
 		return err
@@ -160,11 +187,8 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 	if selected.Target != nil {
 		ref = projectTrailChangeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
 	}
-	// repo_id-addressed for every forge: the name-addressed routes were retired.
-	base, err := trailRepoBasePath(selected.RepoID)
-	if err != nil {
-		return err
-	}
+	ref.Args = trailCloseHintArgs(cmd, ref, selected.Target == nil)
+	base := selected.BasePath
 	current, err := fetchTrailDetailAtPath(ctx, selected.Client, base, selected.Work.Number)
 	if err != nil {
 		return err
@@ -179,19 +203,21 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Client, path string, current *api.TrailResource, ref trailChangeRef, opts trailCloseOptions, result *trailCloseResultJSON) error {
 	verb := trailCloseVerbFor(opts.Undo)
 	previous := trailCloseStatus(current.Status)
+	refusal := trailCloseRefusal(ref, verb, previous)
 	var above trailCloseAbove
-	if !opts.Undo {
+	// The stack matters only to a close that will be requested.
+	if !opts.Undo && refusal == nil && previous != verb.target {
 		above = fetchTrailCloseAbove(ctx, client, path, ref)
 		// An interrupt during the read is not an unreadable stack.
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read trail stack: %w", err)
 		}
-		result.StackedAbove = above.names
+		result.StackedAbove, result.StackUnavailable = above.names, above.unavailable
 	}
 	printTrailClosePlan(w, current, ref, verb, previous, above)
 
-	if err := trailCloseRefusal(ref, verb, previous); err != nil {
-		return result.refuse(err)
+	if refusal != nil {
+		return result.refuse(refusal)
 	}
 	if previous == verb.target {
 		reason := fmt.Sprintf("%s is already %s", ref.Label, verb.target)
@@ -204,7 +230,7 @@ func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Clie
 		return nil
 	}
 	if !opts.Undo {
-		proceed, err := confirmTrailClose(ctx, w, ref, above, opts.Yes, !opts.JSON && trailCloseCanPrompt())
+		proceed, err := confirmTrailClose(ctx, w, opts.PromptOut, ref, above, opts.Yes, !opts.JSON && trailCloseCanPrompt())
 		if err != nil {
 			return result.refuse(err)
 		}
@@ -213,10 +239,26 @@ func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Clie
 		}
 	}
 	updated, err := patchTrailChangeStatus(ctx, client, path, ref, verb)
-	if err != nil {
+	var refused *trailCloseAPIError
+	if errors.As(err, &refused) {
 		return result.refuse(err)
 	}
+	if err != nil {
+		// Lost in transport or unreadable: the server may have applied it.
+		return recordTrailCloseUnconfirmed(ref, verb, current, err, result)
+	}
 	return recordTrailCloseResult(w, ref, verb, current, updated, opts.Undo, result)
+}
+
+// recordTrailCloseUnconfirmed reports a request whose outcome is unknown: no
+// claim that the change is unchanged, and a pointer to where to check it.
+func recordTrailCloseUnconfirmed(ref trailChangeRef, verb trailCloseVerb, current *api.TrailResource, cause error, result *trailCloseResultJSON) error {
+	result.Status = ""
+	msg := fmt.Sprintf("cannot confirm whether %s was %s", ref.Label, verb.target)
+	if page := strings.TrimSpace(current.URL); page != "" {
+		msg += "; check it at " + tuiutil.SanitizeTerminalText(page)
+	}
+	return result.refuse(fmt.Errorf("%s: %w", msg, cause))
 }
 
 // trailCloseRefusal refuses a change the requested status cannot be set on.
@@ -380,8 +422,8 @@ func (a trailCloseAbove) plan() string {
 // Seams for tests: whether a terminal can be prompted, and the prompt itself.
 var (
 	trailCloseCanPrompt = interactive.CanPromptInteractively
-	trailClosePrompt    = func(ctx context.Context, title string) (bool, error) {
-		return promptTrailConfirm(ctx, "trail close", title)
+	trailClosePrompt    = func(ctx context.Context, errOut io.Writer, title string) (bool, error) {
+		return promptTrailConfirm(ctx, errOut, "trail close", title)
 	}
 )
 
@@ -390,7 +432,7 @@ var (
 // interactive terminal, and without one it refuses rather than closing
 // unprompted. A declined prompt is a clean cancel; a cancelled context is an
 // interruption, returned as an error wrapping ctx.Err().
-func confirmTrailClose(ctx context.Context, w io.Writer, ref trailChangeRef, above trailCloseAbove, yes, canPrompt bool) (bool, error) {
+func confirmTrailClose(ctx context.Context, w, promptOut io.Writer, ref trailChangeRef, above trailCloseAbove, yes, canPrompt bool) (bool, error) {
 	if yes {
 		return true, nil
 	}
@@ -408,12 +450,12 @@ func confirmTrailClose(ctx context.Context, w io.Writer, ref trailChangeRef, abo
 		lines = append(lines, "Stacked: "+plan)
 	}
 	lines = append(lines, fmt.Sprintf("Reopen it with 'entire trail close %s --undo'.", ref.Args))
-	confirmed, err := trailClosePrompt(ctx, strings.Join(lines, "\n"))
+	confirmed, err := trailClosePrompt(ctx, promptOut, strings.Join(lines, "\n"))
 	if err != nil {
 		return false, err
 	}
 	if !confirmed {
-		fmt.Fprintln(w, "Trail close cancelled.")
+		fmt.Fprintln(w, "Close cancelled.")
 		return false, nil
 	}
 	return true, nil
@@ -447,7 +489,7 @@ func trailCloseResponseError(resp *http.Response, ref trailChangeRef, verb trail
 	}
 	var httpErr *api.HTTPError
 	if !errors.As(checkErr, &httpErr) {
-		return fmt.Errorf("trail API: %w", checkErr)
+		return &trailCloseAPIError{text: fmt.Sprintf("cannot %s %s: trail API: %s", verb.present, ref.Label, tuiutil.SanitizeDisplayText(checkErr.Error())), err: checkErr}
 	}
 	reason := tuiutil.SanitizeDisplayText(httpErr.Error())
 	if detail := tuiutil.SanitizeDisplayText(httpErr.Detail); detail != "" && detail != tuiutil.SanitizeDisplayText(httpErr.Message) {

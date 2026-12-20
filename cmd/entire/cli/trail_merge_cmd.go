@@ -57,6 +57,9 @@ type trailMergeOptions struct {
 	DeleteBranch *bool
 	// ReadStack enables native stack reporting, dry-run checks and bypass confirmation.
 	ReadStack bool
+	// PromptOut is the command's error stream: the bypass prompt renders there,
+	// or on the terminal when it is redirected, never on stdout.
+	PromptOut io.Writer
 }
 
 func newTrailMergeCmd(mode *trailMode) *cobra.Command {
@@ -221,6 +224,7 @@ func runTrailMerge(ctx context.Context, out, errW io.Writer, insecureHTTP bool, 
 	if opts.JSON {
 		w = io.Discard
 	}
+	opts.PromptOut = errW
 	return runAuthenticatedTrailAPI(ctx, errW, insecureHTTP, repoOverride, func(ctx context.Context, client *api.Client, repoID string) error {
 		forge, owner, repoName, err := resolveTrailRepoOrRemote(ctx, repoOverride)
 		if err != nil {
@@ -261,6 +265,7 @@ func runProjectTrailMerge(cmd *cobra.Command, mode *trailMode, opts trailMergeOp
 		return errTrailMergeDeleteBranchGitHub
 	}
 	opts.ReadStack = selected.Host != gitremote.ForgeGitHub
+	opts.PromptOut = cmd.ErrOrStderr()
 	if selected.Work.Number <= 0 {
 		return errors.New("the selected change has no number yet")
 	}
@@ -517,7 +522,7 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	}
 
 	if !opts.DryRun && bypass {
-		proceed, err := confirmTrailMergeBypass(ctx, w, found, ref, gates, stackPlan, opts.Yes, !opts.JSON && trailMergeCanPrompt())
+		proceed, err := confirmTrailMergeBypass(ctx, w, opts.PromptOut, found, ref, gates, stackPlan, opts.Yes, !opts.JSON && trailMergeCanPrompt())
 		if err != nil || !proceed {
 			return err
 		}
@@ -676,7 +681,7 @@ var (
 // an interactive terminal, and without one it refuses rather than bypassing
 // unprompted. A declined or aborted prompt is a clean cancel; a cancelled
 // context is an interruption, returned as an error wrapping ctx.Err().
-func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResource, ref trailChangeRef, gates []api.TrailGate, stackPlan string, yes, canPrompt bool) (bool, error) {
+func confirmTrailMergeBypass(ctx context.Context, w, promptOut io.Writer, t *api.TrailResource, ref trailChangeRef, gates []api.TrailGate, stackPlan string, yes, canPrompt bool) (bool, error) {
 	if yes {
 		return true, nil
 	}
@@ -707,7 +712,7 @@ func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResou
 	for _, g := range gates {
 		lines = append(lines, "  - "+describeGateFailure(g))
 	}
-	confirmed, err := trailMergeBypassPrompt(ctx, strings.Join(lines, "\n"))
+	confirmed, err := trailMergeBypassPrompt(ctx, promptOut, strings.Join(lines, "\n"))
 	if err != nil {
 		return false, err
 	}
@@ -718,18 +723,20 @@ func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResou
 	return true, nil
 }
 
-func promptTrailMergeBypass(ctx context.Context, title string) (bool, error) {
-	return promptTrailConfirm(ctx, "trail merge", title)
+func promptTrailMergeBypass(ctx context.Context, errOut io.Writer, title string) (bool, error) {
+	return promptTrailConfirm(ctx, errOut, "trail merge", title)
 }
 
 // promptTrailConfirm asks a yes/no question titled title; action ("trail
-// merge") names the command in its errors.
-func promptTrailConfirm(ctx context.Context, action, title string) (bool, error) {
+// merge") names the command in its errors. It renders on errOut when that is a
+// terminal and otherwise on the controlling terminal, so the question stays
+// visible when stdout or stderr is redirected.
+func promptTrailConfirm(ctx context.Context, errOut io.Writer, action, title string) (bool, error) {
 	confirmed := false
 	form := NewAccessibleForm(
 		huh.NewGroup(huh.NewConfirm().Title(title).Value(&confirmed)),
 	)
-	err := form.RunWithContext(ctx)
+	_, err := runPromptFormOn(ctx, errOut, form, nil)
 	// Before inspecting err: a cancelled context surfaces as a form error too,
 	// and it is an interruption, not an answer.
 	if ctxErr := ctx.Err(); ctxErr != nil {

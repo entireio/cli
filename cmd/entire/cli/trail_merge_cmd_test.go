@@ -189,7 +189,7 @@ func runTrailMergeTestArgs(t *testing.T, stub *trailMergeStub, args ...string) (
 	t.Cleanup(func() { newTrailAPIClient = previous })
 	previousCanPrompt, previousPrompt := trailMergeCanPrompt, trailMergeBypassPrompt
 	trailMergeCanPrompt = func() bool { return stub.canPrompt }
-	trailMergeBypassPrompt = func(_ context.Context, title string) (bool, error) {
+	trailMergeBypassPrompt = func(_ context.Context, _ io.Writer, title string) (bool, error) {
 		stub.mu.Lock()
 		stub.prompts = append(stub.prompts, title)
 		stub.mu.Unlock()
@@ -923,7 +923,7 @@ func TestTrailMerge_MergeableForceDoesNotPrompt(t *testing.T) {
 func TestConfirmTrailMergeBypassCancelledContextIsAnError(t *testing.T) {
 	previous := trailMergeBypassPrompt
 	t.Cleanup(func() { trailMergeBypassPrompt = previous })
-	trailMergeBypassPrompt = func(context.Context, string) (bool, error) {
+	trailMergeBypassPrompt = func(context.Context, io.Writer, string) (bool, error) {
 		t.Fatal("the prompt must not open on a cancelled context")
 		return false, nil
 	}
@@ -934,7 +934,7 @@ func TestConfirmTrailMergeBypassCancelledContextIsAnError(t *testing.T) {
 	rationale := "main is red: acme/app build #1 failed"
 	gates := []api.TrailGate{{GateType: "base_checks", Status: "failed", Rationale: &rationale}}
 
-	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailChangeRef(7), gates, "", false, true)
+	ok, err := confirmTrailMergeBypass(ctx, &out, io.Discard, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailChangeRef(7), gates, "", false, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, ok)
 	require.NotContains(t, out.String(), "Trail merge cancelled.", "an interruption is not reported as a decline")

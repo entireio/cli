@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,18 +18,22 @@ import (
 const (
 	trailCloseTestPatch  = "/api/v1/repos/repo-id/changes/7"
 	trailCloseTestClosed = trailCloseTestPatch + ` {"status":"closed"}`
+	// trailCloseTestPromptMark is what the stubbed prompt writes on its stream.
+	trailCloseTestPromptMark = "<close prompt>"
 )
 
 // stubTrailClosePrompt makes a terminal available and answers the close prompt
-// with answer, recording each title shown. Not parallel-safe: replaces seams.
+// with answer, recording each title shown and marking the stream it was given
+// with trailCloseTestPromptMark. Not parallel-safe: replaces seams.
 func stubTrailClosePrompt(t *testing.T, answer bool) *[]string {
 	t.Helper()
 	var titles []string
 	previousCanPrompt, previousPrompt := trailCloseCanPrompt, trailClosePrompt
 	trailCloseCanPrompt = func() bool { return true }
-	trailClosePrompt = func(_ context.Context, title string) (bool, error) {
+	trailClosePrompt = func(_ context.Context, errOut io.Writer, title string) (bool, error) {
 		titles = append(titles, title)
-		return answer, nil
+		_, err := io.WriteString(errOut, trailCloseTestPromptMark)
+		return answer, err
 	}
 	t.Cleanup(func() { trailCloseCanPrompt, trailClosePrompt = previousCanPrompt, previousPrompt })
 	return &titles
@@ -58,11 +63,41 @@ func TestTrailCloseClosesTheSelectedChange(t *testing.T) {
 	require.NotContains(t, out, "trail #7")
 }
 
+// serveProjectTrailWithStatus serves the project reads of serveProjectMergeTrail
+// with the change's status from status() (empty is open), so the parent's
+// summary, the project change read and the repository detail agree.
+func serveProjectTrailWithStatus(t *testing.T, status func() string) {
+	t.Helper()
+	current := func() string {
+		if s := status(); s != "" {
+			return s
+		}
+		return "open"
+	}
+	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/gh/acme/trails/42" || r.URL.Path == projectTrailTestPath):
+			parent := workingProjectTestResource()
+			for i := range parent.Changes {
+				parent.Changes[i].Status = current()
+			}
+			w.Header().Set("ETag", `W/"parent-version"`)
+			assert.NoError(t, json.NewEncoder(w).Encode(parent))
+		case r.Method == http.MethodGet && r.URL.Path == projectTrailTestPath+"/changes/"+projectTrailTestChange:
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": projectTrailTestChange, "number": 7, "trailId": projectTrailTestID, "repositoryId": "repo-id", "branch": "feature/work", "base": "main", "status": current()}))
+		default:
+			t.Errorf("unexpected project request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+}
+
 // --undo reopens a closed change named as <repo>/<number>, without a prompt.
 // Not parallel: replaces client constructors.
 func TestTrailCloseUndoReopensTheChange(t *testing.T) {
-	serveProjectMergeTrail(t)
-	repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+	var repos *projectMergeRepos
+	serveProjectTrailWithStatus(t, func() string { return repos.detailStatus })
+	repos = setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
 	repos.detailStatus = "closed"
 
 	out, _, err := executeProjectTrailTest(t, "close", "widget/7", "--project", "gh/acme", "--undo")
@@ -242,15 +277,19 @@ func TestTrailClosePromptKeepsTheProject(t *testing.T) {
 		repos.stack = `{"pull_requests":[{"trail_number":7,"current":true},{"trail_number":8}]}`
 		titles := stubTrailClosePrompt(t, answer)
 
-		out, _, err := executeProjectTrailTest(t, "close", "42", "--project", "gh/acme")
+		out, errOut, err := executeProjectTrailTest(t, "close", "42", "--project", "gh/acme")
 		require.NoError(t, err)
 		require.Len(t, *titles, 1)
+		// The prompt renders on stderr (or the terminal), never on stdout,
+		// so redirecting stdout cannot hide the question.
+		require.Contains(t, errOut, trailCloseTestPromptMark)
+		require.NotContains(t, out, trailCloseTestPromptMark)
 		title := (*titles)[0]
 		require.Contains(t, title, "Close change widget/7 of trail #42 without merging it?")
 		require.Contains(t, title, "Stacked: widget/8 is based on it and stays open")
 		require.Contains(t, title, "'entire trail close widget/7 --project gh/acme --undo'")
 		if !answer {
-			require.Contains(t, out, "Trail close cancelled.")
+			require.Contains(t, out, "Close cancelled.")
 			require.Empty(t, repos.changePatches())
 			continue
 		}
@@ -310,8 +349,9 @@ func TestTrailCloseSanitizesServerStrings(t *testing.T) {
 // close, and a refusal (which still exits non-zero).
 // Not parallel: replaces client constructors.
 func TestTrailCloseJSON(t *testing.T) {
-	serveProjectMergeTrail(t)
-	repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+	var repos *projectMergeRepos
+	serveProjectTrailWithStatus(t, func() string { return repos.detailStatus })
+	repos = setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
 
 	out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run", "--json")
 	require.NoError(t, err)
@@ -366,16 +406,6 @@ func TestTrailCloseLegacyTrail(t *testing.T) {
 	require.Contains(t, out, "Closed trail #7")
 }
 
-// The error wrapper keeps the sanitized text and the API error behind it.
-func TestTrailCloseAPIErrorUnwraps(t *testing.T) {
-	t.Parallel()
-	inner := &api.HTTPError{StatusCode: http.StatusConflict}
-	err := &trailCloseAPIError{text: "cannot close", err: inner}
-	require.Equal(t, "cannot close", err.Error())
-	var got *api.HTTPError
-	require.ErrorAs(t, err, &got)
-}
-
 // A GitHub stack can hold pull requests no change links (trail_number null);
 // they are named by pull request number rather than making the stack read as
 // unreadable. A member with neither number still does.
@@ -384,13 +414,14 @@ func TestTrailCloseNamesUnlinkedPullRequestsAbove(t *testing.T) {
 	for _, tc := range []struct {
 		name, stack, says string
 		above             []string
+		unavailable       bool
 	}{
 		{"unlinked pull request",
 			`{"pull_requests":[{"pr_number":10,"trail_number":6},{"pr_number":11,"trail_number":7,"current":true},{"pr_number":12,"trail_number":null,"status":"open"},{"pr_number":13,"trail_number":8}]}`,
-			"Stacked:    PR #12, widget/8 are based on it and stay open", []string{"PR #12", "widget/8"}},
+			"Stacked:    PR #12, widget/8 are based on it and stay open", []string{"PR #12", "widget/8"}, false},
 		{"member without any number",
 			`{"pull_requests":[{"trail_number":7,"current":true},{"pr_number":null,"trail_number":null}]}`,
-			"Stacked:    the stack could not be read; any changes based on this one stay open", nil},
+			"Stacked:    the stack could not be read; any changes based on this one stay open", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serveProjectMergeTrail(t)
@@ -404,7 +435,9 @@ func TestTrailCloseNamesUnlinkedPullRequestsAbove(t *testing.T) {
 
 			out, _, err = executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run", "--json")
 			require.NoError(t, err)
-			require.Equal(t, tc.above, decodeTrailCloseResult(t, out).StackedAbove)
+			result := decodeTrailCloseResult(t, out)
+			require.Equal(t, tc.above, result.StackedAbove)
+			require.Equal(t, tc.unavailable, result.StackUnavailable, "JSON tells an unreadable stack from an empty one")
 			require.Empty(t, repos.changePatches())
 		})
 	}
@@ -462,4 +495,59 @@ func TestTrailCloseUnconfirmedStatus(t *testing.T) {
 		require.False(t, *result.Closed)
 		require.Equal(t, []string{"the server accepted the request to close change widget/7 of trail #42 but did not report its status; check it at " + page}, result.Reasons)
 	})
+}
+
+// A response the CLI cannot read may follow an applied close: the error says
+// the outcome is unknown and where to check, and --json claims no status.
+// Not parallel: replaces client constructors.
+func TestTrailCloseUnreadableResponseIsUnconfirmed(t *testing.T) {
+	page := projectMergeTestChangeURL("7")
+	for _, jsonOut := range []bool{false, true} {
+		serveProjectMergeTrail(t)
+		repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+		repos.patchStatus, repos.patchBody = http.StatusOK, `not json`
+		args := []string{"close", "42", "--repo", "gh/acme/widget", "--yes"}
+		if jsonOut {
+			args = append(args, "--json")
+		}
+
+		out, _, err := executeProjectTrailTest(t, args...)
+		require.Error(t, err)
+		require.Len(t, repos.changePatches(), 1)
+		require.Contains(t, err.Error(), "cannot confirm whether change widget/7 of trail #42 was closed; check it at "+page)
+		if jsonOut {
+			result := decodeTrailCloseResult(t, out)
+			require.Empty(t, result.Status)
+			require.False(t, *result.Closed)
+			require.Equal(t, []string{err.Error()}, result.Reasons)
+		}
+	}
+}
+
+// A close that will not be requested reads no stack and lists none.
+// Not parallel: replaces client constructors.
+func TestTrailCloseNoOpListsNoStack(t *testing.T) {
+	for _, status := range []string{"closed", "merged"} {
+		serveProjectMergeTrail(t)
+		repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+		repos.detailStatus = status
+		repos.stack = `{"pull_requests":[{"trail_number":7,"current":true},{"trail_number":8,"status":"open"}]}`
+
+		out, _, _ := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run") //nolint:errcheck // merged refuses; only the output matters
+		require.NotContains(t, out, "Stacked:", status)
+		require.Empty(t, repos.changePatches())
+	}
+}
+
+// Undo hints name the same trail when run from this clone: a legacy number
+// keeps --repo, and both keep --context; a project change is already global.
+func TestTrailCloseHintArgsKeepTheTarget(t *testing.T) {
+	t.Parallel()
+	closeCmd, _, err := newTrailCmdForMode(false).Find([]string{"close"})
+	require.NoError(t, err)
+	closeCmd.Flags().String("context", "", "")
+	require.NoError(t, closeCmd.ParseFlags([]string{"--repo", "gh/acme/api", "--context", "work"}))
+
+	require.Equal(t, "7 --repo gh/acme/api --context work", trailCloseHintArgs(closeCmd, legacyTrailChangeRef(7), true))
+	require.Equal(t, "widget/7 --project gh/acme --context work", trailCloseHintArgs(closeCmd, projectTrailChangeRef("widget", 7, 42, "gh/acme"), false))
 }
